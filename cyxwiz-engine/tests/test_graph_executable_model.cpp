@@ -9,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -310,6 +311,37 @@ void CheckMergeOp(gui::NodeType merge_type,
         CheckNear(backward.At(0, col), expected_data_grad[col], 1e-4f,
                   name + " backward");
     }
+}
+
+void CheckRepeatedPinOrder() {
+    auto duplicate = MergePlan(gui::NodeType::Add);
+    duplicate.nodes.push_back(duplicate.nodes.at(1));
+    bool rejected = false;
+    try {
+        cyxwiz::GraphExecutableModel invalid(std::make_unique<cyxwiz::SequentialModel>(),
+                                              std::move(duplicate), {}, {2});
+    } catch (const std::invalid_argument& e) {
+        rejected = std::string(e.what()).find("duplicate node id") != std::string::npos;
+    }
+    Check(rejected, "duplicate nodes cannot share a routing entry");
+
+    auto config = IndependentMergeConfig(gui::NodeType::Concatenate);
+    // The links arrive in reverse order and the middle input is optional.
+    config.graph_plan.nodes.at(3).input_pin_ids = {601, 699, 602};
+    std::swap(config.graph_plan.edges.at(2), config.graph_plan.edges.at(3));
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "independent Concatenate with an unused pin should build");
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "pin order fixture should use graph execution");
+    for (float x : {2.0f, 5.0f}) {
+        auto output = graph->Forward(MakeTensor({x, 3.0f, 4.0f}));
+        CheckTensorNear(output, MakeTensor({x, 3.0f, 4.0f, x * x, 9.0f, 16.0f}),
+                        "concatenate uses connected pin order on every batch");
+        auto grad = graph->Backward(MakeTensor({1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f}));
+        CheckTensorNear(grad, MakeTensor({1.0f + 8.0f * x, 32.0f, 51.0f}),
+                        "asymmetric gradients return to the same branches");
+    }
+    Check(graph->Plan().edges.at(2).to_pin_id == 602, "execution leaves saved link order intact");
 }
 
 void CheckConcatOp() {
@@ -889,6 +921,7 @@ int main() {
                  {1.0f, 1.0f, 1.0f},
                  "Average");
     CheckConcatOp();
+    CheckRepeatedPinOrder();
     CheckBinaryMaskOp(gui::NodeType::TensorCompare,
                       {0.0f, 2.0f, -1.0f},
                       {1.0f, 1.0f, 1.0f},

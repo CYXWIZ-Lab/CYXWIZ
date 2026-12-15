@@ -43,36 +43,8 @@ void SetReason(std::string* reason, const std::string& value) {
     }
 }
 
-int OutputPinForNode(const CompiledGraphPlan& plan, int node_id) {
-    for (const auto& edge : plan.edges) {
-        if (edge.from_node_id == node_id &&
-            !IsLabelEdge(plan, edge) &&
-            !IsLossToOptimizerEdge(plan, edge)) {
-            return edge.from_pin_id;
-        }
-    }
-    return -1;
-}
-
-std::vector<CompiledGraphEdge> TensorIncomingEdges(const CompiledGraphPlan& plan,
-                                                   int node_id) {
-    std::vector<CompiledGraphEdge> edges;
-    for (const auto& edge : plan.edges) {
-        if (edge.to_node_id == node_id &&
-            !IsLabelEdge(plan, edge) &&
-            !IsLossToOptimizerEdge(plan, edge)) {
-            edges.push_back(edge);
-        }
-    }
-    return edges;
-}
-
-// The node's incoming tensor edges ordered by the input pin they reach (the
-// order the compiler's shape pass uses), not by link creation order;
-// unconnected optional pins are skipped.
-std::vector<CompiledGraphEdge> TensorIncomingEdgesInPinOrder(const CompiledGraphPlan& plan,
-                                                             const CompiledGraphNode& node) {
-    auto edges = TensorIncomingEdges(plan, node.node_id);
+void SortByInputPin(std::vector<CompiledGraphEdge>& edges, const CompiledGraphNode& node) {
+    if (edges.size() < 2) return;
     const auto pin_index = [&node](int pin_id) {
         const auto found = std::find(node.input_pin_ids.begin(), node.input_pin_ids.end(), pin_id);
         return found == node.input_pin_ids.end() ? node.input_pin_ids.size()
@@ -81,35 +53,28 @@ std::vector<CompiledGraphEdge> TensorIncomingEdgesInPinOrder(const CompiledGraph
     std::stable_sort(edges.begin(), edges.end(), [&](const CompiledGraphEdge& a, const CompiledGraphEdge& b) {
         return pin_index(a.to_pin_id) < pin_index(b.to_pin_id);
     });
-    return edges;
 }
 
-// The edge into each input pin of a node, in pin order (not link order):
-// what a multi-input layer (Cross Attention) needs to tell its inputs apart.
-std::vector<CompiledGraphEdge> TensorIncomingEdgesByPin(const CompiledGraphPlan& plan,
-                                                        const CompiledGraphNode& node) {
-    const auto incoming = TensorIncomingEdges(plan, node.node_id);
+// Cross Attention requires the first edge for each declared pin. A
+// disconnected layer must still fail when it is executed, even after sorting.
+std::vector<CompiledGraphEdge> TensorIncomingEdgesByPin(
+    const std::vector<CompiledGraphEdge>& incoming, const CompiledGraphNode& node) {
     std::vector<CompiledGraphEdge> edges;
     edges.reserve(node.input_pin_ids.size());
     for (int pin_id : node.input_pin_ids) {
         const auto found = std::find_if(incoming.begin(), incoming.end(),
                                         [pin_id](const CompiledGraphEdge& edge) { return edge.to_pin_id == pin_id; });
-        if (found == incoming.end()) {
-            throw std::runtime_error("GraphExecutableModel layer node " + std::to_string(node.node_id) +
-                                     " has an unconnected input");
-        }
+        if (found == incoming.end()) return {};
         edges.push_back(*found);
     }
     return edges;
 }
 
-const CompiledGraphNode* FindPlanNode(const CompiledGraphPlan& plan, int node_id) {
-    for (const auto& node : plan.nodes) {
-        if (node.node_id == node_id) {
-            return &node;
-        }
+void RequireLayerInputs(const std::vector<CompiledGraphEdge>& incoming, int node_id) {
+    if (incoming.empty()) {
+        throw std::runtime_error("GraphExecutableModel layer node " + std::to_string(node_id) +
+                                 " has an unconnected input");
     }
-    return nullptr;
 }
 
 const CompiledGraphEdge* PredictionEdge(const CompiledGraphPlan& plan) {
@@ -407,6 +372,32 @@ void AccumulatePinGrad(std::map<PinKey, Tensor>& grads, int node_id, int pin_id,
 
 } // namespace
 
+std::vector<GraphExecutableModel::NodeEdges> GraphExecutableModel::BuildNodeEdges(
+    const CompiledGraphPlan& plan) {
+    std::vector<NodeEdges> result(plan.nodes.size());
+    std::unordered_map<int, size_t> positions;
+    positions.reserve(plan.nodes.size());
+    for (size_t i = 0; i < plan.nodes.size(); ++i) {
+        const int id = plan.nodes[i].node_id;
+        if (!positions.emplace(id, i).second) {
+            throw std::invalid_argument("GraphExecutableModel duplicate node id " + std::to_string(id));
+        }
+    }
+    for (const auto& edge : plan.edges) {
+        if (IsLabelEdge(plan, edge) || IsLossToOptimizerEdge(plan, edge)) continue;
+        const auto to = positions.find(edge.to_node_id);
+        if (to != positions.end()) result[to->second].incoming.push_back(edge);
+        const auto from = positions.find(edge.from_node_id);
+        if (from != positions.end() && result[from->second].output_pin < 0) {
+            result[from->second].output_pin = edge.from_pin_id;
+        }
+    }
+    for (size_t i = 0; i < plan.nodes.size(); ++i) {
+        SortByInputPin(result[i].incoming, plan.nodes[i]);
+    }
+    return result;
+}
+
 GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> model,
                                            CompiledGraphPlan plan,
                                            std::vector<int> layer_node_ids)
@@ -448,13 +439,28 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
                 "GraphExecutableModel requires a linear graph plan: " + reason);
         }
     }
+    node_edges_ = BuildNodeEdges(plan_);
+    if (multi_input_layer) {
+        for (size_t i = 0; i < plan_.nodes.size(); ++i) {
+            const auto& node = plan_.nodes[i];
+            size_t layer = 0;
+            if (!IsLayerNode(node.node_id, &layer)) continue;
+            const Module* module = model_->GetModule(layer);
+            if (module && module->InputCount() > 1) {
+                auto& incoming = node_edges_[i].incoming;
+                incoming = TensorIncomingEdgesByPin(incoming, node);
+            }
+        }
+    }
     for (const int node_id : graph_op_node_ids_) {
-        const CompiledGraphNode* node = FindPlanNode(plan_, node_id);
-        if (!node) {
+        const auto node = std::find_if(plan_.nodes.begin(), plan_.nodes.end(),
+                                       [node_id](const auto& n) { return n.node_id == node_id; });
+        if (node == plan_.nodes.end()) {
             throw std::invalid_argument("GraphExecutableModel graph op is not in plan");
         }
+        const auto& incoming = node_edges_[static_cast<size_t>(node - plan_.nodes.begin())].incoming;
         if (node->type == gui::NodeType::Split) {
-            if (TensorIncomingEdges(plan_, node_id).size() != 1 ||
+            if (incoming.size() != 1 ||
                 node->output_pin_ids.size() != 2) {
                 throw std::invalid_argument(
                     "GraphExecutableModel Split needs one input and two outputs");
@@ -471,7 +477,7 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
             node->type != gui::NodeType::TensorBatchMatMul) {
             throw std::invalid_argument("GraphExecutableModel unsupported graph op node");
         }
-        if (TensorIncomingEdges(plan_, node_id).size() < 2) {
+        if (incoming.size() < 2) {
             throw std::invalid_argument(
                 "GraphExecutableModel graph op requires at least two inputs");
         }
@@ -601,7 +607,9 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
         }
     }
 
-    for (const auto& node : plan_.nodes) {
+    for (size_t pos = 0; pos < plan_.nodes.size(); ++pos) {
+        const auto& node = plan_.nodes[pos];
+        const auto& incoming = node_edges_[pos].incoming;
         if (node.node_id == plan_.data_node_id ||
             node.node_id == plan_.loss_node_id ||
             node.node_id == plan_.optimizer_node_id) {
@@ -622,7 +630,9 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
             if (module->InputCount() > 1) {
                 // One tensor per input pin, in pin order.
                 std::vector<Tensor> inputs;
-                for (const auto& edge : TensorIncomingEdgesByPin(plan_, node)) {
+                RequireLayerInputs(incoming, node.node_id);
+                inputs.reserve(incoming.size());
+                for (const auto& edge : incoming) {
                     const Tensor* input_tensor = FindCachedTensor(edge.from_node_id, edge.from_pin_id);
                     if (!input_tensor) {
                         throw std::runtime_error("GraphExecutableModel missing cached input tensor");
@@ -635,7 +645,6 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
                 ObserveLayer(module_index, inputs.front(), output, layer_start);
                 executed = true;
             } else {
-            const auto incoming = TensorIncomingEdges(plan_, node.node_id);
             if (incoming.size() != 1) {
                 throw std::runtime_error(
                     "GraphExecutableModel layer node requires exactly one input");
@@ -653,7 +662,6 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
             executed = true;
             }
         } else if (IsGraphOpNode(node.node_id)) {
-            const auto incoming = TensorIncomingEdgesInPinOrder(plan_, node);
             std::vector<const Tensor*> inputs;
             inputs.reserve(incoming.size());
             for (const auto& edge : incoming) {
@@ -688,7 +696,6 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
             // Data Loader) hands the batch on: the layers read it from the
             // step's output pins. Without this a graph whose loader fed more
             // than one layer stopped with "missing cached input tensor".
-            const auto incoming = TensorIncomingEdges(plan_, node.node_id);
             const CachedTensor passed = incoming.size() == 1
                                             ? FindSharedTensor(incoming.front().from_node_id, incoming.front().from_pin_id)
                                             : nullptr;
@@ -706,7 +713,7 @@ Tensor GraphExecutableModel::Forward(const Tensor& input) {
             continue;
         }
 
-        const int output_pin_id = OutputPinForNode(plan_, node.node_id);
+        const int output_pin_id = node_edges_[pos].output_pin;
         if (output_pin_id >= 0) {
             CacheTensor(node.node_id, output_pin_id, output);
         }
@@ -736,15 +743,15 @@ Tensor GraphExecutableModel::Backward(const Tensor& grad_output) {
     AccumulatePinGrad(pin_grads, prediction_edge->from_node_id,
                       prediction_edge->from_pin_id, grad_output);
 
-    for (auto it = plan_.nodes.rbegin(); it != plan_.nodes.rend(); ++it) {
-        const auto& node = *it;
+    for (size_t pos = plan_.nodes.size(); pos > 0; --pos) {
+        const auto& node = plan_.nodes[pos - 1];
         // The gradients that reached this node's output pins.
         const auto first = pin_grads.lower_bound({node.node_id, (std::numeric_limits<int>::min)()});
         if (first == pin_grads.end() || first->first.first != node.node_id) {
             continue;
         }
 
-        const auto incoming = TensorIncomingEdgesInPinOrder(plan_, node);
+        const auto& incoming = node_edges_[pos - 1].incoming;
         if (node.type == gui::NodeType::Split && IsGraphOpNode(node.node_id)) {
             // Concatenate the branch gradients back, in output order; an
             // unused branch gives zeros.
@@ -800,17 +807,17 @@ Tensor GraphExecutableModel::Backward(const Tensor& grad_output) {
             if (module->InputCount() > 1) {
                 // One gradient per input pin; inputs fed from the same output
                 // (Key = Value) sum in the pin gradients.
-                const auto edges = TensorIncomingEdgesByPin(plan_, node);
+                RequireLayerInputs(incoming, node.node_id);
                 const auto layer_start = std::chrono::steady_clock::now();
                 const std::vector<Tensor> input_grads = module->BackwardInputs(grad);
                 TraceLayer("ModelBackward", module_index, *module, layer_start);
-                if (input_grads.size() != edges.size()) {
+                if (input_grads.size() != incoming.size()) {
                     throw std::runtime_error("GraphExecutableModel: a multi-input layer returned " +
                                              std::to_string(input_grads.size()) + " gradients for " +
-                                             std::to_string(edges.size()) + " inputs");
+                                             std::to_string(incoming.size()) + " inputs");
                 }
-                for (size_t i = 0; i < edges.size(); ++i) {
-                    AccumulatePinGrad(pin_grads, edges[i].from_node_id, edges[i].from_pin_id, input_grads[i]);
+                for (size_t i = 0; i < incoming.size(); ++i) {
+                    AccumulatePinGrad(pin_grads, incoming[i].from_node_id, incoming[i].from_pin_id, input_grads[i]);
                 }
                 continue;
             }
