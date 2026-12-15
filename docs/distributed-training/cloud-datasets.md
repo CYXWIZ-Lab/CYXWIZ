@@ -49,7 +49,9 @@ Data Input at the file.
 4. In **Dataset**, pick one of your datasets or one shared with you (with
    its trust word, file count and size). **Refresh** after an upload.
 5. In **File in the dataset**, pick the file. Files that are not Arrow IPC
-   or Parquet are greyed with "not for remote training".
+   or Parquet are greyed with "not for remote training". If the file list
+   fails to load, choose **Refresh** to retry. You can also select another
+   dataset. The file error belongs to the previous selection.
 6. Read **Detected** ("Parquet table, 149.6 MB, file 2f1c7f8e in dataset
    3b9d2c1e") and what happens with it.
 7. Click **Apply**. The node keeps the choice ("Source saved: CyxCloud file

@@ -25,12 +25,16 @@ Input Connected() {
     in.connected = true;
     in.gateway = "192.168.10.16:50060";
     in.account = "e2e-user@local.test";
-    in.datasets = {{"3b9d2c1e-5f60-4a71-8b92-c3d4e5f60718", "berean-raw-v2", 0, 166615611, 3},
-                   {"f8ccb4ed-dda2-4b37-a693-61657fd6a257", "tiny-causal-lm", 2, 6088, 2}};
+    static const DatasetIn datasets[] = {
+        {"3b9d2c1e-5f60-4a71-8b92-c3d4e5f60718", "berean-raw-v2", 0, 166615611, 3},
+        {"f8ccb4ed-dda2-4b37-a693-61657fd6a257", "tiny-causal-lm", 2, 6088, 2}};
+    static const FileIn files[] = {
+        {"2f1c7f8e-7d3a-4b4e-9c2d-1a2b3c4d5e6f", "simplewiki_20231101.parquet", 156885218},
+        {"a1", "bsb.txt", 4331393},
+        {"a2", "eng-kjv_vpl.zip", 5225899}};
+    in.datasets = datasets;
     in.selected_dataset_id = in.datasets[0].id;
-    in.files = {{"2f1c7f8e-7d3a-4b4e-9c2d-1a2b3c4d5e6f", "simplewiki_20231101.parquet", 156885218},
-                {"a1", "bsb.txt", 4331393},
-                {"a2", "eng-kjv_vpl.zip", 5225899}};
+    in.files = files;
     return in;
 }
 
@@ -58,15 +62,38 @@ void CheckConnectedAndPicked() {
 
     // Connected, listing failed, nothing picked: the record still shows.
     Input failed = Connected();
-    failed.datasets.clear();
+    failed.datasets = {};
     failed.selected_dataset_id.clear();
-    failed.files.clear();
+    failed.files = {};
     failed.datasets_error = "pool timed out";
     failed.remembered = {"tiny-causal-lm", "f8ccb4ed", "tokens.parquet", "fa02b46b", 3117};
     const View f = Build(failed);
     Check(f.detected == "Parquet table, 3.0 KB, file fa02b46b in dataset f8ccb4ed", "detected from the record: " + f.detected);
     Check(f.remembered.size() == 6 && Contains(f.remembered_note, "pick a dataset and file above"), "record shown while connected");
     Check(!f.can_apply && f.apply_blocked_reason == "Pick a dataset and a file", "Apply off until a live pick");
+}
+
+void CheckFileRefresh() {
+    auto in = Connected();
+    in.files = {};
+    in.files_error = "listing timed out";
+    auto v = Build(in);
+    Check(Contains(v.files_hint, "listing timed out") && !Contains(v.datasets_hint, "timed out") && !v.can_apply,
+          "a file error is scoped to the file list");
+    in.loading_files = true;
+    Check(Build(in).files_hint == "Loading files...", "retry replaces the old failure");
+    in.loading_files = false;
+    in.files_error.clear();
+    {
+        std::vector<FileIn> fresh{{"fresh", "next.parquet", 123}};
+        in.files = fresh;
+        in.selected_file_id = "fresh";
+        v = Build(in);
+        in.files = {};
+    }
+    Check(v.can_apply && v.files_hint.empty() && v.files.size() == 1 && v.files[0].name == "next.parquet",
+          "successful retry produces independent rows");
+    Check(!Build(in).can_apply, "a previous selection cannot be applied after its source list is cleared");
 }
 
 void CheckPickingRules() {
@@ -81,12 +108,12 @@ void CheckPickingRules() {
     Check(v.detected == "Text file, 4.1 MB: not for remote training", "detected for a text file: " + v.detected);
 
     in.selected_dataset_id.clear();
-    in.files.clear();
+    in.files = {};
     v = Build(in);
     Check(v.apply_blocked_reason == "Pick a dataset and a file" && v.files_hint == "Pick a dataset to see its files.",
           "no dataset: " + v.files_hint);
 
-    in.datasets.clear();
+    in.datasets = {};
     v = Build(in);
     Check(Contains(v.datasets_hint, "No datasets yet"), "empty account: " + v.datasets_hint);
 
@@ -148,6 +175,7 @@ void CheckWords() {
 
 int main() {
     CheckConnectedAndPicked();
+    CheckFileRefresh();
     CheckPickingRules();
     CheckNotConnected();
     CheckWords();
