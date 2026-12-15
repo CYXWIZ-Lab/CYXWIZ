@@ -44,6 +44,10 @@ flowchart LR
 Sign-in is not gRPC: the Engine and the node sign in through the CyxWiz
 server's HTTP sign-in API and send the token they get with their gRPC calls.
 
+The Engine applies a background refresh only while the original sign-in
+and server selection are current. Signing out takes effect even if a refresh
+is still pending. A late reply cannot change a newer sign-in.
+
 ## Services
 
 | File | Package | Service | Served by | Called by |

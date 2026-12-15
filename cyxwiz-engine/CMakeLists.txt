@@ -4744,6 +4744,17 @@ set_target_properties(test_cloud_lifetimes PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 add_test(NAME cloud_lifetimes COMMAND test_cloud_lifetimes)
 set_tests_properties(cloud_lifetimes PROPERTIES TIMEOUT 30)
 
+add_executable(test_auth_refresh_order tests/test_auth_refresh_order.cpp)
+target_link_libraries(test_auth_refresh_order PRIVATE cyxwiz-engine-lib httplib::httplib)
+target_include_directories(test_auth_refresh_order PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_auth_refresh_order PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+if(WIN32)
+    target_compile_definitions(test_auth_refresh_order PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_auth_refresh_order PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME auth_refresh_order COMMAND test_auth_refresh_order)
+set_tests_properties(auth_refresh_order PROPERTIES TIMEOUT 30)
+
 # Real JobManager stream callbacks, driven without sockets or a GUI (TOFIX254 B19).
 add_executable(test_job_manager_updates
     tests/test_job_manager_updates.cpp
