@@ -93,13 +93,17 @@ The list that **+ Add a term** opens on a **Rewards** node has two parts,
 
 - A quantity a Python term measures is picked from the environment's own, by
   name. One with another size than the term needs is greyed out.
-- The term's **weight** multiplies its answer, and can follow a task setting.
+- A reward term's **weight** multiplies its answer, and can follow a task
+  setting. An observation term has none: its numbers follow the plugin's own
+  observation, and the Observations node keeps at least one of the plugin's
+  terms.
 - Its code runs only after you approve it. Properties says whether it is
   approved on this PC; **Approve code...** shows the code first, and
   **View code** opens it.
 
-[Write a reward term in Python](../sdk/guides/reward-terms.md) has the rules
-and examples.
+[Write a reward term in Python](../sdk/guides/reward-terms.md) and
+[Write an observation term in Python](../sdk/guides/observation-terms.md) have
+the rules and examples.
 
 ## Keep the task as a file
 
@@ -147,6 +151,7 @@ no model is picked yet. Wire it in and pick the **Model**.
 ## Related
 
 - [Write a reward term in Python](../sdk/guides/reward-terms.md)
+- [Write an observation term in Python](../sdk/guides/observation-terms.md)
 - [Training a policy](rl_training.md)
 - [Environments for reinforcement learning](rl_environments.md)
 - Plugin authors: `ITaskProvider` in the

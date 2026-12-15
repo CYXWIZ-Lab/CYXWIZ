@@ -67,7 +67,8 @@ within 2 seconds, without a restart.
   see [Make a Python node](#make-a-python-node) below.
 - **Make one from a script.** In the Script Editor, open a saved `.py`
   file that defines nodes with `@nodes.activation`, `@nodes.node` or
-  `@nodes.loss`, or reward terms with `@nodes.reward_term`, then
+  `@nodes.loss`, or task terms with `@nodes.reward_term` or
+  `@nodes.observation_term`, then
   **Run > Create node from script...**: check them, name the bundle,
   **Create nodes**. It is written to `<project>/nodes/` and approved for you,
   each time you create it.
@@ -120,6 +121,10 @@ source, checks it and creates its bundle. You write only the arithmetic.
      `value(self, step)`, one number per copy of the environment, and pick
      the term on a **Rewards** node
      ([Write a reward term in Python](../sdk/guides/reward-terms.md)).
+   - **Observation term**: no pins either. You write `observe(self, step)`
+     and say how many numbers it gives per copy, and pick the term on an
+     **Observations** node
+     ([Write an observation term in Python](../sdk/guides/observation-terms.md)).
 2. **Details.** The name in the Nodes panel, the class name (made from the
    name until you type your own), the version, the group it is listed in
    under **Plugins** in the Nodes panel, and a description.
