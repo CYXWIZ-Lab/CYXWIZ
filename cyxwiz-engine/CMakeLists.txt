@@ -3595,6 +3595,7 @@ target_link_libraries(test_example_graphs_compile PRIVATE
     spdlog::spdlog
     fmt::fmt
     cyxwiz-backend
+    cyxwiz-build-info
 )
 if(WIN32)
     target_compile_definitions(test_example_graphs_compile PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
@@ -6399,6 +6400,43 @@ if(WIN32)
     target_compile_definitions(test_computation_truth_sequence_windows PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_computation_truth_sequence_windows PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: Batch Norm inside a Conv1D section against PyTorch (TOFIX251 251.10d) =====
+# SequenceBatchNormModule on [L, C, N] vs torch.nn.BatchNorm1d on the real
+# steps of a padded batch (float64): training and evaluation batches with
+# their running statistics, a Conv1D -> Batch Norm -> pool section; the
+# padding's value never changes a bit; the R = 1 and R = 0 rules.
+set(CYXWIZ_SEQUENCE_BATCHNORM_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sequence_batchnorm_pytorch.json")
+add_executable(test_computation_truth_sequence_batchnorm
+    tests/computation_truth/test_computation_truth_sequence_batchnorm.cpp
+)
+target_include_directories(test_computation_truth_sequence_batchnorm PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_sequence_batchnorm PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_sequence_batchnorm PRIVATE
+    CYXWIZ_SEQUENCE_BATCHNORM_FIXTURE="${CYXWIZ_SEQUENCE_BATCHNORM_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_sequence_batchnorm_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_batchnorm>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_SEQUENCE_BATCHNORM_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_batchnorm>/computation_truth_fixtures/sequence_batchnorm_pytorch.json"
+    SOURCES "${CYXWIZ_SEQUENCE_BATCHNORM_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_sequence_batchnorm copy_test_computation_truth_sequence_batchnorm_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_sequence_batchnorm PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_sequence_batchnorm PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -9273,6 +9311,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_sequence_windows
+    test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr
     test_computation_truth_signal
     test_computation_truth_spatial_layers

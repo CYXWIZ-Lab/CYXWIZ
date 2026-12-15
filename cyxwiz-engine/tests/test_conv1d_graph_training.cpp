@@ -252,10 +252,12 @@ void CheckDilationGroupsAndPools() {
               LayerNamed(config, "Close").output_shape == std::vector<size_t>{4},
           "torch's length rule through the section: [16, 6], [8, 6], [8, 4], [8, 4], [4]");
     const auto section = cyxwiz::ResolveSequenceConvSection(config);
-    Check(section && section->global_pool && section->windows.size() == config.layers.size() &&
-              section->windows[0].empty() && section->windows[5].size() == 4 &&
-              section->windows[5][0].dilation == 2 && section->windows[5][1].stride == 2 &&
-              section->windows[5][3].padding == 1,
+    // `windows` runs from the model's input to the close (index = layer index).
+    const size_t close = section ? section->close_index : 0;
+    Check(section && section->global_pool && config.layers[close].name == "Close" &&
+              section->windows.size() == close + 1 && section->windows[section->open_index].empty() &&
+              section->windows[close].size() == 4 && section->windows[close][0].dilation == 2 &&
+              section->windows[close][1].stride == 2 && section->windows[close][3].padding == 1,
           "each section layer knows the windows before it: the close reads its lengths through all four");
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     Check(built.ok(), "ModelBuilder builds the section: " + built.error_message);

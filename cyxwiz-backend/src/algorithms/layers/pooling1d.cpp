@@ -63,19 +63,21 @@ void TapSteps(const Pool1DGeometry& g, int stride, int padding, int tap, af::arr
     const af::array at = af::range(af::dim4(g.out_steps), 0, s32) * stride + (tap - padding);
     inside = af::tile(af::moddims(at >= 0 && at < static_cast<int>(g.steps), g.out_steps, 1, 1), 1,
                       static_cast<unsigned>(g.channels), static_cast<unsigned>(g.batch));
-    step = (af::max)((af::min)(at, static_cast<int>(g.steps - 1)), 0).as(s32);
+    // af::clamp, element by element: af::max / af::min with an int second
+    // argument are the reductions along that dimension.
+    step = af::clamp(at, 0.0, static_cast<double>(g.steps - 1)).as(s32);
 }
 
 // For every input step: the window whose tap `tap` reads it, [L] s32 kept
 // inside the output, and whether there is one: [L, C, N] b8.
 void WindowsReading(const Pool1DGeometry& g, int stride, int padding, int tap, af::array& window, af::array& found) {
     const af::array offset = af::range(af::dim4(g.steps), 0, s32) + (padding - tap);
-    const af::array whole = (af::max)(offset, 0).as(s32);
+    const af::array whole = af::clamp(offset, 0.0, static_cast<double>(g.steps + padding)).as(s32);  // offset >= 0
     const af::array quotient = (whole / stride).as(s32);
     const af::array hit = offset >= 0 && quotient * stride == whole && quotient < static_cast<int>(g.out_steps);
     found = af::tile(af::moddims(hit, g.steps, 1, 1), 1, static_cast<unsigned>(g.channels),
                      static_cast<unsigned>(g.batch));
-    window = (af::min)(quotient, static_cast<int>(g.out_steps - 1)).as(s32);
+    window = af::clamp(quotient, 0.0, static_cast<double>(g.out_steps - 1)).as(s32);
 }
 
 // b8 [L_out, C, N]: the tap's input step is a real step of its row.
