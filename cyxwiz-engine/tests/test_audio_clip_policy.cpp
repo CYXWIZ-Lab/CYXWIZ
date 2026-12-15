@@ -16,6 +16,7 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/sequence_length_readers.h"
 #include "../src/core/sequence_pool_layers.h"
+#include <cyxwiz/error_codes.h>
 #include <cyxwiz/sequence_lengths.h>
 #include "../src/gui/loaders/data_loader.h"
 
@@ -328,6 +329,88 @@ void TestWholeCompile(const fs::path& root) {
           "with a length cap the LSTM reads every frame of the cap");
 }
 
+// The raw waveform (TOFIX251 251.10d): with no feature node the model reads
+// [samples, 1] per clip; a strided Conv1D opens it, Whole clip carries each
+// clip's samples, and what cannot read a waveform is refused by name.
+void TestWaveformCompile(const fs::path& root) {
+    std::cout << "the raw waveform\n";
+    const Entry entry = WriteVaried(root / "waveform_graphs", AudioClipMode::Whole);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_waveform", entry);
+    const auto of_level = [](const cyxwiz::TrainingConfiguration& config, cyxwiz::IssueLevel level) {
+        std::string text;
+        for (const auto& issue : config.issues)
+            if (issue.level == level) text += "[" + issue.node_name + "] " + issue.message + " ";
+        return text;
+    };
+    const Params two = {{"units", "2"}};
+    const Layers m5 = {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}}},
+                       {T::ReLU, {}},
+                       {T::GlobalAvgPool, {}},
+                       {T::Dense, two}};
+    const size_t longest = static_cast<size_t>(cyxwiz::AudioSetClipSamples(entry));
+    const auto conv = Compile(WaveformGraph("clip_waveform", m5));
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(conv);
+    Check(conv.is_valid && conv.input_shape == std::vector<size_t>{longest, 1} &&
+              !conv.audio_preprocessing.has_feature_node && reads.size() == 4 && reads[0] && reads[2] &&
+              !conv.layers.empty() && conv.layers[0].output_shape == std::vector<size_t>{(longest - 80) / 16 + 1, 4},
+          "a strided Conv1D on the raw waveform compiles, [" + std::to_string(longest) +
+              " samples, 1], it and its closing pool reading each clip's samples: " + ErrorsOf(conv));
+    Check(Has(of_level(conv, cyxwiz::IssueLevel::Info), "[Data Input] 'Data Input' gives the model the raw waveform") &&
+              of_level(conv, cyxwiz::IssueLevel::Warning).empty(),
+          "an Info on the Data Input says it, no warning: " + of_level(conv, cyxwiz::IssueLevel::Info));
+    const auto dense = Compile(WaveformGraph("clip_waveform", {{T::Dense, two}}));
+    bool on_input = false;
+    for (const auto& issue : dense.issues)
+        on_input = on_input || (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == "Data Input" &&
+                                issue.error_code == cyxwiz::errors::Compiler::AudioFeaturesMissing && Has(issue.message, "'Layer 1'"));
+    Check(!dense.is_valid && on_input,
+          "a Dense first on the raw waveform is refused on the Data Input with CW-C-0205 (its quick fix adds a "
+          "feature node there): " + ErrorsOf(dense));
+    const auto norm = Compile(WaveformGraph("clip_waveform", {{T::BatchNorm, {}}, {T::Dense, two}}));
+    Check(!norm.is_valid && Has(ErrorsOf(norm), "[Data Input] 'Layer 1' reads one row of values per clip"),
+          "and a Batch Norm first: " + ErrorsOf(norm));
+    const auto flat = Compile(WaveformGraph("clip_waveform", {{T::Flatten, {}}, {T::Dense, two}}));
+    Check(!flat.is_valid && Has(ErrorsOf(flat), "same number of samples") && !Has(ErrorsOf(flat), "frames"),
+          "Flatten on whole waveforms is refused in samples: " + ErrorsOf(flat));
+    const auto masked = Compile(WaveformGraph("clip_waveform", m5, {{T::AudioAugmentation, {}}}));
+    Check(!masked.is_valid && Has(ErrorsOf(masked), cyxwiz::kAudioMasksNeedFeaturesMessage),
+          "masks on the raw waveform are refused, saying what to do: " + ErrorsOf(masked));
+    const auto gain = Compile(WaveformGraph("clip_waveform", m5,
+                                            {{T::AudioAugmentation, {{"freq_mask_probability", "0"},
+                                                                     {"time_mask_probability", "0"}}}}));
+    Check(gain.is_valid, "gain and noise on the raw waveform compile: " + ErrorsOf(gain));
+    const auto per_bin = Compile(WaveformGraph("clip_waveform", m5, {{T::Normalize, {{"statistics", "per_bin"}}}}));
+    Check(!per_bin.is_valid && Has(ErrorsOf(per_bin), "Per bin scales each feature row") &&
+              Has(ErrorsOf(per_bin), "use Per clip"),
+          "Per bin on the raw waveform is refused by name: " + ErrorsOf(per_bin));
+    const auto per_clip = Compile(WaveformGraph("clip_waveform", m5, {{T::Normalize, {{"statistics", "per_clip"}}}}));
+    Check(per_clip.is_valid && per_clip.preprocessing.norm_statistics == "per_clip",
+          "Per clip on the raw waveform compiles: " + ErrorsOf(per_clip));
+    const auto channel = Compile(WaveformGraph("clip_waveform", m5, {{T::Normalize, {{"statistics", "per_channel"}}}}));
+    Check(!channel.is_valid && Has(ErrorsOf(channel), "Use Per clip or Same"),
+          "Per channel on the raw waveform is refused: " + ErrorsOf(channel));
+    // An LSTM straight on the waveform: its steps are the clips' samples, so
+    // the memory estimate (from the input shape and the layers' shapes) sees them.
+    const auto lstm = Compile(WaveformGraph("clip_waveform", {{T::LSTM, {{"hidden_size", "4"},
+                                                                         {"return_sequences", "true"}}},
+                                                              {T::GlobalAvgPool, {}}, {T::Dense, two}}));
+    Check(lstm.is_valid && lstm.input_shape == std::vector<size_t>{longest, 1} && !lstm.layers.empty() &&
+              lstm.layers[0].output_shape == std::vector<size_t>{longest, 4},
+          "an LSTM on the raw waveform runs over every sample: " + ErrorsOf(lstm));
+    // And it trains: whole waveforms, each scaled by its own samples (Per
+    // clip), through the strided Conv1D, each clip's own samples, to a finite
+    // loss.
+    auto train = per_clip;
+    train.epochs = 3;
+    const Trained trained = per_clip.is_valid ? Train(entry, train, root / "waveform_run") : Trained{};
+    bool finite = !trained.metrics.loss_history.empty();
+    for (const float loss : trained.metrics.loss_history) finite = finite && std::isfinite(loss);
+    Check(trained.error.empty() && trained.metrics.terminal_status == "completed" && finite,
+          "whole raw waveforms, Per clip, train through a strided Conv1D to a finite loss (" + trained.error + " " +
+              trained.metrics.terminal_reason + ")");
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_waveform");
+}
+
 // Whole clips pooled over time (TOFIX251 251.10a): features -> Global Avg
 // Pool (mean, or mean + std) or Global Max Pool -> Dense compiles with no
 // warning, the pool reads each clip's frames, mean + std gives the Dense
@@ -554,6 +637,7 @@ int main() {
         TestWholeBatches(root);
         TestWholeCompile(root);
         TestWholePooling(root);
+        TestWaveformCompile(root);
         TestWholeConvSection(root);
         TestWholeTrains(root);
         TestRecordedByName();

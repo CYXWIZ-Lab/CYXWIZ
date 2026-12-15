@@ -47,13 +47,12 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 }  // namespace sequence_pool_detail
 
-// The model's input is a sequence: audio features, [frames, bins] per clip
-// (before the set is loaded, the feature node says so and the shape is not
-// known yet).
+// The model's input is a sequence: audio features, [frames, bins] per clip, or
+// the raw waveform, [samples, 1] (before the set is loaded the shape is not
+// known yet, and audio is a sequence either way).
 inline bool InputIsSequenceSteps(const TrainingConfiguration& config) {
     return ReadsFrameSequences(config) ||
-           (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node &&
-            config.input_shape.empty());
+           (config.preprocessing_domain == PreprocessingDomain::Audio && config.input_shape.empty());
 }
 
 // What a layer does to a batch-first [N, steps, features] sequence (TOFIX251

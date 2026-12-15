@@ -108,6 +108,38 @@ inline Graph AudioGraph(const std::string& dataset, const Layers& layers, const 
     return g;
 }
 
+// The raw waveform (TOFIX251 251.10d): Data Input -> Data Split -> Data
+// Loader -> `before` (nodes between the loader and the model, an Audio
+// Augmentation or a Normalize) -> `layers` -> Cross Entropy -> Adam; no
+// feature node.
+inline Graph WaveformGraph(const std::string& dataset, const Layers& layers, const Layers& before = {}) {
+    Graph g;
+    const int data = g.Add(T::DataInput, "Data Input", {{"file_category", "audio"}, {"dataset_name", dataset},
+                                                        {"data_loaded", "true"}, {"configured", "true"}});
+    const int split = g.Add(T::DataSplit, "Split", {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"}});
+    const int loader = g.Add(T::DataLoader, "Loader", {{"batch_size", "4"}, {"epochs", "6"}});
+    g.Link(data, split);
+    g.Link(split, loader);
+    int last = loader, n = 0;
+    for (const auto& [type, params] : before) {
+        const int node = g.Add(type, "Step " + std::to_string(++n), params);
+        g.Link(last, node);
+        last = node;
+    }
+    n = 0;
+    for (const auto& [type, layer_params] : layers) {
+        const int layer = g.Add(type, "Layer " + std::to_string(++n), layer_params);
+        g.Link(last, layer);
+        last = layer;
+    }
+    const int loss = g.Add(T::CrossEntropyLoss, "Loss");
+    g.Link(last, loss);
+    g.Link(loader, loss, 1, 1);
+    const int adam = g.Add(T::Adam, "Adam", {{"learning_rate", "0.02"}});
+    g.Link(loss, adam);
+    return g;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) { return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false); }
 
 inline std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {

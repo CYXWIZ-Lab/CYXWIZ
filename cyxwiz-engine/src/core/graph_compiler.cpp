@@ -2090,6 +2090,12 @@ bool IsAudioFeatureNode(gui::NodeType type) {
     return type == gui::NodeType::Spectrogram || type == gui::NodeType::MelSpectrogram || type == gui::NodeType::MFCC;
 }
 
+// The model's steps in words: a clip's frames (a feature node) or its samples
+// (the raw waveform).
+const char* AudioStepsWord(const TrainingConfiguration& config) {
+    return config.audio_preprocessing.has_feature_node ? "frames" : "samples";
+}
+
 // Whole clip mode: each batch has the frames of its longest clip, and each
 // clip's own frames end at its length. Along the layers that keep the frames
 // (sequence_length_readers.h) the recurrent and attention layers, Conv1D and
@@ -2100,6 +2106,7 @@ bool IsAudioFeatureNode(gui::NodeType type) {
 // size follows the number of frames (Flatten, Reshape, Conv2D ...) cannot
 // take batches of different lengths (an error).
 void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
+    const std::string steps = AudioStepsWord(config);
     // A branched graph: the layers that read the features themselves.
     for (size_t index = 0; index < config.layers.size(); ++index) {
         const auto& layer = config.layers[index];
@@ -2116,17 +2123,17 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                 [[fallthrough]];
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
-                         "'" + layer.name + "' reads the padding after each shorter clip as frames of silence (zeros): "
-                         "with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention layers, Conv1D, "
-                         "Max / Avg Pool 1D and Global Avg / Max Pool on the frames skip it",
+                         "'" + layer.name + "' reads the padding after each shorter clip as " + steps +
+                             " of silence (zeros): with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention "
+                             "layers, Conv1D, Max / Avg Pool 1D and Global Avg / Max Pool on the " + steps + " skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:
                 AddIssue(config, IssueLevel::Error,
-                         "'" + layer.name + "' needs every clip to have the same number of frames, and Whole clip on "
-                         "the Data Input gives each batch the length of its longest clip: choose Head, Centre or "
-                         "Random there, or end the frames first with an LSTM, GRU or RNN (return sequences off) or "
-                         "a Global Avg / Max Pool",
+                         "'" + layer.name + "' needs every clip to have the same number of " + steps +
+                             ", and Whole clip on the Data Input gives each batch the length of its longest clip: "
+                             "choose Head, Centre or Random there, or end the " + steps +
+                             " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
         }
@@ -2134,9 +2141,12 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
     }
 }
 
-// Audio features are [frames, bins] samples. A Dense or a Batch Norm reads a
-// sample as one row of values, so the first one needs a Flatten before it.
-void CheckAudioInputLayers(TrainingConfiguration& config) {
+// Audio features are [frames, bins] samples, the raw waveform [samples, 1]. A
+// Dense or a Batch Norm reads a sample as one row of values, so the first one
+// needs a Flatten before it; on the raw waveform the first is refused on the
+// Data Input with CW-C-0205, whose quick fix adds a feature node after it.
+void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dataset_node) {
+    const bool waveform = !config.audio_preprocessing.has_feature_node;
     const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
     const std::vector<size_t> features = ReadsFrameSequences(config) ? config.input_shape : std::vector<size_t>{};
     bool first = true;  // only activations and Dropout so far
@@ -2144,7 +2154,15 @@ void CheckAudioInputLayers(TrainingConfiguration& config) {
         const bool reads_features = first || (branched && !features.empty() && layer.input_shape == features);
         if (!spatial::IsShapePreservingLayer(layer.type)) first = false;
         if (!reads_features) continue;
-        if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) {
+        if ((layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) && waveform &&
+            dataset_node) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + layer.name + "' reads one row of values per clip, and with no Spectrogram, Mel Spectrogram "
+                     "or MFCC after '" + dataset_node->name + "' the raw waveform reaches it as samples x 1: add a "
+                     "feature node after the Data Loader, start the model with a Conv1D (with a stride), or put a "
+                     "Flatten before it",
+                     dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
+        } else if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) {
             AddIssue(config, IssueLevel::Error,
                      "'" + layer.name + "' reads one row of values per clip, and the audio features reach it as "
                      "frames x bins: put a Flatten before it" +
@@ -3211,6 +3229,23 @@ bool ContainsWhenFiltered(
     int node_id) {
 
     return node_ids.empty() || node_ids.count(node_id) > 0;
+}
+
+// No Spectrogram, Mel Spectrogram or MFCC on the training path (TOFIX251
+// 251.10d): the model reads the raw waveform, [samples, 1] for clips of the
+// loaded set's length (in Whole clip mode the longest recording's), so the
+// layers' shapes and the memory estimate see the real step count. Unknown
+// until the set is loaded.
+void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                             const std::unordered_set<int>& training_path_ids) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
+    for (const auto& node : nodes)
+        if (IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id)) return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips) return;
+    config.audio_preprocessing.clip_mode = clips->clip_mode;
+    const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
+    if (shape.error.empty()) ApplyAudioInputShape(shape, config);
 }
 
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
@@ -5457,6 +5492,7 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Get topologically sorted node IDs
     ApplyImageInputShape(config);
+    ApplyAudioWaveformShape(config, nodes, training_path_ids);
 
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
@@ -6628,12 +6664,33 @@ TrainingConfiguration GraphCompiler::Compile(
         CYXWIZ_BUILDER_INFO("GraphCompiler: audio feature extraction driven by graph node (type={})",
                             static_cast<int>(config.audio_preprocessing.feature_type));
     } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
-        AddIssue(config, IssueLevel::Error,
-                 "'" + dataset_node->name + "' gives audio, and no node turns it into features: add a Mel "
-                 "Spectrogram, Spectrogram or MFCC after the Data Loader",
-                 dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
+        // No feature node: the model reads the raw waveform (TOFIX251 251.10d).
+        AddIssue(config, IssueLevel::Info,
+                 "'" + dataset_node->name + "' gives the model the raw waveform: no Spectrogram, Mel Spectrogram or "
+                 "MFCC is on the path, so each clip is samples x 1. Open the model with a Conv1D with a stride (a "
+                 "learned filter bank), or add a feature node after the Data Loader",
+                 dataset_node->id, dataset_node->name);
+        const auto on_path = [&](gui::NodeType type) {
+            return std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+                return node.type == type && ContainsWhenFiltered(training_path_ids, node.id);
+            });
+        };
+        const auto& sound = config.audio_preprocessing;
+        if (const auto augmentation = on_path(gui::NodeType::AudioAugmentation);
+            sound.has_augmentation && sound.augmentation.OnFeatures() && augmentation != nodes.end())
+            AddIssue(config, IssueLevel::Error,
+                     "'" + augmentation->name + "': " + kAudioMasksNeedFeaturesMessage, augmentation->id,
+                     augmentation->name, errors::Compiler::InvalidParameter);
+        if (const auto normalize = on_path(gui::NodeType::Normalize);
+            config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "per_bin" &&
+            normalize != nodes.end())
+            AddIssue(config, IssueLevel::Error,
+                     "'" + normalize->name + "': Per bin scales each feature row (mel band, frequency bin or "
+                     "coefficient), and with no Spectrogram, Mel Spectrogram or MFCC the model reads the raw waveform: "
+                     "use Per clip (each clip's own samples) or Same for every channel, or add a feature node",
+                     normalize->id, normalize->name, errors::Compiler::InvalidParameter);
     }
-    if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config);
+    if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
 
     // The masks set features to 0 after Normalize: the mean when a per-clip or
@@ -7521,14 +7578,16 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
                        : config.preprocessing_domain == PreprocessingDomain::Image ? "images"
                        : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
                                                                                     : "not audio or images";
-    // Audio features (TOFIX251 251.7): fitted on the Train clips, or each
-    // clip's own; over each clip's real frames, the padding after them 0.
+    // Audio (TOFIX251 251.7): fitted on the Train clips, or each clip's own;
+    // over each clip's real frames (or samples), the padding after them 0.
+    // Whether the graph has a feature node is known after the walk: Per bin
+    // on the raw waveform, and a Normalize before the feature node, are
+    // refused there.
     if (pre.norm_statistics == "per_bin" || pre.norm_statistics == "per_clip") {
-        if (config.preprocessing_domain != PreprocessingDomain::Audio || !config.audio_preprocessing.has_feature_node)
+        if (config.preprocessing_domain != PreprocessingDomain::Audio)
             return issue(IssueLevel::Error,
                          std::string(pre.norm_statistics == "per_bin" ? "Per bin" : "Per clip") +
-                             " is for audio features after a Spectrogram, Mel Spectrogram or MFCC: this graph's data "
-                             "is " + data + ". Use Same for every channel.");
+                             " is for audio: this graph's data is " + data + ". Use Same for every channel.");
         return;
     }
     if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet")
@@ -7536,7 +7595,8 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     if (config.preprocessing_domain != PreprocessingDomain::Image) {
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
                                             (config.preprocessing_domain == PreprocessingDomain::Audio
-                                                 ? ". Use Per bin, Per clip or Same for every channel."
+                                                 ? ". Use Per clip or Same for every channel (or Per bin after a "
+                                                   "feature node)."
                                                  : ". Use Same for every channel."));
     }
     const size_t channels = CurrentImageShape(config).channels;

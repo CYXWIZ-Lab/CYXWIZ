@@ -316,7 +316,8 @@ void CheckTextNotTokenized() {
     Check(BuildReport(SentimentNotLoaded()).findings[0].add_node == AddNodeFix::None, "other findings add nothing");
     in.issues = {{IssueLevel::Error, 1, "Cats", "'Cats' gives images, and no Resize sets their size",
                   errors::Compiler::ImageNotResized},
-                 {IssueLevel::Error, 2, "Speech", "'Speech' gives audio, and no node turns it into features",
+                 {IssueLevel::Error, 2, "Speech", "'Dense' reads one row of values per clip, and with no Spectrogram, Mel "
+                  "Spectrogram or MFCC after 'Speech' the raw waveform reaches it as samples x 1",
                   errors::Compiler::AudioFeaturesMissing}};
     const Report media = BuildReport(in);
     Check(media.findings.size() == 2 && media.findings[0].add_node == AddNodeFix::Resize &&

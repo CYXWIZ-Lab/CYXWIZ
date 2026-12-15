@@ -151,9 +151,10 @@ Data Input only loads images and audio:
   at. Compile refuses an image graph without one (*CW-C-0204*) and offers
   **Add a Resize**.
 - Audio features come from a **Mel Spectrogram**, **Spectrogram** or
-  **MFCC** node after the Data Loader. Compile refuses an audio graph
-  without one (*CW-C-0205*) and offers the three. The file types, the
-  labels CSV and the file names are in
+  **MFCC** node after the Data Loader. Without one the model reads the raw
+  waveform, `[samples, 1]` per clip, which a strided **Conv1D** opens; a
+  **Dense** or **Batch Norm** first is refused (*CW-C-0205*), with the three
+  offered. The file types, the labels CSV and the file names are in
   [Train on audio](../user-guide/training/audio.md).
 
 The added node goes after the Data Loader's data output (the labels keep

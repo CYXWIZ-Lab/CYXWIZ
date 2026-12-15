@@ -380,7 +380,7 @@ void TestRecordAndRefusals() {
     const auto issues = [](const cyxwiz::TrainingConfiguration& config) { return ErrorsOf(config); };
     const auto audio_channel = Compile(AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {},
                                                   T::MelSpectrogram, "per_channel"));
-    Check(!audio_channel.is_valid && Has(issues(audio_channel), "Use Per bin, Per clip or Same"),
+    Check(!audio_channel.is_valid && Has(issues(audio_channel), "Use Per clip or Same for every channel (or Per bin after a feature node)"),
           "Per channel on audio is refused, naming what fits: " + issues(audio_channel));
     Graph before = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "");
     int loader = 0, features = 0;
@@ -388,7 +388,8 @@ void TestRecordAndRefusals() {
         if (node.type == T::DataLoader) loader = node.id;
         if (node.type == T::MelSpectrogram) features = node.id;
     }
-    // Normalize per bin before the feature node: there are no features yet.
+    // Normalize per bin before the feature node: there are no features yet,
+    // and a run would scale them after it (the order, not the statistics).
     before.links.erase(std::remove_if(before.links.begin(), before.links.end(),
                                       [&](const ::gui::NodeLink& l) { return l.from_node == loader && l.to_node == features; }),
                        before.links.end());
@@ -396,8 +397,9 @@ void TestRecordAndRefusals() {
     before.Link(loader, scaling);
     before.Link(scaling, features);
     const auto early = Compile(before);
-    Check(!early.is_valid && Has(issues(early), "is for audio features after a Spectrogram"),
-          "per bin before the feature node is refused: " + issues(early));
+    Check(!early.is_valid && Has(issues(early), "'Early' comes before 'Features'") &&
+              !Has(issues(early), "raw waveform"),
+          "per bin before the feature node is refused for its place: " + issues(early));
 }
 
 // A node's place on the canvas means what it says (TOFIX251 251.10d, B1): a

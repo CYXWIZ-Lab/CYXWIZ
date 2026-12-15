@@ -806,8 +806,15 @@ int main() {
         {audio_data, dense, loss, optimizer},
         {Link(1, 1, 101, 2, 201), Link(2, 2, 202, 4, 401), Link(3, 1, 102, 4, 402), Link(4, 4, 403, 5, 501)},
         true);
-    Check(HasIssueCode(featureless, cyxwiz::errors::Compiler::AudioFeaturesMissing),
-          "audio without a feature node must be refused with CW-C-0205");
+    // With no feature node the model reads the raw waveform (TOFIX251
+    // 251.10d); a Dense first cannot, and is refused on the Data Input, where
+    // the quick fix adds the feature node.
+    bool on_data_input = false;
+    for (const auto& issue : featureless.issues)
+        on_data_input = on_data_input || (issue.error_code == cyxwiz::errors::Compiler::AudioFeaturesMissing &&
+                                          issue.node_id == audio_data.id);
+    Check(!featureless.is_valid && on_data_input,
+          "a Dense first on the raw waveform must be refused with CW-C-0205 on the Data Input");
     auto mel = Node(12, gui::NodeType::MelSpectrogram, "Mel", {Pin(1201, gui::PinType::Tensor, "Input", true)},
                     {Pin(1202, gui::PinType::Tensor, "Output", false)});
     const auto featured = compiler.Compile(

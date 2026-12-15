@@ -109,6 +109,33 @@ A clip reaches the model as `[frames, bins]`, one frame after another, with
 loaded. With **Whole clip**, see which first layers read the clips' lengths
 in [Cut or keep the clips](#cut-or-keep-the-clips).
 
+## Train on the raw waveform
+
+Leave the feature node out and the model reads each clip's samples
+themselves: a clip reaches it as `[samples, 1]`, one value a step, at the
+Data Input's sample rate. Compile says so with a note on the Data Input, and
+the Data Input's clip card shows the samples each clip gives.
+
+Open the model with a **Conv1D** with a stride: its filters learn their own
+filter bank where a Spectrogram would compute a fixed one, and the stride
+cuts the steps the next layers read (a kernel of 80 samples with stride 16
+turns one second at 8,000 Hz into 496 steps). Then pools and more Conv1D
+layers, and a global pool before **Dense**, as on features.
+
+- A **Dense** or a **Batch Norm** first is refused with `CW-C-0205` on the
+  Data Input: its quick fix adds a feature node there.
+- An LSTM, GRU or RNN straight on the waveform runs one step a sample: Compile
+  sizes its memory from the longest clip's samples, so open with a strided
+  Conv1D instead.
+- **Normalize**: **Per clip** scales each clip by its own samples' mean and
+  standard deviation, and **Same for every channel** works as on any data.
+  **Per bin** needs feature rows and is refused.
+- **Audio Augmentation**: gain and noise run on the waveform. Its frequency and
+  time masks are measured in bins and frames, so they are refused: set both
+  mask probabilities to 0, or add a feature node.
+- With **Whole clip**, each clip carries its length in samples, and the
+  Conv1D section reads each clip's own samples.
+
 ## Cut or keep the clips
 
 **Clip length** on the Data Input says which part of each recording the model
@@ -425,9 +452,10 @@ belong to the model](#the-features-belong-to-the-model).
 the first layer after the features cannot read clips of different lengths.
 See [Cut or keep the clips](#cut-or-keep-the-clips).
 
-**"Per bin is for audio features after a Spectrogram, Mel Spectrogram or
-MFCC"**: the Normalize is not after the feature node, or the data is not
-audio.
+**"Per bin is for audio"**: the graph's data is not audio. **"Per bin scales
+each feature row ..."**: the graph has no feature node, so the model reads
+the raw waveform; use **Per clip** or **Same for every channel**, or add a
+feature node.
 
 **"... comes before 'Mel Spectrogram', and a run scales the features ...
 after it"**: a **Normalize** stands between the Data Loader and the feature
