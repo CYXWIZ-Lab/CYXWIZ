@@ -4769,6 +4769,19 @@ set_target_properties(test_job_manager_updates PROPERTIES RUNTIME_OUTPUT_DIRECTO
 add_test(NAME job_manager_updates COMMAND test_job_manager_updates)
 set_tests_properties(job_manager_updates PROPERTIES TIMEOUT 30)
 
+add_executable(test_network_worker_lifecycle
+    tests/test_network_worker_lifecycle.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_network_worker_lifecycle PRIVATE cyxwiz-engine-lib cyxwiz-protocol)
+target_include_directories(test_network_worker_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_network_worker_lifecycle PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_network_worker_lifecycle PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME network_worker_lifecycle COMMAND test_network_worker_lifecycle)
+set_tests_properties(network_worker_lifecycle PROPERTIES TIMEOUT 30)
+
 add_executable(test_weight_download tests/test_weight_download.cpp)
 target_link_libraries(test_weight_download PRIVATE cyxwiz-engine-lib cyxwiz-protocol)
 target_include_directories(test_weight_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
