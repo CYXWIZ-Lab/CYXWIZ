@@ -37,7 +37,8 @@ struct HealthView {
     std::string epochs;          // "3 epochs"
 };
 
-// `layer_names`: the compiled layers' names by index (the N of "layerN").
+// `layer_names`: the compiled layers' names by index (`PutOnCompiledLayers` in
+// training_health.h gave the entries those indices).
 HealthView BuildHealthView(const TrainingHealth& health, const std::vector<std::string>& layer_names);
 
 }  // namespace cyxwiz

@@ -250,7 +250,7 @@ void FactsTable(const char* id, const std::vector<KeyValue>& rows) {
     const Tokens& t = CurrentTokens();
     // The labels' column: a fifth of the width, more when a label needs it (a
     // narrow panel cut "Sequence lengths"), at most two fifths, where it wraps.
-    const float available = ImGui::GetContentRegionAvail().x;
+    const float available = std::max(0.0f, ImGui::GetContentRegionAvail().x);
     float widest = 0.0f;
     for (const auto& row : rows)
         if (!row.value.empty()) widest = std::max(widest, ImGui::CalcTextSize(row.key.c_str()).x);
