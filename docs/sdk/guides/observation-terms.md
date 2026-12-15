@@ -57,13 +57,18 @@ Join several columns with `cyx.Tensor.cat`:
 
 ```python
 @nodes.observation_term(id="com.example.senses", name="LeanAndPush", version="1.0.0", size=2,
-                        description="An angle in half turns, and the action the copy took")
+                        description="An angle in half turns, and the copy's first action")
 class LeanAndPush:
     angle = nodes.Quantity(size=1, description="The angle, in radians")
 
     def observe(self, step):
-        return cyx.Tensor.cat([step[self.angle] * (1.0 / 3.14159265), step.action], 1)
+        first = step.action.slice(1, 0, 1)            # one column, however many motors there are
+        return cyx.Tensor.cat([step[self.angle] * (1.0 / 3.14159265), first], 1)
 ```
+
+`step.action` has one column for each number of the action. A term that takes
+all of them gives a different `size` in an environment with more motors, so
+take the columns you need.
 
 ## 2. The start of an episode
 
@@ -78,6 +83,10 @@ term remembers nothing, this needs no code from you.
 
 `step.observation` holds the environment's own numbers only, never those of a
 Python term.
+
+As with a reward, no random numbers and no memory of earlier steps: the Engine
+asks twice at the first reset and in the first step, and stops when two
+answers differ.
 
 ## 3. Try it without an environment
 
@@ -113,4 +122,5 @@ instead of **Reward**. Two are about observations only:
 | Message | Cause |
 |---|---|
 | `observe gave a Tensor of shape [4, 2]; it must give 3 numbers per copy` | The answer and `size` disagree: change one of them |
+| `The policy was trained on 10 observed values; the environment now gives 9` | The term's `size` changed since the policy was trained. Put the old code back, or train again |
 | `The task observes only Python terms` | Add one of the plugin's own terms to the Observations node |

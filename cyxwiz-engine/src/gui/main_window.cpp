@@ -111,6 +111,7 @@
 #include "plugin_permission_request.h"
 #include "data_studio/data_studio_panel.h"
 #include "dashboard/dashboard_links.h"
+#include "../plugin/interfaces/i_task_provider.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/plugin_context.h"
 #include "../plugin/registries/plugin_panel_registry.h"

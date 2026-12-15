@@ -200,6 +200,7 @@ void CheckTraining() {
               described.info.reward_terms.size() == 2 && described.info.observation_size == 6,
           "the environment with a reward and an observation of the bundle's: " + error);
     config->environment = described.info;
+    config->observation_size = static_cast<size_t>(described.info.observation_size);
     config->ppo.total_timesteps = 3 * static_cast<int64_t>(config->copies) * config->ppo.n_steps;
     config->ppo.target_return = std::numeric_limits<float>::quiet_NaN();
 

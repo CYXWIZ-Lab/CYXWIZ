@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -153,7 +154,8 @@ void CheckSplit() {
           "a value that takes a task setting is the number it comes to: " + error);
 
     // A task whose rewards are all the Engine's: the plugin is told how many it does not see
-    document.groups[1] = {Term(kUpright, "upright"), Term(kUpright, "again")};
+    document.groups[1] = {Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}}),
+                          Term(kUpright, "again", {{"angle", TaskValue::Text("pole.angle")}})};
     const auto all = rl::SplitTaskDocument(document);
     Check(all.plugin.groups[1].empty() && all.plugin.engine_terms[1] == 2, "both rewards are the Engine's own");
     Check(Has(rl::WriteTaskDocument(all.plugin), "\"engine_terms\":{\"rewards\":2}"),
@@ -481,6 +483,68 @@ void CheckObservations() {
     Check(ok, "a caller that asks for no final observations gets its steps: " + error);
 }
 
+// Three copies in one step: one goes on, one is cut by the step limit, one ends. The rows have
+// spare numbers after them, and what the Engine must not touch holds -7.
+void CheckEndsAndBounds() {
+    Install({Seen(kLean, "Lean", 2)});
+    g_answer = [](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+        for (int c = 0; c < step.copies; ++c) {
+            *out++ = step.observations[c] * 10.0f + step.actions[c];
+            *out++ = step.terminated[c] + 2.0f * step.truncated[c];
+        }
+        return true;
+    };
+    plugin::PluginEnvironmentInfo info;
+    info.observation_size = 1;
+    info.action_size = 1;
+    info.quantities = {{"pole.angle", "", "", "", 1, ""}};
+    const plugin::PluginEnvironmentInfo plugins = info;
+    std::vector<EngineTerm> terms;
+    std::string error;
+    const std::string text = Terms({}, {Term(kLean, "lean", {{"angle", TaskValue::Text("pole.angle")}})});
+    constexpr int copies = 3;
+    std::unique_ptr<rl::EngineTermRun> run;
+    if (rl::ReadEngineTerms(text, terms, error) && rl::EngineTermRun::Describe(terms, info, error))
+        run = rl::EngineTermRun::Create(terms, info, plugins, copies, error);
+    if (!run) return Check(false, "one observation of two numbers: " + error);
+    const auto read = [](float* values, float* final_values, std::string&) {
+        std::fill_n(values, copies, 0.0f);
+        if (final_values) std::fill_n(final_values, copies, 0.0f);
+        return true;
+    };
+    std::vector<float> observations(copies * 3 + 2, -7.0f), finals(copies * 3 + 2, -7.0f), rewards(copies);
+    bool ok = run->RunReset(
+        observations.data(),
+        [](float* rows, std::string&) {
+            for (int c = 0; c < copies; ++c) rows[c] = static_cast<float>(c + 1);
+            return true;
+        },
+        read, error);
+    Check(ok && observations == std::vector<float>({1, 10, 0, 2, 20, 0, 3, 30, 0, -7, -7}),
+          "a reset writes the copies' rows and nothing after them: " + error);
+    const std::vector<float> actions = {0.5f, 0.5f, 0.5f};
+    std::vector<uint8_t> terminated(copies), truncated(copies);
+    const plugin::PluginEnvironmentStepBuffers out{observations.data(), rewards.data(), terminated.data(),
+                                                   truncated.data(), finals.data()};
+    ok = run->RunStep(
+        actions.data(), out,
+        [](const plugin::PluginEnvironmentStepBuffers& plugin_out, std::string&) {
+            for (int c = 0; c < copies; ++c) plugin_out.observations[c] = static_cast<float>(c + 4);
+            plugin_out.final_observations[1] = 8.0f;
+            plugin_out.final_observations[2] = 9.0f;
+            plugin_out.truncated[1] = 1;
+            plugin_out.terminated[2] = 1;
+            std::fill_n(plugin_out.rewards, copies, 1.0f);
+            return true;
+        },
+        read, error);
+    Check(ok && observations == std::vector<float>({4, 40.5f, 0, 5, 50, 0, 6, 60, 0, -7, -7}),
+          "a copy that was cut or ended starts again, with no action and no flag: " + error);
+    Check(finals == std::vector<float>({-7, -7, -7, 8, 80.5f, 2, 9, 90.5f, 1, -7, -7}),
+          "both keep the state they ended on; the row of a copy that goes on is left alone");
+    Check(rewards == std::vector<float>({1, 1, 1}), "an observation changes no reward");
+}
+
 // What a term is shown of one step
 void CheckShown() {
     Install({Kind(kWatch, "Watch")});
@@ -566,6 +630,20 @@ void CheckRefusals() {
         seen);
     Check(error == "Observation 'lean' failed: it gave inf for copy 3 (Lean.observe in terms.cyxnode/node.py).",
           "an observation that is not finite, by its copy: " + error);
+    int asks = 0;
+    error = StepError(
+        [&asks](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+            ++asks;  // the same at the reset, as noise times an action that is still zero
+            for (int c = 0; c < step.copies; ++c) {
+                *out++ = asks <= 2 ? 0.0f : static_cast<float>(asks);
+                *out++ = 1.0f;
+            }
+            return true;
+        },
+        seen);
+    Check(Has(error, "Observation 'lean' failed: it gave two answers for the same step") && asks == 4,
+          "two answers to a step stop the run, also when a reset's were the same: " + error);
+    error = "Observation 'lean' failed: it gave inf for copy 3 (Lean.observe in terms.cyxnode/node.py).";
     const auto failed = rl::FindFailedTerm("SAC training failed: " + error);
     Check(failed.group == 0 && failed.name == "lean", "the dashboard finds the term in the message");
     Check(rl::FindFailedTerm("PPO training failed: out of memory").name.empty(), "and none in another message");
@@ -604,6 +682,18 @@ void CheckStamp() {
     const std::string changed = rl::EngineTermsCodeChange(stamped);
     Check(changed == "The Python code of 'upright' has changed since this policy was trained.", "other code is said: " + changed);
     Check(rl::StampEngineTerms("").empty(), "no terms, no stamp");
+
+    // A ghost beside the played policy: the played's rewards, the ghost's observations
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2)});
+    const rl::TaskValues angle = {{"angle", TaskValue::Text("pole.angle")}};
+    const std::string played = rl::StampEngineTerms(Terms({Term(kUpright, "upright", angle)}, {Term(kLean, "lean", angle)}));
+    const std::string ghost = Terms({Term(kUpright, "other", angle)});
+    std::string mixed = rl::MixEngineTerms(played, ghost);
+    Check(Has(mixed, "upright") && !Has(mixed, "lean") && !Has(mixed, "other") && Has(mixed, "sha256:one"),
+          "a ghost that sees no Python term gets none of the played's: " + mixed);
+    mixed = rl::MixEngineTerms("", played);
+    Check(Has(mixed, "lean") && !Has(mixed, "upright"), "and one that sees its own keeps it: " + mixed);
+    Check(rl::MixEngineTerms("", "").empty() && rl::MixEngineTerms("", ghost).empty(), "nothing of either is nothing");
 }
 
 }  // namespace
@@ -614,6 +704,7 @@ int main() {
     CheckSteps();
     CheckOnlyEngineRewards();
     CheckObservations();
+    CheckEndsAndBounds();
     CheckShown();
     CheckRefusals();
     CheckStamp();

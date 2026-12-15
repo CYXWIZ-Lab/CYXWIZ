@@ -299,6 +299,22 @@ std::string StampEngineTerms(const std::string& text) {
     return WriteText(groups, code);
 }
 
+std::string MixEngineTerms(const std::string& rewards_of, const std::string& observations_of) {
+    GroupTerms mixed, observing;
+    Json code, observing_code;
+    std::string error;
+    if (!ReadText(rewards_of, mixed, code, error) || !ReadText(observations_of, observing, observing_code, error))
+        return rewards_of;
+    mixed[kObservations] = std::move(observing[kObservations]);
+    Json stamps = Json::object();
+    for (const int g : {kObservations, kRewards}) {
+        const Json& from = g == kObservations ? observing_code : code;
+        for (const auto& term : mixed[static_cast<size_t>(g)])
+            if (const auto stamp = from.find(term.kind); stamp != from.end()) stamps[term.kind] = *stamp;
+    }
+    return mixed[kObservations].empty() && mixed[kRewards].empty() ? std::string() : WriteText(mixed, stamps);
+}
+
 std::string EngineTermsCodeChange(const std::string& text) {
     GroupTerms groups;
     Json code;
@@ -416,6 +432,7 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
         group->answers.resize(n * static_cast<size_t>(group->width));
         group->again.resize(group->answers.size());
     }
+    run->observing_.ask_twice = 2;  // at a reset the actions are zeros: not yet what a step asks
     EngineTermStep& shown = run->shown_;
     shown.copies = copies;
     shown.seconds = run->seconds_;
@@ -456,7 +473,7 @@ bool EngineTermRun::Ask(int group, std::string& error) {
     Group& asked = group == kObservations ? observing_ : rewarding_;
     if (asked.terms.empty()) return true;
     if (!AskOnce(group, asked.answers, error)) return false;
-    if (asked.asked) return true;
+    if (asked.ask_twice == 0) return true;
     if (!AskOnce(group, asked.again, error)) return false;
     const float* first = asked.answers.data();
     const float* second = asked.again.data();
@@ -470,7 +487,7 @@ bool EngineTermRun::Ask(int group, std::string& error) {
         first += numbers;
         second += numbers;
     }
-    asked.asked = true;
+    --asked.ask_twice;
     return true;
 }
 

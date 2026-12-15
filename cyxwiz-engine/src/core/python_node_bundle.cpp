@@ -240,7 +240,7 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
                 const auto size = node.find("size");
                 if (size == node.end() || !size->is_number_integer() || size->get<int64_t>() < 1 ||
                     size->get<int64_t>() > kMostNumbers) {
-                    error = where + "size must be a whole number, 1 or more: the numbers it gives per copy";
+                    error = where + "size must be a whole number from 1 to " + std::to_string(kMostNumbers) + ": the numbers it gives per copy";
                     return false;
                 }
                 read.size = size->get<int>();

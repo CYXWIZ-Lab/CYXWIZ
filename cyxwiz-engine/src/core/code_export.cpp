@@ -504,8 +504,8 @@ std::string RLEnvironmentCode(const cyxwiz::RLTrainingConfiguration& rl, const s
     std::string code;
     for (const auto& [k, v] : rl.environment_settings) {
         if (k == cyxwiz::rl::kEngineTermsSetting)  // run by the Engine, not by the environment
-            code += "# The task's Python terms run in the Engine only: this script trains without them, on\n"
-                    "# another reward than the graph's.\n";
+            code += "# The task's Python terms run in the Engine only: this script trains without them, so\n"
+                    "# what it rewards, or what its policy observes, is not all that the graph's does.\n";
         else settings += ", " + k + "=" + PyString(v);
     }
     if (!provider.empty() && provider != "cyxwiz.builtin") {

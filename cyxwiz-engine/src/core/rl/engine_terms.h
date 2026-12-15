@@ -156,6 +156,8 @@ std::string StampEngineTerms(const std::string& text);
 // One line when the code of a stamped term is no longer the code it was
 // stamped with; empty when it is (or the text was never stamped).
 std::string EngineTermsCodeChange(const std::string& text);
+// The rewards of one setting's text with the observations of another's; empty: neither has any
+std::string MixEngineTerms(const std::string& rewards_of, const std::string& observations_of);
 
 // What a run says when a term's code fails: "Reward '<name>' failed: ", then
 // where and why; lines after the first are the code's own words.
@@ -198,8 +200,9 @@ public:
     // task's order; weight x answer is added to the copy's reward and is the
     // term's column, after the plugin's. An observation term's numbers follow
     // the plugin's observation; when copies ended it is asked once more, for
-    // the first observation of their next episodes. Every term is asked twice
-    // the first time, and two answers stop the run.
+    // the first observation of their next episodes. Two answers to one
+    // question stop the run: a reward is asked twice in the first step, an
+    // observation at the first reset and in the first step.
     bool RunStep(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, const Step& step,
                  const ReadQuantities& read, std::string& error);
 
@@ -208,13 +211,13 @@ public:
 
 private:
     EngineTermRun() = default;
-    // The terms of one group: their answers, and whether they were asked before
+    // The terms of one group, their answers, and how many more times they are asked twice
     struct Group {
         std::vector<EngineTerm> terms;
         int width = 0;               // numbers per copy of all of them
         std::vector<float> answers;  // term after term, each [copies x its size]
         std::vector<float> again;
-        bool asked = false;
+        int ask_twice = 1;
     };
     bool Ask(int group, std::string& error);
     bool AskOnce(int group, std::vector<float>& answers, std::string& error);

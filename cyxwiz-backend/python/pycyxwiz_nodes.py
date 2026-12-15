@@ -352,8 +352,8 @@ def observation_term(id, name, version, size, description="", display_name=None)
             raise TypeError("@nodes.observation_term goes on a plain class, not on a Module or a Loss")
         if not callable(getattr(cls, "observe", None)):
             raise TypeError("@nodes.observation_term needs observe(self, step) on %s" % cls.__name__)
-        if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-            raise ValueError("size must be a whole number, 1 or more: the numbers observe gives per copy")
+        if isinstance(size, bool) or not isinstance(size, int) or not 1 <= size <= 1 << 20:
+            raise ValueError("size must be a whole number from 1 to 1048576: the numbers observe gives per copy")
         _attach(cls, "term", id, name, version, "", "observation", description, display_name, roles=("observation",))
         cls.__cyxwiz_node__["size"] = size
         return cls

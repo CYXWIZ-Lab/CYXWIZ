@@ -163,7 +163,7 @@ int main() {
                       "'weight' is every reward's own setting");
         for (const json& size : {json(), json(0), json("3"), json(1.5), json(5000000)})
             ExpectRefused(broken("observation-size", [&size](json& t) { t["role"] = "observation"; t["size"] = size; }),
-                          "size must be a whole number, 1 or more");
+                          "size must be a whole number from 1 to 1048576");
         ExpectRefused(Variant(work, "node-quantity", [](json& m) { m["nodes"][1]["parameters"][0]["type"] = "quantity"; }),
                       "setting 'initial_a' has the unknown type 'quantity'");
     }
