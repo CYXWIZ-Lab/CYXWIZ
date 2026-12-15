@@ -11,16 +11,35 @@
 #include "inference/local_inference_server.h"
 #include "serving/inference_server.h"
 #include "oracle/oracle_test.h"
+#include "core/execution_device_context.h"
 
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/utilities.h>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+
+namespace cyxwiz {
+// Only used with a stopped listener. Exercise the real HTTP dispatch path.
+struct LocalInferenceServerTestAccess {
+    static void Observe(LocalInferenceServer& server, SequentialModel::ForwardObserver observer) {
+        server.model_->SetForwardObserver(std::move(observer));
+    }
+    static void MakeDeviceUnavailable(LocalInferenceServer& server) {
+        auto context = std::make_unique<ExecutionDeviceContext>(*server.model_context_);
+        context->effective_device_id = -1;
+        server.model_context_ = std::move(context);
+    }
+};
+}  // namespace cyxwiz
 
 namespace {
 int checks = 0;
@@ -98,6 +117,12 @@ struct ModelFixture {
                 json{{"id", 4}, {"from_node", 5}, {"to_node", 4}}})}};
         cyxwiz::SequentialModel model;
         model.Add<cyxwiz::LinearModule>(2, 2, true);
+        auto parameters = model.GetModule(0)->GetParameters();
+        for (auto& [name, parameter] : parameters) {
+            std::fill_n(parameter.MutableData<float>(), parameter.NumElements(),
+                        name == "weight" ? 1.0f : 0.0f);
+        }
+        model.GetModule(0)->SetParameters(parameters);
         cyxwiz::ExportOptions options;
         options.format = cyxwiz::ModelFormat::CyxModel;
         options.include_graph = true;
@@ -172,6 +197,81 @@ void TestLocal(int occupied_port, const std::filesystem::path& model) {
         Check(active.Start(0), "local active destruction fixture");
     }
 }
+
+void TestServingModel(const std::filesystem::path& model) {
+    using namespace std::chrono_literals;
+    using namespace cyxwiz;
+    using json = nlohmann::json;
+    NeuralDeviceTarget expected;
+    std::string error;
+    Check(QueryArrayFireNeuralTarget(expected, error), "read test device");
+    const auto owner = std::this_thread::get_id();
+    std::atomic<int> forwards{0};
+    std::promise<void> entered, release;
+    auto first = entered.get_future();
+    auto ready = release.get_future();
+    LocalInferenceServer server;
+    Check(server.LoadModel(model.string()), "load worker device fixture");
+    LocalInferenceServerTestAccess::Observe(server, [&](size_t layer, const Module&, const Tensor&) {
+        if (layer != 0) return;
+        NeuralDeviceTarget bound, actual;
+        std::string reason;
+        const auto* context = CurrentExecutionDeviceContext();
+        if (std::this_thread::get_id() == owner || !context || !context->valid ||
+            !SameNeuralDeviceTarget(NeuralTargetOfExecutionContext(*context), expected) ||
+            !BoundNeuralRunTarget(bound) || !SameNeuralDeviceTarget(bound, expected) ||
+            !QueryArrayFireNeuralTarget(actual, reason) || !SameNeuralDeviceTarget(actual, expected)) {
+            throw std::runtime_error("HTTP worker did not run on the model device: " + reason);
+        }
+        if (++forwards == 1) {
+            entered.set_value();
+            if (ready.wait_for(5s) != std::future_status::ready)
+                throw std::runtime_error("owner did not release the inference fixture");
+        }
+    });
+    Check(server.Start(0) && HasActiveExecutionDeviceContext(), "serving holds the device guard");
+    const auto predict = [port = server.GetPort()] {
+        httplib::Client client("127.0.0.1", port);
+        client.set_connection_timeout(2);
+        client.set_read_timeout(20);
+        return client.Post("/v1/predict", R"({"input":[[2,3]]})", "application/json");
+    };
+    auto a = std::async(std::launch::async, predict);
+    Check(first.wait_for(20s) == std::future_status::ready, "first request reached forward");
+    auto b = std::async(std::launch::async, predict);
+    const bool reloaded = server.LoadModel(model.string());
+    server.UnloadModel();
+    release.set_value();
+    Check(!reloaded && !server.GetLastError().empty() && server.HasModel() &&
+          server.GetModelPath() == model.string(), "refuse model changes during a request");
+    for (auto* request : {&a, &b}) {
+        const auto result = request->get();
+        Check(result && result->status == 200, "prediction completes on the original model");
+        const auto body = json::parse(result->body);
+        Check(body.at("shape") == json::array({1, 2}) && body.at("output") == json::array({5, 5}),
+              "both requests use the fixture weights");
+    }
+    Check(forwards == 2 && server.GetRequestCount() == 2, "two verified worker forwards");
+    server.Stop();
+    Check(!HasActiveExecutionDeviceContext(), "listener releases the device guard");
+
+    LocalInferenceServerTestAccess::MakeDeviceUnavailable(server);
+    Check(server.Start(0), "start with a simulated unavailable model device");
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_connection_timeout(2);
+    client.set_read_timeout(5);
+    for (const auto* path : {"/v1/predict", "/v1/embeddings", "/v1/pair-score", "/v1/generate"}) {
+        const auto response = client.Post(path, "{}", "application/json");
+        Check(response && response->status == 503 &&
+              json::parse(response->body).at("error").at("code") == "model_device_unavailable",
+              std::string(path) + " refuses unavailable device before parsing tensor inputs");
+    }
+    Check(forwards == 2 && server.GetRequestCount() == 2, "failed activation skips model work");
+    server.Stop();
+    server.UnloadModel();
+    Check(!server.HasModel() && server.GetModelPath().empty(), "unload after stop");
+    Check(server.LoadModel(model.string()) && server.GetLastError().empty(), "reload after stop");
+}
 }  // namespace
 
 int main() {
@@ -181,6 +281,7 @@ int main() {
         TestLegacy(occupied.port);
         ModelFixture model;
         TestLocal(occupied.port, model.path);
+        TestServingModel(model.path);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-15
 related:
   - ../../concepts/model-formats.md
   - ../../tutorials/save-export-and-use.md
@@ -67,6 +67,21 @@ then its 0s) or, without one, from the token ids up to the first pad id. A
 row with a token after its padding is refused with the row. A package
 written before this has no such entry and is served as it trained, without
 lengths.
+
+## Serve a package in the Engine
+
+1. Sign in and choose **Deploy > Deploy to Server Node... > Embedded**.
+2. Choose **File**, open a `.cyxmodel` package with its graph, and select
+   **Start Server**. **Active Deployments** shows the prediction endpoint.
+3. To change the model or device, choose **Stop** under **Active Deployments**.
+   Select the device in **Preferences > Devices** if needed, then start the
+   server again with the package you want.
+
+Each inference request uses the ArrayFire backend and device on which the
+model was loaded. If a worker cannot activate that device, the request
+returns HTTP 503 with `error.code` set to `model_device_unavailable`. Stop the
+server and reload the package on an available device. A successful health
+check confirms that the server is listening. It does not run the model.
 
 ## Open a model file's graph
 

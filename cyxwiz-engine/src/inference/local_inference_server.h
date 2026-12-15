@@ -27,6 +27,7 @@ namespace cyxwiz {
 // Forward declare
 class SequentialModel;
 class Tokenizer;
+struct ExecutionDeviceContext;
 
 /**
  * LocalInferenceServer - Embedded HTTP server for model inference
@@ -52,14 +53,16 @@ public:
     LocalInferenceServer& operator=(const LocalInferenceServer&) = delete;
 
     /**
-     * Load a model from file for inference
+     * Load a model from file for inference. Call LoadModel, UnloadModel,
+     * Start and Stop on the owning thread. Stop before changing the model.
      * @param model_path Path to .cyxmodel file
      * @return true if loaded successfully
      */
     bool LoadModel(const std::string& model_path);
 
     /**
-     * Unload the current model
+     * Unload the current model. While serving, the model stays loaded and
+     * GetLastError explains why the operation was refused.
      */
     void UnloadModel();
 
@@ -117,6 +120,9 @@ public:
     std::string GetEndpointUrl() const;
 
 private:
+    friend struct LocalInferenceServerTestAccess;
+    bool PrepareModelChange();
+
     // HTTP handlers
     void HandleHealth(const httplib::Request& req, httplib::Response& res);
     void HandleModelInfo(const httplib::Request& req, httplib::Response& res);
@@ -134,6 +140,8 @@ private:
 private:
     std::unique_ptr<httplib::Server> server_;
     std::unique_ptr<std::thread> server_thread_;
+    // Published with the model before Start, immutable until Stop joins.
+    std::unique_ptr<const ExecutionDeviceContext> model_context_;
     std::unique_ptr<SequentialModel> model_;
     std::unique_ptr<Tokenizer> text_tokenizer_;
     bool has_text_vocabulary_ = false;
