@@ -62,7 +62,11 @@ inline Tensor SequenceRequestInput(std::vector<int64_t> words, std::vector<int64
 // read padded token rows' lengths and the pad id of their token ids, from the
 // .cyxmodel's input contract (ModelManifest::token_pad_id and
 // sequence_length_readers). A model saved without it (older files) is served
-// without lengths, as it trained.
+// without lengths, as it trained. The flags pair by order with the reader
+// modules of the model rebuilt from the saved graph by today's builder: a
+// contract whose count differs was written for a model built otherwise (for
+// example before Conv1D and the pools along a sequence took lengths,
+// TOFIX251 251.10b) and is refused with the reason, never paired by guess.
 struct ServedSequenceLengths {
     std::vector<size_t> reader_modules;
     std::optional<int64_t> pad_id;
@@ -85,8 +89,16 @@ inline ServedSequenceLengths ServedSequenceLengthsOf(SequentialModel& model, std
                                                      const std::vector<bool>& reader_flags) {
     ServedSequenceLengths served;
     if (!pad_id) return served;
-    served.reader_modules = LengthReaderModules(reader_flags, model.Size(),
-                                                [&model](size_t m) { return model.GetModule(m); }, "Model package");
+    const auto readers =
+        SequenceLengthReaderModules(model.Size(), [&model](size_t m) { return model.GetModule(m); });
+    if (readers.size() != reader_flags.size())
+        throw std::invalid_argument(
+            "the model package's lengths contract names " + std::to_string(reader_flags.size()) +
+            " layer(s) that take sequence lengths, but its graph builds " + std::to_string(readers.size()) +
+            ": the package was saved by an Engine that built this graph otherwise. Save the model again from "
+            "its project to serve it");
+    for (size_t k = 0; k < readers.size(); ++k)
+        if (reader_flags[k]) served.reader_modules.push_back(readers[k]);
     if (!served.reader_modules.empty()) served.pad_id = pad_id;
     return served;
 }

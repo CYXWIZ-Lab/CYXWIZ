@@ -144,6 +144,16 @@ inline std::optional<int64_t> SequenceLengthsPadId(const TrainingConfiguration& 
     return config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;
 }
 
+// The indices of the SequenceLengthReader modules among `module_count`
+// modules (`module_at(m)`), in module order.
+template <class ModuleAt>
+std::vector<size_t> SequenceLengthReaderModules(size_t module_count, ModuleAt module_at) {
+    std::vector<size_t> reader_modules;
+    for (size_t m = 0; m < module_count; ++m)
+        if (dynamic_cast<SequenceLengthReader*>(module_at(m))) reader_modules.push_back(m);
+    return reader_modules;
+}
+
 // The module indices `flags` route to among `module_count` modules
 // (`module_at(m)`): the k-th SequenceLengthReader module reads when the k-th
 // flag says so. None when the two do not pair up (a model built otherwise),
@@ -151,9 +161,7 @@ inline std::optional<int64_t> SequenceLengthsPadId(const TrainingConfiguration& 
 template <class ModuleAt>
 std::vector<size_t> LengthReaderModules(const std::vector<bool>& flags, size_t module_count, ModuleAt module_at,
                                         const char* who) {
-    std::vector<size_t> reader_modules;
-    for (size_t m = 0; m < module_count; ++m)
-        if (dynamic_cast<SequenceLengthReader*>(module_at(m))) reader_modules.push_back(m);
+    const std::vector<size_t> reader_modules = SequenceLengthReaderModules(module_count, module_at);
     std::vector<size_t> routed;
     if (reader_modules.size() == flags.size()) {
         for (size_t k = 0; k < reader_modules.size(); ++k)

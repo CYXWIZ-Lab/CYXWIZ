@@ -403,6 +403,17 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
             spdlog::error("{}", last_error_);
             return false;
         }
+        // The lengths contract pairs with the rebuilt model or the package is
+        // refused, before the server holds any of it.
+        ServedSequenceLengths new_served_lengths;
+        try {
+            new_served_lengths =
+                ServedSequenceLengthsOf(*new_model, probe.token_pad_id, probe.sequence_length_readers);
+        } catch (const std::exception& e) {
+            last_error_ = std::string("Model package refused: ") + e.what();
+            spdlog::error("{}", last_error_);
+            return false;
+        }
 
         model_ = std::move(new_model);
         text_tokenizer_ = std::move(new_tokenizer);
@@ -414,7 +425,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         has_sequence_pos_vocabulary_ = new_has_sequence_pos_vocabulary;
         has_sequence_tag_vocabulary_ = new_has_sequence_tag_vocabulary;
         sequence_batch_first_ = new_sequence_batch_first;
-        served_lengths_ = ServedSequenceLengthsOf(*model_, probe.token_pad_id, probe.sequence_length_readers);
+        served_lengths_ = std::move(new_served_lengths);
         if (served_lengths_.Active())
             spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
                          served_lengths_.reader_modules.size(), *served_lengths_.pad_id);

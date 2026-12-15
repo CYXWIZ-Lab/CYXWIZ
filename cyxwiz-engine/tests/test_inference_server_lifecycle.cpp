@@ -6,8 +6,13 @@
 #include <ws2tcpip.h>
 #endif
 
+#include "core/formats/cyxmodel_format.h"
+#include "core/graph_compiler.h"
 #include "core/graph_model.h"
+#include "core/model_builder.h"
 #include "core/model_exporter.h"
+#include "core/sequence_length_readers.h"
+#include "core/training_export_metadata.h"
 #include "inference/local_inference_server.h"
 #include "serving/inference_server.h"
 #include "oracle/oracle_test.h"
@@ -17,8 +22,15 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 #include <stdexcept>
 #include <thread>
 
@@ -172,6 +184,218 @@ void TestLocal(int occupied_port, const std::filesystem::path& model) {
         Check(active.Start(0), "local active destruction fixture");
     }
 }
+
+using json = nlohmann::json;
+
+std::vector<float> HostValues(const cyxwiz::Tensor& tensor) {
+    const float* data = tensor.ReadData<float>();
+    return std::vector<float>(data, data + tensor.NumElements());
+}
+
+// The saved model's lengths contract (the exporter writes it, the server
+// pairs it with the model it rebuilds from the saved graph). Graphs in the
+// importer's saved form: nodes by id, links by node.
+json TokenGraph(bool recurrent, const char* close_statistics) {
+    const auto node = [](int id, gui::NodeType type, const json& parameters) {
+        return json{{"id", id}, {"name", "Tokens " + std::to_string(id)},
+                    {"type", static_cast<int>(type)}, {"parameters", parameters}};
+    };
+    json nodes = json::array({
+        node(1, gui::NodeType::DataInput, {{"shape", "[8]"}, {"dataset_name", "lifecycle_tokens"}}),
+        node(2, gui::NodeType::Embedding, {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+        node(3, gui::NodeType::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}),
+        node(4, gui::NodeType::ReLU, json::object()),
+        node(5, close_statistics ? gui::NodeType::GlobalAvgPool : gui::NodeType::GlobalMaxPool,
+             close_statistics ? json{{"statistics", close_statistics}} : json::object()),
+        node(6, gui::NodeType::Dense, {{"units", "3"}}),
+        node(7, gui::NodeType::Output, {{"num_classes", "3"}}),
+        node(8, gui::NodeType::CrossEntropyLoss, json::object()),
+        node(9, gui::NodeType::Adam, {{"learning_rate", "0.001"}})});
+    std::vector<std::pair<int, int>> edges = {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {6, 8}, {9, 8}};
+    if (recurrent) {
+        nodes.push_back(node(10, gui::NodeType::LSTM,
+                             {{"input_size", "6"}, {"hidden_size", "5"}, {"return_sequences", "true"}}));
+        edges[1] = {2, 10};
+        edges.insert(edges.begin() + 2, {10, 3});
+    }
+    json links = json::array();
+    for (size_t i = 0; i < edges.size(); ++i)
+        links.push_back(json{{"id", static_cast<int>(i + 1)}, {"from_node", edges[i].first}, {"to_node", edges[i].second}});
+    return json{{"nodes", nodes}, {"links", links}};
+}
+
+// The graph as the importer compiles it, for a run on padded token rows
+// (pad id 0, as a Text Tokenizer's table gives them).
+cyxwiz::TrainingConfiguration CompiledTokenRun(const json& graph) {
+    std::vector<gui::MLNode> nodes;
+    for (const auto& n : graph["nodes"]) {
+        gui::MLNode node;
+        node.id = n["id"];
+        node.name = n["name"];
+        node.type = static_cast<gui::NodeType>(n["type"].get<int>());
+        node.parameters = n["parameters"].get<std::map<std::string, std::string>>();
+        nodes.push_back(node);
+    }
+    std::vector<gui::NodeLink> links;
+    for (const auto& l : graph["links"]) {
+        gui::NodeLink link;
+        link.id = l["id"];
+        link.from_node = l["from_node"];
+        link.to_node = l["to_node"];
+        links.push_back(link);
+    }
+    cyxwiz::TrainingConfiguration config =
+        cyxwiz::GraphCompiler{}.Compile(nodes, links, true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+    Check(config.is_valid, "the token graph compiles: " + config.error_message);
+    config.token_padding = cyxwiz::TokenPadding{0};
+    return config;
+}
+
+// A package of `model` with the given lengths contract (none: an older file).
+std::filesystem::path SaveTokenPackage(const std::filesystem::path& root, const std::string& name,
+                                       cyxwiz::SequentialModel& model, const json& graph,
+                                       cyxwiz::ExportOptions options) {
+    const auto path = root / (name + ".cyxmodel");
+    options.format = cyxwiz::ModelFormat::CyxModel;
+    options.include_graph = true;
+    options.include_training_history = false;
+    options.include_optimizer_state = false;
+    cyxwiz::ModelExporter exporter;
+    const auto exported = exporter.ExportCyxModel(model, nullptr, nullptr, graph.dump(), path.string(), options);
+    Check(exported.success, "export " + name + ": " + exported.error_message);
+    return path;
+}
+
+json Post(int port, const json& body) {
+    httplib::Client client("127.0.0.1", port);
+    client.set_connection_timeout(5);
+    client.set_read_timeout(30);
+    const auto response = client.Post("/v1/predict", body.dump(), "application/json");
+    Check(response != nullptr, "the predict request reaches the server");
+    Check(response->status == 200, "predict answers 200: " + response->body);
+    return json::parse(response->body);
+}
+
+void TestLengthsContract() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("cyxwiz-serving-lengths-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
+    std::filesystem::create_directory(root);
+
+    // Padded token rows: lengths 8, 5, 2, 1, the pad id 0 after them.
+    const std::vector<int32_t> lengths = {8, 5, 2, 1};
+    std::vector<float> ids(4 * 8, 0.0f);
+    json rows = json::array();
+    for (size_t r = 0; r < lengths.size(); ++r) {
+        json row = json::array();
+        for (size_t t = 0; t < 8; ++t) {
+            if (static_cast<int64_t>(t) < lengths[r]) ids[r * 8 + t] = static_cast<float>(1 + (r * 7 + t * 3) % 19);
+            row.push_back(ids[r * 8 + t]);
+        }
+        rows.push_back(row);
+    }
+    const cyxwiz::Tensor batch({4, 8}, ids.data());
+
+    // A text CNN on padded token rows: Conv1D and the closing max read each
+    // row's own steps. Its scores as the Engine's Run Test gives them (the
+    // batch's lengths), and as the same layers give them without the lengths.
+    const json cnn = TokenGraph(false, nullptr);
+    const auto cnn_run = CompiledTokenRun(cnn);
+    auto built = cyxwiz::BuildExecutableFromConfig(cnn_run);
+    Check(built.ok(), "the text CNN builds: " + built.error_message);
+    built.model->SetTraining(false);
+    built.model->SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({lengths.size()}, lengths.data(), cyxwiz::DataType::Int32), 8));
+    const auto run_test = HostValues(built.model->Forward(batch));
+    cyxwiz::SequentialModel& cnn_model = *built.model->AsSequentialModel();
+    const auto unmasked = HostValues(cnn_model.Forward(batch));
+    double padding_effect = 0.0;
+    for (size_t i = 0; i < run_test.size(); ++i)
+        padding_effect = (std::max)(padding_effect, std::abs(static_cast<double>(run_test[i]) - unmasked[i]));
+    Check(padding_effect > 1e-4, "the padding changes the text CNN's scores (else the check proves nothing): " +
+                                     std::to_string(padding_effect));
+
+    // Saved through the export the Studio writes: the contract is in the
+    // package and the server serves the rows as Run Test scored them.
+    const auto options = cyxwiz::TrainingExportMetadata(cnn_run);
+    const auto flags = cyxwiz::SequenceLengthReaderFlags(cnn_run);
+    Check(options.token_pad_id == std::optional<int64_t>{0} && flags == std::vector<bool>({true, true}),
+          "the run's contract: pad id 0, Conv1D and the closing max read the lengths");
+    const auto saved = SaveTokenPackage(root, "text_cnn", cnn_model, cnn, options);
+    const auto probe = cyxwiz::formats::CyxModelFormat{}.Probe(saved.string());
+    Check(probe.token_pad_id == std::optional<int64_t>{0} && probe.sequence_length_readers == flags,
+          "the saved package carries the lengths contract the run had");
+    {
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(saved.string()), "the text CNN package loads: " + server.GetLastError());
+        Check(server.Start(0), "the server starts: " + server.GetLastError());
+        const json answer = Post(server.GetPort(), json{{"input", rows}});
+        const auto served = answer.at("output").get<std::vector<float>>();
+        double worst = served.size() == run_test.size() ? 0.0 : 1e30;
+        for (size_t i = 0; i < served.size() && i < run_test.size(); ++i)
+            worst = (std::max)(worst, std::abs(static_cast<double>(served[i]) - run_test[i]));
+        std::cout << "served text CNN vs Run Test on padded rows: worst " << worst << " (the padding moves them by "
+                  << padding_effect << ")\n";
+        Check(worst <= 1e-6, "the served text CNN scores the padded rows as Run Test does: worst " +
+                                 std::to_string(worst));
+        httplib::Client client("127.0.0.1", server.GetPort());
+        const auto info = client.Get("/v1/model");
+        Check(info && info->status == 200, "the model info answers");
+        const json model_info = json::parse(info->body);
+        Check(model_info.dump().find("\"reads_token_lengths\":true") != std::string::npos,
+              "the model info says the model reads each row's length");
+        server.Stop();
+    }
+
+    // A package without the contract (every package saved before the
+    // exporter wrote it): it loads and is served without lengths.
+    {
+        const auto older = SaveTokenPackage(root, "text_cnn_older", cnn_model, cnn, cyxwiz::ExportOptions{});
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(older.string()), "a package without the contract loads: " + server.GetLastError());
+        Check(server.Start(0), "the server starts: " + server.GetLastError());
+        const auto served = Post(server.GetPort(), json{{"input", rows}}).at("output").get<std::vector<float>>();
+        double worst = served.size() == unmasked.size() ? 0.0 : 1e30;
+        for (size_t i = 0; i < served.size() && i < unmasked.size(); ++i)
+            worst = (std::max)(worst, std::abs(static_cast<double>(served[i]) - unmasked[i]));
+        Check(worst <= 1e-6, "a package without the contract is served without lengths, as before: worst " +
+                                 std::to_string(worst));
+        server.Stop();
+    }
+
+    // Contracts written for the graph built otherwise: an LSTM before the
+    // section, saved before Conv1D and the closing max took lengths (the
+    // LSTM's flag alone), and after the mean + std close took them but
+    // before Conv1D did (the LSTM's, then the close's, which the padding did
+    // not reach). Today the graph builds three reader modules: refused with
+    // the counts, and a server that held a model keeps it.
+    for (const auto& [statistics, earlier] :
+         std::vector<std::pair<const char*, std::vector<bool>>>{{nullptr, {true}}, {"mean_std", {true, false}}}) {
+        const json graph = TokenGraph(true, statistics);
+        const auto run = CompiledTokenRun(graph);
+        Check(cyxwiz::SequenceLengthReaderFlags(run) == std::vector<bool>({true, true, true}),
+              "today the LSTM, Conv1D and the close read the lengths");
+        auto rebuilt = cyxwiz::BuildExecutableFromConfig(run);
+        Check(rebuilt.ok(), "the LSTM text CNN builds: " + rebuilt.error_message);
+        cyxwiz::ExportOptions written;
+        written.token_pad_id = 0;
+        written.sequence_length_readers = earlier;
+        const auto path = SaveTokenPackage(root, statistics ? "lstm_cnn_mean_std" : "lstm_cnn_max",
+                                           *rebuilt.model->AsSequentialModel(), graph, written);
+        cyxwiz::LocalInferenceServer server;
+        Check(server.LoadModel(saved.string()), "a current package loads first");
+        Check(!server.LoadModel(path.string()), "a contract written for the graph built otherwise is refused");
+        const std::string error = server.GetLastError();
+        Check(error.find("names " + std::to_string(earlier.size()) + " layer(s)") != std::string::npos &&
+                  error.find("builds 3") != std::string::npos &&
+                  error.find("Save the model again from its project") != std::string::npos,
+              "the refusal names both counts and what to do: " + error);
+        Check(server.HasModel() && server.GetModelPath() == saved.string(),
+              "the refused package leaves the server with the model it held");
+    }
+
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+}
 }  // namespace
 
 int main() {
@@ -181,6 +405,7 @@ int main() {
         TestLegacy(occupied.port);
         ModelFixture model;
         TestLocal(occupied.port, model.path);
+        TestLengthsContract();
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {
