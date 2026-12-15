@@ -80,7 +80,12 @@ void TestEveryLayoutTrains(const Entry& entry, const fs::path& work) {
           {T::Conv2D, {{"filters", "4"}, {"kernel_size", "3"}}}, {T::ReLU, {}}, {T::Flatten, {}}, {T::Dense, kScores}}},
     };
     for (const auto& [name, layers] : models) {
-        const auto config = Compile(AudioGraph("audio_training", layers));
+        auto config = Compile(AudioGraph("audio_training", layers));
+        // Global Max Pool -> Dense is a linear model on 12 inputs: Adam at
+        // 0.02 moves each weight about 0.02 a step, and the 18 steps of 6
+        // epochs only take its loss from 2.0 to 1.3 (mean + std has 24 inputs
+        // and gets there); 20 epochs give it the steps.
+        if (layers.front().first == T::GlobalMaxPool) config.epochs = 20;
         const bool image = layers.front().first == T::Reshape;
         const std::vector<size_t> sample = image ? std::vector<size_t>{kFrames, kMels, 1} : std::vector<size_t>{kFrames, kMels};
         if (!config.is_valid || config.input_shape != sample || config.input_size != kFrames * kMels) {

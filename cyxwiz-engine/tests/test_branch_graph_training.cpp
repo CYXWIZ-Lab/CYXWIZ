@@ -1145,7 +1145,7 @@ void CheckLengthsReachEveryPool() {
         data.type = gui::NodeType::DataInput;
         data.name = "Tokens";
         data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
-        data.parameters = {{"dataset_name", "pooled_tokens"}};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", "text"}};
         gui::MLNode tokenizer = Node(2, gui::NodeType::TextTokenizer, "Tokenizer", 1, 1,
                                      {{"text_col", "text"}, {"max_length", "6"}, {"pad_value", "0"}});
         tokenizer.inputs[0].type = gui::PinType::Dataset;
@@ -1185,6 +1185,14 @@ void CheckLengthsReachEveryPool() {
                 return issue.message;
         return std::string();
     };
+    // A text Data Input, as the Engine's loaders tell the compiler.
+    cyxwiz::GraphCompilerDatasetHooks text_hooks;
+    text_hooks.is_dataset_registered = [](const std::string&) { return false; };
+    text_hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "text") return cyxwiz::PreprocessingDomain::Text;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(text_hooks);
     for (const bool cross : {true, false}) {
         const auto config = compiled(cross);
         const std::string name = cross ? "Cross Attention" : "Multi-Head Attention";
@@ -1205,6 +1213,10 @@ void CheckLengthsReachEveryPool() {
                   "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
         }
     }
+    // The test's own hooks again (main's).
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return false; };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
 }
 
 int main(int, char** argv) {
