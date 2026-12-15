@@ -8129,8 +8129,8 @@ target_link_libraries(test_oracle_resume PRIVATE duckdb cyxwiz-image-cv ${OpenCV
 # ===== Oracle: the audio DSP core against torchaudio (TOFIX251 251.1, 251.2, 251.9) =====
 # cyxwiz/audio_dsp.h (STFT, mel filterbank, dB / log, MFCC, resampling, the
 # training augmentations) and the SDK wrapper's mel path and resampling,
-# fixtures/audio_dsp_torchaudio.json, audio_resample_torchaudio.json and
-# audio_augment_torchaudio.json
+# fixtures/audio_dsp_torchaudio.json, audio_resample_torchaudio.json,
+# audio_augment_torchaudio.json and audio_deltas_torchaudio.json
 # (reference/generate_audio_dsp_fixtures.py, run from the oracle venv).
 add_executable(test_oracle_audio_dsp
     tests/oracle/test_oracle_audio_dsp.cpp
@@ -8140,7 +8140,8 @@ target_link_libraries(test_oracle_audio_dsp PRIVATE nlohmann_json::nlohmann_json
 target_compile_definitions(test_oracle_audio_dsp PRIVATE
     CYXWIZ_AUDIO_DSP_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_dsp_torchaudio.json"
     CYXWIZ_AUDIO_RESAMPLE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_resample_torchaudio.json"
-    CYXWIZ_AUDIO_AUGMENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_augment_torchaudio.json")
+    CYXWIZ_AUDIO_AUGMENT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_augment_torchaudio.json"
+    CYXWIZ_AUDIO_DELTAS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/audio_deltas_torchaudio.json")
 set_target_properties(test_oracle_audio_dsp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Benchmark: Conv2D provider vs ArrayFire/native (TOFIX140 A1b), not a ctest =====

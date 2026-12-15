@@ -4,7 +4,7 @@
 
 // Audio features on the ArrayFire device, batched over clips: the short-time
 // Fourier transform, power or magnitude spectrograms, the mel filterbank, log
-// and decibel scaling, MFCCs, band-limited resampling, and the training
+// and decibel scaling, MFCCs, delta features, band-limited resampling, and the training
 // augmentations (gain, noise at an SNR, masks). torchaudio is the oracle: every default and
 // option follows torchaudio.functional / torchaudio.transforms 2.10, and
 // test_oracle_audio_dsp checks them against its fixtures on CPU, CUDA and
@@ -162,6 +162,26 @@ CYXWIZ_API af::array MfccFromMel(const af::array& scaled_mel, int n_mfcc);
 // log_mels adds 1e-6 instead), then the DCT: (n_mfcc, frames, clips). The
 // scale must be Log or Decibel, and n_mfcc at most n_mels.
 CYXWIZ_API af::array Mfcc(const af::array& waveforms, const AudioFeatureSpec& spec);
+
+// torchaudio.functional.compute_deltas(features, win_length, mode="replicate")
+// along the frames of features (bins, frames, clips), each bin on its own:
+//   d_t = sum_{k=1..N} k (c_{t+k} - c_{t-k}) / (2 sum_{k=1..N} k^2),
+// N = (win_length - 1) / 2 (integer division, so an even win_length computes as
+// win_length - 1, as torchaudio), the first and last frame repeated past the
+// ends. win_length below 3 throws, as torchaudio refuses it. The delta-delta is
+// ComputeDeltas of the deltas. Float32 on the device: N passes, each reading two
+// shifted copies of the features (one pass per k, evaluated as it goes), so its
+// time grows with the window and its memory beside the input and output stays
+// at two copies.
+CYXWIZ_API af::array ComputeDeltas(const af::array& features, int win_length = 5);
+
+// ComputeDeltas on each clip's own first lengths[c] frames, as if the clip were
+// alone: the last frame repeated past is the clip's own last frame, never the
+// batch's padding, and the frames after lengths[c] are 0 in the result. Values
+// after a clip's length are never read (NaN or infinity there changes nothing).
+// `lengths` is an integer or float vector, one value per clip, taken as 0 to
+// frames (0: the clip's deltas are all 0).
+CYXWIZ_API af::array ComputeDeltas(const af::array& features, const af::array& lengths, int win_length = 5);
 
 // Samples after Resample: ceil(new * samples / orig) with the rates divided by
 // their greatest common divisor (torchaudio's target length); samples itself

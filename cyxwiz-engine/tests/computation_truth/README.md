@@ -270,14 +270,21 @@ then `check_oracle_fixtures.py . --update resume_pytorch.json`.
   blocks: the values at the split, at both ends and every 997th; the first
   outputs from the inputs `audio::ResampleInputLength` names alone; the device
   memory of ten minutes resampled.
+- `torchaudio.functional.compute_deltas` (`fixtures/audio_deltas_torchaudio.json`,
+  same generator), `audio::ComputeDeltas` and its delta-delta: windows 3, 4
+  (torchaudio computes it as 3), 5 and 9 on MFCCs and random values, one frame,
+  three frames under a window of nine; a batch of clips of 50, 37, 3 and 1 own
+  frames, each clip's deltas torchaudio's on the clip alone (the last frame
+  repeated is the clip's own), 0 after its frames, and the same bits with NaN or
+  infinity after them; 1e-5.
 - The settings the core refuses (win_length above n_fft, hop 0, a clip too
   short for reflect padding, n_mfcc above n_mels, dB at power 3, another DSP
   version, integer samples, a rate of 0, rates whose filter passes 2^24
-  values).
+  values, a delta window below 3).
 
 Error is the largest |actual - expected| of a case over its largest
 |expected|; each case prints it. Tolerances: STFT 1e-5, filterbank / mel / dB
-/ ln / resample 1e-4, MFCC 1e-3. `top_db` is per clip: torchaudio's rule for one clip or
+/ ln / resample 1e-4, MFCC 1e-3, deltas 1e-5. `top_db` is per clip: torchaudio's rule for one clip or
 a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
 (the fixture's `joint_3d` keeps that result, and the test shows it differs).
 

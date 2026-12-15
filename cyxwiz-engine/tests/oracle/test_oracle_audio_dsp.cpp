@@ -17,14 +17,19 @@
 // against numpy's Box-Muller, Gain against torchaudio.functional.gain,
 // AddNoise against torchaudio.functional.add_noise with lengths (and the SNR
 // it gives, measured), and MaskAlongAxis with MaskSpanOf against
-// torchaudio.functional.mask_along_axis_iid given its random numbers. Then the
-// settings the core refuses.
+// torchaudio.functional.mask_along_axis_iid given its random numbers. Then
+// delta features (fixtures/audio_deltas_torchaudio.json, same generator):
+// ComputeDeltas and its delta-delta against torchaudio.functional.compute_deltas
+// (windows 3, 4, 5, 9, one frame, fewer frames than the window), and a batch of
+// clips of different lengths, each clip's deltas equal to torchaudio's on the
+// clip alone, the values after its frames never read. Then the settings the
+// core refuses.
 //
 // Error = the largest |actual - expected| over a case divided by the largest
 // |expected| of that case; every case prints its worst. Tolerances (TOFIX251
 // D18): STFT 1e-5, filterbank / mel / dB / log / resample 1e-4, MFCC 1e-3;
 // augmentation (251.9): counter hash and uniforms exact, CounterNormal 1e-5,
-// gain 1e-6, add_noise 1e-5, masks exact.
+// gain 1e-6, add_noise 1e-5, masks exact; deltas (251.10c) 1e-5.
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -751,6 +756,74 @@ int Run() {
         }
     }
 
+    std::cout << "delta features\n";
+    {
+        std::ifstream deltas_in(CYXWIZ_AUDIO_DELTAS_FIXTURE);
+        if (!deltas_in.good()) throw std::runtime_error(std::string("cannot open ") + CYXWIZ_AUDIO_DELTAS_FIXTURE);
+        const json deltas = json::parse(deltas_in);
+        const auto features_of = [](const json& j) {  // (bins, frames, clips), the fixture's [clips, frames, bins]
+            const std::vector<float> v = Floats(j.at("features"));
+            return af::array(j.at("bins").get<dim_t>(), j.at("frames").get<dim_t>(), j.at("clips").get<dim_t>(), v.data());
+        };
+        for (const auto& c : deltas.at("cases")) {
+            const std::string name = c.at("name").get<std::string>();
+            const int window = c.at("win_length").get<int>();
+            const af::array input = features_of(deltas.at("inputs").at(c.at("input").get<std::string>()));
+            const af::array delta = audio::ComputeDeltas(input, window);
+            Compare("compute_deltas " + name, delta, c.at("delta"), 1e-5);
+            Compare("delta-delta " + name, audio::ComputeDeltas(delta, window), c.at("delta_delta"), 1e-5);
+            // Lengths that are every frame give the same bits as no lengths.
+            const af::array full = af::constant(static_cast<int>(input.dims(1)), input.dims(2), s32);
+            Expect(af::allTrue<bool>(audio::ComputeDeltas(input, full, window) == delta),
+                   name + ": lengths of every frame give the deltas without lengths, bit for bit");
+        }
+
+        // Clips of different lengths in one batch, large values after each
+        // clip's frames: torchaudio on each clip alone, 0 after its frames.
+        const json& padded = deltas.at("lengths");
+        const af::array clips_batch = features_of(padded);
+        std::vector<int> lengths = padded.at("lengths").get<std::vector<int>>();
+        const auto clips = static_cast<dim_t>(lengths.size());
+        const af::array own(clips, lengths.data());
+        // The same batch with NaN and infinity after each clip's frames.
+        af::array poisoned = clips_batch;
+        {
+            std::vector<float> host = Host(clips_batch);
+            const auto bins = batch.dims(0), frames = batch.dims(1);
+            for (dim_t clip = 0; clip < clips; ++clip)
+                for (dim_t f = lengths[static_cast<size_t>(clip)]; f < frames; ++f)
+                    for (dim_t b = 0; b < bins; ++b)
+                        host[static_cast<size_t>((clip * frames + f) * bins + b)] = (f + b) % 2 ? NAN : INFINITY;
+            poisoned = af::array(bins, frames, clips, host.data());
+        }
+        for (const auto& c : padded.at("cases")) {
+            const std::string name = c.at("name").get<std::string>();
+            const int window = c.at("win_length").get<int>();
+            const af::array delta = audio::ComputeDeltas(clips_batch, own, window);
+            const af::array delta2 = audio::ComputeDeltas(delta, own, window);
+            Compare("compute_deltas " + name + " (each clip alone)", delta, c.at("delta"), 1e-5);
+            Compare("delta-delta " + name + " (each clip alone)", delta2, c.at("delta_delta"), 1e-5);
+            const af::array from_poisoned = audio::ComputeDeltas(poisoned, own, window);
+            Expect(af::allTrue<bool>(from_poisoned == delta) && af::allTrue<bool>(audio::ComputeDeltas(from_poisoned, own, window) == delta2),
+                   name + ": NaN and infinity after each clip's frames change no bit of the deltas");
+            bool alone = true;
+            for (int clip = 0; clip < static_cast<int>(clips); ++clip) {
+                const int frames_own = lengths[static_cast<size_t>(clip)];
+                const af::array one = clips_batch(af::span, af::seq(0, frames_own - 1), clip);
+                const af::array in_batch = delta(af::span, af::seq(0, frames_own - 1), clip);
+                alone = alone && af::allTrue<bool>(audio::ComputeDeltas(one, window) == in_batch);
+            }
+            Expect(alone, name + ": each clip's deltas in the batch equal its deltas alone, bit for bit");
+        }
+        // A length of 0 gives 0; a length past the frames is every frame.
+        const int none_and_past[] = {0, 1000};
+        const af::array two = batch(af::span, af::span, af::seq(0, 1));
+        const af::array clamped = audio::ComputeDeltas(two, af::array(2, none_and_past), 5);
+        Expect(af::allTrue<bool>(clamped(af::span, af::span, 0) == 0.0f) &&
+                   af::allTrue<bool>(clamped(af::span, af::span, 1) == audio::ComputeDeltas(two(af::span, af::span, 1), 5)),
+               "ComputeDeltas: a clip of 0 frames gives 0, a length past the frames reads every frame");
+    }
+
     std::cout << "refusals\n";
     {
         const auto refused = [&](const std::string& what, const std::function<void()>& call) {
@@ -793,6 +866,11 @@ int Run() {
         refused("a mask along the clips (axis 2)", [&] {
             audio::MaskAlongAxis(af::constant(1.0f, 4, 5, 2), af::constant(0, 1, 2, s32), af::constant(1, 1, 2, s32), 2);
         });
+        refused("a delta window of 2", [&] { audio::ComputeDeltas(af::constant(1.0f, 4, 5, 2), 2); });
+        refused("delta lengths for one of two clips", [&] {
+            audio::ComputeDeltas(af::constant(1.0f, 4, 5, 2), af::constant(5, 1, s32), 5);
+        });
+        refused("deltas of integer features", [&] { audio::ComputeDeltas(af::constant(1, 4, 5, 2, s32), 5); });
         refused("mask bounds for one of two clips", [&] {
             audio::MaskAlongAxis(af::constant(1.0f, 4, 5, 2), af::constant(0, 1, 1, s32), af::constant(1, 1, 1, s32), 0);
         });

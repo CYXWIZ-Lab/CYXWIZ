@@ -53,12 +53,23 @@ Cases (fixtures/audio_augment_torchaudio.json), the training augmentations:
                    masks one after the other, a mask wider than the axis):
                    the numbers, the spans torch takes and its output
 
+Cases (fixtures/audio_deltas_torchaudio.json), delta features:
+  deltas           torchaudio.functional.compute_deltas (replicate padding)
+                   and the delta-delta (compute_deltas twice) along the frames:
+                   win_length 3, 4 (torchaudio's window 3), 5 and 9 on the MFCC
+                   of the two clips and on random values; one frame; three
+                   frames under a window of nine
+  lengths          a batch of clips of 50, 37, 3 and 1 own frames out of 50:
+                   each clip's deltas computed by torchaudio on its own frames
+                   alone, zeros after them; the batch holds large values after
+                   each clip's frames, which must never be read
+
 Run it with the oracle venv (Python 3.12, torch
 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy, scipy; see the computation_truth
 README), then record the fixtures:
 
     <venv>/Scripts/python generate_audio_dsp_fixtures.py
-    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_augment_torchaudio.json
+    py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_augment_torchaudio.json audio_deltas_torchaudio.json
 """
 
 from __future__ import annotations
@@ -84,6 +95,7 @@ DSP_OUTPUT = FIXTURES / "audio_dsp_torchaudio.json"
 RESAMPLE_OUTPUT = FIXTURES / "audio_resample_torchaudio.json"
 DECODE_OUTPUT = FIXTURES / "audio_decode_scipy.json"
 AUGMENT_OUTPUT = FIXTURES / "audio_augment_torchaudio.json"
+DELTAS_OUTPUT = FIXTURES / "audio_deltas_torchaudio.json"
 RATE = 16000
 
 
@@ -481,6 +493,62 @@ def augment_payload() -> dict[str, Any]:
     }
 
 
+def delta_pair(features: torch.Tensor, win_length: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """compute_deltas and the delta-delta (compute_deltas of the deltas) of
+    [clips, bins, frames]."""
+    delta = AF.compute_deltas(features, win_length=win_length)
+    return delta, AF.compute_deltas(delta, win_length=win_length)
+
+
+def deltas_payload() -> dict[str, Any]:
+    g = torch.Generator().manual_seed(25110)
+    small_mel = dict(n_fft=512, hop_length=160, n_mels=40, f_min=20.0, f_max=7600.0)
+    inputs = {
+        "mfcc_13": per_clip(AT.MFCC(sample_rate=RATE, n_mfcc=13, melkwargs=small_mel), BATCH),  # [2, 13, 11]
+        "random_20x50": torch.randn(2, 20, 50, generator=g, dtype=torch.float32) * 10.0,
+        "one_frame": torch.randn(1, 6, 1, generator=g, dtype=torch.float32),
+        "three_frames": torch.randn(1, 6, 3, generator=g, dtype=torch.float32),
+    }
+    cases = []
+    for name, source, win_length in [
+        ("mfcc_win3", "mfcc_13", 3), ("mfcc_win4", "mfcc_13", 4), ("mfcc_win5", "mfcc_13", 5),
+        ("mfcc_win9", "mfcc_13", 9), ("random_win5", "random_20x50", 5), ("random_win9", "random_20x50", 9),
+        ("one_frame_win5", "one_frame", 5), ("three_frames_win9", "three_frames", 9),
+    ]:
+        delta, delta2 = delta_pair(inputs[source], win_length)
+        cases.append({"name": name, "input": source, "win_length": win_length,
+                      "delta": values(engine_order(delta)), "delta_delta": values(engine_order(delta2))})
+
+    # Clips of different lengths in one batch: torchaudio on each clip's own
+    # frames alone, zeros after them. The batch's values after a clip's frames
+    # are large, so reading one shows.
+    lengths = [50, 37, 3, 1]
+    bins, frames = 8, 50
+    batch = torch.randn(len(lengths), bins, frames, generator=g, dtype=torch.float32)
+    for c, own in enumerate(lengths):
+        batch[c, :, own:] = 1.0e4 + 1.0e3 * torch.rand(bins, frames - own, generator=g)
+    length_cases = []
+    for win_length in (5, 9):
+        delta = torch.zeros_like(batch)
+        delta2 = torch.zeros_like(batch)
+        for c, own in enumerate(lengths):
+            d, dd = delta_pair(batch[c : c + 1, :, :own], win_length)
+            delta[c, :, :own] = d[0]
+            delta2[c, :, :own] = dd[0]
+        length_cases.append({"name": f"lengths_win{win_length}", "win_length": win_length,
+                             "delta": values(engine_order(delta)), "delta_delta": values(engine_order(delta2))})
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "generator": "generate_audio_dsp_fixtures.py",
+        "versions": versions(),
+        "inputs": {name: {"clips": t.shape[0], "bins": t.shape[1], "frames": t.shape[2],
+                          "features": values(engine_order(t))} for name, t in inputs.items()},
+        "cases": cases,
+        "lengths": {"clips": len(lengths), "bins": bins, "frames": frames, "lengths": lengths,
+                    "features": values(engine_order(batch)), "cases": length_cases},
+    }
+
+
 def write(path: Path, payload: dict[str, Any]) -> None:
     # One line: it is nearly all numbers (half the size of an indented file).
     path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8", newline="\n")
@@ -493,12 +561,14 @@ def main() -> None:
     parser.add_argument("--resample-output", type=Path, default=RESAMPLE_OUTPUT)
     parser.add_argument("--decode-output", type=Path, default=DECODE_OUTPUT)
     parser.add_argument("--augment-output", type=Path, default=AUGMENT_OUTPUT)
+    parser.add_argument("--deltas-output", type=Path, default=DELTAS_OUTPUT)
     args = parser.parse_args()
     torch.use_deterministic_algorithms(True)
     write(args.dsp_output, dsp_payload())
     write(args.resample_output, resample_payload())
     write(args.decode_output, decode_payload())
     write(args.augment_output, augment_payload())
+    write(args.deltas_output, deltas_payload())
 
 
 if __name__ == "__main__":

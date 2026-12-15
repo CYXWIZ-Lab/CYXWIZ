@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 71,
+  "covered": 72,
   "gap": 27,
   "partial": 66
  },
@@ -3142,6 +3142,32 @@
      "fixture": "audio_augment_torchaudio.json",
      "cases": [
       "add_noise"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
+   "component": "audio::ComputeDeltas",
+   "kind": "dsp",
+   "header": "cyxwiz-backend/include/cyxwiz/audio_dsp.h",
+   "status": "covered",
+   "checks": "torchaudio.functional.compute_deltas (replicate padding) and the delta-delta (compute_deltas twice): windows 3, 4 (torchaudio's window 3), 5 and 9 on MFCCs and on random values, one frame, three frames under a window of nine; a batch of clips of 50, 37, 3 and 1 own frames, each clip's deltas torchaudio's on the clip alone and bit for bit the clip's ComputeDeltas alone, 0 after its frames, NaN and infinity after its frames never read; lengths of every frame give the deltas without lengths bit for bit; a length of 0 gives 0; a window of 2, lengths of the wrong count and integer features refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_deltas_torchaudio.json",
+     "cases": [
+      "cases/mfcc_win3",
+      "cases/mfcc_win4",
+      "cases/mfcc_win5",
+      "cases/mfcc_win9",
+      "cases/random_win5",
+      "cases/random_win9",
+      "cases/one_frame_win5",
+      "cases/three_frames_win9",
+      "lengths/cases/lengths_win5",
+      "lengths/cases/lengths_win9"
      ]
     }
    ],

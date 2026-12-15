@@ -534,6 +534,66 @@ af::array AddNoise(const af::array& waveforms, const af::array& noise, const af:
     return out;
 }
 
+namespace {
+
+// ComputeDeltas over each clip's first own[c] frames; `own` (1, clips) s32,
+// already 0 .. frames.
+af::array DeltasOver(const af::array& features, const af::array& own, int win_length) {
+    if (win_length < 3)
+        Refuse("the delta window must be 3 frames or more, not " + std::to_string(win_length));
+    const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
+    const int n = (win_length - 1) / 2;
+    // twice the sum of k^2, k = 1 .. n: exact in float32 for every window an int holds
+    const double denominator = static_cast<double>(n) * (n + 1) * (2.0 * n + 1) / 3.0;
+    const af::dim4 grid(frames, clips);
+    const af::array at = af::range(grid, 0, s32);
+    const af::array last = af::tile(af::max(own - 1, 0), static_cast<unsigned>(frames));  // (frames, clips)
+    const af::array column = af::range(grid, 1, s32) * static_cast<int>(frames);
+    // (bins, frames x clips): one column per frame of every clip, read along
+    // dimension 1 by af::lookup (not by an indexed array: ArrayFire 3.10.0
+    // misreads those on OpenCL).
+    const af::array columns = af::moddims(features.as(f32), bins, frames * clips);
+    af::array sum = af::constant(0.0f, bins, frames * clips, f32);
+    for (int k = 1; k <= n; ++k) {
+        // The frames k after and k before, held inside the clip's own frames
+        // (replicate padding at its own ends; past them nothing is read).
+        const af::array later = af::min(at + k, last) + column;
+        const af::array earlier = af::max(af::min(at - k, last), 0) + column;
+        sum += static_cast<float>(k) *
+               (af::lookup(columns, af::flat(later), 1) - af::lookup(columns, af::flat(earlier), 1));
+        sum.eval();
+    }
+    const af::array deltas = af::moddims(sum, bins, frames, clips) / static_cast<float>(denominator);
+    const af::array own_frame =
+        af::range(af::dim4(bins, frames, clips), 1, s32) <
+        af::tile(af::moddims(own, 1, 1, clips), static_cast<unsigned>(bins), static_cast<unsigned>(frames));
+    af::array out = af::select(own_frame, deltas, 0.0);
+    out.eval();
+    return out;
+}
+
+void RequireFeatures(const af::array& features) {
+    if (features.isempty()) Refuse("the features for deltas are empty");
+    if (!features.isfloating() || features.iscomplex()) Refuse("deltas need real floating-point features");
+    if (features.dims(3) != 1) Refuse("the features must be (bins, frames, clips)");
+}
+
+}  // namespace
+
+af::array ComputeDeltas(const af::array& features, int win_length) {
+    RequireFeatures(features);
+    return DeltasOver(features, af::constant(static_cast<int>(features.dims(1)), 1, features.dims(2), s32), win_length);
+}
+
+af::array ComputeDeltas(const af::array& features, const af::array& lengths, int win_length) {
+    RequireFeatures(features);
+    const dim_t clips = features.dims(2);
+    if (lengths.elements() != clips || lengths.iscomplex())
+        Refuse("deltas need one length for each of the " + std::to_string(clips) + " clips");
+    const af::array own = af::min(af::max(af::moddims(lengths, 1, clips).as(s32), 0), static_cast<int>(features.dims(1)));
+    return DeltasOver(features, own, win_length);
+}
+
 MaskSpan MaskSpanOf(float u_width, float u_start, int mask_param, int64_t size) {
     // float32 throughout, as torch.rand's values are.
     const float width = u_width * static_cast<float>(mask_param);
