@@ -360,6 +360,11 @@
    "generator": "reference/generate_sequence_pool_fixtures.py",
    "generator_sha256": "47551ba1919ac876d9d96911a8c5d8ddd1ec96cfe50f19f08ee6259436f65187"
   },
+  "sequence_window_pytorch.json": {
+   "fixture_sha256": "7ab032de96a54addc8b5b9a0dd8e5a9f4e2a7ea06bcf9b333ed4f7166365e02e",
+   "generator": "reference/generate_sequence_window_fixtures.py",
+   "generator_sha256": "9ab159ce5bf3a36205a93c8d8786930d23d4cf9dc78ff4f500084e698221ba2a"
+  },
   "signal_scipy.json": {
    "fixture_sha256": "31e9e202168a7bce8d864143aaa88344b68f3838ed3c2d6debadc3f09ad44a7c",
    "generator": "reference/generate_signal_fixtures.py",

@@ -6356,6 +6356,44 @@ set_target_properties(test_computation_truth_sequence_pool PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
+# Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
+# section's closing SequencePoolModule on padded [L,C,N] batches, against
+# PyTorch's conv1d / max_pool1d / avg_pool1d on each row alone
+# (reference/generate_sequence_window_fixtures.py).
+set(CYXWIZ_SEQUENCE_WINDOW_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/sequence_window_pytorch.json"
+)
+add_executable(test_computation_truth_sequence_windows
+    tests/computation_truth/test_computation_truth_sequence_windows.cpp
+)
+target_include_directories(test_computation_truth_sequence_windows PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_sequence_windows PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_sequence_windows PRIVATE
+    CYXWIZ_SEQUENCE_WINDOW_FIXTURE="${CYXWIZ_SEQUENCE_WINDOW_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_sequence_windows_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_windows>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_SEQUENCE_WINDOW_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_sequence_windows>/computation_truth_fixtures/sequence_window_pytorch.json"
+    SOURCES "${CYXWIZ_SEQUENCE_WINDOW_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_sequence_windows copy_test_computation_truth_sequence_windows_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_sequence_windows PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_sequence_windows PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: LSTM / GRU modules against PyTorch (TOFIX140 recurrent on the device) =====
 set(CYXWIZ_RECURRENT_PYTORCH_FIXTURE
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/recurrent_pytorch.json"
@@ -9225,6 +9263,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_recurrent_dropout
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
+    test_computation_truth_sequence_windows
     test_computation_truth_roc_pr
     test_computation_truth_signal
     test_computation_truth_spatial_layers

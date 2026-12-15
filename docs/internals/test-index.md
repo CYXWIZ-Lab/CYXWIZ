@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 452 | 313 |
+| Engine tests | 453 | 314 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -70,6 +70,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_roc_pr` | ROC and precision-recall curves (ModelEvaluation, on the ArrayFire device) against scikit-learn. | yes |
 | `test_computation_truth_sac` | Stable-Baselines3 2.7. | yes |
 | `test_computation_truth_sequence_pool` | Pooling over time that reads each row's length. | yes |
+| `test_computation_truth_sequence_windows` | The Conv1D section's windows reading each row's length. | yes |
 | `test_computation_truth_signal` | cyxwiz::SignalProcessing against numpy.fft, scipy.signal and PyWavelets: fixtures/signal_scipy.json from reference/generate_signal_fixtures.py. | yes |
 | `test_computation_truth_spatial_layers` | *No description in the source yet.* | yes |
 | `test_computation_truth_statistical_tests` | cyxwiz::StatisticalTests against scipy and statsmodels. | yes |

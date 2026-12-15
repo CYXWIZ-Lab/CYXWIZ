@@ -4,7 +4,7 @@
  "counts": {
   "covered": 71,
   "gap": 27,
-  "partial": 62
+  "partial": 66
  },
  "components": [
   {
@@ -261,6 +261,52 @@
    "gap": ""
   },
   {
+   "component": "AvgPool1DLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
+   "status": "partial",
+   "checks": "through AvgPool1DModule (which wraps it): vs F.avg_pool1d (float64, ceil_mode off, count_include_pad on): output and input gradient, 5 cases, padding counted in the average; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/avg_k3_s2_p1",
+      "cases/avg_k2_s1_p0",
+      "cases/avg_k4_s3_p2",
+      "cases/avg_k3_s2_p1_padded",
+      "cases/avg_k4_s3_p2_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  {
+   "component": "AvgPool1DModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "vs F.avg_pool1d (float64, ceil_mode off, count_include_pad on): output and input gradient, 5 cases, padding counted in the average; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/avg_k3_s2_p1",
+      "cases/avg_k2_s1_p0",
+      "cases/avg_k4_s3_p2",
+      "cases/avg_k3_s2_p1_padded",
+      "cases/avg_k4_s3_p2_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  {
    "component": "AvgPool2DLayer",
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
@@ -457,7 +503,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/convolution.h",
    "status": "partial",
-   "checks": "through Conv1DModule (which wraps it): forward, input gradient, parameter gradients (4 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through Conv1DModule (which wraps it): forward, input gradient, parameter gradients (4 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); through Conv1DModule: dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -468,6 +514,23 @@
       "cases/conv1d_text_64",
       "cases/conv1d_dilated_pad_over_k"
      ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/conv_d2",
+      "cases/conv_g2_s2",
+      "cases/conv_depthwise_d2",
+      "cases/conv_depthwise_m2_nobias",
+      "cases/conv_s3_d3",
+      "cases/conv_d2_padded",
+      "cases/conv_g2_s2_padded",
+      "cases/conv_depthwise_padded",
+      "cases/conv_short_row",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
     }
    ],
    "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch"
@@ -477,7 +540,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "partial",
-   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients)",
+   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -496,6 +559,23 @@
       "cases/rows_flatten",
       "cases/embedding_global_avg_pool",
       "cases/embedding_global_max_pool"
+     ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/conv_d2",
+      "cases/conv_g2_s2",
+      "cases/conv_depthwise_d2",
+      "cases/conv_depthwise_m2_nobias",
+      "cases/conv_s3_d3",
+      "cases/conv_d2_padded",
+      "cases/conv_g2_s2_padded",
+      "cases/conv_depthwise_padded",
+      "cases/conv_short_row",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
      ]
     }
    ],
@@ -1711,6 +1791,58 @@
    "gap": ""
   },
   {
+   "component": "MaxPool1DLayer",
+   "kind": "layer",
+   "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
+   "status": "partial",
+   "checks": "through MaxPool1DModule (which wraps it): vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/max_k2_s2",
+      "cases/max_k3_s2_p1",
+      "cases/max_k4_s1_p2",
+      "cases/max_ties_k3_s1_p1",
+      "cases/max_nan_k3_s1_p1",
+      "cases/max_k3_s2_p1_padded",
+      "cases/max_k4_s1_p2_padded",
+      "cases/max_ties_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  {
+   "component": "MaxPool1DModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/max_k2_s2",
+      "cases/max_k3_s2_p1",
+      "cases/max_k4_s1_p2",
+      "cases/max_ties_k3_s1_p1",
+      "cases/max_nan_k3_s1_p1",
+      "cases/max_k3_s2_p1_padded",
+      "cases/max_k4_s1_p2_padded",
+      "cases/max_ties_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  {
    "component": "MaxPool2DLayer",
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
@@ -2431,7 +2563,7 @@
    "kind": "layer",
    "header": "cyxwiz-backend/include/cyxwiz/layers/pooling.h",
    "status": "covered",
-   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 17 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), tie cases (the gradient to the first step holding the maximum, torch.max(dim), found by the layer itself on every backend: three equal maxima not at step 0, real steps equal to the padding's value); NaN among the real steps (torch's NaN, the max's gradient at the first NaN step; a NaN pad never read); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 17 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), tie cases (the gradient to the first step holding the maximum, torch.max(dim), found by the layer itself on every backend: three equal maxima not at step 0, real steps equal to the padding's value); NaN among the real steps (torch's NaN, the max's gradient at the first NaN step; a NaN pad never read); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_pool",
@@ -2455,6 +2587,14 @@
       "cases/mean_nan",
       "cases/mean_std_nan"
      ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
     }
    ],
    "gap": ""
@@ -2464,7 +2604,7 @@
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
    "status": "covered",
-   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths)",
+   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
    "evidence": [
     {
      "test": "test_computation_truth_sequence_pool",
@@ -2487,6 +2627,14 @@
       "cases/max_nan",
       "cases/mean_nan",
       "cases/mean_std_nan"
+     ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
      ]
     }
    ],
