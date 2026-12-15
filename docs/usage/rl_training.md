@@ -258,7 +258,8 @@ Before its first step a run plans where each of its parts computes (its
 placement plan, as a model graph's run has one) and compares the plan with
 the path expected on the device. **Run details > Expected path** on the RL
 Training Dashboard shows the result in one line, and follows the run: what
-was expected, what was planned and what ran. See
+was expected, what was planned and what ran (or, when the run moved off
+the device you chose, why it moved and what to do). See
 [The expected compute path and Strict + path](../concepts/expected-compute-path.md).
 
 The policy also decides what happens when a GPU provider's kernel fails

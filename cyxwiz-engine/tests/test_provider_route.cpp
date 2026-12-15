@@ -955,18 +955,126 @@ void TestStrictPathPlan() {
         auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility);
         context.effective_backend = "arrayfire_cpu";
         context.selection_fallback_applied = true;
-        context.error = "device check failed";
+        context.selection_fallback_cause = cyxwiz::SelectionFallbackCause::NotVerified;
+        context.selection_fallback_reason = "This route has no retained qualification evidence";
+        context.error = "Requested selection failed at stage=execution_validation error=0 (This route has no retained "
+                        "qualification evidence); ArrayFire CPU preflight succeeded";
         plan = cyxwiz::BuildExecutionPlacementPlan(config, context);
         entry = LstmEntry(plan);
         Check(entry && entry->expected_path == "cyxwiz.nvidia-cublas-cell" && entry->planned_path == "arrayfire" &&
                   entry->path_reason == "backend_unavailable" &&
-                  entry->path_detail ==
-                      "The chosen device failed its check and the run recovered on the CPU (device check failed).",
+                  entry->path_detail == "The run moved from CUDA to the CPU.",
               "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
                   (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
-        const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
+        auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
         Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 2,
               "its record is judged against cuda and says it ran on the cpu");
+        // Its line is about the device, with what to do, and lists no part:
+        // every part is where it is because of the device
+        std::string line = cyxwiz::ComputePathRecordLine(record);
+        Check(line == "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in "
+                      "Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected "
+                      "on CUDA.",
+              "a run that moved to the CPU says why and what to do: " + line);
+        Check(!Contains(line, "expected the") && !Contains(line, "stage=") && !Contains(line, "error=") &&
+                  !Contains(line, "retained qualification"),
+              "no part by part list and no selection error text in it: " + line);
+        Check(cyxwiz::ComputePathRecordJson(record).value("device_fallback", std::string()) == record.device_fallback &&
+                  !record.device_fallback.empty(),
+              "the record keeps the sentence as data");
+        // Each cause has its own words; none carries a stage name or a code
+        const auto words = [&context](cyxwiz::SelectionFallbackCause cause, const std::string& reason) {
+            context.selection_fallback_cause = cause;
+            context.selection_fallback_reason = reason;
+            return cyxwiz::SelectionFallbackWords(context);
+        };
+        const std::string head = "The run was set for CUDA and ran on the CPU: ";
+        std::string said = words(cyxwiz::SelectionFallbackCause::VerificationNotValid, "Evidence is for another driver");
+        Check(said == head + "CUDA has no valid verification on this PC. Preferences > Devices shows why; verify it "
+                             "again there.",
+              "a verification that failed or is for another driver or runtime: " + said);
+        // The model cannot run there: the reason is the sentence, with its own remedy, and nothing about verifying
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported,
+                     "Conv2D cannot run on ArrayFire CUDA here. Install the CUDA GPU pack");
+        Check(said == head + "Conv2D cannot run on ArrayFire CUDA here. Install the CUDA GPU pack." &&
+                  !Contains(said, "erif"),
+              "a model the picked device cannot run says the model's reason: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported, "");
+        Check(said == head + "this model cannot run on CUDA here.", "and has words without a reason: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DeviceNotFound, "Requested route is not present in the current inventory");
+        // The selection's own message is two sentences with a backend code: it is not quoted
+        Check(said == head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                             "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and "
+                             "choose the device again.",
+              "a saved device that is not on this PC: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "out of device memory");
+        Check(said == head + "CUDA did not start (out of device memory). Verify it again in Preferences > Devices to "
+                             "see what is wrong.",
+              "a verified device that did not start: " + said);
+        // ArrayFire's error words end with a full stop or a space
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "Failed to load dynamic library. ");
+        Check(Contains(said, "CUDA did not start (Failed to load dynamic library). Verify"),
+              "a reason's own full stop and spaces stay out of the brackets: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, " . ");
+        Check(Contains(said, "CUDA did not start. Verify"), "a reason of nothing but those leaves no brackets: " + said);
+        // The model's real reason has its own colon and remedy, and reads as one sentence after the head
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported,
+                     "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install the CUDA "
+                     "GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than the CPU)");
+        Check(said == head + "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install "
+                             "the CUDA GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices "
+                             "(faster than the CPU).",
+              "the model's reason as the Engine words it: " + said);
+        for (const auto cause :
+             {cyxwiz::SelectionFallbackCause::NotVerified, cyxwiz::SelectionFallbackCause::VerificationNotValid,
+              cyxwiz::SelectionFallbackCause::ModelUnsupported, cyxwiz::SelectionFallbackCause::DeviceNotFound,
+              cyxwiz::SelectionFallbackCause::DidNotStart}) {
+            said = words(cause, "its reason");
+            Check(!Contains(said, "stage=") && !Contains(said, "error=") && !Contains(said, "preflight"),
+                  "no stage name or code in the words of a cause: " + said);
+        }
+        // A context that names no cause has the selection's own words
+        said = words(cyxwiz::SelectionFallbackCause::None, "");
+        Check(Contains(said, head + "CUDA could not be used (Requested selection failed at stage=execution_validation"),
+              "a fallback without a cause keeps the selection's words: " + said);
+        // The record's line follows the cause
+        context.selection_fallback_cause = cyxwiz::SelectionFallbackCause::DidNotStart;
+        context.selection_fallback_reason = "out of device memory";
+        record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {}, context, true);
+        line = cyxwiz::ComputePathRecordLine(record);
+        Check(Contains(line, head + "CUDA did not start (out of device memory). Verify it again in Preferences > "
+                                    "Devices to see what is wrong. 2 of its 2 provider parts are off"),
+              "the record's line follows it: " + line);
+        // One provider part, and none: the count agrees in number, and is left out when nothing is off
+        {
+            cyxwiz::ComputePathRecord one;
+            one.requested_device = "cuda:0";
+            one.device_fallback = "It moved.";
+            cyxwiz::ComputePathRecordRow row;
+            row.what = "LSTM";
+            row.expected = "cyxwiz.nvidia-cublas-cell";
+            row.ran = "arrayfire";
+            row.deviation = true;
+            one.rows.push_back(row);
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved. 1 of its 1 provider part is off the path expected on CUDA.",
+                  "one provider part off: " + cyxwiz::ComputePathRecordLine(one));
+            one.rows.front().deviation = false;
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved.",
+                  "no part off its path: the sentence alone: " + cyxwiz::ComputePathRecordLine(one));
+        }
+        // A fallback within one backend (another device of it) does not read as "from the CPU to the CPU"
+        {
+            auto same = DeviceContext("arrayfire_cpu", ExecutionPolicy::Compatibility);
+            same.selection_fallback_applied = true;
+            same.selection_fallback_cause = cyxwiz::SelectionFallbackCause::DeviceNotFound;
+            const std::string text = cyxwiz::SelectionFallbackWords(same);
+            Check(text.rfind("The run is not on the device that was picked: the device chosen in Preferences", 0) == 0 &&
+                      cyxwiz::SelectionFallbackPartWords(same) == "The run is not on the device that was picked.",
+                  "another device of the same backend: " + text);
+        }
+        // A run on the device that was picked has no such sentence
+        Check(cyxwiz::SelectionFallbackWords(DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility)).empty(),
+              "no fallback, no words");
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
 }

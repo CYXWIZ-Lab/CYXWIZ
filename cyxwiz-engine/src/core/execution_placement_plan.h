@@ -330,6 +330,75 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
     }
 }
 
+namespace placement_detail {
+
+inline std::string PickedDevice(const ExecutionDeviceContext& context) {
+    return context.requested_backend.empty() ? std::string("the picked device")
+                                             : rl_device::BackendPhrase(context.requested_backend);
+}
+
+// " (reason)" or nothing; a reason's own closing full stop and spaces are
+// dropped (ArrayFire's error words end with either)
+inline std::string Bracketed(std::string reason) {
+    while (!reason.empty() && (reason.back() == '.' || reason.back() == ' ' || reason.back() == '\n' || reason.back() == '\r'))
+        reason.pop_back();
+    return reason.empty() ? std::string() : " (" + reason + ")";
+}
+
+}  // namespace placement_detail
+
+// Why a run is not on the device that was picked, in a person's words and
+// with what to do. The cause is the one recorded where the fallback was
+// decided (the device is not on this PC, the model cannot run on it, it has
+// no verification, its verification does not hold, it did not start). Empty
+// when the run is on the picked device.
+//   "The run was set for CUDA and ran on the CPU: CUDA is not verified on this
+//    PC. Verify it in Preferences > Devices to train on it."
+inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context) {
+    if (!context.selection_fallback_applied) return {};
+    using placement_detail::Bracketed;
+    const std::string picked = placement_detail::PickedDevice(context);
+    const std::string& reason = context.selection_fallback_reason;
+    // The same backend both times (another device of it) would read as no move at all
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    const std::string head = picked == ran_on ? std::string("The run is not on the device that was picked: ")
+                                              : "The run was set for " + picked + " and ran on " + ran_on + ": ";
+    switch (context.selection_fallback_cause) {
+        case SelectionFallbackCause::NotVerified:
+            return head + picked + " is not verified on this PC. Verify it in Preferences > Devices to train on it.";
+        case SelectionFallbackCause::VerificationNotValid:
+            return head + picked +
+                   " has no valid verification on this PC. Preferences > Devices shows why; verify it again there.";
+        case SelectionFallbackCause::ModelUnsupported:
+            // The reason is a sentence of its own and carries its remedy
+            if (!reason.empty()) return head + reason + (reason.back() == '.' ? "" : ".");
+            return head + "this model cannot run on " + picked + " here.";
+        case SelectionFallbackCause::DeviceNotFound:
+            // Not found, or not told apart from another: the selection's own
+            // message names both and is two sentences, so it is not quoted
+            return head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                          "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and choose "
+                          "the device again.";
+        case SelectionFallbackCause::DidNotStart:
+            return head + picked + " did not start" + Bracketed(reason) +
+                   ". Verify it again in Preferences > Devices to see what is wrong.";
+        case SelectionFallbackCause::None:
+            break;
+    }
+    // A context that names no cause has only the selection's own words
+    return head + picked + " could not be used" + Bracketed(context.error) + ".";
+}
+
+// The same fact for one part of the run, without the cause (the record's line
+// carries it once): "The run moved from CUDA to the CPU."
+inline std::string SelectionFallbackPartWords(const ExecutionDeviceContext& context) {
+    if (!context.selection_fallback_applied) return {};
+    const std::string picked = placement_detail::PickedDevice(context);
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    if (picked == ran_on) return "The run is not on the device that was picked.";
+    return "The run moved from " + picked + " to " + ran_on + ".";
+}
+
 // A plan's last step, for every kind of run: where a run recovered on another
 // device than it was asked for, that is why its parts are off their expected
 // path; each entry gets the device identities; the Strict + path blockers are
@@ -341,9 +410,7 @@ inline void FinishExecutionPlacementPlan(ExecutionPlacementPlan& plan, const Exe
         if (context.selection_fallback_applied && !placement.planned_path.empty() &&
             placement.planned_path != placement.expected_path) {
             placement.path_reason = BackendFallbackReasonName(BackendFallbackReason::BackendUnavailable);
-            placement.path_detail = "The chosen device failed its check and the run recovered on " +
-                                    rl_device::BackendPhrase(context.effective_backend) +
-                                    (context.error.empty() ? std::string(".") : " (" + context.error + ").");
+            placement.path_detail = SelectionFallbackPartWords(context);
         }
         placement.physical_device = context.physical_fingerprint;
         if (placement.runtime_device.empty()) placement.runtime_device = runtime_device;
