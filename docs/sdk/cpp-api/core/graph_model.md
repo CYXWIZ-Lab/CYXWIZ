@@ -820,6 +820,11 @@ Node types for ML model building.
 - `TaskEnds`: what ends an episode
 - `TaskStart`: how an episode starts
 - `TaskActions`: how the policy's actions reach the motors
+
+**Appended 1-D pools**
+
+- `MaxPool1D`: torch MaxPool1d inside a Conv1D section
+- `AvgPool1D`: torch AvgPool1d inside a Conv1D section
 - `Unknown`: Special sentinel value.
 
 ## PinType

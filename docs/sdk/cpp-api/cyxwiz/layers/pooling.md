@@ -63,6 +63,36 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 
+## MaxPool1DLayer
+
+`class cyxwiz::MaxPool1DLayer : public cyxwiz::Layer`
+
+torch.nn.MaxPool1d(pool_size, stride, padding) on [L, C, N] (the batch last; ceil_mode False, dilation 1): L_out = floor((L + 2 padding - pool_size) / stride) + 1; padding at most half the pool size. Each window keeps its largest value; the window's step that takes the gradient is chosen by torch's rule, by construction (the same on every backend): the first real step whose value is greater than every earlier one's, or NaN (so a tie goes to the earliest step, a NaN to the last NaN). With lengths (SetSequenceLengths, for the next Forward and its Backward) row b reads its steps 0 .. lengths[b] - 1 only: the padded steps are never read, as torch's padding is not; its output steps from SequenceLengthAfterWindow(lengths[b]) on are 0 and no gradient flows from or to a padded step, so the row gives at its own steps what it gives alone. Overlapping windows add their gradients.
+
+- `MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0)`: stride -1: the pool size.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>&) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequenceWindow Window() const`
+
+## AvgPool1DLayer
+
+`class cyxwiz::AvgPool1DLayer : public cyxwiz::Layer`
+
+torch.nn.AvgPool1d(pool_size, stride, padding) on [L, C, N] (ceil_mode False, count_include_pad True): the window's sum over its steps inside the sequence, divided by pool_size (the zero padding counts). With lengths, as MaxPool1DLayer: a padded step is read as 0 (the clip alone has zero padding there), the output steps after a row's own are 0, no gradient flows from or to a padded step.
+
+- `AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>&) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequenceWindow Window() const`
+
 ## GlobalAvgPool2DLayer
 
 `class cyxwiz::GlobalAvgPool2DLayer : public cyxwiz::Layer`

@@ -178,13 +178,13 @@ Modules are the objects owned by SequentialModel. They provide the stable runtim
 
 ## Conv1DModule
 
-`class cyxwiz::Conv1DModule : public cyxwiz::Module`
+`class cyxwiz::Conv1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
 
-SequentialModel ownership adapter for the legacy Conv1D primitive.
+SequentialModel adapter for Conv1DLayer ([L,C,N] -> [L_out,F,N], torch Conv1d with dilation and groups).
 
-Preserves the existing `[L,C,N]` Tensor contract and native formulas. The node remains blocked in Studio until it has an ArrayFire-first execution path and the full Part F numerical, residency, and training evidence.
+Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model gives the lengths of its input's steps, and SetLengthWindows names the 1-D windows (the convolutions and pools) between that input and this module, so the module reads each row's own steps after them (SequenceLengthsAfterWindows).
 
-- `Conv1DModule(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true)`
+- `Conv1DModule(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true, int groups = 1)`
 
 - `Tensor Forward(const Tensor& input) override`: Forward pass.
 
@@ -221,6 +221,10 @@ Preserves the existing `[L,C,N]` Tensor contract and native formulas. The node r
 - `std::string GetName() const override`: Get module name for debugging.
 
 - `size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements the module's backward pass holds at once while it runs (a convolution's unfolded input columns and their gradient), per sample; freed when it returns, so only the largest over the model counts. 0 when it needs no more than its gradients.
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows between the model's input and this module, in order.
 
 - `LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const`: Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one sample's input and output shapes.
 
@@ -528,6 +532,64 @@ Studio remains blocked until the current ArrayFire/native fallback path has comp
 
 - `std::string GetName() const override`: Get module name for debugging.
 
+## MaxPool1DModule
+
+`class cyxwiz::MaxPool1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+
+Parameter-free SequentialModel adapters for MaxPool1DLayer and AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d). They read a padded batch's lengths as Conv1DModule does: the lengths of the model's input steps, through the windows SetLengthWindows names.
+
+- `MaxPool1DModule(int pool_size, int stride = -1, int padding = 0)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`
+
+## AvgPool1DModule
+
+`class cyxwiz::AvgPool1DModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+
+- `AvgPool1DModule(int pool_size, int stride = -1, int padding = 0)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`
+
 ## GlobalAvgPool2DModule
 
 `class cyxwiz::GlobalAvgPool2DModule : public cyxwiz::Module`
@@ -605,6 +667,8 @@ Parameter-free SequentialModel adapter for SequencePoolLayer: pools a sequence o
   Returns: Gradient w.r.t input
 
 - `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The 1-D windows (convolutions, pools) between the model's input and this module, in order: it pools each row's steps after them (time first, closing a Conv1D section).
 
 - `std::string GetName() const override`: Get module name for debugging.
 
