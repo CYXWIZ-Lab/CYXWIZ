@@ -288,6 +288,16 @@ void TestWhatItDoes() {
     frames.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Head;
     Check(Has(value(view::WhatItDoes(pool, &frames), "Sequence lengths"), "Not needed: every row has the same steps"),
           "clips of one length: the lengths are not needed");
+    // Before the recordings are loaded nothing has a shape, and the clip mode is
+    // not known: the row says so. Fail-first: "Not needed: every row has the
+    // same steps" on a Whole clip graph.
+    cyxwiz::TrainingConfiguration unloaded = frames;
+    unloaded.input_shape.clear();
+    unloaded.layers[0].input_shape.clear();
+    unloaded.layers[0].output_shape.clear();
+    const std::string before = value(view::WhatItDoes(pool, &unloaded), "Sequence lengths");
+    Check(Has(before, "Known when the Data Input is loaded") && !Has(before, "Not needed"),
+          "recordings not loaded: the lengths are known then: " + before);
     cyxwiz::TrainingConfiguration image;
     image.preprocessing_domain = cyxwiz::PreprocessingDomain::Image;
     image.input_shape = {8, 8, 3};

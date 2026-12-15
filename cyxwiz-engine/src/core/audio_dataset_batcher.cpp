@@ -93,7 +93,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
                  train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(), input,
                  AudioClipModeWord(clip_mode_), batch_size_, PreparedAudioKindWord(set_kind_),
                  preprocessing_.has_augmentation
-                     ? ", Train clips augmented: " + AudioAugmentationSummary(preprocessing_.augmentation)
+                     ? ", Audio Augmentation on Train clips only: " + AudioAugmentationSummary(preprocessing_.augmentation)
                      : std::string());
 }
 

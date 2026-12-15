@@ -359,6 +359,14 @@ std::string OwnSteps(const TrainingConfiguration& compiled) {
     return compiled.audio_preprocessing.has_feature_node ? "each clip's own frames" : "each clip's own samples";
 }
 
+// Why a layer over steps reads no lengths. A recording set that is not loaded
+// has no shape yet, so nothing is claimed about it.
+std::string NoLengths(const TrainingConfiguration& compiled, const char* not_needed) {
+    if (compiled.preprocessing_domain == PreprocessingDomain::Audio && compiled.input_shape.size() != 2)
+        return "Known when the Data Input is loaded (Apply in its dialog): Whole clip carries each clip's length.";
+    return not_needed;
+}
+
 // Global Avg / Max Pool: what it pools in the compiled graph, and whether it
 // reads each row's length.
 std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
@@ -407,13 +415,15 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
         lengths = "Not read: every step is pooled, the padding included" +
                   (stop && *stop != index ? ": they stop at '" + compiled->layers[*stop].name + "'." : std::string("."));
     } else if (steps) {
-        lengths = "Not needed: every row has the same steps (Head, Centre or Random clips, or rows without padding).";
+        lengths = NoLengths(*compiled,
+                            "Not needed: every row has the same steps (Head, Centre or Random clips, or rows without "
+                            "padding).");
     } else if (conv && LayersReadingSequenceLengths(*compiled)[index]) {
         lengths = "Read: each row is pooled over its own steps after the section's convolutions and pools (" +
                   OwnSteps(*compiled) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
                   "is 0.";
     } else if (conv) {
-        lengths = "Not needed: every row has the same steps.";
+        lengths = NoLengths(*compiled, "Not needed: every row has the same steps.");
     } else {
         lengths = "Not used: a feature map has no steps.";
     }
@@ -468,7 +478,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
                   "output steps are " + steps_rule + " of its length, the ones after them are 0, and no gradient " +
                   "reaches the padding.";
     } else {
-        lengths = "Not needed: every row has the same steps.";
+        lengths = NoLengths(*compiled, "Not needed: every row has the same steps.");
     }
     rows.push_back({"Sequence lengths", lengths});
     rows.push_back({"Runs on", "The run's training device, on every batch."});
@@ -503,7 +513,7 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
                     lengths ? "Read: " + OwnSteps(*compiled) + " after the windows before it; the steps after them "
                                   "stay 0 and get no gradient, and the running estimates count the real steps only "
                                   "(the variance times R / (R - 1))."
-                            : std::string("Not needed: every row has the same steps.")});
+                            : NoLengths(*compiled, "Not needed: every row has the same steps.")});
     rows.push_back({"Runs on", "The run's training device, on every batch."});
     rows.push_back({"Matches", "PyTorch: torch.nn.BatchNorm1d on [N, C, L]" +
                                    std::string(lengths ? ", over the real steps gathered as [R, C]" : "") +

@@ -60,7 +60,7 @@ std::string Holding(const StripInput& in) {
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";
-        case Backend::AudioFolder: return "prepared once with its features into cache/audio when training starts";
+        case Backend::AudioFolder: return "prepared once into cache/audio when training starts";
         default:
             if (in.bytes == 0) return {};
             return in.bytes_estimate ? "about " + FormatSize(in.bytes) + " in memory when fully read"

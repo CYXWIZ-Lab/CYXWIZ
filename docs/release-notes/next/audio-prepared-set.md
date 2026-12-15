@@ -10,4 +10,4 @@ page: user-guide/training/audio.md
 - On a GPU the set stays in the device's memory when it fits; otherwise, and on the CPU, each batch is read from the file. A damaged or cut file is refused and prepared again.
 - **num_workers** on the Data Loader no longer changes audio runs: the preparation decodes on every CPU core.
 - **Preferences > Storage** lists **Prepared audio (this project)** with its size and **Clear...**; the set a run is reading stays.
-- The Data Input dialog says the recordings are "prepared once with its features into cache/audio when training starts".
+- The Data Input dialog says the recordings are "prepared once into cache/audio when training starts".
