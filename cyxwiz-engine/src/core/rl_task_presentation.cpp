@@ -231,8 +231,21 @@ PluginTaskCheck WholeTaskCheck(const rl::TaskDocument& whole, const rl::SplitTas
         check.terms[at] = std::move(rows);
         if (check.group == g && check.term >= 0 && static_cast<size_t>(check.term) < places.size())
             check.term = places[static_cast<size_t>(check.term)];
-        // The plugin counted its own terms only
-        if (at < check.group_notes.size()) check.group_notes[at].clear();
+        // The plugin counted its own terms only: an observation's numbers are counted again, with the
+        // Engine's, once every term's are known
+        if (at >= check.group_notes.size()) continue;
+        check.group_notes[at].clear();
+        if (g != static_cast<int>(plugin::PluginTaskGroup::Observations)) continue;
+        size_t values = 0;
+        bool known = true;
+        for (const auto& row : check.terms[at]) {
+            size_t count = 0;
+            const char* const end = row.value.data() + row.value.size();
+            const auto read = std::from_chars(row.value.data(), end, count);
+            known = known && read.ec == std::errc{} && read.ptr == end;
+            values += count;
+        }
+        if (known) check.group_notes[at] = Count(values, "value", "values");
     }
     if (quantities) {
         plugin::PluginTaskParts parts;
@@ -291,6 +304,16 @@ TermCode BuildTermCode(const std::string& kind, const std::vector<rl::EngineTerm
     else
         code.line = "The code of Python bundle " + found->provider + " is not approved yet. It runs only after you approve it.";
     return code;
+}
+
+std::string FieldNote(const FieldRow& row) {
+    std::string note;
+    for (const std::string* more : {&row.now, &row.description, &row.parts_note}) {
+        if (more->empty()) continue;
+        if (!note.empty()) note += note.back() == '.' ? " " : ". ";
+        note += *more;
+    }
+    return note;
 }
 
 std::string LeftOutOfTaskFile(int count) {

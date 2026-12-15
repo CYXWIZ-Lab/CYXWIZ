@@ -413,7 +413,11 @@ bool QuantityEditor(const model::FieldRow& row, TaskValue& value,
     if (lost) ImGui::PushStyleColor(ImGuiCol_Text, t.caution);
     const bool open = ImGui::BeginCombo("##quantity", shown.c_str(), ImGuiComboFlags_HeightLargest);
     if (lost) ImGui::PopStyleColor();
-    if (!open) return false;
+    if (!open) {
+        // The name is often longer than the panel is wide
+        if (!current.empty()) cyxwiz::ui::Tooltip(current.c_str());
+        return false;
+    }
     bool changed = false;
     if (ImGui::IsWindowAppearing()) {
         search[0] = 0;
@@ -430,6 +434,8 @@ bool QuantityEditor(const model::FieldRow& row, TaskValue& value,
                 group = &choice.group;
             }
             ImGui::PushID(choice.name.c_str());
+            // The row's own rectangle reaches past what the list shows
+            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
             if (ImGui::Selectable("##pick", choice.name == current, choice.fits ? 0 : ImGuiSelectableFlags_Disabled) &&
                 choice.name != current) {
                 value = TaskValue::Text(choice.name);
@@ -442,11 +448,11 @@ bool QuantityEditor(const model::FieldRow& row, TaskValue& value,
             const ImVec2 to = ImGui::GetItemRectMax();
             const float facts = ImGui::CalcTextSize(choice.facts.c_str()).x;
             ImDrawList* dl = ImGui::GetWindowDrawList();
-            dl->PushClipRect(from, ImVec2(to.x - facts - kGap, to.y), true);
+            dl->PushClipRect(from, ImVec2(right - facts - kGap, to.y), true);
             dl->AddText(ImVec2(from.x + 12.0f, from.y), cyxwiz::ui::ToU32(choice.fits ? t.text : t.text_faint),
                         choice.name.c_str());
             dl->PopClipRect();
-            dl->AddText(ImVec2(to.x - facts, from.y), cyxwiz::ui::ToU32(t.text_dim), choice.facts.c_str());
+            dl->AddText(ImVec2(right - facts, from.y), cyxwiz::ui::ToU32(t.text_dim), choice.facts.c_str());
             ImGui::PopID();
         }
         if (choices.empty())
@@ -497,8 +503,7 @@ const cyxwiz::plugin::PluginTaskTermKind* KindList(
 }
 
 // Whether a Python term's code may run here, and the buttons for it
-void RenderTermCode(const std::string& kind) {
-    const model::TermCode code = model::BuildTermCode(kind, cyxwiz::rl::EngineTermRegistry::Instance().Kinds());
+void RenderTermCode(const model::TermCode& code) {
     if (!code.shown) return;
     const auto& t = cyxwiz::ui::CurrentTokens();
     std::string line = code.line;
@@ -584,10 +589,7 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
                 }
                 if (changed && model::SetValue(term, row.key, value)) edited = true;
                 if (row.at_fault && !shown.problem.empty()) ColouredNote(shown.problem, t.caution);
-                std::string note = row.now;
-                for (const std::string* more : {&row.description, &row.parts_note})
-                    if (!more->empty()) note += (note.empty() ? "" : " ") + *more;
-                rows::Note(note.c_str());
+                rows::Note(model::FieldNote(row).c_str());
                 ImGui::PopID();
             }
             for (const std::string& key : shown.leftover) {
@@ -604,9 +606,12 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
     // A fault that is the whole term's (or its name's or kind's), then what a step of it gives
     const bool on_a_field = std::any_of(shown.fields.begin(), shown.fields.end(), [](const model::FieldRow& r) { return r.at_fault; });
     if (!shown.problem.empty() && !on_a_field) cyxwiz::ui::NoticeLine(shown.problem, t.caution);
-    if (!engine_problem.empty()) cyxwiz::ui::NoticeLine(engine_problem, t.caution);
+    // Code that may not run has its own notice, which says what to do about it
+    const model::TermCode code = model::BuildTermCode(term.kind, cyxwiz::rl::EngineTermRegistry::Instance().Kinds());
+    const bool code_notice = code.shown && !code.ok;
+    if (!engine_problem.empty() && !code_notice) cyxwiz::ui::NoticeLine(engine_problem, t.caution);
     DetailLine(shown.detail);
-    RenderTermCode(term.kind);
+    RenderTermCode(code);
     return edited;
 }
 

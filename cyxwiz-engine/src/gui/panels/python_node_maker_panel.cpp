@@ -351,13 +351,13 @@ void PythonNodeMakerPanel::Collect() {
     created_ = true;
     result_ = Result::Created;
     result_title_ = "Created " + form_.display_name;
-    result_detail_ = "Written to " + text + " (source " + file_.string() +
-                     "), approved as yours. " +
-                     (form_.kind == nm::Kind::RewardTerm
+    // What to do with it first: the paths can be long
+    result_detail_ = (form_.kind == nm::Kind::RewardTerm
                           ? std::string("Pick it as the Kind of a term on a Rewards node.")
                       : form_.kind == nm::Kind::ObservationTerm
                           ? std::string("Pick it as the Kind of a term on an Observations node.")
-                          : "It is in the Nodes panel under Plugins > " + created_group_ + ".");
+                          : "It is in the Nodes panel under Plugins > " + created_group_ + ".") +
+                     " Approved as yours, written to " + text + " (source " + file_.string() + ").";
     spdlog::info("Make a Python node: created {} in {}", form_.display_name, text);
 }
 
@@ -380,7 +380,8 @@ void PythonNodeMakerPanel::Render() {
         ImGui::End();
         return;
     }
-    const float footer = ImGui::GetFrameHeightWithSpacing() * 2.6f;
+    // The result's title and up to three lines under it
+    const float footer = ImGui::GetTextLineHeightWithSpacing() * 4.0f + ImGui::GetStyle().WindowPadding.y * 2.0f;
     RenderTopRow();
     // The form stays as it is while Check or Create runs on its source.
     ImGui::BeginDisabled(call_ != Call::None);
@@ -637,7 +638,7 @@ void PythonNodeMakerPanel::RenderSetting(nm::Setting& s, size_t index, bool& rem
             ImGui::EndCombo();
         }
         ImGui::TableNextColumn();
-        ui::FieldLabel(s.type == nm::SettingType::Quantity ? "Numbers per copy (0: any)" : "Default");
+        ui::FieldLabel(s.type == nm::SettingType::Quantity ? "Numbers (0: any)" : "Default");
         switch (s.type) {
             case nm::SettingType::Quantity:
                 ui::NumberField("##default", &s.size, 0, 1000000, 1, 56.0f);

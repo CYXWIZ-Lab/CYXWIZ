@@ -104,6 +104,9 @@ struct FieldRow {
     bool at_fault = false;       // the check names this parameter
 };
 
+// The muted line under a field: what the value comes to now, what it is, and where its names come from
+std::string FieldNote(const FieldRow& row);
+
 struct TermEditor {
     bool found = false;          // the group has a term at that place
     std::string heading;         // "TERM 1 OF 4"

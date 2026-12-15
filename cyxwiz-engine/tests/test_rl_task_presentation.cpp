@@ -457,6 +457,14 @@ void CheckEngineTerms() {
               std::string::npos,
           "before the environment is known, the field says what is missing");
 
+    rl_task::FieldRow said;
+    said.description = "Position of the body";
+    Check(rl_task::FieldNote(said) == "Position of the body", "one sentence stays as it is written");
+    said.now = "1 m now.";
+    said.parts_note = "From the model's bodies.";
+    Check(rl_task::FieldNote(said) == "1 m now. Position of the body. From the model's bodies.",
+          "the sentences under a field are told apart: " + rl_task::FieldNote(said));
+
     Check(editor.leftover.empty(), "a term of its kind's own settings has nothing left over");
     // A newer bundle took a setting away: the term still has it, to be removed
     whole.groups[1][1].Set("reach", TaskValue::Number(2.0));
@@ -483,6 +491,15 @@ void CheckEngineTerms() {
         Check(both.terms[0].size() == 2 && both.terms[0][1].note == "Way to target \xC2\xB7 Python" &&
                   both.terms[0][1].value == "3" && both.message == "The task fits its model. With 2 Python terms.",
               "its row says how many numbers the policy sees more: " + both.message);
+        Check(rl_task::BuildNodeBody(0, observes.groups[0], &description, &both).line == "2 terms",
+              "no count of the values before the plugin's own are known");
+        PluginTaskCheck counted = of_plugin;
+        counted.terms[0] = {{"all but rootx", "5", ""}};
+        counted.group_notes[0] = "5 values";
+        const PluginTaskCheck all =
+            rl_task::WholeTaskCheck(observes, rl::SplitTaskDocument(observes), counted, {height, way}, nullptr);
+        const std::string line = rl_task::BuildNodeBody(0, observes.groups[0], &description, &all).line;
+        Check(line == "8 values", "the node counts the values of every term, the Python one's too: " + line);
     }
 
     // The plugin's fault is at the term's place in the whole task
