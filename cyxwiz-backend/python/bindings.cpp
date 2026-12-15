@@ -631,6 +631,31 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("set_parameters", &cyxwiz::MaxPool2DLayer::SetParameters,
              py::arg("params"));
 
+    // MaxPool1D / AvgPool1D Layers on [L, C, N]
+    py::class_<cyxwiz::MaxPool1DLayer, cyxwiz::Layer>(m, "MaxPool1D")
+        .def(py::init<int, int, int>(),
+             py::arg("pool_size"),
+             py::arg("stride") = -1,
+             py::arg("padding") = 0,
+             "Create a 1D Max Pooling layer on [L, C, N] (torch MaxPool1d; stride defaults to pool_size)")
+        .def("forward", &cyxwiz::MaxPool1DLayer::Forward, py::arg("input"), "Forward pass: apply max pooling")
+        .def("backward", &cyxwiz::MaxPool1DLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::MaxPool1DLayer::GetParameters)
+        .def("set_parameters", &cyxwiz::MaxPool1DLayer::SetParameters, py::arg("params"));
+
+    py::class_<cyxwiz::AvgPool1DLayer, cyxwiz::Layer>(m, "AvgPool1D")
+        .def(py::init<int, int, int>(),
+             py::arg("pool_size"),
+             py::arg("stride") = -1,
+             py::arg("padding") = 0,
+             "Create a 1D Average Pooling layer on [L, C, N] (torch AvgPool1d; stride defaults to pool_size)")
+        .def("forward", &cyxwiz::AvgPool1DLayer::Forward, py::arg("input"), "Forward pass: apply average pooling")
+        .def("backward", &cyxwiz::AvgPool1DLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::AvgPool1DLayer::GetParameters)
+        .def("set_parameters", &cyxwiz::AvgPool1DLayer::SetParameters, py::arg("params"));
+
     // AvgPool2D Layer
     py::class_<cyxwiz::AvgPool2DLayer, cyxwiz::Layer>(m, "AvgPool2D")
         .def(py::init<int, int, int>(),
@@ -751,7 +776,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Conv1D Layer
     py::class_<cyxwiz::Conv1DLayer, cyxwiz::Layer>(m, "Conv1D")
-        .def(py::init<int, int, int, int, int, int, bool>(),
+        .def(py::init<int, int, int, int, int, int, bool, int>(),
              py::arg("in_channels"),
              py::arg("out_channels"),
              py::arg("kernel_size"),
@@ -759,7 +784,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("padding") = 0,
              py::arg("dilation") = 1,
              py::arg("use_bias") = true,
-             "Create a 1D Convolutional layer")
+             py::arg("groups") = 1,
+             "Create a 1D Convolutional layer on [L, C, N] (torch Conv1d; groups divides both channel counts)")
         .def("forward", &cyxwiz::Conv1DLayer::Forward,
              py::arg("input"),
              "Forward pass: apply 1D convolution")
@@ -776,7 +802,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_property_readonly("kernel_size", &cyxwiz::Conv1DLayer::GetKernelSize)
         .def_property_readonly("stride", &cyxwiz::Conv1DLayer::GetStride)
         .def_property_readonly("padding", &cyxwiz::Conv1DLayer::GetPadding)
-        .def_property_readonly("dilation", &cyxwiz::Conv1DLayer::GetDilation);
+        .def_property_readonly("dilation", &cyxwiz::Conv1DLayer::GetDilation)
+        .def_property_readonly("groups", &cyxwiz::Conv1DLayer::GetGroups);
 
     // Embedding Layer
     py::class_<cyxwiz::EmbeddingLayer, cyxwiz::Layer>(m, "Embedding")

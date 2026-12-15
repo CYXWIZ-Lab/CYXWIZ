@@ -73,4 +73,36 @@ const Tensor& SequenceLengths::ReverseIndex() const {
     return reverse_index_;
 }
 
+size_t SequenceLengthAfterWindow(size_t length, const SequenceWindow& window) {
+    if (window.kernel == 0 || window.stride == 0 || window.dilation == 0)
+        throw std::invalid_argument("a sequence window needs a kernel, stride and dilation above 0");
+    const size_t span = window.dilation * (window.kernel - 1) + 1;
+    const size_t padded = length + 2 * window.padding;
+    return padded < span ? 0 : (padded - span) / window.stride + 1;
+}
+
+std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_ptr<const SequenceLengths> lengths,
+                                                                   const std::vector<SequenceWindow>& windows) {
+    if (!lengths || windows.empty()) return lengths;
+    size_t max_length = lengths->MaxLength();
+    for (const SequenceWindow& window : windows) max_length = SequenceLengthAfterWindow(max_length, window);
+    if (max_length == 0)
+        throw std::invalid_argument("the batch's " + std::to_string(lengths->MaxLength()) +
+                                    " steps give no step after the convolutions and pools");
+    try {
+        af::array length = lengths->Lengths().GetSemanticArray().as(s32);
+        for (const SequenceWindow& window : windows) {
+            const int span = static_cast<int>(window.dilation * (window.kernel - 1) + 1);
+            // Non-negative before the division, so it truncates as floor does.
+            const af::array spare = length + static_cast<int>(2 * window.padding) - span;
+            length = af::select(spare >= 0, spare / static_cast<int>(window.stride) + 1, 0).as(s32);
+        }
+        length.eval();
+        return std::make_shared<const SequenceLengths>(Tensor::FromSemanticArray(length, {lengths->Batch()}),
+                                                       max_length);
+    } catch (const af::exception& e) {
+        DeviceFailure("the lengths after the windows", e);
+    }
+}
+
 }  // namespace cyxwiz

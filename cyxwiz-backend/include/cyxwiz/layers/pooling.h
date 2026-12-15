@@ -71,6 +71,81 @@ private:
 };
 
 // ============================================================================
+// MaxPool1D / AvgPool1D Layers - pooling along the steps of [L, C, N]
+// ============================================================================
+
+// torch.nn.MaxPool1d(pool_size, stride, padding) on [L, C, N] (the batch
+// last; ceil_mode False, dilation 1): L_out = floor((L + 2 padding -
+// pool_size) / stride) + 1; padding at most half the pool size. Each window
+// keeps its largest value; the window's step that takes the gradient is
+// chosen by torch's rule, by construction (the same on every backend): the
+// first real step whose value is greater than every earlier one's, or NaN
+// (so a tie goes to the earliest step, a NaN to the last NaN). With lengths
+// (SetSequenceLengths, for the next Forward and its Backward) row b reads its
+// steps 0 .. lengths[b] - 1 only: the padded steps are never read, as torch's
+// padding is not; its output steps from SequenceLengthAfterWindow(lengths[b])
+// on are 0 and no gradient flows from or to a padded step, so the row gives
+// at its own steps what it gives alone. Overlapping windows add their
+// gradients.
+class CYXWIZ_API MaxPool1DLayer : public Layer {
+public:
+    // stride -1: the pool size.
+    MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+
+    // Lengths of the input's steps for the next Forward; null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return {}; }
+    void SetParameters(const std::map<std::string, Tensor>&) override {}
+    std::string GetName() const override { return "MaxPool1D"; }
+    SequenceWindow Window() const;
+
+private:
+    int pool_size_;
+    int stride_;
+    int padding_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    // What the last Forward kept for its Backward.
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
+    std::shared_ptr<const SequenceLengths> output_lengths_;
+    std::vector<size_t> input_shape_;
+    Tensor taps_;  // [L_out, C, N] int32: the window step holding the maximum (-1: none)
+    bool has_forward_ = false;
+};
+
+// torch.nn.AvgPool1d(pool_size, stride, padding) on [L, C, N] (ceil_mode
+// False, count_include_pad True): the window's sum over its steps inside the
+// sequence, divided by pool_size (the zero padding counts). With lengths, as
+// MaxPool1DLayer: a padded step is read as 0 (the clip alone has zero padding
+// there), the output steps after a row's own are 0, no gradient flows from or
+// to a padded step.
+class CYXWIZ_API AvgPool1DLayer : public Layer {
+public:
+    AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0);
+
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override { return {}; }
+    void SetParameters(const std::map<std::string, Tensor>&) override {}
+    std::string GetName() const override { return "AvgPool1D"; }
+    SequenceWindow Window() const;
+
+private:
+    int pool_size_;
+    int stride_;
+    int padding_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
+    std::shared_ptr<const SequenceLengths> output_lengths_;
+    std::vector<size_t> input_shape_;
+    bool has_forward_ = false;
+};
+
+// ============================================================================
 // GlobalAvgPool2D Layer - Global Average Pooling
 // ============================================================================
 

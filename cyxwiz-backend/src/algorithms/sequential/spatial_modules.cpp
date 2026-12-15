@@ -21,19 +21,23 @@ void CopyIfPresent(std::map<std::string, Tensor>& destination,
 
 Conv1DModule::Conv1DModule(int in_channels, int out_channels, int kernel_size,
                            int stride, int padding, int dilation,
-                           bool use_bias)
+                           bool use_bias, int groups)
     : layer_(std::make_unique<Conv1DLayer>(
           in_channels, out_channels, kernel_size, stride, padding, dilation,
-          use_bias))
+          use_bias, groups))
     , in_channels_(in_channels)
     , out_channels_(out_channels)
     , kernel_size_(kernel_size)
     , stride_(stride)
     , padding_(padding)
     , dilation_(dilation)
-    , use_bias_(use_bias) {}
+    , use_bias_(use_bias)
+    , groups_(groups) {}
 
 Tensor Conv1DModule::Forward(const Tensor& input) {
+    // The lengths serve this forward only (and its backward).
+    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
+    lengths_.reset();
     return layer_->Forward(input);
 }
 
@@ -68,7 +72,8 @@ std::string Conv1DModule::GetName() const {
         std::to_string(kernel_size_) + ", stride=" +
         std::to_string(stride_) + ", padding=" +
         std::to_string(padding_) + ", dilation=" +
-        std::to_string(dilation_) + ", bias=" +
+        std::to_string(dilation_) + ", groups=" +
+        std::to_string(groups_) + ", bias=" +
         (use_bias_ ? "true" : "false") + ")";
 }
 
@@ -273,6 +278,44 @@ std::string MaxPool2DModule::GetName() const {
         ", padding=" + std::to_string(padding_) + ")";
 }
 
+MaxPool1DModule::MaxPool1DModule(int pool_size, int stride, int padding)
+    : layer_(std::make_unique<MaxPool1DLayer>(pool_size, stride, padding)) {}
+
+Tensor MaxPool1DModule::Forward(const Tensor& input) {
+    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
+    lengths_.reset();
+    return layer_->Forward(input);
+}
+
+Tensor MaxPool1DModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+std::string MaxPool1DModule::GetName() const {
+    const SequenceWindow window = layer_->Window();
+    return "MaxPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
+           ", padding=" + std::to_string(window.padding) + ")";
+}
+
+AvgPool1DModule::AvgPool1DModule(int pool_size, int stride, int padding)
+    : layer_(std::make_unique<AvgPool1DLayer>(pool_size, stride, padding)) {}
+
+Tensor AvgPool1DModule::Forward(const Tensor& input) {
+    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
+    lengths_.reset();
+    return layer_->Forward(input);
+}
+
+Tensor AvgPool1DModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+std::string AvgPool1DModule::GetName() const {
+    const SequenceWindow window = layer_->Window();
+    return "AvgPool1D(pool=" + std::to_string(window.kernel) + ", stride=" + std::to_string(window.stride) +
+           ", padding=" + std::to_string(window.padding) + ")";
+}
+
 AvgPool2DModule::AvgPool2DModule(int pool_size, int stride, int padding)
     : layer_(std::make_unique<AvgPool2DLayer>(pool_size, stride, padding))
     , pool_size_(pool_size)
@@ -421,7 +464,7 @@ SequencePoolModule::SequencePoolModule(SequencePoolStatistic statistic, Sequence
 // The lengths given for this Forward (none: every step is real); the layer
 // keeps them for the Backward.
 Tensor SequencePoolModule::Forward(const Tensor& input) {
-    layer_->SetSequenceLengths(std::move(lengths_));
+    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
     lengths_.reset();
     return layer_->Forward(input);
 }

@@ -227,17 +227,20 @@ protected:
 };
 
 /**
- * @brief SequentialModel ownership adapter for the legacy Conv1D primitive.
+ * @brief SequentialModel adapter for Conv1DLayer ([L,C,N] -> [L_out,F,N],
+ * torch Conv1d with dilation and groups).
  *
- * Preserves the existing `[L,C,N]` Tensor contract and native formulas. The
- * node remains blocked in Studio until it has an ArrayFire-first execution
- * path and the full Part F numerical, residency, and training evidence.
+ * Reads a padded batch's lengths (SequenceLengthReader, one-shot): the model
+ * gives the lengths of its input's steps, and SetLengthWindows names the 1-D
+ * windows (the convolutions and pools) between that input and this module,
+ * so the module reads each row's own steps after them
+ * (SequenceLengthsAfterWindows).
  */
-class CYXWIZ_API Conv1DModule : public Module {
+class CYXWIZ_API Conv1DModule : public Module, public SequenceLengthReader {
 public:
     Conv1DModule(int in_channels, int out_channels, int kernel_size,
                  int stride = 1, int padding = 0, int dilation = 1,
-                 bool use_bias = true);
+                 bool use_bias = true, int groups = 1);
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -247,6 +250,9 @@ public:
     bool HasParameters() const override { return true; }
     std::string GetName() const override;
     size_t BackwardWorkingElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    // The windows between the model's input and this module, in order.
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
     // Its sizes for the multiply-add counter (cyxwiz/model_cost.h), for one
     // sample's input and output shapes.
     LayerCostInput CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const;
@@ -260,6 +266,9 @@ private:
     int padding_;
     int dilation_;
     bool use_bias_;
+    int groups_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
 };
 
 /**
@@ -493,6 +502,44 @@ private:
 };
 
 /**
+ * @brief Parameter-free SequentialModel adapters for MaxPool1DLayer and
+ * AvgPool1DLayer ([L,C,N] -> [L_out,C,N], torch MaxPool1d / AvgPool1d).
+ * They read a padded batch's lengths as Conv1DModule does: the lengths of
+ * the model's input steps, through the windows SetLengthWindows names.
+ */
+class CYXWIZ_API MaxPool1DModule : public Module, public SequenceLengthReader {
+public:
+    MaxPool1DModule(int pool_size, int stride = -1, int padding = 0);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::string GetName() const override;
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
+
+private:
+    std::unique_ptr<MaxPool1DLayer> layer_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
+};
+
+class CYXWIZ_API AvgPool1DModule : public Module, public SequenceLengthReader {
+public:
+    AvgPool1DModule(int pool_size, int stride = -1, int padding = 0);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::string GetName() const override;
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
+
+private:
+    std::unique_ptr<AvgPool1DLayer> layer_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
+};
+
+/**
  * @brief Parameter-free SequentialModel adapter for GlobalAvgPool2DLayer:
  * [H,W,C,N] in, [N,C] rows out (torch adaptive_avg_pool2d(x, 1).flatten(1)),
  * so it ends a spatial section the way Flatten does.
@@ -543,11 +590,16 @@ public:
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
     void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    // The 1-D windows (convolutions, pools) between the model's input and
+    // this module, in order: it pools each row's steps after them (time
+    // first, closing a Conv1D section).
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
     std::string GetName() const override { return layer_->GetName(); }
 
 private:
     std::unique_ptr<SequencePoolLayer> layer_;
     std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
 };
 
 /**
