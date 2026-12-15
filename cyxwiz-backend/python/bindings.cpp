@@ -687,6 +687,20 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("set_parameters", &cyxwiz::GlobalAvgPool2DLayer::SetParameters,
              py::arg("params"));
 
+    // SequenceBatchNorm Layer: BatchNorm1d on [L, C, N] over each row's real steps
+    py::class_<cyxwiz::SequenceBatchNormLayer, cyxwiz::Layer>(m, "SequenceBatchNorm")
+        .def(py::init<int, float, float>(),
+             py::arg("num_features"),
+             py::arg("eps") = 1e-5f,
+             py::arg("momentum") = 0.1f,
+             "Create a Batch Norm on [L, C, N] (torch BatchNorm1d on [N, C, L])")
+        .def("forward", &cyxwiz::SequenceBatchNormLayer::Forward, py::arg("input"), "Forward pass: normalize batch")
+        .def("backward", &cyxwiz::SequenceBatchNormLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::SequenceBatchNormLayer::GetParameters,
+             "Get parameters {'gamma', 'beta', 'running_mean', 'running_var', 'grad_gamma', 'grad_beta'}")
+        .def("set_parameters", &cyxwiz::SequenceBatchNormLayer::SetParameters, py::arg("params"));
+
     // BatchNorm2D Layer
     py::class_<cyxwiz::BatchNorm2DLayer, cyxwiz::Layer>(m, "BatchNorm2D")
         .def(py::init<int, float, float>(),

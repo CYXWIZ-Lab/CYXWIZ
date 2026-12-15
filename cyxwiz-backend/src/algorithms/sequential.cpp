@@ -799,6 +799,10 @@ size_t BatchNorm2DModule::CachedElementsPerSample(const std::vector<size_t>& sam
     return ElementCount(sample_input_shape);
 }
 
+size_t SequenceBatchNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    return ElementCount(sample_input_shape);  // the normalized input
+}
+
 size_t LayerNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return ElementCount(sample_input_shape);
 }

@@ -1,12 +1,14 @@
 #include "cyxwiz/layers/normalization.h"
 #include "layer_arrayfire_utils.h"
 #include "layer_utils.h"
+#include "sequence_steps_mask.h"
 #include "../arrayfire_eval.h"
 #include "../arrayfire_host_values.h"
 
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <spdlog/spdlog.h>
 
@@ -185,6 +187,190 @@ void BatchNorm2DLayer::SetParameters(const std::map<std::string, Tensor>& params
     if (params.count("running_var")) {
         running_var_ = params.at("running_var");
     }
+}
+
+// ============================================================================
+// SequenceBatchNormLayer: BatchNorm1d on [L, C, N] over each row's own steps
+// ============================================================================
+
+namespace {
+
+// A [C] vector as [1, C, 1], the channel axis of [L, C, N].
+af::array ChannelAxis(const Tensor& vector, af::dtype type) {
+    const af::array values = vector.GetSemanticArray();
+    return af::moddims(values, 1, values.elements(), 1).as(type);
+}
+
+af::array OverSteps(const af::array& per_channel, dim_t steps, dim_t batch) {
+    return af::tile(per_channel, static_cast<unsigned>(steps), 1, static_cast<unsigned>(batch));
+}
+
+// Sum over the steps and the rows: [L, C, N] -> [1, C, 1].
+af::array SumPerChannel(const af::array& x) { return af::sum(af::sum(x, 0), 2); }
+
+}  // namespace
+
+SequenceBatchNormLayer::SequenceBatchNormLayer(int num_features, float eps, float momentum)
+    : num_features_(num_features), eps_(eps), momentum_(momentum) {
+    if (num_features_ <= 0 || !std::isfinite(eps_) || eps_ <= 0.0f || !std::isfinite(momentum_) ||
+        momentum_ < 0.0f || momentum_ > 1.0f) {
+        throw std::invalid_argument("SequenceBatchNorm requires positive features and eps, and momentum in [0, 1]");
+    }
+    const std::vector<size_t> channels{static_cast<size_t>(num_features)};
+    gamma_ = Tensor::Ones(channels);
+    beta_ = Tensor::Zeros(channels);
+    running_mean_ = Tensor::Zeros(channels);
+    running_var_ = Tensor::Ones(channels);
+    grad_gamma_ = Tensor::Zeros(channels);
+    grad_beta_ = Tensor::Zeros(channels);
+}
+
+Tensor SequenceBatchNormLayer::Forward(const Tensor& input) {
+    has_forward_ = false;
+    forward_lengths_.reset();
+    const auto& shape = input.Shape();
+    if (input.GetDataType() != DataType::Float32 || shape.size() != 3 || shape[0] == 0 || shape[2] == 0 ||
+        shape[1] != static_cast<size_t>(num_features_)) {
+        throw std::invalid_argument("SequenceBatchNorm: input must be Float32 [L, " + std::to_string(num_features_) +
+                                    ", N]");
+    }
+    const std::vector<size_t> channel_shape{static_cast<size_t>(num_features_)};
+    for (const Tensor* parameter : {&gamma_, &beta_, &running_mean_, &running_var_}) {
+        if (parameter->GetDataType() != DataType::Float32 || parameter->Shape() != channel_shape)
+            throw std::runtime_error("SequenceBatchNorm: its parameters must be Float32 [" +
+                                     std::to_string(num_features_) + "]");
+    }
+    const auto steps = static_cast<dim_t>(shape[0]);
+    const auto channels = static_cast<dim_t>(shape[1]);
+    const auto batch = static_cast<dim_t>(shape[2]);
+    try {
+        const af::dtype wide = DeviceHasDouble() ? f64 : f32;
+        const af::array x = input.GetSemanticArray().as(wide);
+        // The real steps (none of the padding is read: selected out).
+        af::array real;
+        af::array count;  // [1, C, 1]: R
+        if (lengths_) {
+            real = TimeFirstRealSteps(*lengths_, steps, channels, batch, "SequenceBatchNorm");
+            count = SumPerChannel(real.as(wide));
+        } else {
+            count = af::constant(static_cast<double>(steps * batch), af::dim4(1, channels, 1), wide);
+        }
+        const af::array divisor = af::max(count, 1.0);
+        af::array mean = ChannelAxis(running_mean_, wide);
+        af::array var = ChannelAxis(running_var_, wide);
+        if (training_) {
+            mean = SumPerChannel(lengths_ ? af::select(real, x, 0.0) : x) / divisor;
+            af::array centred = x - OverSteps(mean, steps, batch);
+            if (lengths_) centred = af::select(real, centred, 0.0);
+            var = SumPerChannel(centred * centred) / divisor;
+        }
+        const af::array inverse = 1.0 / af::sqrt(var + static_cast<double>(eps_));
+        af::array normalized = (x - OverSteps(mean, steps, batch)) * OverSteps(inverse, steps, batch);
+        af::array y = normalized * OverSteps(ChannelAxis(gamma_, wide), steps, batch) +
+                      OverSteps(ChannelAxis(beta_, wide), steps, batch);
+        if (lengths_) {
+            normalized = af::select(real, normalized, 0.0);
+            y = af::select(real, y, 0.0);
+        }
+        const af::array y32 = y.as(f32);
+        const af::array normalized32 = normalized.as(f32);
+        EvalArrays(y32, normalized32);
+        // Publish state only once every device result exists.
+        if (training_) {
+            // torch keeps the unbiased variance (R / (R - 1)) in the running
+            // estimate; one real step in all keeps the factor 1, and a batch
+            // with none leaves the estimates as they are.
+            const af::array unbiased = af::select(count > 1.0, count / af::max(count - 1.0, 1.0), 1.0);
+            const af::array old_mean = ChannelAxis(running_mean_, wide);
+            const af::array old_var = ChannelAxis(running_var_, wide);
+            af::array next_mean = (1.0 - momentum_) * old_mean + momentum_ * mean;
+            af::array next_var = (1.0 - momentum_) * old_var + momentum_ * unbiased * var;
+            next_mean = af::flat(af::select(count > 0.0, next_mean, old_mean)).as(f32);
+            next_var = af::flat(af::select(count > 0.0, next_var, old_var)).as(f32);
+            // Evaluated here: left lazy, each estimate would be an expression
+            // over every batch so far (arrayfire_eval.h).
+            EvalArrays(next_mean, next_var);
+            running_mean_ = Tensor::FromSemanticArray(next_mean, channel_shape);
+            running_var_ = Tensor::FromSemanticArray(next_var, channel_shape);
+        }
+        af::array inverse32 = af::flat(inverse).as(f32);
+        inverse32.eval();
+        std_inv_ = Tensor::FromSemanticArray(inverse32, channel_shape);
+        normalized_ = Tensor::FromSemanticArray(normalized32, shape);
+        cached_input_ = input;
+        forward_lengths_ = lengths_;
+        forward_training_ = training_;
+        has_forward_ = true;
+        return Tensor::FromSemanticArray(y32, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("SequenceBatchNormLayer::Forward", e));
+    }
+}
+
+Tensor SequenceBatchNormLayer::Backward(const Tensor& grad_output) {
+    if (!has_forward_) throw std::logic_error("SequenceBatchNormLayer::Backward requires a successful Forward call");
+    if (grad_output.GetDataType() != DataType::Float32 || grad_output.Shape() != cached_input_.Shape())
+        throw std::invalid_argument("SequenceBatchNorm: the gradient must be Float32 shaped as the last Forward's input");
+    const auto& shape = grad_output.Shape();
+    const auto steps = static_cast<dim_t>(shape[0]);
+    const auto channels = static_cast<dim_t>(shape[1]);
+    const auto batch = static_cast<dim_t>(shape[2]);
+    const std::vector<size_t> channel_shape{static_cast<size_t>(num_features_)};
+    try {
+        const af::dtype wide = DeviceHasDouble() ? f64 : f32;
+        af::array dy = grad_output.GetSemanticArray().as(wide);
+        af::array real;
+        af::array count;
+        if (forward_lengths_) {
+            // No gradient comes from a padded step, whatever the caller sent.
+            real = TimeFirstRealSteps(*forward_lengths_, steps, channels, batch, "SequenceBatchNorm");
+            dy = af::select(real, dy, 0.0);
+            count = SumPerChannel(real.as(wide));
+        } else {
+            count = af::constant(static_cast<double>(steps * batch), af::dim4(1, channels, 1), wide);
+        }
+        const af::array normalized = normalized_.GetSemanticArray().as(wide);  // 0 at the padding
+        const af::array sum_dy = SumPerChannel(dy);
+        const af::array sum_dy_normalized = SumPerChannel(dy * normalized);
+        const af::array scale = ChannelAxis(gamma_, wide) * ChannelAxis(std_inv_, wide);
+        // Batch statistics depend on every real step; running ones (eval)
+        // are constants, so the input gradient is only the per-channel scale.
+        af::array dx;
+        if (forward_training_) {
+            const af::array divisor = af::max(count, 1.0);
+            dx = OverSteps(scale / divisor, steps, batch) *
+                 (OverSteps(divisor, steps, batch) * dy - OverSteps(sum_dy, steps, batch) -
+                  normalized * OverSteps(sum_dy_normalized, steps, batch));
+        } else {
+            dx = dy * OverSteps(scale, steps, batch);
+        }
+        if (forward_lengths_) dx = af::select(real, dx, 0.0);
+        af::array dx32 = dx.as(f32);
+        af::array grad_gamma = af::flat(sum_dy_normalized).as(f32);
+        af::array grad_beta = af::flat(sum_dy).as(f32);
+        EvalArrays(dx32, grad_gamma, grad_beta);
+        grad_gamma_ = Tensor::FromSemanticArray(grad_gamma, channel_shape);
+        grad_beta_ = Tensor::FromSemanticArray(grad_beta, channel_shape);
+        return Tensor::FromSemanticArray(dx32, shape);
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("SequenceBatchNormLayer::Backward", e));
+    }
+}
+
+std::map<std::string, Tensor> SequenceBatchNormLayer::GetParameters() {
+    return {{"gamma", gamma_},           {"beta", beta_},
+            {"running_mean", running_mean_}, {"running_var", running_var_},
+            {"grad_gamma", grad_gamma_}, {"grad_beta", grad_beta_}};
+}
+
+void SequenceBatchNormLayer::SetParameters(const std::map<std::string, Tensor>& params) {
+    const std::pair<const char*, Tensor*> targets[] = {
+        {"gamma", &gamma_}, {"beta", &beta_}, {"running_mean", &running_mean_}, {"running_var", &running_var_}};
+    for (const auto& [key, target] : targets) {
+        const auto it = params.find(key);
+        if (it != params.end()) *target = it->second;
+    }
+    has_forward_ = false;
 }
 
 } // namespace cyxwiz

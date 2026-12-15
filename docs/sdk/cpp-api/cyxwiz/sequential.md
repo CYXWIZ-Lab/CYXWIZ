@@ -2407,6 +2407,62 @@ BatchNorm2D (torch.nn.BatchNorm2d) on `[H,W,C,N]`: per-channel batch statistics 
 
 - `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
 
+## SequenceBatchNormModule
+
+`class cyxwiz::SequenceBatchNormModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`
+
+Batch Norm inside a Conv1D section: SequenceBatchNormLayer on `[L,C,N]` (torch.nn.BatchNorm1d on [N,C,L]), each channel's batch statistics over the rows' real steps only. Reads a padded batch's lengths as Conv1DModule does (SequenceLengthReader, one-shot): the lengths of the model's input steps, through the windows SetLengthWindows names. Parameters, gradients and running statistics use BatchNormModule's keys.
+
+- `SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f)`
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `std::map<std::string, Tensor> GetParameters() override`: Get trainable parameters.
+
+  Returns: Map of parameter name -> tensor (empty if no parameters)
+
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`: Set trainable parameters.
+
+  Parameters:
+
+  - `params`: Map of parameter name -> tensor
+
+- `std::map<std::string, Tensor> GetGradients() override`: Get parameter gradients.
+
+  Returns: Map of parameter name -> gradient tensor (empty if no parameters)
+
+- `bool HasParameters() const override`: Check if module has trainable parameters.
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
+
+- `std::vector<std::string> GetStateNames() const override`: The names among GetParameters() that are state the module keeps, not trained (torch buffers, such as BatchNorm's running statistics): they have no gradient and the optimizer leaves them; checkpoints save them with the weights.
+
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+
+- `void SetLengthWindows(std::vector<SequenceWindow> windows)`: The windows between the model's input and this module, in order.
+
+- `void SetKeepStatisticsWhenFrozen(bool keep)`: As BatchNormModule's: a frozen module that keeps its running statistics runs as in evaluation while the model trains.
+
+- `bool KeepsStatisticsWhenFrozen() const`
+
+- `void SetTraining(bool training) override`: Set training mode (affects Dropout, BatchNorm)
+
 ## SequentialModel
 
 `class cyxwiz::SequentialModel`

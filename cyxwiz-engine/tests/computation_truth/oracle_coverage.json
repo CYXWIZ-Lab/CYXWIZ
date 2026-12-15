@@ -2647,6 +2647,42 @@
     }
    ]
   },
+  "SequenceBatchNormLayer": {
+   "checks": "through SequenceBatchNormModule (which wraps it): vs torch.nn.BatchNorm1d (float64) on [N, C, L], and on the [R, C] real steps of a padded batch (the padding 1000) scattered back with 0 at the padding: 4 training batches in a row (output, input gradient, gamma/beta gradients, running mean/var after each, torch's unbiased running variance with R), then evaluation; eps 1e-3 + momentum 0.3, a row of 0 steps, a variance near eps; inside a section (Conv1D s2 -> Batch Norm -> ReLU -> MaxPool1D -> masked close) with the Batch Norm over every row's real steps together, weights' gradients included; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of 0, lengths all L give the bits of no lengths, in evaluation a row alone gives its bits in the batch, R = 1 (torch raises) gives beta, an input gradient of 0 and the running-variance factor 1, R = 0 gives 0 and keeps the running statistics, lengths serve one forward, frozen keep-statistics runs as evaluation; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_batchnorm",
+     "fixture": "sequence_batchnorm_pytorch.json",
+     "cases": [
+      "cases/unmasked_c3_l9_n4",
+      "cases/unmasked_eps_momentum",
+      "cases/masked_lengths",
+      "cases/masked_row_empty",
+      "cases/masked_near_eps",
+      "sections/section_conv_bn_pool"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory of a whole model vs PyTorch; float32 only"
+  },
+  "SequenceBatchNormModule": {
+   "checks": "vs torch.nn.BatchNorm1d (float64) on [N, C, L], and on the [R, C] real steps of a padded batch (the padding 1000) scattered back with 0 at the padding: 4 training batches in a row (output, input gradient, gamma/beta gradients, running mean/var after each, torch's unbiased running variance with R), then evaluation; eps 1e-3 + momentum 0.3, a row of 0 steps, a variance near eps; inside a section (Conv1D s2 -> Batch Norm -> ReLU -> MaxPool1D -> masked close) with the Batch Norm over every row's real steps together, weights' gradients included; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of 0, lengths all L give the bits of no lengths, in evaluation a row alone gives its bits in the batch, R = 1 (torch raises) gives beta, an input gradient of 0 and the running-variance factor 1, R = 0 gives 0 and keeps the running statistics, lengths serve one forward, frozen keep-statistics runs as evaluation; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_batchnorm",
+     "fixture": "sequence_batchnorm_pytorch.json",
+     "cases": [
+      "cases/unmasked_c3_l9_n4",
+      "cases/unmasked_eps_momentum",
+      "cases/masked_lengths",
+      "cases/masked_row_empty",
+      "cases/masked_near_eps",
+      "sections/section_conv_bn_pool"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory of a whole model vs PyTorch; small shapes, float32 only"
+  },
   "MaxPool1DLayer": {
    "checks": "through MaxPool1DModule (which wraps it): vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [

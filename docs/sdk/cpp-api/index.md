@@ -116,7 +116,7 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/layer_base.h`](cyxwiz/layers/layer_base.md) | Declares `Layer`. |
 | [`cyxwiz/layers/linear.h`](cyxwiz/layers/linear.md) | Declares `LinearLayer`, `OrthogonalWeights`. |
 | [`cyxwiz/layers/linear_sparse_csr.h`](cyxwiz/layers/linear_sparse_csr.md) | Declares `LinearSparseCsrBatchView`. |
-| [`cyxwiz/layers/normalization.h`](cyxwiz/layers/normalization.md) | Declares `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`. |
+| [`cyxwiz/layers/normalization.h`](cyxwiz/layers/normalization.md) | Declares `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer`. |
 | [`cyxwiz/layers/pooling.h`](cyxwiz/layers/pooling.md) | Declares `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer` and more. |
 | [`cyxwiz/layers/recurrent.h`](cyxwiz/layers/recurrent.md) | Declares `LSTMLayer`, `RNNLayer`, `GRULayer`. |
 | [`cyxwiz/layers/transformer.h`](cyxwiz/layers/transformer.md) | Declares `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` and more. |

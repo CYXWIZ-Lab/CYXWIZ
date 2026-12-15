@@ -1889,6 +1889,54 @@ private:
 };
 
 /**
+ * @brief Batch Norm inside a Conv1D section: SequenceBatchNormLayer on
+ * `[L,C,N]` (torch.nn.BatchNorm1d on [N,C,L]), each channel's batch
+ * statistics over the rows' real steps only. Reads a padded batch's lengths
+ * as Conv1DModule does (SequenceLengthReader, one-shot): the lengths of the
+ * model's input steps, through the windows SetLengthWindows names.
+ * Parameters, gradients and running statistics use BatchNormModule's keys.
+ */
+class CYXWIZ_API SequenceBatchNormModule : public Module, public SequenceLengthReader {
+public:
+    SequenceBatchNormModule(int num_features, float eps = 1e-5f, float momentum = 0.1f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    std::map<std::string, Tensor> GetParameters() override;
+    void SetParameters(const std::map<std::string, Tensor>& params) override;
+    std::map<std::string, Tensor> GetGradients() override;
+    bool HasParameters() const override { return true; }
+    std::string GetName() const override;
+    size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override;
+    std::vector<std::string> GetStateNames() const override { return {"running_mean", "running_var"}; }
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override { lengths_ = std::move(lengths); }
+    // The windows between the model's input and this module, in order.
+    void SetLengthWindows(std::vector<SequenceWindow> windows) { windows_ = std::move(windows); }
+
+    // As BatchNormModule's: a frozen module that keeps its running statistics
+    // runs as in evaluation while the model trains.
+    void SetKeepStatisticsWhenFrozen(bool keep) {
+        keep_statistics_when_frozen_ = keep;
+        SetTraining(requested_training_);
+    }
+    bool KeepsStatisticsWhenFrozen() const { return keep_statistics_when_frozen_; }
+    void SetTraining(bool training) override {
+        requested_training_ = training;
+        Module::SetTraining(training && !(keep_statistics_when_frozen_ && !IsTrainable()));
+    }
+
+private:
+    bool keep_statistics_when_frozen_ = false;
+    bool requested_training_ = true;
+    std::unique_ptr<SequenceBatchNormLayer> layer_;
+    int num_features_;
+    float eps_;
+    float momentum_;
+    std::shared_ptr<const SequenceLengths> lengths_;
+    std::vector<SequenceWindow> windows_;
+};
+
+/**
  * @brief Canonical ordered model container for backend training/inference.
  *
  * SequentialModel owns Module instances, not raw Layer instances. Use it for

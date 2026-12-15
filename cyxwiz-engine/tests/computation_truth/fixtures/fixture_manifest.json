@@ -360,6 +360,11 @@
    "generator": "reference/generate_scheduler_node_fixtures.py",
    "generator_sha256": "e84832b0eeb43ee0fec15ee5bbdc31116dd7d1a05ed0abde19ea1b8fecf7306c"
   },
+  "sequence_batchnorm_pytorch.json": {
+   "fixture_sha256": "ee3f20a0ad258ad73d746f50d241b5201febc17aa9f0a4e4616126925278957d",
+   "generator": "reference/generate_sequence_batchnorm_fixtures.py",
+   "generator_sha256": "fc392313fa42c3d1d28a9a1e9780391993c1ea59fd5ff1d0e51028de3ace1499"
+  },
   "sequence_pool_pytorch.json": {
    "fixture_sha256": "81a94a3db78c79363032caf567cc42b0c0efe2e302b30625c8f351d10a4de1b9",
    "generator": "reference/generate_sequence_pool_fixtures.py",
