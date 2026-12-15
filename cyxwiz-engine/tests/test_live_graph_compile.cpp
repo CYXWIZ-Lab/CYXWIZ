@@ -65,6 +65,24 @@ int main() {
     const std::vector<gui::MLNode> nodes{dense};
     const std::vector<gui::NodeLink> links;
 
+    {
+        using cyxwiz::LiveGraphCompile;
+        auto next = dense;
+        next.id = 8;
+        const gui::NodeLink first{1, 1, 2, 8, 9};
+        const gui::NodeLink second{2, 1, 3, 8, 10};
+        const auto original = LiveGraphCompile::HashGraph({dense, next}, {first, second});
+        Check(original == LiveGraphCompile::HashGraph({next, dense}, {second, first}),
+              "node and link storage order do not change the hash");
+        auto edited = second;
+        ++edited.to_pin;
+        Check(original != LiveGraphCompile::HashGraph({dense, next}, {first, edited}),
+              "changing a destination pin invalidates the hash");
+        next.parameters["units"] = "8";
+        Check(original != LiveGraphCompile::HashGraph({next, dense}, {second, first}),
+              "editing parameters on a reordered graph invalidates the hash");
+    }
+
     cyxwiz::LiveGraphCompile live;
     Clock::time_point now = Clock::now();
 

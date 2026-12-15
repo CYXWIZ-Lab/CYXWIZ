@@ -40,6 +40,10 @@ again. Each branch has its own layers and its own shapes.
 5. Add a merge node and connect the last layer of each branch to it.
 6. Compile. **Properties** shows each branch layer with its own input shape.
 
+For **Concatenate**, connect the branch whose values should appear first to
+the first input pin. Training uses the same pin order for every batch and
+returns each gradient to its original branch.
+
 Split matches PyTorch's `torch.split(x, [split_size, n - split_size], dim)`.
 For example, rows of 6 features, Split size 2, Dimension 1:
 

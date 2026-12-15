@@ -14,6 +14,8 @@
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/tokenizer.h>
 #include <httplib.h>
+#include "../core/execution_device_preferences.h"
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <filesystem>
@@ -260,7 +262,21 @@ LocalInferenceServer::~LocalInferenceServer() {
     UnloadModel();
 }
 
+bool LocalInferenceServer::PrepareModelChange() {
+    if (IsRunning()) {
+        last_error_ = "Stop the embedded server before changing the model.";
+        spdlog::warn("{}", last_error_);
+        return false;
+    }
+    // A listener that ended on its own can still own a joinable thread.
+    // Join outside model_mutex_ so a finishing request can release the model.
+    if (server_thread_) Stop();
+    last_error_.clear();
+    return true;
+}
+
 bool LocalInferenceServer::LoadModel(const std::string& model_path) {
+    if (!PrepareModelChange()) return false;
     std::lock_guard<std::mutex> lock(model_mutex_);
 
     if (!fs::exists(model_path)) {
@@ -270,6 +286,22 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
     }
 
     try {
+        const ScopedActiveExecutionDeviceContext active;
+        if (const auto selected = Device::GetProcessDevice()) {
+            const auto activation = Device(selected->type, selected->device_id).ActivateExact(false);
+            if (!activation.success) {
+                last_error_ = "Cannot activate the selected model device: " + activation.message;
+                return false;
+            }
+        }
+        const auto policy = GetSessionExecutionPolicy().value_or(ExecutionPolicy::Compatibility);
+        auto context = std::make_unique<const ExecutionDeviceContext>(
+            CaptureCurrentExecutionDeviceContext(policy));
+        if (!context->valid || context->effective_backend == "arrayfire_unknown") {
+            last_error_ = "Cannot identify the model's ArrayFire device: " + context->error;
+            return false;
+        }
+        const ScopedExecutionDeviceContext binding(*context);
         ModelImporter importer;
         auto new_model = std::make_unique<SequentialModel>();
 
@@ -415,6 +447,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
             return false;
         }
 
+        model_context_ = std::move(context);
         model_ = std::move(new_model);
         text_tokenizer_ = std::move(new_tokenizer);
         has_text_vocabulary_ = new_has_text_vocabulary;
@@ -442,7 +475,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         decision_ = new_decision;
         model_path_ = model_path;
 
-        spdlog::info("Loaded model: {} ({} layers)", GetModelName(), model_->Size());
+        spdlog::info("Loaded model: {} ({} layers) on {}", GetModelName(), model_->Size(),
+                     model_context_->route_identity);
         return true;
 
     } catch (const std::exception& e) {
@@ -453,8 +487,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
 }
 
 void LocalInferenceServer::UnloadModel() {
+    if (!PrepareModelChange()) return;
     std::lock_guard<std::mutex> lock(model_mutex_);
     model_.reset();
+    model_context_.reset();
     text_tokenizer_.reset();
     has_text_vocabulary_ = false;
     language_model_contract_ = {};
@@ -559,6 +595,8 @@ void LocalInferenceServer::Stop() {
 
 void LocalInferenceServer::ServerThread() {
     try {
+        // Hold the runtime lease on the listener until its worker pool drains.
+        const ScopedActiveExecutionDeviceContext active;
         const bool bound = port_ == 0
             ? (port_ = server_->bind_to_any_port("0.0.0.0")) > 0
             : server_->bind_to_port("0.0.0.0", port_);
@@ -598,25 +636,33 @@ void LocalInferenceServer::RegisterRoutes() {
         HandleModelInfo(req, res);
     });
 
-    // Predict
-    server_->Post("/v1/predict", [this](const httplib::Request& req, httplib::Response& res) {
-        HandlePredict(req, res);
-    });
-
-    // Metric-learning embedding extraction
-    server_->Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
-        HandleEmbeddings(req, res);
-    });
-
-    // Metric-learning pair scoring
-    server_->Post("/v1/pair-score", [this](const httplib::Request& req, httplib::Response& res) {
-        HandlePairScore(req, res);
-    });
-
-    // Greedy text generation
-    server_->Post("/v1/generate", [this](const httplib::Request& req, httplib::Response& res) {
-        HandleGenerate(req, res);
-    });
+    // ArrayFire state belongs to each HTTP worker. Bind before the handlers
+    // parse inputs, since that step can already construct device tensors.
+    const auto model_post = [this](const char* path, auto handler) {
+        server_->Post(path, [this, handler](const httplib::Request& req, httplib::Response& res) {
+            const auto target = NeuralTargetOfExecutionContext(*model_context_);
+            const auto activation = Device(target.platform, target.device_id).ActivateExact(false);
+            if (!activation.success) {
+                const std::string message = "Cannot activate the model device " +
+                    model_context_->route_identity + ": " + activation.message +
+                    ". Stop the server and reload the model on an available device.";
+                const json error = {{"error", {{"message", message}, {"type", "server_error"},
+                                               {"code", "model_device_unavailable"}}}};
+                res.status = 503;
+                res.set_content(error.dump(), "application/json");
+                return;
+            }
+            const ScopedExecutionDeviceContext binding(*model_context_);
+            const ScopedNeuralProviderFailurePolicy failure_policy(
+                IsStrictExecutionPolicy(model_context_->execution_policy)
+                    ? NeuralProviderFailurePolicy::Fail : NeuralProviderFailurePolicy::FallBack);
+            (this->*handler)(req, res);
+        });
+    };
+    model_post("/v1/predict", &LocalInferenceServer::HandlePredict);
+    model_post("/v1/embeddings", &LocalInferenceServer::HandleEmbeddings);
+    model_post("/v1/pair-score", &LocalInferenceServer::HandlePairScore);
+    model_post("/v1/generate", &LocalInferenceServer::HandleGenerate);
 
     spdlog::info("Registered routes: /health, /v1/model, /v1/predict, /v1/embeddings, /v1/pair-score, /v1/generate");
 }

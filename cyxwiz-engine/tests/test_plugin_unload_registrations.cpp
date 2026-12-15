@@ -761,6 +761,204 @@ void CheckBuiltinCartPole() {
           "an action that is neither 0 nor 1 is refused");
 }
 
+// Copies that say they have quantities and give them wrongly, as their environment's id says
+class WrongQuantitiesBatch final : public cyxwiz::plugin::IEnvironmentBatch {
+public:
+    WrongQuantitiesBatch(int count, std::string id) : count_(count), id_(std::move(id)) {}
+    int Count() const override { return count_; }
+    int ObservationSize() const override { return 1; }
+    int ActionSize() const override { return 1; }
+    bool Reset(uint64_t, float* observations) override {
+        for (int i = 0; i < count_; ++i) observations[i] = 0.0f;
+        return true;
+    }
+    bool Step(const float*, const cyxwiz::plugin::PluginEnvironmentStepBuffers&) override { return true; }
+    std::string LastError() const override { return id_ == "Refuses-v0" ? "The thermometer is not plugged in." : ""; }
+    void Release() override { delete this; }
+    bool SelectQuantities(const std::vector<std::string>& names) override {
+        // What an environment that does not implement them answers
+        if (id_ == "Silent-v0") return cyxwiz::plugin::IEnvironmentBatch::SelectQuantities(names);
+        return id_ != "Refuses-v0";
+    }
+    int QuantityWidth() const override { return id_ == "Wide-v0" ? 5 : id_ == "Huge-v0" ? 2 : 4; }
+    bool ReadQuantities(float*, float*) override { return false; }
+
+private:
+    int count_;
+    std::string id_;
+};
+
+class WrongQuantities final : public cyxwiz::plugin::IEnvironmentProvider {
+public:
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> GetEnvironments() override {
+        std::vector<cyxwiz::plugin::PluginEnvironmentInfo> all;
+        for (const char* id : {"Silent-v0", "Refuses-v0", "Wide-v0", "Huge-v0", "Unread-v0"}) {
+            cyxwiz::plugin::PluginEnvironmentInfo info;
+            info.id = id;
+            info.name = "Oven";
+            info.observation_size = 1;
+            info.action_size = 1;
+            info.action_low = {-1.0f};
+            info.action_high = {1.0f};
+            info.quantities = {{"oven.heat", "Heat", "Oven", "", 1, ""}, {"oven.walls", "Walls", "Oven", "", 3, ""}};
+            if (info.id == "Huge-v0")  // the sizes add up to 2 in 32 bits
+                info.quantities = {{"a", "", "", "", 2147483647, ""}, {"b", "", "", "", 2147483647, ""}, {"c", "", "", "", 4, ""}};
+            all.push_back(info);
+        }
+        return all;
+    }
+    cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string& id,
+                                                                     const std::map<std::string, std::string>&, int count) override {
+        return {new WrongQuantitiesBatch(count, id), {}};
+    }
+};
+
+// What the host says of a plugin that lists quantities and does not give them as it says
+void CheckWrongQuantities() {
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    WrongQuantities provider;
+    for (const auto& info : provider.GetEnvironments()) environments.Register("com.example.oven", info, &provider, nullptr);
+    const auto select = [&environments](const std::string& id, const std::vector<std::string>& names) {
+        std::string error;
+        auto batch = environments.Create("com.example.oven:" + id, {}, 2, error);
+        if (!batch) return "not created: " + error;
+        error.clear();
+        if (batch->SelectQuantities(names, error)) return std::string("selected");
+        return batch->QuantityWidth() == 0 ? error : "refused, but a width is set: " + error;
+    };
+    const std::vector<std::string> both = {"oven.heat", "oven.walls"};
+    Check(select("Silent-v0", both) == "The plugin com.example.oven lists quantities for Oven but does not give them (it does "
+                                       "not implement SelectQuantities).",
+          "a plugin that lists quantities and does not implement them: " + select("Silent-v0", both));
+    Check(select("Refuses-v0", both) == "The thermometer is not plugged in.", "a plugin's own reason is passed on");
+    Check(select("Wide-v0", both) == "The plugin com.example.oven made a selection of 5 numbers per copy of Oven, but the "
+                                     "quantities it describes have 4. The plugin is at fault.",
+          "a selection wider than the description is refused: " + select("Wide-v0", both));
+    Check(select("Huge-v0", {"a", "b", "c"}) == "The quantities asked of Oven have more than 1048576 numbers per copy.",
+          "sizes that overflow are refused: " + select("Huge-v0", {"a", "b", "c"}));
+    std::string error;
+    auto unread = environments.Create("com.example.oven:Unread-v0", {}, 2, error);
+    std::vector<float> obs(2), values(8);
+    Check(unread && unread->SelectQuantities(both, error) && unread->QuantityWidth() == 4 &&
+              unread->QuantitySizes() == std::vector<int>({1, 3}),
+          "a selection of two sizes: " + error);
+    if (unread) {
+        Check(!unread->ReadQuantities(values.data(), nullptr, error) && error == "Reset the environments before their quantities are read.",
+              "reading before the first reset is refused: " + error);
+        Check(unread->Reset(1, obs.data(), error) && !unread->ReadQuantities(values.data(), nullptr, error) &&
+                  error == "The plugin com.example.oven did not give the quantities of Oven.",
+              "a read the plugin fails without a reason still says who failed: " + error);
+    }
+    unread.reset();
+    environments.RemoveByPlugin("com.example.oven");
+}
+
+// Named quantities: the registry's checks, on the Engine's own Cart Pole
+void CheckEnvironmentQuantities() {
+    using cyxwiz::plugin::PluginEnvironmentStepBuffers;
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const std::string key = std::string(cyxwiz::plugin::kBuiltinEnvironmentProviderId) + ":CartPole-v1";
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment cartpole;
+    std::string error;
+    Check(environments.Describe(key, {}, cartpole, error) && cartpole.info.quantities.size() == 5 &&
+              cartpole.info.quantities[0].name == "cart.position" && cartpole.info.quantities[0].unit == "m" &&
+              cartpole.info.quantities[0].group == "Cart" && cartpole.info.quantities[0].label == "Cart position" &&
+              cartpole.info.quantities[2].name == "pole.angle" && cartpole.info.quantities[2].unit == "rad" &&
+              cartpole.info.quantities[4].name == "episode.steps" && cartpole.info.quantities[4].size == 1,
+          "Cart Pole lists its quantities by name, with their groups, labels and units: " + error);
+
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment in_listing;
+    Check(environments.Find(key, in_listing) && in_listing.info.quantities.empty(),
+          "the listing leaves the quantities out: they are the description's");
+
+    // A description with a broken quantity list is not added
+    {
+        auto& provider = cyxwiz::plugin::ClassicControlEnvironments();
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
+        auto broken = cartpole.info;
+        broken.id = "TwiceNamed-v0";
+        broken.quantities.push_back(broken.quantities[1]);
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoName-v0";
+        broken.quantities[3].name.clear();
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoNumbers-v0";
+        broken.quantities[0].size = 0;
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        Check(!environments.Find("com.example.quantities:TwiceNamed-v0", found) &&
+                  !environments.Find("com.example.quantities:NoName-v0", found) &&
+                  !environments.Find("com.example.quantities:NoNumbers-v0", found),
+              "an environment with a quantity named twice, without a name or of size 0 is not added");
+    }
+
+    auto batch = environments.Create(key, {{"max_episode_steps", "3"}}, 2, error);
+    Check(batch != nullptr, "two Cart Pole copies: " + error);
+    if (!batch) return;
+    Check(batch->QuantityWidth() == 0, "nothing is selected at first");
+    constexpr float kUntouched = 77.0f;
+    std::vector<float> none(4, kUntouched);
+    Check(batch->ReadQuantities(none.data(), none.data(), error) && none == std::vector<float>(4, kUntouched),
+          "reading without a selection writes nothing");
+    Check(!batch->SelectQuantities({"pole.angle", "pole.height"}, error) && error == "Cart Pole has no quantity named 'pole.height'.",
+          "a name the environment does not list is refused: " + error);
+    Check(!batch->SelectQuantities({"pole.angle", "cart.speed", "pole.angle"}, error) &&
+              error == "The quantity 'pole.angle' is asked for twice.",
+          "a name given twice is refused: " + error);
+    Check(batch->QuantityWidth() == 0, "a refused selection selects nothing");
+    Check(batch->SelectQuantities({"episode.steps", "pole.angle", "cart.position"}, error) && batch->QuantityWidth() == 3 &&
+              batch->QuantitySizes() == std::vector<int>({1, 1, 1}),
+          "a selection is taken in the order asked: " + error);
+    Check(!batch->SelectQuantities({"cart.speed"}, error) && error == "The quantities of these Cart Pole copies are already selected.",
+          "a second selection is refused: " + error);
+
+    std::vector<float> obs(8), final_obs(8), rewards(2), values(6, kUntouched), final_values(6, kUntouched);
+    std::vector<uint8_t> terminated(2), truncated(2);
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
+    Check(batch->Reset(9, obs.data(), error) && batch->ReadQuantities(values.data(), final_values.data(), error),
+          "reset and read: " + error);
+    // The observation is cart position, cart speed, pole angle, pole speed
+    const auto row_is = [&values](int copy, float steps, const float* seen) {
+        const float* row = values.data() + 3 * copy;
+        return row[0] == steps && row[1] == seen[2] && row[2] == seen[0];
+    };
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "at the reset the values are the observation's, at step 0");
+    Check(final_values == std::vector<float>(6, kUntouched), "a reset writes no final value");
+    const float push[2] = {1.0f, 0.0f};
+    for (int s = 1; s <= 2; ++s) {
+        Check(batch->Step(push, out, error) && batch->ReadQuantities(values.data(), final_values.data(), error), "step and read: " + error);
+        Check(row_is(0, static_cast<float>(s), obs.data()) && row_is(1, static_cast<float>(s), obs.data() + 4),
+              "after a step the values are the observation's, and the steps count");
+        Check(final_values == std::vector<float>(6, kUntouched), "copies that go on get no final value");
+    }
+    // The third step is the limit: both episodes end and start again
+    Check(batch->Step(push, out, error) && truncated[0] == 1 && truncated[1] == 1 &&
+              batch->ReadQuantities(values.data(), final_values.data(), error),
+          "the step that ends both episodes: " + error);
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "the values now are the new episodes', at step 0");
+    bool ended_on = true;
+    for (int copy = 0; copy < 2; ++copy) {
+        const float* row = final_values.data() + 3 * copy;
+        const float* last = final_obs.data() + 4 * copy;
+        ended_on = ended_on && row[0] == 3.0f && row[1] == last[2] && row[2] == last[0];
+    }
+    Check(ended_on, "the final values are what each episode ended on: its final observation's, after 3 steps");
+    // Without a final buffer the values now are read all the same
+    std::vector<float> again(6, kUntouched);
+    Check(batch->ReadQuantities(again.data(), nullptr, error) && again == values, "the values are read without a final buffer too");
+
+    // An empty selection is one: nothing is read
+    auto plain = environments.Create(key, {}, 1, error);
+    Check(plain && plain->SelectQuantities({}, error) && plain->QuantityWidth() == 0 &&
+              !plain->SelectQuantities({"cart.speed"}, error),
+          "an empty selection is a selection");
+    auto late = environments.Create(key, {}, 1, error);
+    Check(late && late->Reset(1, obs.data(), error) && !late->SelectQuantities({"cart.speed"}, error) &&
+              error == "Select the quantities before the environments are reset the first time.",
+          "a selection after the first reset is refused: " + error);
+}
+
 }  // namespace
 
 int main() {
@@ -775,6 +973,8 @@ int main() {
     CheckEnvironmentRegistry();
     CheckTaskRegistry();
     CheckBuiltinCartPole();
+    CheckEnvironmentQuantities();
+    CheckWrongQuantities();
     const auto dir = PluginDir();
     Check(!dir.empty(), "plugins/examples/image_nodes not found; run from the repository root");
     auto& manager = cyxwiz::plugin::PluginManager::Instance();

@@ -27,6 +27,9 @@ each change. The chip beside **Compile** reads **Checking...**, **Ready**,
 **N errors**, **Failed** (the graph could not be checked) or **Empty**. In
 Data Pipeline mode it reads **Not checked** until you press Compile.
 
+Changing a layer parameter or reconnecting an input triggers a fresh check.
+Moving a node on the canvas leaves the current result in place.
+
 To see every finding:
 
 1. Click **Compile** on the Studio bar, press **F7**, or choose **Train >

@@ -71,8 +71,17 @@ private:
     void ObserveLayer(size_t module_index, const Tensor& input, const Tensor& output,
                       std::chrono::steady_clock::time_point start) const;
 
+    // One entry per plan node in execution order. Pin routing is independent
+    // of the current batch, including during the reverse traversal.
+    struct NodeEdges {
+        std::vector<CompiledGraphEdge> incoming;
+        int output_pin = -1;
+    };
+    static std::vector<NodeEdges> BuildNodeEdges(const CompiledGraphPlan& plan);
+
     std::unique_ptr<SequentialModel> model_;
     CompiledGraphPlan plan_;
+    std::vector<NodeEdges> node_edges_;
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;

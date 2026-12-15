@@ -43,6 +43,8 @@ public:
 
     // Sends the requested file from request.offset in chunk_bytes pieces;
     // an error is one chunk with status != SUCCESS. False if a send failed.
+    // The callback runs synchronously without the job map lock. The chunk
+    // reference is valid only for that invocation.
     bool HandleRequest(const cyxwiz::protocol::DatasetFileRequest& request, const SendChunk& send,
                        size_t chunk_bytes = 1024 * 1024);
 

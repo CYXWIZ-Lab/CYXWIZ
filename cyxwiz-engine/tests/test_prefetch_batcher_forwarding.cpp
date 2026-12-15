@@ -4,10 +4,11 @@
 // back to the IBatcher defaults, so layer snapshots and sample lookups
 // switched off whenever prefetch was on. The lookups also work while the
 // worker is filling the queue, and leave the epoch's batches as they were.
-#include "oracle/oracle_test.h"
+#include "oracle/training_oracle_test.h"
 #include "../src/core/prefetch_batcher.h"
 
 #include <iostream>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -29,6 +30,12 @@ void Check(bool condition, const std::string& what) {
 class KnownSource final : public cyxwiz::IBatcher {
 public:
     cyxwiz::Batch GetNextBatch() override {
+        ++reads;
+        backend = af::getActiveBackend();
+        device = af::getDevice();
+        // Force execution on the worker, independently of the row-only batch.
+        if (af::constant(7.0f, 1, 1, f32).scalar<float>() != 7.0f)
+            throw std::runtime_error("worker device probe failed");
         if (cursor_ >= 4) return {};
         cyxwiz::Batch batch;
         batch.size = 2;
@@ -80,6 +87,10 @@ public:
     }
     int prepared = 0;
 
+    std::atomic<int> reads{0};
+    std::atomic<int> backend{0};
+    std::atomic<int> device{-1};
+
 private:
     static constexpr size_t kCount = 6;
     size_t cursor_ = 0;
@@ -110,7 +121,12 @@ void CheckLookups(cyxwiz::IBatcher& prefetch, cyxwiz::IBatcher& source, const st
 }  // namespace
 
 int main() {
-    if (!cyxwiz::test::BeginOracleTest("test_prefetch_batcher_forwarding")) return 1;
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_prefetch_batcher_forwarding")) return 1;
+    const auto requested = cyxwiz::test::TrainingTestDevice();
+    const auto route = cyxwiz::PrepareExecutionDeviceForRun(cyxwiz::ExecutionPolicy::Strict);
+    Check(route.valid && route.execution_validated && !route.selection_fallback_applied &&
+              route.requested_backend == cyxwiz::ExecutionDeviceSelectionBackendName(requested.type) &&
+              route.requested_device_id == requested.id, "strict prefetch route matches the test request");
 
     auto source = std::make_shared<KnownSource>();
     KnownSource reference;
@@ -130,6 +146,32 @@ int main() {
         rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
     }
     Check(rows == std::vector<int64_t>({0, 1, 2, 3}), "a lookup mid-epoch leaves the epoch's batches as they were");
+    Check(source->backend.load() == static_cast<int>(af::getActiveBackend()) &&
+              source->device.load() == af::getDevice(),
+          "worker source reads use the consumer's actual backend and device");
+
+    // Failed activation reaches the consumer before any source work. Reset
+    // clears the failure and a new worker can activate the same captured route.
+    KnownSource activation_source;
+    int activations = 0;
+    cyxwiz::PrefetchBatcher activation(activation_source, 1, "activation test",
+        [&](af::Backend backend, int device) {
+            if (++activations == 1) throw std::runtime_error("test device activation failed");
+            af::setBackend(backend);
+            af::setDevice(device);
+        });
+    bool reported = false;
+    try {
+        (void)activation.GetNextBatch();
+    } catch (const std::runtime_error& e) {
+        reported = std::string(e.what()) == "test device activation failed";
+    }
+    Check(reported && activation_source.reads.load() == 0,
+          "activation failure is reported with no source reads");
+    Check(!activation.IsEpochComplete(), "activation failure is not a successful empty epoch");
+    activation.Reset();
+    Check(activation.GetNextBatch().row_ids == std::vector<int64_t>({0, 1}),
+          "reset after activation failure starts a fresh worker successfully");
 
     // The steps fitted on the Train items are the source's.
     const auto fitted = prefetch.PrepareFittedSteps({}, true);

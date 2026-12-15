@@ -47,7 +47,9 @@ ConnectionDialog::ConnectionDialog(network::GRPCClient* client, network::JobMana
     dataset_uri_[sizeof(dataset_uri_) - 1] = '\0';
 }
 
-ConnectionDialog::~ConnectionDialog() = default;
+ConnectionDialog::~ConnectionDialog() {
+    SetReservationClient(nullptr);
+}
 
 void ConnectionDialog::RevokeJobTokens() {
     revoke_job_tokens_ = false;
@@ -57,6 +59,8 @@ void ConnectionDialog::RevokeJobTokens() {
 }
 
 void ConnectionDialog::Render() {
+    // MainWindow calls Render even when the dialog is hidden.
+    ApplyReservationUpdate();
     if (revoke_job_tokens_) RevokeJobTokens();
     if (!show_) {
         return;
@@ -184,7 +188,7 @@ void ConnectionDialog::OnServerChanged() {
     }
     connection_error_.clear();
     if (reservation_client_) {
-        reservation_client_->Disconnect();
+        RetireReservationDelivery();
         reservation_client_->ConnectAsync(core::EngineConfig::Instance().GetCentralServerAddress());
     }
 }
@@ -555,42 +559,43 @@ void ConnectionDialog::StartReservation() {
     }
     job_config.set_dataset_uri(dataset_uri_);
 
-    // Make async reservation request
-    reservation_client_->ReserveNodeAsync(
-        node.node_id,
-        reservation_duration_minutes_,
-        job_config,
-        [this](bool success, const network::ReservationInfo& info, const std::string& error) {
-            reserving_ = false;
+    reservation_client_->ReserveNodeAsync(node.node_id, reservation_duration_minutes_, job_config,
+                                          reservation_delivery_.BeginRequest());
+}
 
-            if (success) {
-                active_reservation_ = info;
-                has_active_reservation_ = true;
-                reservation_error_.clear();
-                has_receipt_ = false;
-                jobs_started_ = 0;
-                expired_at_ = 0;
-                reservation_seconds_left_ = -1;
-                reservation_heartbeat_at_ = 0;
-
-                spdlog::info("Node reserved successfully!");
-                spdlog::info("  Reservation ID: {}", info.reservation_id);
-                spdlog::info("  Job ID: {}", info.job_id);
-                spdlog::info("  Node endpoint: {}", info.node_endpoint);
-
-                // Start heartbeat
-                reservation_client_->StartHeartbeat(info.reservation_id, info.job_id);
-
-                // Update P2P training panel if available
-                if (p2p_training_panel_) {
-                    // P2P panel will be updated when we connect
-                }
-            } else {
-                reservation_error_ = error;
-                spdlog::error("Reservation failed: {}", error);
-            }
+void ConnectionDialog::ApplyReservationUpdate() {
+    auto update = reservation_delivery_.Take();
+    if (auto* result = std::get_if<ReservationDelivery::Result>(&update)) {
+        reserving_ = false;
+        if (!result->success) {
+            reservation_delivery_.Retire();
+            reservation_error_ = std::move(result->error);
+            spdlog::error("Reservation failed: {}", reservation_error_);
+            return;
         }
-    );
+        active_reservation_ = std::move(result->info);
+        has_active_reservation_ = true;
+        reservation_error_.clear();
+        has_receipt_ = false;
+        jobs_started_ = 0;
+        expired_at_ = 0;
+        StartReservationHeartbeat();
+    } else if (const auto* heartbeat = std::get_if<ReservationDelivery::Heartbeat>(&update)) {
+        if (heartbeat->report.gone) {
+            FinishReservation(ReservationEndReason::Lost, heartbeat->report.message);
+        } else {
+            reservation_seconds_left_ = heartbeat->report.time_remaining;
+            reservation_heartbeat_at_ = heartbeat->received;
+        }
+    }
+}
+
+void ConnectionDialog::StartReservationHeartbeat() {
+    reservation_seconds_left_ = -1;
+    reservation_heartbeat_at_ = 0;
+    reservation_client_->StopHeartbeat();
+    reservation_client_->SetHeartbeatCallback(reservation_delivery_.BeginHeartbeat());
+    reservation_client_->StartHeartbeat(active_reservation_.reservation_id, active_reservation_.job_id);
 }
 
 void ConnectionDialog::LeaveNode() {
@@ -600,6 +605,7 @@ void ConnectionDialog::LeaveNode() {
     // A running job is stopped with a checkpoint before the link closes.
     if (p2p_client_ && p2p_client_->IsStreaming()) p2p_client_->StopTraining();
     DisconnectFromNode();
+    reservation_delivery_.Retire();
     if (reservation_client_) reservation_client_->StopHeartbeat();
 
     // The reservation goes to the reconnect prompt with its time left.
@@ -608,8 +614,8 @@ void ConnectionDialog::LeaveNode() {
     listing.node_id = reserved_node_.node_id;
     listing.node_name = reserved_node_.name;
     const long long now = static_cast<long long>(std::time(nullptr));
-    const long long server_left = reservation_seconds_left_.load();
-    listing.ends_at = server_left >= 0 ? reservation_heartbeat_at_.load() + server_left : active_reservation_.end_time;
+    const long long server_left = reservation_seconds_left_;
+    listing.ends_at = server_left >= 0 ? reservation_heartbeat_at_ + server_left : active_reservation_.end_time;
     found_reservations_.erase(std::remove_if(found_reservations_.begin(), found_reservations_.end(),
                                              [&](const auto& r) { return r.reservation_id == listing.reservation_id; }),
                               found_reservations_.end());
@@ -645,6 +651,7 @@ void ConnectionDialog::FinishReservation(ReservationEndReason reason, const std:
         p2p_client_->StopTrainingStream();
         if (p2p_client_->IsConnected()) p2p_client_->Disconnect();
     }
+    reservation_delivery_.Retire();
     if (reservation_client_) reservation_client_->StopHeartbeat();
     RevokeJobTokens();
 
@@ -874,20 +881,19 @@ void ConnectionDialog::StartP2PTraining() {
     reservation_error_.clear();
 }
 
+void ConnectionDialog::RetireReservationDelivery() {
+    reservation_delivery_.Retire();
+    reserving_ = false;
+    if (reservation_client_) {
+        reservation_client_->Disconnect();
+        reservation_client_->SetHeartbeatCallback(nullptr);
+    }
+}
+
 void ConnectionDialog::SetReservationClient(std::shared_ptr<network::ReservationClient> client) {
+    if (reservation_client_ == client) return;
+    RetireReservationDelivery();
     reservation_client_ = std::move(client);
-    if (!reservation_client_) return;
-    reservation_client_->SetHeartbeatCallback([this](const network::HeartbeatReport& report) {
-        if (report.gone) {
-            std::lock_guard<std::mutex> lock(reservation_gone_mutex_);
-            reservation_gone_message_ = report.message;
-            reservation_gone_ = true;
-            return;
-        }
-        reservation_seconds_left_ = report.time_remaining;
-        reservation_heartbeat_at_ = static_cast<long long>(std::time(nullptr));
-        reservation_should_extend_ = report.should_extend;
-    });
 }
 
 bool ConnectionDialog::ExtendActiveReservation(int additional_minutes) {
@@ -906,7 +912,6 @@ bool ConnectionDialog::ExtendActiveReservation(int additional_minutes) {
     active_reservation_.p2p_auth_token = token;
     reservation_seconds_left_ = new_expires - static_cast<int64_t>(std::time(nullptr));
     reservation_heartbeat_at_ = static_cast<long long>(std::time(nullptr));
-    reservation_should_extend_ = false;
     // The node enforces the end it knows; without the new token it would stop
     // at the old one.
     if (p2p_client_ && p2p_client_->IsConnected() && !p2p_client_->SendReservationExtension(token)) {
@@ -1153,6 +1158,10 @@ void ConnectionDialog::CheckForActiveReservations() {
 }
 
 void ConnectionDialog::ReconnectToReservation(const std::string& reservation_id) {
+    if (reserving_) {
+        reservation_error_ = "Wait for the pending reservation before reconnecting.";
+        return;
+    }
     if (!reservation_client_) {
         reservation_error_ = "Reservation client not configured";
         return;
@@ -1203,9 +1212,6 @@ void ConnectionDialog::ReconnectToReservation(const std::string& reservation_id)
     has_receipt_ = false;
     jobs_started_ = 0;
     expired_at_ = 0;
-    reservation_seconds_left_ = -1;
-    reservation_heartbeat_at_ = 0;
-    reservation_gone_ = false;
     reservation_error_.clear();
 
     spdlog::info("Reconnected to reservation successfully!");
@@ -1213,8 +1219,7 @@ void ConnectionDialog::ReconnectToReservation(const std::string& reservation_id)
     spdlog::info("  Node endpoint: {}", node_endpoint);
     spdlog::info("  Time remaining: {} seconds", time_remaining);
 
-    // Start heartbeat
-    reservation_client_->StartHeartbeat(reservation_id, reservation_id);
+    StartReservationHeartbeat();
 }
 
 } // namespace cyxwiz

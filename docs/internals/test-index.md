@@ -332,7 +332,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
-| `test_inference_server_lifecycle` | Checks `core/formats/cyxmodel_format.h` *(no description in the source yet)* | yes |
+| `test_inference_server_lifecycle` | Only used with a stopped listener. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |

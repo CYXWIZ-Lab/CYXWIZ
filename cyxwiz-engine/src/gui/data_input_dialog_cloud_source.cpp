@@ -96,6 +96,7 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
     cloud_files_task_ = task;
     cloud_files_.clear();
     cloud_files_of_ = dataset_id;
+    cloud_files_error_.clear();
     std::thread([client, task, dataset_id] {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
@@ -141,7 +142,8 @@ void DataInputDialog::PollCloudLists() {
                     }
                 }
             }
-            if (!cloud_selected_dataset_.empty() && cloud_files_of_ != cloud_selected_dataset_) {
+            if (task->ok && !cloud_selected_dataset_.empty() &&
+                (cloud_files_of_ != cloud_selected_dataset_ || !cloud_files_error_.empty())) {
                 RefreshCloudFiles(cloud_selected_dataset_);
             }
         }
@@ -151,11 +153,12 @@ void DataInputDialog::PollCloudLists() {
         {
             std::lock_guard<std::mutex> lock(task->mutex);
             done = task->done;
-            if (done) {
-                if (task->ok && task->dataset_id == cloud_selected_dataset_) {
+            if (done && task->dataset_id == cloud_selected_dataset_) {
+                if (task->ok) {
                     cloud_files_ = std::move(task->files);
-                } else if (!task->ok) {
-                    cloud_datasets_error_ = task->error;
+                    cloud_files_error_.clear();
+                } else {
+                    cloud_files_error_ = task->error.empty() ? "File request failed." : task->error;
                 }
             }
         }
@@ -178,7 +181,10 @@ view::Input DataInputDialog::CloudInput() const {
     in.datasets = cloud_datasets_;
     in.selected_dataset_id = cloud_selected_dataset_;
     in.loading_files = cloud_files_task_ != nullptr;
-    in.files = cloud_files_;
+    if (cloud_files_of_ == cloud_selected_dataset_) {
+        in.files = cloud_files_;
+        in.files_error = cloud_files_error_;
+    }
     in.selected_file_id = cloud_selected_file_;
     in.remembered = cloud_remembered_;
     return in;

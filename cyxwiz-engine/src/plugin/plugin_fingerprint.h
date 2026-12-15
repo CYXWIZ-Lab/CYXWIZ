@@ -50,7 +50,8 @@ namespace cyxwiz::plugin {
 // 1.6: the recurrent and attention layers' shape (RNNLayer dropout, sequence
 // lengths, SequenceLengthReader, NeuralOpRequest::key_lengths), on top of
 // 1.5's manifest without its signature field. 1.7: PluginEnvironmentInfo and
-// PluginEnvironmentStepBuffers gained the reward terms and endings.
+// PluginEnvironmentStepBuffers gained the reward terms and endings, and the
+// info its named quantities.
 inline constexpr int kFingerprintApiMajor = 1;
 inline constexpr int kFingerprintApiMinor = 7;
 // The oldest minor whose binary shape this Engine still reads. Raise it with

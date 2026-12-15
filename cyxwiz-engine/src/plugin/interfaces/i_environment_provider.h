@@ -2,8 +2,8 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Environments for reinforcement learning (plugin API 1.4; reward terms and
-// endings by name since 1.7). The Engine finds
+// Environments for reinforcement learning (plugin API 1.4; reward terms,
+// endings and measured quantities by name since 1.7). The Engine finds
 // this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin
 // starts (Training permission). The Engine is the learner: it asks for many
 // copies of one environment, sends one action per copy and reads back what
@@ -78,6 +78,20 @@ struct PluginEnvironmentRewardTerm {
     std::string note;
 };
 
+// Something the environment can measure, by name (plugin API 1.7): a joint's
+// position, a body's place, a room's temperature. Some are picked by name and
+// read for every copy after each step (IEnvironmentBatch::SelectQuantities,
+// ReadQuantities).
+struct PluginEnvironmentQuantity {
+    std::string name;         // stable, unique in the environment: "body/torso.position"
+    std::string label;        // for people: "Torso position"
+    std::string group;        // how a picker groups them: "Bodies"
+    std::string description;
+    int size = 1;             // numbers per copy, 1 or more
+    std::string unit;         // the unit its numbers are in, as SI text: "m", "rad/s"; "1" for a
+                              // number without one; empty when you do not know it
+};
+
 struct PluginEnvironmentInfo {
     std::string id;           // unique within the plugin ("InvertedPendulum-v5")
     std::string name;         // shown to the user ("Inverted Pendulum")
@@ -127,6 +141,15 @@ struct PluginEnvironmentInfo {
     // `settings` (it is never drawn), and no other setting may use it. Empty:
     // an ordinary environment.
     std::string task_setting{};
+
+    // Optional (plugin API 1.7): what the environment can measure, by name.
+    // The Engine reads the list from DescribeEnvironment.
+    // A name is never empty and is there once; a size is 1 or more. An
+    // environment that lists quantities implements
+    // IEnvironmentBatch::SelectQuantities, QuantityWidth and ReadQuantities.
+    // Empty: nothing can be read by name (the observation and the reward
+    // still can).
+    std::vector<PluginEnvironmentQuantity> quantities{};
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
@@ -213,6 +236,28 @@ public:
     // index it writes, plus one). Checked against the description like
     // RewardTermCount. Default: none. Declared last.
     virtual int EndingCount() const { return 0; }
+
+    // Plugin API 1.7, named quantities (PluginEnvironmentInfo::quantities).
+    // Called by the thread that steps; the buffers are the Engine's; values
+    // are float, in each quantity's unit. Declared last, like EndingCount.
+    //
+    // SelectQuantities: once, before the first Reset. The quantities
+    // ReadQuantities gives, by name, in this order, for as long as the batch
+    // lives. Resolve the names here, so that reading copies numbers only.
+    // False (LastError says why) for a name the environment lacks. The
+    // Engine asks only for names the description lists, each once.
+    virtual bool SelectQuantities(const std::vector<std::string>& /*names*/) { return false; }
+    // The numbers per copy of the selection: the sizes of the selected
+    // quantities, added up. The Engine refuses a batch whose width is not
+    // the description's, so ReadQuantities never writes past its buffers.
+    virtual int QuantityWidth() const { return 0; }
+    // After a Reset or a Step that returned true. `values` is [count x
+    // QuantityWidth()]: each copy's values now (for a copy whose episode
+    // ended in the last Step: its new episode's start). `final_values` (may
+    // be null), the same shape: for each copy whose episode ended in the
+    // last Step, the values that episode ended on; the rows of the other
+    // copies are left as they were (the rule of final_observations).
+    virtual bool ReadQuantities(float* /*values*/, float* /*final_values*/) { return false; }
 
 protected:
     ~IEnvironmentBatch() = default;

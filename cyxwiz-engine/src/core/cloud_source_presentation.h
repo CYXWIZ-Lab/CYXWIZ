@@ -5,6 +5,7 @@
 // dialog draws it.
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -47,10 +48,12 @@ struct Input {
     std::string connect_error;  // the last connect failure's words, "" when none
     bool loading_datasets = false;
     std::string datasets_error;
-    std::vector<DatasetIn> datasets;
+    // Borrow the dialog's lists only until Build returns. View owns its rows.
+    std::span<const DatasetIn> datasets;
     std::string selected_dataset_id;
     bool loading_files = false;
-    std::vector<FileIn> files;  // of the selected dataset
+    std::string files_error;
+    std::span<const FileIn> files;  // of the selected dataset
     std::string selected_file_id;
     Remembered remembered;
 };

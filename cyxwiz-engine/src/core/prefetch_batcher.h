@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <memory>
 #include <queue>
@@ -20,18 +21,26 @@ namespace cyxwiz {
 
 class PrefetchBatcher final : public IBatcher {
 public:
-    PrefetchBatcher(IBatcher& source, size_t queue_depth, std::string name)
+    // A worker must activate the captured route before touching its source.
+    // Injection permits testing activation failures without changing device state globally.
+    using DeviceActivator = std::function<void(af::Backend, int)>;
+
+    PrefetchBatcher(IBatcher& source, size_t queue_depth, std::string name,
+                    DeviceActivator activate_device = ActivateDevice)
         : source_(&source)
         , queue_depth_(std::max<size_t>(1, queue_depth))
-        , name_(std::move(name)) {}
+        , name_(std::move(name))
+        , activate_device_(std::move(activate_device)) {}
 
     PrefetchBatcher(std::shared_ptr<IBatcher> source,
                     size_t queue_depth,
-                    std::string name)
+                    std::string name,
+                    DeviceActivator activate_device = ActivateDevice)
         : owned_source_(std::move(source))
         , source_(owned_source_.get())
         , queue_depth_(std::max<size_t>(1, queue_depth))
-        , name_(std::move(name)) {}
+        , name_(std::move(name))
+        , activate_device_(std::move(activate_device)) {}
 
     ~PrefetchBatcher() override {
         StopWorker();
@@ -176,6 +185,11 @@ public:
     }
 
 private:
+    static void ActivateDevice(af::Backend backend, int device) {
+        af::setBackend(backend);
+        af::setDevice(device);
+    }
+
     // After the source started a pass: nothing queued, the worker not started
     void ClearState() {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -194,20 +208,27 @@ private:
         stop_requested_ = false;
         source_complete_ = false;
         worker_error_ = nullptr;
-        started_ = true;
         // ArrayFire's backend and device are per thread: the worker prepares
         // batches on the consumer's (device-resident features, TOFIX178 S0-b).
         const af::Backend backend = af::getActiveBackend();
         const int device = af::getDevice();
         worker_ = std::thread([this, backend, device]() {
             try {
-                af::setBackend(backend);
-                af::setDevice(device);
-            } catch (const af::exception& e) {
-                spdlog::warn("PrefetchBatcher '{}': could not use the training device on its thread ({})", name_, e.what());
+                activate_device_(backend, device);
+            } catch (...) {
+                // Publish the original activation error just like a source error.
+                // Continuing here would prepare batches on an unintended route.
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    worker_error_ = std::current_exception();
+                    source_complete_ = true;
+                }
+                not_empty_cv_.notify_all();
+                return;
             }
             WorkerLoop();
         });
+        started_ = true;
         spdlog::info("PrefetchBatcher '{}': started async queue with depth={}",
                      name_, queue_depth_);
     }
@@ -281,6 +302,7 @@ private:
     IBatcher* source_ = nullptr;
     size_t queue_depth_;
     std::string name_;
+    DeviceActivator activate_device_;
 
     mutable std::mutex mutex_;
     // Held while the source makes a batch or looks items up by number.

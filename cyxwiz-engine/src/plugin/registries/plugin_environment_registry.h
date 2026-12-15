@@ -47,6 +47,24 @@ public:
     // says why).
     bool ShowCopyAsGhost(int copy, const std::string& name, std::string& error);
 
+    // Named quantities (PluginEnvironmentInfo::quantities, plugin API 1.7).
+    // Once, before the first Reset: the quantities ReadQuantities gives, in
+    // this order. False with the reason: a name the environment does not
+    // list, one given twice, a second selection, one after a Reset, more
+    // than kMaxQuantityNumbers numbers per copy, or a plugin that refuses or
+    // makes a selection of another width than its description's sizes give.
+    static constexpr int kMaxQuantityNumbers = 1 << 20;
+    bool SelectQuantities(const std::vector<std::string>& names, std::string& error);
+    // Numbers per copy of the selection (0 without one), and each selected
+    // quantity's size, in the order given
+    int QuantityWidth() const { return quantity_width_; }
+    const std::vector<int>& QuantitySizes() const { return quantity_sizes_; }
+    // After a Reset or a Step: each copy's values now [count x width] and,
+    // in `final_values` (may be null), the values each copy that ended in
+    // the last Step ended on (other rows are left). Without a selection it
+    // writes nothing and is true. False before the first Reset.
+    bool ReadQuantities(float* values, float* final_values, std::string& error);
+
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch() = default;
@@ -55,6 +73,10 @@ private:
     std::string plugin_id_;
     PluginEnvironmentInfo info_;
     int count_ = 0;
+    int quantity_width_ = 0;
+    std::vector<int> quantity_sizes_;
+    bool quantities_selected_ = false;
+    bool started_ = false;  // a Reset returned true
     IEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch
 };
@@ -78,6 +100,8 @@ public:
                   std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
+    // As registered, without their quantities (there can be hundreds): Describe
+    // gives them
     std::vector<Environment> Environments() const;
     bool Find(const std::string& key, Environment& out) const;
     // The environment as these settings make it (what it observes may follow

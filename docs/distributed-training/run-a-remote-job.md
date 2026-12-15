@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-15
 related:
   - index.md
   - data-shipping.md
@@ -60,6 +60,9 @@ there is no pause. **Extend** adds time to the same block.
    ("Not tracked yet") and **You pay**. Click **Reserve for ...**.
 5. The reservation card shows **Time left**, counted from the central
    server's heartbeat ("From the central server, checked N s ago").
+   You can close **Server Connection** while the reservation runs. The
+   Engine keeps processing replies while the window is hidden. Reopen it
+   from **Deploy** to see the latest update.
 6. Under **Training on the node**, click **Connect to node**. The card reads
    **Connected to node** once the link is up.
 7. Read **Will this job fit?**: the Engine measures whether the graph and

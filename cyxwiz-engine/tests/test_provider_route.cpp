@@ -1783,12 +1783,16 @@ void TestStrictPathNamesFailedCheck() {
                   cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderFailedVerification),
           "the LSTM is planned on ArrayFire because its provider failed its check: " +
               (entry ? entry->path_reason : std::string("no entry")));
-    Check(!plan.IsStrictlyExecutable() &&
-              plan.StrictBlockerSummary() ==
-                  "The recurrent layer LSTM and the Adam step should run on the NVIDIA provider on CUDA, but would "
-                  "run on ArrayFire: NVIDIA provider failed its check on this device. Preferences > Devices shows "
-                  "what failed and the fix; Verify again there once it is fixed.",
-          "Strict + path refuses the run and names the failed check: " + plan.StrictBlockerSummary());
+    // Only the family that failed is left out: the Adam step is not refused for the recurrent check (with no CUDA
+    // device in this process it has a reason of its own, after the LSTM's)
+    const std::string lstm =
+        "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA "
+        "provider failed its check on this device. Preferences > Devices shows what failed and the fix; Verify again "
+        "there once it is fixed.";
+    const std::string said = plan.StrictBlockerSummary();
+    Check(!plan.IsStrictlyExecutable() && said.compare(0, lstm.size(), lstm) == 0 &&
+              said.find("failed its check", lstm.size()) == std::string::npos,
+          "Strict + path refuses the run and names the failed check: " + said);
 }
 
 // The fused kernels' size limit from Verify's measure (fused_work_limit.h):

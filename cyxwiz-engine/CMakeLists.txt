@@ -9465,7 +9465,8 @@ endforeach()
 # entry per device: oracle_<test>_<device>, labels "oracle;<device>", with
 # CYXWIZ_TEST_ARRAYFIRE_BACKEND set to that device. GPU entries take the gpu
 # lock, so a parallel ctest runs one GPU test at a time, whatever its device
-# (two backends can share one card).
+# (two backends can share one card), and the entries of one test run one at a
+# time, because they share its scratch folder.
 function(cyxwiz_oracle_test target)
     target_link_libraries(${target} PRIVATE cyxwiz-build-info)
     get_target_property(_defs ${target} COMPILE_DEFINITIONS)
@@ -9495,9 +9496,12 @@ function(cyxwiz_oracle_test target)
         set_tests_properties(${_name} PROPERTIES
             LABELS "oracle;${_device}"
             ENVIRONMENT "CYXWIZ_TEST_ARRAYFIRE_BACKEND=${_device}")
+        # One device at a time for one test: its scratch folder has one name
+        set(_locks oracle_${_short})
         if(NOT _device STREQUAL "cpu")
-            set_tests_properties(${_name} PROPERTIES RESOURCE_LOCK gpu)
+            list(APPEND _locks gpu)
         endif()
+        set_property(TEST ${_name} PROPERTY RESOURCE_LOCK ${_locks})
     endforeach()
 endfunction()
 

@@ -359,6 +359,7 @@ private:
     std::vector<cyxwiz::cloud_source_view::FileIn> cloud_files_;
     std::string cloud_files_of_;
     std::string cloud_datasets_error_;
+    std::string cloud_files_error_;
     std::string cloud_selected_dataset_;
     std::string cloud_selected_file_;
     cyxwiz::cloud_source_view::Remembered cloud_remembered_;

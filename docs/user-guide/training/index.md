@@ -22,6 +22,10 @@ optimizer for how the model learns), press **Train** (F5), and follow the
 run in the Training Dashboard. The trained model then goes to testing and
 export.
 
+If prefetch stops because the worker could not activate the training device,
+verify the selected device in **Preferences > Devices** and start a new run.
+The worker checks the device before it reads a batch.
+
 ## The path to a trained model
 
 ```mermaid
