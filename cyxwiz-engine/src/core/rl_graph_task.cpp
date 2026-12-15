@@ -1,6 +1,7 @@
 #include "rl_graph_task.h"
 
 #include "graph_node_factory.h"
+#include "rl/engine_terms.h"
 #include "rl_graph_presentation.h"
 
 #include <algorithm>
@@ -92,13 +93,16 @@ bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vecto
     if (task_setting.empty()) return true;
     GraphTask task;
     if (!ReadGraphTask(nodes, links, environment, task, problem)) return false;
-    const rl::TaskProblem found = rl::FindTaskProblem(task.document);
+    rl::TaskProblem found = rl::FindTaskProblem(task.document);
+    if (found.message.empty()) found = rl::FindEngineTermProblem(task.document);
     if (!found.message.empty()) {
         problem.message = found.message;
         problem.node_id = GraphTaskNode(task, environment, found.group);
         return false;
     }
-    settings[task_setting] = rl::WriteTaskDocument(task.document);
+    const rl::SplitTask split = rl::SplitTaskDocument(task.document);
+    settings[task_setting] = rl::WriteTaskDocument(split.plugin);
+    if (!split.engine_terms.empty()) settings[rl::kEngineTermsSetting] = split.engine_terms;
     return true;
 }
 

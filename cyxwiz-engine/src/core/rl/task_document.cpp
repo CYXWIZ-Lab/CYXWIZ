@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <exception>
 #include <set>
@@ -341,6 +342,19 @@ bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::stri
             return false;
     }
     return true;
+}
+
+std::string NumberText(double value) {
+    if (!std::isfinite(value)) return {};
+    if (value == 0.0) return "0";  // not "-0"
+    // Plain digits where a person would write them so ("100000", "0.0001", never "1e+05"); the
+    // shortest text that reads back as the same number either way
+    const double size = std::fabs(value);
+    const bool plain = size >= 1e-6 && size < 1e15;
+    char buffer[64];
+    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                       plain ? std::chars_format::fixed : std::chars_format::scientific);
+    return written.ec == std::errc() ? std::string(buffer, written.ptr) : std::string();
 }
 
 bool ResolveTaskNumber(const TaskValue& value, const std::vector<TaskSetting>& settings, double& out) {

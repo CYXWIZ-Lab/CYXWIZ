@@ -1,0 +1,423 @@
+// A task's Python terms without Python (TOFIX258): the terms are taken out of
+// the plugin's task document, checked against the kinds there are, and run by
+// the registry's environment batch on the built-in Cart Pole, with a scripted
+// evaluator in place of the bundle's code. The same copies stepped without the
+// terms give what every number must be.
+
+#include "../src/core/rl/engine_terms.h"
+#include "../src/plugin/registries/plugin_environment_registry.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+using namespace cyxwiz;
+using rl::EngineTerm;
+using rl::EngineTermKind;
+using rl::EngineTermParameter;
+using rl::EngineTermStep;
+using rl::TaskTerm;
+using rl::TaskValue;
+
+int failures = 0;
+
+void Check(bool ok, const std::string& what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what.c_str());
+    if (!ok) ++failures;
+}
+
+bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+constexpr const char* kCartPole = "cyxwiz.builtin:CartPole-v1";
+constexpr const char* kUpright = "py:com.example.terms/Upright";
+constexpr const char* kTravel = "py:com.example.terms/Travel";
+constexpr const char* kWatch = "py:com.example.terms/Watch";
+
+// What the scripted code answers, by the term's entry class
+using Answer = std::function<bool(const EngineTerm& term, const EngineTermStep& step, float* out, std::string& error)>;
+Answer g_answer;
+int g_made = 0;
+
+class ScriptedTerms final : public rl::IEngineTerms {
+public:
+    explicit ScriptedTerms(std::vector<EngineTerm> terms) : terms_(std::move(terms)) {}
+    bool Rewards(const EngineTermStep& step, float* rewards, std::string& error) override {
+        for (size_t t = 0; t < terms_.size(); ++t)
+            if (!g_answer(terms_[t], step, rewards + t * static_cast<size_t>(step.copies), error)) return false;
+        return true;
+    }
+
+private:
+    std::vector<EngineTerm> terms_;
+};
+
+const float* Quantity(const EngineTermStep& step, const std::string& name, int* size = nullptr) {
+    for (const auto& q : step.quantities) {
+        if (q.name != name) continue;
+        if (size) *size = q.size;
+        return q.values;
+    }
+    return nullptr;
+}
+
+EngineTermKind Kind(const std::string& id, const std::string& entry, const std::string& hash = "sha256:one") {
+    EngineTermKind kind;
+    kind.id = id;
+    kind.label = entry;
+    kind.provider = "com.example.terms";
+    kind.version = "1.0.0";
+    kind.content_hash = hash;
+    kind.code_path = "terms.cyxnode/node.py";
+    kind.entry = entry;
+    kind.approved = true;
+    EngineTermParameter angle;
+    angle.name = "angle";
+    angle.kind = EngineTermParameter::Kind::Quantity;
+    angle.size = 1;
+    EngineTermParameter target;
+    target.name = "target";
+    target.default_value = "0";
+    kind.parameters = {angle, target};
+    kind.check = [](const std::map<std::string, std::string>& settings) {
+        const auto it = settings.find("target");
+        return it != settings.end() && std::strtod(it->second.c_str(), nullptr) < 0.0 ? std::string("target must be at least 0")
+                                                                                     : std::string();
+    };
+    return kind;
+}
+
+void Install(std::vector<EngineTermKind> kinds) {
+    rl::EngineTermRegistry::Instance().Set(std::move(kinds),
+                                           [](const std::vector<EngineTerm>& terms, std::string&) {
+                                               ++g_made;
+                                               return std::make_unique<ScriptedTerms>(terms);
+                                           });
+}
+
+TaskTerm Term(const std::string& kind, const std::string& name, rl::TaskValues params = {}) {
+    TaskTerm term;
+    term.kind = kind;
+    term.name = name;
+    term.params = std::move(params);
+    return term;
+}
+
+std::string Terms(const std::vector<TaskTerm>& rewards) {
+    rl::TaskDocument document;
+    document.groups[1] = rewards;
+    return rl::SplitTaskDocument(document).engine_terms;
+}
+
+void CheckSplit() {
+    rl::TaskDocument document;
+    document.model = "robot";
+    document.settings = {{"top_speed", "Top speed", 1.5}};
+    document.groups[0] = {Term("joints", "joints")};
+    document.groups[1] = {Term("travel", "forward"),
+                          Term(kUpright, "upright", {{"weight", TaskValue::Setting("top_speed", 2.0)},
+                                                     {"angle", TaskValue::Text("pole.angle")},
+                                                     {"target", TaskValue::Setting("top_speed", 1.0)}}),
+                          Term("energy", "energy")};
+    const auto split = rl::SplitTaskDocument(document);
+    Check(split.plugin.groups[1].size() == 2 && split.plugin.groups[1][1].name == "energy" &&
+              split.plugin.groups[0].size() == 1 && split.plugin.model == "robot" && split.plugin.settings.size() == 1,
+          "the plugin's task has the Engine's terms taken out and nothing else");
+    Check(split.engine_term_count == 1 && split.places[1] == std::vector<int>({0, 2}),
+          "each term left knows its place in the whole task");
+    Install({Kind(kUpright, "Upright")});
+    Check(rl::FindEngineTermProblem(document).message.empty(), "a task whose terms are here and approved has no problem");
+    std::vector<EngineTerm> terms;
+    std::string error;
+    Check(rl::ReadEngineTerms(split.engine_terms, terms, error) && terms.size() == 1 && terms[0].weight == 3.0 &&
+              terms[0].settings.at("target") == "1.5" && terms[0].settings.at("angle") == "pole.angle",
+          "a value that takes a task setting is the number it comes to: " + error);
+    document.groups[1] = {Term("travel", "forward")};
+    Check(rl::SplitTaskDocument(document).engine_terms.empty(), "a task without them adds no setting");
+    Check(rl::ReadEngineTerms("", terms, error) && terms.empty(), "no text is no terms");
+    Check(!rl::ReadEngineTerms("[1", terms, error) && !error.empty(), "damaged text is refused");
+}
+
+void CheckProblems() {
+    const auto problem = [](std::vector<TaskTerm> rewards) {
+        rl::TaskDocument document;
+        document.groups[1] = std::move(rewards);
+        return rl::FindEngineTermProblem(document);
+    };
+    const TaskTerm good = Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}});
+    Install({});
+    auto found = problem({Term("travel", "forward"), good});
+    Check(Has(found.message, "Reward 'upright'") && Has(found.message, "com.example.terms") && found.group == 1 &&
+              found.term == 1 && found.key == "kind",
+          "a bundle that is not here: " + found.message);
+    auto unapproved = Kind(kUpright, "Upright");
+    unapproved.approved = false;
+    Install({unapproved});
+    found = problem({good});
+    Check(found.message == "Reward 'upright': the code of Python bundle com.example.terms is not approved yet.",
+          "code that is not approved: " + found.message);
+    Install({Kind(kUpright, "Upright")});
+    found = problem({Term(kUpright, "upright")});
+    Check(Has(found.message, "pick the quantity") && found.key == "angle", "a quantity not picked: " + found.message);
+    found = problem({Term(kUpright, "upright",
+                          {{"angle", TaskValue::Text("pole.angle")}, {"target", TaskValue::Number(-1.0)}})});
+    Check(Has(found.message, "target must be at least 0") && found.key == "target", "a setting out of range: " + found.message);
+    rl::TaskDocument document;
+    document.groups[0] = {good};
+    found = rl::FindEngineTermProblem(document);
+    Check(Has(found.message, "Rewards") && found.group == 0, "a reward among the observations: " + found.message);
+}
+
+// What one run of Cart Pole gave
+struct Rows {
+    std::vector<float> observations, rewards, finals, terms;
+    std::vector<uint8_t> terminated, truncated;
+};
+
+constexpr int kCopies = 6;
+constexpr int kSteps = 60;
+
+bool MakeSteps(plugin::EnvironmentBatch& batch, int steps, bool want_terms, std::vector<Rows>& out, std::string& error,
+               const std::function<bool(const Rows&)>& after = {}) {
+    const auto obs = static_cast<size_t>(batch.ObservationSize());
+    const size_t width = batch.Info().reward_terms.size();
+    std::vector<float> first(kCopies * obs);
+    if (!batch.Reset(7, first.data(), error)) return false;
+    std::vector<float> actions(kCopies);
+    for (int s = 0; s < steps; ++s) {
+        for (int c = 0; c < kCopies; ++c) actions[static_cast<size_t>(c)] = static_cast<float>((s * (c + 1) / 3) % 2);
+        Rows rows;
+        rows.observations.resize(kCopies * obs);
+        rows.finals.resize(kCopies * obs);
+        rows.rewards.resize(kCopies);
+        rows.terminated.resize(kCopies);
+        rows.truncated.resize(kCopies);
+        rows.terms.resize(kCopies * width);
+        plugin::PluginEnvironmentStepBuffers buffers{rows.observations.data(), rows.rewards.data(), rows.terminated.data(),
+                                                     rows.truncated.data(), rows.finals.data()};
+        buffers.reward_terms = want_terms && width > 0 ? rows.terms.data() : nullptr;
+        if (!batch.Step(actions.data(), buffers, error)) return false;
+        if (after && !after(rows)) return false;
+        out.push_back(std::move(rows));
+    }
+    return true;
+}
+
+// 1 - |angle|, from the quantity; and from what the terms were shown beside it
+bool Upright(const EngineTerm& term, const EngineTermStep& step, float* out, std::string&) {
+    const float* angle = Quantity(step, term.settings.at("angle"));
+    for (int c = 0; c < step.copies; ++c) out[c] = 1.0f - std::fabs(angle[c]);
+    return true;
+}
+
+void CheckSteps() {
+    Install({Kind(kUpright, "Upright"), Kind(kTravel, "Travel")});
+    g_answer = Upright;
+    auto& registry = plugin::PluginEnvironmentRegistry::Instance();
+    std::string error;
+
+    // Without the terms, reading the same quantities: what the run must be
+    std::vector<Rows> plain;
+    std::vector<std::vector<float>> angles, speeds;  // per step, as a term must see them
+    {
+        auto batch = registry.Create(kCartPole, {}, kCopies, error);
+        if (!batch || !batch->SelectQuantities({"pole.angle", "cart.speed"}, error)) return Check(false, "Cart Pole: " + error);
+        std::vector<float> now(kCopies * 2), ended(kCopies * 2);
+        const bool ok = MakeSteps(*batch, kSteps, false, plain, error, [&](const Rows& rows) {
+            if (!batch->ReadQuantities(now.data(), ended.data(), error)) return false;
+            std::vector<float> angle, speed;
+            for (size_t c = 0; c < kCopies; ++c) {
+                const bool over = rows.terminated[c] || rows.truncated[c];
+                angle.push_back((over ? ended : now)[c * 2]);
+                speed.push_back((over ? ended : now)[c * 2 + 1]);
+            }
+            angles.push_back(angle);
+            speeds.push_back(speed);
+            return true;
+        });
+        if (!ok) return Check(false, "Cart Pole without terms: " + error);
+    }
+    int ends = 0;
+    for (const auto& rows : plain)
+        for (const uint8_t t : rows.terminated) ends += t;
+    Check(ends >= 3, "several episodes end in these steps (" + std::to_string(ends) + ")");
+
+    const std::map<std::string, std::string> settings = {
+        {rl::kEngineTermsSetting,
+         Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}}),
+                Term(kTravel, "slow", {{"angle", TaskValue::Text("cart.speed")}, {"weight", TaskValue::Number(-0.5)}})})}};
+    plugin::PluginEnvironmentRegistry::Environment described;
+    Check(registry.Describe(kCartPole, settings, described, error) && described.info.reward_terms.size() == 3 &&
+              described.info.reward_terms[0].name == "Environment" && described.info.reward_terms[1].name == "upright" &&
+              described.info.reward_terms[2].name == "slow" && described.info.reward_terms[2].note == "Travel",
+          "the description names the terms after the environment's own reward: " + error);
+    auto batch = registry.Create(kCartPole, settings, kCopies, error);
+    if (!batch) return Check(false, "Cart Pole with two terms: " + error);
+    Check(batch->Stats().empty(), "no cost is said before a step");
+    std::vector<Rows> with;
+    if (!MakeSteps(*batch, kSteps, true, with, error)) return Check(false, "Cart Pole with two terms: " + error);
+    bool same = true, rewards = true, columns = true, sums = true;
+    for (size_t s = 0; s < with.size(); ++s) {
+        same = same && with[s].observations == plain[s].observations && with[s].terminated == plain[s].terminated &&
+               with[s].truncated == plain[s].truncated;
+        for (size_t c = 0; c < kCopies; ++c) {
+            const float upright = 2.0f * (1.0f - std::fabs(angles[s][c]));
+            const float slow = -0.5f * (1.0f - std::fabs(speeds[s][c]));
+            const float* row = with[s].terms.data() + c * 3;
+            rewards = rewards && std::fabs(with[s].rewards[c] - (plain[s].rewards[c] + upright + slow)) < 1e-5f;
+            columns = columns && row[0] == plain[s].rewards[c] && std::fabs(row[1] - upright) < 1e-6f &&
+                      std::fabs(row[2] - slow) < 1e-6f;
+        }
+        sums = sums && plugin::EnvironmentStepProblem(kCopies, 3, 0, with[s].rewards.data(), with[s].terminated.data(),
+                                                      with[s].terms.data(), nullptr)
+                           .empty();
+    }
+    Check(same, "the terms change nothing of the environment's own steps");
+    Check(rewards, "weight x answer is added to each copy's reward; a copy that ended is judged on the state it ended on");
+    Check(columns, "each term has its own column, after the environment's");
+    Check(sums, "a row adds up to the reward");
+    const auto stats = batch->Stats();
+    Check(stats.size() == 1 && stats[0].label == "Python terms" && Has(stats[0].value, "ms a step") &&
+              Has(stats[0].note, "% of the environment's step"),
+          "what the terms cost is among the batch's numbers");
+    Check(!batch->SelectQuantities({"cart.position"}, error), "the terms have selected the quantities");
+
+    // The caller may want neither the terms' columns nor the final observations
+    auto quiet = registry.Create(kCartPole, settings, kCopies, error);
+    std::vector<float> obs(kCopies * 4), reward(kCopies), actions(kCopies, 1.0f);
+    std::vector<uint8_t> terminated(kCopies), truncated(kCopies);
+    bool ok = quiet && quiet->Reset(7, obs.data(), error);
+    const plugin::PluginEnvironmentStepBuffers few{obs.data(), reward.data(), terminated.data(), truncated.data()};
+    for (int s = 0; ok && s < 30; ++s) ok = quiet->Step(actions.data(), few, error);
+    Check(ok, "a caller that asks for neither columns nor final observations gets its steps: " + error);
+}
+
+// What a term is shown of one step
+void CheckShown() {
+    Install({Kind(kWatch, "Watch")});
+    int asked = 0, over = 0;
+    bool rows_agree = true, flags_agree = true, sizes = true;
+    g_answer = [&](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+        ++asked;
+        int size = 0;
+        const float* angle = Quantity(step, "pole.angle", &size);
+        sizes = sizes && size == 1 && step.copies == kCopies && step.action_size == 1 && step.observation_size == 4 &&
+                step.seconds > 0.0 && step.quantities.size() == 1;
+        for (int c = 0; c < step.copies; ++c) {
+            // Cart Pole observes its pole's angle third: both are of the same state, ended copies too
+            rows_agree = rows_agree && step.observations[c * 4 + 2] == angle[c];
+            if (step.terminated[c] == 1.0f) {
+                ++over;
+                flags_agree = flags_agree && (std::fabs(angle[c]) > 0.2f || std::fabs(step.observations[c * 4]) > 2.4f);
+            }
+            out[c] = 0.0f;
+        }
+        return true;
+    };
+    std::string error;
+    auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(
+        kCartPole,
+        {{rl::kEngineTermsSetting,
+          Terms({Term(kWatch, "one", {{"angle", TaskValue::Text("pole.angle")}}),
+                 Term(kWatch, "two", {{"angle", TaskValue::Text("pole.angle")}})})}},
+        kCopies, error);
+    std::vector<Rows> rows;
+    Check(batch && MakeSteps(*batch, kSteps, false, rows, error), "two terms read one quantity: " + error);
+    Check(asked == 2 * (kSteps + 1), "each term is asked once a step, and twice in the first");
+    Check(sizes, "the sizes and the step's length are the environment's");
+    Check(rows_agree && flags_agree && over >= 3, "a copy that ended shows the state it ended on");
+}
+
+std::string StepError(const Answer& answer, const std::string& terms) {
+    g_answer = answer;
+    std::string error;
+    auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(kCartPole, {{rl::kEngineTermsSetting, terms}},
+                                                                      kCopies, error);
+    std::vector<Rows> rows;
+    if (batch) MakeSteps(*batch, 3, true, rows, error);
+    return error;
+}
+
+void CheckRefusals() {
+    Install({Kind(kUpright, "Upright")});
+    const std::string good = Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}})});
+    int calls = 0;
+    std::string error = StepError(
+        [&calls](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+            for (int c = 0; c < step.copies; ++c) out[c] = static_cast<float>(calls);
+            ++calls;
+            return true;
+        },
+        good);
+    Check(error == "Reward 'upright' gave two answers for the same step: a term must not use random numbers or remember "
+                   "earlier steps.",
+          "two answers stop the run: " + error);
+    error = StepError(
+        [](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+            for (int c = 0; c < step.copies; ++c) out[c] = c == 4 ? std::numeric_limits<float>::quiet_NaN() : 1.0f;
+            return true;
+        },
+        good);
+    Check(error == "Reward 'upright' gave nan for copy 4 (Upright.value in terms.cyxnode/node.py).",
+          "a number that is not finite names the term, its code and the copy: " + error);
+    error = StepError(
+        [](const EngineTerm&, const EngineTermStep&, float*, std::string& why) {
+            why = "Reward 'upright' failed: ZeroDivisionError";
+            return false;
+        },
+        good);
+    Check(Has(error, "ZeroDivisionError"), "an error in the code stops the run: " + error);
+    error = StepError(Upright, Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("torso.position")}})}));
+    Check(Has(error, "does not measure 'torso.position'"), "a quantity the environment does not have: " + error);
+    auto wide = Kind(kUpright, "Upright");
+    wide.parameters[0].size = 3;
+    Install({wide});
+    error = StepError(Upright, good);
+    Check(Has(error, "'angle' needs 3 numbers per copy; 'pole.angle' has 1"), "a quantity of another size: " + error);
+    Install({});
+    error = StepError(Upright, good);
+    Check(Has(error, "no Python bundle here has the term 'Upright'"), "a term that is not here: " + error);
+    const int made = g_made;
+    auto unapproved = Kind(kUpright, "Upright");
+    unapproved.approved = false;
+    Install({unapproved});
+    error = StepError(Upright, good);
+    Check(Has(error, "is not approved yet") && g_made == made, "unapproved code is never made ready: " + error);
+}
+
+void CheckStamp() {
+    Install({Kind(kUpright, "Upright")});
+    const std::string text = Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}})});
+    const std::string stamped = rl::StampEngineTerms(text);
+    Check(Has(stamped, "sha256:one") && Has(stamped, "1.0.0"), "a run keeps each term's version and hash: " + stamped);
+    std::vector<EngineTerm> terms;
+    std::string error;
+    Check(rl::ReadEngineTerms(stamped, terms, error) && terms.size() == 1, "the stamped text is the same terms");
+    Check(rl::EngineTermsCodeChange(stamped).empty() && rl::EngineTermsCodeChange(text).empty(), "the same code says nothing");
+    Install({Kind(kUpright, "Upright", "sha256:two")});
+    const std::string changed = rl::EngineTermsCodeChange(stamped);
+    Check(changed == "The Python code of 'upright' has changed since this policy was trained.", "other code is said: " + changed);
+    Check(rl::StampEngineTerms("").empty(), "no terms, no stamp");
+}
+
+}  // namespace
+
+int main() {
+    CheckSplit();
+    CheckProblems();
+    CheckSteps();
+    CheckShown();
+    CheckRefusals();
+    CheckStamp();
+    if (failures) {
+        std::printf("%d check(s) failed\n", failures);
+        return 1;
+    }
+    std::printf("test_rl_engine_terms: all checks passed\n");
+    return 0;
+}

@@ -85,6 +85,8 @@ def declared():
           "a class without value is refused")
     check("plain class" in raised(TypeError, lambda: nodes.reward_term(TERMS_ID, "X", "1.0.0")(
         type("X", (cyx.Module,), {"value": lambda self, step: None}))), "a Module is refused")
+    check("every reward's own" in raised(TypeError, lambda: term_of(lambda self, step: None, weight=nodes.Param(float, 1.0))),
+          "a setting named weight is refused")
     check(raised(ValueError, lambda: nodes.reward_term(TERMS_ID, "up right", "1.0.0")(Effort)) != "",
           "a name that is not an identifier is refused")
     check("whole number" in raised(ValueError, lambda: nodes.Quantity(size=0)), "a Quantity of size 0 is refused")

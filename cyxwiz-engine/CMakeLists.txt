@@ -577,6 +577,7 @@ set(ENGINE_SOURCES
     src/core/live_graph_compile.cpp
     src/extension/python/python_node_factory.cpp
     src/extension/python/python_node_provider.cpp
+    src/extension/python/python_task_terms.cpp
     src/core/extension_node_presentation.cpp
     src/core/remote_job_presentation.cpp
     src/core/reservation_presentation.cpp
@@ -7669,6 +7670,14 @@ target_link_libraries(test_rl_episode_terms PRIVATE cyxwiz-training-core)
 target_include_directories(test_rl_episode_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME rl_episode_terms COMMAND test_rl_episode_terms)
 
+# ===== Test: a task's Python terms in the environment's steps, with a scripted evaluator (TOFIX258 S2) =====
+add_executable(test_rl_engine_terms
+    tests/test_rl_engine_terms.cpp
+)
+target_link_libraries(test_rl_engine_terms PRIVATE cyxwiz-plugin-host cyxwiz-backend imgui::imgui spdlog::spdlog)
+target_include_directories(test_rl_engine_terms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME rl_engine_terms COMMAND test_rl_engine_terms)
+
 add_executable(test_rl_task_document
     tests/test_rl_task_document.cpp
 )
@@ -8972,6 +8981,27 @@ if(CYXWIZ_HAS_PYTHON AND TARGET pycyxwiz AND Python3_EXECUTABLE)
         CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
     add_dependencies(test_python_node_training pycyxwiz activation_nodes)
     add_test(NAME python_node_training COMMAND test_python_node_training)
+
+    # A task's Python terms: the same steps as the rewards in C++, a run that
+    # trains on one, the mistakes that stop it (TOFIX258 S2).
+    add_executable(test_python_task_terms
+        tests/test_python_task_terms.cpp
+    )
+    target_link_libraries(test_python_task_terms PRIVATE cyxwiz-engine-lib)
+    target_link_libraries(test_python_task_terms PRIVATE cyxwiz-training-core cyxwiz-plugin-host imgui::imgui
+                          pybind11::embed)
+    target_include_directories(test_python_task_terms PRIVATE ${CMAKE_SOURCE_DIR}/cyxwiz-backend/src)
+    target_compile_definitions(test_python_task_terms PRIVATE
+        CYXWIZ_HAS_PYTHON
+        CYXWIZ_SOURCE_ROOT="${CMAKE_SOURCE_DIR}"
+        CYXWIZ_TEST_PYTHONHOME="${_cyxwiz_test_python_home}"
+        CYXWIZ_TEST_EXE_DIR="$<TARGET_FILE_DIR:test_python_task_terms>"
+        CYXWIZ_TEST_PYCYXWIZ_DIR="$<TARGET_FILE_DIR:pycyxwiz>")
+    if(MSVC)
+        target_link_options(test_python_task_terms PRIVATE /STACK:4194304)
+    endif()
+    add_dependencies(test_python_task_terms pycyxwiz)
+    add_test(NAME python_task_terms COMMAND test_python_task_terms)
 
     # The SDK's Python example layers trained from a Data Input (TOFIX125).
     add_executable(test_python_builtin_layers

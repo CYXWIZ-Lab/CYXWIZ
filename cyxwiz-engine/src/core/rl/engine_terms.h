@@ -1,0 +1,216 @@
+#pragma once
+
+// Task terms the Engine runs itself (TOFIX258): a reward term whose code is
+// in a Python bundle, beside the term kinds of the environment's plugin. The
+// plugin never sees one: its task document has them taken out, they travel
+// in the environment's settings under kEngineTermsSetting, and the registry's
+// environment batch (plugin/registries/plugin_environment_registry) is the
+// one place that runs them, so training, policy playback and the stress test
+// all do. Nothing here knows Python: the code behind a kind is reached
+// through IEngineTerms, which a test can script.
+
+#include "task_document.h"
+#include "../../plugin/interfaces/i_environment_provider.h"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace cyxwiz::rl {
+
+// The environment setting the registry keeps for itself; a plugin is never
+// handed it.
+inline constexpr const char* kEngineTermsSetting = "cyxwiz.engine_terms";
+// A task term of this kind is the Engine's: "py:<bundle id>/<Name>"
+inline constexpr const char* kPythonTermPrefix = "py:";
+bool IsEngineTermKind(const std::string& kind);
+// The weight every reward term has; a term's own setting cannot take the name
+inline constexpr const char* kTermWeight = "weight";
+
+// A setting a kind declares
+struct EngineTermParameter {
+    enum class Kind { Number, Integer, Flag, Text, Choice, Quantity };
+    std::string name;
+    Kind kind = Kind::Number;
+    std::string default_value{};
+    std::string description{};
+    std::vector<std::string> choices{};  // Choice
+    int size = 0;                        // Quantity: how many numbers per copy it needs (0: any)
+};
+
+// One kind of term that can be picked
+struct EngineTermKind {
+    std::string id;     // "py:project.hopper.terms/Upright"
+    int group = 1;      // the task document's group (1: rewards)
+    std::string label;  // "Upright"
+    std::string description{};
+    std::string provider{};      // the bundle's id ("project.hopper.terms")
+    std::string version{};
+    std::string content_hash{};  // of its code
+    std::string code_path{};     // the file its code is in
+    std::string entry{};         // the class in it
+    bool approved = false;       // its code may run on this PC
+    std::vector<EngineTermParameter> parameters{};
+    // What is wrong with these settings, in words that begin with the setting's name; empty: nothing
+    std::function<std::string(const std::map<std::string, std::string>&)> check{};
+};
+
+// A term of a task, ready to be made
+struct EngineTerm {
+    EngineTermKind kind;
+    std::string name;  // the user's
+    double weight = 1.0;
+    std::map<std::string, std::string> settings{};  // as text; what the user left empty is not here
+};
+
+// One step of every copy, as a term reads it. For a copy whose episode ended
+// in the step, every row is the one it ended on. The memory is the caller's
+// and good only during the call.
+struct EngineTermStep {
+    struct Quantity {
+        std::string name;
+        int size = 1;
+        const float* values = nullptr;  // [copies x size]
+    };
+    int copies = 0;
+    double seconds = 0.0;  // one step's length (0: the environment does not say)
+    std::vector<Quantity> quantities{};
+    const float* actions = nullptr;  // [copies x action_size]
+    int action_size = 0;
+    const float* observations = nullptr;  // [copies x observation_size]
+    int observation_size = 0;
+    const float* terminated = nullptr;  // [copies], 0 or 1
+    const float* truncated = nullptr;   // [copies], 0 or 1
+};
+
+// The code behind a run's terms. One thread at a time calls it.
+class IEngineTerms {
+public:
+    virtual ~IEngineTerms() = default;
+    // Each reward term's answer for the step: rewards[t * copies + c] is term
+    // t's number for copy c, before its weight. False with the reason, which
+    // names the term.
+    virtual bool Rewards(const EngineTermStep& step, float* rewards, std::string& error) = 0;
+};
+using EngineTermsMaker =
+    std::function<std::unique_ptr<IEngineTerms>(const std::vector<EngineTerm>& terms, std::string& error)>;
+
+// The kinds there are now, and what makes their code ready to run. Any thread.
+class EngineTermRegistry {
+public:
+    static EngineTermRegistry& Instance();
+
+    // The whole list, replacing the last one (the Python bundles were read again)
+    void Set(std::vector<EngineTermKind> kinds, EngineTermsMaker maker);
+    std::vector<EngineTermKind> Kinds(int group) const;  // by label
+    bool Find(const std::string& id, EngineTermKind& out) const;
+    uint64_t Changes() const;  // grows with every Set
+    std::unique_ptr<IEngineTerms> Make(const std::vector<EngineTerm>& terms, std::string& error) const;
+
+private:
+    mutable std::mutex mutex_;
+    std::vector<EngineTermKind> kinds_;
+    EngineTermsMaker maker_;
+    uint64_t changes_ = 0;
+};
+
+// ---- Out of the task
+
+// The task as its plugin gets it, and the Engine's terms of it
+struct SplitTask {
+    TaskDocument plugin;
+    std::string engine_terms{};  // the value of kEngineTermsSetting; empty: the task has none
+    int engine_term_count = 0;
+    // Where each term of the plugin's document is in the whole one, by group
+    std::array<std::vector<int>, kTaskGroupCount> places{};
+};
+// The Engine's terms are written with their numbers worked out: a value that
+// takes a task setting is the number it comes to.
+SplitTask SplitTaskDocument(const TaskDocument& document);
+
+// What is wrong with the Engine's terms of a task before the environment is
+// known: a kind that is not here, code that is not approved, a setting out of
+// its range, a quantity that is not picked. The first one, or an empty message.
+TaskProblem FindEngineTermProblem(const TaskDocument& document);
+
+// ---- In a run
+
+// The terms of kEngineTermsSetting's text. False with the reason, which
+// names the term at fault. Empty text: no terms.
+bool ReadEngineTerms(const std::string& text, std::vector<EngineTerm>& terms, std::string& error);
+
+// The text with the version and the hash of each term's code as it is now:
+// what a training run keeps with its policy. Empty text stays empty.
+std::string StampEngineTerms(const std::string& text);
+// One line when the code of a stamped term is no longer the code it was
+// stamped with; empty when it is (or the text was never stamped).
+std::string EngineTermsCodeChange(const std::string& text);
+
+// An environment's terms in its description and in its steps. Made by the
+// registry's environment batch.
+class EngineTermRun {
+public:
+    // What the terms add to an environment as its plugin describes it: their
+    // names after its reward terms (an environment that names none gets one
+    // for its own reward). False with the reason, which names the term: a
+    // quantity this environment does not measure, or measures in another size
+    // than the term needs.
+    static bool Describe(const std::vector<EngineTerm>& terms, plugin::PluginEnvironmentInfo& info, std::string& error);
+
+    // `described`: the environment after Describe; `plugin_terms`: how many
+    // reward terms the plugin itself names. Makes the terms' code ready. Null
+    // with the reason.
+    static std::unique_ptr<EngineTermRun> Create(std::vector<EngineTerm> terms,
+                                                 const plugin::PluginEnvironmentInfo& described, int plugin_terms,
+                                                 int copies, std::string& error);
+
+    // The quantities to select, none twice
+    const std::vector<std::string>& Quantities() const { return quantity_names_; }
+
+    using Step = std::function<bool(const plugin::PluginEnvironmentStepBuffers& out, std::string& error)>;
+    using ReadQuantities = std::function<bool(float* values, float* final_values, std::string& error)>;
+    // One step: the plugin's, its quantities, then each term once in the
+    // task's order; weight x answer is added to the copy's reward and is the
+    // term's column, after the plugin's. The first step asks every term twice
+    // and stops the run when the answers differ.
+    bool RunStep(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, const Step& step,
+                 const ReadQuantities& read, std::string& error);
+
+    // What the terms cost, for the dashboard (no label before the second step)
+    plugin::PluginEnvironmentStat Cost() const;
+
+private:
+    EngineTermRun() = default;
+    bool Ask(const EngineTermStep& step, std::vector<float>& answers, std::string& error);
+
+    std::vector<EngineTerm> terms_;
+    std::unique_ptr<IEngineTerms> code_;
+    int copies_ = 0;
+    int plugin_terms_ = 0;
+    int observation_size_ = 0;
+    int action_size_ = 0;
+    double seconds_ = 0.0;
+    std::vector<std::string> quantity_names_;
+    std::vector<int> quantity_sizes_;
+    int quantity_width_ = 0;
+    bool asked_ = false;
+    // Sized once: the plugin's narrower columns, and what the terms are shown
+    std::vector<float> plugin_columns_;       // [copies x the plugin's reward terms]
+    std::vector<float> final_observations_;   // when the caller wants none
+    std::vector<float> observations_;         // [copies x observation size]
+    std::vector<float> quantities_;           // [copies x width], as the plugin gives them
+    std::vector<float> final_quantities_;
+    std::vector<float> shown_quantities_;     // quantity after quantity, each [copies x its size]
+    std::vector<float> terminated_, truncated_;
+    std::vector<float> answers_, again_;      // [terms x copies]
+    double terms_seconds_ = 0.0;
+    double step_seconds_ = 0.0;
+    uint64_t steps_ = 0;
+};
+
+}  // namespace cyxwiz::rl

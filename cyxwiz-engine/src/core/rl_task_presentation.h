@@ -15,9 +15,7 @@
 
 namespace cyxwiz::rl_task {
 
-// A number as the user would type it: the shortest text that reads back as
-// the same number, with a dot whatever the PC's language ("0.5", "1000", "1e-05")
-std::string NumberText(double value);
+using rl::NumberText;
 // What the user typed as a number; false when it is not one (or not finite)
 bool ReadNumber(const std::string& text, double& value);
 

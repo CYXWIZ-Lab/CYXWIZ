@@ -49,8 +49,10 @@ int GraphTaskNode(const GraphTask& task, const gui::MLNode& environment, int gro
 // The Environment node's settings as the graph makes them: its stored ones
 // and, for an environment that takes its task from the graph (`task_setting`
 // is its PluginEnvironmentInfo::task_setting), the task document under that
-// key. False with what is wrong in the task as the Engine can see it (see
-// rl::FindTaskProblem); `settings` then still holds the stored ones.
+// key, without the task's Python terms, which go under rl::kEngineTermsSetting.
+// False with what is wrong in the task as the Engine can see it (see
+// rl::FindTaskProblem and rl::FindEngineTermProblem); `settings` then still
+// holds the stored ones.
 bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                          const gui::MLNode& environment, const std::string& task_setting,
                          std::map<std::string, std::string>& settings, GraphTaskProblem& problem);

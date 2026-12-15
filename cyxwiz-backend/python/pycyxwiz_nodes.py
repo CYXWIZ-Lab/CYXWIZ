@@ -330,6 +330,8 @@ def reward_term(id, name, version, description="", display_name=None):
             raise TypeError("@nodes.reward_term goes on a plain class, not on a Module or a Loss")
         if not callable(getattr(cls, "value", None)):
             raise TypeError("@nodes.reward_term needs value(self, step) on %s" % cls.__name__)
+        if "weight" in _params(cls):
+            raise TypeError("'weight' is every reward's own setting; give this one of %s another name" % cls.__name__)
         return _attach(cls, "term", id, name, version, "", "reward", description, display_name, roles=("reward",))
     return wrap
 

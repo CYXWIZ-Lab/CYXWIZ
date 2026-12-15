@@ -1,5 +1,7 @@
 #include "rl_training_run.h"
 
+#include "engine_terms.h"
+
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../rl_placement_plan.h"
 #include "../rl_playback_presentation.h"
@@ -46,6 +48,13 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         preview_next_.reset();
         preview_holds_update_ = 0;
         preview_holds_steps_ = 0;
+    }
+    // The trained policy keeps which code its task's Python terms ran
+    if (const auto terms = config->environment_settings.find(kEngineTermsSetting);
+        terms != config->environment_settings.end()) {
+        auto stamped = std::make_shared<RLTrainingConfiguration>(*config);
+        stamped->environment_settings[kEngineTermsSetting] = StampEngineTerms(terms->second);
+        config = std::move(stamped);
     }
     config_ = std::move(config);
     graph_json_ = std::move(graph_json);

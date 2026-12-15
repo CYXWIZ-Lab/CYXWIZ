@@ -72,7 +72,9 @@ bool ReadLossPins(const json& node, NodeMetadata& metadata, std::string& error) 
     return true;
 }
 
-bool ReadParameters(const json& node, std::vector<ParameterDefinition>& out, std::string& error) {
+// `quantity_sizes`: a term's settings may name a quantity of the environment (null: a node's cannot)
+bool ReadParameters(const json& node, std::vector<ParameterDefinition>& out, std::map<std::string, int>* quantity_sizes,
+                    std::string& error) {
     const auto it = node.find("parameters");
     if (it == node.end()) return true;
     if (!it->is_array()) {
@@ -86,7 +88,15 @@ bool ReadParameters(const json& node, std::vector<ParameterDefinition>& out, std
             return false;
         }
         std::string type = Text(p, "type");
-        if (type != "float" && type != "int" && type != "bool" && type != "string") {
+        if (type == "quantity" && quantity_sizes) {
+            const auto size = p.find("size");
+            const int numbers = size != p.end() && size->is_number_integer() ? size->get<int>() : 0;
+            if (numbers < 0) {
+                error = "quantity '" + name + "' has a size below 0";
+                return false;
+            }
+            (*quantity_sizes)[name] = numbers;
+        } else if (type != "float" && type != "int" && type != "bool" && type != "string") {
             error = "setting '" + name + "' has the unknown type '" + type + "'";
             return false;
         }
@@ -196,19 +206,54 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
             error = id_error;
             return false;
         }
-        const std::string where = "node " + d.type_name + ": ";
+        entry.tier = Text(node, "tier");
+        const bool term = entry.tier == "term";
+        const std::string where = (term ? "term " : "node ") + d.type_name + ": ";
         const std::string target = Text(node, "entry");
         if (target.rfind("node.py:", 0) != 0 || target.size() == 8) {
             error = where + "entry must be node.py:<Class>";
             return false;
         }
         entry.entry_class = target.substr(8);
-        entry.tier = Text(node, "tier");
+        d.version = Text(node, "version");
+        d.content_hash = out.content_hash;
+        d.source = ExtensionSource::PythonBundle;
+        d.source_path = folder.string();
+        const std::string display = Text(node, "display_name");
+        d.metadata.name = display.empty() ? d.type_name : display;
+        d.metadata.brief_description = Text(node, "description");
+        d.verification = ReadVerification(node);
+        const std::string role = Text(node, "role");
+        if (term) {
+            PythonBundleTerm read;
+            if (role != "reward") {
+                error = where + "this CyxWiz knows no term with the role '" + role + "'; update CyxWiz";
+                return false;
+            }
+            if (node.contains("inputs") || node.contains("outputs")) {
+                error = where + "a task term has no pins";
+                return false;
+            }
+            std::string setting_error;
+            if (!ReadParameters(node, d.metadata.parameters, &read.quantity_sizes, setting_error)) {
+                error = where + setting_error;
+                return false;
+            }
+            for (const auto& p : d.metadata.parameters) {
+                if (p.name != "weight") continue;
+                error = where + "'weight' is every reward's own setting; give this one another name";
+                return false;
+            }
+            read.descriptor = std::move(d);
+            read.entry_class = entry.entry_class;
+            read.role = role;
+            out.terms.push_back(std::move(read));
+            continue;
+        }
         if (entry.tier != "activation" && entry.tier != "module" && entry.tier != "loss") {
-            error = where + "tier must be activation, module or loss";
+            error = where + "tier must be activation, module, loss or term";
             return false;
         }
-        const std::string role = Text(node, "role");
         if (role != "activation" && role != "layer" && role != "loss") {
             error = where + "role must be activation, layer or loss";
             return false;
@@ -234,25 +279,17 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
             entry.same_shape = shape_rule == "same_as_input";
         }
 
-        d.version = Text(node, "version");
-        d.content_hash = out.content_hash;
-        d.source = ExtensionSource::PythonBundle;
-        d.source_path = folder.string();
         d.kind = loss ? ExtensionNodeKind::Loss : ExtensionNodeKind::TensorLayer;
         d.role = role == "activation" ? ExtensionLayerRole::Activation : ExtensionLayerRole::Layer;
         d.menu_category = Text(node, "category");
-        const std::string display = Text(node, "display_name");
-        d.metadata.name = display.empty() ? d.type_name : display;
-        d.metadata.brief_description = Text(node, "description");
         std::string pin_error;
         const bool pins_read = loss ? ReadLossPins(node, d.metadata, pin_error)
                                     : ReadPins(node, "inputs", d.metadata.inputs, pin_error) &&
                                           ReadPins(node, "outputs", d.metadata.outputs, pin_error);
-        if (!pins_read || !ReadParameters(node, d.metadata.parameters, pin_error)) {
+        if (!pins_read || !ReadParameters(node, d.metadata.parameters, nullptr, pin_error)) {
             error = where + pin_error;
             return false;
         }
-        d.verification = ReadVerification(node);
         out.nodes.push_back(std::move(entry));
     }
     return true;

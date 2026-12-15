@@ -96,6 +96,10 @@ bool ReadTaskWords(const std::string& text, TaskWords& words, std::string& error
 std::string WriteTaskDocument(const TaskDocument& document);
 bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::string& error);
 
+// A number as the user would type it: the shortest text that reads back as
+// the same number, with a dot whatever the PC's language ("0.5", "1000", "0.00001")
+std::string NumberText(double value);
+
 // What a Number or Setting value comes to with these settings. False when it
 // is neither, or names a setting that is not there.
 bool ResolveTaskNumber(const TaskValue& value, const std::vector<TaskSetting>& settings, double& out);
