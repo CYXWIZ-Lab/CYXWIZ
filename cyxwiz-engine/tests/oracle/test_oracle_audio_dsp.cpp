@@ -765,7 +765,15 @@ int Run() {
             const std::vector<float> v = Floats(j.at("features"));
             return af::array(j.at("bins").get<dim_t>(), j.at("frames").get<dim_t>(), j.at("clips").get<dim_t>(), v.data());
         };
-        for (const auto& c : deltas.at("cases")) {
+        // A case that throws fails by its name, and the others still run.
+        const auto guarded = [](const std::string& name, const std::function<void()>& check) {
+            try {
+                check();
+            } catch (const std::exception& e) {
+                Expect(false, "compute_deltas " + name + " threw: " + e.what());
+            }
+        };
+        for (const auto& c : deltas.at("cases")) guarded(c.at("name").get<std::string>(), [&] {
             const std::string name = c.at("name").get<std::string>();
             const int window = c.at("win_length").get<int>();
             const af::array input = features_of(deltas.at("inputs").at(c.at("input").get<std::string>()));
@@ -776,7 +784,7 @@ int Run() {
             const af::array full = af::constant(static_cast<int>(input.dims(1)), input.dims(2), s32);
             Expect(af::allTrue<bool>(audio::ComputeDeltas(input, full, window) == delta),
                    name + ": lengths of every frame give the deltas without lengths, bit for bit");
-        }
+        });
 
         // Clips of different lengths in one batch, large values after each
         // clip's frames: torchaudio on each clip alone, 0 after its frames.
@@ -789,14 +797,14 @@ int Run() {
         af::array poisoned = clips_batch;
         {
             std::vector<float> host = Host(clips_batch);
-            const auto bins = batch.dims(0), frames = batch.dims(1);
+            const auto bins = clips_batch.dims(0), frames = clips_batch.dims(1);
             for (dim_t clip = 0; clip < clips; ++clip)
                 for (dim_t f = lengths[static_cast<size_t>(clip)]; f < frames; ++f)
                     for (dim_t b = 0; b < bins; ++b)
                         host[static_cast<size_t>((clip * frames + f) * bins + b)] = (f + b) % 2 ? NAN : INFINITY;
             poisoned = af::array(bins, frames, clips, host.data());
         }
-        for (const auto& c : padded.at("cases")) {
+        for (const auto& c : padded.at("cases")) guarded(c.at("name").get<std::string>(), [&] {
             const std::string name = c.at("name").get<std::string>();
             const int window = c.at("win_length").get<int>();
             const af::array delta = audio::ComputeDeltas(clips_batch, own, window);
@@ -814,14 +822,16 @@ int Run() {
                 alone = alone && af::allTrue<bool>(audio::ComputeDeltas(one, window) == in_batch);
             }
             Expect(alone, name + ": each clip's deltas in the batch equal its deltas alone, bit for bit");
-        }
+        });
         // A length of 0 gives 0; a length past the frames is every frame.
-        const int none_and_past[] = {0, 1000};
-        const af::array two = batch(af::span, af::span, af::seq(0, 1));
-        const af::array clamped = audio::ComputeDeltas(two, af::array(2, none_and_past), 5);
-        Expect(af::allTrue<bool>(clamped(af::span, af::span, 0) == 0.0f) &&
-                   af::allTrue<bool>(clamped(af::span, af::span, 1) == audio::ComputeDeltas(two(af::span, af::span, 1), 5)),
-               "ComputeDeltas: a clip of 0 frames gives 0, a length past the frames reads every frame");
+        guarded("lengths 0 and past the frames", [&] {
+            const int none_and_past[] = {0, 1000};
+            const af::array two = clips_batch(af::span, af::span, af::seq(0, 1));
+            const af::array clamped = audio::ComputeDeltas(two, af::array(2, none_and_past), 5);
+            Expect(af::allTrue<bool>(clamped(af::span, af::span, 0) == 0.0f) &&
+                       af::allTrue<bool>(clamped(af::span, af::span, 1) == audio::ComputeDeltas(two(af::span, af::span, 1), 5)),
+                   "ComputeDeltas: a clip of 0 frames gives 0, a length past the frames reads every frame");
+        });
     }
 
     std::cout << "refusals\n";

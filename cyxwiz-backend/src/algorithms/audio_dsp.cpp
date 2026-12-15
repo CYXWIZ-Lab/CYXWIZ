@@ -547,7 +547,12 @@ af::array DeltasOver(const af::array& features, const af::array& own, int win_le
     const double denominator = static_cast<double>(n) * (n + 1) * (2.0 * n + 1) / 3.0;
     const af::dim4 grid(frames, clips);
     const af::array at = af::range(grid, 0, s32);
-    const af::array last = af::tile(af::max(own - 1, 0), static_cast<unsigned>(frames));  // (frames, clips)
+    // The clip's last own frame, 0 for a clip of none. Bounds are af::clamp with
+    // double bounds: af::max(array, int) / af::min(array, int) are reductions
+    // along that dimension, not element-wise bounds.
+    const af::array last =
+        af::tile(af::clamp(own - 1, 0.0, static_cast<double>(frames - 1)).as(s32), static_cast<unsigned>(frames));  // (frames, clips)
+    const af::array first = af::constant(0, grid, s32);
     const af::array column = af::range(grid, 1, s32) * static_cast<int>(frames);
     // (bins, frames x clips): one column per frame of every clip, read along
     // dimension 1 by af::lookup (not by an indexed array: ArrayFire 3.10.0
@@ -558,7 +563,7 @@ af::array DeltasOver(const af::array& features, const af::array& own, int win_le
         // The frames k after and k before, held inside the clip's own frames
         // (replicate padding at its own ends; past them nothing is read).
         const af::array later = af::min(at + k, last) + column;
-        const af::array earlier = af::max(af::min(at - k, last), 0) + column;
+        const af::array earlier = af::max(af::min(at - k, last), first) + column;
         sum += static_cast<float>(k) *
                (af::lookup(columns, af::flat(later), 1) - af::lookup(columns, af::flat(earlier), 1));
         sum.eval();
@@ -590,7 +595,8 @@ af::array ComputeDeltas(const af::array& features, const af::array& lengths, int
     const dim_t clips = features.dims(2);
     if (lengths.elements() != clips || lengths.iscomplex())
         Refuse("deltas need one length for each of the " + std::to_string(clips) + " clips");
-    const af::array own = af::min(af::max(af::moddims(lengths, 1, clips).as(s32), 0), static_cast<int>(features.dims(1)));
+    const af::array own =
+        af::clamp(af::moddims(lengths, 1, clips).as(s32), 0.0, static_cast<double>(features.dims(1))).as(s32);
     return DeltasOver(features, own, win_length);
 }
 
