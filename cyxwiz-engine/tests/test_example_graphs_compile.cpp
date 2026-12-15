@@ -6,17 +6,25 @@
 // Tokenizer's Tensor output feeding Data Split) shipped and no example with a
 // tokenizer compiled.
 
+#include "oracle/training_oracle_test.h"
+
+#include "../src/core/audio_manifest.h"
 #include "../src/core/code_export.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/error_codes.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/media_training_recipe.h"
+#include "../src/core/training_executor.h"
 #include "../src/gui/node_type_import_registry.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -176,9 +184,79 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
     std::cout << with_loss << " committed graphs with a loss checked against their last activation\n";
 }
 
+// The Conv1D audio examples (TOFIX251 251.10b) as saved, on the spoken digits
+// sample in the repo: they compile against the loaded recordings (whole
+// clips, so the shapes are the longest clip's) and train one epoch on the
+// test device to a finite loss.
+void TrainConv1DAudioExamples(const fs::path& repo) {
+    auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
+    hooks.is_dataset_registered = [](const std::string& name) {
+        return cyxwiz::DataRegistry::Instance().IsAudioDataset(name);
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    const fs::path work = fs::temp_directory_path() /
+                          ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    for (const char* example : {"audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph"}) {
+        std::vector<gui::MLNode> nodes;
+        std::vector<gui::NodeLink> links;
+        if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
+            Check(false, std::string(example) + ": not loaded");
+            continue;
+        }
+        cyxwiz::DataRegistry::AudioDatasetEntry entry;
+        for (auto& node : nodes) {
+            if (node.type != gui::NodeType::DataInput) continue;
+            entry.folder_path = repo / node.parameters.at("folder_path");
+            entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
+            entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+            node.parameters["dataset_name"] = "example_spoken_digits";
+            node.parameters["data_loaded"] = "true";
+            node.parameters["configured"] = "true";
+        }
+        cyxwiz::LoadAudioManifest(entry);
+        Check(entry.num_samples == 400 && entry.num_classes == 10,
+              std::string(example) + ": the sample's 400 clips of 10 digits load (" +
+                  std::to_string(entry.num_samples) + ", " + std::to_string(entry.num_classes) + ")");
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("example_spoken_digits", entry);
+        auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/false);
+        for (const auto& issue : config.issues)
+            Check(issue.level == cyxwiz::IssueLevel::Info,
+                  std::string(example) + " on the sample: [" + issue.node_name + "] " + issue.message);
+        if (config.is_valid) {
+            config.epochs = 1;
+            config.model_seed = 7;
+            config.dataloader_seed = 7;
+            config.checkpoint_dir = (work / "checkpoints").string();
+            config.early_stopping_patience = 0;
+            std::string error;
+            auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, error);
+            Check(executor != nullptr, std::string(example) + ": no training run (" + error + ")");
+            if (executor) {
+                executor->Train(config.epochs, config.batch_size);
+                const auto metrics = executor->GetMetrics();
+                bool finite = !metrics.loss_history.empty();
+                for (const float loss : metrics.loss_history) finite = finite && std::isfinite(loss);
+                Check(metrics.terminal_status == "completed" && finite,
+                      std::string(example) + ": one epoch on the sample ends with a finite loss (" +
+                          metrics.terminal_reason + ")");
+                if (finite)
+                    std::printf("%s: %zu layers, input [%zu, %zu], one epoch, loss %.4f\n", example,
+                                config.layers.size(), config.input_shape.at(0), config.input_shape.at(1),
+                                static_cast<double>(metrics.loss_history.back()));
+            }
+        }
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("example_spoken_digits");
+    }
+    std::error_code ignored;
+    fs::remove_all(work, ignored);
+    const std::string device = cyxwiz::test::TrainingDeviceProblem();
+    Check(device.empty(), "the example runs on the test device: " + device);
+}
+
 }  // namespace
 
 int main() {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_example_graphs_compile")) return 1;
     // What the Engine's data loaders tell the compiler about a Data Input's
     // category (gui/loaders/data_loader.cpp installs these in the Engine).
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -234,6 +312,11 @@ int main() {
         // Whole clips -> MFCC -> Normalize -> Global Avg Pool (mean + std)
         // -> Dense (TOFIX251 251.10a).
         root / "audio" / "test_07_mfcc_statistics_pooling.cyxgraph",
+        // Whole clips -> a Conv1D section: a CNN on mel with a dilated
+        // depthwise-separable block and Max Pool 1D, and a TDNN on MFCC
+        // (TOFIX251 251.10b). They also train below.
+        root / "audio" / "test_08_mel_conv1d_cnn.cyxgraph",
+        root / "audio" / "test_09_mfcc_tdnn.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
@@ -277,6 +360,7 @@ int main() {
     for (const char* starter : {"cats_dogs_classifier.cyxgraph", "mnist_mlp.cyxgraph",
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
                                 "audio/test_07_mfcc_statistics_pooling.cyxgraph",
+                                "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
                                 "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);
@@ -290,6 +374,7 @@ int main() {
         Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
     }
     CheckLossAgainstLastActivation(repo);
+    TrainConv1DAudioExamples(repo);
     if (failures > 0) return 1;
     std::cout << "example graphs compile\n";
     return 0;
