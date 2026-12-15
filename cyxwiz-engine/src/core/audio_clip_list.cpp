@@ -198,6 +198,15 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     std::vector<std::string> label_of;  // each clip's label text
     size_t ambiguous = 0;
     std::string ambiguous_examples;
+    // Each file's first row, by its resolved path: a file listed twice would
+    // be two rows, and could land in Train and in Test.
+    struct FirstRow {
+        size_t line = 0;
+        std::string label;
+    };
+    std::map<std::string, FirstRow> first_rows;
+    size_t relabelled = 0;
+    std::string relabelled_examples;
     const auto unusable = [&](std::string name, const std::string& why) {
         AudioClip clip;
         clip.name = std::move(name);
@@ -235,6 +244,23 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
             unusable(name, "the file is not in the audio folder");
             continue;
         }
+        std::error_code ec;
+        fs::path resolved = fs::weakly_canonical(fits.front(), ec);
+        if (ec) resolved = fits.front().lexically_normal();
+        const auto [first, fresh] = first_rows.emplace(GenericPathText(resolved), FirstRow{line_number, label});
+        if (!fresh) {
+            if (first->second.label == label) {
+                unusable(name, "listed again on line " + std::to_string(line_number) + "; its first row (line " +
+                                   std::to_string(first->second.line) + ") is used");
+            } else if (++relabelled <= 3) {
+                const fs::path inside = fits.front().lexically_relative(folder);
+                relabelled_examples += (relabelled_examples.empty() ? "'" : "; '") +
+                                       GenericPathText(inside.empty() ? fits.front() : inside) + "' (line " +
+                                       std::to_string(first->second.line) + ": " + first->second.label + ", line " +
+                                       std::to_string(line_number) + ": " + label + ")";
+            }
+            continue;
+        }
         list.clips.push_back(ClipOf(folder, fits.front(), -1));
         label_of.push_back(label);
     }
@@ -242,6 +268,10 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(ambiguous) +
                                  " row(s) fit more than one audio file, e.g. " + ambiguous_examples +
                                  ". Write each file's path relative to the audio folder in the CSV.");
+    if (relabelled > 0)
+        throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(relabelled) +
+                                 " row(s) give a file another label than its first row, e.g. " + relabelled_examples +
+                                 ". Give each file one row in the CSV.");
     // Classes in the order class folders give them, not the rows': the same
     // labels are the same class indices in both layouts.
     for (const auto& label : label_of)

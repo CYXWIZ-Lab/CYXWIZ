@@ -275,6 +275,7 @@ void TestCsvNames(const fs::path& root) {
     WriteAudio(folder / "speakerB" / "0002.wav", kWav, 8000, Tone(2000, 900.0, 8000));
     WriteAudio(folder / "speakerB" / "0003.wav", kWav, 8000, Tone(2000, 900.0, 8000));
     WriteAudio(folder / "speakerB" / "0003.flac", kFlac, 8000, Tone(2000, 900.0, 8000));
+    WriteAudio(folder / "speakerA" / "0004.wav", kWav, 8000, Tone(2000, 1100.0, 8000));
     const auto list = [&](const std::string& rows, const std::string& name_column = {}) {
         const fs::path csv = root / "rows.csv";
         std::ofstream(csv) << "file,label\n" << rows;
@@ -282,9 +283,9 @@ void TestCsvNames(const fs::path& root) {
         entry.filename_col = name_column;
         return cyxwiz::ListAudioClips(entry);
     };
-    const auto named = list("speakerA/0001.wav,x\nspeakerB/0001.wav,y\n0001.wav,x\nspeakerA/0001,y\n0002,x\nmissing.wav,x\n");
+    const auto named = list("speakerA/0001.wav,x\nspeakerB/0001.wav,y\n0001.wav,x\nspeakerB/0002,y\n0004,x\nmissing.wav,x\n");
     const std::vector<fs::path> expected = {folder / "speakerA/0001.wav", folder / "speakerB/0001.wav", folder / "0001.wav",
-                                            folder / "speakerA/0001.wav", folder / "speakerB/0002.wav"};
+                                            folder / "speakerB/0002.wav", folder / "speakerA/0004.wav"};
     bool same = UsableClips(named) == expected.size();  // missing.wav is the sixth row, unusable
     for (size_t i = 0; same && i < expected.size(); ++i) same = fs::equivalent(named.clips[i].path, expected[i]);
     Check(same, "rows resolve relative to the folder first, then without the extension, then by a name one file has");
@@ -293,6 +294,25 @@ void TestCsvNames(const fs::path& root) {
         const std::string why = ThrownBy([&, r = row] { list(r); });
         Check(Has(why, first) && Has(why, second), std::string("an ambiguous name is refused with both files: ") + why);
     }
+    // A file listed twice (TOFIX251 251.10d audit 3), by any of its names:
+    // with the same label the later row is unusable, saying where the first
+    // is (the data counts show it); with another label the CSV is refused,
+    // with up to three examples. Fail-first: both rows were clips, and could
+    // land in Train and in Test.
+    const auto twice = list("speakerA/0001.wav,x\nspeakerB/0002.wav,y\nspeakerA/0001,x\n0004,x\nspeakerA/0004.wav,x\n");
+    Check(twice.clips.size() == 5 && UsableClips(twice) == 3 &&
+              twice.clips[2].unusable == "listed again on line 4; its first row (line 2) is used" &&
+              Has(twice.clips[4].unusable, "listed again on line 6; its first row (line 5)"),
+          "a file listed again with the same label is one clip; the later row is unusable, saying why (" +
+              (twice.clips.size() > 2 ? twice.clips[2].unusable : std::string()) + ")");
+    const std::string relabelled = ThrownBy([&] {
+        list("speakerA/0001.wav,x\nspeakerA/0001,y\nspeakerB/0002,x\nspeakerB/0002.wav,y\nspeakerA/0004.wav,x\n"
+             "0004,z\nspeakerB/0001.wav,x\nspeakerB/0001,y\n");
+    });
+    Check(Has(relabelled, "4 row(s) give a file another label than its first row") &&
+              Has(relabelled, "'speakerA/0001.wav' (line 2: x, line 3: y)") &&
+              Has(relabelled, "'speakerA/0004.wav' (line 6: x, line 7: z)") && !Has(relabelled, "line 9"),
+          "a file listed again with another label is refused, with three examples: " + relabelled);
     fs::remove(folder / "0001.wav");
     const std::string why = ThrownBy([&] { list("0001.wav,x\n"); });
     Check(Has(why, "speakerA/0001.wav") && Has(why, "speakerB/0001.wav"), "a bare name in two folders is refused: " + why);

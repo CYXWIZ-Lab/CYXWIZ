@@ -359,6 +359,12 @@ A name that fits several files is refused, so a label never goes to the
 wrong recording. A row whose file is not there, or without a name or a
 label, is left out and counted.
 
+A file is one clip however many rows name it, so it cannot land in both
+Train and Test. A later row with the same label is left out and counted
+("listed again on line 9; its first row (line 4) is used"). A later row
+with another label is refused, with up to three examples, since the file
+cannot have both: give each file one row.
+
 ## See what was left out
 
 A recording is left out of training, validation and test when it cannot be
@@ -446,6 +452,10 @@ their own. To free the space, clear **Prepared audio (this project)** in
 **"row(s) fit more than one audio file"**: the labels CSV gives a name that
 several files have. The message lists them. Write each file's path inside
 the audio folder in the CSV.
+
+**"row(s) give a file another label than its first row"**: two rows of the
+labels CSV name the same file with different labels. The message gives the
+lines. Keep one row for each file.
 
 **"the file name column '...' is not in the header"**: the column typed in
 the dialog is not in the CSV. The message lists the columns it has. Clear
