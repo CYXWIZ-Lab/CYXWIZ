@@ -555,6 +555,82 @@ void CheckSequencePools() {
           "mean + std on a feature map is refused, by name, not written as a mean");
 }
 
+// The Conv1D section (TOFIX251 251.10b): PyTorch writes it as the Engine
+// trains it - [batch, channels, steps] in, LazyConv1d with dilation and
+// groups, MaxPool1d / AvgPool1d, the close over the steps - and, when the
+// layers read the lengths, each window over each row's own steps. TensorFlow,
+// Keras and PyCyxWiz refuse it by name. Fail-first: the export refused every
+// Conv1D, and the other frameworks left it out of the model.
+void CheckConv1DSection() {
+    Graph text;
+    const int tokens = text.Add(gui::NodeType::DataInput, "Tokens");
+    const int embed = text.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int conv = text.Add(gui::NodeType::Conv1D, "Conv",
+                              {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"}, {"groups", "2"}, {"padding", "same"}});
+    const int relu = text.Add(gui::NodeType::ReLU, "ReLU");
+    const int max = text.Add(gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}});
+    const int avg = text.Add(gui::NodeType::AvgPool1D, "Avg", {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}});
+    const int close = text.Add(gui::NodeType::GlobalAvgPool, "Close", {{"statistics", "mean"}});
+    const int classes = text.Add(gui::NodeType::Dense, "Classes", {{"units", "2"}});
+    text.Connect(tokens, embed);
+    text.Connect(embed, conv);
+    text.Connect(conv, relu);
+    text.Connect(relu, max);
+    text.Connect(max, avg);
+    text.Connect(avg, close);
+    text.Connect(close, classes);
+    const std::string plain = PyTorchOf(text);
+    Check(Contains(plain, "nn.LazyConv1d(out_channels=8, kernel_size=3, stride=1, padding=2, dilation=2, groups=2, bias=True)") &&
+              Contains(plain, "nn.MaxPool1d(kernel_size=2, stride=2, padding=0)") &&
+              Contains(plain, "nn.AvgPool1d(kernel_size=3, stride=1, padding=1)") &&
+              Contains(plain, "x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them") &&
+              Contains(plain, "x = x.transpose(1, 2)  # [batch, steps, channels]: pooled over the steps") &&
+              Contains(plain, "x = x.mean(dim=1)  # over time") && !Contains(plain, "masked_fill") &&
+              !Contains(plain, "raise ValueError"),
+          "an Embedding's Conv1D section: transposed in, LazyConv1d with dilation and groups, the 1-D pools, the "
+          "mean over the steps");
+
+    cyxwiz::CodeExportOptions padded;
+    padded.timestamp = false;
+    padded.token_pad_id = 0;
+    padded.packed_layer_nodes = {conv, max, avg, close};
+    const std::string masked = cyxwiz::ExportGraphCode(text.nodes, text.links, cyxwiz::CodeFramework::PyTorch, padded).code;
+    const std::string steps_mask =
+        "torch.arange(x.size(2), device=x.device)[None, None, :] >= conv_lengths.to(x.device)[:, None, None]";
+    Check(Contains(masked, "conv_lengths = lengths  # each row's own steps") &&
+              Contains(masked, "x = x.masked_fill(" + steps_mask + ", 0.0)  # the padding after each row's own steps") &&
+              Contains(masked, "x = x.masked_fill(" + steps_mask + ", float('-inf'))  # the padding after each row's own steps") &&
+              Contains(masked, "conv_lengths = (torch.div(conv_lengths - 1, 1, rounding_mode='floor') + 1).clamp(min=0)") &&
+              Contains(masked, "conv_lengths = (torch.div(conv_lengths - 2, 2, rounding_mode='floor') + 1).clamp(min=0)") &&
+              Contains(masked, "valid = (torch.arange(x.size(1), device=x.device)[None, :] < conv_lengths.to(x.device)[:, None])[..., None]") &&
+              Contains(masked, "x = torch.where(valid, x, 0.0).sum(dim=1) / count"),
+          "padded token rows: each window reads each row's own steps (0, or -inf before a max), the lengths follow "
+          "torch's rule, the close pools each row's own steps");
+
+    Graph rows;
+    const int data = rows.Add(gui::NodeType::DataInput, "Rows", {{"shape", "[12]"}});
+    const int first = rows.Add(gui::NodeType::Conv1D, "Conv", {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "valid"}});
+    const int flat = rows.Add(gui::NodeType::Flatten, "Flatten");
+    const int out = rows.Add(gui::NodeType::Dense, "Out", {{"units", "1"}});
+    rows.Connect(data, first);
+    rows.Connect(first, flat);
+    rows.Connect(flat, out);
+    const std::string row_code = PyTorchOf(rows);
+    Check(Contains(row_code, "x = x.reshape(x.size(0), 1, -1)  # the rows are channel-major: [batch, channels, steps]") &&
+              Contains(row_code, "nn.LazyConv1d(out_channels=4, kernel_size=3, stride=1, padding=0, dilation=1, groups=1, bias=True)") &&
+              Contains(row_code, "x = torch.flatten(x, 1)"),
+          "table rows: one channel of steps, a Conv1D saved before dilation and groups writes 1 and 1, Flatten as the "
+          "Engine's order");
+
+    for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
+                                 cyxwiz::CodeFramework::PyCyxWiz}) {
+        const std::string code = cyxwiz::ExportGraphCode(rows.nodes, rows.links, framework).code;
+        Check(Contains(code, "Conv: code export writes Conv1D and Max / Avg Pool 1D for PyTorch only yet") &&
+                  !Contains(code, "class GeneratedModel"),
+              "another framework refuses the Conv1D section by name instead of leaving it out");
+    }
+}
+
 void CheckSplitAndChainOnlyExports() {
     Graph g;
     const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
@@ -901,6 +977,7 @@ int main() {
         CheckWidthsAndNoModel();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
+        CheckConv1DSection();
         CheckSplitAndChainOnlyExports();
         CheckLeftOutActivation();
         CheckCyxTransformerDecoder();

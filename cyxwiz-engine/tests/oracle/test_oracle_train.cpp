@@ -435,10 +435,81 @@ ZooModel PooledTextPadded(bool statistics) {
     return With(g, model);
 }
 
+// A Conv1D section on table rows, no lengths (TOFIX251 251.10b): 12 values
+// as one channel, Conv1D 4 (kernel 3, dilation 2, valid: 8 steps), ReLU, Avg
+// Pool 1D 2 (4 steps), Conv1D 4 (kernel 3, groups 2, same), Max Pool 1D 2
+// (2 steps; ReLU's zeros tie, the first step takes the gradient), Flatten
+// (8, channel-major as torch's), Dense 3.
+ZooModel Conv1DRows() {
+    GraphBuilder g;
+    const int data = g.Data({12});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Conv1D, "Dilated", {{"filters", "4"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                   {"padding", "valid"}}),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::AvgPool1D, "Average", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Conv1D, "Grouped", {{"filters", "4"}, {"kernel_size", "3"}, {"groups", "2"},
+                                                   {"padding", "same"}}),
+               g.Add(NodeType::ReLU, "ReLU 2"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Flatten, "Flatten"),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "conv1d_rows";
+    model.summary = "rows as one channel of 12 steps: Conv1D 4 (k3, dilation 2), ReLU, Avg Pool 1D 2, Conv1D 4 (k3, "
+                    "groups 2, same), ReLU, Max Pool 1D 2, Flatten 8, Dense 3; cross-entropy; SGD momentum";
+    model.input_shape = {12};
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// Padded token rows through a Conv1D section (TOFIX251 251.10b): Embedding
+// 20 x 6, Conv1D 8 (kernel 3, dilation 2, groups 2, same), ReLU, Max Pool 1D
+// 3 (stride 2, padding 1), Avg Pool 1D 3 (stride 1, padding 1), Global Avg
+// Pool mean + std over each row's own steps, Dense 3 (reads 16). Each window
+// reads each row's own steps; the export masks the padding before each window
+// and carries the rows' lengths through them.
+ZooModel Conv1DTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               g.Add(NodeType::Conv1D, "Conv", {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                {"groups", "2"}, {"padding", "same"}}),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "3"}, {"stride", "2"}, {"padding", "1"}}),
+               g.Add(NodeType::AvgPool1D, "Average", {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}}),
+               g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean_std"}}),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = "conv1d_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 8 (k3, "
+                    "dilation 2, groups 2, same), ReLU, Max Pool 1D 3 s2 p1, Avg Pool 1D 3 s1 p1, Global Avg Pool "
+                    "mean + std over each row's own steps, Dense 3 (reads 16); cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
-            MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false)};
+            MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
+            Conv1DRows(),            Conv1DTextPadded()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging

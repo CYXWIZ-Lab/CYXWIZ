@@ -222,6 +222,79 @@ void CheckShapesAndRefusals() {
                  "Conv", "does not fit", "a kernel longer than the sequence");
 }
 
+// Dilation, groups and the 1-D pools (TOFIX251 251.10b): torch's length
+// rule through the section, the windows each layer reads its lengths
+// through, the built model's shape, and the refusals. Fail-first: dilation
+// and groups were not node parameters (a dilated graph computed dilation 1),
+// and Max / Avg Pool 1D did not exist.
+void CheckDilationGroupsAndPools() {
+    const auto conv = [](int id, const std::string& name, std::map<std::string, std::string> params) {
+        return Layer(id, gui::NodeType::Conv1D, name, std::move(params));
+    };
+    // 20 rows -> Conv1D k3 d2 valid: 20 - 2 x 2 = 16 -> Max Pool 1D 2: 8 ->
+    // Conv1D k3 same groups 2: 8 -> Avg Pool 1D 3 s1 p1: 8 -> max over 8 -> Dense
+    const Graph graph = Chain(20, {conv(3, "Dilated", {{"filters", "6"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                       {"padding", "valid"}}),
+                                   Layer(4, gui::NodeType::ReLU, "ReLU"),
+                                   Layer(5, gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+                                   conv(6, "Grouped", {{"filters", "4"}, {"kernel_size", "3"}, {"groups", "2"},
+                                                       {"padding", "same"}}),
+                                   Layer(7, gui::NodeType::AvgPool1D, "Avg", {{"pool_size", "3"}, {"stride", "1"},
+                                                                               {"padding", "1"}}),
+                                   Layer(8, gui::NodeType::GlobalMaxPool, "Close"),
+                                   Layer(9, gui::NodeType::Dense, "Dense", {{"units", "3"}})});
+    const auto config = CompileValid(graph, "rows -> dilated Conv1D -> Max Pool 1D -> grouped Conv1D -> Avg Pool 1D");
+    if (!config.is_valid) return;
+    Check(LayerNamed(config, "Dilated").output_shape == std::vector<size_t>{16, 6} &&
+              LayerNamed(config, "Max").output_shape == std::vector<size_t>{8, 6} &&
+              LayerNamed(config, "Grouped").output_shape == std::vector<size_t>{8, 4} &&
+              LayerNamed(config, "Avg").output_shape == std::vector<size_t>{8, 4} &&
+              LayerNamed(config, "Close").output_shape == std::vector<size_t>{4},
+          "torch's length rule through the section: [16, 6], [8, 6], [8, 4], [8, 4], [4]");
+    const auto section = cyxwiz::ResolveSequenceConvSection(config);
+    Check(section && section->global_pool && section->windows.size() == config.layers.size() &&
+              section->windows[0].empty() && section->windows[5].size() == 4 &&
+              section->windows[5][0].dilation == 2 && section->windows[5][1].stride == 2 &&
+              section->windows[5][3].padding == 1,
+          "each section layer knows the windows before it: the close reads its lengths through all four");
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "ModelBuilder builds the section: " + built.error_message);
+    if (built.ok()) {
+        std::vector<float> rows(2 * 20, 0.5f);
+        const auto y = built.model->Forward(cyxwiz::Tensor({2, 20}, rows.data()));
+        Check(y.Shape() == std::vector<size_t>{2, 3}, "the built section gives [2, 3], got " + ShapeText(y.Shape()));
+    }
+
+    // "same" keeps the length at any dilation: padding dilation (k - 1) / 2.
+    const auto same = CompileValid(Chain(20, {conv(3, "Same", {{"filters", "2"}, {"kernel_size", "5"}, {"dilation", "3"},
+                                                               {"padding", "same"}}),
+                                              Layer(5, gui::NodeType::Flatten, "Flatten"),
+                                              Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
+                                   "Conv1D k5 d3 same");
+    if (same.is_valid)
+        Check(LayerNamed(same, "Same").output_shape == std::vector<size_t>{20, 2}, "k5 d3 'same' keeps 20 steps");
+
+    const auto dense = [](int id) { return Layer(id, gui::NodeType::Dense, "Dense", {{"units", "1"}}); };
+    CheckRefused(Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
+                            conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Early", "put it after a Conv1D", "Max Pool 1D before the first Conv1D");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            Layer(6, gui::NodeType::AvgPool1D, "Late", {{"pool_size", "2"}}), dense(7)}),
+                 "Late", "put it after a Conv1D", "Avg Pool 1D after the section's Flatten");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "6"}, {"groups", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            dense(6)}),
+                 "Conv", "groups 4 must divide the 6 filters", "groups that do not divide the filters");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}, {"groups", "2"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            dense(6)}),
+                 "Conv", "must divide the 1 input channels", "groups that do not divide the rows' one channel");
+    CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}, {"kernel_size", "3"}, {"dilation", "3"}, {"padding", "valid"}}),
+                           Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Conv", "at dilation 3 does not fit", "a dilated kernel longer than the sequence");
+    CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::MaxPool1D, "Big", {{"pool_size", "9"}}),
+                           Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Big", "does not fit", "a pool longer than the sequence");
+}
+
 cyxwiz::Tensor ReadFloat(const json& fixture) {
     const auto shape = fixture.at("shape").get<std::vector<size_t>>();
     const auto values = fixture.at("values").get<std::vector<float>>();
@@ -444,6 +517,7 @@ int main(int, char** argv) {
     const json fixture = json::parse(in);
 
     CheckShapesAndRefusals();
+    CheckDilationGroupsAndPools();
     cyxwiz::test::PinTrainingDevice();
     CheckPyTorch(fixture);
     CheckTraining(work_dir);

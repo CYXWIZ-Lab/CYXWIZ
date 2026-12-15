@@ -238,6 +238,53 @@ void TestWhatItDoes() {
               Has(value(map_rows, "Computes"), "maximum over the feature map's height and width"),
           "a pool on a feature map: " + value(map_rows, "Computes"));
 
+    // The Conv1D section on whole clips (TOFIX251 251.10b): Conv1D, Max Pool
+    // 1D and the closing pool say they read each clip's own frames. Before,
+    // the close said Conv1D did not carry the lengths.
+    cyxwiz::TrainingConfiguration section = frames;
+    section.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    cyxwiz::CompiledLayer conv1d;
+    conv1d.node_id = 11;
+    conv1d.type = gui::NodeType::Conv1D;
+    conv1d.parameters = {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"}, {"padding", "same"}};
+    conv1d.input_shape = {20, 13};
+    conv1d.output_shape = {20, 8};
+    cyxwiz::CompiledLayer pool1d;
+    pool1d.node_id = 12;
+    pool1d.type = gui::NodeType::MaxPool1D;
+    pool1d.parameters = {{"pool_size", "2"}, {"stride", "2"}};
+    pool1d.input_shape = {20, 8};
+    pool1d.output_shape = {10, 8};
+    cyxwiz::CompiledLayer close;
+    close.node_id = 13;
+    close.type = gui::NodeType::GlobalMaxPool;
+    close.input_shape = {10, 8};
+    close.output_shape = {8};
+    section.layers = {conv1d, pool1d, close};
+    gui::MLNode conv_node;
+    conv_node.id = 11;
+    conv_node.type = gui::NodeType::Conv1D;
+    conv_node.parameters = conv1d.parameters;
+    gui::MLNode pool_node;
+    pool_node.id = 12;
+    pool_node.type = gui::NodeType::MaxPool1D;
+    gui::MLNode close_node;
+    close_node.id = 13;
+    close_node.type = gui::NodeType::GlobalMaxPool;
+    const auto conv_rows = view::WhatItDoes(conv_node, &section);
+    const auto pool1d_rows = view::WhatItDoes(pool_node, &section);
+    const auto close_rows = view::WhatItDoes(close_node, &section);
+    Check(Has(value(conv_rows, "Sequence lengths"), "Read: each row reads its own steps only (each clip's own frames") &&
+              Has(value(conv_rows, "Gives"), "[20, 8] per sample") && Has(value(conv_rows, "Matches"), "torch.nn.Conv1d"),
+          "Conv1D on whole clips reads each clip's frames: " + value(conv_rows, "Sequence lengths"));
+    Check(Has(value(pool1d_rows, "Sequence lengths"), "the padding is read as -inf") &&
+              Has(value(pool1d_rows, "Computes"), "first step holding it"),
+          "Max Pool 1D on whole clips: " + value(pool1d_rows, "Sequence lengths"));
+    Check(Has(value(close_rows, "Sequence lengths"), "Read: each row is pooled over its own steps after the section's") &&
+              Has(value(close_rows, "Computes"), "over the Conv1D section's output") &&
+              Has(value(close_rows, "Matches"), "x.max(dim=2).values"),
+          "the section's close on whole clips: " + value(close_rows, "Sequence lengths"));
+
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");

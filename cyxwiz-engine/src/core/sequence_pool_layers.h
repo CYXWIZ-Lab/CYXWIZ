@@ -202,17 +202,21 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
     return reaching;
 }
 
-// Whether a batch-first sequence reaches each layer.
+// Whether a sequence reaches each layer: batch-first, or time-first inside
+// the Conv1D section (its windows keep the steps, so the lengths pass).
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
     return WalkLayerInputs(config, InputIsSequenceSteps(config),
                            [&](size_t i, bool steps) { return GivesSequenceSteps(config.layers[i], steps); });
 }
 
 // Layer `index` is a Global Avg / Max Pool that pools a batch-first sequence
-// over its steps.
+// over its steps (not the pool closing the Conv1D section, which pools its
+// time-first [L, C, N]: ClosesSequenceConvSection).
+inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_t index);
+
 inline bool PoolsSequenceSteps(const TrainingConfiguration& config, size_t index) {
     return index < config.layers.size() && spatial::IsGlobalPoolLayer(config.layers[index].type) &&
-           LayersOnSequenceSteps(config)[index];
+           LayersOnSequenceSteps(config)[index] && !ClosesSequenceConvSection(config, index);
 }
 
 // Layer `index` closes the Conv1D section ([L, C, N]); false when the model

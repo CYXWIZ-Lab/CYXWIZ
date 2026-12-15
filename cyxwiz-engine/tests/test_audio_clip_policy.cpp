@@ -307,10 +307,16 @@ void TestWholeCompile(const fs::path& root) {
     const auto flat = Compile(AudioGraph("clip_whole_graphs", {{T::Flatten, {}}, {T::Dense, two}}));
     Check(!flat.is_valid && Has(issues(flat, cyxwiz::IssueLevel::Error), "[Layer 1]"),
           "Flatten after whole clips is refused, naming it: " + issues(flat, cyxwiz::IssueLevel::Error));
+    // Conv1D reads each clip's own frames (TOFIX251 251.10b): no warning, and
+    // the Conv1D and the pool closing its section both read the lengths.
+    // Fail-first: it warned that Conv1D read the padding as silence.
     const auto pooled = Compile(AudioGraph("clip_whole_graphs", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}}},
                                                                  {T::GlobalAvgPool, {}}, {T::Dense, two}}));
-    Check(pooled.is_valid && Has(issues(pooled, cyxwiz::IssueLevel::Warning), "[Layer 1]"),
-          "a Conv1D after whole clips is warned of: " + issues(pooled, cyxwiz::IssueLevel::Warning));
+    const auto pooled_reads = cyxwiz::LayersReadingSequenceLengths(pooled);
+    Check(pooled.is_valid && issues(pooled, cyxwiz::IssueLevel::Warning).empty() && pooled_reads.size() == 3 &&
+              pooled_reads[0] && pooled_reads[1] && !pooled_reads[2],
+          "a Conv1D after whole clips compiles with no warning, it and its closing pool reading each clip's frames" +
+              issues(pooled, cyxwiz::IssueLevel::Warning));
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_graphs");
 
     Check(!cyxwiz::SequenceLengthsPadId(lstm), "no pad id stands for the clips' lengths: they come with the batch");
@@ -397,6 +403,88 @@ void TestWholePooling(const fs::path& root) {
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_pooled");
 }
 
+// A whole Conv1D section on whole clips (TOFIX251 251.10b): Conv1D (dilation
+// 2) -> ReLU -> Max Pool 1D -> Conv1D (groups 2, stride 2) -> Avg Pool 1D ->
+// Global Avg Pool (mean + std) or Global Max Pool -> Dense. Every window layer
+// and the close read the lengths, and each clip of a padded batch gives what
+// it gives alone through the model the Engine builds. Fail-first: Conv1D read
+// the padding as silence, so a padded clip gave another value than alone.
+cyxwiz::test::audio_graph::Layers ConvSection(T close, const Params& close_params) {
+    return {{T::Conv1D, {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"}, {"padding", "same"}}},
+            {T::ReLU, {}},
+            {T::MaxPool1D, {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}}},
+            {T::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}, {"stride", "2"}, {"groups", "2"}, {"padding", "same"}}},
+            {T::AvgPool1D, {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}}},
+            {close, close_params},
+            {T::Dense, {{"units", "2"}}}};
+}
+
+void TestWholeConvSection(const fs::path& root) {
+    std::cout << "whole clips through a Conv1D section\n";
+    const Entry entry = WriteVaried(root / "whole_conv", AudioClipMode::Whole);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_whole_conv", entry);
+    const std::vector<std::pair<std::string, std::pair<T, Params>>> closes = {
+        {"closing mean + std", {T::GlobalAvgPool, {{"statistics", "mean_std"}}}},
+        {"closing max", {T::GlobalMaxPool, {}}},
+    };
+    for (const auto& [name, close] : closes) {
+        const auto config = Compile(AudioGraph("clip_whole_conv", ConvSection(close.first, close.second)));
+        bool warned = false;
+        for (const auto& issue : config.issues)
+            warned = warned || (issue.level == cyxwiz::IssueLevel::Warning && Has(issue.message, "Whole clip"));
+        Check(config.is_valid && !warned, name + ": the section on whole clips compiles with no warning (" +
+                                              ErrorsOf(config) + ")");
+        if (!config.is_valid) continue;
+        const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+        Check(reads.size() == 7 && reads[0] && !reads[1] && reads[2] && reads[3] && reads[4] && reads[5] && !reads[6],
+              name + ": every Conv1D and pool and the close read each clip's frames, ReLU and Dense do not");
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        Check(built.ok(), name + ": builds (" + built.error_message + ")");
+        if (!built.ok()) continue;
+        cyxwiz::IExecutableModel& model = *built.model;
+        model.SetTraining(false);
+        const size_t bins = config.input_shape.at(1);
+        auto batcher = cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+        batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+        batcher->BeginEpoch(3);
+        double worst = 0.0;
+        size_t compared = 0, shorter = 0;
+        while (!batcher->IsEpochComplete()) {
+            const cyxwiz::Batch b = batcher->GetNextBatch();
+            if (b.size == 0) break;
+            const auto own = Lengths(b);
+            const size_t frames = b.data.Shape()[1];
+            model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(b.lengths, frames));
+            const auto scores = Values(model.Forward(b.data));
+            const auto data = Values(b.data);
+            for (size_t i = 0; i < b.size; ++i) {
+                const size_t n = static_cast<size_t>(own.at(i));
+                shorter += n < frames ? 1 : 0;
+                const std::vector<float> clip(data.begin() + static_cast<std::ptrdiff_t>(i * frames * bins),
+                                              data.begin() + static_cast<std::ptrdiff_t>((i * frames + n) * bins));
+                const auto alone = Values(model.Forward(cyxwiz::Tensor({1, n, bins}, clip.data())));
+                for (size_t j = 0; j < alone.size(); ++j)
+                    worst = std::max(worst, std::fabs(static_cast<double>(scores.at(i * alone.size() + j)) - alone[j]));
+                ++compared;
+            }
+        }
+        std::printf("    %-20s %zu clips (%zu padded), worst %.2e\n", name.c_str(), compared, shorter, worst);
+        Check(compared > 0 && shorter > 0 && worst <= 1e-5,
+              name + ": each clip of a padded batch gives through the section what it gives alone (" +
+                  std::to_string(shorter) + " padded clips)");
+
+        auto train = config;
+        train.epochs = 4;
+        const Trained trained = Train(entry, train, root / "whole_conv_run");
+        bool finite = !trained.metrics.loss_history.empty();
+        for (const float loss : trained.metrics.loss_history) finite = finite && std::isfinite(loss);
+        Check(trained.error.empty() && trained.metrics.terminal_status == "completed" && finite,
+              name + ": the section on whole clips trains to a finite loss (" + trained.error + " " +
+                  trained.metrics.terminal_reason + ")");
+    }
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_whole_conv");
+}
+
 void TestWholeTrains(const fs::path& root) {
     std::cout << "a whole-clip run trains\n";
     const Entry entry = WriteVaried(root / "whole_train", AudioClipMode::Whole);
@@ -466,6 +554,7 @@ int main() {
         TestWholeBatches(root);
         TestWholeCompile(root);
         TestWholePooling(root);
+        TestWholeConvSection(root);
         TestWholeTrains(root);
         TestRecordedByName();
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_features");
