@@ -12,10 +12,13 @@
 // Cross Attention, a Transformer Encoder or Decoder. Activations, Dropout,
 // Layer Norm, Positional Encoding, Time Distributed, Softmax and Identity keep
 // it, and so do Conv1D and Max / Avg Pool 1D (TOFIX251 251.10b: fewer steps,
-// each row's own computed from its length); any other layer ends it (Dense too: it reads each row's steps as one
+// each row's own computed from its length) and a Batch Norm inside their
+// section (251.10d); any other layer ends it (Dense too: it reads each row's steps as one
 // row of values; Time Distributed is the Dense on every step). One table,
-// SequenceStepRuleOf, says both what keeps the steps and what keeps the padded
-// steps out of the real ones (so the lengths pass: sequence_length_readers.h).
+// SequenceStepRuleOf, read through SequenceStepRuleAt (which knows the
+// section's Batch Norm), says both what keeps the steps and what keeps the
+// padded steps out of the real ones (so the lengths pass:
+// sequence_length_readers.h).
 // In a graph with branches it follows the graph's edges: an
 // element-wise merge (Add, Multiply, Average) or a Concatenate / Split on the
 // feature axis keeps it. A global pool fed a sequence pools each feature over
@@ -124,9 +127,26 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
     }
 }
 
-// What a layer gives given whether a sequence reaches it.
-inline bool GivesSequenceSteps(const CompiledLayer& layer, bool steps_in) {
-    const SequenceStepRule rule = SequenceStepRuleOf(layer.type, layer.parameters);
+// Layer `index`'s rule in this model (TOFIX251 251.10d, R10a-1: the one rule
+// every walk reads). A Batch Norm inside the Conv1D section normalises each
+// channel over the rows' real steps and writes 0 after them
+// (SequenceBatchNormModule): it keeps the steps and the lengths. Anywhere
+// else it reads each row as one row of values, as the table says.
+inline SequenceStepRule SequenceStepRuleAt(const TrainingConfiguration& config, size_t index) {
+    const auto& layer = config.layers[index];
+    if (layer.type == gui::NodeType::BatchNorm) {
+        try {
+            const auto section = ResolveSequenceConvSection(config);
+            if (section && IsSequenceSectionBatchNorm(*section, index)) return {false, true, true};
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    return SequenceStepRuleOf(layer.type, layer.parameters);
+}
+
+// What layer `index` gives given whether a sequence reaches it.
+inline bool GivesSequenceSteps(const TrainingConfiguration& config, size_t index, bool steps_in) {
+    const SequenceStepRule rule = SequenceStepRuleAt(config, index);
     return rule.starts || (steps_in && rule.keeps);
 }
 
@@ -205,7 +225,7 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
 // the Conv1D section (its windows keep the steps, so the lengths pass).
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
     return WalkLayerInputs(config, InputIsSequenceSteps(config),
-                           [&](size_t i, bool steps) { return GivesSequenceSteps(config.layers[i], steps); });
+                           [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); });
 }
 
 // Layer `index` is a Global Avg / Max Pool that pools a batch-first sequence
@@ -235,6 +255,19 @@ inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_
 inline bool BuildsSequencePoolModule(const TrainingConfiguration& config, size_t index) {
     if (index >= config.layers.size() || !spatial::IsGlobalPoolLayer(config.layers[index].type)) return false;
     return PoolsSequenceSteps(config, index) || ClosesSequenceConvSection(config, index);
+}
+
+// The model builder makes layer `index` a SequenceBatchNormModule (TOFIX251
+// 251.10d): a Batch Norm inside the Conv1D section, each channel of [L, C, N]
+// over the rows' real steps.
+inline bool BuildsSequenceBatchNorm(const TrainingConfiguration& config, size_t index) {
+    if (index >= config.layers.size() || config.layers[index].type != gui::NodeType::BatchNorm) return false;
+    try {
+        const auto section = ResolveSequenceConvSection(config);
+        return section && IsSequenceSectionBatchNorm(*section, index);
+    } catch (const std::invalid_argument&) {
+        return false;
+    }
 }
 
 }  // namespace cyxwiz

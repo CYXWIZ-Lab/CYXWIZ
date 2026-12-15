@@ -1087,12 +1087,16 @@ std::filesystem::path FixturePath(const char* argv0) {
 // Cross Attention (its unmasked keys mix the padding into the real steps); no
 // layer passes the lengths and not the steps; and a pool over steps that the
 // lengths do not reach in a run that has them gets a Compile warning naming
-// the layer where they stopped.
+// the layer where they stopped. The rule is read per layer in its model
+// (SequenceStepRuleAt, TOFIX251 251.10d): each type is checked after an
+// Embedding and again inside a Conv1D section, where a Batch Norm keeps the
+// steps and the lengths (each channel over the rows' real steps) and the pool
+// closing the section reads them through it.
 void CheckLengthsReachEveryPool() {
     std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
     const std::vector<std::map<std::string, std::string>> settings = {
         {}, {{"return_sequences", "true"}}, {{"causal", "true"}}, {{"sequence_feature_fusion", "true"}}};
-    std::set<int> steps_only, lengths_only;
+    std::set<int> steps_only, lengths_only, in_section;
     size_t passing = 0, warned = 0;
     for (int k = 0; k < static_cast<int>(gui::NodeType::Unknown); ++k) {
         const auto type = static_cast<gui::NodeType>(k);
@@ -1100,10 +1104,6 @@ void CheckLengthsReachEveryPool() {
             cyxwiz::CompiledLayer layer;
             layer.type = type;
             layer.parameters = parameters;
-            const bool steps = cyxwiz::GivesSequenceSteps(layer, true);
-            const bool lengths = cyxwiz::KeepsSequenceAxis(type, parameters);
-            if (steps && !lengths) steps_only.insert(k);
-            if (lengths && !steps) lengths_only.insert(k);
             // Tokens -> Embedding -> the layer -> Global Avg Pool, padded rows.
             cyxwiz::TrainingConfiguration config;
             config.token_padding = cyxwiz::TokenPadding{0};
@@ -1115,6 +1115,28 @@ void CheckLengthsReachEveryPool() {
             pool.type = gui::NodeType::GlobalAvgPool;
             pool.node_id = 3;
             config.layers = {embedding, layer, pool};
+            // Inside a Conv1D section: Embedding -> Conv1D -> the layer ->
+            // the Global Avg Pool closing it.
+            cyxwiz::TrainingConfiguration section = config;
+            cyxwiz::CompiledLayer conv;
+            conv.type = gui::NodeType::Conv1D;
+            conv.node_id = 4;
+            conv.parameters = {{"filters", "4"}, {"kernel_size", "3"}};
+            section.layers = {embedding, conv, layer, pool};
+            for (const auto& [model, at] : {std::pair<const cyxwiz::TrainingConfiguration*, size_t>{&config, 1},
+                                            std::pair<const cyxwiz::TrainingConfiguration*, size_t>{&section, 2}}) {
+                const bool steps = cyxwiz::GivesSequenceSteps(*model, at, true);
+                const bool lengths = cyxwiz::KeepsSequenceAxis(*model, at);
+                if (steps && !lengths) steps_only.insert(k);
+                if (lengths && !steps) lengths_only.insert(k);
+            }
+            if (cyxwiz::ClosesSequenceConvSection(section, 3)) {
+                const bool keeps = cyxwiz::KeepsSequenceAxis(section, 2);
+                Check(cyxwiz::LayersReadingSequenceLengths(section).at(3) == keeps,
+                      "node type " + std::to_string(k) + " in a Conv1D section: the closing pool reads the lengths "
+                      "exactly when it passes them");
+                if (keeps && !cyxwiz::KeepsSequenceAxis(config, 1)) in_section.insert(k);
+            }
             if (!cyxwiz::PoolsSequenceSteps(config, 2)) continue;
             ++passing;
             const bool reads = cyxwiz::LayersReadingSequenceLengths(config).at(2);
@@ -1130,8 +1152,14 @@ void CheckLengthsReachEveryPool() {
               " types do)");
     Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +
                                     std::to_string(lengths_only.size()) + " do)");
-    Check(!cyxwiz::KeepsSequenceAxis(gui::NodeType::Dense, {}),
+    cyxwiz::TrainingConfiguration dense;
+    dense.layers.resize(1);
+    dense.layers[0].type = gui::NodeType::Dense;
+    Check(!cyxwiz::KeepsSequenceAxis(dense, 0),
           "Dense stops the lengths: it reads each row's steps as one row of values");
+    Check(in_section == std::set<int>{static_cast<int>(gui::NodeType::BatchNorm)},
+          "only Batch Norm passes the steps and the lengths inside a Conv1D section and not outside it (" +
+              std::to_string(in_section.size()) + " types do)");
     std::printf("    %zu type settings pass the steps to the pool, %zu of them warned\n", passing, warned);
 
     // Compiled: a Text Tokenizer's padded table -> Embedding -> Cross

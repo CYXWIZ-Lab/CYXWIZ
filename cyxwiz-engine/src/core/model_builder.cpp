@@ -1682,6 +1682,28 @@ bool BuildSequential(
             }
 
             case gui::NodeType::BatchNorm: {
+                // Inside the Conv1D section (TOFIX251 251.10d) it normalises
+                // each channel of [L,C,N] over the rows' real steps (torch
+                // BatchNorm1d on [N,C,L], the padding left out), reading the
+                // lengths through the windows before it.
+                if (sequence_section && IsSequenceSectionBatchNorm(*sequence_section, i)) {
+                    const auto& in_shape = sequence_section->input_shapes[i];
+                    if (in_shape.size() != 2) {
+                        throw std::runtime_error("BatchNorm at index " + std::to_string(i) +
+                                                 " needs its [L, C] input sample (the input rows' length is not "
+                                                 "known yet)");
+                    }
+                    const int channels = static_cast<int>(in_shape[1]);
+                    auto norm = std::make_unique<SequenceBatchNormModule>(
+                        channels, normalization_regularization_configuration.epsilon,
+                        normalization_regularization_configuration.momentum);
+                    norm->SetLengthWindows(sequence_section->windows[i]);
+                    model.AddModule(std::move(norm));
+                    CYXWIZ_BUILDER_INFO("  [{}] SequenceBatchNorm(channels={}, eps={}, momentum={}) on [L={}, C={}]",
+                                        i, channels, normalization_regularization_configuration.epsilon,
+                                        normalization_regularization_configuration.momentum, in_shape[0], channels);
+                    break;
+                }
                 // Before Flatten / a global pool it normalises each channel of
                 // [H,W,C,N] (torch BatchNorm2d); after it, each feature (BatchNorm1d).
                 if (spatial_head && i < spatial_head->input_shapes.size()) {
@@ -1877,6 +1899,8 @@ bool BuildSequential(
                 ++frozen_modules;
                 if (auto* norm = dynamic_cast<BatchNormModule*>(module)) norm->SetKeepStatisticsWhenFrozen(keep_statistics);
                 if (auto* norm = dynamic_cast<BatchNorm2DModule*>(module)) norm->SetKeepStatisticsWhenFrozen(keep_statistics);
+                if (auto* norm = dynamic_cast<SequenceBatchNormModule*>(module))
+                    norm->SetKeepStatisticsWhenFrozen(keep_statistics);
             }
             if (frozen_modules) CYXWIZ_BUILDER_INFO("  [{}] {} is frozen", i, layer_cfg.name);
         }

@@ -2111,7 +2111,7 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
     for (size_t index = 0; index < config.layers.size(); ++index) {
         const auto& layer = config.layers[index];
         if (branched && layer.input_shape != features) continue;
-        if (KeepsSequenceAxis(layer.type, layer.parameters)) continue;
+        if (KeepsSequenceAxis(config, index)) continue;
         switch (layer.type) {
             case gui::NodeType::LSTM:
             case gui::NodeType::GRU:

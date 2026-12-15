@@ -21,7 +21,8 @@ namespace cyxwiz {
 // on the model's input (Conv1D first: the rows of time-series windows and
 // tables, the [N,L,C] features of audio) or after an Embedding ([N,L,E] token
 // vectors). Inside it run Conv1D, Max / Avg Pool 1D (TOFIX251 251.10b), the
-// activations and Dropout. When the batches carry each row's length, every
+// activations, Dropout and, after the first Conv1D, Batch Norm (251.10d:
+// SequenceBatchNormModule, each channel over the rows' real steps). When the batches carry each row's length, every
 // Conv1D and 1-D pool reads its row's own steps and the closing global pool
 // pools them (sequence_length_readers.h): `windows` gives each layer the
 // windows between the section's input and it, so it knows its rows' lengths.
@@ -60,6 +61,12 @@ inline std::vector<size_t> SequenceInputSample(const TrainingConfiguration &conf
   if (config.input_shape.size() == 1 && config.preprocessing_domain != PreprocessingDomain::Audio)
     return {config.input_shape[0], 1};
   return {};
+}
+
+// Layer `index` is a Batch Norm strictly inside the Conv1D section: after its
+// first Conv1D, before the Flatten or global pool that ends it.
+inline bool IsSequenceSectionBatchNorm(const SequenceConvSection &section, size_t index) {
+  return index > section.open_index && index < section.close_index && index < section.input_shapes.size();
 }
 
 // Throws std::invalid_argument with the layer index when the section is not
@@ -126,11 +133,11 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
     if (layer.type == gui::NodeType::Output) continue;
     section.input_shapes.resize(i + 1);
     section.input_shapes[i] = shape;
-    if (spatial::IsShapePreservingLayer(layer.type)) continue;
+    if (spatial::IsShapePreservingLayer(layer.type) || layer.type == gui::NodeType::BatchNorm) continue;
     if (!spatial::IsSequenceWindowLayer(layer.type))
       throw std::invalid_argument(
           "The sequence section needs Flatten or a global pool before layer index " + std::to_string(i) +
-          "; only Conv1D, Max / Avg Pool 1D, activations and Dropout run on [L, C] sequences");
+          "; only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences");
     try {
       if (shape.empty())
         spatial::ResolveGeometry(layer.type, layer.parameters, 0);

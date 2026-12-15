@@ -9,14 +9,15 @@
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
 // each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
 // Avg Pool 1D with the global pool closing their section (251.10b: each reads
-// its rows' own steps after the windows before it); the walk stops at the
+// its rows' own steps after the windows before it), and a Batch Norm inside
+// that section (251.10d: each channel over the rows' real steps); the walk stops at the
 // first layer that ends or changes the time axis otherwise (a recurrent layer
 // without return_sequences, Flatten, reshapes, 2-D convolutions and pools,
 // reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
 // Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
 // fusion) and the attention blocks that read the lengths or are causal keep
 // the axis; Cross Attention keeps the steps but mixes its unmasked keys'
-// padding into them, so the lengths stop there (SequenceStepRuleOf in
+// padding into them, so the lengths stop there (SequenceStepRuleAt in
 // sequence_pool_layers.h is the one table). In a graph with branches the
 // walk follows the graph's edges: an element-wise merge (Add, Multiply,
 // Average) or a Concatenate / Split on the feature axis keeps the
@@ -54,14 +55,15 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 // Layer `index` is built as a module that can take the lengths (one
 // SequenceLengthReader module per such layer, in layer order): the recurrent
-// and attention layers, Conv1D and the 1-D pools, and the global pools built
-// as SequencePoolModule.
+// and attention layers, Conv1D and the 1-D pools, a Batch Norm inside their
+// section (SequenceBatchNormModule), and the global pools built as
+// SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
            type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
-           BuildsSequencePoolModule(config, index);
+           BuildsSequenceBatchNorm(config, index) || BuildsSequencePoolModule(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
@@ -75,10 +77,10 @@ inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t ind
     return TakesSequenceLengths(config, index);
 }
 
-// The padded rows' lengths pass this layer: it keeps (or gives) the steps and
-// keeps the padded steps out of the real ones (SequenceStepRuleOf).
-inline bool KeepsSequenceAxis(gui::NodeType type, const std::map<std::string, std::string>& parameters) {
-    const SequenceStepRule rule = SequenceStepRuleOf(type, parameters);
+// The padded rows' lengths pass layer `index`: it keeps (or gives) the steps
+// and keeps the padded steps out of the real ones (SequenceStepRuleAt).
+inline bool KeepsSequenceAxis(const TrainingConfiguration& config, size_t index) {
+    const SequenceStepRule rule = SequenceStepRuleAt(config, index);
     return (rule.starts || rule.keeps) && rule.rows_apart;
 }
 
@@ -98,7 +100,7 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
     // The padded rows reach the model's input; along the edges of a graph
     // with branches, in the plan's run order (WalkLayerInputs).
     const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
-        return reaching && KeepsSequenceAxis(config.layers[i].type, config.layers[i].parameters);
+        return reaching && KeepsSequenceAxis(config, i);
     });
     for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
     return reads;
@@ -112,11 +114,11 @@ inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguratio
 inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration& config, size_t index) {
     if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
     const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
-        return reaching && KeepsSequenceAxis(config.layers[i].type, config.layers[i].parameters);
+        return reaching && KeepsSequenceAxis(config, i);
     });
     if (padded[index]) return std::nullopt;
     for (size_t j = index; j-- > 0;)
-        if (padded[j] && !KeepsSequenceAxis(config.layers[j].type, config.layers[j].parameters)) return j;
+        if (padded[j] && !KeepsSequenceAxis(config, j)) return j;
     return index;
 }
 
