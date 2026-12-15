@@ -363,18 +363,21 @@ int main() {
         cyxwiz::TrainingConfiguration config;
         cyxwiz::CompiledLayer embedding;
         embedding.parameters["weights_file"] = "artifacts/word_embeddings/vectors.vec";
+        // Absolute where the test runs: a drive's path is relative on Linux.
+        const std::string root = (std::filesystem::current_path().root_path() / "project").generic_string();
+        const std::string elsewhere = (std::filesystem::current_path().root_path() / "data" / "v.vec").generic_string();
         cyxwiz::CompiledLayer absolute;
-        absolute.parameters["embedding_weights_file"] = "D:/data/v.vec";
+        absolute.parameters["embedding_weights_file"] = elsewhere;
         config.layers = {embedding, absolute};
         config.initialize_from_checkpoint = "checkpoints/best.cyxmodel";
         config.embedding_output = true;
         config.embedding_output_path = "exports/embeddings.parquet";
-        cyxwiz::ResolveProjectRelativePaths(config, "D:/tmp/project");
-        const auto expect = [](const std::string& relative) {
-            return (std::filesystem::path("D:/tmp/project") / relative).lexically_normal().string();
+        cyxwiz::ResolveProjectRelativePaths(config, root);
+        const auto expect = [&root](const std::string& relative) {
+            return (std::filesystem::path(root) / relative).lexically_normal().string();
         };
         Check(config.layers[0].parameters["weights_file"] == expect("artifacts/word_embeddings/vectors.vec") &&
-                  config.layers[1].parameters["embedding_weights_file"] == "D:/data/v.vec" &&
+                  config.layers[1].parameters["embedding_weights_file"] == elsewhere &&
                   config.initialize_from_checkpoint == expect("checkpoints/best.cyxmodel") &&
                   config.embedding_output_path == expect("exports/embeddings.parquet"),
               "project-relative files resolve under the project");
