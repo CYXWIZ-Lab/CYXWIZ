@@ -425,7 +425,7 @@ void TestShortestClip(const fs::path& root) {
     const auto error_on = [](const cyxwiz::TrainingConfiguration& config, const std::string& node) {
         for (const auto& issue : config.issues)
             if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == node &&
-                Has(issue.message, "leaves the shortest recording no step"))
+                Has(issue.message, "leaves the shortest recording of 'clip_shortest' (the training dataset) no step"))
                 return issue.message;
         return std::string();
     };
@@ -441,7 +441,7 @@ void TestShortestClip(const fs::path& root) {
                           {T::Dense, two}}));
     const std::string on_conv = error_on(waveform, "Layer 4");
     Check(!waveform.is_valid && Has(on_conv, "it is 0.15 s (1200 samples)") && Has(on_conv, "gets 4 steps") &&
-              Has(on_conv, "take out the recordings under 0.17 s"),
+              Has(on_conv, "take out its recordings under 0.17 s"),
           "a second Conv1D that leaves the shortest waveform no step is refused on it: " + on_conv + ErrorsOf(waveform));
 
     // Mel frames: a kernel one longer than the shortest recording's frames.
@@ -460,10 +460,128 @@ void TestShortestClip(const fs::path& root) {
                           {T::Dense, two}}));
     const std::string on_mel = error_on(mel, "Layer 1");
     Check(frames > 1 && !mel.is_valid && Has(on_mel, "(" + std::to_string(frames) + " frames)") &&
-              Has(on_mel, "take out the recordings under " + std::string(under)),
+              Has(on_mel, "take out its recordings under " + std::string(under)),
           "a Conv1D longer than the shortest recording's " + std::to_string(frames) + " frames is refused on it: " +
               on_mel + ErrorsOf(mel));
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_shortest");
+}
+
+// A Validation set wired to the Data Split has its own shortest recording
+// (TOFIX251 251.10d audit 1, the lead's follow-up): with the training set's
+// fine, Compile refuses the wired set's on the layer that leaves it no step,
+// naming the set and its part, in a plain graph and in a graph that branches
+// after the section; the recipe refuses it when it was loaded or replaced
+// after the compile; with that recording long enough the run trains.
+// Fail-first: Compile and the recipe read only the training set's recordings.
+void TestWiredShortestClip(const fs::path& root) {
+    std::cout << "a wired Validation set's shortest recording through a Conv1D section\n";
+    const Entry training = WriteVaried(root / "wired_train", AudioClipMode::Whole);  // 1200 to 4500 samples
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_wired_train", training);
+    // Four recordings of the training classes; the last `last` samples long.
+    const auto wired_set = [&](const std::string& folder, size_t last) {
+        const size_t samples[] = {1500, 1700, 1900, last};
+        for (size_t i = 0; i < 4; ++i)
+            cyxwiz::test::WriteAudio(root / folder / (i % 2 ? "high" : "low") / ("w" + std::to_string(i) + ".wav"),
+                                     cyxwiz::test::kWav, kRate,
+                                     cyxwiz::test::Tone(samples[i], i % 2 ? 1800.0 : 400.0, kRate, 0.3));
+        Entry entry;
+        entry.folder_path = root / folder;
+        entry.target_sr = kRate;
+        entry.max_duration = kSeconds;
+        entry.clip_mode = AudioClipMode::Whole;
+        cyxwiz::LoadAudioManifest(entry);
+        return entry;
+    };
+    // 320 samples -> 16 -> 4 steps, and a kernel of 5; 384 samples (0.048 s)
+    // keep one step; the training set's shortest (1200) keeps 13.
+    const Entry short_set = wired_set("wired_short", 320), long_set = wired_set("wired_long", 1200);
+
+    // Data Input -> Data Split (the wired set on its Validation Dataset) ->
+    // Data Loader -> Conv1D section -> Global Avg Pool -> Dense, or with
+    // `branched` two Dense after the pool added together.
+    const auto graph = [](bool branched) {
+        Graph g;
+        const Params loaded = {{"file_category", "audio"}, {"data_loaded", "true"}, {"configured", "true"}};
+        Params train_params = loaded, wired_params = loaded;
+        train_params["dataset_name"] = "clip_wired_train";
+        wired_params["dataset_name"] = "clip_wired_val";
+        const int data = g.Add(T::DataInput, "Data Input", train_params);
+        const int wired = g.Add(T::DataInput, "Validation Input", wired_params);
+        const int split = g.Add(T::DataSplit, "Split", {{"train_ratio", "0.75"}, {"val_ratio", "0"}, {"test_ratio", "0.25"}});
+        const int loader = g.Add(T::DataLoader, "Loader", {{"batch_size", "4"}, {"epochs", "2"}});
+        size_t validation_pin = 0;
+        for (size_t i = 0; i < g.Node(split).inputs.size(); ++i)
+            if (g.Node(split).inputs[i].name == "Validation Dataset") validation_pin = i;
+        g.Link(data, split);
+        g.Link(wired, split, 0, validation_pin);
+        g.Link(split, loader);
+        int last = loader, n = 0;
+        for (const auto& [type, params] : Layers{
+                 {T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}, {"padding", "valid"}}},
+                 {T::MaxPool1D, {{"pool_size", "4"}}},
+                 {T::Conv1D, {{"filters", "4"}, {"kernel_size", "5"}, {"padding", "valid"}}},
+                 {T::GlobalAvgPool, {}}}) {
+            const int layer = g.Add(type, "Layer " + std::to_string(++n), params);
+            g.Link(last, layer);
+            last = layer;
+        }
+        if (branched) {
+            const int a = g.Add(T::Dense, "Branch A", {{"units", "8"}});
+            const int b = g.Add(T::Dense, "Branch B", {{"units", "8"}});
+            const int add = g.Add(T::Add, "Add");
+            g.Link(last, a);
+            g.Link(last, b);
+            g.Link(a, add, 0, 0);
+            g.Link(b, add, 0, 1);
+            last = add;
+        }
+        const int scores = g.Add(T::Dense, "Scores", {{"units", "2"}});
+        g.Link(last, scores);
+        const int loss = g.Add(T::CrossEntropyLoss, "Loss");
+        g.Link(scores, loss);
+        g.Link(loader, loss, 1, 1);
+        const int adam = g.Add(T::Adam, "Adam", {{"learning_rate", "0.02"}});
+        g.Link(loss, adam);
+        return g;
+    };
+    const std::string names = "'clip_wired_val' (wired as validation)";
+    const auto refused = [&](const std::string& message) {
+        return Has(message, "leaves the shortest recording of " + names + " no step") &&
+               Has(message, "it is 0.040 s (320 samples)") && Has(message, "gets 4 steps") &&
+               Has(message, "take out its recordings under 0.048 s");
+    };
+    const auto error_on_layer_3 = [&](const cyxwiz::TrainingConfiguration& config) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == "Layer 3") return issue.message;
+        return std::string();
+    };
+
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterAudioDataset("clip_wired_val", short_set);
+    for (const bool branched : {false, true}) {
+        const auto config = Compile(graph(branched));
+        const std::string kind = branched ? "a graph that branches after the section" : "a plain graph";
+        Check(config.dataset_roles.dev.dataset_name == "clip_wired_val" && !config.is_valid &&
+                  refused(error_on_layer_3(config)) && !Has(ErrorsOf(config), "(the training dataset)"),
+              kind + ": Compile refuses the wired set's shortest recording on the layer, naming the set: " +
+                  ErrorsOf(config));
+    }
+
+    registry.RegisterAudioDataset("clip_wired_val", long_set);
+    auto config = Compile(graph(false));
+    Check(config.is_valid, "the wired set with its recording long enough compiles (" + ErrorsOf(config) + ")");
+    config.epochs = 2;
+    // Replaced after the compile: the recipe refuses it as Compile would.
+    registry.RegisterAudioDataset("clip_wired_val", short_set);
+    const Trained replaced = Train(training, config, root / "wired_run");
+    Check(refused(replaced.error), "the recipe refuses a wired set replaced after the compile: " + replaced.error);
+    registry.RegisterAudioDataset("clip_wired_val", long_set);
+    const Trained trained = Train(training, config, root / "wired_run");
+    Check(trained.error.empty() && trained.metrics.terminal_status == "completed",
+          "with the recording long enough the run trains (" + trained.error + " " + trained.metrics.terminal_reason +
+              ")");
+    registry.UnregisterAudioDataset("clip_wired_val");
+    registry.UnregisterAudioDataset("clip_wired_train");
 }
 
 // Head clips of the raw waveform (TOFIX251 251.10d): every clip is the cap's
@@ -731,6 +849,7 @@ int main() {
         TestWaveformCompile(root);
         TestHeadWaveform(root);
         TestShortestClip(root);
+        TestWiredShortestClip(root);
         TestWholeConvSection(root);
         TestWholeTrains(root);
         TestRecordedByName();

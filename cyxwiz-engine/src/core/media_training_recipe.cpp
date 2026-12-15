@@ -1,7 +1,9 @@
 #include "media_training_recipe.h"
 
+#include "audio_clip_policy.h"
 #include "audio_dataset_batcher.h"
 #include "audio_features.h"
+#include "audio_shortest_clip.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
 #include "prepared_image_set.h"
@@ -26,10 +28,13 @@ namespace {
 // training and Run Test read it: a loaded audio dataset whose classes are the
 // training dataset's, in the same order, or the model's outputs would not
 // line up, and whose clips have its sample rate and length, or the same
-// feature node would make other features of them. Empty with the reason in
-// `error` otherwise.
+// feature node would make other features of them; with Whole clip, whose
+// shortest recording keeps a step through the run's Conv1D section (Compile
+// checks it too; the set may be loaded or replaced after the compile). Empty
+// with the reason in `error` otherwise.
 std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSourceRef& role, const std::string& part,
                                                                const DataRegistry::AudioDatasetEntry& training,
+                                                               const TrainingConfiguration& config,
                                                                std::string& error) {
     const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
     if (!entry) {
@@ -56,6 +61,14 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
                 std::to_string(training_samples) + " samples at " + std::to_string(training.target_sr) +
                 " Hz; load it with the same sample rate and length";
         return std::nullopt;
+    }
+    if (whole) {
+        if (const auto refusal = RefuseShortestClip(
+                config, {entry->target_sr, AudioSetShortestSamples(*entry), AudioSetClipSamples(*entry)},
+                "'" + role.dataset_name + "' (wired as " + part + ")")) {
+            error = refusal->message;
+            return std::nullopt;
+        }
     }
     return entry;
 }
@@ -194,7 +207,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 if (!role->IsSupplied() || role->joined_to_training) continue;
                 const bool dev = role == &config.dataset_roles.dev;
                 const std::string part = dev ? "validation" : "test";
-                const auto entry = WiredAudioEntry(*role, part, audio_entry, error);
+                const auto entry = WiredAudioEntry(*role, part, audio_entry, config, error);
                 if (!entry) return nullptr;
                 std::shared_ptr<AudioDatasetBatcher> set;
                 try {
@@ -246,7 +259,7 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             if (whole) {
                 // Checked as training checks it: other classes or clips are refused.
                 std::string error;
-                const auto found = WiredAudioEntry(wired, "test", audio_entry, error);
+                const auto found = WiredAudioEntry(wired, "test", audio_entry, config, error);
                 if (!found) throw std::runtime_error(error);
                 entry = *found;
             }

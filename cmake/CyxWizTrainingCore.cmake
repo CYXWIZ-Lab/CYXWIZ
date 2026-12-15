@@ -176,6 +176,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
     ${_cyxwiz_engine_src}/core/audio_augmentation.cpp
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
+    ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp

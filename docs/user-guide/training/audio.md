@@ -182,9 +182,12 @@ and the first layers decide what that means:
 After a stride, a pool or `valid` padding, a clip's own frames are
 `floor((frames + 2 x padding - dilation x (kernel - 1) - 1) / stride) + 1`, as
 PyTorch counts them. Compile checks this for the shortest recording of the
-set: a Conv1D or pool that leaves it no frame (or sample) is refused, naming
-the layer, the recording's seconds and frames, and the length under which
-recordings would have to go. Use a smaller kernel, stride or pool, padding
+training dataset and of each dataset wired to the Data Split as Validation or
+Test: a Conv1D or pool that leaves it no frame (or sample) is refused, naming
+the layer, the dataset and its part, the recording's seconds and frames, and
+the length under which recordings would have to go. Training and Run Test
+check a wired dataset again when they read it, since it may have been loaded
+or replaced after Compile. Use a smaller kernel, stride or pool, padding
 `same`, or take those recordings out of the set (a batch of only such clips
 could not run). A clip shorter than the feature node needs for one frame
 counts as that minimum, since the batches pad it with zeros to it.
@@ -486,9 +489,10 @@ belong to the model](#the-features-belong-to-the-model).
 the first layer after the features cannot read clips of different lengths.
 See [Cut or keep the clips](#cut-or-keep-the-clips).
 
-**"... leaves the shortest recording no step"**: with **Whole clip**, the
-named Conv1D or pool gets too few frames (or samples) of the set's shortest
-recording for its window. Make its kernel, stride or pool smaller, use
+**"... leaves the shortest recording of '...' (...) no step"**: with **Whole
+clip**, the named Conv1D or pool gets too few frames (or samples) of the
+shortest recording of the dataset the message names (the training dataset,
+or one wired as validation or test) for its window. Make its kernel, stride or pool smaller, use
 padding `same`, or take out the recordings shorter than the length the
 message gives. See [Cut or keep the clips](#cut-or-keep-the-clips).
 
