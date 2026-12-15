@@ -66,11 +66,14 @@ CUDA's expected paths. Its record then says one thing: why the run is not
 on the device you chose, and what to do about it.
 
 ```text
-The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. Its 2 provider parts ran on ArrayFire there.
+The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. Because of that, 2 of its 2 provider parts are off the path expected on CUDA.
 ```
 
-The parts are not listed one by one, because each is where it is for the
-same reason. The log keeps each part with its codes.
+The reason is the real one: the device is not verified, its verification
+no longer holds (for example after a driver update), the model cannot run
+on it, it is no longer on this PC, or it did not start. The parts are not
+listed one by one, because each is where it is for the same reason. The log
+keeps each part with its codes.
 
 ## What each policy does about it
 

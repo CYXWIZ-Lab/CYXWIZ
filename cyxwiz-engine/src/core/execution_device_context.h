@@ -24,6 +24,16 @@ struct ExecutionRouteQualification {
     std::string message;
 };
 
+// Why a Compatibility run is not on the device that was picked
+enum class SelectionFallbackCause {
+    None,
+    DeviceNotFound,        // the saved device is not on this PC now
+    ModelUnsupported,      // the run's model cannot run on that device here
+    NotVerified,           // no verification of that device on this PC
+    VerificationNotValid,  // verified, and the result is a failure or is for another driver or runtime
+    DidNotStart,           // verified, and it failed when the run activated it
+};
+
 struct ExecutionDeviceContext {
     std::string platform = "arrayfire";
     std::string requested_backend;
@@ -44,6 +54,9 @@ struct ExecutionDeviceContext {
     bool activation_succeeded = false;
     bool execution_validated = false;
     bool selection_fallback_applied = false;
+    SelectionFallbackCause selection_fallback_cause = SelectionFallbackCause::None;
+    // The picked device's failure in its own words, without stage or code
+    std::string selection_fallback_reason;
     std::string preflight_stage = "not_started";
     int preflight_error_code = 0;
     std::string error;
