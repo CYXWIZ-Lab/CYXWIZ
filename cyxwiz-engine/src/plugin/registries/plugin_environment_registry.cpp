@@ -127,7 +127,8 @@ bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& er
         error = "The plugin " + plugin_id_ + " failed to reset " + info_.name + ": " + result.error_message;
         return false;
     }
-    if (!ok) error = std::string(batch_->LastError().c_str());
+    if (ok) started_ = true;
+    else error = std::string(batch_->LastError().c_str());
     return ok;
 }
 
@@ -190,8 +191,12 @@ bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, s
         error = "The quantities of these " + info_.name + " copies are already selected.";
         return false;
     }
+    if (started_) {
+        error = "Select the quantities before the environments are reset the first time.";
+        return false;
+    }
     std::vector<int> sizes;
-    int width = 0;
+    int64_t width = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         const PluginEnvironmentQuantity* listed = nullptr;
         for (const auto& q : info_.quantities)
@@ -207,6 +212,11 @@ bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, s
         }
         sizes.push_back(listed->size);
         width += listed->size;
+        if (width > kMaxQuantityNumbers) {
+            error = "The quantities asked of " + info_.name + " have more than " + std::to_string(kMaxQuantityNumbers) +
+                    " numbers per copy.";
+            return false;
+        }
     }
     if (!names.empty()) {
         bool ok = false;
@@ -237,13 +247,17 @@ bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, s
         }
     }
     quantity_sizes_ = std::move(sizes);
-    quantity_width_ = width;
+    quantity_width_ = static_cast<int>(width);
     quantities_selected_ = true;
     return true;
 }
 
 bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::string& error) {
     if (quantity_width_ == 0) return true;
+    if (!started_) {
+        error = "Reset the environments before their quantities are read.";
+        return false;
+    }
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "ReadEnvironmentQuantities", [&ok, batch, values, final_values]() {
@@ -280,6 +294,9 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
                      entry.environment.info.id, problem);
         return;
     }
+    // The listing is copied often (the Environment node's picker, every frame) and needs none of the
+    // quantities, which can be hundreds: Describe gives them
+    entry.environment.info.quantities.clear();
     entry.environment.plugin_id = plugin_id;
     entry.environment.key = MakeExtensionTypeId(plugin_id, entry.environment.info.id);
     entry.provider = provider;

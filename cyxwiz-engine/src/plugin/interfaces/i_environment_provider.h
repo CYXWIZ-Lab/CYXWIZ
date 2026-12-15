@@ -2,8 +2,8 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Environments for reinforcement learning (plugin API 1.4; reward terms and
-// endings by name since 1.7). The Engine finds
+// Environments for reinforcement learning (plugin API 1.4; reward terms,
+// endings and measured quantities by name since 1.7). The Engine finds
 // this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin
 // starts (Training permission). The Engine is the learner: it asks for many
 // copies of one environment, sends one action per copy and reads back what
@@ -79,16 +79,17 @@ struct PluginEnvironmentRewardTerm {
 };
 
 // Something the environment can measure, by name (plugin API 1.7): a joint's
-// position, a body's place, a room's temperature. The Engine lists them, the
-// user picks some, and the Engine reads the picked ones for every copy each
-// step (IEnvironmentBatch::SelectQuantities, ReadQuantities).
+// position, a body's place, a room's temperature. Some are picked by name and
+// read for every copy after each step (IEnvironmentBatch::SelectQuantities,
+// ReadQuantities).
 struct PluginEnvironmentQuantity {
     std::string name;         // stable, unique in the environment: "body/torso.position"
     std::string label;        // for people: "Torso position"
     std::string group;        // how a picker groups them: "Bodies"
     std::string description;
     int size = 1;             // numbers per copy, 1 or more
-    std::string unit;         // the unit its numbers are in, as SI text: "m", "rad/s"; "1" for none
+    std::string unit;         // the unit its numbers are in, as SI text: "m", "rad/s"; "1" for a
+                              // number without one; empty when you do not know it
 };
 
 struct PluginEnvironmentInfo {
@@ -142,6 +143,7 @@ struct PluginEnvironmentInfo {
     std::string task_setting{};
 
     // Optional (plugin API 1.7): what the environment can measure, by name.
+    // The Engine reads the list from DescribeEnvironment.
     // A name is never empty and is there once; a size is 1 or more. An
     // environment that lists quantities implements
     // IEnvironmentBatch::SelectQuantities, QuantityWidth and ReadQuantities.

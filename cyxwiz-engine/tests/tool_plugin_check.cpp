@@ -249,13 +249,12 @@ bool CheckTaskEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Envir
     return true;
 }
 
-// Two copies of the environment, reset and stepped 20 times with the middle
-// of each action's range (the first choice when discrete).
 // An environment that lists quantities gives them (plugin API 1.7): every one selected, two batches of
-// the same seed stepped side by side. The values are numbers, the two batches agree, and a final row is
-// written for a copy whose episode ended in the step and for no other.
+// the same seed stepped side by side. Every value is written anew after each step and is a number, the
+// two batches agree, and a whole final row is written for a copy whose episode ended in the step and
+// nothing for another.
 bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
-    const auto& info = environment.info;
+    const auto& info = environment.info;  // as DescribeEnvironment gives it
     const auto fail = [&](const std::string& why) {
         std::cout << "  FAIL environment " << info.id << " quantities: " << why << "\n";
         return false;
@@ -285,13 +284,11 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
     for (auto& side : sides) {
         side.batch = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Create(environment.key, {}, kCopies, error);
         if (!side.batch) return fail(error);
-        if (side.batch->Info().quantities.size() != info.quantities.size())
-            return fail("the batch's description lists " + std::to_string(side.batch->Info().quantities.size()) +
-                        " quantities, the environment " + std::to_string(info.quantities.size()));
-        for (size_t i = 0; i < info.quantities.size(); ++i)
-            if (side.batch->Info().quantities[i].name != info.quantities[i].name ||
-                side.batch->Info().quantities[i].size != info.quantities[i].size)
-                return fail("the batch's description and the environment's disagree about '" + info.quantities[i].name + "'");
+        bool same = side.batch->Info().quantities.size() == info.quantities.size();
+        for (size_t i = 0; same && i < info.quantities.size(); ++i)
+            same = side.batch->Info().quantities[i].name == info.quantities[i].name &&
+                   side.batch->Info().quantities[i].size == info.quantities[i].size;
+        if (!same) return fail("DescribeEnvironment lists other quantities when it is asked again");
         if (!side.batch->SelectQuantities(names, error)) return fail("selecting every quantity: " + error);
         side.obs.resize(kCopies * obs_size);
         side.final_obs.resize(kCopies * obs_size);
@@ -316,21 +313,24 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
             const cyxwiz::plugin::PluginEnvironmentStepBuffers out{side.obs.data(), side.rewards.data(), side.terminated.data(),
                                                                    side.truncated.data(), side.final_obs.data()};
             if (!side.batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
+            std::fill(side.values.begin(), side.values.end(), kUntouched);
             std::fill(side.final_values.begin(), side.final_values.end(), kUntouched);
             if (!side.batch->ReadQuantities(side.values.data(), side.final_values.data(), error)) return fail(at + ": " + error);
             for (const float v : side.values)
-                if (!std::isfinite(v)) return fail(at + " gave a value that is not a number");
+                if (!std::isfinite(v) || v == kUntouched) return fail(at + ": a value is not a number, or was not written");
             for (int i = 0; i < kCopies; ++i) {
                 const bool copy_ended = side.terminated[i] || side.truncated[i];
-                bool written = false;
+                const std::string copy = at + ": copy " + std::to_string(i);
+                size_t written = 0;
                 for (size_t k = 0; k < width; ++k) {
                     const float v = side.final_values[static_cast<size_t>(i) * width + k];
-                    written = written || v != kUntouched;
-                    if (!std::isfinite(v)) return fail(at + " gave a final value that is not a number");
+                    written += v != kUntouched ? 1 : 0;
+                    if (!std::isfinite(v)) return fail(copy + " got a final value that is not a number");
                 }
-                if (copy_ended && !written) return fail(at + ": copy " + std::to_string(i) + " ended and got no final values");
-                if (!copy_ended && written)
-                    return fail(at + ": copy " + std::to_string(i) + " goes on and its final values were written");
+                if (copy_ended && written != width)
+                    return fail(copy + " ended and got " + std::to_string(written) + " of its " + std::to_string(width) +
+                                " final numbers");
+                if (!copy_ended && written > 0) return fail(copy + " goes on and its final values were written");
             }
         }
         for (int i = 0; i < kCopies; ++i) ended += (sides[0].terminated[i] || sides[0].truncated[i]) ? 1 : 0;
@@ -343,6 +343,8 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
     return true;
 }
 
+// Two copies of the environment, reset and stepped 20 times with the middle
+// of each action's range (the first choice when discrete).
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
     const auto& info = environment.info;
     if (!info.task_setting.empty()) return CheckTaskEnvironment(environment);
@@ -402,7 +404,10 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
         std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
                   << count(ending_count, "ending", "endings") << " by name";
     std::cout << ")\n";
-    return info.quantities.empty() || CheckEnvironmentQuantities(environment);
+    if (batch->Info().quantities.empty()) return true;
+    auto described = environment;  // the listing has no quantities; the batch's description does
+    described.info = batch->Info();
+    return CheckEnvironmentQuantities(described);
 }
 
 bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
