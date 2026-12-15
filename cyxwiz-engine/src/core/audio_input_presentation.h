@@ -82,8 +82,9 @@ std::string ScalingFacts(const std::string& statistics);
 std::string StatisticsState(const std::string& statistics, const FittedStep* fitted, size_t bins);
 
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
-// or Global Max Pool (what it pools and whether it reads each row's length);
-// empty for any other node. `compiled`: the graph's configuration when it
+// or Global Max Pool (what it pools and whether it reads each row's length),
+// the Conv1D section's layers, a Batch Norm inside that section (none
+// elsewhere); empty for any other node. `compiled`: the graph's configuration when it
 // compiles (frames at the clips' length, the rate).
 struct Row {
     std::string label;

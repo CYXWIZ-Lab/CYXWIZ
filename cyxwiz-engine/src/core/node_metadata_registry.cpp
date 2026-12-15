@@ -3079,10 +3079,13 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Normalize activations with batch statistics and running estimates",
         "Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and "
         "variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is "
-        "BatchNorm1D: one per feature of [batch, features]. Training updates the running mean and variance; "
-        "evaluation and testing reuse those estimates.", "",
+        "BatchNorm1D: one per feature of [batch, features]. Inside a Conv1D section (after its first Conv1D, "
+        "[L, C] per sample) it is BatchNorm1d on [N, C, L]: one per channel over the batch and the steps, and "
+        "when the batches carry each row's length, over the real steps only, the padding left 0. Training "
+        "updates the running mean and variance; evaluation and testing reuse those estimates.", "",
         {{"Input", PinType::Tensor, true,
-          "Float32 activations: [H, W, C] images per sample before Flatten, [batch, features] after."}},
+          "Float32 activations: [H, W, C] images per sample before Flatten, [L, C] steps inside a Conv1D "
+          "section, [batch, features] after."}},
         {{"Output", PinType::Tensor, true, "The same shape, normalized and scaled per channel or feature."}},
         {{"eps", "float", "1e-5", "Positive numerical stability term", {}, "0.000000001-3.402823e38",
           "Epsilon", "Normalization", true, false},

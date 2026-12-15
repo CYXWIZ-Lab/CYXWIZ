@@ -197,7 +197,8 @@ void TrainConv1DAudioExamples(const fs::path& repo) {
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     for (const char* example : {"audio/test_07_mfcc_statistics_pooling.cyxgraph", "audio/test_08_mel_conv1d_cnn.cyxgraph",
-                                "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph"}) {
+                                "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph",
+                                "audio/test_11_raw_waveform_m5.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
         std::vector<gui::NodeLink> links;
         if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
@@ -318,6 +319,9 @@ int main() {
         // (TOFIX251 251.10b). They also train below.
         root / "audio" / "test_08_mel_conv1d_cnn.cyxgraph",
         root / "audio" / "test_09_mfcc_tdnn.cyxgraph",
+        // The raw waveform: an M5-style CNN with Batch Norm in its Conv1D
+        // section, no feature node (TOFIX251 251.10d). It also trains below.
+        root / "audio" / "test_11_raw_waveform_m5.cyxgraph",
         root / "drone_sound_detector.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
@@ -362,7 +366,8 @@ int main() {
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
                                 "audio/test_07_mfcc_statistics_pooling.cyxgraph",
                                 "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
-                                "audio/test_10_mfcc_deltas.cyxgraph", "timeseries/airline_passengers_dense.cyxgraph"}) {
+                                "audio/test_10_mfcc_deltas.cyxgraph", "audio/test_11_raw_waveform_m5.cyxgraph",
+                                "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);
         std::string sample;

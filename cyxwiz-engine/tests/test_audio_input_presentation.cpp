@@ -355,6 +355,33 @@ void TestWhatItDoes() {
               Has(value(close_rows, "Matches"), "x.max(dim=2).values"),
           "the section's close on whole clips: " + value(close_rows, "Sequence lengths"));
 
+    // A Batch Norm inside the section (TOFIX251 251.10d): its rows say it
+    // reads each clip's own steps; outside the section, and before the graph
+    // compiles, it has none (what it does there has no steps to speak of).
+    cyxwiz::CompiledLayer norm_layer;
+    norm_layer.node_id = 14;
+    norm_layer.type = gui::NodeType::BatchNorm;
+    norm_layer.input_shape = {20, 8};
+    norm_layer.output_shape = {20, 8};
+    cyxwiz::TrainingConfiguration normed = section;
+    normed.layers = {conv1d, norm_layer, pool1d, close};
+    gui::MLNode norm_node;
+    norm_node.id = 14;
+    norm_node.type = gui::NodeType::BatchNorm;
+    const auto norm_rows = view::WhatItDoes(norm_node, &normed);
+    Check(Has(value(norm_rows, "Computes"), "each row's real steps (the padding left out)") &&
+              Has(value(norm_rows, "Sequence lengths"), "Read: each clip's own frames") &&
+              Has(value(norm_rows, "Gives"), "[20, 8] per sample") &&
+              Has(value(norm_rows, "Matches"), "torch.nn.BatchNorm1d on [N, C, L]") &&
+              Has(value(norm_rows, "Matches"), "where PyTorch raises"),
+          "a Batch Norm in the section on whole clips: " + value(norm_rows, "Sequence lengths"));
+    cyxwiz::TrainingConfiguration outside = section;
+    norm_layer.input_shape = {8};
+    norm_layer.output_shape = {8};
+    outside.layers = {conv1d, pool1d, close, norm_layer};
+    Check(view::WhatItDoes(norm_node, &outside).empty() && view::WhatItDoes(norm_node, nullptr).empty(),
+          "a Batch Norm outside the section, or before the graph compiles, has no rows");
+
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");

@@ -480,12 +480,45 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     return rows;
 }
 
+// A Batch Norm inside the Conv1D section (TOFIX251 251.10d): each channel
+// over the batch's real steps. No rows anywhere else: what it does there
+// (BatchNorm1d / 2d) is on the node's page, and these rows speak of steps.
+std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+    std::vector<Row> rows;
+    if (!compiled) return rows;
+    size_t index = compiled->layers.size();
+    for (size_t i = 0; i < compiled->layers.size(); ++i)
+        if (compiled->layers[i].node_id == node.id) index = i;
+    if (!BuildsSequenceBatchNorm(*compiled, index)) return rows;
+    const bool lengths = LayersReadingSequenceLengths(*compiled)[index];
+    rows.push_back({"Computes", std::string("Each channel becomes gamma (x - mean) / sqrt(variance + eps) + beta, the "
+                                            "mean and variance over the batch and ") +
+                                    (lengths ? "each row's real steps (the padding left out)" : "every step") +
+                                    " in training, the running estimates in evaluation."});
+    const auto& output = compiled->layers[index].output_shape;
+    rows.push_back({"Gives", output.size() == 2 ? "[" + std::to_string(output[0]) + ", " + std::to_string(output[1]) +
+                                                      "] per sample: the same shape as its input."
+                                                : std::string("The same shape as its input, [L, C] per sample.")});
+    rows.push_back({"Sequence lengths",
+                    lengths ? "Read: " + OwnSteps(*compiled) + " after the windows before it; the steps after them "
+                                  "stay 0 and get no gradient, and the running estimates count the real steps only "
+                                  "(the variance times R / (R - 1))."
+                            : std::string("Not needed: every row has the same steps.")});
+    rows.push_back({"Runs on", "The run's training device, on every batch."});
+    rows.push_back({"Matches", "PyTorch: torch.nn.BatchNorm1d on [N, C, L]" +
+                                   std::string(lengths ? ", over the real steps gathered as [R, C]" : "") +
+                                   ", float64. One real step in all: the Engine gives beta with no gradient, where "
+                                   "PyTorch raises."});
+    return rows;
+}
+
 }  // namespace
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     std::vector<Row> rows;
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
+    if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
     if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||
         node.type == ::gui::NodeType::AvgPool1D)
         return SequenceWindowRows(node, compiled);

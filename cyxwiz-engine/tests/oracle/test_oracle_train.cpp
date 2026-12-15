@@ -505,11 +505,50 @@ ZooModel Conv1DTextPadded() {
     return With(g, model);
 }
 
+// Padded token rows through a Conv1D section with Batch Norm (TOFIX251
+// 251.10d): Embedding 20 x 6, Conv1D 6 (kernel 3, same), Batch Norm, ReLU,
+// Max Pool 1D 2, Conv1D 6 (kernel 3, same), Batch Norm, ReLU, Global Avg Pool
+// (mean over each row's own steps), Dense 3. Each Batch Norm normalises each
+// channel over the batch's real steps only and keeps torch's running
+// estimates over them; the export gathers the real steps for BatchNorm1d and
+// puts them back.
+ZooModel Conv1DBatchNormTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               g.Add(NodeType::Conv1D, "Conv", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}}),
+               g.Add(NodeType::BatchNorm, "Norm"),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Conv1D, "Conv 2", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}}),
+               g.Add(NodeType::BatchNorm, "Norm 2", {{"momentum", "0.3"}}),
+               g.Add(NodeType::ReLU, "ReLU 2"),
+               g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}}),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = "conv1d_bn_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k3, same), "
+                    "Batch Norm over the real steps, ReLU, Max Pool 1D 2, Conv1D 6 (k3, same), Batch Norm (momentum "
+                    "0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; Adam";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
     return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
             BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
             MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
-            Conv1DRows(),            Conv1DTextPadded()};
+            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded()};
 }
 
 // The run's token contract, as the Engine's data gives it: a token-tagging

@@ -136,6 +136,20 @@ layers, and a global pool before **Dense**, as on features.
 - With **Whole clip**, each clip carries its length in samples, and the
   Conv1D section reads each clip's own samples.
 
+A **Batch Norm** after each Conv1D steadies training on the waveform. Inside
+the Conv1D section it normalises each channel over the batch's real steps
+only (see the [BatchNorm node](../../reference/nodes/normalization/batchnorm.md)).
+In one case it differs from PyTorch: a training batch with a single real
+step in all gives the Batch Norm's shift (`beta`) with no gradient, where
+PyTorch raises an error, so a last batch of one short clip does not end the
+run.
+
+The example `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`
+trains an M5-style network this way on whole spoken digits: a Conv1D with
+kernel 80 and stride 16, three more Conv1D blocks with Batch Norm and Max
+Pool 1D, then **Global Avg Pool** and **Dense**. Its README says how it
+differs from M5 and why.
+
 ## Cut or keep the clips
 
 **Clip length** on the Data Input says which part of each recording the model
