@@ -139,4 +139,5 @@ To write your own nodes in Python or C++, see
 | [Startup scripts](../user-guide/scripting/startup-scripts.md) | Code that runs at the start of every Python session |
 | [Script templates](../user-guide/scripting/script-templates.md) | Starter scripts in scripts/templates |
 | [Writing a module in Python](../sdk/guides/python-modules.md) | pycyxwiz modules, training from a script, gradient check |
+| [Reward terms in Python](../sdk/guides/reward-terms.md) | Rewarding a policy with your own Python code |
 | [Python nodes](../sdk/guides/python-nodes.md) | Turning a Python module into a node for the canvas |

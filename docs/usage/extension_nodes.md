@@ -67,8 +67,8 @@ within 2 seconds, without a restart.
   see [Make a Python node](#make-a-python-node) below.
 - **Make one from a script.** In the Script Editor, open a saved `.py`
   file that defines nodes with `@nodes.activation`, `@nodes.node` or
-  `@nodes.loss`, then
-  **Run > Create node from script...**: check gradients, name the bundle,
+  `@nodes.loss`, or reward terms with `@nodes.reward_term`, then
+  **Run > Create node from script...**: check them, name the bundle,
   **Create nodes**. It is written to `<project>/nodes/` and approved for you,
   each time you create it.
 - **Change a node.** A node is ordinary Python: open its code with **View
@@ -116,20 +116,25 @@ source, checks it and creates its bundle. You write only the arithmetic.
    - **Loss**: Predictions and Targets to Loss. You write `forward` and
      `backward` on `(predictions, targets)`; **Targets** is *Classes
      (one-hot)* or *Values*.
+   - **Reward term**: no pins, because it is not a node. You write
+     `value(self, step)`, one number per copy of the environment, and pick
+     the term on a **Rewards** node
+     ([Write a reward term in Python](../sdk/guides/reward-terms.md)).
 2. **Details.** The name in the Nodes panel, the class name (made from the
    name until you type your own), the version, the group it is listed in
    under **Plugins** in the Nodes panel, and a description.
-3. **Settings** (Layer and Loss): each has a name, a type (number, whole
-   number, on / off, text or choice), a default, and lowest / highest for
-   numbers. They show in the node's Properties; the code reads them as
+3. **Settings** (Layer, Loss and Reward term): each has a name, a type
+   (number, whole number, on / off, text or choice; for a reward term also a
+   quantity), a default, and lowest / highest for numbers. They show in the node's Properties; the code reads them as
    `self.<name>`.
 4. **Code.** The decorator and the settings are written from the form and
    shown above the method boxes; type the bodies of the methods. Each kind
-   starts from a node that works (Soft Clip, Swish with a `beta` setting,
-   Log-cosh), so **Check** passes before you change anything.
+   starts from one that works (Soft Clip, Swish with a `beta` setting,
+   Log-cosh, Target height), so **Check** passes before you change anything.
 5. **Check** runs the gradient check with the default settings and says
    whether `backward` matches `forward` (largest relative error, limit
-   0.02), or the Python error.
+   0.02), or the Python error. A reward term is run on a made-up step
+   instead: one finite number per copy, the same when asked twice.
 6. **Create node** writes the source to `<project>/nodes_src/<file>.py` and
    the bundle to `<project>/nodes/<file>.cyxnode`, approved for you; the
    node is in the Nodes panel at once, under **Plugins**, in its group. A node whose check

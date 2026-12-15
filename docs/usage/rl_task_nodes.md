@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-15
 related:
   - rl_training.md
   - rl_environments.md
@@ -28,7 +28,8 @@ A task has five parts, one node each:
 | **Actions** | How the policy's action reaches the motors. Optional: without terms the motors get the action as it is. |
 
 The kinds of term, their values and the models come from the plugin behind the
-Environment node, so the lists you see are that plugin's.
+Environment node, so the lists you see are that plugin's. **Rewards** also
+takes terms you write in Python: see [Add your own reward](#add-your-own-reward).
 
 ## Before you start
 
@@ -83,6 +84,23 @@ limit).
 - **Remove a setting** lists the settings. One that a value still takes is
   greyed out: give that value a number or another setting first.
 
+## Add your own reward
+
+When the plugin has no kind for what you want to reward, write it in Python.
+The list that **+ Add a term** opens on a **Rewards** node has two parts,
+**From the environment's plugin** and **From Python bundles**, and
+**Make a Python term...** at its end opens the form that writes one.
+
+- A quantity a Python term measures is picked from the environment's own, by
+  name. One with another size than the term needs is greyed out.
+- The term's **weight** multiplies its answer, and can follow a task setting.
+- Its code runs only after you approve it. Properties says whether it is
+  approved on this PC; **Approve code...** shows the code first, and
+  **View code** opens it.
+
+[Write a reward term in Python](../sdk/guides/reward-terms.md) has the rules
+and examples.
+
 ## Keep the task as a file
 
 When the plugin has a task file type, the **Task** section has two buttons:
@@ -90,7 +108,8 @@ When the plugin has a task file type, the **Task** section has two buttons:
 - **Save as a task file...** writes the task as one of the plugin's task
   files. Saved where the plugin looks for its task files (see the plugin's
   documentation), it becomes an environment of its own, which other graphs
-  and projects can pick.
+  and projects can pick. The file holds the plugin's own terms; Python terms
+  stay in the graph.
 - **Open a task file as nodes...** puts a task file's terms onto the task
   nodes wired into the Environment node, adds the nodes that are missing, and
   sets the model and the task settings. **Edit > Undo** brings back the task
@@ -104,7 +123,8 @@ reward term by the name you gave it, with its part of an episode's return,
 and how episodes ended, by the names of your Ends terms.
 
 The task is part of the graph: saving the graph saves it, and a saved policy
-remembers the task it was trained on.
+remembers the task it was trained on. The code of a Python term is not in
+either: keep its bundle with them.
 
 ## If something goes wrong
 
@@ -117,11 +137,16 @@ nodes.
 names a joint, body, site or sensor by the name it has in the model file.
 Select **Show the term** and pick the part from the list.
 
+**The run stopped at a Python term**: the dashboard names the term and the
+line of its code. **Show the term** selects it, **View code** opens the code,
+and **Python's own words** has the full error.
+
 **A task node's rows show no values**: the node feeds no Environment node, or
 no model is picked yet. Wire it in and pick the **Model**.
 
 ## Related
 
+- [Write a reward term in Python](../sdk/guides/reward-terms.md)
 - [Training a policy](rl_training.md)
 - [Environments for reinforcement learning](rl_environments.md)
 - Plugin authors: `ITaskProvider` in the
