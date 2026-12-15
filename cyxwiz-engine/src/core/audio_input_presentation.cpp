@@ -49,13 +49,6 @@ const char* NodeName(AudioFeatureType type) {
     return "";
 }
 
-size_t BinsOf(const AudioPreprocessingConfig& feature) {
-    const auto& spec = feature.spec;
-    return static_cast<size_t>(feature.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
-                               : feature.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
-                                                                                          : spec.n_fft / 2 + 1);
-}
-
 const char* BinWord(AudioFeatureType type) {
     return type == AudioFeatureType::MFCC ? "coefficients"
            : type == AudioFeatureType::MelSpectrogram ? "mel bins"
@@ -222,7 +215,7 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
     spec.sample_rate = sample_rate;
     const std::string head = std::string(NodeName(feature->feature_type)) + " (n_fft " + std::to_string(spec.n_fft) +
                              ", hop " + std::to_string(HopOf(spec)) + "): ";
-    const std::string bins = std::to_string(BinsOf(*feature)) + " " + BinWord(feature->feature_type);
+    const std::string bins = std::to_string(AudioFeatureBins(*feature)) + " " + BinWord(feature->feature_type);
     if (mode != AudioClipMode::Whole) {
         const int64_t frames = audio::FrameCount(spec, AudioClipSamples(sample_rate, static_cast<float>(cap_seconds)));
         view.frame_text = frames < 1 ? head + "a " + cap + " clip is too short for n_fft " + std::to_string(spec.n_fft)
@@ -514,7 +507,7 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
             break;
     }
     rows.push_back({"Computes", computes});
-    std::string gives = "[frames x " + std::to_string(BinsOf(feature)) + "] per clip, each clip's own frames (0 after "
+    std::string gives = "[frames x " + std::to_string(AudioFeatureBins(feature)) + "] per clip, each clip's own frames (0 after "
                         "them, its length carried with the batch).";
     if (same_node) {
         audio::AudioFeatureSpec at = spec;

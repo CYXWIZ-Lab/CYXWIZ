@@ -47,8 +47,13 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
 // The node's spec on clips at `sample_rate`.
 audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);
 
+// The values each frame of the node's features holds: the frequency bins
+// (n_fft / 2 + 1), the mel bands or the coefficients. The compiler's shape,
+// Properties and the code export read the width here.
+size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
+
 // One clip's features, [frames, bins]: bins are the frequency bins, the mel
-// bands or the coefficients. `error`: why these settings give none (a clip not
+// bands or the coefficients (AudioFeatureBins). `error`: why these settings give none (a clip not
 // longer than half of n_fft has nothing to mirror past its ends).
 struct AudioFeatureShape {
     size_t frames = 0;

@@ -3,6 +3,7 @@
 #include "code_export.h"
 
 #include "activation_codegen_contract.h"
+#include "audio_features.h"
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
@@ -2845,8 +2846,18 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
                 if (!shape.empty() && shape != "AUTO") return TrimCopy(shape.substr(shape.find_last_of(',') + 1));
                 break;
             }
+            case NodeType::Spectrogram:
+            case NodeType::MelSpectrogram:
+            case NodeType::MFCC: {
+                // [batch, frames, bins]: the width the Engine computes.
+                AudioPreprocessingConfig feature;
+                if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
+                return std::to_string(AudioFeatureBins(feature));
+            }
             case NodeType::BatchNorm:
             case NodeType::Add:
+            case NodeType::Normalize:          // scales each value: the width it is given
+            case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
                 break;
             default:
                 if (!spatial::IsShapePreservingLayer(source->type)) return {};

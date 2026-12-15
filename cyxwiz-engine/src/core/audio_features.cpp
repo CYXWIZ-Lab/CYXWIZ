@@ -157,6 +157,13 @@ audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& confi
     return spec;
 }
 
+size_t AudioFeatureBins(const AudioPreprocessingConfig& config) {
+    const audio::AudioFeatureSpec& spec = config.spec;
+    return static_cast<size_t>(config.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
+                               : config.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
+                                                                                         : spec.Bins());
+}
+
 AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples) {
     AudioFeatureShape shape;
     shape.sample_rate = sample_rate;
@@ -181,9 +188,7 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
         return shape;
     }
     shape.frames = static_cast<size_t>(frames);
-    shape.bins = static_cast<size_t>(config.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
-                                     : config.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
-                                                                                               : spec.Bins());
+    shape.bins = AudioFeatureBins(config);
     return shape;
 }
 

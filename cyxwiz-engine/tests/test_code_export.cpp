@@ -304,6 +304,30 @@ void CheckWidthsAndNoModel() {
     Check(Contains(rnn_code, "nonlinearity='tanh'"), "an RNN's activation in the case torch takes");
     Check(Contains(rnn_code, "bidirectional=True, dropout=0.0)"), "a bidirectional RNN stays bidirectional, its dropout written");
 
+    // Audio features reach a recurrent layer as [batch, frames, bins]: its
+    // input_size is the feature node's width, through Normalize and Audio
+    // Augmentation (fail-first: 512, the writer's default, whatever the node
+    // gave).
+    for (const auto& [type, params, width, what] :
+         std::vector<std::tuple<gui::NodeType, std::map<std::string, std::string>, std::string, std::string>>{
+             {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"n_mels", "40"}}, "13", "MFCC: its coefficients"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}}, "64", "Mel Spectrogram: its bands"},
+             {gui::NodeType::Spectrogram, {{"n_fft", "256"}}, "129", "Spectrogram: n_fft / 2 + 1 bins"},
+             {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"}}) {
+        Graph clips;
+        const int input = clips.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int feature = clips.Add(type, "Feature", params);
+        const int augment = clips.Add(gui::NodeType::AudioAugmentation, "Augment");
+        const int scale = clips.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+        const int gru = clips.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
+        clips.Connect(input, feature);
+        clips.Connect(feature, augment);
+        clips.Connect(augment, scale);
+        clips.Connect(scale, gru);
+        Check(Contains(PyTorchOf(clips), "nn.GRU(input_size=" + width + ", hidden_size=8,"),
+              "recurrent input_size after audio features, Augmentation and Normalize: " + what);
+    }
+
     Graph analysis;
     const int table = analysis.Add(gui::NodeType::DataInput, "Table", {{"shape", "[4]"}});
     const int pca = analysis.Add(gui::NodeType::PCANode, "PCA");
