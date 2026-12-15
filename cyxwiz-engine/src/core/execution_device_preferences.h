@@ -708,16 +708,19 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     const Device requested(requested_type, requested_device_id);
     RouteQualificationDecision requested_qualification;
     DeviceActivationResult requested_activation;
+    SelectionFallbackCause requested_failure = SelectionFallbackCause::DidNotStart;
     if (!route_resolution_error.empty()) {
         requested_activation = MakeRouteQualificationFailure(
             requested_type, requested_device_id, route_resolution_error);
         requested_activation.stage = DeviceActivationStage::DeviceSelection;
+        requested_failure = SelectionFallbackCause::DeviceNotFound;
     } else if (const std::string unsupported =
                    route_unsupported ? route_unsupported(requested_type, requested_device_id) : std::string();
                !unsupported.empty()) {
         requested_activation = MakeRouteQualificationFailure(
             requested_type, requested_device_id, unsupported);
         requested_activation.stage = DeviceActivationStage::DeviceSelection;
+        requested_failure = SelectionFallbackCause::ModelUnsupported;
     } else if (const DeviceInfo* requested_route =
                    find_route(requested_type, requested_device_id)) {
         requested_qualification =
@@ -729,6 +732,9 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
                 requested_type,
                 requested_device_id,
                 authorization.message);
+            requested_failure = requested_qualification.evidence_available
+                                    ? SelectionFallbackCause::VerificationNotValid
+                                    : SelectionFallbackCause::NotVerified;
         } else {
             requested_activation = requested.ActivateExact(true);
         }
@@ -738,6 +744,7 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
             requested_device_id,
             "Requested route is not present in the current inventory");
         requested_activation.stage = DeviceActivationStage::DeviceSelection;
+        requested_failure = SelectionFallbackCause::DeviceNotFound;
     }
     DeviceActivationResult effective_activation = requested_activation;
     RouteQualificationDecision effective_qualification =
@@ -805,6 +812,8 @@ inline ExecutionDeviceContext PrepareExecutionDeviceForRun(
     context.valid = context.valid && effective_activation.success &&
                     effective_activation.execution_validated;
     if (selection_fallback_applied) {
+        context.selection_fallback_cause = requested_failure;
+        context.selection_fallback_reason = requested_activation.message;
         context.preflight_error_code = requested_activation.error_code;
         context.error = "Requested selection failed at " +
             FormatActivationFailure(requested_activation) +

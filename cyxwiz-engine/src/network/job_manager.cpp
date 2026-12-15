@@ -3,11 +3,13 @@
 #include "p2p_client.h"
 #include "cloud_job_datasets.h"
 #include "../core/engine_config.h"
+#include "../core/async_task_manager.h"
 #include "common.pb.h"
 #include "../core/data_registry.h"
 #include "../gui/panels/job_status_panel.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <utility>
 
 // Undefine Windows macros that conflict with protobuf STATUS_* enums
 #ifdef STATUS_PENDING
@@ -34,7 +36,11 @@ namespace network {
 JobManager::JobManager(GRPCClient* client) : client_(client) {
 }
 
-JobManager::~JobManager() = default;
+JobManager::~JobManager() {
+    cyxwiz::AsyncTaskManager::Instance().CancelOwnedBy(callback_owner_);
+    callback_owner_.reset();
+    CloseAllP2PConnections();
+}
 
 void JobManager::RefreshJobList() {
     if (!IsConnected()) {
@@ -238,18 +244,16 @@ bool JobManager::SubmitJob(const cyxwiz::protocol::JobConfig& config, std::strin
 }
 
 void JobManager::CancelJob(const std::string& job_id) {
+    // Retire local delivery even when the remote request cannot be sent.
+    ActiveJob* job_ptr = FindJob(job_id);
+    if (job_ptr) RetireStreamCallbacks(*job_ptr);
+
     if (!IsConnected()) {
         spdlog::error("Not connected to server");
         return;
     }
 
     spdlog::info("Cancelling job: {}", job_id);
-
-    // First, set cancelled flag to prevent callbacks from accessing job
-    ActiveJob* job_ptr = FindJob(job_id);
-    if (job_ptr) {
-        job_ptr->is_cancelled->store(true);
-    }
 
     // Then stop training on Server Node if P2P connection exists
     if (job_ptr && job_ptr->p2p_client && job_ptr->p2p_client->IsConnected()) {
@@ -287,18 +291,16 @@ void JobManager::CancelJob(const std::string& job_id) {
 }
 
 bool JobManager::DeleteJob(const std::string& job_id) {
+    // Retire local delivery even when the remote request cannot be sent.
+    ActiveJob* job_ptr = FindJob(job_id);
+    if (job_ptr) RetireStreamCallbacks(*job_ptr);
+
     if (!IsConnected()) {
         spdlog::error("Not connected to server");
         return false;
     }
 
     spdlog::info("Deleting job: {}", job_id);
-
-    // First, set cancelled flag to prevent callbacks from accessing job
-    ActiveJob* job_ptr = FindJob(job_id);
-    if (job_ptr) {
-        job_ptr->is_cancelled->store(true);
-    }
 
     // Then stop training on Server Node if P2P connection exists
     if (job_ptr && job_ptr->p2p_client && job_ptr->p2p_client->IsConnected()) {
@@ -333,8 +335,10 @@ bool JobManager::DeleteJob(const std::string& job_id) {
 }
 
 void JobManager::RemoveLocalJob(const std::string& job_id) {
-    // First, stop P2P client if it exists and is connected
     ActiveJob* job_ptr = FindJob(job_id);
+    if (job_ptr) RetireStreamCallbacks(*job_ptr);
+
+    // Stop P2P client after retiring both queued and future callbacks.
     if (job_ptr && job_ptr->p2p_client) {
         if (job_ptr->p2p_client->IsConnected()) {
             spdlog::info("Stopping P2P connection for job {} before removal", job_id);
@@ -423,6 +427,76 @@ bool JobManager::SubmitJobWithP2P(const cyxwiz::protocol::JobConfig& config, std
     return true;
 }
 
+void JobManager::RetireStreamCallbacks(ActiveJob& job) {
+    if (job.is_cancelled) job.is_cancelled->store(true);
+}
+
+JobManager::StreamCallbacks JobManager::MakeStreamCallbacks(ActiveJob& job) {
+    RetireStreamCallbacks(job);
+    job.is_cancelled = std::make_shared<std::atomic<bool>>(false);
+    const std::weak_ptr<std::atomic<bool>> attempt = job.is_cancelled;
+    const std::weak_ptr<const void> owner = callback_owner_;
+    const std::string job_id = job.job_id;
+
+    // Workers only inspect immutable weak tokens and the atomic cancellation flag.
+    // The raw manager pointer is dereferenced solely by owned main-thread delivery.
+    const auto publish = [this, owner, attempt, job_id](auto update) {
+        const auto flag = attempt.lock();
+        if (owner.expired() || !flag || flag->load()) return;
+        cyxwiz::AsyncTaskManager::Instance().PostToMainThread(owner,
+            [this, attempt, job_id, update = std::move(update)] {
+                const auto current = attempt.lock();
+                if (!current || current->load()) return;
+                ActiveJob* job = FindJob(job_id);
+                // A retained ActiveJob snapshot can keep a retired token alive.
+                if (!job || job->is_cancelled != current) return;
+                update(*job);
+            });
+    };
+
+    StreamCallbacks callbacks;
+    callbacks.progress = [this, publish](const TrainingProgress& progress) {
+        publish([this, progress](ActiveJob& job) {
+            job.status.set_progress(progress.progress_percentage / 100.0);
+            job.status.set_current_epoch(static_cast<int32_t>(progress.current_epoch));
+            for (const auto& [key, value] : progress.metrics) {
+                (*job.status.mutable_metrics())[key] = static_cast<double>(value);
+            }
+            const double loss = progress.metrics.count("loss")
+                ? progress.metrics.at("loss") : 0.0;
+            spdlog::debug("Job {} progress: epoch {}/{}, batch {}/{}, loss={:.4f}",
+                         job.job_id, progress.current_epoch, progress.total_epochs,
+                         progress.current_batch, progress.total_batches, loss);
+            if (job_status_panel_) {
+                job_status_panel_->OnP2PProgressUpdate(job.job_id, progress);
+            }
+        });
+    };
+    callbacks.complete = [publish](const TrainingComplete& complete) {
+        publish([complete](ActiveJob& job) {
+            spdlog::info("Job {} training completed: success={}", job.job_id, complete.success);
+            job.status.set_status(complete.success ?
+                cyxwiz::protocol::STATUS_COMPLETED : cyxwiz::protocol::STATUS_ERROR);
+            job.status.set_progress(1.0);
+            for (const auto& [key, value] : complete.final_metrics) {
+                (*job.status.mutable_metrics())[key] = static_cast<double>(value);
+            }
+            spdlog::info("Job {} finished with status: {}", job.job_id,
+                        cyxwiz::protocol::StatusCode_Name(job.status.status()));
+        });
+    };
+    callbacks.error = [publish](const std::string& error_message, bool is_fatal) {
+        publish([error_message, is_fatal](ActiveJob& job) {
+            spdlog::error("Job {} error: {} (fatal={})", job.job_id, error_message, is_fatal);
+            if (is_fatal) {
+                job.status.set_status(cyxwiz::protocol::STATUS_ERROR);
+                job.status.mutable_error()->set_message(error_message);
+            }
+        });
+    };
+    return callbacks;
+}
+
 // P2P workflow: Connect to assigned node and start job execution
 bool JobManager::StartP2PExecution(const std::string& job_id) {
     ActiveJob* job = FindJob(job_id);
@@ -430,6 +504,9 @@ bool JobManager::StartP2PExecution(const std::string& job_id) {
         spdlog::error("Job {} not found in active jobs", job_id);
         return false;
     }
+
+    // A failed restart must not leave the previous attempt able to publish.
+    RetireStreamCallbacks(*job);
 
     if (!job->is_p2p_job) {
         spdlog::error("Job {} is not a P2P job", job_id);
@@ -494,69 +571,16 @@ bool JobManager::StartP2PExecution(const std::string& job_id) {
         spdlog::info("Job config sent to node (no dataset)");
     }
 
-    // Register callbacks for training updates
-    p2p_client->SetProgressCallback([this, job_id](const TrainingProgress& progress) {
-        // Update job progress in active_jobs_
-        ActiveJob* job = FindJob(job_id);
-        if (job && !job->is_cancelled->load()) {
-            // Use the progress_percentage directly or calculate from batches
-            job->status.set_progress(progress.progress_percentage / 100.0);
-            job->status.set_current_epoch(static_cast<int32_t>(progress.current_epoch));
-
-            // Update metrics map from progress.metrics
-            for (const auto& [key, value] : progress.metrics) {
-                (*job->status.mutable_metrics())[key] = static_cast<double>(value);
-            }
-
-            const double loss = progress.metrics.count("loss")
-                ? progress.metrics.at("loss")
-                : 0.0;
-            spdlog::debug("Job {} progress: epoch {}/{}, batch {}/{}, loss={:.4f}",
-                         job_id, progress.current_epoch, progress.total_epochs,
-                         progress.current_batch, progress.total_batches, loss);
-
-            // Forward to UI panel for graphing
-            if (job_status_panel_) {
-                job_status_panel_->OnP2PProgressUpdate(job_id, progress);
-            }
-        }
-    });
-
-    p2p_client->SetCompletionCallback([this, job_id](const TrainingComplete& complete) {
-        spdlog::info("Job {} training completed: success={}", job_id, complete.success);
-
-        // Update job status
-        ActiveJob* job = FindJob(job_id);
-        if (job && !job->is_cancelled->load()) {
-            job->status.set_status(complete.success ?
-                cyxwiz::protocol::STATUS_COMPLETED : cyxwiz::protocol::STATUS_ERROR);
-            job->status.set_progress(1.0);  // 100% complete
-
-            // Copy final metrics to metrics map
-            for (const auto& [key, value] : complete.final_metrics) {
-                (*job->status.mutable_metrics())[key] = static_cast<double>(value);
-            }
-
-            spdlog::info("Job {} finished with status: {}", job_id,
-                        cyxwiz::protocol::StatusCode_Name(job->status.status()));
-        }
-    });
-
-    p2p_client->SetErrorCallback([this, job_id](const std::string& error_message, bool is_fatal) {
-        spdlog::error("Job {} error: {} (fatal={})", job_id, error_message, is_fatal);
-
-        if (is_fatal) {
-            ActiveJob* job = FindJob(job_id);
-            if (job && !job->is_cancelled->load()) {
-                job->status.set_status(cyxwiz::protocol::STATUS_ERROR);
-                job->status.mutable_error()->set_message(error_message);
-            }
-        }
-    });
+    // Install the same owned callback bundle exercised by the regression fixture.
+    auto callbacks = MakeStreamCallbacks(*job);
+    p2p_client->SetProgressCallback(std::move(callbacks.progress));
+    p2p_client->SetCompletionCallback(std::move(callbacks.complete));
+    p2p_client->SetErrorCallback(std::move(callbacks.error));
 
     // Start training stream to receive real-time updates
     spdlog::info("[P2P WORKFLOW] STEP 3d: Starting bidirectional training stream...");
     if (!p2p_client->StartTrainingStream(job_id)) {
+        RetireStreamCallbacks(*job);
         spdlog::error("[P2P WORKFLOW] Training stream FAILED: {}", p2p_client->GetLastError());
         return false;
     }
@@ -595,6 +619,9 @@ ActiveJob* JobManager::FindJob(const std::string& job_id) {
 void JobManager::CloseAllP2PConnections() {
     spdlog::info("Closing all P2P connections...");
 
+    // Disconnect may overlap worker completion; invalidate delivery first.
+    for (auto& job : active_jobs_) RetireStreamCallbacks(job);
+
     // Close all P2P clients
     for (auto& [job_id, p2p_client] : p2p_clients_) {
         if (p2p_client) {
@@ -608,10 +635,6 @@ void JobManager::CloseAllP2PConnections() {
     for (auto& job : active_jobs_) {
         if (job.p2p_client) {
             job.p2p_client.reset();
-        }
-        // Mark job as cancelled to prevent callbacks
-        if (job.is_cancelled) {
-            job.is_cancelled->store(true);
         }
     }
 

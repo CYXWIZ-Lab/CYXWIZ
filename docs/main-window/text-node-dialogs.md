@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-15
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -34,6 +34,23 @@ named by what you decide:
 
 Help for each field is the hover text on its label. A new Text Tokenizer
 takes its text and label columns from the Data Input before it.
+
+**Space handling** (Byte BPE only) decides where BPE may learn merges:
+
+- **Separate spaces (v1)**, the default: every space, tab and line break is
+  a token of its own, and a run of anything else is one piece.
+- **Merge leading space (v2)**: as v1, but one space before a word joins
+  the word, so " the" is one token.
+- **Code-aware (v3)**: a run of spaces or tabs is one piece, less the space
+  that joins the next word, so eight spaces of indentation cost one token;
+  letters, digits and punctuation never share a piece, so `assert_eq!(`
+  cannot become one token. Use it for source code, and for prose too.
+
+A saved vocabulary owns its policy: a vocabulary fitted with one policy
+encodes with it whatever the node says, and an explicit choice that differs
+from the file is refused. Changing the policy changes every token id, so it
+needs new windows and a model trained on them. A v3 vocabulary saves as
+`#cyxwiz-vocabulary-byte-bpe-v3` and opens only in an Engine that knows it.
 
 ## Embedding
 

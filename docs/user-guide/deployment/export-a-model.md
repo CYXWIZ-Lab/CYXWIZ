@@ -94,6 +94,10 @@ why. To start a graph from a weights file instead, see
 
 ## Convert between a file and a folder
 
+The Engine verifies each asset's checksum when it reads a binary package.
+If a checksum fails, use a known good copy or export the model again.
+Existing v3 packages work without conversion.
+
 Older Engines saved a `.cyxmodel` package as a folder. **Deploy > Convert
 Model** turns one layout into the other:
 

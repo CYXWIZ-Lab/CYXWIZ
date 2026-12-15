@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-15
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -26,6 +26,25 @@ An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
 
 ## GPU runtimes
+
+### OpenCL on macOS (Intel GPU): the provider's fused small networks give wrong results
+
+- **Affects:** the OpenCL compute route on macOS with an Intel GPU (Apple's
+  OpenCL 1.2 runtime; seen on an Intel Iris Pro, driver dated 2022). CPU
+  training on the same Mac is not affected. Not seen on Windows or Linux.
+- **What happens:** Verify's check of the OpenCL provider's **RL networks
+  (fused MLP)** operation returns values that differ from ArrayFire's by
+  about the size of the values themselves (largest difference 1.03, limit
+  0.0001). The provider's other operations (attention, convolution,
+  recurrent layers, the joint Adam step, the PPO kernels) pass.
+- **Effect in CyxWiz:** none on results. Verify sees the failure and leaves
+  the provider out on that device for the fused small networks only; the RL
+  trainers' networks run on ArrayFire instead, which is slower. The
+  operations that passed still run on the provider. Preferences > Devices
+  shows the failed check under the route's **GPU provider** line.
+- **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
+  for training on this hardware. Apple no longer develops OpenCL.
+- **Workaround in CyxWiz:** the per-operation veto described above.
 
 ### ArrayFire oneAPI: indexed min and max along rows return wrong results
 

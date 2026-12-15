@@ -713,6 +713,63 @@ TEST_CASE("A provider that failed its check on a device is absent there, with it
 // library it needs is missing, a damaged file) from one that is not
 // installed, by the rules of the process's one load attempt. A zero-byte file
 // under the module's name stands in for it: every system refuses to load it.
+TEST_CASE("A failed check narrowed to families leaves the provider out for those families only",
+          "[neural_provider][registry]") {
+    using cyxwiz::BackendFallbackReason;
+    using cyxwiz::DeviceType;
+    using cyxwiz::NeuralOp;
+    using cyxwiz::WhyNoNeuralProviderServes;
+    constexpr const char* kStub = "cyxwiz.test-stub-narrowed";
+    const cyxwiz::NeuralDeviceTarget checked{DeviceType::CUDA, 0};
+    auto& registry = cyxwiz::NeuralProviderRegistry::Instance();
+    struct Removed {
+        cyxwiz::NeuralProviderRegistry& registry;
+        const cyxwiz::NeuralDeviceTarget target;
+        ~Removed() {
+            registry.ClearFailedVerification("cyxwiz.test-stub-narrowed", target);
+            registry.UnregisterForTesting("cyxwiz.test-stub-narrowed");
+        }
+    } removed{registry, checked};
+    registry.Register(std::make_shared<PlatformStubProvider>(kStub, DeviceType::CUDA));
+
+    const auto lists = [&](const std::vector<std::shared_ptr<cyxwiz::INeuralNetworkProvider>>& providers) {
+        for (const auto& provider : providers)
+            if (std::string(provider->ProviderId()) == kStub) return true;
+        return false;
+    };
+    cyxwiz::NeuralOpRequest lstm = MakeFixtureRequest(DeviceType::CUDA);  // the stub takes LstmForward
+    lstm.target = checked;
+
+    // Wrong numbers in the fused MLP only: the recurrent op it serves stays
+    registry.MarkFailedVerification(kStub, checked, "fused_mlp differed", {"fused_mlp"});
+    CHECK(registry.FailedVerification(kStub, checked));
+    CHECK(registry.FailedVerificationFor(kStub, checked, NeuralOp::MlpForward));
+    CHECK(registry.FailedVerificationFor(kStub, checked, NeuralOp::MlpBackward));
+    CHECK_FALSE(registry.FailedVerificationFor(kStub, checked, NeuralOp::LstmForward));
+    CHECK_FALSE(registry.FailedVerificationFor(kStub, checked, NeuralOp::AttentionForward));
+    CHECK(lists(registry.ListServing(checked, NeuralOp::LstmForward)));
+    CHECK_FALSE(lists(registry.ListServing(checked, NeuralOp::MlpForward)));
+    // The whole-device list stays strict for readers that name no op
+    CHECK_FALSE(lists(registry.ListServing(checked)));
+    const auto pick = registry.FindSupporting(lstm);
+    REQUIRE(pick != nullptr);
+    CHECK(std::string(pick->ProviderId()) == kStub);
+    CHECK(WhyNoNeuralProviderServes(checked, NeuralOp::MlpForward).reason ==
+          BackendFallbackReason::ProviderFailedVerification);
+    CHECK(WhyNoNeuralProviderServes(checked, NeuralOp::LstmForward).reason !=
+          BackendFallbackReason::ProviderFailedVerification);
+
+    // Narrowed to the op's own family: left out for it
+    registry.MarkFailedVerification(kStub, checked, "recurrent differed", {"recurrent"});
+    CHECK(registry.FindSupporting(lstm) == nullptr);
+    CHECK_FALSE(registry.FailedVerificationFor(kStub, checked, NeuralOp::MlpForward));
+
+    // No family named: every op, as before
+    registry.MarkFailedVerification(kStub, checked, "the device probe differed");
+    CHECK(registry.FindSupporting(lstm) == nullptr);
+    CHECK(registry.FailedVerificationFor(kStub, checked, NeuralOp::AttentionForward));
+}
+
 TEST_CASE("A provider module file that is there and does not load is not reported as not installed",
           "[gpu_execution][neural_provider][absence]") {
     namespace fs = std::filesystem;
@@ -804,8 +861,10 @@ TEST_CASE("A provider module is described by its file and the file's SHA-256",
         const auto identity = DescribeNeuralProviderModule(expected.platform);
         REQUIRE(identity.has_value());
         CHECK(identity->provider_id == expected.provider_id);
-#ifdef _WIN32
+#if defined(_WIN32)
         CHECK(identity->file_name == std::string(expected.stem) + ".dll");
+#elif defined(__APPLE__)
+        CHECK(identity->file_name == "lib" + std::string(expected.stem) + ".dylib");
 #else
         CHECK(identity->file_name == "lib" + std::string(expected.stem) + ".so");
 #endif
@@ -995,10 +1054,21 @@ TEST_CASE("Verify's provider evidence leaves a provider out only for the module 
                   BackendFallbackReason::ProviderFailedVerification);
             std::string detail;
             REQUIRE(registry.FailedVerification(kEvidenceStub, checked, &detail));
-            // One family's check leaves the provider out for every operation:
-            // the detail says so, so the reason's sentence is true
             CHECK(detail.find("recurrent") != std::string::npos);
-            CHECK(detail.find("every operation") != std::string::npos);
+            if (result == ComputePathEvidenceResult::Failed) {
+                // Wrong numbers in one family leave the provider out for that
+                // family only: the detail says so, and another family's op
+                // is still served
+                CHECK(detail.find("for recurrent") != std::string::npos);
+                CHECK(detail.find("other operations still run") != std::string::npos);
+                CHECK(registry.FailedVerificationFor(kEvidenceStub, checked, cyxwiz::NeuralOp::MlpForward) == false);
+                CHECK(cyxwiz::WhyNoNeuralProviderServes(checked, cyxwiz::NeuralOp::AttentionForward).reason !=
+                      BackendFallbackReason::ProviderFailedVerification);
+            } else {
+                // A timeout or a crash puts the driver in doubt: every operation
+                CHECK(detail.find("every operation") != std::string::npos);
+                CHECK(registry.FailedVerificationFor(kEvidenceStub, checked, cyxwiz::NeuralOp::MlpForward));
+            }
             // The device's other devices keep it
             CHECK(served_by_stub(other));
             REQUIRE(summary.entries.size() == 1);

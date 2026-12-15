@@ -1,6 +1,7 @@
 #include "checkpoint_payload_io.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
+#include "algorithms/arrayfire_backend_utils.h"
 
 #include <nlohmann/json.hpp>
 
@@ -352,6 +353,8 @@ namespace {
 template <typename Model>
 bool SaveModelParameters(const fs::path& checkpoint_directory, const std::string& relative_path, Model& model,
                          CheckpointPayloadDescriptor& descriptor, std::string& error) {
+    const ScopedArrayFireHostSyncAttribution attribution(
+        ArrayFireHostSyncCategory::CheckpointOutput, "SaveModelPayloadV2");
     const auto parameters = model.GetParameters();
     return WriteArchiveAtomic(
         checkpoint_directory, relative_path, "model_parameters", json::object(),
@@ -436,6 +439,8 @@ bool SaveOptimizerPayloadV2(
     CheckpointPayloadDescriptor& descriptor,
     std::string& error)
 {
+    const ScopedArrayFireHostSyncAttribution attribution(
+        ArrayFireHostSyncCategory::CheckpointOutput, "SaveOptimizerPayloadV2");
     OptimizerState state;
     if (!optimizer.ExportState(state, error)) return false;
     const json metadata = {

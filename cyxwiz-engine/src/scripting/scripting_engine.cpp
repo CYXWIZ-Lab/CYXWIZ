@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <utility>
 #include <sstream>
 
 namespace py = pybind11;
@@ -793,7 +794,7 @@ void ScriptingEngine::ExecuteCommandAsync(const std::string& command) {
         result.error_message = init_error.empty() ? "Python initialization failed" : init_error;
         {
             std::lock_guard<std::mutex> lock(command_result_mutex_);
-            async_command_result_ = result;
+            async_command_result_ = std::move(result);
         }
         return;
     }
@@ -834,11 +835,7 @@ void ScriptingEngine::StopCommand() {
 
 std::optional<ExecutionResult> ScriptingEngine::GetCommandResult() {
     std::lock_guard<std::mutex> lock(command_result_mutex_);
-    auto result = async_command_result_;
-    if (result) {
-        async_command_result_.reset();  // Clear after reading
-    }
-    return result;
+    return std::exchange(async_command_result_, std::nullopt);
 }
 
 void ScriptingEngine::CommandAsyncWorker(const std::string& command) {
@@ -981,15 +978,16 @@ while _cmd_thread.is_alive():
         spdlog::info("Async command was cancelled");
     }
 
-    // Store result
+    // The worker only needs the status after handing off the output.
+    const bool success = result.success;
     {
         std::lock_guard<std::mutex> lock(command_result_mutex_);
-        async_command_result_ = result;
+        async_command_result_ = std::move(result);
     }
 
     // Track command completion time and error status for cooldown
     last_command_end_time_ = std::chrono::steady_clock::now();
-    last_command_had_error_ = !result.success;
+    last_command_had_error_ = !success;
 
     // Clear Python busy flag - GIL is now fully released
     python_busy_ = false;
@@ -997,7 +995,7 @@ while _cmd_thread.is_alive():
     command_running_ = false;
     shared_cancel_flag_.store(0);  // Reset cancel flag
 
-    spdlog::info("CommandAsyncWorker: completed, success={}", result.success);
+    spdlog::info("CommandAsyncWorker: completed, success={}", success);
 }
 
 bool ScriptingEngine::IsSafeForNewCommand() const {

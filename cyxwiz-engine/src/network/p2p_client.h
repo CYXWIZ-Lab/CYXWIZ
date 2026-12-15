@@ -14,6 +14,7 @@
 
 namespace network {
 class DataStreamClient;
+class WeightDownload;
 }
 
 namespace network {
@@ -130,7 +131,8 @@ public:
     bool SendJobWithDatasetURI(const cyxwiz::protocol::JobConfig& config,
                               const std::string& dataset_uri);
 
-    // Training control and monitoring
+    // The owner starts and joins streams. A callback can request stop, then
+    // the owner must stop, restart or disconnect before releasing the client.
     bool StartTrainingStream(const std::string& job_id);
     void StopTrainingStream();
     bool IsStreaming() const { return streaming_; }
@@ -150,10 +152,12 @@ public:
     void SetWaitingForNewJob(bool waiting) { waiting_for_new_job_ = waiting; }
 
     // Weights download
+    std::shared_ptr<WeightDownload> PrepareWeightDownload();
     bool DownloadWeights(const std::string& job_id,
                         const std::string& output_path,
                         size_t chunk_size = 1024 * 1024);  // Default 1MB chunks
 
+    // Only offset zero is supported until the node can resume at the correct byte.
     bool DownloadWeightsWithOffset(const std::string& job_id,
                                    const std::string& output_path,
                                    size_t offset,
@@ -195,6 +199,7 @@ public:
     void UnregisterJobDatasets(const std::string& job_id);
 
 private:
+    friend struct NetworkWorkerTestAccess;
     // Add authorization header to gRPC context
     void AddAuthMetadata(grpc::ClientContext& context);
     // Internal streaming thread function
@@ -223,10 +228,9 @@ private:
 
     // Bidirectional streaming
     std::unique_ptr<grpc::ClientContext> stream_context_;
-    std::shared_ptr<grpc::ClientReaderWriter<cyxwiz::protocol::TrainingCommand,
+    std::unique_ptr<grpc::ClientReaderWriter<cyxwiz::protocol::TrainingCommand,
                                              cyxwiz::protocol::TrainingUpdate>> stream_;
     std::thread streaming_thread_;
-    std::atomic<bool> streaming_thread_done_{true};  // Set when thread exits
     mutable std::mutex stream_mutex_;  // Protects stream_ access for thread safety
 
     // Event callbacks

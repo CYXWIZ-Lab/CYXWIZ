@@ -487,19 +487,19 @@ bool CyxModelFormat::Create(
     // Create weights directory
     WeightsManifest weights_manifest;
     weights_manifest.total_tensors = static_cast<int>(weights.size());
+    weights_manifest.tensors.reserve(weights.size());
     size_t total_bytes = 0;
 
     for (const auto& [name, data] : weights) {
-        // Get shape
-        auto shape_it = weight_shapes.find(name);
-        std::vector<int64_t> shape;
-        if (shape_it != weight_shapes.end()) {
-            shape = shape_it->second;
+        auto& meta = weights_manifest.tensors.emplace_back();
+        meta.name = name;
+        if (auto it = weight_shapes.find(name); it != weight_shapes.end()) {
+            meta.shape = it->second;
         }
-
-        // Serialize with header
-        const auto dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
-        auto serialized = SerializeTensorWithHeader(data, shape, dtype);
+        meta.dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
+        auto serialized = SerializeTensorWithHeader(data, meta.shape, meta.dtype);
+        meta.size_bytes = serialized.size();
+        total_bytes += meta.size_bytes;
 
         // Generate filename (replace . and / with _)
         std::string filename = name;
@@ -508,17 +508,10 @@ bool CyxModelFormat::Create(
         }
         filename = "weights/" + filename + ".bin";
 
-        if (files.count(filename)) { last_error_ = "Colliding tensor filename: " + filename; return false; }
-        files[filename] = serialized;
-
-        // Add to manifest
-        TensorMeta meta;
-        meta.name = name;
-        meta.shape = shape;
-        meta.dtype = dtype;
-        meta.size_bytes = serialized.size();
-        weights_manifest.tensors.push_back(meta);
-        total_bytes += serialized.size();
+        if (!files.try_emplace(filename, std::move(serialized)).second) {
+            last_error_ = "Colliding tensor filename: " + filename;
+            return false;
+        }
     }
 
     weights_manifest.total_bytes = total_bytes;

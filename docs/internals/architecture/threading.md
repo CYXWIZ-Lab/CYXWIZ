@@ -145,6 +145,59 @@ and stop are flags the executor checks between steps.
   evaluation) switches to the model's back end first; `TrainingManager`
   records it with the model.
 
+## Remote job updates
+
+`JobManager` belongs to the main thread, including its returned job views and
+its destruction. P2P stream workers copy progress, completion and error payloads
+into `AsyncTaskManager::PostToMainThread`; the main loop applies them to the job
+list and progress panel. Callers must keep the panel alive or detach it on the
+main thread before destroying it.
+
+Each stream attempt has a fresh cancellation flag. Delivery checks both that
+flag and its identity against the current job. Cancelling, removing, retrying or
+disconnecting retires the old attempt; destroying the manager expires its queue
+owner before closing connections. This also rejects callbacks already drained
+into the current main-loop batch. The separate P2P panel still needs to
+coordinate callback registration with the client.
+
+## Network worker ownership
+
+The owner serializes start, stop, reconnect and destruction. A stream can
+report that it has finished while its worker still needs joining. The owner
+joins that worker before replacing it or releasing the client, including
+after EOF, a fatal training update or a failed RPC.
+
+`P2PClient` and `DataStreamClient` create a gRPC context before launching
+each worker and keep it until the worker has joined. A training callback
+may call `StopTrainingStream()` and a batch callback may call
+`StopStreaming()`. On the worker these calls request cancellation and
+return. A cancelled batch stream skips both completion and error callbacks.
+Leave restart, disconnect and the last client reference with the owner.
+The owner can cancel a blocked RPC, but it still waits for any
+running callback to return. Callbacks must avoid waiting on the owner.
+
+`ReservationClient` checks for cancellation between short channel waits
+during its five-second asynchronous connection attempt. Disconnect and
+retry join the prior attempt before replacing its channel or clearing its
+connection status. Disconnect also cancels a pending asynchronous reservation
+request and joins its worker before stopping the heartbeat. That order
+matters because a successful reservation callback can start a heartbeat.
+Only after cancelling and joining the heartbeat does the client release
+its gRPC stub. The owner must still coordinate synchronous requests with
+reconnect and teardown.
+
+`test_network_worker_lifecycle` uses in-process services to exercise EOF,
+failure, callback stops, retries and cancellation during blocked RPCs.
+It simulates a pending or failed connection worker so retries can run
+without waiting on a remote endpoint.
+
+## Dataset analysis utility
+
+`DatasetAnalyzer` bounds its CPU workers to 1–12 for class labels and 1–8 for
+brightness/contrast statistics. A zero hardware-concurrency hint means the count
+is unavailable; the utility uses one worker so its chunk-size division remains
+valid.
+
 ## Python
 
 The interpreter is embedded with pybind11 and started on the UI thread.

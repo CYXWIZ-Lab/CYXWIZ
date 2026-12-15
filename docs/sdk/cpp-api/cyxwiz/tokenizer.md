@@ -39,8 +39,13 @@ Tokenizer strategies.
 
 Persisted ByteBPE piece boundary contract; fitting defaults remain v1.
 
+- WhitespaceV1: every whitespace character is a piece of its own; a run of anything else is one piece (up to 256 bytes).
+- LeadingSpaceV2: as v1, but one space before a word joins the word.
+- CodeV3: GPT-2's rule, for code and prose alike. A run of whitespace is one piece, less its last space when a word follows (that space joins the word); letters and underscores, digits, and punctuation never share a piece. Indentation becomes one token, and "assert_eq!(" splits at "!".
+
 - `WhitespaceV1 = 1`
 - `LeadingSpaceV2 = 2`
+- `CodeV3 = 3`
 
 ## BPEInitialUnit
 

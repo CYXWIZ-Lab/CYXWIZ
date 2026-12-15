@@ -891,12 +891,21 @@ bool SaveTrainingCheckpoint(const fs::path& directory, CheckpointKind kind, IExe
         if (!WriteCheckpointTokenizer(directory, state.tokenizer, error)) return false;
         for (const char* relative : kTokenizerPaths) {
             const fs::path path = directory / relative;
-            // An empty file (a tokenizer without settings) is not a payload.
-            if (!fs::exists(path, ec) || fs::file_size(path, ec) == 0) continue;
+            const auto bytes = fs::file_size(path, ec);
+            if (ec) {
+                error = "cannot determine tokenizer payload size for " + path.string() + ": " + ec.message();
+                return false;
+            }
+            // Only a tokenizer without settings has a legitimate empty file.
+            if (bytes == 0) {
+                if (path.filename() == "config.json" && state.tokenizer.config_json.empty()) continue;
+                error = "empty tokenizer payload: " + path.string();
+                return false;
+            }
             payload = {};
             payload.kind = CheckpointPayloadKind::Tokenizer;
             payload.relative_path = relative;
-            payload.byte_size = static_cast<std::uint64_t>(fs::file_size(path, ec));
+            payload.byte_size = static_cast<std::uint64_t>(bytes);
             if (!Sha256File(path, payload.sha256, error)) return false;
             manifest.payloads.push_back(payload);
         }

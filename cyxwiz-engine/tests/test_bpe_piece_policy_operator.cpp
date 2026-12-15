@@ -55,6 +55,12 @@ TEST_CASE("Arrow tokenizer fits reloads and rejects conflicting BPE piece polici
     REQUIRE(text->GetString(1)=="  word\ttruth\n");
     params["bpe_piece_policy"]="unsupported";
     REQUIRE_FALSE(load.Configure(params,error));
+    // code_v3 is a policy; it is also refused against this v2 artifact
+    params["bpe_piece_policy"]="code_v3"; params["output_mode"]="wide";
+    REQUIRE(load.Configure(params,error));
+    loaded=load.Apply(input); REQUIRE_FALSE(loaded.ok());
+    REQUIRE(loaded.status().ToString().find("piece policy differs")!=std::string::npos);
+    params.erase("output_mode");
     params["bpe_piece_policy"]="leading_space_v2"; params["tokenizer_type"]="1";
     REQUIRE_FALSE(load.Configure(params,error));
 }

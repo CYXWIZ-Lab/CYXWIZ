@@ -65,7 +65,8 @@ jobs:
             autoconf autoconf-archive automake build-essential cmake curl \
             libgl1-mesa-dev libgtk-3-dev libtool libwayland-dev \
             libxext-dev libxi-dev libxinerama-dev libxkbcommon-dev \
-            libxcursor-dev libxrandr-dev ninja-build patchelf pkg-config
+            libxcursor-dev libxrandr-dev ninja-build patchelf pkg-config \
+            ocl-icd-opencl-dev opencl-headers
 
       - name: Install ArrayFire 3.10.0 on Linux
         if: runner.os == 'Linux'

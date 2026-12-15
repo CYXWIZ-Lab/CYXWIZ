@@ -36,6 +36,11 @@ export and the Model window use it, and the Training Dashboard names it
 ("the best validation checkpoint, epoch 3 (validation loss 0.5120, ...)").
 So a run that overfits after epoch 3 still leaves you the epoch-3 model.
 
+Saving a checkpoint reads model and optimizer tensors back to the host for
+the files. Runtime traces label these reads as `checkpoint_output`, with
+separate model and optimizer entries. GPU training can continue on the
+selected device after these reads.
+
 Limits:
 
 - The best checkpoint needs validation rows. With no validation part in the

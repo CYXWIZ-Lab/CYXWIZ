@@ -1,13 +1,14 @@
 #include "cyxmodel_archive.h"
+#include "../sha256_digest.h"
 
 #include <cyxwiz/utilities.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <array>
 #include <fstream>
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 
 #ifdef _WIN32
@@ -85,12 +86,16 @@ void ValidateInventory(const CyxModelAssets& assets, const CyxModelArchiveLimits
 }
 
 std::string Digest(const std::string& name, const std::vector<uint8_t>& data) {
-    std::string bound = name;
-    bound.push_back('\0');
-    bound.append(data.begin(), data.end());
-    const auto hash = Utilities::HashText(bound, "sha256");
-    Require(hash.success && hash.sha256_hash.size() == 64, "SHA-256 calculation failed");
-    return hash.sha256_hash;
+    // CYXW v3 includes the name's terminating NUL before the binary payload.
+    const std::string_view prefix(name.c_str(), name.size() + 1);
+    std::string_view payload;
+    if (!data.empty()) payload = {reinterpret_cast<const char*>(data.data()), data.size()};
+    Sha256Hasher hasher;
+    std::string digest, error;
+    if (!hasher.Update(prefix, error) || !hasher.Update(payload, error) || !hasher.Finish(digest, error))
+        throw std::runtime_error("CyxModel: SHA-256 calculation failed: " + error);
+    Require(digest.size() == 64, "invalid SHA-256 length");
+    return digest;
 }
 
 void ReadBytes(std::istream& input, char* output, size_t size) {

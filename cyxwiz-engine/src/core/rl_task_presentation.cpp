@@ -1,6 +1,8 @@
 #include "rl_task_presentation.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cstdlib>
 #include <cstdio>
@@ -97,9 +99,15 @@ bool ReadNumber(const std::string& text, double& value) {
     std::string typed = Trimmed(text);
     if (!typed.empty() && typed[0] == '+') typed.erase(0, 1);
     if (typed.empty()) return false;
-    double read = 0.0;
-    const auto result = std::from_chars(typed.data(), typed.data() + typed.size(), read);
-    if (result.ec != std::errc() || result.ptr != typed.data() + typed.size() || !std::isfinite(read)) return false;
+    // strtod, not from_chars: Apple's libc++ only has floating from_chars from macOS 26.
+    // Reject what from_chars would: leading space, a second sign, hex.
+    if (std::isspace(static_cast<unsigned char>(typed[0])) || typed[0] == '+' ||
+        typed.find_first_of("xX") != std::string::npos)
+        return false;
+    char* end = nullptr;
+    errno = 0;
+    const double read = std::strtod(typed.c_str(), &end);
+    if (end != typed.c_str() + typed.size() || errno == ERANGE || !std::isfinite(read)) return false;
     value = read;
     return true;
 }

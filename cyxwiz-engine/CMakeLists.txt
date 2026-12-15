@@ -832,6 +832,8 @@ set(ENGINE_SOURCES
     src/network/grpc_client.cpp
     src/network/job_manager.cpp
     src/network/p2p_client.cpp
+    src/network/weight_download.cpp
+    src/network/remote_model_weights.cpp
     src/network/dataset_file_server.cpp
     src/network/cloud_job_datasets.cpp
     src/network/reservation_client.cpp
@@ -1108,6 +1110,8 @@ set(ENGINE_HEADERS
     src/network/grpc_client.h
     src/network/job_manager.h
     src/network/p2p_client.h
+    src/network/weight_download.h
+    src/network/remote_model_weights.h
     src/network/reservation_client.h
     src/network/datastream_client.h
     src/core/cloud_data_registry.h
@@ -4773,6 +4777,64 @@ endif()
 set_target_properties(test_cloud_lifetimes PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME cloud_lifetimes COMMAND test_cloud_lifetimes)
 set_tests_properties(cloud_lifetimes PROPERTIES TIMEOUT 30)
+
+add_executable(test_auth_refresh_order tests/test_auth_refresh_order.cpp)
+target_link_libraries(test_auth_refresh_order PRIVATE cyxwiz-engine-lib httplib::httplib)
+target_include_directories(test_auth_refresh_order PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_auth_refresh_order PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
+if(WIN32)
+    target_compile_definitions(test_auth_refresh_order PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_auth_refresh_order PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME auth_refresh_order COMMAND test_auth_refresh_order)
+set_tests_properties(auth_refresh_order PROPERTIES TIMEOUT 30)
+
+# Real JobManager stream callbacks, driven without sockets or a GUI (TOFIX254 B19).
+add_executable(test_job_manager_updates
+    tests/test_job_manager_updates.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_job_manager_updates PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_job_manager_updates PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_job_manager_updates PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_job_manager_updates PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME job_manager_updates COMMAND test_job_manager_updates)
+set_tests_properties(job_manager_updates PROPERTIES TIMEOUT 30)
+
+add_executable(test_network_worker_lifecycle
+    tests/test_network_worker_lifecycle.cpp
+    tests/support/stb_image_impl.cpp
+)
+target_link_libraries(test_network_worker_lifecycle PRIVATE cyxwiz-engine-lib cyxwiz-protocol)
+target_include_directories(test_network_worker_lifecycle PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_network_worker_lifecycle PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_network_worker_lifecycle PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME network_worker_lifecycle COMMAND test_network_worker_lifecycle)
+set_tests_properties(network_worker_lifecycle PROPERTIES TIMEOUT 30)
+
+add_executable(test_weight_download tests/test_weight_download.cpp)
+target_link_libraries(test_weight_download PRIVATE cyxwiz-engine-lib cyxwiz-protocol)
+target_include_directories(test_weight_download PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_weight_download PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_weight_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME weight_download COMMAND test_weight_download)
+set_tests_properties(weight_download PROPERTIES TIMEOUT 30)
+
+add_executable(test_remote_model_weights tests/test_remote_model_weights.cpp)
+target_link_libraries(test_remote_model_weights PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_remote_model_weights PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_remote_model_weights PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_remote_model_weights PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME remote_model_weights COMMAND test_remote_model_weights)
+set_tests_properties(remote_model_weights PROPERTIES TIMEOUT 30)
 
 # ===== Test: jobs on the active model take turns (Explain, Feature Importance, generation) =====
 add_executable(test_active_model_use

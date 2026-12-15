@@ -330,6 +330,31 @@ void TestRunCheckpoint(const fs::path& work) {
     executor.Train(2, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
     Check(trained.terminal_status == "completed", "the run trains: " + trained.terminal_status + " " +
                                                       trained.terminal_reason);
+    // Two resume saves: each writes Dense(2,3)'s 9 parameters and Adam's
+    // two sets of 9 moments. These host reads belong to checkpoint output.
+    const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+    uint64_t model_events = 0, model_bytes = 0, optimizer_events = 0, optimizer_bytes = 0;
+    uint64_t grouped_events = 0, grouped_bytes = 0, unknown_events = 0;
+    for (const auto& group : trace.arrayfire_host_sync_groups) {
+        grouped_events += group.event_count;
+        grouped_bytes += group.bytes;
+        if (group.category == "unknown") unknown_events += group.event_count;
+        if (group.operation == "SaveModelPayloadV2") {
+            Check(group.category == "checkpoint_output", "model payload has checkpoint attribution");
+            model_events += group.event_count;
+            model_bytes += group.bytes;
+        } else if (group.operation == "SaveOptimizerPayloadV2") {
+            Check(group.category == "checkpoint_output", "optimizer payload has checkpoint attribution");
+            optimizer_events += group.event_count;
+            optimizer_bytes += group.bytes;
+        }
+    }
+    Check(model_events == 4 && model_bytes == 72, "both model checkpoint payloads report exact reads/bytes");
+    Check(optimizer_events == 8 && optimizer_bytes == 144,
+          "both optimizer checkpoint payloads report exact reads/bytes");
+    Check(unknown_events == 0, "checkpoint training has no unattributed host reads");
+    Check(grouped_events == trace.arrayfire_host_sync_count && grouped_bytes == trace.arrayfire_host_sync_bytes,
+          "checkpoint host-read groups reconcile with run totals");
     const auto latest = cyxwiz::FindRunCheckpoint(work / "resume", cyxwiz::RunCheckpoint::LatestResume);
     Check(latest.has_value() && latest->filename() == "resume-0003-0000000", "the newest checkpoint is after epoch 2");
     if (!latest) return;

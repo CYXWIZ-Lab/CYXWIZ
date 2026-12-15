@@ -470,8 +470,15 @@ endfunction()
 # OpenCL GPU pack: cyxwiz-backend imports no OpenCL library.
 # CYXWIZ_HAS_OPENCL_DNN_PROVIDER says the build made the module (tests and
 # the absence reasons use it).
+# Every neural provider is asked for by default, on every platform: a
+# provider whose toolkit is present is built, one whose toolkit is missing
+# warns and is left out (the configure prints the provider table). So every
+# build, CI's included, compiles whatever it can and a platform-only build
+# error shows at once. Before, the modules were OFF unless the gpu-dev
+# presets (Windows and Linux only) turned them on, which hid a wrong header
+# and a wrong module file name on macOS for as long as the module existed.
 option(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER
-       "Build the optional OpenCL neural-network provider module" OFF)
+       "Build the optional OpenCL neural-network provider module (OpenCL SDK or, on macOS, the system framework)" ON)
 if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
     find_package(OpenCL QUIET)
     if(OpenCL_FOUND)
@@ -513,7 +520,7 @@ if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
     endif()
 else()
     cyxwiz_record_provider("OpenCL (cyxwiz.opencl-cell)" NOT_BUILT
-        "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+        "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER was turned OFF (it is ON by default)")
 endif()
 
 # Optional oneAPI (SYCL) neural provider (tofix112 phase 5b, tenant #3):
@@ -523,7 +530,7 @@ endif()
 # building with the host compiler. OFF by default. The toolkit must be
 # the SYCL generation ArrayFire's afoneapi links (sycl8 = oneAPI 2025.x).
 option(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER
-       "Enable the optional oneAPI (SYCL) neural-network provider" OFF)
+       "Enable the optional oneAPI (SYCL) neural-network provider (needs the Intel DPC++ compiler)" ON)
 if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
     # The compiler root: this variable when it is set; when it is empty, the
     # environment's CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, read at every
@@ -612,7 +619,7 @@ if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
     endif()
 else()
     cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
-        "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+        "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER was turned OFF (it is ON by default)")
 endif()
 
 if(CYXWIZ_ENABLE_CUDA)
@@ -629,7 +636,7 @@ if(CYXWIZ_ENABLE_CUDA)
     # needs the CUDA libraries. CYXWIZ_HAS_NVIDIA_DNN_PROVIDER says the
     # build made the module (tests use it).
     option(CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER
-           "Build the optional NVIDIA cuBLAS neural-network provider module" OFF)
+           "Build the optional NVIDIA cuBLAS neural-network provider module (needs the CUDA Toolkit)" ON)
     if(CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER)
         find_package(CUDAToolkit QUIET)
         if(CUDAToolkit_FOUND)
@@ -659,7 +666,7 @@ if(CYXWIZ_ENABLE_CUDA)
         endif()
     else()
         cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" NOT_BUILT
-            "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+            "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER was turned OFF (it is ON by default)")
     endif()
 
     # NCCL for distributed GPU training (optional).

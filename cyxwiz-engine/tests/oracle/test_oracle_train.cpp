@@ -888,9 +888,9 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
         Check(strict.compute_path_off_expected &&
                   strict.compute_path ==
                       "Compute path off the expected path on CUDA (3 of 3 provider parts): " + layer +
-                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off + "; " + head +
+                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off + " " + head +
                           ": expected the NVIDIA provider (experimental), planned ArrayFire, ran ArrayFire: " + off +
-                          "; Adam: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, "
+                          " Adam: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, "
                           "not served): " + off,
               "and its record names the deviation: " + strict.compute_path);
     } else if (!provider_expected) {
