@@ -1155,11 +1155,13 @@ void NodeEditor::DrawStudioDialogs() {
     }
     ui::MessageDialog("Pipeline##PipelineNotice", pipeline_notice_.c_str());
 
-    if (load_refusal_pending_) {
+    // Pending until it is dismissed: for a graph named on the command line the
+    // panels take the focus in the first frames, which closes an open popup,
+    // and the refusal was never seen. It waits while another popup is open.
+    if (load_refusal_pending_ &&
+        !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
         ImGui::OpenPopup("Graph not opened##LoadRefusal");
-        load_refusal_pending_ = false;
-    }
-    ui::MessageDialog("Graph not opened##LoadRefusal", load_refusal_.c_str());
+    if (ui::MessageDialog("Graph not opened##LoadRefusal", load_refusal_.c_str())) load_refusal_pending_ = false;
 
     if (save_refusal_pending_) {
         ImGui::OpenPopup("Nothing to save yet##SaveRefusal");
