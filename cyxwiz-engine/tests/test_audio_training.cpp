@@ -6,7 +6,8 @@
 // size, a Dense or a Batch Norm straight on the features, two feature nodes.
 // Every option of the Spectrogram, Mel Spectrogram and MFCC nodes gives
 // torchaudio's values, through a compiled graph. Run Test, Local Debug and the
-// synthetic sample read the same layout.
+// synthetic sample read the same layout. With no feature node the raw
+// waveform learns the tones through a strided Conv1D.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
 
 #include "audio_graph_test_util.h"
@@ -116,6 +117,39 @@ void TestEveryLayoutTrains(const Entry& entry, const fs::path& work) {
     const Trained trained = config.is_valid ? Train(entry, config, work) : Trained{};
     Check(config.is_valid && trained.metrics.terminal_status == "completed" && trained.metrics.train_accuracy > 0.9f,
           "a Flatten -> Dense and an LSTM read the same features and are added (" + ErrorsOf(config) + trained.error + " " +
+              trained.metrics.terminal_reason + ")");
+}
+
+// The raw waveform (TOFIX251 251.10d): with no feature node the three tones'
+// samples, [2000, 1] a clip, go through a strided Conv1D (a learned filter
+// bank), a Batch Norm inside the section and a global pool, and the model
+// learns the tones. Catches: a waveform batch that is not the clip's samples
+// in time order (zeros, [1, samples], the batch's clips mixed), a section
+// Batch Norm whose statistics or gradient are wrong enough to stop learning.
+void TestWaveformLearns(const Entry& entry, const fs::path& work) {
+    std::cout << "the raw waveform learns the tones\n";
+    auto config = Compile(WaveformGraph("audio_training",
+                                        {{T::Conv1D, {{"filters", "8"}, {"kernel_size", "64"}, {"stride", "16"},
+                                                      {"padding", "valid"}}},
+                                         {T::BatchNorm, {}},
+                                         {T::ReLU, {}},
+                                         {T::GlobalAvgPool, {}},
+                                         {T::Dense, kScores}}));
+    const size_t samples = static_cast<size_t>(kRate * kSeconds);
+    Check(config.is_valid && config.input_shape == std::vector<size_t>({samples, 1}),
+          "Conv1D -> Batch Norm -> ReLU -> Global Avg Pool -> Dense compiles on [2000, 1] samples (" + ErrorsOf(config) +
+              ")");
+    if (!config.is_valid) return;
+    config.epochs = 30;  // 90 Adam steps of 4 clips; Train fixes the model and loader seeds
+    const auto start = std::chrono::steady_clock::now();
+    const Trained trained = Train(entry, config, work);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    std::printf("    raw waveform: loss %.3f -> %.3f, train accuracy %.2f, %d epochs in %.1f s\n",
+                trained.metrics.loss_history.empty() ? -1.0f : trained.metrics.loss_history.front(),
+                trained.metrics.train_loss, trained.metrics.train_accuracy, config.epochs, seconds);
+    Check(trained.error.empty() && trained.metrics.terminal_status == "completed" &&
+              trained.metrics.train_accuracy > 0.9f,
+          "the raw waveform through a strided Conv1D learns the three tones (" + trained.error + " " +
               trained.metrics.terminal_reason + ")");
 }
 
@@ -562,6 +596,7 @@ int main() {
         TestEmptyMelBands();
         TestUnusualClips(root);
         TestEveryLayoutTrains(entry, root);
+        TestWaveformLearns(entry, root);
         TestDeviceWork(entry, root);
         TestRefusals(entry, root);
         TestOtherReaders(entry, root);

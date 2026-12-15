@@ -5,7 +5,9 @@
 // sequence enters: the input rows (Conv1D first) and an Embedding's output
 // (fixtures/conv1d_graph_pytorch.json, generate_conv1d_graph_fixtures.py).
 // Also: compiled shapes, the time-series row layout, the compiler's refusals,
-// and a Conv1D graph training with the TrainingExecutor.
+// a section Batch Norm in a built model (the padding changes no bit; evaluation
+// uses the running estimates), and a Conv1D graph training with the
+// TrainingExecutor.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/debug_run_paths.h"
@@ -21,6 +23,7 @@
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 
 #include <arrow/api.h>
@@ -28,7 +31,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -444,6 +449,223 @@ void CheckPyTorch(const json& fixture) {
     }
 }
 
+std::vector<float> Host(const cyxwiz::Tensor& tensor) {
+    const float* data = tensor.ReadData<float>();
+    return std::vector<float>(data, data + tensor.NumElements());
+}
+
+bool SameBits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+// Each module's parameters and running statistics, then its gradients.
+using ModuleState = std::vector<std::map<std::string, std::vector<float>>>;
+ModuleState StateOf(cyxwiz::IExecutableModel& model, bool gradients) {
+    ModuleState state(model.LayerCount());
+    for (size_t m = 0; m < model.LayerCount(); ++m) {
+        cyxwiz::Module* module = model.LayerModule(m);
+        if (!module) continue;
+        for (const auto& [key, value] : gradients ? module->GetGradients() : module->GetParameters())
+            state[m][key] = Host(value);
+    }
+    return state;
+}
+
+// A section Batch Norm in a built model (TOFIX251 251.10d): padded token rows
+// -> Embedding -> Conv1D -> Batch Norm -> ReLU -> Max Pool 1D -> Conv1D ->
+// Batch Norm -> ReLU -> Global Avg Pool -> Dense, the lengths given as a run
+// gives them.
+// - What the padding holds changes no bit (training mode: the output, every
+//   gradient but the Embedding's, the running statistics). Both batches have
+//   the same shape and the same real tokens, so the arithmetic is the same on
+//   every CPU; a padded batch is never compared with a row alone (MKL rounds
+//   another shape otherwise). The Embedding's table gradient sums each id's
+//   rows after a sort by id (sumByKey), and pad positions holding real ids
+//   join those groups with rows of 0, so it is compared to 1e-6. Catches: a
+//   Conv1D that convolves the pads (its 'same' window reads the step after
+//   each row's last), a section layer whose output or gradient at the pads
+//   reaches a real step or a statistic.
+// - In evaluation, after training passes, each Batch Norm uses its running
+//   estimates: a row's output does not depend on the other rows (bit for bit,
+//   same batch shape), evaluation leaves the estimates as they are, and the
+//   first Batch Norm's output is (x - running mean) / sqrt(running var + eps)
+//   * gamma + beta at every real step. Catches: evaluation normalising with
+//   the batch's statistics (the module not passing its mode on, the layer
+//   ignoring it), running estimates updated in evaluation or never updated in
+//   training.
+void CheckSectionBatchNorm() {
+    std::cout << "a section Batch Norm in a built model\n";
+    constexpr size_t kLength = 8, kBatch = 4, kChannels = 6;
+    auto config = CompileValid(
+        Chain(kLength, {Layer(2, gui::NodeType::Embedding, "Embedding", {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                        Conv(3, "Conv", static_cast<int>(kChannels), 3, "same"), Layer(4, gui::NodeType::BatchNorm, "Norm"),
+                        Layer(5, gui::NodeType::ReLU, "ReLU"),
+                        Layer(6, gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+                        Conv(7, "Conv 2", static_cast<int>(kChannels), 3, "same"),
+                        Layer(8, gui::NodeType::BatchNorm, "Norm 2", {{"momentum", "0.3"}}),
+                        Layer(9, gui::NodeType::ReLU, "ReLU 2"),
+                        Layer(10, gui::NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}}),
+                        Layer(11, gui::NodeType::Dense, "Dense", {{"units", "3"}})}),
+        "Embedding -> Conv1D -> Batch Norm -> ... -> Global Avg Pool -> Dense");
+    if (!config.is_valid) return;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "the section with two Batch Norms builds: " + built.error_message);
+    if (!built.ok()) return;
+    cyxwiz::IExecutableModel& model = *built.model;
+    std::vector<size_t> norms;
+    size_t embedding = model.LayerCount();
+    for (size_t m = 0; m < model.LayerCount(); ++m) {
+        const std::string name = model.LayerModule(m) ? model.LayerModule(m)->GetName() : "";
+        if (name.rfind("SequenceBatchNorm", 0) == 0) norms.push_back(m);
+        if (name.rfind("Embedding", 0) == 0) embedding = m;
+    }
+    Check(norms.size() == 2 && embedding < model.LayerCount() && model.ReadsSequenceLengths(),
+          "both Batch Norms are section Batch Norms and the model reads the lengths");
+    if (norms.size() != 2 || embedding == model.LayerCount()) return;
+
+    const std::vector<int32_t> lengths = {8, 6, 4, 3};  // 4, 3, 2, 1 after the pool
+    const auto give_lengths = [&] {
+        model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+            cyxwiz::Tensor({kBatch}, lengths.data(), cyxwiz::DataType::Int32), kLength));
+    };
+    // Token ids 1-19 at the real steps (from `seed`), the pad id 0 after them
+    // or, with `fill`, other real ids there.
+    const auto ids = [&](size_t seed, size_t fill) {
+        std::vector<float> values(kBatch * kLength);
+        for (size_t b = 0; b < kBatch; ++b)
+            for (size_t t = 0; t < kLength; ++t) {
+                const bool real = t < static_cast<size_t>(lengths[b]);
+                values[b * kLength + t] = static_cast<float>(
+                    real ? 1 + (seed * 7 + b * 5 + t * 3) % 19 : fill == 0 ? 0 : 1 + (b * 11 + t * 13 + fill) % 19);
+            }
+        return cyxwiz::Tensor({kBatch, kLength}, values.data());
+    };
+    std::vector<float> upstream_values(kBatch * 3);
+    for (size_t i = 0; i < upstream_values.size(); ++i)
+        upstream_values[i] = 0.25f * static_cast<float>(std::sin(1.3 * static_cast<double>(i + 1)));
+    const cyxwiz::Tensor upstream({kBatch, 3}, upstream_values.data());
+
+    // What the padding holds changes no bit.
+    struct Pass {
+        std::vector<float> output;
+        ModuleState gradients, state;
+    };
+    const auto start = model.GetParameters();
+    const auto pass = [&](size_t fill) {
+        model.SetParameters(start);
+        model.SetTraining(true);
+        give_lengths();
+        Pass p;
+        p.output = Host(model.Forward(ids(0, fill)));
+        model.Backward(upstream);
+        p.gradients = StateOf(model, true);
+        p.state = StateOf(model, false);
+        return p;
+    };
+    const Pass zero = pass(0);
+    for (const size_t fill : {1u, 2u}) {
+        const Pass other = pass(fill);
+        bool same = SameBits(zero.output, other.output) && zero.gradients.size() == other.gradients.size();
+        std::string differs = same ? "" : "the output";
+        for (size_t m = 0; m < zero.gradients.size() && same; ++m) {
+            for (const auto& [key, values] : zero.gradients[m]) {
+                const auto found = other.gradients[m].find(key);
+                bool equal = found != other.gradients[m].end() && found->second.size() == values.size();
+                if (equal && m == embedding) {
+                    for (size_t i = 0; i < values.size(); ++i)
+                        equal = equal && std::fabs(values[i] - found->second[i]) <= 1e-6f * (1.0f + std::fabs(values[i]));
+                } else {
+                    equal = equal && SameBits(values, found->second);
+                }
+                if (!equal) differs = "the gradient " + key + " of " + model.LayerModule(m)->GetName();
+                same = same && equal;
+            }
+            for (const auto& [key, values] : zero.state[m]) {
+                const auto found = other.state[m].find(key);
+                const bool equal = found != other.state[m].end() && SameBits(values, found->second);
+                if (!equal) differs = key + " of " + model.LayerModule(m)->GetName();
+                same = same && equal;
+            }
+        }
+        Check(same, "padding holding real ids (fill " + std::to_string(fill) +
+                        ") gives the bits the pad id gives: the output, the gradients, the running statistics" +
+                        (same ? std::string() : " (" + differs + " differs)"));
+    }
+
+    // Training passes move the running estimates; evaluation uses them.
+    model.SetParameters(start);
+    model.SetTraining(true);
+    for (size_t step = 1; step <= 6; ++step) {
+        give_lengths();
+        (void)model.Forward(ids(step, 0));
+        model.Backward(upstream);
+    }
+    const ModuleState trained = StateOf(model, false);
+    bool moved = true;
+    for (const size_t m : norms) {
+        const auto& mean = trained[m].at("running_mean");
+        const auto& var = trained[m].at("running_var");
+        moved = moved && std::any_of(mean.begin(), mean.end(), [](float v) { return std::fabs(v) > 1e-3f; }) &&
+                std::any_of(var.begin(), var.end(), [](float v) { return std::fabs(v - 1.0f) > 1e-3f; });
+    }
+    Check(moved, "training passes move both Batch Norms' running mean off 0 and running variance off 1");
+
+    model.SetTraining(false);
+    const cyxwiz::Tensor batch = ids(11, 0);
+    std::vector<float> norm_input, norm_output;
+    model.SetLayerForwardObserver([&](size_t module_index, const cyxwiz::Tensor& input, const cyxwiz::Tensor& output, float) {
+        if (module_index != norms[0]) return;
+        norm_input = Host(input);
+        norm_output = Host(output);
+    });
+    give_lengths();
+    const std::vector<float> evaluated = Host(model.Forward(batch));
+    model.SetLayerForwardObserver(nullptr);
+    // The same batch with rows 1-3's real tokens changed: row 0 keeps its bits.
+    std::vector<float> changed_ids = Host(batch);
+    for (size_t b = 1; b < kBatch; ++b)
+        for (size_t t = 0; t < static_cast<size_t>(lengths[b]); ++t)
+            changed_ids[b * kLength + t] = static_cast<float>(1 + (b * 3 + t * 7 + 5) % 19);
+    give_lengths();
+    const std::vector<float> beside = Host(model.Forward(cyxwiz::Tensor({kBatch, kLength}, changed_ids.data())));
+    Check(evaluated.size() == kBatch * 3 && beside.size() == evaluated.size() &&
+              std::memcmp(evaluated.data(), beside.data(), 3 * sizeof(float)) == 0 &&
+              std::memcmp(evaluated.data() + 3, beside.data() + 3, 9 * sizeof(float)) != 0,
+          "in evaluation a row's output keeps its bits when the other rows of the batch change (no batch statistic)");
+    const ModuleState after = StateOf(model, false);
+    bool kept = true;
+    for (const size_t m : norms)
+        for (const char* key : {"running_mean", "running_var"})
+            kept = kept && SameBits(trained[m].at(key), after[m].at(key));
+    Check(kept, "evaluation leaves the running estimates as they are");
+
+    const auto& state = trained[norms[0]];
+    const auto &mean = state.at("running_mean"), &var = state.at("running_var"), &gamma = state.at("gamma"),
+               &beta = state.at("beta");
+    bool formula = norm_input.size() == kLength * kChannels * kBatch && norm_output.size() == norm_input.size();
+    double worst = 0.0, batch_apart = 0.0;
+    for (size_t c = 0; formula && c < kChannels; ++c) {
+        double sum = 0.0, count = 0.0;
+        for (size_t b = 0; b < kBatch; ++b)
+            for (size_t t = 0; t < static_cast<size_t>(lengths[b]); ++t) {
+                const size_t i = (t * kChannels + c) * kBatch + b;
+                const double expected =
+                    (norm_input[i] - mean[c]) / std::sqrt(static_cast<double>(var[c]) + 1e-5) * gamma[c] + beta[c];
+                worst = std::max(worst, std::fabs(expected - norm_output[i]) / (1.0 + std::fabs(expected)));
+                sum += norm_input[i];
+                count += 1.0;
+            }
+        batch_apart = std::max(batch_apart, std::fabs(sum / count - mean[c]));
+    }
+    std::printf("    evaluation: worst %.2e from the running-estimate formula; the batch's own means are up to %.3f "
+                "from the running means\n",
+                worst, batch_apart);
+    Check(formula && worst <= 1e-5 && batch_apart > 1e-2,
+          "in evaluation the first Batch Norm gives (x - running mean) / sqrt(running var + eps) * gamma + beta at "
+          "every real step, and the batch's own statistics would give another output");
+}
+
 std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     arrow::FloatBuilder builder;
     for (float value : values) Check(builder.Append(value).ok(), "append");
@@ -528,6 +750,7 @@ int main(int, char** argv) {
     CheckDilationGroupsAndPools();
     cyxwiz::test::PinTrainingDevice();
     CheckPyTorch(fixture);
+    CheckSectionBatchNorm();
     CheckTraining(work_dir);
 
     fs::remove_all(work_dir);

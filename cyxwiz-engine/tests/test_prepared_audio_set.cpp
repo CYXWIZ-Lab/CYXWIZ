@@ -366,6 +366,57 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     Check(FilesIn(cache, ".tmp") == 0, "no temporary file is left");
 }
 
+// A waveform input (no feature node, TOFIX251 251.10d) reads the recordings
+// whole at the rate: the waveform kind in every clip mode, the one waveform
+// set a Random window or gain and noise read (one key), each row the
+// recording's own samples, and Head batches of [clips, cap, 1]. Catches:
+// PreparedAudioKindFor forgetting the waveform input (a features set of
+// feature type None), a key that splits the waveform sets, a waveform batch
+// shaped as [1, samples].
+void TestWaveformInput(const fs::path& root, Entry entry) {
+    std::cout << "a waveform input reads the waveform set\n";
+    cyxwiz::SetProjectCacheRoot(root / "project_waveform");
+    const cyxwiz::AudioPreprocessingConfig waveform{};  // no feature node
+    const std::string device = cyxwiz::PreparedAudioDeviceId();
+    entry.clip_mode = cyxwiz::AudioClipMode::Random;
+    const std::string waveform_key = cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, Mel()), device);
+    for (const auto mode : {cyxwiz::AudioClipMode::Head, cyxwiz::AudioClipMode::Centre, cyxwiz::AudioClipMode::Random,
+                            cyxwiz::AudioClipMode::Whole}) {
+        entry.clip_mode = mode;
+        const auto spec = SpecOf(entry, waveform);
+        Check(cyxwiz::PreparedAudioKindFor(mode, waveform) == cyxwiz::PreparedAudioKind::Waveform &&
+                  cyxwiz::PreparedAudioSetKey(entry, spec, device) == waveform_key,
+              std::string(cyxwiz::AudioClipModeWord(mode)) +
+                  " clips with no feature node: the waveform kind, the waveform set's key");
+    }
+    entry.clip_mode = cyxwiz::AudioClipMode::Head;
+    const auto spec = SpecOf(entry, waveform);
+    const auto prepared = cyxwiz::PrepareAudioSet(entry, spec);
+    if (!prepared.set) {
+        Check(false, "the waveform set is prepared (" + prepared.error + ")");
+        return;
+    }
+    const auto& set = *prepared.set;
+    const auto usable = entry.manifest->UsableRows();
+    float worst = 0.0f;
+    bool lengths = set.Kind() == cyxwiz::PreparedAudioKind::Waveform && set.Bins() == 1 && set.Count() == usable.size();
+    for (size_t i = 0; lengths && i < usable.size(); ++i) {
+        const std::vector<float> direct = Direct(entry, spec, usable[i]);
+        lengths = static_cast<size_t>(set.Length(i)) == direct.size();
+        for (size_t v = 0; lengths && v < direct.size(); ++v)
+            worst = std::max(worst, std::fabs(direct[v] - set.Values(i)[v]));
+    }
+    std::printf("    waveform set: %zu rows, worst %.2e from the recordings read alone\n", set.Count(),
+                static_cast<double>(worst));
+    Check(lengths && worst <= 1e-6f, "the waveform set's rows are the recordings' own samples, one value a step");
+    auto batcher = Batcher(entry, waveform);
+    const auto batch = batcher->GetNextBatch();
+    const auto cap = static_cast<size_t>(cyxwiz::AudioSetClipSamples(entry));
+    Check(batcher->PreparedSet() && batcher->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
+              batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, cap, 1}),
+          "a Head batch with no feature node is [5, " + std::to_string(cap) + ", 1] from the waveform set");
+}
+
 // A second run decodes nothing. Its batches are the set's: a file rewritten
 // with other sound of the same size and time stamp is not read again.
 void TestSecondRunDecodesNothing(const fs::path& root, const Entry& entry) {
@@ -953,6 +1004,7 @@ int main() {
         const Entry entry = WriteSet(root / "set", 23);
         TestStoreIsTheClips(root, entry);
         TestAugmentation(root, entry);
+        TestWaveformInput(root, entry);
         TestThreads(root, entry);
         TestOverBudget(root, entry);
         TestDamagedFile(root, entry);

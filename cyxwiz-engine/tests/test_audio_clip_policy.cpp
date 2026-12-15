@@ -411,6 +411,42 @@ void TestWaveformCompile(const fs::path& root) {
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_waveform");
 }
 
+// Head clips of the raw waveform (TOFIX251 251.10d): every clip is the cap's
+// samples (a shorter recording padded with silence, as the Data Input says),
+// so the model's input is [cap, 1] whatever the longest recording, and no
+// layer reads lengths (the export and Run Test read every sample too).
+// Catches: the waveform shaped by the longest recording in Head mode, lengths
+// read under a cap, a Head run that does not train.
+void TestHeadWaveform(const fs::path& root) {
+    std::cout << "Head clips of the raw waveform\n";
+    const Entry entry = WriteVaried(root / "waveform_head", AudioClipMode::Head);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_waveform_head", entry);
+    const size_t cap = static_cast<size_t>(kRate * kSeconds), longest = 1200 + 300 * 11;
+    auto config = Compile(WaveformGraph("clip_waveform_head",
+                                        {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"},
+                                                      {"padding", "valid"}}},
+                                         {T::BatchNorm, {}},
+                                         {T::ReLU, {}},
+                                         {T::GlobalAvgPool, {}},
+                                         {T::Dense, {{"units", "2"}}}}));
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+    const bool none = std::none_of(reads.begin(), reads.end(), [](bool r) { return r; });
+    Check(config.is_valid && config.audio_preprocessing.clip_mode == AudioClipMode::Head &&
+              config.input_shape == std::vector<size_t>({cap, 1}) && cap < longest && none,
+          "Head waveform clips are [" + std::to_string(cap) + ", 1], not the longest recording's " +
+              std::to_string(longest) + ", and no layer reads lengths: " + ErrorsOf(config));
+    if (config.is_valid) {
+        config.epochs = 3;
+        const Trained trained = Train(entry, config, root / "waveform_head_run");
+        bool finite = !trained.metrics.loss_history.empty();
+        for (const float loss : trained.metrics.loss_history) finite = finite && std::isfinite(loss);
+        Check(trained.error.empty() && trained.metrics.terminal_status == "completed" && finite,
+              "Head waveform clips train to a finite loss (" + trained.error + " " + trained.metrics.terminal_reason +
+                  ")");
+    }
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_waveform_head");
+}
+
 // Whole clips pooled over time (TOFIX251 251.10a): features -> Global Avg
 // Pool (mean, or mean + std) or Global Max Pool -> Dense compiles with no
 // warning, the pool reads each clip's frames, mean + std gives the Dense
@@ -638,6 +674,7 @@ int main() {
         TestWholeCompile(root);
         TestWholePooling(root);
         TestWaveformCompile(root);
+        TestHeadWaveform(root);
         TestWholeConvSection(root);
         TestWholeTrains(root);
         TestRecordedByName();

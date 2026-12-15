@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 455 | 315 |
+| Engine tests | 460 | 320 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -278,6 +278,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
 | `test_onnx_export` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. | yes |
+| `test_remote_model_weights` | Checks `network/remote_model_weights.h` *(no description in the source yet)* | yes |
 | `test_runtime_log_export` | Checks `core/runtime_log_export.h` *(no description in the source yet)* | no |
 | `test_training_checkpoint` | Checkpoint v2: one format, written by SaveTrainingCheckpoint and opened by OpenCheckpoint. | yes |
 | `test_tree_model_artifact` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
@@ -331,7 +332,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
-| `test_inference_server_lifecycle` | Checks `core/graph_model.h` *(no description in the source yet)* | yes |
+| `test_inference_server_lifecycle` | Checks `core/formats/cyxmodel_format.h` *(no description in the source yet)* | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
 | `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |
@@ -344,6 +345,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_modality_batcher_drop_last` | Checks `core/audio_manifest.h` *(no description in the source yet)* | yes |
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
+| `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
 | `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
@@ -514,6 +516,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_cloud_gateway_address` | Where the Engine looks for the CyxCloud gateway. | yes |
 | `test_cloud_lifetimes` | Real GUI ownership paths against an isolated loopback service. | yes |
 | `test_cloud_source_presentation` | The Data Input dialog's CyxCloud source panel. | yes |
+| `test_job_manager_updates` | Real JobManager stream callbacks, without sockets or a GUI. | yes |
 | `test_remote_job_presentation` | Remote training screens: fit card, failure card, checkpoints, resume and progress. | no |
 | `test_server_address` | One server address for the Engine and the server node: the same rules as the cyxcloud CLI. | yes |
 | `test_server_address_view` | What the Servers screens show for the one server address: the rows, the kind of address, the problem line and the front door's /health reply. | yes |
@@ -576,6 +579,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
@@ -586,6 +590,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
+| `test_weight_download` | Checks `network/weight_download.h` *(no description in the source yet)* | yes |
 
 ## Backend unit tests
 
@@ -604,7 +609,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_arrayfire_matmul.cpp` | DeviceMatMul: ArrayFire's OpenCL backend reads the result buffer of a one-column product (its BLAS's matrix-vector routine computes beta * y with beta 0), so a buffer the memory pool hands out with ... |
 | `tests/unit/test_attention_contract.cpp` | The attention contract every provider module applies (one header in the providers' folder, not a public one), and the oneAPI provider's floor. |
 | `tests/unit/test_backend_fallback_reason_taxonomy_scan.cpp` | Cases "Backend fallback reason names pin the persisted taxonomy contract", "Device-only ArrayFire exception handlers report the device error", "Backend fallback reason strings have exactly one defining header" |
-| `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 5 more |
+| `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 7 more |
 | `tests/unit/test_byte_bpe.cpp` | Cases "BPE learns ranked merges with deterministic byte IDs", "BPE preserves unseen bytes case spaces UTF8 and literal special spellings", "BPE pieces do not cross whitespace or document boundaries" and 3 more |
 | `tests/unit/test_c_api.cpp` | Cases "C API tensor matmul returns matrix product", "C API tensor matmul reports invalid shapes", "C API tensor factories validate public inputs" |
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
