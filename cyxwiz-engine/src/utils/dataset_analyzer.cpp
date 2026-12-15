@@ -86,7 +86,7 @@ DatasetAnalytics DatasetAnalyzer::ComputeAnalytics(
         std::vector<int> labels(total_samples);
 
         // Use multiple threads for label collection
-        const size_t num_threads = std::min(static_cast<size_t>(std::thread::hardware_concurrency()), size_t(12));
+        const size_t num_threads = std::clamp(static_cast<size_t>(std::thread::hardware_concurrency()), size_t(1), size_t(12));
         const size_t chunk_size = (total_samples + num_threads - 1) / num_threads;
 
         std::vector<std::future<void>> futures;
@@ -170,7 +170,7 @@ DatasetAnalytics DatasetAnalyzer::ComputeAnalytics(
         // Parallelize brightness/contrast computation
         {
             const size_t img_count = images.size();
-            const size_t bc_threads = std::min(static_cast<size_t>(std::thread::hardware_concurrency()), size_t(8));
+            const size_t bc_threads = std::clamp(static_cast<size_t>(std::thread::hardware_concurrency()), size_t(1), size_t(8));
             const size_t bc_chunk = (img_count + bc_threads - 1) / bc_threads;
 
             std::vector<std::future<void>> bc_futures;

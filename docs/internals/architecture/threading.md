@@ -145,6 +145,13 @@ and stop are flags the executor checks between steps.
   evaluation) switches to the model's back end first; `TrainingManager`
   records it with the model.
 
+## Dataset analysis utility
+
+`DatasetAnalyzer` bounds its CPU workers to 1–12 for class labels and 1–8 for
+brightness/contrast statistics. A zero hardware-concurrency hint means the count
+is unavailable; the utility uses one worker so its chunk-size division remains
+valid.
+
 ## Python
 
 The interpreter is embedded with pybind11 and started on the UI thread.
