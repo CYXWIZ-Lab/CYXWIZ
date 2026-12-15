@@ -98,6 +98,15 @@ One spec for every feature. The defaults are torchaudio's (transforms.Spectrogra
 - `int Bins() const`: n_fft / 2 + 1
 - `float FMax() const`: f_max, or sample_rate / 2 when 0
 
+## ResampleWindow
+
+`struct cyxwiz::audio::ResampleWindow`
+
+Where to start decoding for the output samples from `first` of a whole recording's Resample: from input sample `input_first`, a block boundary of the rates divided by their greatest common divisor, far enough before `first` for the filter's reach. Resample of the inputs from there gives the whole recording's output samples first, first + 1, ... after its first `skip`, and ResampleInputLength(skip + n) inputs decide the next n of them, so a long recording costs only its window. {first, 0} for equal rates.
+
+- `int64_t input_first = 0`
+- `int64_t skip = 0`
+
 ## MaskSpan
 
 `struct cyxwiz::audio::MaskSpan`
@@ -133,6 +142,7 @@ In `cyxwiz::audio`:
 - `int64_t ResampledLength(int64_t samples, int orig_rate, int new_rate)`: Samples after Resample: ceil(new \* samples / orig) with the rates divided by their greatest common divisor (torchaudio's target length); samples itself for equal rates; 0 for a rate below 1.
 - `std::string ValidateResample(int orig_rate, int new_rate)`: Empty when Resample takes this rate pair, otherwise why not: a rate below 1 Hz, or rates whose filter would pass 2^24 values (they share only a small divisor, as 44100 and 16001).
 - `int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate)`: The first input samples that decide the first `out_samples` of Resample's output: read (decode) only these, and Resample gives the same first out_samples as from the whole clip. out_samples itself for equal rates.
+- `ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new_rate)`: The ResampleWindow of the output samples from `first` (0 or less: from the start), for a recording at orig_rate resampled to new_rate.
 - `af::array Resample(const af::array& waveforms, int orig_rate, int new_rate)`: torchaudio.functional.resample with its defaults: band-limited, a Hann-windowed sinc (sinc_interp_hann) with 6 zero crossings and the cut-off at 0.99 of the lower Nyquist frequency, evaluated at integer positions (the rates divided by their greatest common divisor): (samples, clips) -> (ResampledLength(samples, orig_rate, new_rate), clips). Equal rates return the waveforms. A long clip or a large batch is resampled in blocks that overlap by the filter's width, so the device memory it needs beside its input and output stays at about 64 to 128 MB whatever its length. Rate pairs ValidateResample refuses throw.
 - `uint64_t CounterHash(uint64_t z)`: SplitMix64's finaliser: a well-mixed 64-bit number from z, the same on every platform and compiler.
 - `float CounterUniform(uint64_t key, uint64_t index)`: The uniform number `index` of the stream `key`, in (0, 1): with h = CounterHash(key ^ CounterHash(index)), (2 (h >> 41) + 1) / 2^24, one of 2^23 equally spaced values, each exact in float32; never 0 or 1.

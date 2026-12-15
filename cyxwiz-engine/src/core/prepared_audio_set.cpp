@@ -169,6 +169,15 @@ std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, co
         text += std::string("\nclip=") + AudioClipModeWord(spec.clip_mode);
         if (spec.clip_mode != AudioClipMode::Whole) text += "\ncap=" + std::to_string(spec.clip_samples);
         text += "\n" + FeatureText(spec.features);
+        // Centre windows of recordings at another rate are read from a block
+        // before them since TOFIX251 251.10d (audit 2), so they equal the
+        // whole recording resampled: the sets made before hold other values.
+        if (spec.clip_mode == AudioClipMode::Centre &&
+            std::any_of(entry.manifest->rows.begin(), entry.manifest->rows.end(), [&](const AudioManifestRow& row) {
+                return row.Usable() && row.sample_rate != spec.sample_rate &&
+                       RecordingSamples(row, spec.sample_rate) > spec.clip_samples;
+            }))
+            text += "\ncentre_read=from_resampled_block";
     }
     Sha256Hasher hasher;
     std::string digest, error;
@@ -489,18 +498,15 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             const size_t n = chunk.size();
             part_clips = n;
             std::vector<AudioData> clips(n);
+            std::vector<int64_t> skips(n, 0);
             decoders.Run(n, [&](size_t i) {
                 const AudioManifestRow& recording = manifest.rows[chunk[i]];
                 const AudioClipWindow window = window_of(chunk[i]);
-                // From the window's first sample in the file; the window alone
-                // is resampled (as a batch read it before the set was kept).
-                const int64_t first_frame =
-                    recording.sample_rate == rate
-                        ? window.first
-                        : static_cast<int64_t>(static_cast<double>(window.first) * recording.sample_rate / rate);
+                // The window's samples as the whole recording resampled holds
+                // them (a waveform set's), decoding only what decides them.
                 const bool whole = !features || spec.clip_mode == AudioClipMode::Whole;
-                clips[i] = AudioProcessing::ReadAudio(entry.folder_path / PathFromText(recording.path), first_frame,
-                                                      whole ? 0 : window.samples, rate);
+                clips[i] = ReadClipWindow(entry.folder_path / PathFromText(recording.path), recording.sample_rate,
+                                          window.first, whole ? 0 : window.samples, rate, skips[i]);
                 // The manifest decoded it whole, so the file changed or went since.
                 if (!clips[i].valid)
                     throw std::runtime_error("the recording '" + recording.path + "' can no longer be read: " +
@@ -514,7 +520,8 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
             int64_t samples = features && spec.clip_mode != AudioClipMode::Whole ? spec.clip_samples : minimum;
             for (size_t i = 0; i < n; ++i) {
                 const int64_t length =
-                    audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, rate);
+                    audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, rate) -
+                    skips[i];
                 if (!features || spec.clip_mode == AudioClipMode::Whole) samples = std::max(samples, length);
                 own[i] = Int32Of(length, "the recording '" + manifest.rows[chunk[i]].path + "'");
             }
@@ -532,7 +539,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
                 }
                 lengths = own;
             } else {
-                WaveformBatch waves = MakeWaveformBatch(kUploader, clips, ids, rate, samples);
+                WaveformBatch waves = MakeWaveformBatch(kUploader, clips, ids, rate, samples, skips);
                 af::array computed;
                 std::vector<int32_t> frames;
                 if (features) {

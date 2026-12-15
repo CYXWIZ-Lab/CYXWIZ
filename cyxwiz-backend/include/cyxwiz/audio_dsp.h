@@ -198,6 +198,22 @@ CYXWIZ_API std::string ValidateResample(int orig_rate, int new_rate);
 // out_samples as from the whole clip. out_samples itself for equal rates.
 CYXWIZ_API int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate);
 
+// Where to start decoding for the output samples from `first` of a whole
+// recording's Resample: from input sample `input_first`, a block boundary of
+// the rates divided by their greatest common divisor, far enough before
+// `first` for the filter's reach. Resample of the inputs from there gives the
+// whole recording's output samples first, first + 1, ... after its first
+// `skip`, and ResampleInputLength(skip + n) inputs decide the next n of them,
+// so a long recording costs only its window. {first, 0} for equal rates.
+struct ResampleWindow {
+    int64_t input_first = 0;
+    int64_t skip = 0;
+};
+
+// The ResampleWindow of the output samples from `first` (0 or less: from the
+// start), for a recording at orig_rate resampled to new_rate.
+CYXWIZ_API ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new_rate);
+
 // torchaudio.functional.resample with its defaults: band-limited, a
 // Hann-windowed sinc (sinc_interp_hann) with 6 zero crossings and the cut-off at
 // 0.99 of the lower Nyquist frequency, evaluated at integer positions (the rates

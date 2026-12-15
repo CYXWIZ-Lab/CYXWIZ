@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 namespace cyxwiz {
@@ -25,8 +26,20 @@ struct WaveformBatch {
 // as one batch of `samples` samples: a longer clip is cut, a shorter one padded
 // with zeros. The clips go up in one upload, recorded under `batcher`; those at
 // another rate are resampled there, one product per distinct rate, on the
-// calling thread's ArrayFire device.
+// calling thread's ArrayFire device. `skips` (empty: none): each clip's first
+// skips[i] samples after resampling are left out, as ReadClipWindow says.
 WaveformBatch MakeWaveformBatch(const char* batcher, const std::vector<AudioData>& clips,
-                                std::vector<int64_t> row_ids, int sample_rate, int64_t samples);
+                                std::vector<int64_t> row_ids, int sample_rate, int64_t samples,
+                                const std::vector<int64_t>& skips = {});
+
+// A recording's window at `sample_rate`: its samples from `first` (at that
+// rate), `samples` of them (0: to its end), as the whole recording resampled
+// holds them there. A file at another rate is decoded from the block before
+// the window that the resampling filter reaches (audio::ResampleWindowOf), and
+// `skip` gets the resampled samples before the window, for MakeWaveformBatch
+// to leave out; a long recording still costs only its window. Invalid, with
+// the reason, as AudioProcessing::ReadAudio.
+AudioData ReadClipWindow(const std::filesystem::path& file, int file_rate, int64_t first, int64_t samples,
+                         int sample_rate, int64_t& skip);
 
 }  // namespace cyxwiz

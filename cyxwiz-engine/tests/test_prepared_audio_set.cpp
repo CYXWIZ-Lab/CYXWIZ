@@ -179,14 +179,13 @@ std::vector<float> Direct(const Entry& entry, const cyxwiz::PreparedAudioSpec& s
     const cyxwiz::AudioClipWindow window =
         whole ? cyxwiz::AudioClipWindow{0, total}
               : cyxwiz::AudioClipWindowOf(spec.clip_mode, total, spec.clip_samples, false, 0, static_cast<int64_t>(row));
-    const int64_t first_frame =
-        recording.sample_rate == spec.sample_rate
-            ? window.first
-            : static_cast<int64_t>(static_cast<double>(window.first) * recording.sample_rate / spec.sample_rate);
-    const cyxwiz::AudioData clip = cyxwiz::AudioProcessing::ReadAudio(entry.folder_path / cyxwiz::PathFromText(recording.path), first_frame,
-                                                      whole ? 0 : window.samples, spec.sample_rate);
+    int64_t skip = 0;
+    const cyxwiz::AudioData clip =
+        cyxwiz::ReadClipWindow(entry.folder_path / cyxwiz::PathFromText(recording.path), recording.sample_rate, window.first,
+                               whole ? 0 : window.samples, spec.sample_rate, skip);
     if (!clip.valid) throw std::runtime_error("cannot read " + recording.path);
-    int64_t own = cyxwiz::audio::ResampledLength(static_cast<int64_t>(clip.samples.size()), clip.sample_rate, spec.sample_rate);
+    int64_t own =
+        cyxwiz::audio::ResampledLength(static_cast<int64_t>(clip.samples.size()), clip.sample_rate, spec.sample_rate) - skip;
     cyxwiz::AudioPreprocessingConfig node = spec.features;
     node.clip_mode = spec.clip_mode;
     int64_t samples = own;
@@ -194,7 +193,7 @@ std::vector<float> Direct(const Entry& entry, const cyxwiz::PreparedAudioSpec& s
     if (features && whole) samples = std::max(own, cyxwiz::MinimumClipSamples(cyxwiz::AudioFeatureSpecOf(node, spec.sample_rate)));
     own = std::min(own, samples);
     const cyxwiz::WaveformBatch waves =
-        cyxwiz::MakeWaveformBatch("test", {clip}, {static_cast<int64_t>(row)}, spec.sample_rate, samples);
+        cyxwiz::MakeWaveformBatch("test", {clip}, {static_cast<int64_t>(row)}, spec.sample_rate, samples, {skip});
     if (!features) {
         const float* v = waves.waveform.ReadData<float>();
         return std::vector<float>(v, v + own);
@@ -415,6 +414,71 @@ void TestWaveformInput(const fs::path& root, Entry entry) {
     Check(batcher->PreparedSet() && batcher->PreparedSet()->Kind() == cyxwiz::PreparedAudioKind::Waveform &&
               batch.size == 5 && batch.data.Shape() == std::vector<size_t>({5, cap, 1}),
           "a Head batch with no feature node is [5, " + std::to_string(cap) + ", 1] from the waveform set");
+}
+
+// Centre windows of recordings at another rate (TOFIX251 251.10d audit 2): a
+// features set reads each window from the block before it that the resampling
+// filter reaches and leaves the extra samples out, so its clip is the whole
+// recording resampled, cut at the window: the clip a waveform set (gain or
+// noise on) cuts. Both kinds of set give a run the same Validation and Test
+// clips. Compared at 44100 -> 16000 and 11025 -> 8000 Hz to 1e-6, and one
+// sample later the window differs (its first sample is exactly placed).
+// Fail-first: the features set read from the window's first sample truncated
+// to the file's rate and resampled the window without the filter's left
+// context.
+void TestCentreAtAnotherRate(const fs::path& root) {
+    std::cout << "Centre windows at another rate\n";
+    for (const auto& [file_rate, rate] : {std::pair<int, int>{44100, 16000}, std::pair<int, int>{11025, 8000}}) {
+        const fs::path folder = root / ("centre_" + std::to_string(file_rate));
+        for (size_t i = 0; i < 3; ++i) {
+            const size_t samples = static_cast<size_t>(file_rate) * (7 + 3 * i) / 10 + 17 * i;
+            std::vector<float> wave = cyxwiz::test::Tone(samples, 0.27 * rate + 31.0 * static_cast<double>(i), file_rate, 0.3);
+            const std::vector<float> low = cyxwiz::test::Tone(samples, 0.05 * rate, file_rate, 0.2);
+            for (size_t k = 0; k < samples; ++k) wave[k] += low[k];
+            cyxwiz::test::WriteAudio(folder / (i % 2 ? "high" : "low") / ("c" + std::to_string(i) + ".wav"),
+                                     cyxwiz::test::kWav, file_rate, wave);
+        }
+        Entry entry;
+        entry.folder_path = folder;
+        entry.target_sr = rate;
+        entry.max_duration = 0.5f;  // shorter than every recording
+        entry.clip_mode = cyxwiz::AudioClipMode::Centre;
+        cyxwiz::LoadAudioManifest(entry);
+        cyxwiz::SetProjectCacheRoot(root / ("project_centre_" + std::to_string(file_rate)));
+        const std::string pair = std::to_string(file_rate) + " -> " + std::to_string(rate) + " Hz";
+        const auto prepared = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Augmented(true, false)));
+        if (!prepared.set) {
+            Check(false, pair + ": the waveform set is prepared (" + prepared.error + ")");
+            continue;
+        }
+        const auto& set = *prepared.set;
+        const auto usable = entry.manifest->UsableRows();
+        const int64_t cap = cyxwiz::AudioSetClipSamples(entry);
+        bool read = set.Kind() == cyxwiz::PreparedAudioKind::Waveform && set.Count() == usable.size() && usable.size() == 3;
+        double worst = 0.0, one_later = 0.0;
+        for (size_t i = 0; read && i < usable.size(); ++i) {
+            const cyxwiz::AudioManifestRow& recording = entry.manifest->rows[usable[i]];
+            const cyxwiz::AudioClipWindow window = cyxwiz::AudioClipWindowOf(
+                cyxwiz::AudioClipMode::Centre, set.Length(i), cap, false, 0, static_cast<int64_t>(usable[i]));
+            int64_t skip = 0;
+            const cyxwiz::AudioData clip = cyxwiz::ReadClipWindow(folder / cyxwiz::PathFromText(recording.path),
+                                                                  recording.sample_rate, window.first, window.samples, rate, skip);
+            read = clip.valid && window.first > 0 && window.samples == cap && window.first + cap < set.Length(i);
+            if (!read) break;
+            const cyxwiz::WaveformBatch waves =
+                cyxwiz::MakeWaveformBatch("test", {clip}, {static_cast<int64_t>(usable[i])}, rate, cap, {skip});
+            const float* got = waves.waveform.ReadData<float>();
+            const float* whole = set.Values(i) + window.first;
+            for (int64_t k = 0; k < cap; ++k) {
+                worst = std::max(worst, std::fabs(static_cast<double>(got[k]) - whole[k]));
+                one_later = std::max(one_later, std::fabs(static_cast<double>(got[k]) - whole[k + 1]));
+            }
+        }
+        std::printf("    %s: Centre windows %.2e from the whole recordings resampled (%.2e one sample later)\n",
+                    pair.c_str(), worst, one_later);
+        Check(read && worst <= 1e-6 && one_later > 1e-2,
+              pair + ": a Centre window read for a features set equals the whole recording resampled, cut there");
+    }
 }
 
 // A second run decodes nothing. Its batches are the set's: a file rewritten
@@ -1005,6 +1069,7 @@ int main() {
         TestStoreIsTheClips(root, entry);
         TestAugmentation(root, entry);
         TestWaveformInput(root, entry);
+        TestCentreAtAnotherRate(root);
         TestThreads(root, entry);
         TestOverBudget(root, entry);
         TestDamagedFile(root, entry);

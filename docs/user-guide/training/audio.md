@@ -424,6 +424,11 @@ What the set holds depends on the clip mode:
 | **Random (Train)** | Every recording whole, at the sample rate | Cuts its windows and computes their features |
 | Any mode with an **Audio Augmentation**'s gain or noise | Every recording whole, at the sample rate | Cuts, changes and computes each clip |
 
+Either way a clip holds the same samples: a **Centre** window of a recording
+at another rate is the whole recording resampled, cut there, so turning gain
+or noise on changes no Validation or Test clip. Only the window and the few
+samples before it that the resampling filter reads are decoded.
+
 On a GPU the set stays in the device's memory for the run when it fits a
 quarter of it; otherwise, and on the CPU, each batch is read from the file
 (on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the

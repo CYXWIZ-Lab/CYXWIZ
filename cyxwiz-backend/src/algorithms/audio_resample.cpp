@@ -104,6 +104,19 @@ int64_t ResampleInputLength(int64_t out_samples, int orig_rate, int new_rate) {
     return (out_samples + r.next - 1) / r.next * r.orig + KernelWidth(r);
 }
 
+ResampleWindow ResampleWindowOf(int64_t first, int orig_rate, int new_rate) {
+    first = std::max<int64_t>(first, 0);
+    if (first == 0 || orig_rate < 1 || new_rate < 1 || orig_rate == new_rate) return {first, 0};
+    const Ratio r = Reduced(orig_rate, new_rate);
+    // Output block b (new samples) reads the inputs b orig - width .. (b + 1)
+    // orig + width - 1: start `reach` blocks before first's, so its block
+    // reads no input before the start (or at the recording's own start).
+    const int64_t block = first / r.next;
+    const int64_t reach = (static_cast<int64_t>(KernelWidth(r)) + r.orig - 1) / r.orig;
+    const int64_t from = std::max<int64_t>(0, block - reach);
+    return {from * r.orig, first - from * r.next};
+}
+
 std::string ValidateResample(int orig_rate, int new_rate) {
     if (orig_rate < 1 || new_rate < 1)
         return "sample rates must be at least 1 Hz (" + std::to_string(orig_rate) + " to " + std::to_string(new_rate) + ")";
