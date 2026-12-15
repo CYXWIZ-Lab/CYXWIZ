@@ -506,6 +506,18 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
             backend,
             "The decoded clips go up once per batch; resampling, the short-time Fourier transform and the features made "
             "from it run on the selected ArrayFire backend."));
+    } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
+        // No feature node: the model reads the raw waveform.
+        AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
+            config.data_source_node_id,
+            "audio_waveform",
+            "DataPreparation.Waveform",
+            context,
+            ExecutionPlacementStatus::ArrayFire,
+            "audio_waveform_arrayfire",
+            backend,
+            "No feature node: the decoded, resampled clips go up once per batch and the model reads the raw waveform, "
+            "one value a sample, on the selected ArrayFire backend."));
     }
     for (const auto& compiler_placement : config.backend_placements) {
         auto placement = compiler_placement;

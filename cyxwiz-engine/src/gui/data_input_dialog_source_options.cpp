@@ -691,10 +691,16 @@ void DataInputDialog::RenderAudioLoading() {
                         "Whole clip: every recording whole; a batch is padded to its longest clip and carries each "
                         "clip's length (LSTM, GRU, RNN, attention, Transformer Encoder and Global Avg / Max Pool "
                         "layers read it).");
+    // No feature node: the model reads the raw waveform, and the card says so;
+    // a feature node whose settings are wrong gives no frame line.
     cyxwiz::AudioPreprocessingConfig feature;
-    const bool has_feature = AudioFeatureAfterInput(feature);
-    const audio_view::ClipView clip =
-        audio_view::MakeClipView(clip_mode_, duration_sec_, sample_rate_, facts, has_feature ? &feature : nullptr);
+    const audio_view::FeatureAfterInput after =
+        node_editor_ && node_ ? audio_view::FindFeatureAfterInput(node_editor_->GetNodes(), node_editor_->GetLinks(),
+                                                                  node_->id, feature)
+                              : audio_view::FeatureAfterInput::Invalid;
+    const audio_view::ClipView clip = audio_view::MakeClipView(
+        clip_mode_, duration_sec_, sample_rate_, facts,
+        after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
     if (clip.shows_length) {
         ImGui::SetCursorPosX(kLabelWidth);
         ImGui::AlignTextToFramePadding();
@@ -722,28 +728,6 @@ void DataInputDialog::RenderAudioLoading() {
     cyxwiz::ui::EndCard();
     ImGui::EndGroup();
     ImGui::TextColored(t.text_faint, "The mode and length start from Preferences > Training > Audio clips.");
-}
-
-// The first Spectrogram, Mel Spectrogram or MFCC after this input, read as
-// the compiler reads it; false when there is none or its settings are wrong.
-bool DataInputDialog::AudioFeatureAfterInput(cyxwiz::AudioPreprocessingConfig& feature) const {
-    if (!node_editor_ || !node_) return false;
-    const auto& nodes = node_editor_->GetNodes();
-    const auto& links = node_editor_->GetLinks();
-    std::set<int> seen{node_->id};
-    std::vector<int> frontier{node_->id};
-    for (size_t i = 0; i < frontier.size(); ++i) {
-        for (const auto& link : links) {
-            if (link.from_node != frontier[i] || !seen.insert(link.to_node).second) continue;
-            const auto next = std::find_if(nodes.begin(), nodes.end(), [&](const MLNode& n) { return n.id == link.to_node; });
-            if (next == nodes.end()) continue;
-            if (next->type == NodeType::Spectrogram || next->type == NodeType::MelSpectrogram ||
-                next->type == NodeType::MFCC)
-                return cyxwiz::ReadAudioFeatureNode(*next, feature).empty();
-            frontier.push_back(next->id);
-        }
-    }
-    return false;
 }
 
 void DataInputDialog::RenderDatasetRoleNote() {

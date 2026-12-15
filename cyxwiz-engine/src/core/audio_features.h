@@ -68,7 +68,9 @@ size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
 
 // One clip's features, [frames, bins]: bins are the frequency bins, the mel
 // bands or the coefficients, and their deltas (AudioFeatureBins). `error`: why these settings give none (a clip not
-// longer than half of n_fft has nothing to mirror past its ends).
+// longer than half of n_fft has nothing to mirror past its ends). With no
+// feature node (has_feature_node false) the model reads the raw waveform:
+// [samples, 1], a step a sample.
 struct AudioFeatureShape {
     size_t frames = 0;
     size_t bins = 0;

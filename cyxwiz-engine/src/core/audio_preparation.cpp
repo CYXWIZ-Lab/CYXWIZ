@@ -24,12 +24,18 @@ std::string Shown(float value) {
     return text;
 }
 
-// The node's name as the canvas shows it.
+// The record's word for a model that reads the raw waveform (no feature node).
+constexpr const char* kWaveformWord = "waveform";
+
+// The node's name as the canvas shows it; the raw waveform without one.
 std::string FeatureLabel(AudioFeatureType type) {
+    if (type == AudioFeatureType::None) return "raw waveform";
     return type == AudioFeatureType::MelSpectrogram ? "Mel Spectrogram" : AudioFeatureName(type);
 }
 
-std::string FeatureNode(AudioFeatureType type) {
+// What the model reads, as a sentence part.
+std::string ModelInput(AudioFeatureType type) {
+    if (type == AudioFeatureType::None) return "the raw waveform (no feature node)";
     return (type == AudioFeatureType::MFCC ? "an " : "a ") + FeatureLabel(type);
 }
 
@@ -61,6 +67,7 @@ std::string DeltaPart(AudioDeltas deltas) {
 using Settings = std::vector<std::pair<std::string, std::string>>;
 
 Settings SettingsOf(const AudioPreparation& p) {
+    if (p.feature == AudioFeatureType::None) return {};  // the waveform: no feature settings
     const auto& s = p.spec;
     const bool mel = p.feature != AudioFeatureType::Spectrogram;
     const auto whole = [](int64_t value) { return std::to_string(value); };
@@ -116,11 +123,12 @@ std::string Scaling(const std::string& word) {
 std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config) {
     const auto& audio = config.audio_preprocessing;
     // A feature node in a graph whose data is not audio computes nothing.
-    if (!audio.has_feature_node || audio.feature_type == AudioFeatureType::None ||
-        (config.preprocessing_domain != PreprocessingDomain::Audio && audio.clip_samples == 0))
+    // Audio without a feature node: the model reads the raw waveform.
+    if (config.preprocessing_domain != PreprocessingDomain::Audio && (!audio.has_feature_node || audio.clip_samples == 0))
         return std::nullopt;
+    if (audio.has_feature_node && audio.feature_type == AudioFeatureType::None) return std::nullopt;
     AudioPreparation preparation;
-    preparation.feature = audio.feature_type;
+    preparation.feature = audio.has_feature_node ? audio.feature_type : AudioFeatureType::None;
     preparation.spec = audio.spec;
     preparation.deltas = audio.deltas;
     preparation.delta_win_length = audio.delta_win_length;
@@ -131,8 +139,12 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
 }
 
 std::string AudioPreparationChange(const AudioPreparation& trained, const AudioPreparation& now) {
-    if (trained.feature != now.feature)
-        return Changed("feature node", FeatureNode(now.feature), FeatureNode(trained.feature));
+    if (trained.feature != now.feature) {
+        if (trained.feature != AudioFeatureType::None && now.feature != AudioFeatureType::None)
+            return Changed("feature node", ModelInput(now.feature), ModelInput(trained.feature));
+        return "the model's input is now " + ModelInput(now.feature) + "; the model trained on " +
+               ModelInput(trained.feature);
+    }
     if (trained.spec.dsp_version != now.spec.dsp_version)
         return "this Engine computes audio features by version " + std::to_string(now.spec.dsp_version) +
                "; the model trained with version " + std::to_string(trained.spec.dsp_version);
@@ -172,6 +184,12 @@ std::string CheckpointAudioRefusal(const std::optional<AudioPreparation>& record
 
 nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
     const auto& s = p.spec;
+    if (p.feature == AudioFeatureType::None)
+        return {{"dsp_version", s.dsp_version},
+                {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
+                {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
+                {"feature", {{"type", kWaveformWord}}},
+                {"normalization", p.normalization}};
     return {{"dsp_version", s.dsp_version},
             {"decode", {{"sample_rate", s.sample_rate}, {"channels", p.channels}}},
             {"clip", {{"samples", p.clip_samples}, {"part", p.clip}}},
@@ -208,6 +226,8 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
     p.clip = j.at("clip").at("part").get<std::string>();
     const auto& f = j.at("feature");
     const std::string type = f.at("type").get<std::string>();
+    p.normalization = j.at("normalization").get<std::string>();
+    if (type == kWaveformWord) return p;  // the raw waveform: no feature settings
     for (const auto known : {AudioFeatureType::Spectrogram, AudioFeatureType::MelSpectrogram, AudioFeatureType::MFCC})
         if (type == AudioFeatureName(known)) p.feature = known;
     if (p.feature == AudioFeatureType::None) throw std::runtime_error("unknown audio feature '" + type + "'");
@@ -230,7 +250,6 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
     // A record from before deltas has neither: none.
     if (f.contains("deltas")) p.deltas = FromWord<AudioDeltas>(kAudioDeltaWords, f, "deltas");
     if (f.contains("delta_win_length")) p.delta_win_length = f.at("delta_win_length").get<int>();
-    p.normalization = j.at("normalization").get<std::string>();
     return p;
 }
 

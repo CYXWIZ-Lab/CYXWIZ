@@ -179,6 +179,44 @@ void TestChanges() {
           "the DSP version: " + cyxwiz::AudioPreparationChange(other, base));
 }
 
+// No feature node (TOFIX251 251.10d): the model reads the raw waveform, and
+// the record says so ("waveform", no feature settings) and compares as one.
+void TestWaveformRecord() {
+    std::cout << "the raw waveform\n";
+    cyxwiz::TrainingConfiguration config;
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.audio_preprocessing.has_feature_node = false;
+    config.audio_preprocessing.spec.sample_rate = kRate;
+    config.audio_preprocessing.clip_samples = 2000;
+    config.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    const auto waveform = cyxwiz::RunAudioPreparation(config);
+    Check(waveform && waveform->feature == cyxwiz::AudioFeatureType::None && waveform->clip == "whole",
+          "an audio run without a feature node has a record");
+    if (!waveform) return;
+    const json j = cyxwiz::AudioPreparationToJson(*waveform);
+    std::cout << "    " << j.dump() << "\n";
+    Check(j.at("feature") == json{{"type", "waveform"}} && j.at("decode").at("sample_rate") == kRate &&
+              j.at("clip").at("part") == "whole" && j.at("dsp_version") == cyxwiz::audio::kDspVersion,
+          "the record names the waveform, with the decoding and the clip and no feature settings");
+    const auto read = cyxwiz::AudioPreparationFromJson(j);
+    Check(cyxwiz::AudioPreparationToJson(read) == j && cyxwiz::AudioPreparationChange(*waveform, read).empty(),
+          "and reads back as it was");
+    const auto mel = *cyxwiz::RunAudioPreparation(Config(MelGraph()));
+    const std::string to_mel = cyxwiz::AudioPreparationChange(*waveform, mel);
+    Check(to_mel == "the model's input is now a Mel Spectrogram; the model trained on the raw waveform (no feature node)",
+          "a waveform model read by a graph with features: " + to_mel);
+    const std::string to_waveform = cyxwiz::AudioPreparationChange(mel, *waveform);
+    Check(Has(to_waveform, "the model's input is now the raw waveform (no feature node); the model trained on a Mel "
+                           "Spectrogram"),
+          "a features model read by a graph without: " + to_waveform);
+    auto scaled = *waveform;
+    scaled.normalization = "per_clip";
+    Check(Has(cyxwiz::AudioPreparationChange(*waveform, scaled), "per clip"),
+          "Normalize on the waveform is compared: " + cyxwiz::AudioPreparationChange(*waveform, scaled));
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Tabular;
+    Check(!cyxwiz::RunAudioPreparation(config), "a graph whose data is not audio has none");
+}
+
 std::string RunTestError(const Entry& entry, const cyxwiz::TrainingConfiguration& config, const Trained& trained) {
     cyxwiz::TestExecutor tester(config, cyxwiz::AudioTrainingRecipe(entry).make_test);
     tester.SetModel(trained.model);
@@ -322,6 +360,7 @@ int main() {
             const fs::path older = WithoutAudioRecord(*checkpoint, root / "older" / checkpoint->filename());
             TestRecord(*checkpoint);
             TestChanges();
+            TestWaveformRecord();
             TestRunTest(entry, trained);
             TestTrainedWithDeltas(entry, root);
             TestLoadedCheckpoint(*checkpoint, older);

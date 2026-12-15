@@ -66,8 +66,9 @@ struct PreparedAudioSpec {
     AudioPreprocessingConfig features;
 };
 
-// The kind a run needs: Waveform for a Random window or an Audio Augmentation
-// with gain or noise, Features otherwise (masks alone included).
+// The kind a run needs: Waveform for a Random window, an Audio Augmentation
+// with gain or noise, or no feature node (the model reads the raw waveform);
+// Features otherwise (masks alone included).
 PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features);
 
 // "arrayfire_cpu:<device name>": the calling thread's ArrayFire device, which

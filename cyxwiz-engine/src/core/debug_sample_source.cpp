@@ -163,12 +163,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             return taken;
         }
         if (const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name)) {
-            if (!config.audio_preprocessing.has_feature_node) {
-                sample.unavailable = kAudioFeaturesMissingMessage;
-                return sample;
-            }
             // The batcher training makes, one clip per batch; the model's
-            // input follows its features, as it does for Train.
+            // input follows its features (or the raw waveform), as it does for Train.
             std::shared_ptr<const LabelPolicy> labels;
             auto batcher = MakeAudioTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config), &labels);
             if (batcher->GetNumSamples() == 0) {

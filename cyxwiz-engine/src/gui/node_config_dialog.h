@@ -303,7 +303,6 @@ private:
     void RenderImageLabels();
     void RenderImageClassNames();
     void RenderAudioLoading();
-    bool AudioFeatureAfterInput(cyxwiz::AudioPreprocessingConfig& feature) const;
     void RenderDatasetRoleNote();
     // A Text file (TOFIX248, data_input_dialog_text_cut.cpp): one UTF-8 text,
     // or the one file in a ZIP, cut into document_id, split, text rows. The

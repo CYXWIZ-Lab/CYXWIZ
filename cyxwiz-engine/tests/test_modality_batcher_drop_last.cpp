@@ -1,6 +1,7 @@
 #include "oracle/oracle_test.h"
 #include "role_transform_test_util.h"
 #include "../src/core/audio_manifest.h"
+#include "../src/core/audio_augmentation.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
@@ -424,16 +425,58 @@ void TestAudioBatcher(const fs::path& root) {
     entry.max_duration = 0.016f;
     cyxwiz::LoadAudioManifest(entry);
 
-    // Without a feature node the batcher refuses rather than invent features.
+    // Without a feature node the model reads the raw waveform: [clips, samples,
+    // 1], each clip's own samples its length, the values the recording's.
+    {
+        cyxwiz::AudioDatasetBatcher raw(entry, cyxwiz::AudioPreprocessingConfig{}, 2,
+                                        {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+        raw.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        Check(raw.FeatureShape().error.empty() && raw.FeatureShape().frames == 128 && raw.FeatureShape().bins == 1,
+              "AudioDatasetBatcher without a feature node: the input is [128 samples, 1]");
+        const cyxwiz::Batch batch = raw.GetNextBatch();
+        bool exact = batch.size == 2 && batch.data.Shape() == std::vector<size_t>{2, 128, 1} &&
+                     batch.lengths.NumElements() == 2;
+        if (exact) {
+            const float* values = batch.data.ReadData<float>();
+            const int32_t* lengths = batch.lengths.ReadData<int32_t>();
+            for (size_t c = 0; c < 2; ++c) {
+                const std::string name = raw.SourceSampleName(batch.row_ids[c]);
+                const int offset = (name[0] == 'a' ? 0 : 2) + (name[1] - '0');
+                const auto wave = MakeWave(offset);
+                exact = exact && lengths[c] == 128;
+                for (size_t t = 0; t < 128; ++t)
+                    exact = exact && values[c * 128 + t] == static_cast<float>(wave[t]) / 32768.0f;
+            }
+        }
+        Check(exact, "AudioDatasetBatcher without a feature node gives each clip's own samples, as decoded");
+    }
+    // Masks are in bins and frames: without a feature node they are refused, by name.
     std::string refusal;
     try {
-        cyxwiz::AudioDatasetBatcher refused(entry, cyxwiz::AudioPreprocessingConfig{}, 2,
-                                            {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+        cyxwiz::AudioPreprocessingConfig masked;
+        masked.has_augmentation = true;
+        masked.augmentation.gain_probability = 0.0f;
+        masked.augmentation.noise_probability = 0.0f;
+        cyxwiz::AudioDatasetBatcher refused(entry, masked, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
     } catch (const std::exception& e) {
         refusal = e.what();
     }
-    Check(refusal.find(cyxwiz::kAudioFeaturesMissingMessage) != std::string::npos,
-          "AudioDatasetBatcher refuses audio without a feature node (" + refusal + ")");
+    Check(refusal.find(cyxwiz::kAudioMasksNeedFeaturesMessage) != std::string::npos,
+          "AudioDatasetBatcher refuses masks without a feature node (" + refusal + ")");
+    // Gain and noise alone run on the waveform.
+    try {
+        cyxwiz::AudioPreprocessingConfig waves;
+        waves.has_augmentation = true;
+        waves.augmentation.freq_mask_probability = 0.0f;
+        waves.augmentation.time_mask_probability = 0.0f;
+        cyxwiz::AudioDatasetBatcher gain(entry, waves, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+        gain.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        const cyxwiz::Batch batch = gain.GetNextBatch();
+        Check(batch.data.Shape() == std::vector<size_t>{2, 128, 1},
+              "gain and noise run on the raw waveform with no feature node");
+    } catch (const std::exception& e) {
+        Check(false, std::string("gain and noise on the raw waveform: ") + e.what());
+    }
 
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;

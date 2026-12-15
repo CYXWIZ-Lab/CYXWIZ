@@ -88,9 +88,79 @@ void TestClipViews() {
     const auto unloaded = view::MakeClipView(cyxwiz::AudioClipMode::Head, 1.0, 8000, nullptr, nullptr);
     Check(unloaded.length_note == "seconds" && unloaded.frame_text.empty() &&
               unloaded.mode_text.find("longer than") == std::string::npos,
-          "before the set is loaded, and without a feature node: no counts, no frames");
+          "before the set is loaded, and with a feature node whose settings are wrong: no counts, no frames");
+    // No feature node: the model reads the raw waveform, and the card says so.
+    const cyxwiz::AudioPreprocessingConfig none;
+    const auto raw_head = view::MakeClipView(cyxwiz::AudioClipMode::Head, 1.0, 8000, &facts, &none);
+    Check(raw_head.frame_text == "No feature node: the model reads the raw waveform, 8000 samples x 1 value for every clip.",
+          "the raw waveform at the cap: " + raw_head.frame_text);
+    const auto raw_whole = view::MakeClipView(cyxwiz::AudioClipMode::Whole, 1.0, 8000, &facts, &none);
+    Check(raw_whole.frame_text ==
+              "No feature node: the model reads the raw waveform, 1520 to 10480 samples x 1 value, each clip's own.",
+          "the raw waveform, whole clips: " + raw_whole.frame_text);
+    const auto raw_unloaded = view::MakeClipView(cyxwiz::AudioClipMode::Whole, 1.0, 8000, nullptr, &none);
+    Check(Has(raw_unloaded.frame_text, "as many samples as each clip has"),
+          "the raw waveform before the set is loaded: " + raw_unloaded.frame_text);
     const auto tiny = view::MakeClipView(cyxwiz::AudioClipMode::Head, 0.01, 8000, &facts, &mel);
     Check(Has(tiny.frame_text, "too short for n_fft 512"), "a cap too short for the node says so: " + tiny.frame_text);
+}
+
+// The Data Input tells "no feature node" (the raw waveform) from "a feature
+// node whose settings are wrong": the card must not call a mistyped Mel
+// Spectrogram the raw waveform.
+void TestFeatureAfterInput() {
+    std::cout << "the feature node after the input\n";
+    gui::MLNode input;
+    input.id = 1;
+    input.type = gui::NodeType::DataInput;
+    gui::MLNode split;
+    split.id = 2;
+    split.type = gui::NodeType::DataSplit;
+    gui::MLNode mel;
+    mel.id = 3;
+    mel.type = gui::NodeType::MelSpectrogram;
+    mel.parameters = {{"n_fft", "512"}, {"hop_length", "256"}, {"n_mels", "40"}, {"scale", "db"}};
+    gui::MLNode conv;
+    conv.id = 4;
+    conv.type = gui::NodeType::Conv1D;
+    const std::vector<gui::NodeLink> through_mel = {{1, 1, 0, 2, 0}, {2, 2, 0, 3, 0}, {3, 3, 0, 4, 0}};
+    const std::vector<gui::NodeLink> straight = {{1, 1, 0, 2, 0}, {2, 2, 0, 4, 0}};
+    cyxwiz::AudioPreprocessingConfig feature;
+    Check(view::FindFeatureAfterInput({input, split, mel, conv}, through_mel, 1, feature) ==
+                  view::FeatureAfterInput::Feature &&
+              feature.feature_type == cyxwiz::AudioFeatureType::MelSpectrogram && feature.spec.n_mels == 40,
+          "a Mel Spectrogram after the Data Split is the input's feature node");
+    cyxwiz::AudioPreprocessingConfig none;
+    Check(view::FindFeatureAfterInput({input, split, mel, conv}, straight, 1, none) == view::FeatureAfterInput::None &&
+              !none.has_feature_node,
+          "no feature node on the path: the raw waveform");
+    gui::MLNode wrong = mel;
+    wrong.parameters["n_fft"] = "0";
+    cyxwiz::AudioPreprocessingConfig bad;
+    Check(view::FindFeatureAfterInput({input, split, wrong, conv}, through_mel, 1, bad) ==
+              view::FeatureAfterInput::Invalid,
+          "a feature node whose settings are wrong is not taken for the raw waveform");
+}
+
+// Normalize on the raw waveform (no feature node): per clip says samples.
+void TestWaveformNormalize() {
+    std::cout << "Normalize on the raw waveform\n";
+    gui::MLNode norm;
+    norm.id = 5;
+    norm.type = gui::NodeType::Normalize;
+    norm.parameters = {{"statistics", "per_clip"}};
+    cyxwiz::TrainingConfiguration compiled;
+    compiled.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    compiled.audio_preprocessing.has_feature_node = false;
+    std::string computes;
+    for (const auto& row : view::WhatItDoes(norm, &compiled))
+        if (row.label == "Computes") computes = row.value;
+    Check(Has(computes, "each clip's own mean and std over its real samples") &&
+              Has(computes, "the padding after each clip's own samples is 0") && !Has(computes, "frames"),
+          "per clip on the raw waveform: " + computes);
+    Check(Has(view::StatisticsChoices()[0].hint, "not for the raw waveform") &&
+              Has(view::StatisticsChoices()[1].hint, "the raw waveform too"),
+          "the choices say which statistics the raw waveform takes");
 }
 
 void TestNormalize() {
@@ -295,6 +365,8 @@ void TestWhatItDoes() {
 int main() {
     TestFormats();
     TestClipViews();
+    TestFeatureAfterInput();
+    TestWaveformNormalize();
     TestNormalize();
     TestWhatItDoes();
     if (failures > 0) {

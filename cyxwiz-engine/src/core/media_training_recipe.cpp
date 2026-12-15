@@ -7,7 +7,6 @@
 #include "prepared_image_set.h"
 #include "training_batcher_setup.h"
 
-#include <cyxwiz/error_codes.h>
 #include <spdlog/spdlog.h>
 
 #include <cstdint>
@@ -154,14 +153,10 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
         "Training Model (Audio)", "Training from Audio Dataset",
         [audio_entry](TrainingConfiguration config, int batch_size,
                       std::string& error) -> std::unique_ptr<TrainingExecutor> {
-            if (!config.audio_preprocessing.has_feature_node) {
-                error = std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " + kAudioFeaturesMissingMessage;
-                return nullptr;
-            }
-
             // AudioDatasetBatcher loads with the entry's settings and computes
             // the features config.audio_preprocessing describes (Spectrogram /
-            // MelSpectrogram / MFCC / AudioAugmentation nodes).
+            // MelSpectrogram / MFCC / AudioAugmentation nodes), or gives the
+            // raw waveform when the graph has no feature node.
             // The run's label policy, made from the clips' Train part (the
             // loss's balanced class weights, the class names) and read by a
             // wired Validation / Test set; the role transform refuses a loss
@@ -245,9 +240,6 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
         // from the training clips' Train part).
         [audio_entry](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
                       const std::function<bool()>& stopped) {
-            if (!config.audio_preprocessing.has_feature_node)
-                throw std::runtime_error(std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " +
-                                         kAudioFeaturesMissingMessage);
             const DatasetSourceRef& wired = config.dataset_roles.test;
             const bool whole = wired.IsSupplied() && !wired.joined_to_training;
             DataRegistry::AudioDatasetEntry entry = audio_entry;

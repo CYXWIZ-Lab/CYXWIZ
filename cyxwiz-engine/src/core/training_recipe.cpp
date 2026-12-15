@@ -212,8 +212,8 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
     const auto was_audio = RunAudioPreparation(trained), is_audio = RunAudioPreparation(now);
     if (was_audio && is_audio) return AudioPreparationChange(*was_audio, *is_audio);
     if (was_audio || is_audio)
-        return was_audio ? "the model trained on audio features, and this graph makes none"
-                         : "this graph makes audio features, and the model trained without them";
+        return was_audio ? "the model trained on audio, and this graph reads none"
+                         : "this graph reads audio, and the model trained without it";
     return {};
 }
 

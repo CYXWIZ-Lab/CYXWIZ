@@ -17,6 +17,7 @@
 
 namespace gui {
 struct MLNode;
+struct NodeLink;
 }
 
 namespace cyxwiz::audio_input_view {
@@ -46,13 +47,21 @@ struct ClipView {
     bool shows_length = true;  // Head, Centre, Random: the length cap is typed
     std::string length_note;   // "seconds \xC2\xB7 6 of 400 clips are longer"
     std::string mode_text;     // what the mode does, one or more lines
-    std::string frame_text;    // what the feature node gives; empty without one
+    std::string frame_text;    // what the model reads: the feature node's frames, or the raw waveform
 };
-// `facts` null: the set is not loaded yet. `feature` null: no feature node
-// after the input.
+// `facts` null: the set is not loaded yet. `feature` null: not known (a
+// feature node whose settings are wrong); a feature with has_feature_node
+// false: no feature node after the input, the model reads the raw waveform.
 ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, const SetFacts* facts,
                       const AudioPreprocessingConfig* feature);
 inline constexpr const char* kClipModeLabels[] = {"Head", "Centre", "Random (Train)", "Whole clip"};
+
+// The first Spectrogram, Mel Spectrogram or MFCC after the input, read as the
+// compiler reads it: none (the model reads the raw waveform), a feature node
+// (`feature` filled), or a feature node whose settings are wrong.
+enum class FeatureAfterInput { None, Feature, Invalid };
+FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
+                                        int input_id, AudioPreprocessingConfig& feature);
 
 // "Mel Spectrogram \xC2\xB7 40 mel bins, n_fft 512, hop 256, dB": the Data Input's
 // Features row.

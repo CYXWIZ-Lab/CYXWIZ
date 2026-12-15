@@ -8,7 +8,6 @@
 #include "training_batcher_setup.h"
 #include "training_trace_collector.h"
 #include "cyxwiz/neural_provider.h"
-#include <cyxwiz/error_codes.h>
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -53,11 +52,12 @@ AudioDatasetBatcher::AudioDatasetBatcher(
       rng_(shuffle_seed)
 {
     // Loading settings come from the Data Input entry; the features come only
-    // from the graph's Spectrogram / Mel Spectrogram / MFCC node (TOFIX129 B-9).
-    if (!preprocess_config.has_feature_node ||
-        preprocess_config.feature_type == AudioFeatureType::None)
-        throw std::invalid_argument(std::string("[") + errors::Compiler::AudioFeaturesMissing + "] " +
-                                    kAudioFeaturesMissingMessage);
+    // from the graph's Spectrogram / Mel Spectrogram / MFCC node (TOFIX129 B-9),
+    // and without one the model reads the raw waveform (TOFIX251 251.10d).
+    if (!preprocess_config.has_feature_node && preprocess_config.has_augmentation &&
+        preprocess_config.augmentation.OnFeatures())
+        throw std::invalid_argument(std::string("the Audio Augmentation's masks cannot run: ") +
+                                    kAudioMasksNeedFeaturesMessage);
     // Labels, rows and the split are the manifest's: with other files in the
     // folder they would name other recordings.
     if (const std::string change = AudioManifestChange(entry); !change.empty())
@@ -68,7 +68,8 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     feature_shape_ = AudioFeatureShapeOf(preprocessing_, sample_rate_, clip_samples_);
     if (!feature_shape_.error.empty())
         throw std::invalid_argument("the recordings give no features: " + feature_shape_.error);
-    minimum_samples_ = MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_));
+    minimum_samples_ = preprocessing_.has_feature_node ? MinimumClipSamples(AudioFeatureSpecOf(preprocessing_, sample_rate_))
+                                                       : 1;
     set_kind_ = PreparedAudioKindFor(clip_mode_, preprocessing_);
 
     // Train / validation / test by the shared rule (by class when
@@ -79,12 +80,18 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     test_indices_ = std::move(parts.test);
 
     Reset();
-    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, features [{}{} frames x {} bins] "
-                 "(n_fft {}, hop {}), clip mode {}, batch_size={}, prepared as {}{}",
-                 train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(),
-                 clip_mode_ == AudioClipMode::Whole ? "up to " : "", feature_shape_.frames, feature_shape_.bins,
-                 preprocessing_.spec.n_fft, preprocessing_.spec.HopLength(), AudioClipModeWord(clip_mode_), batch_size_,
-                 PreparedAudioKindWord(set_kind_),
+    const std::string input =
+        preprocessing_.has_feature_node
+            ? "features [" + std::string(clip_mode_ == AudioClipMode::Whole ? "up to " : "") +
+                  std::to_string(feature_shape_.frames) + " frames x " + std::to_string(feature_shape_.bins) +
+                  " bins] (n_fft " + std::to_string(preprocessing_.spec.n_fft) + ", hop " +
+                  std::to_string(preprocessing_.spec.HopLength()) + ")"
+            : "the raw waveform [" + std::string(clip_mode_ == AudioClipMode::Whole ? "up to " : "") +
+                  std::to_string(feature_shape_.frames) + " samples x 1]";
+    spdlog::info("AudioDatasetBatcher: {} train / {} validation / {} test clips, {} classes, {}, clip mode {}, "
+                 "batch_size={}, prepared as {}{}",
+                 train_indices_.size(), val_indices_.size(), test_indices_.size(), manifest_->class_names.size(), input,
+                 AudioClipModeWord(clip_mode_), batch_size_, PreparedAudioKindWord(set_kind_),
                  preprocessing_.has_augmentation
                      ? ", Train clips augmented: " + AudioAugmentationSummary(preprocessing_.augmentation)
                      : std::string());
@@ -255,6 +262,11 @@ af::array AudioDatasetBatcher::ClipFeatures(const size_t* indices, size_t actual
         waves = AugmentAudioWaveforms(waves, own, std::vector<int64_t>(indices, indices + actual_size), round,
                                       preprocessing_.augmentation, kUploader);
         RecordAugmentationDevice();
+    }
+    if (!preprocessing_.has_feature_node) {
+        // The raw waveform: one value a step, each clip's own samples its length.
+        own_frames = own;
+        return af::moddims(waves, 1, static_cast<dim_t>(samples), static_cast<dim_t>(actual_size));
     }
     const Tensor waveforms = Tensor::FromRowMajorFlatArray(af::flat(waves), {actual_size, static_cast<size_t>(samples)});
     return ComputeAudioFeatures(waveforms, own, sample_rate_, preprocessing_, own_frames);
@@ -516,6 +528,16 @@ AudioBinStatistics AudioDatasetBatcher::FitBinStatistics(const std::function<boo
 // computes the features, where, and whether once into the set or per batch.
 void AudioDatasetBatcher::RecordFeatureDevice(bool from_cache) {
     const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
+    if (!preprocessing_.has_feature_node) {
+        const std::string line = "the raw waveform of " + std::to_string(set_->Count()) + " clips x " +
+                                 (clip_mode_ == AudioClipMode::Whole ? "up to " : "") + std::to_string(clip_samples_) +
+                                 " samples, no feature node, on " + NeuralDevicePlatformName(device.platform) + ":" +
+                                 std::to_string(device.device_id) +
+                                 (from_cache ? ", read from the prepared audio set" : ", into the prepared audio set");
+        spdlog::info("AudioDatasetBatcher: {}", line);
+        TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioWaveform.Device", line);
+        return;
+    }
     const bool once = set_->Kind() == PreparedAudioKind::Features;
     const std::string line =
         std::string(AudioFeatureName(preprocessing_.feature_type)) + " of " + std::to_string(set_->Count()) +

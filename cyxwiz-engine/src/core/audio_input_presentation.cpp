@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <numeric>
+#include <set>
 
 namespace cyxwiz::audio_input_view {
 
@@ -228,7 +229,22 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
             break;
         }
     }
-    if (!feature || !feature->has_feature_node || sample_rate <= 0) return view;
+    if (!feature || sample_rate <= 0) return view;
+    if (!feature->has_feature_node) {
+        const std::string head = "No feature node: the model reads the raw waveform, ";
+        if (mode != AudioClipMode::Whole) {
+            view.frame_text = head + std::to_string(AudioClipSamples(sample_rate, static_cast<float>(cap_seconds))) +
+                              " samples x 1 value for every clip.";
+        } else if (known) {
+            const auto [shortest, longest] = std::minmax_element(facts->seconds.begin(), facts->seconds.end());
+            view.frame_text = head + std::to_string(AudioClipSamples(sample_rate, static_cast<float>(*shortest))) +
+                              " to " + std::to_string(AudioClipSamples(sample_rate, static_cast<float>(*longest))) +
+                              " samples x 1 value, each clip's own.";
+        } else {
+            view.frame_text = head + "as many samples as each clip has, x 1 value.";
+        }
+        return view;
+    }
     audio::AudioFeatureSpec spec = feature->spec;
     spec.sample_rate = sample_rate;
     const std::string head = std::string(NodeName(feature->feature_type)) + " (n_fft " + std::to_string(spec.n_fft) +
@@ -250,6 +266,26 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
     return view;
 }
 
+FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
+                                        int input_id, AudioPreprocessingConfig& feature) {
+    std::set<int> seen{input_id};
+    std::vector<int> frontier{input_id};
+    for (size_t i = 0; i < frontier.size(); ++i) {
+        for (const auto& link : links) {
+            if (link.from_node != frontier[i] || !seen.insert(link.to_node).second) continue;
+            const auto next =
+                std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == link.to_node; });
+            if (next == nodes.end()) continue;
+            if (next->type == ::gui::NodeType::Spectrogram || next->type == ::gui::NodeType::MelSpectrogram ||
+                next->type == ::gui::NodeType::MFCC)
+                return ReadAudioFeatureNode(*next, feature).empty() ? FeatureAfterInput::Feature
+                                                                    : FeatureAfterInput::Invalid;
+            frontier.push_back(next->id);
+        }
+    }
+    return FeatureAfterInput::None;
+}
+
 std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
     const auto& spec = feature.spec;
     std::string text = std::string(NodeName(feature.feature_type)) + kDot;
@@ -265,8 +301,10 @@ std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
 
 const std::vector<StatisticsChoice>& StatisticsChoices() {
     static const std::vector<StatisticsChoice> choices = {
-        {"per_bin", "Per bin, fitted on Train", "audio features: one mean and std per feature row, from the Train clips"},
-        {"per_clip", "Per clip", "audio features: each clip by its own mean and std (with deltas, each block by its own)"},
+        {"per_bin", "Per bin, fitted on Train",
+         "audio features: one mean and std per feature row, from the Train clips (not for the raw waveform)"},
+        {"per_clip", "Per clip",
+         "audio: each clip by its own mean and std (the raw waveform too; with deltas, each block by its own)"},
         {"same", "Same for every channel", "one mean and std typed here"},
         {"per_channel", "Per channel", "image channels"},
         {"imagenet", "ImageNet", "pretrained image models"},
@@ -314,6 +352,13 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
 
 namespace {
 
+// A row's real steps in words: a clip's own frames (features), a clip's own
+// samples (the raw waveform: no feature node), a row's real tokens.
+std::string OwnSteps(const TrainingConfiguration& compiled) {
+    if (compiled.preprocessing_domain != PreprocessingDomain::Audio) return "each row's real tokens";
+    return compiled.audio_preprocessing.has_feature_node ? "each clip's own frames" : "each clip's own samples";
+}
+
 // Global Avg / Max Pool: what it pools in the compiled graph, and whether it
 // reads each row's length.
 std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
@@ -355,9 +400,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (steps && LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = "Read: each row is pooled over its own steps (" +
-                  std::string(compiled->preprocessing_domain == PreprocessingDomain::Audio ? "each clip's own frames"
-                                                                                           : "each row's real tokens") +
+        lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled) +
                   "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
         const auto stop = SequencePoolLengthsStop(*compiled, index);
@@ -367,9 +410,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
         lengths = "Not needed: every row has the same steps (Head, Centre or Random clips, or rows without padding).";
     } else if (conv && LayersReadingSequenceLengths(*compiled)[index]) {
         lengths = "Read: each row is pooled over its own steps after the section's convolutions and pools (" +
-                  std::string(compiled->preprocessing_domain == PreprocessingDomain::Audio ? "each clip's own frames"
-                                                                                           : "each row's real tokens") +
-                  " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
+                  OwnSteps(*compiled) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
                   "is 0.";
     } else if (conv) {
         lengths = "Not needed: every row has the same steps.";
@@ -422,9 +463,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = std::string("Read: each row reads its own steps only (") +
-                  (compiled->preprocessing_domain == PreprocessingDomain::Audio ? "each clip's own frames"
-                                                                                : "each row's real tokens") +
+        lengths = std::string("Read: each row reads its own steps only (") + OwnSteps(*compiled) +
                   "; the padding is read as " + (max ? "-inf" : "0") + ", as the row alone is padded), its own " +
                   "output steps are " + steps_rule + " of its length, the ones after them are 0, and no gradient " +
                   "reaches the padding.";
@@ -464,10 +503,14 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
             : statistics == "per_channel" ? "Each pixel becomes (x - mean[c]) / std[c] for its channel c"
             : statistics == "imagenet"    ? "Each pixel becomes (x - mean[c]) / std[c] with torchvision's ImageNet values"
                                           : "Each value becomes (x - mean) / std with the mean and std typed here";
-        const bool audio_graph = compiled && compiled->preprocessing_domain == PreprocessingDomain::Audio &&
-                                 compiled->audio_preprocessing.has_feature_node;
-        computes += audio || audio_graph ? "; the padding after each clip's own frames is 0 afterwards, and the clip "
-                                           "lengths carry it."
+        const bool audio_graph = compiled && compiled->preprocessing_domain == PreprocessingDomain::Audio;
+        const bool waveform = audio_graph && !compiled->audio_preprocessing.has_feature_node;
+        if (waveform && statistics == "per_clip")
+            computes = "Each sample becomes (x - mean) / std, with each clip's own mean and std over its real samples "
+                       "(the raw waveform: no feature node)";
+        computes += audio || audio_graph ? std::string("; the padding after ") +
+                                               (waveform ? "each clip's own samples" : "each clip's own frames") +
+                                               " is 0 afterwards, and the clip lengths carry it."
                                          : ".";
         rows.push_back({"Computes", computes});
         rows.push_back({"Gives", "The same shape as its input."});

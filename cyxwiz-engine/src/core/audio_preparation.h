@@ -18,6 +18,8 @@
 namespace cyxwiz {
 
 struct AudioPreparation {
+    // None: no feature node, the model reads the raw waveform (TOFIX251
+    // 251.10d); recorded as the feature type "waveform", with no spec.
     AudioFeatureType feature = AudioFeatureType::None;
     audio::AudioFeatureSpec spec;  // with the clips' sample rate and the DSP version
     // The deltas appended to the feature (TOFIX251 251.10c); a record written
@@ -44,7 +46,7 @@ struct AudioPreparation {
     std::string normalization = "none";
 };
 
-// The run's; unset when it reads no audio features.
+// The run's; unset when it reads no audio (a graph whose data is not audio).
 std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration& config);
 
 // The first setting that differs, as "the Mel Spectrogram's scale is now log;

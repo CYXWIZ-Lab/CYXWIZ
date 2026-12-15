@@ -189,6 +189,18 @@ AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, in
     shape.sample_rate = sample_rate;
     shape.samples = samples;
     shape.clip_mode = config.clip_mode;
+    if (!config.has_feature_node) {
+        // The raw waveform: a step a sample, one value each.
+        if (samples < 1) {
+            shape.error = std::string(config.clip_mode == AudioClipMode::Whole ? "the longest clip has "
+                                                                                : "a clip has ") +
+                          "no samples";
+            return shape;
+        }
+        shape.frames = static_cast<size_t>(samples);
+        shape.bins = 1;
+        return shape;
+    }
     const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(config, sample_rate);
     shape.error = audio::ValidateSpec(spec);
     if (shape.error.empty() && config.feature_type == AudioFeatureType::MFCC && spec.n_mfcc > spec.n_mels)

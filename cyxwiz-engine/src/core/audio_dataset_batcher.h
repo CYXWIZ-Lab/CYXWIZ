@@ -17,9 +17,6 @@
 
 namespace cyxwiz {
 
-inline constexpr const char* kAudioFeaturesMissingMessage =
-    "audio needs a Mel Spectrogram, Spectrogram or MFCC node after the Data Loader";
-
 // Rows of a prepared set kept one after another on the device (`values`), as
 // one (bins, frames, clips) batch: clip c reads its own[c] frames of `bins`
 // values from first[c] (value (b, f) at first[c] + f * bins + b), and the
@@ -55,7 +52,10 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
  * n_mfcc (MFCC), and frames follow from the clip length and the hop: the
  * length cap's, or in Whole clip mode the batch's longest clip's. The batch's
  * lengths are each clip's own frames; the frames after them are 0, after
- * Normalize too.
+ * Normalize too. With no feature node the model reads the raw waveform: the
+ * batch is [batch_size, samples, 1], the prepared set keeps waveforms, and
+ * the lengths are each clip's own samples (the masks, measured in bins and
+ * frames, are refused).
  *
  * The clips split once into train, validation and test (SplitSamples, the
  * rule every training path uses; TOFIX178 1.5); the phase picks the part a
@@ -65,8 +65,8 @@ class AudioDatasetBatcher : public IBatcher {
 public:
     // The entry gives the loading settings; preprocess_config (filled by the
     // Spectrogram/MelSpectrogram/MFCC/AudioAugmentation extractors in
-    // GraphCompiler) gives the features. Throws, naming what is wrong:
-    // without a feature node, for an entry without a manifest, when the files
+    // GraphCompiler) gives the features, or none (the raw waveform). Throws,
+    // naming what is wrong: masks without a feature node, for an entry without a manifest, when the files
     // are no longer those the manifest was made from (the first change named),
     // and when the node's settings give no features on clips of the set's length.
     AudioDatasetBatcher(const DataRegistry::AudioDatasetEntry& entry,

@@ -1673,10 +1673,11 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                        "per_bin: audio features, one mean and std per feature row (mel bin, frequency "
                                        "bin or coefficient), fitted on the Train clips' real frames when training "
                                        "starts (each clip as Validation reads it: with Random (Train), its middle "
-                                       "window) and kept with the model and its checkpoints; per_clip: audio features, "
+                                       "window) and kept with the model and its checkpoints, not for the raw "
+                                       "waveform (no feature node: no bins); per_clip: audio, "
                                        "each clip by the mean and std of its own real frames (with a feature node's "
-                                       "deltas, the values, the deltas and the delta-deltas each by their own), "
-                                       "nothing kept; "
+                                       "deltas, the values, the deltas and the delta-deltas each by their own), or "
+                                       "of its own samples on the raw waveform, nothing kept; "
                                        "per_channel: one per image channel; imagenet: torchvision's ImageNet values",
                                        {"same", "per_bin", "per_clip", "per_channel", "imagenet"}, "", "Statistics"};
         statistics.enum_labels = {"Same for every channel", "Per bin, fitted on Train", "Per clip", "Per channel",
@@ -4979,8 +4980,9 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "floor included (values clamped at the floor setting excepted), so a per-clip Normalize removes it and a "
         "per-bin one keeps it. Masks run after Normalize and set the masked values to 0: the mean when a per-clip or "
         "per-bin Normalize centres them. Put one after the feature node: without it, 0 is not silence for dB, log or "
-        "MFCC features but a loud value (0 dB is a power of 1), and Compile warns. Everything runs on the training "
-        "device", "", "",
+        "MFCC features but a loud value (0 dB is a power of 1), and Compile warns. With no feature node the model "
+        "reads the raw waveform: gain and noise run on it, and masks (in bins and frames) are refused, so set both "
+        "mask probabilities to 0. Everything runs on the training device", "", "",
         {{"Audio", PinType::Tensor, true, "Waveform"}},
         {{"Augmented", PinType::Tensor, true, "Waveform (Train clips augmented)"}},
         {{"gain_probability", "float", "0.5", "The chance a Train clip gets a gain. 0 = never", {}, "0-1",

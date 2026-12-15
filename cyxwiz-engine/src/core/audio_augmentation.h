@@ -56,6 +56,12 @@ struct AudioAugmentationSpec {
     }
 };
 
+// Why masks cannot run when no feature node is on the path (the model reads
+// the raw waveform): the Compile error's and the batcher's words.
+inline constexpr const char* kAudioMasksNeedFeaturesMessage =
+    "frequency and time masks are measured in bins and frames, and with no Spectrogram, Mel Spectrogram or MFCC "
+    "node the model reads the raw waveform: add one after the Data Loader, or set both mask probabilities to 0";
+
 // The most masks of each kind a clip takes. The node's parameters are read by
 // ReadAudioAugmentationNode (audio_features.h).
 inline constexpr int kMaxAudioMasks = 10;
