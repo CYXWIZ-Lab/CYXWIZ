@@ -295,15 +295,12 @@ void CheckDilationGroupsAndPools() {
     CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::MaxPool1D, "Big", {{"pool_size", "9"}}),
                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
                  "Big", "does not fit", "a pool longer than the sequence");
-    // Normalisation inside the section is refused by name (TOFIX251 251.10b
-    // decision): Batch Norm's and Layer Norm's statistics would take in each
-    // row's padding, which no masked statistics leave out yet.
-    for (const auto type : {gui::NodeType::BatchNorm, gui::NodeType::LayerNorm}) {
-        CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, type, "Norm"),
-                                Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
-                     "Norm", "only Conv1D, Max / Avg Pool 1D, activations and Dropout run on [L, C] sequences",
-                     "a normalisation inside the section");
-    }
+    // A Layer Norm inside the section is refused by name; a Batch Norm reads
+    // each row's real steps there (TOFIX251 251.10d; test_branch_graph_training).
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
+                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Norm", "only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences",
+                 "a Layer Norm inside the section");
 }
 
 cyxwiz::Tensor ReadFloat(const json& fixture) {

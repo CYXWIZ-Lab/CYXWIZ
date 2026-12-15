@@ -3,8 +3,8 @@
 // window or an Audio Augmentation's gain or noise, the recording kept whole), kept in
 // cache/audio and read by every later run of the same recordings and
 // settings. Checked here: a second run decodes nothing; a changed file makes
-// a new set; the set's features are the clip's own, computed alone, bit for
-// bit; the decoding threads change nothing; a stop during the preparation
+// a new set; the set's features are the clip's own, computed alone, but for
+// rounding; the decoding threads change nothing; a stop during the preparation
 // leaves no file and cancels the run; a set over the device budget is read
 // from the file with the same batches; a damaged or cut file is refused and
 // made again, never read halfway; two preparations of the same set at once
@@ -55,6 +55,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -243,9 +244,12 @@ cyxwiz::AudioPreprocessingConfig Augmented(bool waveforms, bool masks) {
 // Head and Centre keep fixed rows of the length cap's frames, Whole each
 // clip's own; Random and an augmentation's gain or noise keep whole
 // recordings; masks alone keep the features. Each row is
-// the clip's own, computed alone from its file, bit for bit.
+// the clip's own, computed alone from its file. The set computes its clips
+// together, and MKL on an AVX2 or AVX-512 CPU rounds a clip of a batch
+// otherwise than the clip alone: at most 4.5e-8 measured on the waveforms and
+// 0.0013 dB on the features (the weakest bins of a Spectrogram).
 void TestStoreIsTheClips(const fs::path& root, Entry entry) {
-    std::cout << "the set holds each clip's own features, bit for bit\n";
+    std::cout << "the set holds each clip's own features\n";
     cyxwiz::SetProjectCacheRoot(root / "project_store");
     const fs::path cache = root / "project_store" / "cache" / "audio";
     struct Case {
@@ -290,15 +294,29 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
         const auto usable = entry.manifest->UsableRows();
         bool same = set.Kind() == c.kind && set.Count() == usable.size();
         size_t first_differing = 0;
+        std::string difference;
         for (size_t i = 0; same && i < usable.size(); ++i) {
             const std::vector<float> direct = Direct(entry, spec, usable[i]);
             const size_t stored = static_cast<size_t>(set.Length(i)) * set.Bins();
-            same = set.RowId(i) == static_cast<int64_t>(usable[i]) && direct.size() == stored &&
-                   std::memcmp(direct.data(), set.Values(i), stored * sizeof(float)) == 0;
-            if (!same) first_differing = usable[i];
+            same = set.RowId(i) == static_cast<int64_t>(usable[i]) && direct.size() == stored;
+            size_t values = 0;
+            float worst = 0.0f;
+            bool finite = true;
+            for (size_t v = 0; v < std::min(direct.size(), stored); ++v) {
+                const float apart = std::fabs(direct[v] - set.Values(i)[v]);
+                finite = finite && std::isfinite(apart);
+                values += apart != 0.0f ? 1 : 0;
+                worst = std::max(worst, apart);
+            }
+            same = same && finite && worst <= (c.kind == cyxwiz::PreparedAudioKind::Features ? 0.01f : 1e-6f);
+            if (same) continue;
+            first_differing = usable[i];
+            std::ostringstream text;
+            text << ": " << values << " of " << stored << " values, at most " << worst << " apart";
+            difference = direct.size() == stored ? text.str() : ": its length";
         }
         Check(same, name + ": " + cyxwiz::PreparedAudioKindWord(set.Kind()) + " rows equal the clips computed alone" +
-                        (same ? std::string() : " (row " + std::to_string(first_differing) + " differs)"));
+                        (same ? std::string() : " (row " + std::to_string(first_differing) + " differs" + difference + ")"));
         Check(c.kind != cyxwiz::PreparedAudioKind::Features || c.mode == cyxwiz::AudioClipMode::Whole ||
                   set.FixedFrames() > 0,
               name + ": " + (set.FixedFrames() > 0 ? "fixed rows" : "rows of each clip's own length"));

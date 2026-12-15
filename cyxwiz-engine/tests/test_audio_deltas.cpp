@@ -78,7 +78,7 @@ void TestCompile() {
     Check(width({{"n_mfcc", "5"}}) == 5 && width({{"n_mfcc", "5"}, {"deltas", "none"}}) == 5,
           "no deltas: [frames, n_mfcc] as before");
     Check(width({{"n_mfcc", "5"}, {"deltas", "delta"}}) == 10, "delta: twice the values");
-    Check(width({{"n_mfcc", "13"}, {"deltas", "delta_delta"}}) == 39, "delta and delta-delta: 13 MFCCs give 39 values");
+    Check(width({{"n_mfcc", "13"}, {"n_mels", "26"}, {"deltas", "delta_delta"}}) == 39, "delta and delta-delta: 13 MFCCs give 39 values");
     Check(width({{"deltas", "delta_delta"}}, T::MelSpectrogram) == static_cast<int>(3 * kMels),
           "a Mel Spectrogram's bands with both: three times");
     Check(width({{"deltas", "delta"}}, T::Spectrogram) == 2 * 129, "a Spectrogram's 129 bins (n_fft 256) with deltas");

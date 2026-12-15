@@ -343,7 +343,7 @@ void TestWaveformCompile(const fs::path& root) {
         return text;
     };
     const Params two = {{"units", "2"}};
-    const Layers m5 = {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}}},
+    const Layers m5 = {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}, {"padding", "valid"}}},
                        {T::ReLU, {}},
                        {T::GlobalAvgPool, {}},
                        {T::Dense, two}};

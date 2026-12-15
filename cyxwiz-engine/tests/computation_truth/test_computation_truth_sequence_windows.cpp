@@ -586,7 +586,7 @@ int main(int, char** argv) {
         }
         ++sections;
     }
-    Check(sections == 2, "the fixture's section cases were read");
+    Check(sections == 5, "the fixture's section cases were read (" + std::to_string(sections) + ")");
     try {
         CheckFullLengthsAreNoLengths(layers);
         CheckLengthsAfterWindows();

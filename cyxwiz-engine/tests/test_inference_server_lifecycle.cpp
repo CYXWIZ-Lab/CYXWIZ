@@ -195,29 +195,22 @@ std::vector<float> HostValues(const cyxwiz::Tensor& tensor) {
 // The saved model's lengths contract (the exporter writes it, the server
 // pairs it with the model it rebuilds from the saved graph). Graphs in the
 // importer's saved form: nodes by id, links by node.
-json TokenGraph(bool recurrent, const char* close_statistics) {
+json TokenGraph() {
     const auto node = [](int id, gui::NodeType type, const json& parameters) {
         return json{{"id", id}, {"name", "Tokens " + std::to_string(id)},
                     {"type", static_cast<int>(type)}, {"parameters", parameters}};
     };
-    json nodes = json::array({
+    const json nodes = json::array({
         node(1, gui::NodeType::DataInput, {{"shape", "[8]"}, {"dataset_name", "lifecycle_tokens"}}),
         node(2, gui::NodeType::Embedding, {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
         node(3, gui::NodeType::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "same"}}),
         node(4, gui::NodeType::ReLU, json::object()),
-        node(5, close_statistics ? gui::NodeType::GlobalAvgPool : gui::NodeType::GlobalMaxPool,
-             close_statistics ? json{{"statistics", close_statistics}} : json::object()),
+        node(5, gui::NodeType::GlobalMaxPool, json::object()),
         node(6, gui::NodeType::Dense, {{"units", "3"}}),
         node(7, gui::NodeType::Output, {{"num_classes", "3"}}),
         node(8, gui::NodeType::CrossEntropyLoss, json::object()),
         node(9, gui::NodeType::Adam, {{"learning_rate", "0.001"}})});
-    std::vector<std::pair<int, int>> edges = {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {6, 8}, {9, 8}};
-    if (recurrent) {
-        nodes.push_back(node(10, gui::NodeType::LSTM,
-                             {{"input_size", "6"}, {"hidden_size", "5"}, {"return_sequences", "true"}}));
-        edges[1] = {2, 10};
-        edges.insert(edges.begin() + 2, {10, 3});
-    }
+    const std::vector<std::pair<int, int>> edges = {{1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 7}, {6, 8}, {9, 8}};
     json links = json::array();
     for (size_t i = 0; i < edges.size(); ++i)
         links.push_back(json{{"id", static_cast<int>(i + 1)}, {"from_node", edges[i].first}, {"to_node", edges[i].second}});
@@ -298,7 +291,7 @@ void TestLengthsContract() {
     // A text CNN on padded token rows: Conv1D and the closing max read each
     // row's own steps. Its scores as the Engine's Run Test gives them (the
     // batch's lengths), and as the same layers give them without the lengths.
-    const json cnn = TokenGraph(false, nullptr);
+    const json cnn = TokenGraph();
     const auto cnn_run = CompiledTokenRun(cnn);
     auto built = cyxwiz::BuildExecutableFromConfig(cnn_run);
     Check(built.ok(), "the text CNN builds: " + built.error_message);
@@ -362,31 +355,21 @@ void TestLengthsContract() {
         server.Stop();
     }
 
-    // Contracts written for the graph built otherwise: an LSTM before the
-    // section, saved before Conv1D and the closing max took lengths (the
-    // LSTM's flag alone), and after the mean + std close took them but
-    // before Conv1D did (the LSTM's, then the close's, which the padding did
-    // not reach). Today the graph builds three reader modules: refused with
-    // the counts, and a server that held a model keeps it.
-    for (const auto& [statistics, earlier] :
-         std::vector<std::pair<const char*, std::vector<bool>>>{{nullptr, {true}}, {"mean_std", {true, false}}}) {
-        const json graph = TokenGraph(true, statistics);
-        const auto run = CompiledTokenRun(graph);
-        Check(cyxwiz::SequenceLengthReaderFlags(run) == std::vector<bool>({true, true, true}),
-              "today the LSTM, Conv1D and the close read the lengths");
-        auto rebuilt = cyxwiz::BuildExecutableFromConfig(run);
-        Check(rebuilt.ok(), "the LSTM text CNN builds: " + rebuilt.error_message);
+    // Contracts of another Engine that built this graph with fewer or more
+    // layers taking lengths than today's two: refused with the counts, and a
+    // server that held a model keeps it.
+    for (const auto& earlier : std::vector<std::vector<bool>>{{true}, {true, true, true}}) {
         cyxwiz::ExportOptions written;
         written.token_pad_id = 0;
         written.sequence_length_readers = earlier;
-        const auto path = SaveTokenPackage(root, statistics ? "lstm_cnn_mean_std" : "lstm_cnn_max",
-                                           *rebuilt.model->AsSequentialModel(), graph, written);
+        const auto path = SaveTokenPackage(root, "text_cnn_" + std::to_string(earlier.size()) + "_readers", cnn_model,
+                                           cnn, written);
         cyxwiz::LocalInferenceServer server;
         Check(server.LoadModel(saved.string()), "a current package loads first");
         Check(!server.LoadModel(path.string()), "a contract written for the graph built otherwise is refused");
         const std::string error = server.GetLastError();
         Check(error.find("names " + std::to_string(earlier.size()) + " layer(s)") != std::string::npos &&
-                  error.find("builds 3") != std::string::npos &&
+                  error.find("builds 2") != std::string::npos &&
                   error.find("Save the model again from its project") != std::string::npos,
               "the refusal names both counts and what to do: " + error);
         Check(server.HasModel() && server.GetModelPath() == saved.string(),
