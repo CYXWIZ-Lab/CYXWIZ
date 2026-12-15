@@ -27,6 +27,7 @@
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
 #include "audio_features.h"
+#include "audio_clip_policy.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
@@ -47,6 +48,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -2138,6 +2140,77 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                 break;
         }
         if (!branched) return;
+    }
+}
+
+// Seconds of `samples` at `rate`, to the hundredth (the thousandth under 0.1 s);
+// `up`: rounded up, so a recording of the given seconds has the samples.
+std::string ClipSecondsText(int64_t samples, int rate, bool up) {
+    const double seconds = static_cast<double>(samples) / rate;
+    const double scale = seconds < 0.1 ? 1000.0 : 100.0;
+    const double shown = up ? std::ceil(seconds * scale - 1e-9) / scale : std::round(seconds * scale) / scale;
+    char text[32];
+    std::snprintf(text, sizeof(text), scale > 100.0 ? "%.3f s" : "%.2f s", shown);
+    return text;
+}
+
+// Whole clip mode with a Conv1D section on the clips (TOFIX251 251.10d audit
+// 1): each clip keeps its own steps through the section's windows, the shapes
+// take the longest recording, and the shortest must keep a step through every
+// window. A clip left with none pools to 0, and a batch of such clips alone (a
+// last batch, batch size 1, Local Debug) cannot run at all: refused on the
+// first layer that leaves the shortest recording no step. Its steps at the
+// section's input are its frames (a clip under the feature node's minimum is
+// padded to it, as the batches pad it) or its samples. Token rows keep their
+// rule (a row shorter than the windows pools to 0).
+void CheckShortestClipSteps(TrainingConfiguration& config, const SequenceConvSection& section) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio ||
+        config.audio_preprocessing.clip_mode != AudioClipMode::Whole || section.open_index != 0 || section.from_rows ||
+        section.close_index >= section.windows.size())
+        return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips || clips->shortest <= 0 || clips->sample_rate <= 0) return;
+    const AudioPreprocessingConfig& sound = config.audio_preprocessing;
+    const bool features = sound.has_feature_node;
+    const audio::AudioFeatureSpec spec = features ? AudioFeatureSpecOf(sound, clips->sample_rate) : audio::AudioFeatureSpec{};
+    const std::vector<SequenceWindow>& windows = section.windows[section.close_index];  // all of them, in order
+    // A recording's steps after the section's first `count` windows.
+    const auto steps_after = [&](int64_t samples, size_t count) {
+        size_t steps = features ? static_cast<size_t>(audio::FrameCount(spec, std::max(samples, MinimumClipSamples(spec))))
+                                : static_cast<size_t>(samples);
+        for (size_t w = 0; w < count && w < windows.size(); ++w) steps = SequenceLengthAfterWindow(steps, windows[w]);
+        return steps;
+    };
+    if (steps_after(clips->shortest, windows.size()) > 0) return;
+    size_t window = 0;
+    for (size_t i = section.open_index; i < section.close_index && i < config.layers.size(); ++i) {
+        const CompiledLayer& layer = config.layers[i];
+        if (!spatial::IsSequenceWindowLayer(layer.type)) continue;
+        const size_t before = steps_after(clips->shortest, window), after = steps_after(clips->shortest, window + 1);
+        ++window;
+        if (after > 0) continue;
+        // The fewest samples that keep a step through every window: steps
+        // grow with the samples, and the longest recording keeps some.
+        std::string remove;
+        if (steps_after(clips->samples, windows.size()) > 0) {
+            int64_t low = clips->shortest, high = clips->samples;  // low fails, high keeps a step
+            while (high - low > 1) {
+                const int64_t middle = low + (high - low) / 2;
+                (steps_after(middle, windows.size()) > 0 ? high : low) = middle;
+            }
+            remove = ", or take out the recordings under " + ClipSecondsText(high, clips->sample_rate, true);
+        }
+        const std::string word = AudioStepsWord(config);
+        const size_t input = steps_after(clips->shortest, 0);
+        AddIssue(config, IssueLevel::Error,
+                 "'" + layer.name + "' leaves the shortest recording no step: it is " +
+                     ClipSecondsText(clips->shortest, clips->sample_rate, false) + " (" + std::to_string(input) + " " +
+                     word + "), and with Whole clip on the Data Input each clip keeps its own " + word +
+                     " through the Conv1D section, so '" + layer.name + "' gets " + std::to_string(before) +
+                     (before == 1 ? " step" : " steps") + " of it, too few for its window. Use a smaller kernel, "
+                     "stride or pool, or padding 'same'" + remove,
+                 layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        return;
     }
 }
 
@@ -6832,6 +6905,7 @@ TrainingConfiguration GraphCompiler::Compile(
         } catch (const std::invalid_argument& error) {
             report_layer_rule(error.what());
         }
+        if (sequence_section) CheckShortestClipSteps(config, *sequence_section);
     }
     if (!config.HasErrors()) {
         // The volume section (TOFIX140 Group C): Conv3D runs on [D,H,W,C]

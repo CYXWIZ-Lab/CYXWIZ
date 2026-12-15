@@ -43,6 +43,17 @@ int64_t AudioSetClipSamples(const DataRegistry::AudioDatasetEntry& entry) {
     return longest;
 }
 
+int64_t AudioSetShortestSamples(const DataRegistry::AudioDatasetEntry& entry) {
+    if (!entry.manifest) return 0;
+    int64_t shortest = 0;
+    for (const auto& row : entry.manifest->rows) {
+        if (!row.Usable()) continue;
+        const int64_t samples = RecordingSamples(row, entry.target_sr);
+        if (samples > 0 && (shortest == 0 || samples < shortest)) shortest = samples;
+    }
+    return shortest;
+}
+
 size_t AudioClipsLongerThanCap(const DataRegistry::AudioDatasetEntry& entry) {
     if (!entry.manifest) return 0;
     const int64_t cap = AudioClipSamples(entry.target_sr, entry.max_duration);

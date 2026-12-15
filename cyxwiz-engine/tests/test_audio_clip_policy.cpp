@@ -411,6 +411,61 @@ void TestWaveformCompile(const fs::path& root) {
     cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_waveform");
 }
 
+// The shortest recording through a Conv1D section on whole clips (TOFIX251
+// 251.10d audit 1): the shapes take the longest recording, and each clip keeps
+// its own steps through the section's windows, so a model that leaves the
+// shortest no step is refused at Compile, on that layer, with the recording's
+// seconds and steps and the length to take out (a batch of such clips alone
+// threw in the middle of a run). The frames of a feature node count as its
+// frame rule gives them. Fail-first: both graphs compiled.
+void TestShortestClip(const fs::path& root) {
+    std::cout << "the shortest recording through a Conv1D section\n";
+    const Entry entry = WriteVaried(root / "shortest", AudioClipMode::Whole);  // 0.15 s to 0.5625 s
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_shortest", entry);
+    const auto error_on = [](const cyxwiz::TrainingConfiguration& config, const std::string& node) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == node &&
+                Has(issue.message, "leaves the shortest recording no step"))
+                return issue.message;
+        return std::string();
+    };
+    const Params two = {{"units", "2"}};
+    // 1200 samples -> 71 -> 17 -> 4 steps, and a kernel of 5; 1344 samples
+    // (0.168 s) keep one step.
+    const auto waveform = Compile(WaveformGraph(
+        "clip_shortest", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}, {"padding", "valid"}}},
+                          {T::MaxPool1D, {{"pool_size", "4"}}},
+                          {T::MaxPool1D, {{"pool_size", "4"}}},
+                          {T::Conv1D, {{"filters", "4"}, {"kernel_size", "5"}, {"padding", "valid"}}},
+                          {T::GlobalAvgPool, {}},
+                          {T::Dense, two}}));
+    const std::string on_conv = error_on(waveform, "Layer 4");
+    Check(!waveform.is_valid && Has(on_conv, "it is 0.15 s (1200 samples)") && Has(on_conv, "gets 4 steps") &&
+              Has(on_conv, "take out the recordings under 0.17 s"),
+          "a second Conv1D that leaves the shortest waveform no step is refused on it: " + on_conv + ErrorsOf(waveform));
+
+    // Mel frames: a kernel one longer than the shortest recording's frames.
+    const auto fitting = Compile(AudioGraph("clip_shortest", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "3"}}},
+                                                              {T::GlobalAvgPool, {}}, {T::Dense, two}}));
+    Check(fitting.is_valid, "a Conv1D the shortest recording fits compiles (" + ErrorsOf(fitting) + ")");
+    const auto spec = cyxwiz::AudioFeatureSpecOf(fitting.audio_preprocessing, kRate);
+    const int64_t frames = cyxwiz::audio::FrameCount(spec, 1200);
+    int64_t keeps = 1200;
+    while (cyxwiz::audio::FrameCount(spec, keeps) < frames + 1) ++keeps;
+    char under[32];
+    std::snprintf(under, sizeof(under), "%.2f s", std::ceil(static_cast<double>(keeps) * 100.0 / kRate) / 100.0);
+    const auto mel = Compile(AudioGraph(
+        "clip_shortest", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", std::to_string(frames + 1)}, {"padding", "valid"}}},
+                          {T::GlobalAvgPool, {}},
+                          {T::Dense, two}}));
+    const std::string on_mel = error_on(mel, "Layer 1");
+    Check(frames > 1 && !mel.is_valid && Has(on_mel, "(" + std::to_string(frames) + " frames)") &&
+              Has(on_mel, "take out the recordings under " + std::string(under)),
+          "a Conv1D longer than the shortest recording's " + std::to_string(frames) + " frames is refused on it: " +
+              on_mel + ErrorsOf(mel));
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("clip_shortest");
+}
+
 // Head clips of the raw waveform (TOFIX251 251.10d): every clip is the cap's
 // samples (a shorter recording padded with silence, as the Data Input says),
 // so the model's input is [cap, 1] whatever the longest recording, and no
@@ -675,6 +730,7 @@ int main() {
         TestWholePooling(root);
         TestWaveformCompile(root);
         TestHeadWaveform(root);
+        TestShortestClip(root);
         TestWholeConvSection(root);
         TestWholeTrains(root);
         TestRecordedByName();

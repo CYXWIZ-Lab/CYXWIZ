@@ -65,11 +65,13 @@ struct GraphImageQualityResult {
 };
 
 // The clips of an audio dataset, as training reads them: every one `samples`
-// samples at `sample_rate`.
+// samples at `sample_rate`; in Whole clip mode each its own length, from
+// `shortest` to `samples`.
 struct GraphAudioClips {
     int sample_rate = 0;
     int64_t samples = 0;  // the length cap, or in Whole clip mode the longest recording
     AudioClipMode clip_mode = AudioClipMode::Head;
+    int64_t shortest = 0;  // the shortest usable recording (0: not known)
 };
 
 struct GraphDatasetCatalog {

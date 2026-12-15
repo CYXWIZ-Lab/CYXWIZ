@@ -181,8 +181,13 @@ and the first layers decide what that means:
 
 After a stride, a pool or `valid` padding, a clip's own frames are
 `floor((frames + 2 x padding - dilation x (kernel - 1) - 1) / stride) + 1`, as
-PyTorch counts them. A clip so short that none are left keeps none through
-the later windows, and gives zeros at the global pool, with no gradient.
+PyTorch counts them. Compile checks this for the shortest recording of the
+set: a Conv1D or pool that leaves it no frame (or sample) is refused, naming
+the layer, the recording's seconds and frames, and the length under which
+recordings would have to go. Use a smaller kernel, stride or pool, padding
+`same`, or take those recordings out of the set (a batch of only such clips
+could not run). A clip shorter than the feature node needs for one frame
+counts as that minimum, since the batches pad it with zeros to it.
 
 Code export does not compute audio features, deltas included: the exported
 model reads them, as many values a frame as the feature node gives (an LSTM,
@@ -465,6 +470,12 @@ belong to the model](#the-features-belong-to-the-model).
 **"needs every clip to have the same number of frames, and Whole clip..."**:
 the first layer after the features cannot read clips of different lengths.
 See [Cut or keep the clips](#cut-or-keep-the-clips).
+
+**"... leaves the shortest recording no step"**: with **Whole clip**, the
+named Conv1D or pool gets too few frames (or samples) of the set's shortest
+recording for its window. Make its kernel, stride or pool smaller, use
+padding `same`, or take out the recordings shorter than the length the
+message gives. See [Cut or keep the clips](#cut-or-keep-the-clips).
 
 **"Per bin is for audio"**: the graph's data is not audio. **"Per bin scales
 each feature row ..."**: the graph has no feature node, so the model reads

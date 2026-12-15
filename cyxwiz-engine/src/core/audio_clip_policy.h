@@ -42,6 +42,11 @@ int64_t RecordingSamples(const AudioManifestRow& row, int rate);
 // longest clip.
 int64_t AudioSetClipSamples(const DataRegistry::AudioDatasetEntry& entry);
 
+// The shortest usable recording of a set, in samples at its rate (0 when none
+// is known). In Whole mode it is the shortest clip a batch can hold: the
+// compiler checks that the model leaves it a step.
+int64_t AudioSetShortestSamples(const DataRegistry::AudioDatasetEntry& entry);
+
 // Usable recordings longer than the length cap (Head, Centre and Random cut
 // them).
 size_t AudioClipsLongerThanCap(const DataRegistry::AudioDatasetEntry& entry);
