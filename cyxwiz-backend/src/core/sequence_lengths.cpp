@@ -95,7 +95,8 @@ std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_p
             const int span = static_cast<int>(window.dilation * (window.kernel - 1) + 1);
             // Non-negative before the division, so it truncates as floor does.
             const af::array spare = length + static_cast<int>(2 * window.padding) - span;
-            length = af::select(spare >= 0, spare / static_cast<int>(window.stride) + 1, 0).as(s32);
+            const af::array fits = (spare / static_cast<int>(window.stride) + 1).as(s32);
+            length = af::select(spare >= 0, fits, af::constant(0, fits.dims(), s32));
         }
         length.eval();
         return std::make_shared<const SequenceLengths>(Tensor::FromSemanticArray(length, {lengths->Batch()}),
