@@ -140,8 +140,8 @@ and the first layers decide what that means:
 
 After a stride, a pool or `valid` padding, a clip's own frames are
 `floor((frames + 2 x padding - dilation x (kernel - 1) - 1) / stride) + 1`, as
-PyTorch counts them. A clip so short that none are left gives zeros at the
-global pool, with no gradient.
+PyTorch counts them. A clip so short that none are left keeps none through
+the later windows, and gives zeros at the global pool, with no gradient.
 
 Code export does not compute audio features. The exported model of a Whole
 clip run takes each clip's frames as `forward(x, lengths=None)` and gives them

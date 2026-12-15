@@ -319,8 +319,9 @@ bool IsSequenceSectionWindow(NodeType type) { return spatial::IsSequenceWindowLa
 // run carries the lengths: the padding after them is filled before a window
 // reads it (0 for Conv1D and Avg Pool 1D, as a row alone is zero-padded;
 // -inf for Max Pool 1D, never the maximum), and after the window the row's
-// steps are floor((L + 2p - d(k - 1) - 1) / s) + 1 and the ones after them 0,
-// as the Engine's Conv1D and pools compute them.
+// steps are floor((L + 2p - d(k - 1) - 1) / s) + 1 (a row with none keeps
+// none) and the ones after them 0, as the Engine's Conv1D and pools compute
+// them (SequenceLengthAfterWindow).
 std::string SequenceStepsMask() {
     return "torch.arange(x.size(2), device=x.device)[None, None, :] >= conv_lengths.to(x.device)[:, None, None]";
 }
@@ -333,9 +334,9 @@ std::string SequenceWindowLines(const MLNode& node, const std::string& call, boo
     return "        x = x.masked_fill(" + SequenceStepsMask() + ", " + fill +
            ")  # the padding after each row's own steps\n"
            "        x = " + call + "\n"
-           "        conv_lengths = (torch.div(conv_lengths " + (shift < 0 ? "- " : "+ ") +
+           "        conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths " + (shift < 0 ? "- " : "+ ") +
            std::to_string(shift < 0 ? -shift : shift) + ", " + std::to_string(g.stride) +
-           ", rounding_mode='floor') + 1).clamp(min=0)  # each row's own steps after it\n"
+           ", rounding_mode='floor') + 1).clamp(min=0), 0)  # each row's own steps after it (none stays none)\n"
            "        x = x.masked_fill(" + SequenceStepsMask() + ", 0.0)\n";
 }
 

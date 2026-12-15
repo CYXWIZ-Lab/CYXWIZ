@@ -33,7 +33,12 @@ Section cases: Conv1D (dilation 2) -> ReLU -> MaxPool1D 2 -> Conv1D (groups
 std, or max) over each row's own steps; each row alone through torch, a row
 with no step left after the windows pooling to 0 (std sqrt(1e-5)), as the
 Engine's masked pool. The weights and the outputs' and parameters'
-gradients are stored.
+gradients are stored. Three more sections (their layers stored with the case)
+empty a row in their first Conv1D (no padding, kernel 5) and then pad it:
+Max Pool 1D 2 with padding 1, Avg Pool 1D 2 with padding 1, a Conv1D padded
+above "same" (padding 2, kernel 3). torch's formula would give the empty row
+steps back there (2p >= the window's span); a row with no step has none, so
+it pools to 0 with no gradient, as the row alone (it has no step to run).
 
 Layouts as the Engine holds them: x and outputs [L, C, N] (torch's
 [N, C, L].permute(2, 1, 0)); weights [F, C / groups, k], torch's own order;
@@ -172,14 +177,16 @@ def close_pool(x, statistic):
     return torch.cat([mean, torch.sqrt(x.var(dim=2, unbiased=False) + EPS)], dim=1)
 
 
-def make_section_case(name, statistic, n, c, length, lengths, seed):
+def make_section_case(name, statistic, n, c, length, lengths, seed, layers=None):
+    own_layers = layers is not None
+    layers = SECTION if layers is None else layers
     torch.manual_seed(seed)
     x = torch.randn(n, c, length, dtype=torch.float64)
     for b, own in enumerate(lengths):
         x[b, :, own:] = PAD
     channels = c
     params = []
-    for kind, geometry in SECTION:
+    for kind, geometry in layers:
         if kind != "Conv1D":
             continue
         weight = (torch.randn(geometry["filters"], channels // geometry["groups"], geometry["kernel_size"],
@@ -195,7 +202,7 @@ def make_section_case(name, statistic, n, c, length, lengths, seed):
     for b, own in enumerate(lengths):
         row = x[b:b + 1, :, :own].clone().requires_grad_(True)
         h, steps, conv_at = row, own, 0
-        for kind, geometry in SECTION:
+        for kind, geometry in layers:
             if kind == "ReLU":
                 h = torch.relu(h)
                 continue
@@ -220,8 +227,8 @@ def make_section_case(name, statistic, n, c, length, lengths, seed):
         if pooled.requires_grad:
             pooled.backward(upstream[b:b + 1])
             dx[b, :, :own] = row.grad[0]
-    names = ["conv1", "conv2"]
-    return {
+    names = [f"conv{i + 1}" for i in range(len(params))]
+    case = {
         "name": name, "statistic": statistic, "epsilon": EPS, "lengths": lengths,
         "input": lcn(x), "output": tensor_json(y), "grad_output": tensor_json(upstream), "grad_input": lcn(dx),
         "parameters": {f"{names[i]}.{key}": tensor_json(t)
@@ -229,6 +236,9 @@ def make_section_case(name, statistic, n, c, length, lengths, seed):
         "parameter_gradients": {f"{names[i]}.{key}": tensor_json(t.grad if t.grad is not None else torch.zeros_like(t))
                                 for i, (w, bb) in enumerate(params) for key, t in (("weights", w), ("bias", bb))},
     }
+    if own_layers:
+        case["layers"] = [{"layer": kind, "geometry": g} for kind, g in layers]
+    return case
 
 
 def main():
@@ -276,6 +286,17 @@ def main():
     cases.append(make_window_case("avg_k4_s3_p2_padded", "AvgPool1D", pool(4, 3, 2), 2, 2, 12, 45, [12, 3]))
     sections = [make_section_case("section_mean_std", "mean_std", 4, 3, 24, [24, 15, 7, 1], 51),
                 make_section_case("section_max", "max", 3, 3, 20, [20, 9, 4], 52)]
+    # A row emptied by the first window, then a window whose padding alone
+    # would give it steps back: it keeps none.
+    emptied = ("Conv1D", conv(4, 5, 1, 0, 1, 1))
+    sections += [
+        make_section_case("emptied_then_max_pool_p1", "max", 3, 2, 12, [12, 3, 8], 53,
+                          [emptied, ("MaxPool1D", pool(2, 2, 1))]),
+        make_section_case("emptied_then_avg_pool_p1", "mean_std", 3, 2, 12, [12, 4, 9], 54,
+                          [emptied, ("AvgPool1D", pool(2, 2, 1))]),
+        make_section_case("emptied_then_padded_conv", "mean_std", 3, 2, 12, [11, 2, 12], 55,
+                          [emptied, ("ReLU", {}), ("Conv1D", conv(3, 3, 1, 2, 1, 1))]),
+    ]
     OUT.write_text(json.dumps({"schema_version": 1, "torch_version": torch.__version__, "cases": cases,
                                "section": {"layers": [{"layer": kind, "geometry": g} for kind, g in SECTION],
                                            "cases": sections}}))

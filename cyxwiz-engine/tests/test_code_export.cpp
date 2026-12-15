@@ -600,12 +600,12 @@ void CheckConv1DSection() {
     Check(Contains(masked, "conv_lengths = lengths  # each row's own steps") &&
               Contains(masked, "x = x.masked_fill(" + steps_mask + ", 0.0)  # the padding after each row's own steps") &&
               Contains(masked, "x = x.masked_fill(" + steps_mask + ", float('-inf'))  # the padding after each row's own steps") &&
-              Contains(masked, "conv_lengths = (torch.div(conv_lengths - 1, 1, rounding_mode='floor') + 1).clamp(min=0)") &&
-              Contains(masked, "conv_lengths = (torch.div(conv_lengths - 2, 2, rounding_mode='floor') + 1).clamp(min=0)") &&
+              Contains(masked, "conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths - 1, 1, rounding_mode='floor') + 1).clamp(min=0), 0)") &&
+              Contains(masked, "conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths - 2, 2, rounding_mode='floor') + 1).clamp(min=0), 0)") &&
               Contains(masked, "valid = (torch.arange(x.size(1), device=x.device)[None, :] < conv_lengths.to(x.device)[:, None])[..., None]") &&
               Contains(masked, "x = torch.where(valid, x, 0.0).sum(dim=1) / count"),
           "padded token rows: each window reads each row's own steps (0, or -inf before a max), the lengths follow "
-          "torch's rule, the close pools each row's own steps");
+          "torch's rule (a row with none keeps none), the close pools each row's own steps");
 
     Graph rows;
     const int data = rows.Add(gui::NodeType::DataInput, "Rows", {{"shape", "[12]"}});

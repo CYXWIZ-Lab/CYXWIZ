@@ -68,7 +68,8 @@ struct SequenceWindow {
 // The steps a window gives from `length` steps, as torch.nn.Conv1d /
 // MaxPool1d / AvgPool1d (ceil_mode False):
 // floor((length + 2 padding - dilation (kernel - 1) - 1) / stride) + 1, and 0
-// when the window does not fit. Throws std::invalid_argument for a kernel,
+// when the window does not fit. A length of 0 stays 0 (a row with no step left
+// gets none back from a later window's padding). Throws std::invalid_argument for a kernel,
 // stride or dilation of 0.
 CYXWIZ_API size_t SequenceLengthAfterWindow(size_t length, const SequenceWindow& window);
 

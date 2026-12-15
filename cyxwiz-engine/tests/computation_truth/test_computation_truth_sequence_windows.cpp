@@ -19,6 +19,10 @@
 //   (groups 2, stride 2) -> Avg Pool 1D -> the closing mean + std or max over
 //   each row's own steps, against each row alone through torch (a row with no
 //   step left pooling to 0), with the weights' gradients.
+// - three sections that empty a row in their first Conv1D and then pad it (Max
+//   / Avg Pool 1D 2 with padding 1, a Conv1D padded above "same"): the row
+//   keeps no step, so it pools to 0, finite, with no gradient (torch's
+//   formula alone would give it steps back: -inf, or the bias, at the close);
 //
 // Engine against itself: whatever the padding holds (0, NaN, +-Inf, +-1e30)
 // the section gives the same bits and the padding a gradient of exactly 0;
@@ -458,6 +462,15 @@ void CheckLengthsAfterWindows() {
               cyxwiz::SequenceLengthAfterWindow(4, {5, 1, 0, 2}) == 0 && cyxwiz::SequenceLengthAfterWindow(9, {4, 1, 2, 1}) == 10 &&
               cyxwiz::SequenceLengthAfterWindow(12, {4, 3, 2, 1}) == 5,
           "the length rule gives torch's output lengths");
+    // A row with no step keeps none, though a later window's padding alone
+    // would fit (2p >= span): by hand, rows of 12, 3 and 8 steps through a
+    // Conv1D k5 and a Max Pool 1D 2 with padding 1 have 8 then 5, 0 then 0,
+    // 4 then 3 steps (torch's formula alone gives the empty row 1 step).
+    const auto emptied = cyxwiz::SequenceLengthsAfterWindows(Lengths({12, 3, 8}, 12), {{5, 1, 0, 1}, {2, 2, 1, 1}});
+    const int32_t* kept = emptied->Lengths().ReadData<int32_t>();
+    Check(cyxwiz::SequenceLengthAfterWindow(0, {2, 2, 1, 1}) == 0 && cyxwiz::SequenceLengthAfterWindow(0, {3, 1, 2, 1}) == 0 &&
+              kept[0] == 5 && kept[1] == 0 && kept[2] == 3 && emptied->MaxLength() == 5,
+          "a row with no step left gets none back from a later window's padding (host and device)");
     bool refused = false;
     try {
         (void)cyxwiz::SequenceLengthsAfterWindows(Lengths({4, 2}, 4), {{5, 1, 0, 2}});
@@ -567,7 +580,7 @@ int main(int, char** argv) {
     size_t sections = 0;
     for (const auto& c : fixture.at("section").at("cases")) {
         try {
-            CheckSectionCase(layers, c);
+            CheckSectionCase(c.contains("layers") ? c.at("layers") : layers, c);
         } catch (const std::exception& error) {
             Check(false, c.at("name").get<std::string>() + ": " + error.what());
         }

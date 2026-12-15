@@ -73,9 +73,17 @@ const Tensor& SequenceLengths::ReverseIndex() const {
     return reverse_index_;
 }
 
+// A row with no step has none after any window: torch's formula alone would
+// give an empty row steps back when 2p >= span (a pool with padding k / 2 and
+// an even k, a Conv1D padded above "same"), steps it never had (a max pool's
+// -inf, a Conv1D's bias). For a row of length >= 1 the formula is torch's own:
+// a max / avg pool window below the new length always has a real tap (its
+// padding is at most k / 2 < k), and a Conv1D window of padding only gives
+// what torch gives the row alone (the bias).
 size_t SequenceLengthAfterWindow(size_t length, const SequenceWindow& window) {
     if (window.kernel == 0 || window.stride == 0 || window.dilation == 0)
         throw std::invalid_argument("a sequence window needs a kernel, stride and dilation above 0");
+    if (length == 0) return 0;
     const size_t span = window.dilation * (window.kernel - 1) + 1;
     const size_t padded = length + 2 * window.padding;
     return padded < span ? 0 : (padded - span) / window.stride + 1;
@@ -96,7 +104,8 @@ std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(std::shared_p
             // Non-negative before the division, so it truncates as floor does.
             const af::array spare = length + static_cast<int>(2 * window.padding) - span;
             const af::array fits = (spare / static_cast<int>(window.stride) + 1).as(s32);
-            length = af::select(spare >= 0, fits, af::constant(0, fits.dims(), s32));
+            // A row with no step keeps none (SequenceLengthAfterWindow).
+            length = af::select(length > 0 && spare >= 0, fits, af::constant(0, fits.dims(), s32));
         }
         length.eval();
         return std::make_shared<const SequenceLengths>(Tensor::FromSemanticArray(length, {lengths->Batch()}),

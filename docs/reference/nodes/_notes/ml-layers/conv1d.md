@@ -63,7 +63,8 @@ own steps only: the padding after a row is read as 0 (as `-inf` by Max Pool
 reaches a real output, and a row gives the same output in any batch. Each
 layer knows its rows' steps from their lengths through the windows before
 it, `floor((length + 2p - dilation x (kernel_size - 1) - 1) / stride) + 1`
-(at least 0), and the global pool that ends the section pools each row's own
+(at least 0; a row with no step left gets none back from a later window's
+padding), and the global pool that ends the section pools each row's own
 steps. Without lengths every step is read, as before.
 
 The PyTorch export writes the same: `masked_fill` before each window, the
