@@ -89,6 +89,13 @@ flushes and closes successfully does it replace the destination. An interruption
 leaves the previous file in place. The node's weight checksum is a placeholder,
 so these checks establish stream completeness only.
 
+For a `.cyxmodel` export, the Engine reads named Float32 parameters from the
+completed raw download and packs them into an uncompressed CYXW v3 archive.
+The raw Server Node file has a different layout from the archive. Its byte
+order and native size field must match the Engine host. A raw file saved with
+the panel's `.pt` suffix still uses the node's format. To reopen an exported
+model in CyxWiz, choose **CyxModel (.cyxmodel)**.
+
 Dataset files travel on the training stream: the node asks with
 `DatasetFileRequest` (dataset name, byte offset to resume from) and the
 Engine answers with ordered `DatasetFileChunk` messages carrying the whole

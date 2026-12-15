@@ -1,4 +1,5 @@
 #include "weight_download.h"
+#include "remote_model_weights.h"
 
 #include "../core/atomic_json_file.h"
 
@@ -45,7 +46,20 @@ public:
         }
     }
 
-    bool Create(const fs::path& parent, std::string& error) {
+    bool Create(fs::path parent, std::string& error) {
+#ifdef _WIN32
+        // The package writer stages a second file below this directory. Even
+        // an ordinary destination can put that internal path past MAX_PATH.
+        // Only extend our absolute staging paths, never the user's filename.
+        parent.make_preferred();
+        const auto& path = parent.native();
+        if (!path.starts_with(LR"(\\?\)") && !path.starts_with(LR"(\\.\)")) {
+            if (path.starts_with(LR"(\\)"))
+                parent = LR"(\\?\UNC\)" + path.substr(2);
+            else
+                parent = LR"(\\?\)" + path;
+        }
+#endif
         static std::atomic<uint64_t> sequence{0};
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         for (int attempt = 0; attempt < 32; ++attempt) {
@@ -149,10 +163,27 @@ bool ReceiveWeightDownload(Reader& reader, grpc::ClientContext& context,
     return error.empty();
 }
 
+WeightDownload::WeightDownload(
+    std::unique_ptr<cyxwiz::protocol::JobExecutionService::StubInterface> stub)
+    : stub_(std::move(stub)) {}
+
+bool WeightDownload::Save(const std::string& job_id, const std::string& output_path,
+                          const RemoteModelExport* package, std::string& error) {
+    auto stub = std::move(stub_);  // Each gRPC context serves a single request.
+    if (!stub) {
+        error = "No connection for weight download";
+        return false;
+    }
+    return DownloadWeightsToFile(*stub, context_, job_id, output_path, 0, 1024 * 1024,
+                                 error, package, [this] { return !retired_.exchange(true); });
+}
+
 bool DownloadWeightsToFile(
     cyxwiz::protocol::JobExecutionService::StubInterface& stub,
     grpc::ClientContext& context, const std::string& job_id,
-    const fs::path& output_path, size_t offset, size_t chunk_size, std::string& error) {
+    const fs::path& output_path, size_t offset, size_t chunk_size,
+    std::string& error, const RemoteModelExport* package,
+    const std::function<bool()>& begin_publish) {
     error.clear();
     // The current server labels chunks from the requested offset but reads at zero.
     if (offset != 0) {
@@ -193,6 +224,22 @@ bool DownloadWeightsToFile(
     if (!received) return false;
     if (output.fail()) {
         error = "Failed to close downloaded weights";
+        return false;
+    }
+    if (package) {
+        // The decoder closes the raw input before the archive writer atomically
+        // replaces it. Both formats now share the final publication decision.
+        if (!ExportRemoteModel(staging.Payload(), staging.Payload().string(), job_id, *package, error))
+            return false;
+        const auto status = fs::symlink_status(destination, ec);
+        if ((ec && ec != std::errc::no_such_file_or_directory) ||
+            fs::is_directory(status) || fs::is_symlink(status)) {
+            error = "Cannot publish a model archive to this destination. Choose a regular file.";
+            return false;
+        }
+    }
+    if (begin_publish && !begin_publish()) {
+        error = "Weight download cancelled before publication";
         return false;
     }
     if (!cyxwiz::ReplaceFileAtomically(staging.Payload(), destination)) {

@@ -827,6 +827,7 @@ set(ENGINE_SOURCES
     src/network/job_manager.cpp
     src/network/p2p_client.cpp
     src/network/weight_download.cpp
+    src/network/remote_model_weights.cpp
     src/network/dataset_file_server.cpp
     src/network/cloud_job_datasets.cpp
     src/network/reservation_client.cpp
@@ -1104,6 +1105,7 @@ set(ENGINE_HEADERS
     src/network/job_manager.h
     src/network/p2p_client.h
     src/network/weight_download.h
+    src/network/remote_model_weights.h
     src/network/reservation_client.h
     src/network/datastream_client.h
     src/core/cloud_data_registry.h
@@ -4765,6 +4767,16 @@ endif()
 set_target_properties(test_weight_download PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME weight_download COMMAND test_weight_download)
 set_tests_properties(weight_download PROPERTIES TIMEOUT 30)
+
+add_executable(test_remote_model_weights tests/test_remote_model_weights.cpp)
+target_link_libraries(test_remote_model_weights PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_remote_model_weights PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(WIN32)
+    target_compile_definitions(test_remote_model_weights PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_remote_model_weights PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME remote_model_weights COMMAND test_remote_model_weights)
+set_tests_properties(remote_model_weights PROPERTIES TIMEOUT 30)
 
 # ===== Test: jobs on the active model take turns (Explain, Feature Importance, generation) =====
 add_executable(test_active_model_use

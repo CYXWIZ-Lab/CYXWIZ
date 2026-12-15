@@ -14,6 +14,7 @@
 
 namespace network {
 class DataStreamClient;
+class WeightDownload;
 }
 
 namespace network {
@@ -150,6 +151,7 @@ public:
     void SetWaitingForNewJob(bool waiting) { waiting_for_new_job_ = waiting; }
 
     // Weights download
+    std::shared_ptr<WeightDownload> PrepareWeightDownload();
     bool DownloadWeights(const std::string& job_id,
                         const std::string& output_path,
                         size_t chunk_size = 1024 * 1024);  // Default 1MB chunks

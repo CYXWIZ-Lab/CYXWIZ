@@ -640,6 +640,14 @@ void P2PClient::HandleDatasetFileRequest(const cyxwiz::protocol::DatasetFileRequ
     if (!sent) spdlog::error("P2PClient: sending dataset '{}' to the node failed", request.dataset_name());
 }
 
+std::shared_ptr<WeightDownload> P2PClient::PrepareWeightDownload() {
+    if (!connected_ || !channel_) return {};
+    auto download = std::make_shared<WeightDownload>(
+        cyxwiz::protocol::JobExecutionService::NewStub(channel_));
+    AddAuthMetadata(download->context_);
+    return download;
+}
+
 bool P2PClient::DownloadWeights(const std::string& job_id,
                                 const std::string& output_path,
                                 size_t chunk_size) {

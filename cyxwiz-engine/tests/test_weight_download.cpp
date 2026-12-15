@@ -1,5 +1,7 @@
 // TOFIX254 B20. Exercise stream failures and real file publication without sockets.
 #include "network/weight_download.h"
+#include "network/remote_model_weights.h"
+#include "core/formats/cyxmodel_archive.h"
 #include "core/user_folders.h"
 
 #include <grpcpp/grpcpp.h>
@@ -154,6 +156,23 @@ public:
     grpc::Status DownloadWeights(grpc::ServerContext*, const cyxwiz::protocol::DownloadRequest* request,
                                  grpc::ServerWriter<Chunk>* writer) override {
         ++calls;
+        if (request->job_id() == "package" || request->job_id() == "malformed") {
+            // One named Float32 scalar in the native Server Node layout.
+            std::string bytes = "CYXW";
+            const auto append = [&](auto v) {
+                bytes.append(reinterpret_cast<const char*>(&v), sizeof(v));
+            };
+            append(uint32_t{1});
+            append(uint32_t{1});
+            bytes += 'w';
+            append(uint32_t{0});
+            append(sizeof(float));
+            append(0.75f);
+            if (request->job_id() == "malformed") bytes.pop_back();
+            if (!writer->Write(Part(0, static_cast<int64_t>(bytes.size()), bytes, true)))
+                return grpc::Status::CANCELLED;
+            return grpc::Status::OK;
+        }
         if (request->offset() != 0 || request->chunk_size() != 2)
             return {grpc::StatusCode::INVALID_ARGUMENT, "unexpected request"};
         const auto& job = request->job_id();
@@ -223,6 +242,54 @@ void CheckPublication() {
     fetch("binary", blocked, false);
     fetch("empty", target, true);
     Check(Contents(target).empty(), "explicit zero-size final replaces existing weights");
+
+    const auto request = [&] {
+        return network::WeightDownload(Service::NewStub(server->InProcessChannel(grpc::ChannelArguments{})));
+    };
+    network::RemoteModelExport package;
+    std::string error;
+    const bool published_package = request().Save("package", target.string(), &package, error);
+    Check(published_package, "publish a package from staged RPC bytes to " + target.string() + ": " + error);
+    Check(cyxwiz::formats::CyxModelArchive::IsV3(target), "published file is a v3 archive");
+#ifdef _WIN32
+    // Keep the requested path ordinary while taking the nested archive staging
+    // directory past Windows' traditional path limit, even from a short TEMP.
+    const auto deep = dir.native().size() < 190
+        ? dir / std::string(190 - dir.native().size(), 'x') : dir;
+    if (deep != dir) Check(fs::create_directory(deep), "create a deep destination");
+    const auto nested = deep / "deep.cyxmodel";
+    const bool deep_saved = request().Save("package", nested.string(), &package, error);
+    Check(deep_saved, "export with deep staging path: " + error);
+    Check(cyxwiz::formats::CyxModelArchive::IsV3(nested) && fs::remove(nested),
+          "reopen and remove the deeply staged package");
+    if (deep != dir) Check(fs::remove(deep), "deep staging folder was cleaned up");
+#endif
+    const auto saved = Contents(target);
+    Check(!request().Save("malformed", target.string(), &package, error) && !error.empty() &&
+              Contents(target) == saved, "a complete stream with invalid tensor data preserves the archive");
+    auto cancelled = request();
+    cancelled.Cancel();
+    Check(!cancelled.Save("package", target.string(), &package, error) && Contents(target) == saved,
+          "cancelled request cannot publish weights");
+    // Retire after both the RPC and archive writer succeeded.
+    { std::ofstream(target, std::ios::binary) << "previous"; }
+    bool staged_archive = false;
+    grpc::ClientContext late_cancel;
+    late_cancel.set_deadline(std::chrono::system_clock::now() + 5s);
+    const bool published = network::DownloadWeightsToFile(
+        *stub, late_cancel, "package", target, 0, 1024 * 1024, error, &package, [&] {
+            for (const auto& entry : fs::directory_iterator(dir)) {
+                if (entry.path() == blocked || !entry.is_directory()) continue;
+                for (const auto& file : fs::directory_iterator(entry.path())) {
+                    if (cyxwiz::formats::CyxModelArchive::IsV3(file.path())) staged_archive = true;
+                }
+            }
+            return false;
+        });
+    Check(staged_archive && !published && !error.empty() && Contents(target) == "previous",
+          "late cancellation preserves the previous destination even after packaging");
+    for (const auto& entry : fs::directory_iterator(dir))
+        Check(entry.path() == target || entry.path() == blocked, "all package staging entries retired");
 
     server->Shutdown();
     Check(fs::remove(target) && fs::remove(blocked) && fs::remove(dir), "clean fixture directory");
