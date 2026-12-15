@@ -978,6 +978,11 @@ ExportResult ModelExporter::WriteCyxModel(
             manifest.sequence_tag_vocabulary_path =
                 manifest.has_sequence_tag_vocabulary ? "sequence/tag_vocab.txt" : "";
         }
+        // The lengths contract (TrainingExportMetadata): the pad id of the
+        // token rows and, per module that can take lengths, whether it reads
+        // them; the server pairs it with the model it rebuilds.
+        manifest.token_pad_id = resolved_options.token_pad_id;
+        manifest.sequence_length_readers = resolved_options.sequence_length_readers;
         if (manifest.has_tree_model_artifact) {
             manifest.tree_model_artifact_path = "tree/model.json";
         }
