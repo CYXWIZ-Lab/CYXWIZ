@@ -130,7 +130,9 @@ Tensor MaxPool1DLayer::Forward(const Tensor& input) {
                               best, 0.0f);
         }
         taps = taps.as(s32);
-        EvalArrays(best, taps);
+        // One at a time: arrays evaluated together must have one type.
+        best.eval();
+        taps.eval();
         taps_ = Tensor::FromSemanticArray(taps, {static_cast<size_t>(g.out_steps), static_cast<size_t>(g.channels),
                                                  static_cast<size_t>(g.batch)});
         Tensor result = Tensor::FromSemanticArray(

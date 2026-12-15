@@ -348,7 +348,8 @@ Tensor SequenceBatchNormLayer::Backward(const Tensor& grad_output) {
         af::array dx32 = dx.as(f32);
         af::array grad_gamma = af::flat(sum_dy_normalized).as(f32);
         af::array grad_beta = af::flat(sum_dy).as(f32);
-        EvalArrays(dx32, grad_gamma, grad_beta);
+        dx32.eval();  // apart: arrays evaluated together must have one shape
+        EvalArrays(grad_gamma, grad_beta);
         grad_gamma_ = Tensor::FromSemanticArray(grad_gamma, channel_shape);
         grad_beta_ = Tensor::FromSemanticArray(grad_beta, channel_shape);
         return Tensor::FromSemanticArray(dx32, shape);
