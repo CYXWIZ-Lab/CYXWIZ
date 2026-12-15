@@ -313,7 +313,10 @@ void CheckWidthsAndNoModel() {
              {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"n_mels", "40"}}, "13", "MFCC: its coefficients"},
              {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}}, "64", "Mel Spectrogram: its bands"},
              {gui::NodeType::Spectrogram, {{"n_fft", "256"}}, "129", "Spectrogram: n_fft / 2 + 1 bins"},
-             {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"}}) {
+             {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"},
+             {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"deltas", "delta_delta"}}, "39",
+              "MFCC with deltas and delta-deltas: 3 x 13"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"}}) {
         Graph clips;
         const int input = clips.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
         const int feature = clips.Add(type, "Feature", params);

@@ -253,6 +253,7 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
         cyxwiz::AudioFeatureType type;
         int augment;  // 0: none, 1: gain and noise, 2: masks alone
         cyxwiz::PreparedAudioKind kind;
+        cyxwiz::AudioDeltas deltas = cyxwiz::AudioDeltas::None;
     };
     const Case cases[] = {
         {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 0, cyxwiz::PreparedAudioKind::Features},
@@ -261,16 +262,26 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
         {cyxwiz::AudioClipMode::Random, cyxwiz::AudioFeatureType::MelSpectrogram, 0, cyxwiz::PreparedAudioKind::Waveform},
         {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 1, cyxwiz::PreparedAudioKind::Waveform},
         {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MelSpectrogram, 2, cyxwiz::PreparedAudioKind::Features},
+        // Deltas over each clip's own frames: a recording shorter than the
+        // cap (Head) and whole clips of different lengths.
+        {cyxwiz::AudioClipMode::Head, cyxwiz::AudioFeatureType::MFCC, 0, cyxwiz::PreparedAudioKind::Features,
+         cyxwiz::AudioDeltas::DeltaDelta},
+        {cyxwiz::AudioClipMode::Whole, cyxwiz::AudioFeatureType::MelSpectrogram, 0, cyxwiz::PreparedAudioKind::Features,
+         cyxwiz::AudioDeltas::Delta},
     };
     for (const Case& c : cases) {
         entry.clip_mode = c.mode;
         cyxwiz::AudioPreprocessingConfig features = c.augment ? Augmented(c.augment == 1, c.augment == 2) : Mel();
         features.feature_type = c.type;
         if (c.type == cyxwiz::AudioFeatureType::MFCC) features.spec.n_mfcc = 8;
+        features.deltas = c.deltas;
         const auto spec = SpecOf(entry, features);
         const auto prepared = cyxwiz::PrepareAudioSet(entry, spec);
         const std::string name = std::string(cyxwiz::AudioClipModeWord(c.mode)) + " " + cyxwiz::AudioFeatureName(c.type) +
-                                 (c.augment == 1 ? " with gain and noise" : c.augment == 2 ? " with masks" : "");
+                                 (c.augment == 1 ? " with gain and noise" : c.augment == 2 ? " with masks" : "") +
+                                 (c.deltas == cyxwiz::AudioDeltas::Delta        ? " with deltas"
+                                  : c.deltas == cyxwiz::AudioDeltas::DeltaDelta ? " with deltas and delta-deltas"
+                                                                                : "");
         if (!prepared.set) {
             Check(false, name + ": prepared (" + prepared.error + ")");
             continue;
@@ -301,6 +312,21 @@ void TestStoreIsTheClips(const fs::path& root, Entry entry) {
     const std::string device = cyxwiz::PreparedAudioDeviceId();
     Check(cyxwiz::PreparedAudioSetKey(entry, random, device) == cyxwiz::PreparedAudioSetKey(entry, other, device),
           "Random windows of any length and any features read one waveform set");
+    {
+        // A features set's key: the deltas and their window are settings of it;
+        // a window without deltas is not.
+        entry.clip_mode = cyxwiz::AudioClipMode::Head;
+        const auto key = [&](cyxwiz::AudioDeltas deltas, int window) {
+            auto features = Mel();
+            features.deltas = deltas;
+            features.delta_win_length = window;
+            return cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, features), device);
+        };
+        const std::string none = key(cyxwiz::AudioDeltas::None, 5), delta = key(cyxwiz::AudioDeltas::Delta, 5),
+                          both = key(cyxwiz::AudioDeltas::DeltaDelta, 5), wider = key(cyxwiz::AudioDeltas::Delta, 9);
+        Check(none == key(cyxwiz::AudioDeltas::None, 9) && none != delta && delta != both && delta != wider && both != wider,
+              "a features set's key changes with the deltas and their window, and not with a window without deltas");
+    }
     {
         entry.clip_mode = cyxwiz::AudioClipMode::Head;
         auto augmented = Batcher(entry, Augmented(true, false));
@@ -817,7 +843,7 @@ void TestAugmentation(const fs::path& root, Entry entry) {
     masks.time_masks = 2;
     masks.time_mask_frames = 50;  // wider than every clip: a clip's own frames bound it
     const std::vector<float> masked = read(cyxwiz::MaskAudioFeatures(af::constant(1.0f, kBins, kMaskFrames, 3), own_frames,
-                                                                     rows, kRound, masks, "test"));
+                                                                     rows, kRound, masks, 1, "test"));
     bool exact = true, inside = true;
     size_t zeros = 0;
     for (size_t c = 0; c < 3; ++c) {

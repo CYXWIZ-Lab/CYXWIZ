@@ -11,6 +11,8 @@
 #include <limits>
 #include <locale>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 
 namespace cyxwiz {
 
@@ -106,9 +108,12 @@ af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<in
 
 af::array MaskAudioFeatures(const af::array& features, const std::vector<int32_t>& own_frames,
                             const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
-                            const char* uploader) {
+                            size_t blocks, const char* uploader) {
     const size_t clips = rows.size();
-    const int64_t bins = features.dims(0);
+    if (blocks < 1 || features.dims(0) % static_cast<dim_t>(blocks) != 0)
+        throw std::invalid_argument("audio masks: " + std::to_string(features.dims(0)) + " bins are not " +
+                                    std::to_string(blocks) + " blocks of one width");
+    const int64_t bins = features.dims(0) / static_cast<dim_t>(blocks);  // one block's
     std::vector<AudioMaskDraws> draws(clips);
     size_t most_bins = 0, most_frames = 0;
     for (size_t c = 0; c < clips; ++c) {
@@ -117,22 +122,28 @@ af::array MaskAudioFeatures(const af::array& features, const std::vector<int32_t
         most_frames = std::max(most_frames, draws[c].frames.size());
     }
     af::array out = features;
-    const auto apply = [&](size_t most, int axis, std::vector<std::pair<int64_t, int64_t>> AudioMaskDraws::*spans) {
-        if (most == 0) return;
+    // `copies`: each span again `copies` times, `step` further along each time
+    // (a frequency band in every block of bins).
+    const auto apply = [&](size_t drawn, int axis, std::vector<std::pair<int64_t, int64_t>> AudioMaskDraws::*spans,
+                           size_t copies, int64_t step) {
+        if (drawn == 0) return;
+        const size_t most = drawn * copies;
         // (masks, clips), mask fastest; a clip with fewer masks gets empty ones.
         std::vector<int32_t> firsts(most * clips, 0), ends(most * clips, 0);
         for (size_t c = 0; c < clips; ++c)
-            for (size_t m = 0; m < (draws[c].*spans).size(); ++m) {
-                firsts[c * most + m] = static_cast<int32_t>((draws[c].*spans)[m].first);
-                ends[c * most + m] = static_cast<int32_t>((draws[c].*spans)[m].second);
-            }
+            for (size_t m = 0; m < (draws[c].*spans).size(); ++m)
+                for (size_t copy = 0; copy < copies; ++copy) {
+                    const int64_t shift = static_cast<int64_t>(copy) * step;
+                    firsts[c * most + copy * drawn + m] = static_cast<int32_t>((draws[c].*spans)[m].first + shift);
+                    ends[c * most + copy * drawn + m] = static_cast<int32_t>((draws[c].*spans)[m].second + shift);
+                }
         RecordBatchUpload(uploader, "augmentation draws", BatchUploadReason::Index, {clips, most, 2}, DataType::Int32);
         const auto shape_masks = static_cast<dim_t>(most), shape_clips = static_cast<dim_t>(clips);
         out = audio::MaskAlongAxis(out, af::array(shape_masks, shape_clips, firsts.data()),
                                    af::array(shape_masks, shape_clips, ends.data()), axis);
     };
-    apply(most_bins, 0, &AudioMaskDraws::bins);
-    apply(most_frames, 1, &AudioMaskDraws::frames);
+    apply(most_bins, 0, &AudioMaskDraws::bins, blocks, bins);
+    apply(most_frames, 1, &AudioMaskDraws::frames, 1, 0);
     return out;
 }
 

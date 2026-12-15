@@ -94,10 +94,16 @@ af::array AugmentAudioWaveforms(const af::array& waveforms, const std::vector<in
                                 const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
                                 const char* uploader);
 
-// The masks on features (bins, frames, clips) on the device.
+// The masks on features (bins, frames, clips) on the device. The bins are
+// `blocks` blocks of the same width (the feature, then its deltas and
+// delta-deltas: AudioFeatureBlocks): frequency masks are drawn over one block's
+// bins, as without deltas, and each band is masked at the same bins of every
+// block, so a band is gone from the feature and from its deltas alike (what a
+// mask before the deltas would give). torchaudio has no such composition; the
+// rule is the Engine's. Time masks cover every bin of their frames.
 af::array MaskAudioFeatures(const af::array& features, const std::vector<int32_t>& own_frames,
                             const std::vector<int64_t>& rows, uint64_t round, const AudioAugmentationSpec& spec,
-                            const char* uploader);
+                            size_t blocks, const char* uploader);
 
 // What the node does, for the Console, the trace and Properties: "gain -6 to 6
 // dB (p 0.5), noise at 10 to 30 dB SNR (p 0.5), ...", or "nothing".

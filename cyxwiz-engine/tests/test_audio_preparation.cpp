@@ -100,6 +100,15 @@ void TestRecord(const fs::path& checkpoint) {
     std::string error;
     const auto read = cyxwiz::PreparationManifestFromJson(preparation.dump(), error);
     Check(read && read->audio && cyxwiz::AudioPreparationToJson(*read->audio) == audio, "and reads back as it was " + error);
+    Check(audio.at("feature").at("deltas") == "none" && audio.at("feature").at("delta_win_length") == 5,
+          "the record holds the deltas (none) and their window");
+    // A record written before deltas has neither field: it reads as none.
+    json before = audio;
+    before["feature"].erase("deltas");
+    before["feature"].erase("delta_win_length");
+    const cyxwiz::AudioPreparation old = cyxwiz::AudioPreparationFromJson(before);
+    Check(old.deltas == cyxwiz::AudioDeltas::None && cyxwiz::AudioPreparationChange(old, cyxwiz::AudioPreparationFromJson(audio)).empty(),
+          "a record from before deltas reads as none and matches a graph without them");
     json unknown = preparation;
     unknown["audio"]["feature"]["scale"] = "loud";
     Check(!cyxwiz::PreparationManifestFromJson(unknown.dump(), error) && Has(error, "unknown audio scale 'loud'"),
@@ -145,6 +154,16 @@ void TestChanges() {
           "another node: " + change({{"n_mfcc", "5"}}, T::MFCC));
     Check(cyxwiz::AudioPreparationChange(preparation({{"scale", "log"}, {"top_db", "60"}}), preparation({{"scale", "log"}})).empty(),
           "top dB without dB does not matter");
+    // Deltas, both ways, and their window.
+    Check(change({{"deltas", "delta"}}) == "the Mel Spectrogram's deltas is now its deltas; the model trained with none",
+          "deltas added: " + change({{"deltas", "delta"}}));
+    const std::string removed = cyxwiz::AudioPreparationChange(preparation({{"deltas", "delta_delta"}}), base);
+    Check(removed == "the Mel Spectrogram's deltas is now none; the model trained with its deltas and delta-deltas",
+          "deltas taken away: " + removed);
+    const std::string window = cyxwiz::AudioPreparationChange(preparation({{"deltas", "delta"}}),
+                                                              preparation({{"deltas", "delta"}, {"delta_win_length", "9"}}));
+    Check(Has(window, "delta window is now 9 frames; the model trained with 5 frames"), "another delta window: " + window);
+    Check(change({{"delta_win_length", "9"}}).empty(), "the window without deltas does not matter");
     auto other = base;
     other.spec.sample_rate = 16000;
     Check(Has(cyxwiz::AudioPreparationChange(base, other), "sample rate is now 16000 Hz; the model trained with 8000 Hz"),
@@ -186,6 +205,25 @@ void TestRunTest(const Entry& entry, const Trained& trained) {
     cyxwiz::LoadAudioManifest(longer);
     const std::string clips = RunTestError(longer, Config(MelGraph()), trained);
     Check(Has(clips, "clip length is now 2048 samples; the model trained with 2000"), "another clip length is refused: " + clips);
+    const std::string deltas = RunTestError(entry, Config(MelGraph({{"deltas", "delta"}})), trained);
+    Check(Has(deltas, "the Mel Spectrogram's deltas is now its deltas; the model trained with none"),
+          "a model trained without deltas, tested with them, is refused: " + deltas);
+}
+
+// A model trained with deltas, tested without them (or with another window).
+void TestTrainedWithDeltas(const Entry& entry, const fs::path& work) {
+    std::cout << "Run Test of a model trained with deltas\n";
+    const Params with = {{"deltas", "delta_delta"}, {"delta_win_length", "3"}};
+    const Trained trained = Train(entry, Config(MelGraph(with)), work / "deltas");
+    Check(trained.metrics.terminal_status == "completed", "it trains " + trained.error + trained.metrics.terminal_reason);
+    if (!trained.run) return;
+    Check(RunTestError(entry, Config(MelGraph(with)), trained).empty(),
+          "the same graph tests: " + RunTestError(entry, Config(MelGraph(with)), trained));
+    const std::string without = RunTestError(entry, Config(MelGraph()), trained);
+    Check(Has(without, "the Mel Spectrogram's deltas is now none; the model trained with its deltas and delta-deltas"),
+          "without the deltas it is refused: " + without);
+    const std::string window = RunTestError(entry, Config(MelGraph({{"deltas", "delta_delta"}, {"delta_win_length", "5"}})), trained);
+    Check(Has(window, "delta window is now 5 frames; the model trained with 3 frames"), "another window is refused: " + window);
 }
 
 void TestLoadedCheckpoint(const fs::path& checkpoint, const fs::path& older) {
@@ -285,6 +323,7 @@ int main() {
             TestRecord(*checkpoint);
             TestChanges();
             TestRunTest(entry, trained);
+            TestTrainedWithDeltas(entry, root);
             TestLoadedCheckpoint(*checkpoint, older);
             TestWarmStart(entry, root, *checkpoint, older);
             TestResume(entry, root, *checkpoint, older);

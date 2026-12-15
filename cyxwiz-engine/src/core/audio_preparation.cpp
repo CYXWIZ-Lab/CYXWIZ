@@ -46,6 +46,16 @@ Enum FromWord(const std::array<const char*, Count>& words, const nlohmann::json&
     throw std::runtime_error(std::string("unknown audio ") + name + " '" + word + "'");
 }
 
+// The deltas in words.
+std::string DeltaPart(AudioDeltas deltas) {
+    switch (deltas) {
+        case AudioDeltas::Delta: return "its deltas";
+        case AudioDeltas::DeltaDelta: return "its deltas and delta-deltas";
+        case AudioDeltas::None: break;
+    }
+    return "none";
+}
+
 // What the feature is made with, in words: only the settings it uses, and a 0
 // that means "follow another setting" as the value it gives.
 using Settings = std::vector<std::pair<std::string, std::string>>;
@@ -72,6 +82,8 @@ Settings SettingsOf(const AudioPreparation& p) {
     if (s.scale == audio::FeatureScale::Decibel) out.push_back({"top dB", Shown(s.top_db > 0.0f ? s.top_db : 0.0f)});
     if (s.scale != audio::FeatureScale::Linear) out.push_back({"floor", Shown(s.floor)});
     if (p.feature == AudioFeatureType::MFCC) out.push_back({"n_mfcc", whole(s.n_mfcc)});
+    out.push_back({"deltas", DeltaPart(p.deltas)});
+    if (p.deltas != AudioDeltas::None) out.push_back({"delta window", whole(p.delta_win_length) + " frames"});
     return out;
 }
 
@@ -110,6 +122,8 @@ std::optional<AudioPreparation> RunAudioPreparation(const TrainingConfiguration&
     AudioPreparation preparation;
     preparation.feature = audio.feature_type;
     preparation.spec = audio.spec;
+    preparation.deltas = audio.deltas;
+    preparation.delta_win_length = audio.delta_win_length;
     preparation.clip_samples = audio.clip_samples;
     preparation.clip = AudioClipModeWord(audio.clip_mode);
     preparation.normalization = config.preprocessing.has_normalization ? config.preprocessing.norm_statistics : "none";
@@ -178,7 +192,9 @@ nlohmann::json AudioPreparationToJson(const AudioPreparation& p) {
               {"scale", Word(kAudioScaleWords, s.scale)},
               {"floor", s.floor},
               {"top_db", s.top_db},
-              {"n_mfcc", s.n_mfcc}}},
+              {"n_mfcc", s.n_mfcc},
+              {"deltas", Word(kAudioDeltaWords, p.deltas)},
+              {"delta_win_length", p.delta_win_length}}},
             {"normalization", p.normalization}};
 }
 
@@ -211,6 +227,9 @@ AudioPreparation AudioPreparationFromJson(const nlohmann::json& j) {
     s.floor = f.at("floor").get<float>();
     s.top_db = f.at("top_db").get<float>();
     s.n_mfcc = f.at("n_mfcc").get<int>();
+    // A record from before deltas has neither: none.
+    if (f.contains("deltas")) p.deltas = FromWord<AudioDeltas>(kAudioDeltaWords, f, "deltas");
+    if (f.contains("delta_win_length")) p.delta_win_length = f.at("delta_win_length").get<int>();
     p.normalization = j.at("normalization").get<std::string>();
     return p;
 }

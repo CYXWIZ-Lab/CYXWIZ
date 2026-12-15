@@ -143,7 +143,9 @@ After a stride, a pool or `valid` padding, a clip's own frames are
 PyTorch counts them. A clip so short that none are left keeps none through
 the later windows, and gives zeros at the global pool, with no gradient.
 
-Code export does not compute audio features. The exported model of a Whole
+Code export does not compute audio features, deltas included: the exported
+model reads them, as many values a frame as the feature node gives (an LSTM,
+GRU or RNN after it gets that `input_size`). The exported model of a Whole
 clip run takes each clip's frames as `forward(x, lengths=None)` and gives them
 to the layers that read them (global pools, LSTM, GRU, RNN, Conv1D and the
 1-D pools); without `lengths`, every frame is read.
@@ -169,7 +171,9 @@ after the feature node and choose its **Statistics**:
   Train clip is measured as Validation and Test read it: with **Random
   (Train)**, its middle window, not the random windows training reads.
 - **Per clip**: each clip by the mean and standard deviation of its own
-  frames. Nothing is kept. An older Engine did much the same to every audio
+  frames. With the feature node's **Deltas**, the values, the deltas and the
+  delta-deltas each by their own mean and standard deviation, since they lie
+  on other scales. Nothing is kept. An older Engine did much the same to every audio
   graph without being asked (it counted the padding too); choose this to
   keep that.
 - **Same for every channel**: the one mean and standard deviation typed on
@@ -203,9 +207,44 @@ values and leave dB to `AmplitudeToDB`.
 | **Scale** | dB, the natural logarithm, or the plain (linear) values. On an **MFCC** it is **Mel input**, what the transform reads: dB or the natural logarithm. | dB |
 | **Top dB** | The quietest value kept, below the clip's own loudest. `0` keeps all. | 80 |
 | **Floor** | The smallest value a logarithm is taken of. | 1e-10 |
+| **Deltas** | Each value's change over time, appended after the values: **Delta** doubles the values per frame, **Delta and delta-delta** (the deltas' own change) triples them. | None |
+| **Delta window** | Frames each delta reads: odd, 3 to 99. | 5 |
 
 To repeat a torchaudio or librosa pipeline, give the node the same numbers.
 Speech at 16 kHz is often read with N FFT 400, Hop length 160 and 80 mels.
+
+### Deltas
+
+Speech models often read each coefficient with its change over time: 13
+MFCCs, their deltas and their delta-deltas make the classic 39 values a frame.
+Set **Deltas** on the feature node rather than adding a node. They are
+torchaudio's `compute_deltas`:
+
+d(t) = sum over k = 1 .. N of k (c(t + k) - c(t - k)) / (2 sum of k^2), with
+N = (window - 1) / 2. A window of 5 reads 2 frames either side.
+
+- Each clip's deltas use its own frames only. At its first and last frame the
+  frame itself is repeated past the end, as torchaudio's replicate padding
+  does on a clip alone; the padding of a shorter clip in the batch is never
+  read, and the frames after a clip's own are 0 in every block. With
+  **Head**, **Centre** or **Random**, a recording shorter than the length has
+  its own frames; with **Whole clip**, every clip does.
+- The model reads `[frames, values x 2]` or `[frames, values x 3]`: the
+  values first, then the deltas, then the delta-deltas.
+- They are computed before **Normalize**, into the prepared audio set like
+  the values. **Per bin** fits a mean and standard deviation for every one
+  of them; **Per clip** scales each of the three blocks by its own.
+- A gain on dB features moves the values but not their deltas: a change over
+  time does not see a constant added to every frame.
+- An **Audio Augmentation** frequency mask is drawn over the feature's own
+  bins, as without deltas, and the same band is set to 0 in the values, the
+  deltas and the delta-deltas, so the band is gone from all three. torchaudio
+  has no rule for masking stacked deltas; this one is the Engine's. A time
+  mask covers every value of its frames.
+- An even window is refused: torchaudio would read it as one frame less.
+
+The example `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph` trains on
+MFCCs with deltas and delta-deltas.
 
 **Compile** warns when some mel bands hold no frequency: with few FFT bins and
 many mels, the narrow low bands fall between two frequencies and stay at the
@@ -222,7 +261,7 @@ It changes each Train clip of a training pass, each step with its own chance
 | --- | --- | --- |
 | **Gain** | Multiplies the clip by 10^(g / 20), g drawn between the two values, in dB. Nothing is clipped. | 0.5, -6 to 6 dB |
 | **Noise** | Adds Gaussian noise at a signal-to-noise ratio drawn between the two values, measured over the clip's own samples. A silent clip gets none. | 0.5, 10 to 30 dB |
-| **Frequency masks** | Sets bands of up to the given bins to 0 in every frame (SpecAugment). | 0.5, 1 mask of up to 10 bins |
+| **Frequency masks** | Sets bands of up to the given bins to 0 in every frame (SpecAugment). With **Deltas**, each band at the same bins of the values, the deltas and the delta-deltas. | 0.5, 1 mask of up to 10 bins |
 | **Time masks** | Sets runs of up to the given frames to 0 in every bin, inside the clip's own frames (SpecAugment). | 0.5, 1 mask of up to 20 frames |
 
 They are torchaudio's `gain`, `add_noise` and `mask_along_axis`, and are
@@ -302,7 +341,7 @@ in the CSV, **Train** and **Run Test** stop and name the change: open the
 
 A model only understands the features it learned from, so a run's checkpoints
 record them: the sample rate, the clip mode and length, every setting of the
-feature node, the Normalize statistics and, for **Per bin**, the fitted
+feature node (its **Deltas** and window included), the Normalize statistics and, for **Per bin**, the fitted
 values. **Run Test**, a warm start and a resumed run compare them with
 the graph and the recordings as they are now, and stop when one differs, with
 its name: "the Mel Spectrogram's scale is now log; the model trained with db".

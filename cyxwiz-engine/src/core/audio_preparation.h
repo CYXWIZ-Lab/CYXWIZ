@@ -20,6 +20,10 @@ namespace cyxwiz {
 struct AudioPreparation {
     AudioFeatureType feature = AudioFeatureType::None;
     audio::AudioFeatureSpec spec;  // with the clips' sample rate and the DSP version
+    // The deltas appended to the feature (TOFIX251 251.10c); a record written
+    // before them has none.
+    AudioDeltas deltas = AudioDeltas::None;
+    int delta_win_length = 5;
     // 0: the recordings are not loaded, so their rate and length are not
     // known. Whole clip mode: the set's longest recording, not compared (each
     // batch has its own length).

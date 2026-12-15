@@ -145,6 +145,18 @@ enum class AudioFeatureType {
 };
 
 /**
+ * The feature node's deltas (TOFIX251 251.10c): torchaudio's compute_deltas
+ * along each clip's own frames, appended after the feature's values; with
+ * DeltaDelta also the deltas of the deltas. A saved node without the setting
+ * has None.
+ */
+enum class AudioDeltas {
+    None = 0,
+    Delta = 1,
+    DeltaDelta = 2,
+};
+
+/**
  * Audio preprocessing configuration (Phase 2.1).
  *
  * Populated by audio-domain extractors in the graph compiler when a
@@ -167,6 +179,8 @@ struct AudioPreprocessingConfig {
     // Whole clip mode clip_samples is the set's longest recording, and each
     // batch is as long as its own longest clip (audio_clip_policy.h).
     audio::AudioFeatureSpec spec;
+    AudioDeltas deltas = AudioDeltas::None;
+    int delta_win_length = 5;  // frames: odd, kMinDeltaWindow .. kMaxDeltaWindow (audio_features.h)
     int64_t clip_samples = 0;
     AudioClipMode clip_mode = AudioClipMode::Head;
 

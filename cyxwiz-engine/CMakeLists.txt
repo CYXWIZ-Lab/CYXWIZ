@@ -5840,6 +5840,14 @@ target_link_libraries(test_audio_normalize PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_normalize PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_normalize)
 
+# ===== Test: delta features on the audio feature nodes: blocks, each clip's own frames, Normalize, masks (TOFIX251 251.10c) =====
+add_executable(test_audio_deltas
+    tests/test_audio_deltas.cpp
+)
+target_link_libraries(test_audio_deltas PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_audio_deltas PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_audio_deltas)
+
 # Audio data-path benchmark (TOFIX251 251.8): manifest, prepared set, epochs.
 add_executable(cyxwiz-bench-audio-data tests/tool_bench_audio_data.cpp)
 target_include_directories(cyxwiz-bench-audio-data PRIVATE

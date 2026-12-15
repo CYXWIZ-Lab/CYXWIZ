@@ -26,13 +26,19 @@ inline constexpr std::array<const char*, 3> kAudioPadWords{"reflect", "constant"
 inline constexpr std::array<const char*, 2> kAudioMelScaleWords{"htk", "slaney"};
 inline constexpr std::array<const char*, 2> kAudioMelNormWords{"none", "slaney"};
 inline constexpr std::array<const char*, 3> kAudioScaleWords{"linear", "log", "db"};
+inline constexpr std::array<const char*, 3> kAudioDeltaWords{"none", "delta", "delta_delta"};
+
+// The node's delta window in frames: odd (an even one would compute as one
+// frame less, as torchaudio does) and at most kMaxDeltaWindow.
+inline constexpr int kMinDeltaWindow = 3;
+inline constexpr int kMaxDeltaWindow = 99;
 
 // The samples every clip of a set is cut or padded to: `seconds` at
 // `sample_rate`, at least one.
 int64_t AudioClipSamples(int sample_rate, float seconds);
 
-// Reads a Spectrogram, Mel Spectrogram or MFCC node into `config`: its feature
-// and spec. A parameter the node does not hold takes its default: torchaudio's
+// Reads a Spectrogram, Mel Spectrogram or MFCC node into `config`: its feature,
+// spec and deltas. A parameter the node does not hold takes its default: torchaudio's
 // (transforms.Spectrogram, MelSpectrogram, MFCC), with the values in dB, at
 // most 80 below the clip's largest. Empty, or the parameter that cannot be
 // used and why.
@@ -47,13 +53,21 @@ std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocess
 // The node's spec on clips at `sample_rate`.
 audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);
 
-// The values each frame of the node's features holds: the frequency bins
-// (n_fft / 2 + 1), the mel bands or the coefficients. The compiler's shape,
-// Properties and the code export read the width here.
+// The feature's own values per frame: the frequency bins (n_fft / 2 + 1), the
+// mel bands or the coefficients.
+size_t AudioFeatureBaseBins(const AudioPreprocessingConfig& config);
+
+// The blocks of a frame: 1 (the feature), 2 (and its deltas) or 3 (and the
+// deltas of the deltas), each AudioFeatureBaseBins wide, in that order.
+size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config);
+
+// The values each frame of the node's features holds: AudioFeatureBaseBins x
+// AudioFeatureBlocks. The compiler's shape, Properties and the code export
+// read the width here.
 size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
 
 // One clip's features, [frames, bins]: bins are the frequency bins, the mel
-// bands or the coefficients (AudioFeatureBins). `error`: why these settings give none (a clip not
+// bands or the coefficients, and their deltas (AudioFeatureBins). `error`: why these settings give none (a clip not
 // longer than half of n_fft has nothing to mirror past its ends).
 struct AudioFeatureShape {
     size_t frames = 0;
@@ -96,6 +110,10 @@ af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t 
 // own end), the scale's top dB is taken over its own frames, and the frames
 // after its own are 0. A batch whose frames pass 2^25 values is computed some
 // clips at a time, so the memory beside its input and output is bounded.
+// With deltas, each clip's deltas (and the deltas of those) are computed over
+// its own frames (audio::ComputeDeltas with its frame count: the last frame
+// repeated is its own) and appended after the feature's values: (bins x
+// blocks, frames, clips), 0 after its frames in every block.
 // Throws when the batch is shorter than MinimumClipSamples.
 af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
                                const AudioPreprocessingConfig& config, std::vector<int32_t>& frames);

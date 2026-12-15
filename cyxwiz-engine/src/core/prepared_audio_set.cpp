@@ -97,8 +97,14 @@ std::string Number(double value) {
 }
 
 // Every setting of the feature node, in words: another value is another set.
+// The deltas are named only when there are some, so the sets made before them
+// keep their keys.
 std::string FeatureText(const AudioPreprocessingConfig& features) {
     const audio::AudioFeatureSpec& s = features.spec;
+    const std::string deltas = features.deltas == AudioDeltas::None
+                                   ? std::string()
+                                   : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
+                                         " delta_win_length=" + std::to_string(features.delta_win_length);
     return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
            " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
            " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + (s.center ? "1" : "0") +
@@ -107,7 +113,7 @@ std::string FeatureText(const AudioPreprocessingConfig& features) {
            " mel_scale=" + kAudioMelScaleWords.at(static_cast<size_t>(s.mel_scale)) +
            " mel_norm=" + kAudioMelNormWords.at(static_cast<size_t>(s.mel_norm)) +
            " scale=" + kAudioScaleWords.at(static_cast<size_t>(s.scale)) + " floor=" + Number(s.floor) +
-           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc);
+           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas;
 }
 
 std::shared_ptr<const arrow::KeyValueMetadata> Metadata(std::vector<std::string> keys, std::vector<std::string> values) {
@@ -183,6 +189,9 @@ uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec&
     bytes += frames * fft * sizeof(float) * 2;            // the framed and windowed signal
     bytes += frames * spectrum * 2 * sizeof(float) * 2;   // its complex spectrum and a working copy
     bytes += frames * spectrum * sizeof(float) * 3;       // power, mel or dB steps, the features read back
+    // Deltas: the joined features (every block) and a working pair per block.
+    const uint64_t blocks = AudioFeatureBlocks(spec.features);
+    if (blocks > 1) bytes += frames * spectrum * sizeof(float) * blocks * 3;
     return bytes;
 }
 

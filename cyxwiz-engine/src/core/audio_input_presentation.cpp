@@ -119,6 +119,24 @@ std::string MelPart(const audio::AudioFeatureSpec& spec, int sample_rate) {
     return text;
 }
 
+// "120 values (40 coefficients, their deltas and delta-deltas)", or "40
+// coefficients" without deltas.
+std::string ValuesPart(const AudioPreprocessingConfig& feature) {
+    const std::string base = std::to_string(AudioFeatureBaseBins(feature)) + " " + BinWord(feature.feature_type);
+    if (feature.deltas == AudioDeltas::None) return base;
+    return std::to_string(AudioFeatureBins(feature)) + " values (" + base +
+           (feature.deltas == AudioDeltas::Delta ? " and their deltas)" : ", their deltas and delta-deltas)");
+}
+
+// ", then the deltas of each value over 5 frames (and the deltas of those),
+// appended after them"; empty without deltas.
+std::string DeltaPart(const AudioPreprocessingConfig& feature) {
+    if (feature.deltas == AudioDeltas::None) return {};
+    return "; then each value's deltas over " + std::to_string(feature.delta_win_length) + " frames" +
+           (feature.deltas == AudioDeltas::DeltaDelta ? " and the deltas of those" : "") +
+           ", over each clip's own frames (its first and last frame repeated past its ends), appended after them";
+}
+
 }  // namespace
 
 std::vector<FormatChip> FormatChips(const std::vector<std::string>& paths) {
@@ -215,7 +233,7 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
     spec.sample_rate = sample_rate;
     const std::string head = std::string(NodeName(feature->feature_type)) + " (n_fft " + std::to_string(spec.n_fft) +
                              ", hop " + std::to_string(HopOf(spec)) + "): ";
-    const std::string bins = std::to_string(AudioFeatureBins(*feature)) + " " + BinWord(feature->feature_type);
+    const std::string bins = ValuesPart(*feature);
     if (mode != AudioClipMode::Whole) {
         const int64_t frames = audio::FrameCount(spec, AudioClipSamples(sample_rate, static_cast<float>(cap_seconds)));
         view.frame_text = frames < 1 ? head + "a " + cap + " clip is too short for n_fft " + std::to_string(spec.n_fft)
@@ -239,14 +257,16 @@ std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
         text += std::to_string(spec.n_mfcc) + " coefficients of " + std::to_string(spec.n_mels) + " mel bins, ";
     else if (feature.feature_type == AudioFeatureType::MelSpectrogram)
         text += std::to_string(spec.n_mels) + " mel bins, ";
-    return text + "n_fft " + std::to_string(spec.n_fft) + ", hop " + std::to_string(HopOf(spec)) + ", " +
-           ScaleWord(spec.scale);
+    text += "n_fft " + std::to_string(spec.n_fft) + ", hop " + std::to_string(HopOf(spec)) + ", " + ScaleWord(spec.scale);
+    if (feature.deltas == AudioDeltas::Delta) text += ", with deltas";
+    if (feature.deltas == AudioDeltas::DeltaDelta) text += ", with deltas and delta-deltas";
+    return text;
 }
 
 const std::vector<StatisticsChoice>& StatisticsChoices() {
     static const std::vector<StatisticsChoice> choices = {
         {"per_bin", "Per bin, fitted on Train", "audio features: one mean and std per feature row, from the Train clips"},
-        {"per_clip", "Per clip", "audio features: each clip by its own mean and std"},
+        {"per_clip", "Per clip", "audio features: each clip by its own mean and std (with deltas, each block by its own)"},
         {"same", "Same for every channel", "one mean and std typed here"},
         {"per_channel", "Per channel", "image channels"},
         {"imagenet", "ImageNet", "pretrained image models"},
@@ -439,7 +459,8 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
             statistics == "per_bin"    ? "Each value becomes (x - mean[bin]) / std[bin], one pair per feature row, "
                                          "fitted on the Train clips' real frames"
             : statistics == "per_clip" ? "Each value becomes (x - mean) / std, with each clip's own mean and std over "
-                                         "its real frames"
+                                         "its real frames (with deltas: the feature's values, the deltas and the "
+                                         "delta-deltas each by their own mean and std)"
             : statistics == "per_channel" ? "Each pixel becomes (x - mean[c]) / std[c] for its channel c"
             : statistics == "imagenet"    ? "Each pixel becomes (x - mean[c]) / std[c] with torchvision's ImageNet values"
                                           : "Each value becomes (x - mean) / std with the mean and std typed here";
@@ -473,6 +494,13 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                      "masks on each batch's features after Normalize, set to 0 (the mean after a per-clip or per-bin "
                      "Normalize; without one, 0 is a loud value for dB, log or MFCC features)" +
                      (spec.OnWaveforms() ? "" : "; the prepared audio set keeps the features");
+        const bool deltas = compiled && compiled->audio_preprocessing.has_feature_node &&
+                            compiled->audio_preprocessing.deltas != AudioDeltas::None;
+        if (deltas && spec.freq_mask_probability > 0.0f && spec.freq_masks > 0)
+            where += "; a frequency band is drawn over the feature's own bins and set to 0 there and at the same bins "
+                     "of its deltas" +
+                     std::string(compiled->audio_preprocessing.deltas == AudioDeltas::DeltaDelta ? " and delta-deltas" : "") +
+                     " (the Engine's rule; torchaudio has none for it)";
         if (where.empty()) where = "nothing: every probability is 0";
         rows.push_back({"Runs on", "The run's training device (CUDA, OpenCL or the ArrayFire CPU): " + where + "."});
         rows.push_back({"Runs in", "Train only. Validation, Test, Run Test, Local Debug's sample and the per-bin "
@@ -506,9 +534,12 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                        "), then a type-2 orthonormal DCT keeping " + std::to_string(spec.n_mfcc) + " coefficients.";
             break;
     }
+    if (!computes.empty() && computes.back() == '.') computes.pop_back();
+    computes += DeltaPart(feature) + ".";
     rows.push_back({"Computes", computes});
-    std::string gives = "[frames x " + std::to_string(AudioFeatureBins(feature)) + "] per clip, each clip's own frames (0 after "
-                        "them, its length carried with the batch).";
+    std::string gives = "[frames x " + std::to_string(AudioFeatureBins(feature)) + "] per clip" +
+                        (feature.deltas == AudioDeltas::None ? std::string() : ": " + ValuesPart(feature)) +
+                        ", each clip's own frames (0 after them, its length carried with the batch).";
     if (same_node) {
         audio::AudioFeatureSpec at = spec;
         at.sample_rate = rate;
@@ -540,7 +571,10 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                                                                            : "torchaudio MFCC") +
                         (feature.feature_type == AudioFeatureType::MFCC
                              ? ", clip by clip"
-                             : " and its scale (AmplitudeToDB or the natural log), clip by clip")});
+                             : " and its scale (AmplitudeToDB or the natural log), clip by clip") +
+                        (feature.deltas == AudioDeltas::None
+                             ? std::string()
+                             : "; the deltas torchaudio compute_deltas on each clip's own frames")});
     return rows;
 }
 

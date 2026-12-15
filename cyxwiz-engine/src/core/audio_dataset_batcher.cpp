@@ -187,7 +187,8 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     if (augment && preprocessing_.has_augmentation && preprocessing_.augmentation.OnFeatures()) {
         // The masks after Normalize: a masked value is the scaled features' 0.
         features = MaskAudioFeatures(features, own_frames, std::vector<int64_t>(indices, indices + actual_size),
-                                     AugmentationRound(), preprocessing_.augmentation, kUploader);
+                                     AugmentationRound(), preprocessing_.augmentation,
+                                     AudioFeatureBlocks(preprocessing_), kUploader);
         RecordAugmentationDevice();
     }
     features.eval();
@@ -377,19 +378,35 @@ af::array AudioDatasetBatcher::GatherRows(const std::vector<size_t>& positions, 
 af::array AudioDatasetBatcher::Scale(const af::array& features, const std::vector<int32_t>& own_frames) {
     if (statistics_ == "none") return features;  // 0 after each clip's own frames already
     const dim_t bins = features.dims(0), frames = features.dims(1), clips = features.dims(2);
-    const auto across = [&](const af::array& per_clip) {  // (1, 1, clips) -> (bins, frames, clips)
-        return af::tile(per_clip, static_cast<unsigned>(bins), static_cast<unsigned>(frames));
-    };
     const af::array mask = AudioFrameMask(own_frames, bins, frames);
     af::array scaled;
     if (statistics_ == "per_clip") {
         // The population mean and std of each clip's own frames; a clip whose
-        // values are all the same is only centred.
-        const af::array count = af::sum(af::sum(mask, 0), 1);  // (1, 1, clips): the clip's real values
-        const af::array mean = af::sum(af::sum(features * mask, 0), 1) / count;
-        const af::array centred = (features - across(mean)) * mask;
-        const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
-        scaled = centred / across(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
+        // values are all the same is only centred. With deltas, each block
+        // (the feature, its deltas, its delta-deltas) by its own: their values
+        // lie on other scales.
+        const auto per_clip = [&](const af::array& block, const af::array& block_mask) {
+            const auto over = [&](const af::array& per) {
+                return af::tile(per, static_cast<unsigned>(block.dims(0)), static_cast<unsigned>(frames));
+            };
+            const af::array count = af::sum(af::sum(block_mask, 0), 1);  // (1, 1, clips): the clip's real values
+            const af::array mean = af::sum(af::sum(block * block_mask, 0), 1) / count;
+            const af::array centred = (block - over(mean)) * block_mask;
+            const af::array variance = af::sum(af::sum(centred * centred, 0), 1) / count;
+            return centred / over(af::select(variance > 1e-8f, af::sqrt(variance), 1.0));
+        };
+        const auto blocks = static_cast<dim_t>(AudioFeatureBlocks(preprocessing_));
+        if (blocks == 1) {
+            scaled = per_clip(features, mask);
+        } else {
+            const dim_t width = bins / blocks;
+            for (dim_t block = 0; block < blocks; ++block) {
+                const af::seq rows(static_cast<double>(block * width), static_cast<double>((block + 1) * width - 1));
+                af::array part = per_clip(features(rows, af::span, af::span), mask(rows, af::span, af::span));
+                part.eval();
+                scaled = block == 0 ? part : af::join(0, scaled, part);
+            }
+        }
     } else if (statistics_ == "per_bin") {
         const auto per_bin = [&](const af::array& v) {
             return af::tile(v, 1, static_cast<unsigned>(frames), static_cast<unsigned>(clips));

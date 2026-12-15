@@ -1674,7 +1674,9 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                        "bin or coefficient), fitted on the Train clips' real frames when training "
                                        "starts (each clip as Validation reads it: with Random (Train), its middle "
                                        "window) and kept with the model and its checkpoints; per_clip: audio features, "
-                                       "each clip by the mean and std of its own real frames, nothing kept; "
+                                       "each clip by the mean and std of its own real frames (with a feature node's "
+                                       "deltas, the values, the deltas and the delta-deltas each by their own), "
+                                       "nothing kept; "
                                        "per_channel: one per image channel; imagenet: torchvision's ImageNet values",
                                        {"same", "per_bin", "per_clip", "per_channel", "imagenet"}, "", "Statistics"};
         statistics.enum_labels = {"Same for every channel", "Per bin, fitted on Train", "Per clip", "Per channel",
@@ -4902,6 +4904,24 @@ std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
     parameters.push_back({"floor", "float", "1e-10",
         "dB and natural log: smaller values are raised to this one first, since the log of 0 is minus infinity",
         {}, ">0", "Floor", values, false, true});
+    const char* deltas_group = "Deltas";
+    const std::string what = mfcc ? "coefficient" : mel ? "band" : "frequency bin";
+    ParameterDefinition deltas{"deltas", "enum", "none",
+        "Each " + what + "'s change over time, appended after the values above (torchaudio's compute_deltas): "
+        "Delta doubles the values per frame, Delta and delta-delta (the deltas' own change) triples them; 13 MFCCs "
+        "with both give the classic 39 values a frame of speech models. Each clip's own frames: at its first and last "
+        "frame the frame itself is repeated past the end, never the padding of a shorter clip. Computed before "
+        "Normalize, so Per bin fits every value and Per clip takes the values, the deltas and the delta-deltas each by "
+        "their own mean and std. An Audio Augmentation's frequency mask removes the same band from all three (the "
+        "Engine's rule: torchaudio has none for masking stacked deltas)",
+        {"none", "delta", "delta_delta"}, "", "Deltas", deltas_group};
+    deltas.enum_labels = {"None", "Delta", "Delta and delta-delta"};
+    parameters.push_back(std::move(deltas));
+    parameters.push_back({"delta_win_length", "int", "5",
+        "Frames each delta reads, odd, 3 to 99: d(t) = sum over k = 1 .. N of k (c(t + k) - c(t - k)) / (2 sum k^2), "
+        "N = (window - 1) / 2. 5 (torchaudio's and the usual speech setting) reads 2 frames either side; a wider "
+        "window gives smoother, slower deltas. The delta-deltas use the same window",
+        {}, "3-99", "Delta window", deltas_group});
     return parameters;
 }
 
@@ -4914,10 +4934,10 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "default. Computed on the training device as torchaudio computes it, once when training starts into the "
         "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
-        "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1]"}},
+        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::Spectrogram),
         NodeImplementationStatus::Implemented});
 
@@ -4927,10 +4947,10 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "hearing is, in dB by default. Computed on the training device as torchaudio computes it, once when training "
         "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
-        "; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels]"}},
+        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
         NodeImplementationStatus::Implemented});
 
@@ -4940,10 +4960,10 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, "
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
         "Audio Augmentation's gain or noise), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
-        "clip; each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
         "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc]"}},
+        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::MFCC),
         NodeImplementationStatus::Implemented});
 
@@ -4976,10 +4996,13 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
           "Noise"},
          {"freq_mask_probability", "float", "0.5", "The chance a Train clip gets its frequency masks. 0 = never", {},
           "0-1", "Frequency mask probability", "Frequency masks"},
-         {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame", {}, "0-10",
+         {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame. With the "
+          "feature node's Deltas, each band is set to 0 in the values and at the same bins of the deltas and "
+          "delta-deltas (the Engine's rule: torchaudio has none for it), so the band is gone from all three", {}, "0-10",
           "Frequency masks", "Frequency masks"},
-         {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients); the "
-          "width is drawn from 0 to this", {}, "1-4096", "Frequency mask bins", "Frequency masks"},
+         {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients; "
+          "with Deltas, the feature's own bins, never the deltas appended to them); the width is drawn from 0 to this",
+          {}, "1-4096", "Frequency mask bins", "Frequency masks"},
          {"time_mask_probability", "float", "0.5", "The chance a Train clip gets its time masks. 0 = never", {}, "0-1",
           "Time mask probability", "Time masks"},
          {"time_masks", "int", "1", "Time masks a clip gets: runs of frames set to 0 in every bin, inside the clip's "

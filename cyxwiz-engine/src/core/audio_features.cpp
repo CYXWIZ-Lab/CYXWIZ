@@ -111,6 +111,18 @@ std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingCo
         if (spec.scale == audio::FeatureScale::Linear) read.Refuse("scale", "linear", "db or log for MFCC");
     }
     config.spec = spec;
+    config.deltas = AudioDeltas::None;
+    config.delta_win_length = 5;
+    read.Choice("deltas", kAudioDeltaWords, config.deltas);
+    if (const std::string* window = read.Find("delta_win_length")) {
+        int value = 0;
+        if (ReadNumber(*window, value) && value >= kMinDeltaWindow && value <= kMaxDeltaWindow && value % 2 == 1)
+            config.delta_win_length = value;
+        else
+            read.Refuse("delta_win_length", *window,
+                        "an odd whole number from " + std::to_string(kMinDeltaWindow) + " to " +
+                            std::to_string(kMaxDeltaWindow));
+    }
     return read.error;
 }
 
@@ -157,11 +169,19 @@ audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& confi
     return spec;
 }
 
-size_t AudioFeatureBins(const AudioPreprocessingConfig& config) {
+size_t AudioFeatureBaseBins(const AudioPreprocessingConfig& config) {
     const audio::AudioFeatureSpec& spec = config.spec;
     return static_cast<size_t>(config.feature_type == AudioFeatureType::MFCC            ? spec.n_mfcc
                                : config.feature_type == AudioFeatureType::MelSpectrogram ? spec.n_mels
                                                                                          : spec.Bins());
+}
+
+size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config) {
+    return 1 + static_cast<size_t>(config.deltas);
+}
+
+size_t AudioFeatureBins(const AudioPreprocessingConfig& config) {
+    return AudioFeatureBaseBins(config) * AudioFeatureBlocks(config);
 }
 
 AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples) {
@@ -294,6 +314,15 @@ af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_
                                 : audio::ScaleFeatures(linear, spec);
         if (mfcc) scaled *= mask(af::seq(0, static_cast<double>(spec.n_mfcc - 1)), af::span, af::span);
         else scaled *= mask;
+        if (config.deltas != AudioDeltas::None) {
+            // Over each clip's own frames, appended after the feature's values.
+            const af::array part_lengths(static_cast<dim_t>(part_frames.size()), part_frames.data());
+            scaled.eval();
+            const af::array delta = audio::ComputeDeltas(scaled, part_lengths, config.delta_win_length);
+            scaled = config.deltas == AudioDeltas::DeltaDelta
+                         ? af::join(0, scaled, delta, audio::ComputeDeltas(delta, part_lengths, config.delta_win_length))
+                         : af::join(0, scaled, delta);
+        }
         scaled.eval();
         out = first == 0 ? scaled : af::join(2, out, scaled);
     }
