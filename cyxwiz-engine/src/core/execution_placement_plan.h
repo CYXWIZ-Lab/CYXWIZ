@@ -337,7 +337,8 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
 //    PC. Verify it in Preferences > Devices to train on it."
 inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context) {
     if (!context.selection_fallback_applied) return {};
-    const std::string picked = rl_device::BackendPhrase(context.requested_backend);
+    const std::string picked =
+        context.requested_backend.empty() ? std::string("the picked device") : rl_device::BackendPhrase(context.requested_backend);
     std::string text = "The run was set for " + picked + " and ran on " +
                        rl_device::BackendPhrase(context.effective_backend) + ": " + picked;
     if (!context.requested_qualification.evidence_available)
