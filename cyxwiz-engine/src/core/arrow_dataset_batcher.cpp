@@ -830,8 +830,13 @@ bool ArrowDatasetBatcher::PrepareResidentFeatures(const std::shared_ptr<arrow::T
             // device lookup there is slower than copying the rows (S0-b bench).
             resident_host_ = std::move(values);
         } else {
-            Tensor features({rows, num_features_}, values.data());
-            (void)features.GetSemanticArray();  // uploaded now, once
+            // Sent to the device in row order and laid out there, once. The
+            // run reads only the device rows, so no copy of them stays in
+            // host memory for the run (a Tensor built from the host values
+            // kept one, as large as the data, beside the device's).
+            const af::array in_row_order(static_cast<dim_t>(values.size()), values.data());
+            Tensor features = Tensor::FromRowMajorFlatArray(in_row_order, {rows, num_features_});
+            (void)features.GetSemanticArray();
             RecordBatchUpload(kUploader, "features", BatchUploadReason::Resident, {rows, num_features_},
                               DataType::Float32);
             resident_features_ = std::move(features);

@@ -80,6 +80,15 @@ using RLEnvironmentLookup =
                        plugin::PluginEnvironmentInfo& info, std::string& error)>;
 void SetRLEnvironmentLookup(RLEnvironmentLookup lookup);
 
+// The setting an environment takes its task in when the graph's task nodes
+// make its task (PluginEnvironmentInfo::task_setting as the environment is
+// listed); empty: the environment has a task of its own, or is not known. The
+// Engine sets the plugin environment registry's; unset, no environment takes
+// a task from the graph.
+using RLTaskSettingLookup = std::function<std::string(const std::string& key)>;
+void SetRLTaskSettingLookup(RLTaskSettingLookup lookup);
+std::string RLTaskSetting(const std::string& key);
+
 // True for the node types of an RL graph
 bool IsRLGraphNode(gui::NodeType type);
 // True for the learner node types (PPO, SAC, TD3, DQN)

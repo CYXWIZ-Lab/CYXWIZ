@@ -2365,7 +2365,9 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         throw std::runtime_error(
             "TrainingExecutor: gradient accumulation cannot mix host and device mean denominators");
     }
-    for (const auto& [name, grad] : grads) {
+    // This function owns `grads`: a gradient that needs no weight (a sum
+    // reduction) moves into the accumulator, it is not copied
+    for (auto& [name, grad] : grads) {
         if (grad.GetDataType() != DataType::Float32) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation requires Float32 gradients for '" +
@@ -2373,7 +2375,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         }
 
         Tensor weighted_grad = !mean_reduction
-            ? grad
+            ? std::move(grad)
             : device_gradient_weight != nullptr
                 ? ApplyDeviceScalar(grad, *device_gradient_weight, false)
                 : grad * gradient_weight;
@@ -2384,7 +2386,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
         }
 
         Tensor& accumulated = found->second;
-        if (accumulated.Shape() != grad.Shape()) {
+        if (accumulated.Shape() != weighted_grad.Shape()) {
             throw std::runtime_error(
                 "TrainingExecutor: gradient accumulation shape mismatch for '" +
                 name + "'");

@@ -15,6 +15,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -71,7 +73,14 @@ SearchConfig BowlConfig(SearchStrategy strategy, int trials, unsigned seed) {
 
 std::vector<TrialResult> RunToEnd(HyperparamSearch& search) {
     if (!search.Start()) return {};
-    while (search.IsRunning()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (search.IsRunning()) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            std::fprintf(stderr, "Search did not finish within the test deadline\n");
+            std::exit(EXIT_FAILURE);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
     return search.GetResults();
 }
 
@@ -85,6 +94,149 @@ float BestLoss(const std::vector<TrialResult>& results) {
 }  // namespace
 
 int main() {
+    // Completion observers can reenter result getters and can fail without
+    // terminating the worker. IsRunning covers the full callback delivery.
+    {
+        HyperparamSearch search;
+        search.SetConfig(BowlConfig(SearchStrategy::Random, 2, 3));
+        search.SetTrialFunction(BowlTrial);
+        bool observed = false;
+        search.SetOnSearchComplete([&](const std::vector<TrialResult>& results) {
+            observed = results.size() == 2 && search.GetResults().size() == 2 &&
+                       search.GetBestTrialId() >= 0 && search.GetBestResult().completed;
+            throw std::runtime_error("observer failure fixture");
+        });
+        Check(RunToEnd(search).size() == 2 && observed && search.IsComplete(),
+              "completion observer can read results; its exception does not abort search");
+        search.SetOnSearchComplete({});
+        Check(RunToEnd(search).size() == 2, "search can restart after a throwing observer");
+    }
+
+    // Non-finite objectives never participate in winner selection, whether
+    // minimizing loss or maximizing accuracy, first or later in the run.
+    for (bool minimize : {true, false}) {
+        for (float invalid : {std::numeric_limits<float>::quiet_NaN(),
+                              std::numeric_limits<float>::infinity(),
+                              -std::numeric_limits<float>::infinity()}) {
+            HyperparamSearch search;
+            auto config = BowlConfig(SearchStrategy::Random, 3, 4);
+            config.minimize = minimize;
+            config.objective = minimize ? "val_loss" : "val_accuracy";
+            search.SetConfig(config);
+            int calls = 0;
+            search.SetTrialFunction([&](const std::vector<TrialChange>&, const TrialCallbacks&) {
+                TrialOutcome result;
+                result.ok = true;
+                result.score.val_loss = result.score.val_accuracy = ++calls == 2 ? 0.5f : invalid;
+                return result;
+            });
+            const auto results = RunToEnd(search);
+            Check(results.size() == 3 && !results[0].completed && results[1].completed &&
+                      !results[2].completed && search.GetBestTrialId() == 1 &&
+                      results[0].error_message.find("non-finite") != std::string::npos,
+                  "finite objective wins over first/later NaN or infinity");
+        }
+    }
+    {
+        HyperparamSearch search;
+        search.SetConfig(BowlConfig(SearchStrategy::Random, 4, 5));
+        search.SetTrialFunction([](const std::vector<TrialChange>&, const TrialCallbacks&) {
+            TrialOutcome result;
+            result.ok = true;
+            result.score.val_loss = std::numeric_limits<float>::quiet_NaN();
+            return result;
+        });
+        Check(RunToEnd(search).size() == 3 && search.GetBestTrialId() == -1 &&
+                  search.GetEnd() == SearchEnd::Failures,
+              "all-invalid objectives have no winner and follow the failed-trial policy");
+    }
+
+    // Invalid scalar domains and overflowing grids are refused before sampling.
+    {
+        auto config = BowlConfig(SearchStrategy::Grid, 0, 1);
+        auto original = config.space;
+        config.space.parameters[0].min_value = std::numeric_limits<float>::quiet_NaN();
+        Check(!config.space.IsValid() && config.space.GetTotalCombinations() == 0, "NaN bounds are rejected");
+        config.space = original;
+        config.space.parameters[1].step = 0;
+        Check(!config.space.IsValid(), "zero discrete step is rejected");
+        config.space.parameters[1].step = 0.5f;
+        Check(!config.space.IsValid(), "fractional integer-parameter step is rejected");
+        config.space.parameters[1].step = std::numeric_limits<float>::infinity();
+        Check(!config.space.IsValid(), "infinite discrete step is rejected");
+        config.space.parameters.clear();
+        for (int i = 0; i < 16; ++i) {
+            auto p = SearchParameter::Categorical("choice" + std::to_string(i), std::vector<std::string>(16, "x"));
+            p.node_id = i;
+            p.property = "choice";
+            config.space.parameters.push_back(p);
+        }
+        HyperparamSearch search;
+        search.SetConfig(config);
+        search.SetTrialFunction(BowlTrial);
+        Check(config.space.GetTotalCombinations() == 0 && config.space.IsValid() && !search.Start(),
+              "overflowing grid is rejected instead of completing zero trials");
+        config.strategy = SearchStrategy::Random;
+        config.max_trials = 1;
+        search.SetConfig(config);
+        search.SetTrialFunction([](const std::vector<TrialChange>&, const TrialCallbacks&) {
+            TrialOutcome outcome;
+            outcome.ok = true;
+            outcome.score.val_loss = 1.0f;
+            return outcome;
+        });
+        Check(RunToEnd(search).size() == 1,
+              "random sampling does not require the full Cartesian grid to fit in memory");
+        config = BowlConfig(SearchStrategy::Random, 1, 1);
+        config.max_time_seconds = std::numeric_limits<float>::quiet_NaN();
+        search.SetConfig(config);
+        Check(!search.Start(), "NaN time budget is rejected");
+    }
+
+    // An active trial sees the wall-clock deadline through cooperative cancellation;
+    // expiration on the only/final trial must still report TimeLimit.
+    {
+        HyperparamSearch search;
+        auto config = BowlConfig(SearchStrategy::Random, 1, 9);
+        config.max_time_seconds = 0.1f;
+        search.SetConfig(config);
+        bool cancelled = false;
+        search.SetTrialFunction([&](const std::vector<TrialChange>&, const TrialCallbacks& callbacks) {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!callbacks.should_cancel() && std::chrono::steady_clock::now() < limit)
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            cancelled = callbacks.should_cancel();
+            TrialOutcome result;
+            result.error = "cancelled";
+            return result;
+        });
+        const auto results = RunToEnd(search);
+        Check(cancelled && results.size() == 1 && search.GetEnd() == SearchEnd::TimeLimit &&
+                  results[0].error_message == "Search time limit reached",
+              "active/final trial observes cancellation and search reports its time limit");
+    }
+    {
+        HyperparamSearch search;
+        auto config = BowlConfig(SearchStrategy::Random, 2, 9);
+        config.max_time_seconds = 0.25f;
+        search.SetConfig(config);
+        search.SetTrialFunction(BowlTrial);
+        search.SetOnTrialComplete([&](const TrialResult&) { search.Pause(); });
+        Check(RunToEnd(search).size() == 1 && search.GetEnd() == SearchEnd::TimeLimit,
+              "paused search includes pause time in its budget and expires without Resume");
+    }
+    {
+        HyperparamSearch search;
+        search.SetConfig(BowlConfig(SearchStrategy::Random, 2, 9));
+        search.SetTrialFunction([&](const std::vector<TrialChange>&, const TrialCallbacks& callbacks) {
+            search.Stop();
+            Check(callbacks.should_cancel(), "manual stop reaches the active trial");
+            return TrialOutcome{};
+        });
+        Check(RunToEnd(search).empty() && search.GetEnd() == SearchEnd::Stopped,
+              "manual cancellation keeps its distinct stopped reason");
+    }
+
     // Changes: the values as node properties, units as a whole number.
     {
         SearchSpace space = BowlConfig(SearchStrategy::Random, 1, 1).space;

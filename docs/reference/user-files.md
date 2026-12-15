@@ -59,6 +59,7 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `no-project/` | Caches | What a run writes when no project is open: `artifacts/`, `checkpoints/`, `prepared/` (prepared data) |
 | `cyxwiz/audio/` | The temporary folder | Audio recordings checked and prepared with their features when no project is open (a project keeps them in its `cache/audio`) |
 | `cyxwiz/exports/` | The temporary folder | Files an export node writes when no project is open (`no-project/exports/` in Caches if there is no temporary folder) |
+| `cyxwiz/query_sessions/<pid>/` | The temporary folder | Table copies used by the session query service. Startup removes stale or invalid process-ID folders and preserves folders belonging to live processes. IDs must be positive and fit the platform's process-ID range |
 | `.cyxwiz/menagerie/`, `.cyxwiz/imported/` | Your home folder (`%USERPROFILE%` on Windows) | The MuJoCo add-on: downloaded Menagerie models and models imported from a URL |
 
 With a project open, runs write into the project folder (`artifacts/`,

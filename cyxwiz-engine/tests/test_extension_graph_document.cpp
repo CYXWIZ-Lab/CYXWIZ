@@ -158,6 +158,7 @@ void TestPinTypeText() {
     gui::PinType ignored = gui::PinType::Tensor;
     Check(!cyxwiz::PinTypeFromText("Image", ignored), "an unknown pin type is refused");
     Check(!cyxwiz::PinTypeFromText("", ignored), "an empty pin type is refused");
+    Check(!cyxwiz::PinTypeFromText("Task", ignored), "task terms are not a pin type an extension node declares");
 }
 
 void TestWriteBlock() {

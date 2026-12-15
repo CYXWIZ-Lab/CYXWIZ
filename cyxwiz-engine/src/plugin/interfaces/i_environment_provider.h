@@ -2,7 +2,8 @@
 // Part of the CyxWiz plugin SDK (see cmake/sdk/NOTICE).
 #pragma once
 
-// Environments for reinforcement learning (plugin API 1.4). The Engine finds
+// Environments for reinforcement learning (plugin API 1.4; reward terms and
+// endings by name since 1.7). The Engine finds
 // this through IPlugin::QueryInterface("IEnvironmentProvider") when the plugin
 // starts (Training permission). The Engine is the learner: it asks for many
 // copies of one environment, sends one action per copy and reads back what
@@ -70,6 +71,13 @@ struct PluginShownCopyLabel {
     bool watch_only = false;
 };
 
+// One part of a step's reward (plugin API 1.7): its name ("forward") and,
+// optional, a few words shown beside it ("travel_speed x 2"; UTF-8).
+struct PluginEnvironmentRewardTerm {
+    std::string name;
+    std::string note;
+};
+
 struct PluginEnvironmentInfo {
     std::string id;           // unique within the plugin ("InvertedPendulum-v5")
     std::string name;         // shown to the user ("Inverted Pendulum")
@@ -93,6 +101,32 @@ struct PluginEnvironmentInfo {
     // Engine opens it when it plays a policy. Empty: no picture.
     std::string view_panel_id;
     std::vector<PluginEnvironmentSetting> settings;
+
+    // Optional (plugin API 1.7): the parts a step's reward is the sum of, by
+    // name. An environment that names them fills
+    // PluginEnvironmentStepBuffers::reward_terms when the Engine gives that
+    // buffer, and its batch says how many it writes
+    // (IEnvironmentBatch::RewardTermCount); the dashboard then shows where
+    // the return comes from. Empty: the reward is one number. A name is
+    // never empty.
+    std::vector<PluginEnvironmentRewardTerm> reward_terms;
+    // Optional (plugin API 1.7): the reasons an episode can end before its
+    // step limit, by name ("tipped_over"). An environment that names them
+    // fills PluginEnvironmentStepBuffers::ended_by when the Engine gives that
+    // buffer, and its batch says how many there are
+    // (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes
+    // ended. A name is never empty.
+    std::vector<std::string> endings;
+
+    // Optional (plugin API 1.7): this environment runs a task built in the
+    // graph (i_task_provider.h). The key of the setting that takes the task
+    // document; the Engine fills it from the task nodes wired into the
+    // Environment node and never draws it as a field. As GetEnvironments
+    // lists such an environment it has no task yet, so its sizes may be 0;
+    // DescribeEnvironment with the task gives them. The key need not be in
+    // `settings` (it is never drawn), and no other setting may use it. Empty:
+    // an ordinary environment.
+    std::string task_setting{};
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
@@ -108,6 +142,16 @@ struct PluginEnvironmentStepBuffers {
     // episode from its last observation only when it was not terminated (as
     // Stable-Baselines3 reads Gymnasium's flags).
     float* final_observations = nullptr;
+    // Plugin API 1.7. Null unless the environment's info names reward terms
+    // and the caller wants them. [count x info.reward_terms.size()]: each
+    // term's part of this step's reward, weight included, so a row adds up
+    // to the copy's reward.
+    float* reward_terms = nullptr;
+    // Plugin API 1.7. Null unless the environment's info names endings and
+    // the caller wants them. [count]: for a copy that terminated in this
+    // Step, the index in info.endings of the reason; -1 otherwise (it goes
+    // on, or it was cut at the step limit).
+    int32_t* ended_by = nullptr;
 };
 
 // Copies of one environment. It is the plugin's object but stands alone: it
@@ -157,6 +201,18 @@ public:
     // `name` names it in the view (the policy). False: the view draws no
     // ghost. Declared last, like LabelShownCopy.
     virtual bool ShowCopyAsGhost(int /*copy*/, const std::string& /*name*/) { return false; }
+
+    // Plugin API 1.7: how many numbers per copy Step writes into
+    // PluginEnvironmentStepBuffers::reward_terms. A batch whose environment
+    // names reward terms returns their number; the Engine refuses a batch
+    // whose number is not the description's, so a Step never writes past the
+    // Engine's buffer. Default: none. Declared last, like ShowCopyAsGhost.
+    virtual int RewardTermCount() const { return 0; }
+
+    // Plugin API 1.7: how many endings Step's ended_by counts (the largest
+    // index it writes, plus one). Checked against the description like
+    // RewardTermCount. Default: none. Declared last.
+    virtual int EndingCount() const { return 0; }
 
 protected:
     ~IEnvironmentBatch() = default;

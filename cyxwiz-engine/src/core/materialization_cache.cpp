@@ -133,7 +133,11 @@ std::string CanonicalKeyInput(const MaterializationCacheKeyInput& input) {
     out << "source_identity=" << EscapePart(input.source_identity) << "\n";
     out << "source_file_path=" << EscapePart(input.source_file_path) << "\n";
     out << "source_file_size=" << input.source_file_size << "\n";
-    out << "source_file_mtime=" << input.source_file_mtime << "\n";
+    // fmt retains the native count, including libc++'s 128-bit file clock.
+    out << "source_file_mtime=" << fmt::format("{}", input.source_file_mtime) << "\n";
+    using FileClockPeriod = std::filesystem::file_time_type::duration::period;
+    out << "source_file_mtime_period=" << FileClockPeriod::num << "/"
+        << FileClockPeriod::den << "\n";
     out << "source_schema=" << EscapePart(input.source_schema_fingerprint) << "\n";
     if (!input.source_content_fingerprint.empty()) {
         out << "source_content=" << EscapePart(input.source_content_fingerprint) << "\n";

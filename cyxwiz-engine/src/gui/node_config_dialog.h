@@ -237,6 +237,7 @@ private:
  * Databases come in through Data Studio's SQL Workbench.
  */
 class DataInputDialog : public NodeConfigDialog {
+    friend struct CloudLifetimeTestAccess;
 public:
     DataInputDialog(MLNode* node);
     ~DataInputDialog() override;  // profile_view_ and image_preview_ are complete in data_input_dialog_profile.cpp

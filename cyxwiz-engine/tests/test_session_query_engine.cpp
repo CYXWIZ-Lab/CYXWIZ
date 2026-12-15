@@ -3,6 +3,7 @@
 // row limit, cancellation.
 
 #include "../src/core/session_query_engine.h"
+#include "../src/core/session_query_service.h"
 
 #include <arrow/api.h>
 #include <arrow/io/file.h>
@@ -13,8 +14,30 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <stdexcept>
 #include <string>
 #include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <signal.h>
+#include <unistd.h>
+#endif
+
+namespace cyxwiz {
+struct SessionQueryServiceTestAccess {
+    static std::unique_ptr<SessionQueryService> Create(const std::filesystem::path& base) {
+        return std::unique_ptr<SessionQueryService>(new SessionQueryService(base));
+    }
+    static bool Ready(const SessionQueryService& service) { return service.engine_->Ready(); }
+};
+}  // namespace cyxwiz
 
 using namespace cyxwiz;
 namespace fs = std::filesystem;
@@ -46,9 +69,96 @@ int64_t IntAt(const std::shared_ptr<arrow::Table>& t, int col, int64_t row) {
     auto s = t->column(col)->GetScalar(row);
     return std::static_pointer_cast<arrow::Int64Scalar>(*s)->value;
 }
+
+// Exercise the real service startup against an exclusively owned temporary
+// root. No service singleton or shared query_sessions directory is touched.
+void CheckSessionFolderCleanup() {
+    const auto require = [](bool ok, const std::string& message) {
+        if (!ok) throw std::runtime_error(message);
+    };
+#ifdef _WIN32
+    using ProcessId = DWORD;
+    const ProcessId current_pid = ::GetCurrentProcessId();
+#else
+    using ProcessId = pid_t;
+    const ProcessId current_pid = ::getpid();
+#endif
+    struct OwnedDirectory {
+        fs::path path;
+        ~OwnedDirectory() {
+            if (!path.empty()) { std::error_code ec; fs::remove_all(path, ec); }
+        }
+    } owned;
+    const fs::path parent = fs::absolute(fs::temp_directory_path()).lexically_normal();
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    for (int attempt = 0; attempt < 32 && owned.path.empty(); ++attempt) {
+        const fs::path candidate = parent / ("cyxwiz_query_cleanup_" + std::to_string(current_pid) +
+            "_" + std::to_string(stamp) + "_" + std::to_string(attempt));
+        // Remove only a directory this fixture successfully created itself.
+        if (fs::create_directory(candidate)) owned.path = candidate;
+    }
+    require(!owned.path.empty(), "create an exclusive query-service fixture directory");
+    const fs::path base = owned.path / "query_sessions";
+    fs::create_directory(base);
+    const fs::path outside = owned.path / "outside.txt";
+    const auto marker = [&](const fs::path& file) {
+        std::ofstream stream(file);
+        stream << "keep";
+        require(stream.good(), "write fixture marker: " + file.string());
+    };
+    marker(outside);
+    const auto folder = [&](const std::string& name) {
+        const auto path = base / name;
+        fs::create_directories(path);
+        marker(path / "marker.txt");
+        return path;
+    };
+    const fs::path live = folder(std::to_string(current_pid));
+    const std::vector<std::string> invalid = {
+        "0", "-1", "+1", "abc", "123suffix", "10000000000",
+        "4294967296", "9999999999",
+        std::to_string(static_cast<uint64_t>(std::numeric_limits<ProcessId>::max()) + 1)
+    };
+    for (const auto& name : invalid) folder(name);
+
+    ProcessId absent = 0;
+    for (int offset = 0; offset < 64 && absent == 0; ++offset) {
+        const ProcessId candidate = std::numeric_limits<ProcessId>::max() - offset;
+#ifdef _WIN32
+        HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, candidate);
+        if (process) ::CloseHandle(process);
+        else if (::GetLastError() == ERROR_INVALID_PARAMETER) absent = candidate;
+#else
+        if (::kill(candidate, 0) != 0 && errno == ESRCH) absent = candidate;
+#endif
+    }
+    require(absent != 0, "find a confirmed absent positive PID with a bounded read-only probe");
+    const fs::path stale = folder(std::to_string(absent));
+    {
+        auto service = SessionQueryServiceTestAccess::Create(base);
+        require(SessionQueryServiceTestAccess::Ready(*service), "query service starts with invalid PID folders");
+        QueryRequest request;
+        request.sql = "SELECT 1::BIGINT AS value";
+        const auto result = service->RunNow(request);
+        require(result.ok && result.table && result.table->num_rows() == 1 &&
+                    IntAt(result.table, 0, 0) == 1, "query service runs after cleanup: " + result.error);
+        require(fs::is_regular_file(live / "marker.txt"), "a live session's files survive startup");
+        require(!fs::exists(stale), "the confirmed stale session is removed");
+        for (const auto& name : invalid)
+            require(!fs::exists(base / name), "invalid PID folder is cleaned without throwing: " + name);
+        require(fs::is_regular_file(outside), "cleanup leaves files outside the session base untouched");
+    }
+    std::cout << "session query service: bounded PID parsing, isolated stale-folder cleanup and startup. OK\n";
+}
 }  // namespace
 
 int main() {
+    try {
+        CheckSessionFolderCleanup();
+    } catch (const std::exception& error) {
+        std::cerr << "FAIL: session folder cleanup: " << error.what() << '\n';
+        return 1;
+    }
     const fs::path root = fs::temp_directory_path() / "cyxwiz_test_session_query";
     std::error_code ec;
     fs::remove_all(root, ec);

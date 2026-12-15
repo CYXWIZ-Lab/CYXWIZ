@@ -13,6 +13,8 @@
 #include "../plugin/registries/plugin_environment_registry.h"
 #include "icons.h"
 #include "properties_rows.h"
+#include "properties_task_nodes.h"
+#include "rl_task_view.h"
 #include "simulation_scope_plot.h"
 #include "ui_buttons.h"
 #include "ui_widgets.h"
@@ -22,6 +24,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <optional>
+#include <set>
 #include <utility>
 #include <chrono>
 #include <map>
@@ -374,9 +377,25 @@ bool RenderEnvironmentSetting(MLNode& node, const cyxwiz::plugin::PluginEnvironm
     return edited;
 }
 
+// An Environment node's settings as the graph makes them: its stored ones and,
+// for an environment that takes its task from the graph, the task its task
+// nodes describe (what the plugin's DescribeEnvironment is asked with)
+std::map<std::string, std::string> GraphSettings(const MLNode& env_node, const std::string& task_setting,
+                                                 NodeEditor* editor) {
+    std::map<std::string, std::string> settings = cyxwiz::rl_graph::StoredSettings(env_node.parameters);
+    if (editor && !task_setting.empty()) {
+        // As rl_graph::EnvironmentSettings makes them, from the task the view has read already (this
+        // runs every frame): the task goes in when the Engine sees nothing wrong with it
+        const TaskView& view = TaskViewOf(editor->GetNodes(), editor->GetLinks(), env_node, true);
+        if (view.read && view.engine_problem.empty()) settings[task_setting] = view.written;
+    }
+    return settings;
+}
+
 // Environment: the environment list, its facts, the copies and the plugin's
-// own settings (stored as setting.<key>)
-bool RenderEnvironment(MLNode& node) {
+// own settings (stored as setting.<key>); for an environment whose task is
+// built in the graph, also the task's model, whether it fits and its settings
+bool RenderEnvironment(MLNode& node, NodeEditor* editor) {
     using cyxwiz::rl_graph::kSettingPrefix;
     bool edited = false;
     const std::string current = ParamOr(node, "environment", "cyxwiz.builtin:CartPole-v1");
@@ -401,6 +420,8 @@ bool RenderEnvironment(MLNode& node) {
         ImGui::EndCombo();
     }
     properties_rows::Status("environment");
+    const bool task_from_graph = editor && properties_task_nodes::TakesTaskFromGraph(node, *editor);
+    if (task_from_graph && properties_task_nodes::RenderTaskModelRow(node, *editor)) edited = true;
 
     const cyxwiz::rl_graph::ListedEnvironment* env = nullptr;
     for (const auto& e : listed)
@@ -422,18 +443,38 @@ bool RenderEnvironment(MLNode& node) {
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
         std::string reason;
         const bool ok =
-            DescribedEnvironment(env->key, cyxwiz::rl_graph::StoredSettings(node.parameters), described, reason);
-        FactRows(cyxwiz::rl_graph::EnvironmentFacts(ok ? described.info : env->info));
-        if (!ok && !reason.empty()) properties_rows::Note(reason.c_str());
+            DescribedEnvironment(env->key, GraphSettings(node, env->info.task_setting, editor), described, reason);
+        // A task still being put together has no sizes yet: its facts come when it fits (the Task
+        // section below says what it lacks)
+        if (ok || !task_from_graph) FactRows(cyxwiz::rl_graph::EnvironmentFacts(ok ? described.info : env->info));
+        if (!ok && !reason.empty() && !task_from_graph) properties_rows::Note(reason.c_str());
     }
-    // The main settings first, then each section under its heading, in the plugin's order
+    // The main settings first, then each section under its heading, in the plugin's order; a task
+    // from the graph has its own sections after the main settings
     std::vector<std::string> sections{""};
     for (const auto& s : env->info.settings)
         if (std::find(sections.begin(), sections.end(), s.section) == sections.end()) sections.push_back(s.section);
+    // Beside a task from the graph the plugin's other sections start closed: the task's own
+    // sections come first and take the room. Kept open per node once opened.
+    static std::set<std::pair<int, std::string>> opened_sections;
     for (const auto& section : sections) {
-        properties_rows::Section(section.c_str());
-        for (const auto& s : env->info.settings)
-            if (s.section == section && RenderEnvironmentSetting(node, s)) edited = true;
+        bool open = true;
+        if (task_from_graph && !section.empty()) {
+            const std::pair<int, std::string> key{node.id, section};
+            open = opened_sections.count(key) != 0;
+            const bool now = properties_rows::SectionToggle(section.c_str(), open);
+            if (now != open) {
+                if (now) opened_sections.insert(key);
+                else opened_sections.erase(key);
+            }
+            open = now;
+        } else {
+            properties_rows::Section(section.c_str());
+        }
+        if (open)
+            for (const auto& s : env->info.settings)
+                if (s.section == section && RenderEnvironmentSetting(node, s)) edited = true;
+        if (section.empty() && task_from_graph && properties_task_nodes::RenderTaskSections(node, *editor)) edited = true;
     }
     return edited;
 }
@@ -452,7 +493,7 @@ void RenderRlNodeFacts(MLNode& node, RenderNodePropertiesContext context) {
                                        ParamOr(*env_node, "environment"), env);
     // As its Environment's settings make it (the observation it feeds the networks)
     if (known)
-        DescribedEnvironment(env.key, cyxwiz::rl_graph::StoredSettings(env_node->parameters), env, describe_error);
+        DescribedEnvironment(env.key, GraphSettings(*env_node, env.info.task_setting, &editor), env, describe_error);
     properties_rows::Rows rows("##rl_facts");
     if (!rows.ok) return;
     if (node.type == NodeType::ValueHead) {
@@ -760,7 +801,15 @@ void RenderNodeProperties(MLNode& node, RenderNodePropertiesContext context) {
             break;
 
         case NodeType::RLEnvironment:
-            edited |= RenderEnvironment(node);
+            edited |= RenderEnvironment(node, context.node_editor);
+            break;
+
+        case NodeType::TaskObservations:
+        case NodeType::TaskRewards:
+        case NodeType::TaskEnds:
+        case NodeType::TaskStart:
+        case NodeType::TaskActions:
+            if (context.node_editor) edited |= properties_task_nodes::RenderTaskNode(node, *context.node_editor);
             break;
 
         case NodeType::ValueHead:

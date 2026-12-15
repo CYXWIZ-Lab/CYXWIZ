@@ -6,6 +6,8 @@
 
 #include <spdlog/spdlog.h>
 
+#include <cmath>
+
 namespace cyxwiz::plugin {
 
 namespace {
@@ -41,12 +43,22 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
         copy.unit = std::string(setting.unit.c_str());
         out.settings.push_back(std::move(copy));
     }
+    for (const auto& term : in.reward_terms)
+        out.reward_terms.push_back({std::string(term.name.c_str()), std::string(term.note.c_str())});
+    for (const auto& ending : in.endings) out.endings.push_back(std::string(ending.c_str()));
+    out.task_setting = std::string(in.task_setting.c_str());
     return out;
 }
 
-// What makes an environment usable at all; empty when it is.
-std::string InfoProblem(const PluginEnvironmentInfo& info) {
+// What makes an environment usable at all; empty when it is. `listed`: as the plugin lists it, where
+// an environment whose task comes from the graph has no task yet, and so no sizes.
+std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
     if (info.id.empty()) return "it has no id";
+    for (const auto& term : info.reward_terms)
+        if (term.name.empty()) return "a reward term has no name";
+    for (const auto& ending : info.endings)
+        if (ending.empty()) return "an ending has no name";
+    if (listed && !info.task_setting.empty()) return {};
     if (info.observation_size <= 0) return "it observes nothing";
     if (info.discrete_actions) {
         if (info.action_size != 1 || info.action_count < 2) return "a discrete action space needs one action of 2 or more choices";
@@ -60,6 +72,34 @@ std::string InfoProblem(const PluginEnvironmentInfo& info) {
 }
 
 }  // namespace
+
+std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
+                                   const uint8_t* terminated, const float* terms, const int32_t* ended_by) {
+    for (int i = 0; i < copies; ++i) {
+        const std::string copy = "copy " + std::to_string(i);
+        if (reward_terms > 0 && terms) {
+            // The terms are floats: what their sum may be off by grows with their sizes, not with the reward's
+            double sum = 0.0, sizes = 0.0;
+            for (int t = 0; t < reward_terms; ++t) {
+                const double term = terms[static_cast<size_t>(i) * static_cast<size_t>(reward_terms) + static_cast<size_t>(t)];
+                sum += term;
+                sizes += std::abs(term);
+            }
+            const double reward = rewards[i];
+            if (!(std::abs(sum - reward) <= 1e-3 + 1e-5 * (std::abs(reward) + sizes)))
+                return copy + "'s reward terms add up to " + std::to_string(sum) + ", its reward is " +
+                       std::to_string(reward);
+        }
+        if (endings > 0 && ended_by) {
+            const int32_t by = ended_by[i];
+            if (by < -1 || by >= endings)
+                return copy + " was ended by number " + std::to_string(by) + ", but the environment names " +
+                       std::to_string(endings) + (endings == 1 ? " ending" : " endings");
+            if (by >= 0 && !terminated[i]) return copy + " names an ending but did not terminate";
+        }
+    }
+    return {};
+}
 
 EnvironmentBatch::~EnvironmentBatch() {
     if (!batch_) return;
@@ -150,7 +190,7 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     if (!provider) return;
     Registered entry;
     entry.environment.info = CopyInfo(info);
-    if (const std::string problem = InfoProblem(entry.environment.info); !problem.empty()) {
+    if (const std::string problem = InfoProblem(entry.environment.info, true); !problem.empty()) {
         spdlog::warn("PluginEnvironmentRegistry: {} environment '{}' not added: {}", plugin_id,
                      entry.environment.info.id, problem);
         return;
@@ -222,7 +262,7 @@ bool PluginEnvironmentRegistry::Describe(const std::string& key, const std::map<
         return false;
     }
     described = CopyInfo(described);
-    if (const std::string problem = InfoProblem(described); !problem.empty() || described.id != id) {
+    if (const std::string problem = InfoProblem(described, false); !problem.empty() || described.id != id) {
         error = "The plugin " + out.plugin_id + " described " + out.info.name + " wrongly: " +
                 (problem.empty() ? std::string("another id") : problem);
         return false;
@@ -279,17 +319,28 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
         return nullptr;
     }
     batch->batch_ = created.batch;  // released by the handle from here on
-    int made[3] = {0, 0, 0};
+    int made[5] = {0, 0, 0, 0, 0};
     auto* made_batch = created.batch;
     const auto sizes = security::SafeExecute(batch->plugin_id_, "DescribeEnvironments", [&made, made_batch]() {
         made[0] = made_batch->Count();
         made[1] = made_batch->ObservationSize();
         made[2] = made_batch->ActionSize();
+        made[3] = made_batch->RewardTermCount();
+        made[4] = made_batch->EndingCount();
     });
     if (!sizes.success || made[0] != count || made[1] != batch->info_.observation_size ||
         made[2] != batch->info_.action_size) {
         error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
+        return nullptr;
+    }
+    // A Step writes this many reward terms per copy into a buffer sized from the description
+    if (made[3] != static_cast<int>(batch->info_.reward_terms.size()) ||
+        made[4] != static_cast<int>(batch->info_.endings.size())) {
+        error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name + " copies that write " +
+                std::to_string(made[3]) + " reward terms and " + std::to_string(made[4]) +
+                " endings, but it describes " + std::to_string(batch->info_.reward_terms.size()) + " and " +
+                std::to_string(batch->info_.endings.size()) + ". Try again; if it stays, the plugin is at fault.";
         return nullptr;
     }
     return batch;

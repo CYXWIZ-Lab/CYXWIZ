@@ -71,6 +71,7 @@ ImVec4 PinTypeColour(PinType type) {
         case PinType::Loss:       return t.series[4];
         case PinType::Dataset:    return t.series[5];
         case PinType::Environment: return t.accent_text;  // not data: its own colour
+        case PinType::Task:        return t.text_dim;     // a task node's terms: not data either
         default:                  return t.text_dim;
     }
 }

@@ -201,6 +201,9 @@ public:
     // Queue work that must run on the main/UI thread. The main loop drains
     // this through ProcessCompletedCallbacks(). The owned overload is skipped
     // if the owner is gone by delivery time, and dropped by CancelOwnedBy().
+    // Managed tasks retain their original generation, including synchronous
+    // helpers and nested RunHere calls. Other callers use the current one;
+    // this task context does not propagate to separately created threads.
     void PostToMainThread(std::function<void()> callback);
     void PostToMainThread(std::weak_ptr<const void> owner,
                           std::function<void()> callback);
@@ -220,7 +223,7 @@ public:
 
 private:
     // Runs a task on this thread: the cancel gate, the body, its end state.
-    void ExecuteTask(const std::shared_ptr<AsyncTask>& task);
+    void ExecuteTask(const std::shared_ptr<AsyncTask>& task, uint64_t generation);
     AsyncTaskManager() = default;
     ~AsyncTaskManager();
 
@@ -228,6 +231,7 @@ private:
     AsyncTaskManager& operator=(const AsyncTaskManager&) = delete;
 
     struct MainThreadCallback {
+        uint64_t generation = 0;
         bool owned = false;
         std::weak_ptr<const void> owner;
         const void* owner_key = nullptr;  // identity while the owner lives

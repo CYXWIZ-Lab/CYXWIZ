@@ -17,7 +17,9 @@ namespace cyxwiz {
 // 4: a Text Tokenizer label column carries its class names (field metadata).
 // 5: entries keep each row's Train / Validation / Test mark, sparse ones too
 // (TOFIX178 S0-g3).
-inline constexpr int kMaterializationCacheSchemaVersion = 5;
+// 6: source modification times keep signed native file-clock ticks and their
+// period instead of truncated, nonnegative seconds.
+inline constexpr int kMaterializationCacheSchemaVersion = 6;
 
 enum class MaterializationCacheMode {
     Disabled,
@@ -59,7 +61,8 @@ struct MaterializationCacheKeyInput {
     std::string source_identity;
     std::string source_file_path;
     uint64_t source_file_size = 0;
-    uint64_t source_file_mtime = 0;
+    // Raw file_time_type ticks; negative values are valid on some platforms.
+    std::filesystem::file_time_type::duration::rep source_file_mtime = 0;
     std::string source_schema_fingerprint;
     // Row content fingerprint, used when the source has no file identity
     // (in-memory or derived datasets) so changed rows cannot hit a stale entry.

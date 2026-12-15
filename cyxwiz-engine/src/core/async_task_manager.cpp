@@ -3,8 +3,30 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace cyxwiz {
+namespace {
+
+thread_local std::optional<uint64_t> task_generation;
+
+// The singleton's execution context follows synchronous calls only. Restore
+// it on every exit so nested RunHere and failures preserve the parent's origin.
+class ScopedTaskGeneration {
+public:
+    explicit ScopedTaskGeneration(uint64_t generation)
+        : previous_(task_generation) {
+        task_generation = generation;
+    }
+    ~ScopedTaskGeneration() { task_generation = previous_; }
+    ScopedTaskGeneration(const ScopedTaskGeneration&) = delete;
+    ScopedTaskGeneration& operator=(const ScopedTaskGeneration&) = delete;
+
+private:
+    std::optional<uint64_t> previous_;
+};
+
+}  // namespace
 
 // Static member initialization
 std::atomic<uint64_t> AsyncTask::next_id_{1};
@@ -361,13 +383,14 @@ void AsyncTaskManager::EnqueueMainThread(MainThreadCallback callback,
     if (!callback.callback) {
         return;
     }
-    // Work retiring during shutdown, or under an earlier generation, has no
-    // owner left to receive it; it is dropped here, never delivered late.
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    // Validate under the same lock as shutdown's queue drain: a post cannot
+    // pass validation, pause, then insert after that drain.
     if (shutting_down_.load() || generation != generation_.load()) {
-        spdlog::debug("AsyncTaskManager dropped a main-thread callback with no live owner");
+        spdlog::debug("AsyncTaskManager dropped a main-thread callback from a retired generation");
         return;
     }
-    std::lock_guard<std::mutex> lock(callback_mutex_);
+    callback.generation = generation;
     pending_callbacks_.push(std::move(callback));
 }
 
@@ -547,9 +570,10 @@ void AsyncTaskManager::ProcessCompletedCallbacks() {
     size_t discarded = 0;
     while (!callbacks.empty()) {
         auto& entry = callbacks.front();
-        // An owner that died between completion and this pump receives
-        // nothing; its callback would touch destroyed state.
-        if (entry.owned && entry.owner.expired()) {
+        // An earlier callback can restart the manager after this queue was
+        // taken. Recheck generation as well as the owner's lifetime.
+        if (shutting_down_.load() || entry.generation != generation_.load() ||
+            (entry.owned && entry.owner.expired())) {
             ++discarded;
         } else {
             entry.callback();
@@ -557,7 +581,7 @@ void AsyncTaskManager::ProcessCompletedCallbacks() {
         callbacks.pop();
     }
     if (discarded > 0) {
-        spdlog::debug("AsyncTaskManager discarded {} main-thread callback(s) whose owner is gone",
+        spdlog::debug("AsyncTaskManager discarded {} main-thread callback(s) with a retired generation or owner",
                       discarded);
     }
 }
@@ -565,7 +589,7 @@ void AsyncTaskManager::ProcessCompletedCallbacks() {
 void AsyncTaskManager::PostToMainThread(std::function<void()> callback) {
     MainThreadCallback entry;
     entry.callback = std::move(callback);
-    EnqueueMainThread(std::move(entry), generation_.load());
+    EnqueueMainThread(std::move(entry), task_generation.value_or(generation_.load()));
 }
 
 void AsyncTaskManager::PostToMainThread(std::weak_ptr<const void> owner,
@@ -575,10 +599,12 @@ void AsyncTaskManager::PostToMainThread(std::weak_ptr<const void> owner,
     entry.owner_key = owner.lock().get();
     entry.owner = std::move(owner);
     entry.callback = std::move(callback);
-    EnqueueMainThread(std::move(entry), generation_.load());
+    EnqueueMainThread(std::move(entry), task_generation.value_or(generation_.load()));
 }
 
-void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task) {
+void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task,
+                                   uint64_t generation) {
+    const ScopedTaskGeneration task_scope(generation);
     const uint64_t task_id = task->GetId();
 
     // Dispatch time bounds the duration of a skipped task. A cancellation
@@ -615,6 +641,7 @@ void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task) {
 }
 
 TaskState AsyncTaskManager::RunHere(const std::string& name, LambdaTask::TaskFunction func, bool cancellable) {
+    const uint64_t generation = task_generation.value_or(generation_.load());
     auto task = std::make_shared<LambdaTask>(name, [f = std::move(func)](LambdaTask& t) {
         f(t);
         if (!t.IsCancelRequested() && t.GetState() == TaskState::Running) t.MarkCompleted();
@@ -629,7 +656,7 @@ TaskState AsyncTaskManager::RunHere(const std::string& name, LambdaTask::TaskFun
         std::lock_guard<std::mutex> lock(tasks_mutex_);
         active_tasks_[task->GetId()] = task;
     }
-    ExecuteTask(task);
+    ExecuteTask(task, generation);
     RetireTask(task);
     return task->GetState();
 }
@@ -679,7 +706,7 @@ void AsyncTaskManager::WorkerThread() {
             continue;
         }
 
-        ExecuteTask(task);
+        ExecuteTask(task, generation);
 
         // Move from active to completed
         RetireTask(task);

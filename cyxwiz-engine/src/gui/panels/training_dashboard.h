@@ -132,14 +132,21 @@ private:
     bool Running() const { return run_.has_value() && end_ == rl_dashboard::End::None; }
     void RenderHeader(const rl_dashboard::RunFacts& facts, const rl_dashboard::Header& header);
     void RenderCards(const std::vector<rl_dashboard::Card>& cards);
+    // Where the return comes from: a row per reward term, how episodes ended
+    void RenderReturnParts(const rl_dashboard::ReturnParts& parts);
     void RenderWatch();  // Watch progress (an Engine run)
     void RenderCharts();
+    void RenderTermChart(float height);  // the reward terms over the run, a line each
     void RenderMetric(const std::string& name, float height);
     // A chart's options, the same on the dashboard and in its own window:
     // its series colour and, for the return of a run with a target, the target line
     plot::PlotView::Options MetricOptions(const std::string& name) const;
+    plot::PlotView::Options TermChartOptions() const;
     void RunPendingExport();
     void Push(const std::string& name, double value, double steps);
+    // A report's reward terms and endings: the terms' values into its row
+    void TakeReturnParts(const std::vector<rl::RewardTermPart>& terms, const std::vector<rl::EpisodeEnding>& endings,
+                         rl_dashboard::Update& row);
 
     // Long runs keep every value; the plot draws a reduced copy.
     static constexpr size_t kMaxHistory = 200000;
@@ -161,13 +168,19 @@ private:
     std::vector<rl_dashboard::Update> updates_;
     std::optional<rl::PpoUpdateMetrics> last_update_;         // its environment cards (PPO)
     std::optional<rl::OffPolicyUpdateMetrics> last_report_;  // its environment cards (SAC, TD3, DQN)
+    // The reward terms the environment names (the updates' reward_terms count
+    // them), and how the last episodes ended at the last update
+    std::vector<rl_dashboard::RewardTerm> reward_terms_;
+    std::vector<rl_dashboard::EndingShare> endings_;
+    std::unique_ptr<plot::PlotView> term_view_;
+    bool term_chart_dirty_ = true;
     rl_dashboard::End end_ = rl_dashboard::End::None;
     std::string end_message_;
     // Watch progress: from Preferences > Simulation at each run's start
     int watch_ = 0;
     int watch_every_ = 20;
 
-    int chart_tab_ = 0;  // Episodes, Policy diagnostics
+    int chart_tab_ = 0;  // Episodes, Policy diagnostics, Reward terms (an environment that names them)
     bool run_details_open_ = false;
     bool open_clear_all_ = false;
     bool pending_export_ = false;

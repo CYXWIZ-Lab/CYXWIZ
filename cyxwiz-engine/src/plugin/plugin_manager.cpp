@@ -10,6 +10,7 @@
 #include "registries/plugin_preferences_registry.h"
 #include "registries/plugin_simulation_registry.h"
 #include "registries/plugin_environment_registry.h"
+#include "registries/plugin_task_registry.h"
 #include "registries/plugin_data_loader_registry.h"
 #include "registries/plugin_training_hook_manager.h"
 #include "registries/plugin_analytics_registry.h"
@@ -17,6 +18,7 @@
 #include "interfaces/i_node_provider.h"
 #include "interfaces/i_simulation_provider.h"
 #include "interfaces/i_environment_provider.h"
+#include "interfaces/i_task_provider.h"
 #include "interfaces/i_tensor_node_provider.h"
 #include <cyxwiz/sequential.h>
 #include "interfaces/i_training_hook.h"
@@ -589,6 +591,24 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
             }
         }
 
+        // Register the tasks built in the graph (plugin API 1.7, with crash isolation)
+        auto* task_provider = static_cast<ITaskProvider*>(instance->QueryInterface("ITaskProvider"));
+        if (task_provider && !permitted(PluginPermission::Training, "ITaskProvider")) task_provider = nullptr;
+        if (auto* p = task_provider) {
+            auto& lease = extension_leases_[plugin_id];
+            if (!lease) lease = std::make_shared<ExtensionLease>();
+            auto reg_result = security::SafeExecute(plugin_id, "RegisterTasks", [&]() {
+                const auto description = p->DescribeTasks();
+                PluginTaskRegistry::Instance().Register(plugin_id, description, p, lease);
+                spdlog::info("PluginManager: Registered {} task term kinds for '{}'", description.kinds.size(), plugin_id);
+            });
+            if (reg_result.crashed) {
+                plugin->state = PluginState::Failed;
+                plugin->error_message = reg_result.error_message;
+                return false;
+            }
+        }
+
         // Register nodes (with crash isolation)
         auto* node_provider = static_cast<INodeProvider*>(instance->QueryInterface("INodeProvider"));
         if (node_provider && !permitted(PluginPermission::UIModify, "INodeProvider")) node_provider = nullptr;
@@ -873,6 +893,7 @@ void PluginManager::RemoveRegistrations(const std::string& plugin_id) {
     PluginPreferencesRegistry::Instance().RemoveByPlugin(plugin_id);
     PluginSimulationRegistry::Instance().RemoveByPlugin(plugin_id);
     PluginEnvironmentRegistry::Instance().RemoveByPlugin(plugin_id);
+    PluginTaskRegistry::Instance().RemoveByPlugin(plugin_id);
     PluginDataLoaderRegistry::Instance().RemoveByPlugin(plugin_id);
     PluginTrainingHookManager::Instance().RemoveByPlugin(plugin_id);
     PluginAnalyticsRegistry::Instance().RemoveByPlugin(plugin_id);

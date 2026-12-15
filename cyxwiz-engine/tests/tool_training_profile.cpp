@@ -5,12 +5,19 @@
 //
 // Usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N]
 //                                [--out result.json] [--memory 1]
+//                                [--chain-limit N]
 // The device is the test device, like every test's: CYXWIZ_TEST_ARRAYFIRE_BACKEND
 // (cpu when unset), qualified and pinned with the Strict policy. The tool runs
 // in a scratch user folder (scratch_user_folders.cpp), so the user's saved
 // routes and compute preference are not read.
 // Set CYXWIZ_PROFILE_STAGE_SYNC=1 to charge device time to the stage that
 // issued it (removes CPU/GPU overlap; compare both runs).
+// --chain-limit N: the supervised Dense chains' size limit for this run, in
+// rows x weights per call (fused_work_limit.h; 0: none, so every chain the
+// provider takes is fused; 1: every chain on ArrayFire), to time the fused
+// kernels against ArrayFire on whole runs (a measurement, not the shipped
+// limit).
+#include "../src/core/fused_work_limit.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
@@ -24,11 +31,13 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -49,7 +58,8 @@ double Percentile(std::vector<double> values, double p) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N] [--out file] [--memory 1]\n";
+        std::cerr << "usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N] [--out file] [--memory 1] "
+                     "[--chain-limit N]\n";
         return 2;
     }
     const fs::path graph_path = argv[1];
@@ -57,12 +67,17 @@ int main(int argc, char** argv) {
     int warmup = 10;
     fs::path out;
     bool memory_only = false;  // --memory 1: print the admission memory probe and exit
+    std::optional<std::uint64_t> chain_limit;  // --chain-limit N
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string flag = argv[i];
         if (flag == "--batches") batches = std::max(1, std::atoi(argv[i + 1]));
         else if (flag == "--warmup") warmup = std::max(0, std::atoi(argv[i + 1]));
         else if (flag == "--out") out = argv[i + 1];
         else if (flag == "--memory") memory_only = std::string(argv[i + 1]) == "1";
+        else if (flag == "--chain-limit") {
+            chain_limit = std::strtoull(argv[i + 1], nullptr, 10);
+            cyxwiz::SetFusedWorkLimitForTesting(cyxwiz::FusedWorkConsumer::SupervisedChains, *chain_limit);
+        }
     }
 
     cyxwiz::test::PinTrainingDevice();  // the test device, qualified, Strict
@@ -166,6 +181,7 @@ int main(int argc, char** argv) {
                 {"batch_size", batch_size},
                 {"tokens_per_sample", tokens_per_sample},
                 {"stage_sync", std::getenv("CYXWIZ_PROFILE_STAGE_SYNC") != nullptr},
+                {"chain_limit", chain_limit ? json(*chain_limit) : json(nullptr)},
                 {"device", trace.effective_backend + ":" + std::to_string(trace.effective_device_id) + " " +
                                trace.effective_device_name},
                 {"batch_ms_median", median},

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 
@@ -36,26 +37,35 @@ namespace fs = std::filesystem;
 
 namespace {
 
-// Whether the process that made a session folder still runs (another Engine).
-bool ProcessRunning(unsigned long pid) {
 #ifdef _WIN32
-    HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+using ProcessId = DWORD;
+#else
+using ProcessId = pid_t;
+#endif
+
+// Whether the process that made a session folder still runs (another Engine).
+bool ProcessRunning(ProcessId pid) {
+#ifdef _WIN32
+    HANDLE process = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return ::GetLastError() == ERROR_ACCESS_DENIED;
     DWORD code = 0;
     const bool running = ::GetExitCodeProcess(process, &code) && code == STILL_ACTIVE;
     ::CloseHandle(process);
     return running;
 #else
-    return ::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM;
+    return ::kill(pid, 0) == 0 || errno == EPERM;
 #endif
 }
 
 // A folder named by the process id of an Engine that still runs.
 bool LiveSessionFolder(const fs::path& folder) {
     const std::string name = folder.filename().string();
-    if (name.empty() || name.size() > 10 || !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isdigit(c); }))
-        return false;
-    return ProcessRunning(std::stoul(name));
+    if (name.empty() || name.size() > 10) return false;
+    ProcessId pid = 0;
+    const char* end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data(), end, pid);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || pid <= 0) return false;
+    return ProcessRunning(pid);
 }
 
 std::string Lower(std::string s) {
@@ -87,11 +97,13 @@ SessionQueryService& SessionQueryService::Instance() {
     return service;
 }
 
-SessionQueryService::SessionQueryService() {
+SessionQueryService::SessionQueryService()
+    : SessionQueryService(fs::temp_directory_path() / "cyxwiz" / "query_sessions") {}
+
+SessionQueryService::SessionQueryService(const fs::path& base) {
     // This session's own folder for table copies; the folders of sessions
     // that ended are removed (another running Engine's folder stays: it was
     // removed under it, and its queries could no longer copy their tables).
-    const fs::path base = fs::temp_directory_path() / "cyxwiz" / "query_sessions";
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(base, ec))
         if (!LiveSessionFolder(entry.path())) fs::remove_all(entry.path(), ec);

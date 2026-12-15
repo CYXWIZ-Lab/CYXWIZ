@@ -57,6 +57,7 @@ public:
     const network::CloudDatasetInfo* GetSelectedDataset() const;
 
 private:
+    friend struct CloudLifetimeTestAccess;
     void RenderToolbar();
     void RenderTabs();
     void RenderMyDatasetsTab();
@@ -140,7 +141,7 @@ private:
     std::atomic<bool> shutdown_requested_{false};
 
     // Owned DataStreamClient for auto-connection
-    std::unique_ptr<network::DataStreamClient> owned_client_;
+    std::shared_ptr<network::DataStreamClient> owned_client_;
     bool auto_connect_attempted_ = false;
     
     // Auto-connect to CyxCloud when authenticated

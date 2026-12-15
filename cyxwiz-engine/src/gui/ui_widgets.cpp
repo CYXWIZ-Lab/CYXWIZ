@@ -562,6 +562,33 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
     return changed;
 }
 
+bool TextField(const char* id, std::string* value, float width, const char* hint) {
+    // Drafts by widget id while a field is being typed in.
+    static std::unordered_map<ImGuiID, std::string> drafts;
+    const ImGuiID key = ImGui::GetID(id);
+    bool changed = false;
+    ImGui::PushID(id);
+    const auto it = drafts.find(key);
+    char shown[512] = {};
+    std::strncpy(shown, (it != drafts.end() ? it->second : *value).c_str(), sizeof(shown) - 1);
+    ImGui::SetNextItemWidth(width > 0.0f ? width : -FLT_MIN);
+    if (ImGui::InputText("##text", shown, sizeof(shown))) drafts[key] = shown;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        if (const auto draft = drafts.find(key); draft != drafts.end()) {
+            if (draft->second != *value) {
+                *value = draft->second;
+                changed = true;
+            }
+            drafts.erase(draft);
+        }
+    } else if (!ImGui::IsItemActive()) {
+        drafts.erase(key);
+    }
+    if (hint && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", hint);
+    ImGui::PopID();
+    return changed;
+}
+
 bool NumberField(const char* id, float* value, const NumberFieldOptions& options) {
     double v = *value;
     if (!NumberField(id, &v, options)) return false;

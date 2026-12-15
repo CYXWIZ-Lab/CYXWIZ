@@ -181,8 +181,10 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
     std::vector<uint8_t> terminated(n), truncated(n);
-    const plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
-                                                   final_obs.data()};
+    EpisodeTermLog term_log(info, n);
+    const plugin::PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(),              terminated.data(),
+                                                   truncated.data(), final_obs.data(),            term_log.RewardTermsBuffer(),
+                                                   term_log.EndedByBuffer()};
     std::vector<float> raw_obs(n * obs_size), raw_next(n * obs_size);
     std::vector<double> episode_return(n, 0.0);
     std::vector<int> episode_length(n, 0);
@@ -237,6 +239,8 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 metrics.mean_episode_return = static_cast<float>(r / recent.size());
                 metrics.mean_episode_length = static_cast<float>(l / recent.size());
             }
+            metrics.reward_terms = term_log.RewardTerms();
+            metrics.endings = term_log.Endings();
             metrics.buffer_size = buffer.Size();
             const auto now = std::chrono::steady_clock::now();
             const double seconds = std::chrono::duration<double>(now - report_start).count();
@@ -271,6 +275,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                                                                      (info.action_high[j] - info.action_low[j]);
             }
             if (!environment_.step(env_actions.data(), out, error)) return false;
+            term_log.Step(terminated.data(), truncated.data());
 
             // ---- The transitions, raw: an ended copy's next observation is its final one
             for (size_t i = 0; i < n; ++i) {

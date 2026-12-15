@@ -9,6 +9,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <limits>
 
 namespace cyxwiz {
 
@@ -54,7 +55,8 @@ public:
     InferenceServer();
     ~InferenceServer();
 
-    // Server lifecycle
+    // Server lifecycle: call Start/Stop from the owning thread. Port 0 requests
+    // an available port, reported by GetPort() once Start succeeds.
     bool Start(int port = 8080);
     void Stop();
     bool IsRunning() const { return running_; }
@@ -82,8 +84,6 @@ public:
     void SetStatusCallback(StatusCallback callback) { status_callback_ = callback; }
 
 private:
-    void ServerThread();
-
     // HTTP handlers
     void HandleHealth();
     void HandleInfo();
@@ -100,7 +100,6 @@ private:
 
     // Server state
     std::atomic<bool> running_{false};
-    std::atomic<bool> should_stop_{false};
     int port_ = 8080;
 
     // Threading

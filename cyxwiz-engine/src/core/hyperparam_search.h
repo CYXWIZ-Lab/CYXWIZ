@@ -58,7 +58,7 @@ struct SearchParameter {
 struct SearchSpace {
     std::vector<SearchParameter> parameters;
 
-    // Calculate total combinations for grid search
+    // Calculate total combinations; zero means an empty/invalid or overflowing grid.
     size_t GetTotalCombinations() const;
 
     // Check if search space is valid
@@ -114,7 +114,7 @@ struct SearchConfig {
     bool minimize = true;  // true for loss and MAE, false for accuracy
 
     // Resource limits
-    float max_time_seconds = 3600.0f;  // 1 hour default
+    float max_time_seconds = 3600.0f;  // Positive wall-clock budget, including pause time.
 
     // Seed for reproducibility (0 = random)
     unsigned int random_seed = 0;
@@ -181,7 +181,8 @@ public:
     TrialResult GetBestResult() const;
     int GetBestTrialId() const;
 
-    // Callbacks
+    // Callbacks run on the search worker, outside result locks. Exceptions are
+    // logged without aborting the search; IsRunning stays true until delivery ends.
     using TrialStartCallback = std::function<void(int trial_id, const std::map<std::string, float>& params)>;
     using TrialProgressCallback = std::function<void(int trial_id, int epoch, float loss, float accuracy)>;
     using TrialCompleteCallback = std::function<void(const TrialResult&)>;
@@ -194,6 +195,7 @@ public:
 
 private:
     void RunSearchThread();
+    bool TimeLimitReached() const;
     TrialResult RunTrial(int trial_id, const std::map<std::string, float>& params,
                          const std::map<std::string, std::string>& categorical_params);
 

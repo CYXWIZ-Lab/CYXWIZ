@@ -1,6 +1,7 @@
 // local_inference_server.cpp - Embedded HTTP inference server implementation
 #include "local_inference_server.h"
 #include "metric_learning_inference_input.h"
+#include "numeric_inference_input.h"
 #include "text_inference_input.h"
 #include "../core/bert_encoder_contract.h"
 #include "../core/language_model_generation.h"
@@ -488,6 +489,13 @@ bool LocalInferenceServer::Start(int port) {
         return true;
     }
 
+    if (server_thread_ && server_thread_->joinable()) server_thread_->join();
+    server_thread_.reset();
+    if (port < 0 || port > 65535) {
+        last_error_ = "Invalid server port";
+        return false;
+    }
+
     if (!HasModel()) {
         last_error_ = "No model loaded";
         spdlog::error("{}", last_error_);
@@ -495,25 +503,33 @@ bool LocalInferenceServer::Start(int port) {
     }
 
     port_ = port;
+    last_error_.clear();
+    // Clear previous bind failure state and route registrations.
+    server_ = std::make_unique<httplib::Server>();
     RegisterRoutes();
 
-    // Start server in background thread
-    server_thread_ = std::make_unique<std::thread>([this]() {
-        ServerThread();
-    });
-
-    // Wait a bit for server to start
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    if (running_) {
-        spdlog::info("LocalInferenceServer started on port {}", port_);
+    try {
+        server_thread_ = std::make_unique<std::thread>([this]() { ServerThread(); });
+    } catch (const std::exception& error) {
+        last_error_ = std::string("Could not create server listener: ") + error.what();
+        return false;
     }
 
-    return running_;
+    server_->wait_until_ready();
+    const bool started = server_->is_running() && running_.load();
+    if (!started) {
+        server_thread_->join();
+        server_thread_.reset();
+        last_error_ = "Failed to start embedded server on port " + std::to_string(port_);
+        spdlog::error("{}", last_error_);
+    } else {
+        spdlog::info("LocalInferenceServer started on port {}", port_);
+    }
+    return started;
 }
 
 void LocalInferenceServer::Stop() {
-    if (!running_) return;
+    if (!running_ && !server_thread_) return;
 
     spdlog::info("Stopping LocalInferenceServer...");
     running_ = false;
@@ -531,13 +547,21 @@ void LocalInferenceServer::Stop() {
 }
 
 void LocalInferenceServer::ServerThread() {
-    spdlog::info("Starting embedded inference server on port {}", port_);
-    running_ = true;
-
-    if (!server_->listen("0.0.0.0", port_)) {
-        spdlog::error("Failed to start embedded server on port {}", port_);
-        running_ = false;
+    try {
+        const bool bound = port_ == 0
+            ? (port_ = server_->bind_to_any_port("0.0.0.0")) > 0
+            : server_->bind_to_port("0.0.0.0", port_);
+        if (bound) {
+            running_ = true;
+            if (!server_->listen_after_bind()) {
+                spdlog::error("Embedded inference listener failed on port {}", port_);
+            }
+        }
+    } catch (const std::exception& error) {
+        spdlog::error("Embedded inference listener failed: {}", error.what());
+        server_->decommission();
     }
+    running_ = false;
 }
 
 void LocalInferenceServer::RegisterRoutes() {
@@ -868,36 +892,10 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                     *text_tokenizer_, input_json.get<std::string>());
                 shape = {1, input_data.size()};
             }
-        } else if (!input_json.is_array()) {
-            throw std::runtime_error("input must be an array or string");
-        } else if (input_json.empty()) {
-            throw std::runtime_error("input array cannot be empty");
-        } else if (!input_json[0].is_array()) {
-            // Handle 1D array: [val, val, ...]
-            for (const auto& val : input_json) {
-                input_data.push_back(val.get<float>());
-            }
-            shape = {1, input_data.size()};  // Batch of 1
         } else {
-            // Handle 2D array: [[val, val, ...], ...]
-            size_t batch_size = input_json.size();
-            size_t feature_size = 0;
-
-            for (const auto& row : input_json) {
-                if (!row.is_array()) {
-                    throw std::runtime_error("Each batch element must be an array");
-                }
-                if (feature_size == 0) {
-                    feature_size = row.size();
-                } else if (row.size() != feature_size) {
-                    throw std::runtime_error("Inconsistent feature dimensions");
-                }
-
-                for (const auto& val : row) {
-                    input_data.push_back(val.get<float>());
-                }
-            }
-            shape = {batch_size, feature_size};
+            auto parsed = ParseNumericInferenceRows(input_json);
+            input_data = std::move(parsed.data);
+            shape = std::move(parsed.shape);
         }
 
         if (!is_sequence_input) {

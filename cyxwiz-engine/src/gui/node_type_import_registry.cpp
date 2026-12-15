@@ -263,6 +263,11 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"SAC", NodeType::SAC},
         {"TD3", NodeType::TD3},
         {"DQN", NodeType::DQN},
+        {"TaskObservations", NodeType::TaskObservations},
+        {"TaskRewards", NodeType::TaskRewards},
+        {"TaskEnds", NodeType::TaskEnds},
+        {"TaskStart", NodeType::TaskStart},
+        {"TaskActions", NodeType::TaskActions},
 });
 
 } // namespace

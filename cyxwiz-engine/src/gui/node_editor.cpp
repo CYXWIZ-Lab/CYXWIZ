@@ -3,6 +3,7 @@
 #include "ui_widgets.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
+#include "node_editor_task_nodes.h"
 #include "appearance_settings.h"
 #include "../core/freeze_actions.h"
 #include "../core/live_graph_compile.h"
@@ -255,6 +256,14 @@ NodeEditor::NodeEditor()
         info = environment.info;
         return true;
     });
+    // An environment that takes its task from the graph's task nodes says so
+    // where it is listed
+    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) {
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment environment;
+        return cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Find(key, environment)
+                   ? environment.info.task_setting
+                   : std::string();
+    });
 }
 
 NodeEditor::~NodeEditor() {
@@ -345,6 +354,16 @@ void NodeEditor::Render() {
     if (!simulation_session_.IsActive()) simulation_plugins_.clear();
     ApplySubgraphRequest();
     ApplyStepAfterInsert();
+    if (task_row_clicked_node_ >= 0) {
+        task_term_selected_[task_row_clicked_node_] = task_row_clicked_;
+        task_row_clicked_node_ = -1;
+    }
+    if (pending_edited_graph_) {
+        // Asked for by a panel that was drawing one of the graph's nodes (ReplaceWithEditedGraphNextFrame)
+        const PendingEditedGraph edited = std::move(*pending_edited_graph_);
+        pending_edited_graph_.reset();
+        ReplaceWithEditedGraph(edited.nodes, edited.links, edited.places, edited.what.c_str());
+    }
 
     // The RL run, its dashboard and the policy playback are windows of their
     // own: they keep going and stay on screen with the Studio window closed.
@@ -1809,6 +1828,14 @@ void NodeEditor::RenderNodes() {
             // Settings - match Node Browser exactly
             const float ICON_BOX_SIZE = 64.0f * zoom_;
             const float CORNER_RADIUS = 6.0f;
+            // The row of one pin at 100 % (what the pins had before they followed the zoom)
+            constexpr float kInputPinPitch = 16.0f;
+            constexpr float kOutputPinPitch = 14.0f;
+            // A task node is a box of rows, one per term, instead of an icon
+            // (approved mockup); every other node keeps the square icon box.
+            std::optional<task_node_canvas::Body> task_body;
+            if (TaskNodeGroup(node.type) >= 0) task_body = task_node_canvas::Measure(nodes_, links_, node, zoom_);
+            const ImVec2 box = task_body ? task_body->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
 
             bool show_name = true;
             auto show_name_it = node.parameters.find("show_name");
@@ -1818,7 +1845,7 @@ void NodeEditor::RenderNodes() {
 
             // Minimal invisible title bar (required by ImNodes)
             ImNodes::BeginNodeTitleBar();
-            ImGui::Dummy(ImVec2(ICON_BOX_SIZE, 1));
+            ImGui::Dummy(ImVec2(box.x, 1));
             ImNodes::EndNodeTitleBar();
 
             // Standard horizontal layout: [input] [icon] [output]
@@ -1828,11 +1855,13 @@ void NodeEditor::RenderNodes() {
             // Input pins (left side)
             if (!node.inputs.empty()) {
                 ImGui::BeginGroup();
-                // Vertical centering for ALL input pins
-                const float PIN_HEIGHT = 12.0f;
-                float total_pin_height = node.inputs.size() * PIN_HEIGHT;
-                float vert_offset = (ICON_BOX_SIZE - total_pin_height) * 0.5f;
-                if (vert_offset > 0) ImGui::Dummy(ImVec2(0, vert_offset));
+                // One row a pin, as high as the zoom makes it and no higher than
+                // the box has room for: the pins follow the zoom and a node with
+                // many pins keeps them all beside its box. No item spacing
+                // between the rows (it does not follow the zoom).
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size(), box.y, kInputPinPitch * zoom_);
+                if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.inputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
                     bool has_error = (exec_state == NodeExecutionState::Error);
@@ -1881,28 +1910,30 @@ void NodeEditor::RenderNodes() {
                     ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
                     ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
                     ImNodes::BeginInputAttribute(pin.id, pin_shape);
-                    ImGui::Dummy(ImVec2(0, 12));
+                    ImGui::Dummy(ImVec2(0, pin_rows.pitch));
                     ImNodes::EndInputAttribute();
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+                ImGui::PopStyleVar();
                 ImGui::EndGroup();
                 ImGui::SameLine(0, 0);  // Exactly at icon edge
             }
 
             // Icon box (center)
             ImVec2 icon_pos = ImGui::GetCursorScreenPos();
-            ImGui::Dummy(ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE));
+            ImGui::Dummy(box);
 
             // Output pins (right side) - positioned outside icon for click detection
             if (!node.outputs.empty()) {
                 ImGui::SameLine(0, 0);  // No gap so pin is tied to icon edge
                 ImGui::BeginGroup();
-                // Vertical centering for ALL output pins
-                const float PIN_HEIGHT = 10.0f;
-                float total_pin_height = node.outputs.size() * PIN_HEIGHT;
-                float vert_offset = (ICON_BOX_SIZE - total_pin_height) * 0.5f;
-                if (vert_offset > 0) ImGui::Dummy(ImVec2(0, vert_offset));
+                // Rows as on the input side. A task node's pin sits beside its
+                // header, not half way down its rows.
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(
+                    node.outputs.size(), task_body ? task_body->header_height : box.y, kOutputPinPitch * zoom_);
+                if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.outputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
                     bool has_error = (exec_state == NodeExecutionState::Error);
@@ -1949,11 +1980,12 @@ void NodeEditor::RenderNodes() {
                     ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
                     ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
                     ImNodes::BeginOutputAttribute(pin.id, pin_shape);
-                    ImGui::Dummy(ImVec2(0, 10));
+                    ImGui::Dummy(ImVec2(0, pin_rows.pitch));
                     ImNodes::EndOutputAttribute();
                     ImNodes::PopColorStyle();
                     ImNodes::PopColorStyle();
                 }
+                ImGui::PopStyleVar();
                 ImGui::EndGroup();
             }
 
@@ -1961,14 +1993,19 @@ void NodeEditor::RenderNodes() {
 
             // Draw custom icon box
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
-            ImVec2 icon_max(icon_pos.x + ICON_BOX_SIZE, icon_pos.y + ICON_BOX_SIZE);
+            ImVec2 icon_max(icon_pos.x + box.x, icon_pos.y + box.y);
 
-            // Background with subtle border
             ImU32 bg_color = title_color;
-            draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
-            // Add rounded border around the icon box
-            ImU32 border_color = ui::ToU32(ui::WithAlpha(t.border, 200.0f / 255.0f));
-            draw_list->AddRect(icon_pos, icon_max, border_color, CORNER_RADIUS, 0, 1.5f);
+            if (task_body) {
+                task_node_canvas::Draw(draw_list, icon_pos, *task_body, node, title_color, SelectedTaskTerm(node.id),
+                                       ImNodes::IsNodeSelected(node.id), zoom_);
+            } else {
+                // Background with subtle border
+                draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
+                // Add rounded border around the icon box
+                ImU32 border_color = ui::ToU32(ui::WithAlpha(t.border, 200.0f / 255.0f));
+                draw_list->AddRect(icon_pos, icon_max, border_color, CORNER_RADIUS, 0, 1.5f);
+            }
 
             // A missing extension: orange outline and "Not installed" under
             // the box, like the Subgraph role line below.
@@ -1978,7 +2015,7 @@ void NodeEditor::RenderNodes() {
                 const char* status = extension_style->status_line.c_str();
                 const ImVec2 status_size = ImGui::CalcTextSize(status);
                 draw_list->AddText(
-                    ImVec2(icon_pos.x + (ICON_BOX_SIZE - status_size.x) * 0.5f, icon_max.y + 3.0f),
+                    ImVec2(icon_pos.x + (box.x - status_size.x) * 0.5f, icon_max.y + 3.0f),
                     extension_style->outline_color, status);
             }
 
@@ -2007,12 +2044,12 @@ void NodeEditor::RenderNodes() {
                 }
                 const ImVec2 role_size = ImGui::CalcTextSize(role);
                 draw_list->AddText(
-                    ImVec2(icon_pos.x + (ICON_BOX_SIZE - role_size.x) * 0.5f, icon_max.y + 3.0f),
+                    ImVec2(icon_pos.x + (box.x - role_size.x) * 0.5f, icon_max.y + 3.0f),
                     role_color, role);
             }
 
-            // Draw node name ABOVE the icon
-            if (show_name) {
+            // Draw node name ABOVE the icon (a task node has it in its header)
+            if (show_name && !task_body) {
                 ImVec2 name_size = ImGui::CalcTextSize(node.name.c_str());
                 float name_x = icon_pos.x + (ICON_BOX_SIZE - name_size.x) * 0.5f;
                 float name_y = icon_pos.y - name_size.y - 4.0f;
@@ -2023,14 +2060,16 @@ void NodeEditor::RenderNodes() {
             const char* icon = GetNodeIcon(node.type);
             ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
             if (!font) font = ImGui::GetFont();
-            float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
-            ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
-            ImVec2 icon_text_pos(
-                icon_pos.x + (ICON_BOX_SIZE - icon_text_size.x) * 0.5f,
-                icon_pos.y + (ICON_BOX_SIZE - icon_text_size.y) * 0.5f
-            );
-            draw_list->AddText(font, scaled_icon_size, icon_text_pos,
-                               ui::ToU32(ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color))), icon);
+            if (!task_body) {
+                float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
+                ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
+                ImVec2 icon_text_pos(
+                    icon_pos.x + (ICON_BOX_SIZE - icon_text_size.x) * 0.5f,
+                    icon_pos.y + (ICON_BOX_SIZE - icon_text_size.y) * 0.5f
+                );
+                draw_list->AddText(font, scaled_icon_size, icon_text_pos,
+                                   ui::ToU32(ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color))), icon);
+            }
 
             // A frozen layer: the box is dimmed and carries a snowflake mark.
             if (cyxwiz::frozen::IsFrozen(node)) {
@@ -2049,7 +2088,7 @@ void NodeEditor::RenderNodes() {
             ImVec2 cursor_backup = ImGui::GetCursorScreenPos();
             ImGui::SetCursorScreenPos(icon_pos);
             std::string drag_id = "##knime_drag_" + std::to_string(node.id);
-            ImGui::InvisibleButton(drag_id.c_str(), ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE));
+            ImGui::InvisibleButton(drag_id.c_str(), box);
 
             // Select node when clicked (InvisibleButton consumes click before ImNodes)
             if (ImGui::IsItemClicked(0)) {
@@ -2059,6 +2098,27 @@ void NodeEditor::RenderNodes() {
                 }
                 ImNodes::SelectNode(node.id);
                 selected_node_id_ = node.id;
+                // A task node's row: Properties shows that term; "+ Add a term" opens its list of kinds
+                task_add_pressed_node_ = -1;  // a press whose node was gone when the button came up
+                if (task_body) {
+                    const int row = task_node_canvas::RowAt(icon_pos, *task_body, ImGui::GetMousePos());
+                    if (row >= 0) {
+                        task_row_clicked_node_ = node.id;  // picked when the next frame starts
+                        task_row_clicked_ = row;
+                    } else if (row == task_node_canvas::kAddRow) {
+                        task_add_pressed_node_ = node.id;
+                    }
+                }
+            }
+            // "+ Add a term" is a click, not the start of a drag: asked for when the button comes up
+            // on the row it went down on, the node not moved
+            if (task_body && task_add_pressed_node_ == node.id && ImGui::IsItemDeactivated()) {
+                task_add_pressed_node_ = -1;
+                if (!ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left) &&
+                    task_node_canvas::RowAt(icon_pos, *task_body, ImGui::GetMousePos()) == task_node_canvas::kAddRow) {
+                    task_add_request_node_ = node.id;
+                    task_add_request_frame_ = ImGui::GetFrameCount();
+                }
             }
 
             if (ImGui::IsItemActivated()) {

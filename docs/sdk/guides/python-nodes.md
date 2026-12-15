@@ -7,7 +7,7 @@ audience: plugin-developer
 status: stable
 since: 1.0.7
 owner: sdk
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-14
 related:
   - python-modules.md
   - ../get-started/first-python-node.md
@@ -21,7 +21,7 @@ identity, a category, settings with types and limits, and the shape rule.
 Write the module as in [python-modules.md](python-modules.md), decorate it,
 bundle it, and the Engine lists it in the node palette.
 
-> Checked against plugin API 1.6.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
 > The Python samples on this page run, in order, as one script
 > (`scripts/docs/check_extension_docs.py` runs them). To run them yourself
 > outside the Engine, first make pycyxwiz importable
@@ -567,6 +567,10 @@ A node whose check fails is still created; fix its `backward` and create it
 again. A Python error while reading the script shows its message and
 traceback in the dialog. The dialog imports the file afresh each time, so
 an edited file needs no restart.
+
+Inspection, gradient checks and bundle creation release their temporary
+script imports when each operation finishes, including on an error. Running
+nodes keep their separate runtime import cache.
 
 In the Engine, **Nodes > Make a Python node...** writes such a file for
 you from a form (one node per file, in `<project>/nodes_src/`) and creates

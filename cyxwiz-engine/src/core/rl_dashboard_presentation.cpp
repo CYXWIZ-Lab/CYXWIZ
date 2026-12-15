@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <numeric>
 
 namespace cyxwiz::rl_dashboard {
 
@@ -440,7 +441,79 @@ std::vector<Card> BuildCards(const RunFacts& f) {
     return cards;
 }
 
-std::string UpdatesCsv(std::span<const Update> updates, bool off_policy) {
+ReturnParts BuildReturnParts(const RunFacts& f) {
+    ReturnParts parts;
+    const Update* last = Last(f);
+    if (!f.ppo || !last) return parts;
+
+    const size_t count = (std::min)(f.reward_terms.size(), last->reward_terms.size());
+    if (count > 0) {
+        parts.title = "Where the return comes from";
+        parts.subtitle = "each reward term's part of an episode, mean of the last 100";
+        std::vector<double> values(last->reward_terms.begin(), last->reward_terms.begin() + static_cast<long long>(count));
+        // What the return has that no term names (an environment whose terms do not add up to its reward)
+        const double named = std::accumulate(values.begin(), values.end(), 0.0);
+        const bool has_return = std::isfinite(last->mean_return);
+        const double other = has_return ? last->mean_return - named : 0.0;
+        const bool show_other = has_return && std::abs(other) > 0.05 + 1e-3 * std::abs(last->mean_return);
+        if (show_other) values.push_back(other);
+
+        double sizes = 0, longest_gain = 0, longest_loss = 0;
+        for (const double v : values) {
+            sizes += std::abs(v);
+            longest_gain = (std::max)(longest_gain, v);
+            longest_loss = (std::max)(longest_loss, -v);
+        }
+        parts.zero = longest_gain + longest_loss > 0 ? longest_loss / (longest_gain + longest_loss) : 0.0;
+        for (size_t i = 0; i < values.size(); ++i) {
+            const double v = values[i];
+            TermRow row;
+            if (i < count) {
+                row.name = f.reward_terms[i].name;
+                row.note = f.reward_terms[i].note;
+                row.series = static_cast<int>(i);
+            } else {
+                row.name = "other";
+                row.note = "reward no term names";
+                row.series = -1;
+            }
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "%+.1f", v);
+            row.value = std::abs(v) < 0.05 ? "0.0" : buf;
+            row.share = Fixed(sizes > 0 ? 100.0 * std::abs(v) / sizes : 0.0, 0) + " %";
+            row.bar = v > 0 ? v / longest_gain : v < 0 ? v / longest_loss : 0.0;
+            parts.rows.push_back(std::move(row));
+        }
+        parts.total_label = "Mean return";
+        parts.total = has_return ? Fixed(last->mean_return, 1) : std::string(kDash);
+    }
+
+    if (!f.endings.empty()) {
+        parts.endings_label = "How episodes ended (last 100)";
+        for (const auto& ending : f.endings) parts.endings.push_back(ending.name + " " + Fixed(100.0 * ending.share, 0) + " %");
+    }
+    return parts;
+}
+
+TermSeries BuildTermSeries(const RunFacts& f) {
+    TermSeries series;
+    // A line's name is the term's; a second term of the same name gets its place beside it ("alive (2)")
+    for (const auto& term : f.reward_terms) {
+        std::string name = term.name;
+        for (int n = 2; std::find(series.names.begin(), series.names.end(), name) != series.names.end(); ++n)
+            name = term.name + " (" + std::to_string(n) + ")";
+        series.names.push_back(std::move(name));
+    }
+    series.values.resize(series.names.size());
+    for (const Update& u : f.updates) {
+        if (u.reward_terms.size() < series.names.size() || series.names.empty()) continue;
+        series.steps.push_back(u.steps);
+        for (size_t t = 0; t < series.names.size(); ++t) series.values[t].push_back(u.reward_terms[t]);
+    }
+    return series;
+}
+
+std::string UpdatesCsv(std::span<const Update> updates, bool off_policy, std::span<const RewardTerm> reward_terms) {
     const auto put = [](std::string& out, double v) {
         out += ',';
         if (!std::isfinite(v)) return;
@@ -448,10 +521,30 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy) {
         std::snprintf(buf, sizeof(buf), "%.8g", v);
         out += buf;
     };
+    // A column per reward term, after the others: "reward_forward" (quoted when the name needs it)
+    const auto term_columns = [&](std::string& out) {
+        for (const auto& term : reward_terms) {
+            std::string name = "reward_" + term.name;
+            if (name.find_first_of(",\"\r\n") != std::string::npos) {
+                std::string quoted = "\"";
+                for (const char ch : name) {
+                    if (ch == '"') quoted += '"';
+                    quoted += ch;
+                }
+                name = quoted + "\"";
+            }
+            out += ',' + name;
+        }
+    };
+    const auto term_cells = [&](std::string& out, const Update& u) {
+        for (size_t t = 0; t < reward_terms.size(); ++t) put(out, t < u.reward_terms.size() ? u.reward_terms[t] : NAN);
+    };
     if (off_policy) {
         std::string out =
             "report,steps,gradient_steps,mean_return,mean_episode_length,critic_loss,actor_loss,mean_q,ent_coef,"
-            "exploration_rate,buffer_size,steps_per_second,reached_target\n";
+            "exploration_rate,buffer_size,steps_per_second,reached_target";
+        term_columns(out);
+        out += '\n';
         for (const Update& u : updates) {
             out += std::to_string(u.update);
             put(out, u.steps);
@@ -465,20 +558,18 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy) {
             put(out, u.exploration_rate);
             put(out, static_cast<double>(u.buffer_size));
             put(out, u.steps_per_second);
-            out += u.reached_target ? ",1\n" : ",0\n";
+            out += u.reached_target ? ",1" : ",0";
+            term_cells(out, u);
+            out += '\n';
         }
         return out;
     }
     std::string out =
         "update,steps,mean_return,mean_episode_length,policy_loss,value_loss,entropy,approx_kl,clip_fraction,"
-        "explained_variance,action_std,steps_per_second,reached_target\n";
-    const auto cell = [&out](double v) {
-        out += ',';
-        if (!std::isfinite(v)) return;
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.8g", v);
-        out += buf;
-    };
+        "explained_variance,action_std,steps_per_second,reached_target";
+    term_columns(out);
+    out += '\n';
+    const auto cell = [&out, &put](double v) { put(out, v); };
     for (const Update& u : updates) {
         out += std::to_string(u.update);
         cell(u.steps);
@@ -492,7 +583,9 @@ std::string UpdatesCsv(std::span<const Update> updates, bool off_policy) {
         cell(u.explained_variance);
         cell(u.action_std);
         cell(u.steps_per_second);
-        out += u.reached_target ? ",1\n" : ",0\n";
+        out += u.reached_target ? ",1" : ",0";
+        term_cells(out, u);
+        out += '\n';
     }
     return out;
 }

@@ -105,4 +105,14 @@ private:
     std::map<std::string, Registered> environments_;
 };
 
+// What one step's named parts get wrong, for `copies` copies of an environment
+// that names `reward_terms` terms and `endings` endings; empty when nothing.
+// A copy's terms add up to its reward (within what float sums of their sizes
+// allow), a copy is ended by an ending the environment names or by none (-1),
+// and only a copy that terminated names one. `terms` is [copies x
+// reward_terms] and `ended_by` [copies]; either may be null when the
+// environment names none. The plugin check tool runs it on every step.
+std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
+                                   const uint8_t* terminated, const float* terms, const int32_t* ended_by);
+
 } // namespace cyxwiz::plugin

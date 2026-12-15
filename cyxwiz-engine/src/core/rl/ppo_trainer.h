@@ -9,6 +9,7 @@
 
 #include "../executable_model.h"
 #include "../../plugin/interfaces/i_environment_provider.h"
+#include "episode_terms.h"
 #include "rl_common.h"
 #include "training_environment.h"
 #include "vec_normalize.h"
@@ -82,6 +83,12 @@ struct PpoUpdateMetrics {
     // The environment batch's own numbers at this update (a curriculum's
     // level, how many episodes fell; IEnvironmentBatch::Stats), for the dashboard
     std::vector<plugin::PluginEnvironmentStat> environment_stats;
+    // For an environment that names them: each reward term's part of an episode's
+    // return and how episodes ended, over the same last 100 episodes as the mean
+    // return (the parts add up to it). Empty otherwise, and before the first
+    // episode ends.
+    std::vector<RewardTermPart> reward_terms;
+    std::vector<EpisodeEnding> endings;
 };
 
 // Stable-Baselines3's MlpPolicy initialisation (ortho_init): every weight
