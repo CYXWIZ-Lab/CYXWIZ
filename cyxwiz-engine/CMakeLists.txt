@@ -5895,6 +5895,14 @@ target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_clip_policy PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_clip_policy)
 
+# ===== Test: Conv1D sections in branched graphs against their layers run by hand, audio and rows (TOFIX251 251.10d audit) =====
+add_executable(test_conv1d_branches
+    tests/test_conv1d_branches.cpp
+)
+target_link_libraries(test_conv1d_branches PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_conv1d_branches PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_conv1d_branches)
+
 # ===== Test: audio features scaled only by Normalize: per bin fitted on the Train clips and kept, per clip (TOFIX251 251.7) =====
 add_executable(test_audio_normalize
     tests/test_audio_normalize.cpp
@@ -9398,6 +9406,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_branch_graph_training
     test_cnn_graph_training
     test_conv1d_graph_training
+    test_conv1d_branches
     test_conv3d_training
     test_cross_attention_graph_training
     test_linear_attention_training
