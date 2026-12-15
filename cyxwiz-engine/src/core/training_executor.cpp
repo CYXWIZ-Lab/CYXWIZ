@@ -956,12 +956,29 @@ void TrainingExecutor::Train(
     if (active_train_ibatcher) {
         try {
             std::vector<FittedStep> given;
-            const std::filesystem::path source =
-                !resume_from_.empty() ? resume_from_ : std::filesystem::path(config_.initialize_from_checkpoint);
+            // The checkpoint found as its loader finds it (a warm start may
+            // name a run folder: its best checkpoint). One that cannot be
+            // opened stops the run with the reason its loader would give,
+            // here, before a missing fitted step could be blamed for it
+            // (TOFIX251 251.10d audit 4).
+            std::filesystem::path source = resume_from_;
+            std::string failure = "resume_failed: ";
+            if (source.empty() && !config_.initialize_from_checkpoint.empty()) {
+                failure = "warm_start_failed: ";
+                source = ResolveCheckpointFolder(std::filesystem::absolute(config_.initialize_from_checkpoint));
+                if (source.empty()) {
+                    fail_run(failure + "checkpoint folder not found: " + config_.initialize_from_checkpoint);
+                    return;
+                }
+            }
             if (!source.empty()) {
-                std::string open_error;  // reported where the checkpoint is loaded
-                if (const auto checkpoint = OpenCheckpoint(source, open_error))
-                    given = checkpoint->Preparation().fitted_steps;
+                std::string open_error;
+                const auto checkpoint = OpenCheckpoint(source, open_error);
+                if (!checkpoint) {
+                    fail_run(failure + open_error);
+                    return;
+                }
+                given = checkpoint->Preparation().fitted_steps;
             }
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test

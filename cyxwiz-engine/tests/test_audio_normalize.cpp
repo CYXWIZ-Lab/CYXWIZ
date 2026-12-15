@@ -328,6 +328,48 @@ void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
     Check(bare_warm.metrics.terminal_status == "failed" && Has(bare_warm.metrics.terminal_reason, "train again"),
           "a warm start from it too: " + bare_warm.metrics.terminal_reason);
 
+    // A checkpoint that cannot be opened (TOFIX251 251.10d audit 4): a resume
+    // and a warm start say why, as their loaders do, not that the statistics
+    // were not kept. And a warm start that names a run folder takes its best
+    // checkpoint's statistics, as its loader takes that checkpoint's weights.
+    // Fail-first: all three ended "... were not kept with it: train again".
+    const fs::path broken = root / "broken" / checkpoint->filename();
+    fs::create_directories(broken.parent_path());
+    fs::copy(*checkpoint, broken, fs::copy_options::recursive);
+    std::ofstream(broken / "manifest.json", std::ios::binary | std::ios::trunc) << "{";
+    const Trained broken_resume = Train(entry, resume_config, root, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetResumeFrom(broken);
+        run.EnableResumeCheckpoints(Identity(entry, "per_bin"), 100);
+    });
+    const std::string& resume_reason = broken_resume.metrics.terminal_reason;
+    Check(broken_resume.metrics.terminal_status == "failed" && Has(resume_reason, "resume_failed: ") &&
+              !Has(resume_reason, "train again"),
+          "a resume from a checkpoint that cannot be opened says why: " + resume_reason);
+    auto broken_warm_config = Config("per_bin");
+    broken_warm_config.initialize_from_checkpoint = broken.string();
+    const Trained broken_warm = Train(entry, broken_warm_config, root);
+    const std::string& warm_reason = broken_warm.metrics.terminal_reason;
+    Check(broken_warm.metrics.terminal_status == "failed" && Has(warm_reason, "warm_start_failed: ") &&
+              !Has(warm_reason, "train again"),
+          "a warm start from it says why: " + warm_reason);
+
+    const fs::path best_folder = root / "best_run";
+    auto best_config = Config("per_bin");
+    best_config.save_best_checkpoint = true;
+    const Trained best = Train(entry, best_config, root, [&](cyxwiz::TrainingExecutor& run) { run.SetRunFolder(best_folder); });
+    const auto best_checkpoint = cyxwiz::FindRunCheckpoint(best_folder, cyxwiz::RunCheckpoint::Best);
+    const auto best_steps = best.run ? best.run->config.fitted_steps : std::vector<cyxwiz::FittedStep>{};
+    Check(best.metrics.terminal_status == "completed" && best_checkpoint && best_steps.size() == 1,
+          "a per-bin run keeps a best checkpoint in its run folder " + best.metrics.terminal_reason);
+    auto folder_warm_config = Config("per_bin");
+    folder_warm_config.initialize_from_checkpoint = best_folder.string();
+    const Trained folder_warm = Train(entry, folder_warm_config, root);
+    const auto folder_steps = folder_warm.run ? folder_warm.run->config.fitted_steps : std::vector<cyxwiz::FittedStep>{};
+    Check(folder_warm.metrics.terminal_status == "completed" && folder_steps.size() == 1 && best_steps.size() == 1 &&
+              folder_steps[0].state == best_steps[0].state,
+          "a warm start naming the run folder takes its best checkpoint's statistics " +
+              folder_warm.metrics.terminal_reason);
+
     const auto other = Train(entry, Config("per_clip"), root, [&](cyxwiz::TrainingExecutor& run) {
         run.SetResumeFrom(*checkpoint);
         run.EnableResumeCheckpoints(cyxwiz::RunIdentity{}, 100);
