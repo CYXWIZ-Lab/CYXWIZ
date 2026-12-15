@@ -45,7 +45,11 @@
 
 #define CL_TARGET_OPENCL_VERSION 120
 #define CL_USE_DEPRECATED_OPENCL_1_2_APIS
+#ifdef __APPLE__
+#include <OpenCL/opencl.h>  // macOS ships OpenCL 1.2 as a framework, not CL/cl.h
+#else
 #include <CL/cl.h>
+#endif
 #ifdef CYXWIZ_HAS_OPENCL_CLBLAST
 #include <clblast.h>
 #endif

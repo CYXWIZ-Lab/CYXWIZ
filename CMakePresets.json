@@ -140,7 +140,7 @@
     {
       "name": "gpu-providers",
       "hidden": true,
-      "description": "Asks for every optional neural provider. A provider whose toolkit is missing warns and is left out; the configure prints the provider table.",
+      "description": "Pins every optional neural provider ON (they are ON by default; this overrides a cache that turned one off). A provider whose toolkit is missing warns and is left out; the configure prints the provider table.",
       "cacheVariables": {
         "CYXWIZ_ENABLE_CUDA": "ON",
         "CYXWIZ_ENABLE_OPENCL": "ON",
@@ -185,6 +185,25 @@
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
+      }
+    },
+    {
+      "name": "macos-gpu-dev",
+      "inherits": [
+        "default",
+        "gpu-providers"
+      ],
+      "binaryDir": "${sourceDir}/build-gpu-dev",
+      "generator": "Ninja",
+      "displayName": "GPU developer build (macOS)",
+      "description": "Release build with every neural provider whose toolkit is present. On macOS that is the OpenCL provider (the system framework; Apple's OpenCL 1.2); CUDA and oneAPI are left out.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
       }
     }
   ],
@@ -231,6 +250,10 @@
     {
       "name": "linux-gpu-dev",
       "configurePreset": "linux-gpu-dev"
+    },
+    {
+      "name": "macos-gpu-dev",
+      "configurePreset": "macos-gpu-dev"
     }
   ],
   "testPresets": [
