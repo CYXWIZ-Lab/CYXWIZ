@@ -123,12 +123,23 @@ int main(int argc,char** argv) {
         std::string graph;
         Check(format.Extract(typed.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes),format.GetLastError());
         Check(weights==loaded && shapes==loaded_shapes && dtypes==loaded_dtypes,"mixed dtype roundtrip");
+        const auto inventory = CyxModelArchive::Read(typed);
+        const auto metadata = nlohmann::json::parse(inventory.at("weights/manifest.json"));
+        size_t serialized_bytes = 0;
+        for (const auto& [name, data] : weights) {
+            // Each rank-one value has a rank, one dimension and a dtype.
+            const auto size = inventory.at("weights/" + name + ".bin").size();
+            Check(size == data.size() + 16, "rank-one serialized size mismatch");
+            serialized_bytes += size;
+        }
+        Check(metadata.at("total_bytes") == serialized_bytes &&
+              metadata.at("total_tensors") == weights.size(), "serialized weight totals");
         const auto before_compress=Bytes(typed);
         options.compress=true;
         Check(!format.Create(typed.string(),manifest,graph,config,nullptr,weights,shapes,nullptr,options,&dtypes),"unimplemented compression must reject");
         Check(Bytes(typed)==before_compress,"failed compression changed existing model");
         const auto folder=root/"source.cyxmodel";
-        CyxModelArchive::WriteDirectory(folder,CyxModelArchive::Read(typed));
+        CyxModelArchive::WriteDirectory(folder,inventory);
         Check(!ModelConverter::DirectoryToBinary(folder.string(),(root/"cancelled").string(),
             [](int,int,const std::string&){throw std::runtime_error("cancelled before publication");}),
             "cancelled conversion should fail");
