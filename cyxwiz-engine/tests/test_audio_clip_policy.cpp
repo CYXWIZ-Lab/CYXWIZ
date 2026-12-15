@@ -430,12 +430,13 @@ void TestShortestClip(const fs::path& root) {
         return std::string();
     };
     const Params two = {{"units", "2"}};
-    // 1200 samples -> 71 -> 17 -> 4 steps, and a kernel of 5; 1344 samples
+    // 1200 samples -> 71 -> 17 -> 4 steps (pools of 4, stride 4: the node's
+    // default stride is 2), and a kernel of 5; 1344 samples
     // (0.168 s) keep one step.
     const auto waveform = Compile(WaveformGraph(
         "clip_shortest", {{T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}, {"padding", "valid"}}},
-                          {T::MaxPool1D, {{"pool_size", "4"}}},
-                          {T::MaxPool1D, {{"pool_size", "4"}}},
+                          {T::MaxPool1D, {{"pool_size", "4"}, {"stride", "4"}}},
+                          {T::MaxPool1D, {{"pool_size", "4"}, {"stride", "4"}}},
                           {T::Conv1D, {{"filters", "4"}, {"kernel_size", "5"}, {"padding", "valid"}}},
                           {T::GlobalAvgPool, {}},
                           {T::Dense, two}}));
@@ -492,7 +493,7 @@ void TestWiredShortestClip(const fs::path& root) {
         cyxwiz::LoadAudioManifest(entry);
         return entry;
     };
-    // 320 samples -> 16 -> 4 steps, and a kernel of 5; 384 samples (0.048 s)
+    // 320 samples -> 16 -> 4 steps (a pool of 4, stride 4), and a kernel of 5; 384 samples (0.048 s)
     // keep one step; the training set's shortest (1200) keeps 13.
     const Entry short_set = wired_set("wired_short", 320), long_set = wired_set("wired_long", 1200);
 
@@ -518,7 +519,7 @@ void TestWiredShortestClip(const fs::path& root) {
         int last = loader, n = 0;
         for (const auto& [type, params] : Layers{
                  {T::Conv1D, {{"filters", "4"}, {"kernel_size", "80"}, {"stride", "16"}, {"padding", "valid"}}},
-                 {T::MaxPool1D, {{"pool_size", "4"}}},
+                 {T::MaxPool1D, {{"pool_size", "4"}, {"stride", "4"}}},
                  {T::Conv1D, {{"filters", "4"}, {"kernel_size", "5"}, {"padding", "valid"}}},
                  {T::GlobalAvgPool, {}}}) {
             const int layer = g.Add(type, "Layer " + std::to_string(++n), params);
