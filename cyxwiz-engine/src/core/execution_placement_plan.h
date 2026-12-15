@@ -330,6 +330,25 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
     }
 }
 
+// Why a run is not on the device that was picked, in a person's words and
+// with what to do: the picked device has no verification on this PC, did not
+// pass it, or did not start. Empty when the run is on the picked device.
+//   "The run was set for CUDA and ran on the CPU: CUDA is not verified on this
+//    PC. Verify it in Preferences > Devices to train on it."
+inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context) {
+    if (!context.selection_fallback_applied) return {};
+    const std::string picked = rl_device::BackendPhrase(context.requested_backend);
+    std::string text = "The run was set for " + picked + " and ran on " +
+                       rl_device::BackendPhrase(context.effective_backend) + ": " + picked;
+    if (!context.requested_qualification.evidence_available)
+        text += " is not verified on this PC. Verify it in Preferences > Devices to train on it.";
+    else if (!context.requested_qualification.qualified)
+        text += " did not pass its verification on this PC. Preferences > Devices shows why; verify it again there.";
+    else
+        text += " did not start" + (context.error.empty() ? std::string(".") : " (" + context.error + ").");
+    return text;
+}
+
 // A plan's last step, for every kind of run: where a run recovered on another
 // device than it was asked for, that is why its parts are off their expected
 // path; each entry gets the device identities; the Strict + path blockers are
@@ -341,9 +360,7 @@ inline void FinishExecutionPlacementPlan(ExecutionPlacementPlan& plan, const Exe
         if (context.selection_fallback_applied && !placement.planned_path.empty() &&
             placement.planned_path != placement.expected_path) {
             placement.path_reason = BackendFallbackReasonName(BackendFallbackReason::BackendUnavailable);
-            placement.path_detail = "The chosen device failed its check and the run recovered on " +
-                                    rl_device::BackendPhrase(context.effective_backend) +
-                                    (context.error.empty() ? std::string(".") : " (" + context.error + ").");
+            placement.path_detail = SelectionFallbackWords(context);
         }
         placement.physical_device = context.physical_fingerprint;
         if (placement.runtime_device.empty()) placement.runtime_device = runtime_device;

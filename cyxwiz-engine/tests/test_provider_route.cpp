@@ -961,12 +961,40 @@ void TestStrictPathPlan() {
         Check(entry && entry->expected_path == "cyxwiz.nvidia-cublas-cell" && entry->planned_path == "arrayfire" &&
                   entry->path_reason == "backend_unavailable" &&
                   entry->path_detail ==
-                      "The chosen device failed its check and the run recovered on the CPU (device check failed).",
+                      "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in "
+                      "Preferences > Devices to train on it.",
               "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
                   (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
-        const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
+        auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
         Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 2,
               "its record is judged against cuda and says it ran on the cpu");
+        // Its line is about the device, with what to do, and lists no part:
+        // every part is where it is because of the device
+        std::string line = cyxwiz::ComputePathRecordLine(record);
+        Check(line == "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in "
+                      "Preferences > Devices to train on it. Its 2 provider parts ran on ArrayFire there.",
+              "a run that moved to the CPU says why and what to do: " + line);
+        Check(!Contains(line, "expected the") && !Contains(line, "stage=") && !Contains(line, "device check failed"),
+              "no part by part list and no selection error text in it: " + line);
+        Check(cyxwiz::ComputePathRecordJson(record).value("device_fallback", std::string()) == record.device_fallback &&
+                  !record.device_fallback.empty(),
+              "the record keeps the sentence as data");
+        // The picked device was verified and did not pass
+        context.requested_qualification.evidence_available = true;
+        record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {}, context, true);
+        line = cyxwiz::ComputePathRecordLine(record);
+        Check(Contains(line, "The run was set for CUDA and ran on the CPU: CUDA did not pass its verification on this PC. "
+                             "Preferences > Devices shows why; verify it again there."),
+              "a device that did not pass its verification: " + line);
+        // It is verified and did not start: the selection's own words are all there is
+        context.requested_qualification.qualified = true;
+        record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {}, context, true);
+        line = cyxwiz::ComputePathRecordLine(record);
+        Check(Contains(line, "The run was set for CUDA and ran on the CPU: CUDA did not start (device check failed)."),
+              "a verified device that did not start: " + line);
+        // A run on the device that was picked has no such sentence
+        Check(cyxwiz::SelectionFallbackWords(DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility)).empty(),
+              "no fallback, no words");
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
 }

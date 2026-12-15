@@ -62,7 +62,15 @@ Compute path as expected on CUDA: networks on the NVIDIA provider; Adam did not 
 
 The expected path is judged against the device you chose. A run that asked
 for CUDA and recovered on the CPU (Compatibility) is still compared with
-CUDA's expected paths, and its record says it ran on the CPU.
+CUDA's expected paths. Its record then says one thing: why the run is not
+on the device you chose, and what to do about it.
+
+```text
+The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. Its 2 provider parts ran on ArrayFire there.
+```
+
+The parts are not listed one by one, because each is where it is for the
+same reason. The log keeps each part with its codes.
 
 ## What each policy does about it
 

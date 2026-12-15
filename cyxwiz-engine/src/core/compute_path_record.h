@@ -76,6 +76,9 @@ struct ComputePathRecord {
     std::string runtime_device;    // the device the run bound, as its runtime numbers it
     std::string physical_device;   // its physical identity; empty when unknown
     bool ended = false;            // the run is over: a part that never ran did not run
+    // The run is not on the device that was picked: why, and what to do
+    // (SelectionFallbackWords). Empty when it is.
+    std::string device_fallback;
     std::vector<ComputePathRecordRow> rows;
 
     bool Empty() const { return rows.empty(); }
@@ -189,6 +192,7 @@ inline ComputePathRecord JoinComputePathRecord(const ExecutionPlacementPlan& pla
         std::string(NeuralDevicePlatformName(requested.platform)) + ":" + std::to_string(requested.device_id);
     record.physical_device = context.physical_fingerprint;
     record.ended = ended;
+    record.device_fallback = SelectionFallbackWords(context);
 
     // Per row: some entry was planned off its path above a planner's size
     // limit, and some entry for another cause
@@ -356,6 +360,11 @@ inline std::string ComputePathRecordRowText(const ComputePathRecordRow& row) {
 //   "Compute path off the expected path on CUDA (5 of 5 provider parts): networks, Adam, PPO sample, PPO loss,
 //    PPO GAE: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, not served):
 //    Neural providers turned off. Unset CYXWIZ_DISABLE_NEURAL_PROVIDERS and start again to use them."
+// A run that is not on the device that was picked says that and no more: every
+// part is where it is because of the device, so the parts are not listed (the
+// record's rows and codes keep them).
+//   "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in
+//    Preferences > Devices to train on it. Its 2 provider parts ran on ArrayFire there."
 inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     using compute_path_detail::PathWord;
     if (record.rows.empty()) return {};
@@ -363,6 +372,12 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
     size_t provider_rows = 0;
     for (const auto& row : record.rows)
         provider_rows += IsProviderComputePath(row.expected) || IsProviderComputePath(row.ran);
+    if (!record.device_fallback.empty()) {
+        const size_t off = record.Deviations();
+        if (off == 0) return record.device_fallback;
+        return record.device_fallback + " Its " + std::to_string(off) + (off == 1 ? " provider part" : " provider parts") +
+               " ran on ArrayFire there.";
+    }
     if (record.Deviations() == 0) {
         if (provider_rows == 0) return "Compute path as expected on " + device + ": ArrayFire runs every part.";
         // Parts by the provider that runs them
@@ -424,8 +439,9 @@ inline std::string ComputePathRecordLine(const ComputePathRecord& record) {
         }
         compute_path_detail::AppendName(known->first, row.what.empty() ? row.family : row.what);
     }
+    // An entry that ends a sentence is followed by a space, not by "; "
     for (size_t i = 0; i < by_tail.size(); ++i)
-        text += std::string(i ? "; " : " ") + by_tail[i].first + ": " + by_tail[i].second;
+        text += std::string(i == 0 || text.back() == '.' ? " " : "; ") + by_tail[i].first + ": " + by_tail[i].second;
     return text;
 }
 
@@ -463,6 +479,7 @@ inline nlohmann::json ComputePathRecordJson(const ComputePathRecord& record) {
     }
     return {{"policy", record.policy},
             {"requested_device", record.requested_device},
+            {"device_fallback", record.device_fallback},
             {"runtime_device", record.runtime_device},
             {"physical_device", record.physical_device},
             {"ended", record.ended},
