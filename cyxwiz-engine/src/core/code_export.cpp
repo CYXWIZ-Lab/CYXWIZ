@@ -1551,6 +1551,21 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                         "steps left pools to 0, as the Engine\n";
             continue;
         }
+        // A Batch Norm inside the Conv1D section reading the lengths (TOFIX251
+        // 251.10d): BatchNorm1d over the batch's real steps only, gathered as
+        // [real steps, channels] (its statistics and running estimates are
+        // torch's over them), and 0 after each row's own steps, as the
+        // Engine's SequenceBatchNormModule. Without the lengths it is
+        // BatchNorm1d on [batch, channels, steps], written below.
+        if (node->type == NodeType::BatchNorm && sequence_section_ && packed(node->id)) {
+            const std::string layer = "self.layer" + std::to_string(layer_idx++);
+            code += "        valid = torch.arange(x.size(2), device=x.device)[None, :] < conv_lengths.to(x.device)[:, "
+                    "None]  # each row's own steps\n";
+            code += "        by_step = x.transpose(1, 2)  # [batch, steps, channels]\n";
+            code += "        x = by_step.new_zeros(by_step.shape).index_put((valid,), " + layer +
+                    "(by_step[valid])).transpose(1, 2)  # normalised over the real steps only, 0 after them\n";
+            continue;
+        }
 
         switch (node->type) {
 

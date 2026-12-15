@@ -649,6 +649,38 @@ void CheckConv1DSection() {
           "table rows: one channel of steps, a Conv1D saved before dilation and groups writes 1 and 1, Flatten as the "
           "Engine's order");
 
+    // A Batch Norm inside the section (TOFIX251 251.10d): BatchNorm1d on
+    // [batch, channels, steps]; with the lengths, over the batch's real steps
+    // only, gathered and put back, 0 after them. Fail-first: the section
+    // refused a Batch Norm by name, and the export with it.
+    Graph normed;
+    const int ids = normed.Add(gui::NodeType::DataInput, "Tokens");
+    const int vectors = normed.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int filters = normed.Add(gui::NodeType::Conv1D, "Conv", {{"filters", "4"}, {"kernel_size", "3"}});
+    const int norm = normed.Add(gui::NodeType::BatchNorm, "Norm");
+    const int pooled = normed.Add(gui::NodeType::GlobalAvgPool, "Close");
+    const int scores = normed.Add(gui::NodeType::Dense, "Scores", {{"units", "2"}});
+    normed.Connect(ids, vectors);
+    normed.Connect(vectors, filters);
+    normed.Connect(filters, norm);
+    normed.Connect(norm, pooled);
+    normed.Connect(pooled, scores);
+    const std::string norm_plain = PyTorchOf(normed);
+    Check(Contains(norm_plain, "nn.LazyBatchNorm1d(eps=") && Contains(norm_plain, "x = self.layer2(x)") &&
+              !Contains(norm_plain, "index_put") && !Contains(norm_plain, "export is blocked"),
+          "a Batch Norm inside the section: BatchNorm1d on [batch, channels, steps]");
+    cyxwiz::CodeExportOptions norm_padded;
+    norm_padded.timestamp = false;
+    norm_padded.token_pad_id = 0;
+    norm_padded.packed_layer_nodes = {filters, norm, pooled};
+    const std::string norm_masked =
+        cyxwiz::ExportGraphCode(normed.nodes, normed.links, cyxwiz::CodeFramework::PyTorch, norm_padded).code;
+    Check(Contains(norm_masked, "valid = torch.arange(x.size(2), device=x.device)[None, :] < conv_lengths.to(x.device)[:, None]  # each row's own steps") &&
+              Contains(norm_masked, "by_step = x.transpose(1, 2)  # [batch, steps, channels]") &&
+              Contains(norm_masked, "x = by_step.new_zeros(by_step.shape).index_put((valid,), self.layer2(by_step[valid])).transpose(1, 2)") &&
+              !Contains(norm_masked, "x = self.layer2(x)"),
+          "padded token rows: the section's Batch Norm normalises over the real steps only and leaves 0 after them");
+
     for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
                                  cyxwiz::CodeFramework::PyCyxWiz}) {
         const std::string code = cyxwiz::ExportGraphCode(rows.nodes, rows.links, framework).code;
