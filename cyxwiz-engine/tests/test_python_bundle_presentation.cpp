@@ -93,6 +93,7 @@ int main() {
     Check(ask.intro.find("The bundle example-terms adds 7 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
     Check(Find(ask.rows, "Nodes") == "(none)" && Find(ask.rows, "Gradient check") == "(none)" &&
               Find(ask.rows, "Task terms").find("Upright 1.0.0 (reward), ") == 0 &&
+              Find(ask.rows, "Task terms").find(", Lean 1.0.0 (observation)") != std::string::npos &&
               Find(ask.rows, "Term check") == "Failed for at least one term when bundled",
           "its rows are about terms: " + Find(ask.rows, "Term check"));
     cyxwiz::PythonBundle both = bundle;

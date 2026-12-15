@@ -660,8 +660,9 @@ body's place, a room's temperature. The Engine can then select some of them
 once and read them for every copy after each reset and step. It is optional:
 an environment that lists nothing is used as before.
 
-In this version the Engine's training does not read quantities;
-`cyxwiz-plugin-check` and the Engine's own Cart Pole exercise them.
+The Engine reads the quantities a task's Python terms measure
+([Write a reward term in Python](guides/reward-terms.md)); a task without such
+terms reads none. `cyxwiz-plugin-check` reads them all.
 
 | Field or function | What you write |
 | --- | --- |
@@ -772,6 +773,10 @@ it and your plugin reads it:
 - `"about"` is your plugin's own: text under keys you choose, which
   `ReadTaskFile` gives with a task. The Engine keeps it with the graph, hands
   it back unchanged, and leaves the key out when there is none.
+- `"engine_terms"`, when it is there, counts the terms the Engine runs itself
+  from the user's Python bundles, by group: `{"rewards": 2, "observations": 1}`.
+  They are not in the lists. Accept a task without a reward of yours when it
+  has one of these; the Engine adds their numbers to yours after each step.
 - A task still being put together reaches `CheckTask` too: a group can be
   empty, and the model can be missing. Say what the task lacks; do not throw.
 

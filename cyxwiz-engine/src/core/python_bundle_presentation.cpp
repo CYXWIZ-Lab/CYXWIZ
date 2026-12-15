@@ -213,14 +213,13 @@ PythonBundleApprovalView BuildPythonBundleApproval(const PythonBundle& bundle) {
     view.intro = "The bundle " + Title(bundle.folder) + " adds " + PythonBundleCounts(bundle) +
                  ". Its code runs inside CyxWiz with your user's rights: it can read and change your files. "
                  "Approve only code you wrote or trust.";
-    const auto names = [](const auto& parts, const std::string& after) {
-        std::string text;
-        for (const auto& part : parts) text += (text.empty() ? "" : ", ") + WithVersion(part.descriptor) + after;
-        return text;
-    };
+    std::string nodes, terms;
+    for (const auto& node : bundle.nodes) nodes += (nodes.empty() ? "" : ", ") + WithVersion(node.descriptor);
+    for (const auto& term : bundle.terms)
+        terms += (terms.empty() ? "" : ", ") + WithVersion(term.descriptor) + " (" + term.role + ")";
     view.rows.emplace_back("Bundle", bundle.id);
-    if (!bundle.nodes.empty()) view.rows.emplace_back("Nodes", names(bundle.nodes, ""));
-    if (!bundle.terms.empty()) view.rows.emplace_back("Task terms", names(bundle.terms, " (reward)"));
+    if (!bundle.nodes.empty()) view.rows.emplace_back("Nodes", nodes);
+    if (!bundle.terms.empty()) view.rows.emplace_back("Task terms", terms);
     view.rows.emplace_back("Folder", bundle.folder.string());
     if (!bundle.nodes.empty())
         view.rows.emplace_back("Gradient check", BundledCheck(bundle.nodes, "Passed when bundled", "node"));
