@@ -761,6 +761,104 @@ void CheckBuiltinCartPole() {
           "an action that is neither 0 nor 1 is refused");
 }
 
+// Named quantities: the registry's checks, on the Engine's own Cart Pole
+void CheckEnvironmentQuantities() {
+    using cyxwiz::plugin::PluginEnvironmentStepBuffers;
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const std::string key = std::string(cyxwiz::plugin::kBuiltinEnvironmentProviderId) + ":CartPole-v1";
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment cartpole;
+    std::string error;
+    Check(environments.Describe(key, {}, cartpole, error) && cartpole.info.quantities.size() == 5 &&
+              cartpole.info.quantities[0].name == "cart.position" && cartpole.info.quantities[0].unit == "m" &&
+              cartpole.info.quantities[0].group == "Cart" && cartpole.info.quantities[0].label == "Cart position" &&
+              cartpole.info.quantities[2].name == "pole.angle" && cartpole.info.quantities[2].unit == "rad" &&
+              cartpole.info.quantities[4].name == "episode.steps" && cartpole.info.quantities[4].size == 1,
+          "Cart Pole lists its quantities by name, with their groups, labels and units: " + error);
+
+    // A description with a broken quantity list is not added
+    {
+        auto& provider = cyxwiz::plugin::ClassicControlEnvironments();
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
+        auto broken = cartpole.info;
+        broken.id = "TwiceNamed-v0";
+        broken.quantities.push_back(broken.quantities[1]);
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoName-v0";
+        broken.quantities[3].name.clear();
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoNumbers-v0";
+        broken.quantities[0].size = 0;
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        Check(!environments.Find("com.example.quantities:TwiceNamed-v0", found) &&
+                  !environments.Find("com.example.quantities:NoName-v0", found) &&
+                  !environments.Find("com.example.quantities:NoNumbers-v0", found),
+              "an environment with a quantity named twice, without a name or of size 0 is not added");
+    }
+
+    auto batch = environments.Create(key, {{"max_episode_steps", "3"}}, 2, error);
+    Check(batch != nullptr, "two Cart Pole copies: " + error);
+    if (!batch) return;
+    Check(batch->QuantityWidth() == 0, "nothing is selected at first");
+    constexpr float kUntouched = 77.0f;
+    std::vector<float> none(4, kUntouched);
+    Check(batch->ReadQuantities(none.data(), none.data(), error) && none == std::vector<float>(4, kUntouched),
+          "reading without a selection writes nothing");
+    Check(!batch->SelectQuantities({"pole.angle", "pole.height"}, error) && error == "Cart Pole has no quantity named 'pole.height'.",
+          "a name the environment does not list is refused: " + error);
+    Check(!batch->SelectQuantities({"pole.angle", "cart.speed", "pole.angle"}, error) &&
+              error == "The quantity 'pole.angle' is asked for twice.",
+          "a name given twice is refused: " + error);
+    Check(batch->QuantityWidth() == 0, "a refused selection selects nothing");
+    Check(batch->SelectQuantities({"episode.steps", "pole.angle", "cart.position"}, error) && batch->QuantityWidth() == 3 &&
+              batch->QuantitySizes() == std::vector<int>({1, 1, 1}),
+          "a selection is taken in the order asked: " + error);
+    Check(!batch->SelectQuantities({"cart.speed"}, error) && error == "The quantities of these Cart Pole copies are already selected.",
+          "a second selection is refused: " + error);
+
+    std::vector<float> obs(8), final_obs(8), rewards(2), values(6, kUntouched), final_values(6, kUntouched);
+    std::vector<uint8_t> terminated(2), truncated(2);
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
+    Check(batch->Reset(9, obs.data(), error) && batch->ReadQuantities(values.data(), final_values.data(), error),
+          "reset and read: " + error);
+    // The observation is cart position, cart speed, pole angle, pole speed
+    const auto row_is = [&values](int copy, float steps, const float* seen) {
+        const float* row = values.data() + 3 * copy;
+        return row[0] == steps && row[1] == seen[2] && row[2] == seen[0];
+    };
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "at the reset the values are the observation's, at step 0");
+    Check(final_values == std::vector<float>(6, kUntouched), "a reset writes no final value");
+    const float push[2] = {1.0f, 0.0f};
+    for (int s = 1; s <= 2; ++s) {
+        Check(batch->Step(push, out, error) && batch->ReadQuantities(values.data(), final_values.data(), error), "step and read: " + error);
+        Check(row_is(0, static_cast<float>(s), obs.data()) && row_is(1, static_cast<float>(s), obs.data() + 4),
+              "after a step the values are the observation's, and the steps count");
+        Check(final_values == std::vector<float>(6, kUntouched), "copies that go on get no final value");
+    }
+    // The third step is the limit: both episodes end and start again
+    Check(batch->Step(push, out, error) && truncated[0] == 1 && truncated[1] == 1 &&
+              batch->ReadQuantities(values.data(), final_values.data(), error),
+          "the step that ends both episodes: " + error);
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "the values now are the new episodes', at step 0");
+    bool ended_on = true;
+    for (int copy = 0; copy < 2; ++copy) {
+        const float* row = final_values.data() + 3 * copy;
+        const float* last = final_obs.data() + 4 * copy;
+        ended_on = ended_on && row[0] == 3.0f && row[1] == last[2] && row[2] == last[0];
+    }
+    Check(ended_on, "the final values are what each episode ended on: its final observation's, after 3 steps");
+    // Without a final buffer the values now are read all the same
+    std::vector<float> again(6, kUntouched);
+    Check(batch->ReadQuantities(again.data(), nullptr, error) && again == values, "the values are read without a final buffer too");
+
+    // An empty selection is one: nothing is read
+    auto plain = environments.Create(key, {}, 1, error);
+    Check(plain && plain->SelectQuantities({}, error) && plain->QuantityWidth() == 0 &&
+              !plain->SelectQuantities({"cart.speed"}, error),
+          "an empty selection is a selection");
+}
+
 }  // namespace
 
 int main() {
@@ -775,6 +873,7 @@ int main() {
     CheckEnvironmentRegistry();
     CheckTaskRegistry();
     CheckBuiltinCartPole();
+    CheckEnvironmentQuantities();
     const auto dir = PluginDir();
     Check(!dir.empty(), "plugins/examples/image_nodes not found; run from the repository root");
     auto& manager = cyxwiz::plugin::PluginManager::Instance();
