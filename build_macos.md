@@ -160,6 +160,41 @@ rejected by the current build policy.
 Run `./setup.sh` again from the repository root. It is the supported way to
 create the local `vcpkg` checkout expected by the CMake toolchain file.
 
+### Link errors in fmt or spdlog on an Intel Mac
+
+On an Intel Mac, Homebrew installs under `/usr/local`, and Apple's clang
+searches `/usr/local/include` before every `-isystem` directory. A header
+Homebrew installed there therefore shadows the same header from vcpkg: the
+Engine then compiles against Homebrew's `fmt` or `spdlog` headers and links
+vcpkg's libraries, which fails as soon as the two versions differ, for example:
+
+```text
+Undefined symbols for architecture x86_64:
+  "fmt::v12::detail::allocate(unsigned long)"
+```
+
+Check which copy the compiler takes:
+
+```bash
+clang++ -v -fsyntax-only -x c++ /dev/null 2>&1 | sed -n '/search starts here/,/End of search list/p'
+```
+
+Take Homebrew's copies out of `/usr/local/include` (their libraries stay
+available through `/usr/local/opt` for the Homebrew packages that use them):
+
+```bash
+brew unlink fmt spdlog
+```
+
+Then delete the precompiled headers and build again:
+
+```bash
+find build/macos-release -name 'cmake_pch.hxx.pch' -delete
+cmake --build build/macos-release --target cyxwiz-engine
+```
+
+Apple Silicon Macs are not affected: Homebrew lives in `/opt/homebrew` there.
+
 ### Reconfigure after changing dependencies or CMake options
 
 Rerun the configure command. If the build cache itself is invalid, remove only

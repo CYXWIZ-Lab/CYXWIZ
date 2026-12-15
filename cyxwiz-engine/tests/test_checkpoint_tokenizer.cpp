@@ -8,9 +8,12 @@
 #include "core/model_builder.h"
 #include "core/sequence_arrow_batcher.h"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 using namespace cyxwiz;
@@ -168,6 +171,34 @@ int main() {
         { std::ofstream(best / "tokenizer" / "sequence.json") << "{not json"; }
         Require(!ReadCheckpointTokenizer(best, error) && !error.empty(), "a damaged tokenizer is an error");
         Require(!OpenCheckpoint(best, error), "and the checkpoint holding it no longer opens (its SHA-256)");
+
+        // Byte BPE tokens are bytes, not text: a token that is one byte of a
+        // UTF-8 sequence saves, reads back exactly, and the file is still JSON.
+        {
+            CheckpointTokenizer bytes = kept;
+            bytes.labels = {"<pad>", std::string("\x80"), std::string("a\xff" "b"), "\xc3\xa9", " "};
+            bytes.token_vocabulary_size = bytes.labels.size();
+            const fs::path folder = root / "bytes";
+            fs::create_directories(folder);
+            Require(WriteCheckpointTokenizer(folder, bytes, error), "byte labels save: " + error);
+            std::ifstream in(folder / "tokenizer" / "sequence.json");
+            std::stringstream text;
+            text << in.rdbuf();
+            const auto sequence = nlohmann::json::parse(text.str());
+            Require(sequence.contains("labels_hex") && sequence["labels_hex"].size() == 5 &&
+                        sequence["labels_hex"][1] == "80",
+                    "labels_hex holds the exact bytes");
+            const auto back = ReadCheckpointTokenizer(folder, error);
+            Require(back && error.empty() && back->labels == bytes.labels, "byte labels read back exactly");
+            // A sequence.json from before labels_hex (text labels only) still reads
+            auto old = sequence;
+            old.erase("labels_hex");
+            old["labels"] = std::vector<std::string>{"<pad>", "x", "y", "z", " "};
+            { std::ofstream(folder / "tokenizer" / "sequence.json") << old.dump(); }
+            const auto older = ReadCheckpointTokenizer(folder, error);
+            Require(older && error.empty() && older->labels == std::vector<std::string>{"<pad>", "x", "y", "z", " "},
+                    "an older sequence.json reads its labels");
+        }
 
         fs::remove_all(root);
         std::cout << "checkpoint tokenizer: kept with every checkpoint, read back, applied. " << checks
