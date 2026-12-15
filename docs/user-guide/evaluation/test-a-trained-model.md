@@ -92,8 +92,9 @@ Run Test refuses a graph that changed since the model trained in a way that
 changes what the test scores: the loss or its settings (the class weight
 mode, for example), the output width (the last layer's units, the One-Hot
 node's count), a batch mix (mixup, cutmix), the Normalize node's settings, the
-Data Input's column roles or, for recordings, the feature node's settings and
-the recordings' sample rate or length. The message names the change, for example
+Data Input's column roles or, for recordings, the feature node's settings (or
+whether there is one: a model trained on the raw waveform reads no features)
+and the recordings' sample rate or length. The message names the change, for example
 *The graph changed since training (the loss is now NLL; the model trained
 with CrossEntropy). Train again, or load the matching checkpoint.* It also
 refuses when the training data's Train rows now give other classes than the
