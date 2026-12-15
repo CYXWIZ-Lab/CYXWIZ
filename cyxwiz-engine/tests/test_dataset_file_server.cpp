@@ -19,11 +19,13 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -113,6 +115,38 @@ Received Request(network::DatasetFileServer& server, const std::string& job, con
         },
         chunk_bytes);
     return received;
+}
+
+void CheckErrorCallback(network::DatasetFileServer& server, const std::string& job,
+                        const std::string& dataset, int code) {
+    cyxwiz::protocol::DatasetFileRequest request;
+    request.set_job_id(job);
+    request.set_dataset_name(dataset);
+    request.set_request_id(23);
+
+    std::promise<bool> observed;
+    auto ready = observed.get_future();
+    std::thread probe;
+    int calls = 0;
+    bool verified = false;
+    const bool accept = code != 1004;
+    const bool sent = server.HandleRequest(request, [&](const cyxwiz::protocol::DatasetFileChunk& chunk) {
+        if (++calls != 1) return false;
+        // Prove the lock is available before reentering on this thread. On a
+        // regression, return first so the blocked probe can finish and join.
+        probe = std::thread([&] { observed.set_value(server.HasJob(job)); });
+        if (ready.wait_for(std::chrono::seconds(2)) != std::future_status::ready) return false;
+        const bool present = server.HasJob(job);
+        if (code == 1004) server.UnregisterJob(job);
+        verified = ready.get() == present && present == (code != 1001) &&
+                   chunk.status() == cyxwiz::protocol::STATUS_ERROR && chunk.error().code() == code &&
+                   chunk.request_id() == 23 && chunk.dataset_name() == dataset && chunk.last() &&
+                   chunk.data().empty() && !chunk.error().message().empty();
+        return accept;
+    });
+    if (probe.joinable()) probe.join();
+    Check(calls == 1 && verified && sent == accept,
+          "error " + std::to_string(code) + " allows job lookup and preserves the send result");
 }
 
 void CheckDistinctExports(const fs::path& root, const fs::path& work,
@@ -344,7 +378,17 @@ int main() {
         loaded.erase("empty_tokens");
     }
 
+    std::cout << "error callbacks can query and unregister jobs\n";
     std::string error;
+    Check(server.RegisterJob("callback", graph, work / "callback", error), "callback fixture registration");
+    CheckErrorCallback(server, "unknown", kTrain, 1001);
+    CheckErrorCallback(server, "callback", kTest, 1002);
+    CheckErrorCallback(server, "callback", "outside_graph", 1003);
+    auto unloaded = loaded.extract(kTrain);  // Preparation fails after successful registration.
+    CheckErrorCallback(server, "callback", kTrain, 1004);
+    loaded.insert(std::move(unloaded));
+    Check(!server.HasJob("callback"), "failed preparation callback unregistered the job");
+
     Check(server.RegisterJob("job_1", graph, cache, error), "job registered " + error);
 
     std::cout << "sends the training input in ordered, hashed chunks\n";
