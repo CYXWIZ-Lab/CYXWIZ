@@ -228,6 +228,14 @@ def called_by_the_engine():
         nodes._engine_end_step(step)
         check("the step is over" in raised(RuntimeError, lambda: near_term.kept.observation),
               "a step that was kept says it is over")
+        try:
+            nodes._engine_reward(near_term, nodes._engine_step(3, 0.5, {}, (floats([0] * 3), 1), (floats([0] * 3), 1),
+                                                               floats([0] * 3), floats([0] * 3)), memoryview(out))
+            said = ""
+        except LookupError as error:
+            said = nodes._engine_failure(error)
+        check(said.startswith("node.py line ") and ": this step has no quantity 'cart.position'\n" in said
+              and "Traceback" in said and "in value" in said, "a failure names its line: %s" % said.splitlines()[:1])
         check("as many floats" in raised(ValueError, lambda: cyx._tensor_from_floats(floats([1, 2]), [3])),
               "a buffer of another length is refused")
     finally:

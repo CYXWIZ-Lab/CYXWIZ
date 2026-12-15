@@ -9,7 +9,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <iterator>
 
 namespace cyxwiz::rl {
 
@@ -42,11 +41,14 @@ bool Resolve(const TaskTerm& term, const std::vector<TaskSetting>& settings, Eng
         std::string bundle;
         std::string name;
         SplitKind(term.kind, bundle, name);
-        error = who + ": no Python bundle here has the term '" + name + "' of " + bundle + ".";
+        const auto kinds = EngineTermRegistry::Instance().Kinds();
+        const bool here = std::any_of(kinds.begin(), kinds.end(), [&](const auto& k) { return k.provider == bundle; });
+        error = who + ": the Python bundle " + bundle + (here ? " has no term '" + name + "'." : " is not on this PC.");
         return false;
     }
     if (!out.kind.approved) {
-        error = who + ": the code of Python bundle " + out.kind.provider + " is not approved yet.";
+        error = who + ": the code of Python bundle " + out.kind.provider +
+                (out.kind.changed ? " changed since it was approved." : " is not approved yet.");
         return false;
     }
     out.name = term.name;
@@ -98,6 +100,24 @@ bool Resolve(const TaskTerm& term, const std::vector<TaskSetting>& settings, Eng
     return false;
 }
 
+// What an environment cannot give a term; `key`: the setting it is about. Empty: nothing.
+std::string QuantityProblem(const EngineTerm& term, const plugin::PluginEnvironmentInfo& environment, std::string& key) {
+    for (const auto& p : term.kind.parameters) {
+        if (p.kind != EngineTermParameter::Kind::Quantity) continue;
+        key = p.name;
+        const std::string& name = term.settings.at(p.name);  // Resolve saw to it
+        const auto found = std::find_if(environment.quantities.begin(), environment.quantities.end(),
+                                        [&name](const auto& q) { return q.name == name; });
+        if (found == environment.quantities.end())
+            return Who(term.name) + ": " + environment.name + " does not measure '" + name + "' (picked for '" + p.name + "').";
+        if (p.size > 0 && found->size != p.size)
+            return Who(term.name) + ": '" + p.name + "' needs " + std::to_string(p.size) +
+                   (p.size == 1 ? " number" : " numbers") + " per copy; '" + name + "' has " + std::to_string(found->size) + ".";
+    }
+    key.clear();
+    return {};
+}
+
 // What the setting's text holds: the terms, and the code they were stamped with
 bool ReadText(const std::string& text, std::vector<TaskTerm>& terms, Json& code, std::string& error) {
     terms.clear();
@@ -136,12 +156,9 @@ void EngineTermRegistry::Set(std::vector<EngineTermKind> kinds, EngineTermsMaker
     ++changes_;
 }
 
-std::vector<EngineTermKind> EngineTermRegistry::Kinds(int group) const {
+std::vector<EngineTermKind> EngineTermRegistry::Kinds() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::vector<EngineTermKind> out;
-    std::copy_if(kinds_.begin(), kinds_.end(), std::back_inserter(out),
-                 [group](const EngineTermKind& kind) { return kind.group == group; });
-    return out;
+    return kinds_;
 }
 
 bool EngineTermRegistry::Find(const std::string& id, EngineTermKind& out) const {
@@ -194,6 +211,7 @@ SplitTask SplitTaskDocument(const TaskDocument& document) {
                     value = TaskValue::Number(number);
             }
             engine.push_back(std::move(resolved));
+            ++split.plugin.engine_terms[at];
         }
     }
     split.engine_term_count = static_cast<int>(engine.size());
@@ -201,7 +219,7 @@ SplitTask SplitTaskDocument(const TaskDocument& document) {
     return split;
 }
 
-TaskProblem FindEngineTermProblem(const TaskDocument& document) {
+TaskProblem FindEngineTermProblem(const TaskDocument& document, const plugin::PluginEnvironmentInfo* environment) {
     for (int g = 0; g < kTaskGroupCount; ++g) {
         const auto& terms = document.groups[static_cast<size_t>(g)];
         for (size_t t = 0; t < terms.size(); ++t) {
@@ -211,11 +229,14 @@ TaskProblem FindEngineTermProblem(const TaskDocument& document) {
             problem.term = static_cast<int>(t);
             EngineTerm made;
             if (!Resolve(terms[t], document.settings, made, problem.message, problem.key)) return problem;
-            if (made.kind.group == g) continue;
-            problem.key = "kind";
-            problem.message = "'" + terms[t].name + "': " + made.kind.label + " is a term for " +
-                              TaskGroupLabel(made.kind.group) + ", not for " + TaskGroupLabel(g) + ".";
-            return problem;
+            if (made.kind.group != g) {
+                problem.key = "kind";
+                problem.message = "'" + terms[t].name + "': " + made.kind.label + " is a term for " +
+                                  TaskGroupLabel(made.kind.group) + ", not for " + TaskGroupLabel(g) + ".";
+                return problem;
+            }
+            if (environment) problem.message = QuantityProblem(made, *environment, problem.key);
+            if (!problem.message.empty()) return problem;
         }
     }
     return {};
@@ -271,30 +292,34 @@ std::string EngineTermsCodeChange(const std::string& text) {
     return "The Python code of " + changed + " has changed since this policy was trained.";
 }
 
+std::string TermFailedWords(const std::string& term_name) { return Who(term_name) + " failed: "; }
+
+std::string FailedTermName(const std::string& message) {
+    // A term's name can hold a quote: to the words after it, on the first line
+    const std::string line = message.substr(0, message.find('\n'));
+    const std::string before = TermFailedWords("");  // "Reward '' failed: "
+    const size_t split = before.find('\'') + 1;
+    const size_t start = line.find(before.substr(0, split));
+    if (start == std::string::npos) return {};
+    const size_t end = line.find(before.substr(split), start + split);
+    return end == std::string::npos ? std::string() : line.substr(start + split, end - start - split);
+}
+
 bool EngineTermRun::Describe(const std::vector<EngineTerm>& terms, plugin::PluginEnvironmentInfo& info,
                              std::string& error) {
     if (terms.empty()) return true;
+    std::string key;
     for (const auto& term : terms) {
-        for (const auto& p : term.kind.parameters) {
-            if (p.kind != EngineTermParameter::Kind::Quantity) continue;
-            const std::string& name = term.settings.at(p.name);  // Resolve saw to it
-            const auto found = std::find_if(info.quantities.begin(), info.quantities.end(),
-                                            [&name](const auto& q) { return q.name == name; });
-            if (found == info.quantities.end()) {
-                error = Who(term.name) + ": " + info.name + " does not measure '" + name + "' (picked for '" + p.name +
-                        "').";
-                return false;
-            }
-            if (p.size > 0 && found->size != p.size) {
-                error = Who(term.name) + ": '" + p.name + "' needs " + std::to_string(p.size) +
-                        (p.size == 1 ? " number" : " numbers") + " per copy; '" + name + "' has " +
-                        std::to_string(found->size) + ".";
-                return false;
-            }
-        }
+        const std::string problem = QuantityProblem(term, info, key);
+        if (problem.empty()) continue;
+        error = problem;
+        return false;
     }
-    if (info.reward_terms.empty()) info.reward_terms.push_back({kOwnReward, "The environment's own reward"});
-    for (const auto& term : terms) info.reward_terms.push_back({term.name, term.kind.label});
+    // An environment that takes its task from the graph has no reward beside the task's terms
+    if (info.reward_terms.empty() && info.task_setting.empty())
+        info.reward_terms.push_back({kOwnReward, "The environment's own reward"});
+    for (const auto& term : terms)
+        info.reward_terms.push_back({term.name, term.kind.label + " (Python) \xC3\x97 " + NumberText(term.weight)});
     return true;
 }
 
@@ -441,8 +466,9 @@ plugin::PluginEnvironmentStat EngineTermRun::Cost() const {
     char value[64];
     char note[64];
     std::snprintf(value, sizeof(value), milliseconds < 0.1 ? "%.3f ms a step" : "%.2f ms a step", milliseconds);
-    std::snprintf(note, sizeof(note), "%.0f %% of the environment's step",
-                  step_seconds_ > 0.0 ? 100.0 * terms_seconds_ / step_seconds_ : 0.0);
+    std::snprintf(note, sizeof(note), "%.0f %% of a step \xC2\xB7 %zu %s",
+                  step_seconds_ > 0.0 ? 100.0 * terms_seconds_ / step_seconds_ : 0.0, terms_.size(),
+                  terms_.size() == 1 ? "term" : "terms");
     return {"Python terms", value, note};
 }
 

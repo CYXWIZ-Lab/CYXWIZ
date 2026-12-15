@@ -75,6 +75,9 @@ struct TaskDocument {
     TaskValues fields{};  // numbers of the task itself (Number or Setting)
     std::vector<TaskSetting> settings{};
     std::array<std::vector<TaskTerm>, kTaskGroupCount> groups{};
+    // How many more terms of each group the Engine runs itself (rl/engine_terms.h), for the plugin to
+    // know of: in the plugin's part of a split task only. Written, not read back.
+    std::array<int, kTaskGroupCount> engine_terms{};
 };
 
 // One task node's terms, as its parameter keeps them (a JSON list). Empty

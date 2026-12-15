@@ -45,7 +45,7 @@ void CheckRoundTrip(const nm::NodeForm& form, const std::string& label) {
         const auto& a = form.settings[i];
         const auto& b = back.settings[i];
         Check(a.name == b.name && a.type == b.type && a.default_value == b.default_value && a.lowest == b.lowest &&
-                  a.highest == b.highest && a.description == b.description && a.choices == b.choices,
+                  a.highest == b.highest && a.description == b.description && a.choices == b.choices && a.size == b.size,
               label + ": setting " + a.name);
     }
     for (const auto& method : nm::MethodNames(form)) {
@@ -57,7 +57,7 @@ void CheckRoundTrip(const nm::NodeForm& form, const std::string& label) {
 
 int main() {
     // Every starter is valid and writes the decorator pycyxwiz expects.
-    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss}) {
+    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss, nm::Kind::RewardTerm}) {
         const nm::NodeForm form = nm::Starter(kind);
         const auto issues = nm::Validate(form);
         Check(issues.empty(), std::string("the ") + nm::KindLabel(kind) + " starter is valid" +
@@ -86,6 +86,34 @@ int main() {
     Check(Contains(loss, "class LogCosh(cyx.Loss):") &&
               Contains(loss, "    def backward(self, predictions, targets):\n"),
           "a loss's methods take predictions and targets");
+
+    // A reward term: no pins, no group, a quantity among its settings
+    const nm::NodeForm term_form = nm::Starter(nm::Kind::RewardTerm);
+    const std::string term = nm::Generate(term_form, "project.catdog.target_height");
+    Check(Contains(term, "@nodes.reward_term(\n    id=\"project.catdog.target_height\",\n    name=\"TargetHeight\",") &&
+              !Contains(term, "category="),
+          "a term uses @nodes.reward_term, without a group");
+    Check(Contains(term, "class TargetHeight:\n    body = nodes.Quantity(size=3, description=") &&
+              Contains(term, "    def value(self, step):\n        height = step[self.body]"),
+          "a term's quantity and its value method");
+    Check(nm::InputPins(nm::Kind::RewardTerm).empty() && nm::OutputPins(nm::Kind::RewardTerm).empty(), "a term has no pins");
+    nm::NodeForm any_size = term_form;
+    any_size.settings[0].size = 0;
+    any_size.settings[0].description.clear();
+    CheckRoundTrip(any_size, "a quantity of any size");
+    Check(Contains(nm::Generate(any_size, "x"), "    body = nodes.Quantity()\n"), "a quantity of any size says nothing");
+    any_size.settings[1].name = "weight";
+    Check(HasIssue(any_size, "Every reward has a weight already"), "a setting cannot be called weight");
+    nm::NodeForm named = term_form;
+    named.display_name = "Mine";
+    const nm::NodeForm as_layer = nm::WithKind(named, nm::Kind::Layer);
+    Check(as_layer.display_name == "Mine" && as_layer.settings.size() == 1 && as_layer.settings[0].name == "target" &&
+              nm::Validate(as_layer).empty(),
+          "a term turned into a layer drops its quantity");
+    const nm::NodeForm back = nm::WithKind(as_layer, nm::Kind::RewardTerm);
+    Check(back.category.empty() && nm::Validate(back).empty(), "and back into a term");
+    Check(nm::SettingTypes(nm::Kind::RewardTerm).size() == 6 && nm::SettingTypes(nm::Kind::Layer).size() == 5,
+          "only a term offers a quantity");
 
     // Every setting type, quotes and a computed shape survive the round trip.
     nm::NodeForm rich = nm::Starter(nm::Kind::Layer);

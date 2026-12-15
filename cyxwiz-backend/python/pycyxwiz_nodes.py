@@ -619,6 +619,17 @@ def _engine_reward(term, step, out):
     _cyx._tensor_to_floats(_one_per_copy(term.value(step), step), out)
 
 
+def _engine_failure(error):
+    """What went wrong in a term's code: the line of node.py, the error's words, then the traceback."""
+    import os
+    import traceback
+    lines = [frame.lineno for frame in traceback.extract_tb(error.__traceback__)
+             if os.path.basename(frame.filename) == "node.py"]
+    words = (str(error).splitlines() or [""])[0] or type(error).__name__
+    where = "node.py line %d: " % lines[-1] if lines else "node.py: "
+    return where + words + "\n" + "".join(traceback.format_exception(type(error), error, error.__traceback__))
+
+
 def _engine_end_step(step):
     """The step's buffers are about to change: a term that kept the step is told so."""
     step._over = True

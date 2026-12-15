@@ -14,10 +14,13 @@ namespace cyxwiz::node_maker {
 
 // The kind decides the pins and the methods: an Activation is f and its
 // derivative df (no settings); a Layer is forward and backward on one input;
-// a Loss takes predictions and targets.
-enum class Kind { Activation, Layer, Loss };
+// a Loss takes predictions and targets; a RewardTerm is no node: it has no
+// pins and one method, and is picked as a kind on a Rewards node.
+enum class Kind { Activation, Layer, Loss, RewardTerm };
 
-enum class SettingType { Number, WholeNumber, OnOff, Text, Choice };
+// Quantity (a task term's only): the name of something the environment
+// measures, picked where the term is used
+enum class SettingType { Number, WholeNumber, OnOff, Text, Choice, Quantity };
 
 struct Setting {
     std::string name;
@@ -27,6 +30,7 @@ struct Setting {
     std::string highest;
     std::string description;
     std::vector<std::string> choices;  // Choice
+    int size = 0;                      // Quantity: how many numbers per copy it must have (0: any)
 };
 
 struct NodeForm {
@@ -51,6 +55,7 @@ struct Pin {
 const char* KindLabel(Kind kind);          // "Activation", "Layer", "Loss"
 const char* KindNote(Kind kind);           // one line on what the kind is
 const char* SettingTypeLabel(SettingType type);  // "Number", "Whole number", ...
+std::vector<SettingType> SettingTypes(Kind kind);  // the types a setting of this kind can have
 std::vector<Pin> InputPins(Kind kind);
 std::vector<Pin> OutputPins(Kind kind);
 
@@ -63,7 +68,8 @@ std::string MethodSignature(const NodeForm& form, const std::string& method);
 NodeForm Starter(Kind kind);
 // The form switched to another kind. A form still showing a starter becomes
 // the other kind's starter; one the user named keeps its names, group,
-// description, version and (Layer <-> Loss) settings. The method bodies come
+// description, version and settings (an Activation has none, and only a term
+// has a quantity). The method bodies come
 // from the new kind's starter: a Layer's forward does not fit a Loss.
 NodeForm WithKind(const NodeForm& form, Kind kind);
 

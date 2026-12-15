@@ -113,6 +113,14 @@ void PythonNodeMakerPanel::Open() {
     bring_to_front_ = true;
 }
 
+void PythonNodeMakerPanel::Open(nm::Kind kind) {
+    Open();
+    if (form_.kind == kind || call_ != Call::None) return;
+    ConfirmIfEdited(std::string("Your changes to this node are not created yet. Start a ") +
+                        (kind == nm::Kind::RewardTerm ? "reward term" : "new node") + " instead?",
+                    "Start new", [this, kind]() { Reset(nm::Starter(kind), {}); });
+}
+
 bool PythonNodeMakerPanel::HasProject() const { return ProjectManager::Instance().HasActiveProject(); }
 
 std::string PythonNodeMakerPanel::ProjectName() const { return ProjectManager::Instance().GetProjectName(); }
@@ -241,8 +249,10 @@ void PythonNodeMakerPanel::StartCheck() {
     ran_source_ = saved_source_.empty() ? ReadText(written) : saved_source_;
     call_ = Call::Check;
     result_ = Result::Busy;
-    result_title_ = "Checking the gradients...";
-    result_detail_ = "backward against small changes of the input and of every learned value";
+    const bool term = form_.kind == nm::Kind::RewardTerm;
+    result_title_ = term ? "Checking the term..." : "Checking the gradients...";
+    result_detail_ = term ? "value on a made-up step of 3 copies"
+                          : "backward against small changes of the input and of every learned value";
     pending_ = python_calls::CallNodes("_engine_check", written.string());
 }
 
@@ -292,7 +302,14 @@ void PythonNodeMakerPanel::Collect() {
                 if (entry.value("name", "") != form_.class_name) continue;
                 const std::string status = entry.value("status", "");
                 const double error = entry.value("max_relative_error", 0.0);
-                if (status == "passed") {
+                if (form_.kind == nm::Kind::RewardTerm && (status == "passed" || status == "failed")) {
+                    const bool passed = status == "passed";
+                    result_ = passed ? Result::Passed : Result::Failed;
+                    result_title_ = passed ? "The term's check passed" : "The term's check failed";
+                    result_detail_ = passed ? std::string("A made-up step of 3 copies gave 3 numbers, the same when asked twice.")
+                                            : entry.value("where", std::string()) +
+                                                  ". You can still create it; the result is kept with it.";
+                } else if (status == "passed") {
                     result_ = Result::Passed;
                     result_title_ = "Gradient check passed";
                     result_detail_ = "Largest relative error " + FormatError(error) + " (limit 0.02).";
@@ -331,7 +348,10 @@ void PythonNodeMakerPanel::Collect() {
     result_ = Result::Created;
     result_title_ = "Created " + form_.display_name;
     result_detail_ = "Written to " + text + " (source " + file_.string() +
-                     "), approved as yours. It is in the Nodes panel under Plugins > " + created_group_ + ".";
+                     "), approved as yours. " +
+                     (form_.kind == nm::Kind::RewardTerm
+                          ? std::string("Pick it as the Kind of a term on a Rewards node.")
+                          : "It is in the Nodes panel under Plugins > " + created_group_ + ".");
     spdlog::info("Make a Python node: created {} in {}", form_.display_name, text);
 }
 
@@ -369,7 +389,7 @@ void PythonNodeMakerPanel::Render() {
         RenderDetails();
         RenderSettings();
         ImGui::TableNextColumn();
-        RenderPins();
+        if (form_.kind != nm::Kind::RewardTerm) RenderPins();
         RenderCode();
         ImGui::EndTable();
     }
@@ -450,9 +470,9 @@ void PythonNodeMakerPanel::RenderConfirm() {
 void PythonNodeMakerPanel::RenderKind() {
     const ui::Tokens& t = ui::CurrentTokens();
     Section("Kind");
-    const char* kinds[] = {"Activation", "Layer", "Loss"};
+    const char* kinds[] = {"Activation", "Layer", "Loss", "Reward term"};
     int selected = static_cast<int>(form_.kind);
-    if (ui::SegmentedControl("##kind", kinds, 3, &selected)) {
+    if (ui::SegmentedControl("##kind", kinds, 4, &selected)) {
         const auto kind = static_cast<nm::Kind>(selected);
         ConfirmIfEdited(std::string("A ") + nm::KindLabel(kind) + " starts its code over: the method bodies you wrote "
                                                                   "go. Switch?",
@@ -466,7 +486,8 @@ void PythonNodeMakerPanel::RenderKind() {
 
 void PythonNodeMakerPanel::RenderDetails() {
     Section("Details");
-    ui::FieldLabel("Name in the Nodes panel");
+    const bool term = form_.kind == nm::Kind::RewardTerm;
+    ui::FieldLabel(term ? "Name in the list of kinds" : "Name in the Nodes panel");
     ImGui::SetNextItemWidth(-1.0f);
     if (ImGui::InputText("##display_name", &form_.display_name) && class_follows_name_)
         form_.class_name = nm::ClassNameFrom(form_.display_name);
@@ -489,14 +510,16 @@ void PythonNodeMakerPanel::RenderDetails() {
         ImGui::EndTable();
     }
 
-    ui::FieldLabel("Group in the Nodes panel (under Plugins)");
-    ImGui::SetNextItemWidth(-1.0f);
-    ImGui::InputTextWithHint("##group", "Custom", &form_.category);
-    if (ImGui::BeginPopupContextItem("##group_suggestions", ImGuiPopupFlags_MouseButtonLeft)) {
-        for (const char* group : {"Activation", "ML Layers", "Normalization", "Training", "Custom"}) {
-            if (ImGui::MenuItem(group)) form_.category = group;
+    if (!term) {
+        ui::FieldLabel("Group in the Nodes panel (under Plugins)");
+        ImGui::SetNextItemWidth(-1.0f);
+        ImGui::InputTextWithHint("##group", "Custom", &form_.category);
+        if (ImGui::BeginPopupContextItem("##group_suggestions", ImGuiPopupFlags_MouseButtonLeft)) {
+            for (const char* group : {"Activation", "ML Layers", "Normalization", "Training", "Custom"}) {
+                if (ImGui::MenuItem(group)) form_.category = group;
+            }
+            ImGui::EndPopup();
         }
-        ImGui::EndPopup();
     }
 
     ui::FieldLabel("Description");
@@ -585,8 +608,7 @@ void PythonNodeMakerPanel::RenderSetting(nm::Setting& s, size_t index, bool& rem
         ui::FieldLabel("Type");
         ImGui::SetNextItemWidth(-1.0f);
         if (ImGui::BeginCombo("##type", nm::SettingTypeLabel(s.type))) {
-            for (auto type : {nm::SettingType::Number, nm::SettingType::WholeNumber, nm::SettingType::OnOff,
-                              nm::SettingType::Text, nm::SettingType::Choice}) {
+            for (auto type : nm::SettingTypes(form_.kind)) {
                 if (ImGui::Selectable(nm::SettingTypeLabel(type), type == s.type) && type != s.type) {
                     s.type = type;
                     s.lowest.clear();
@@ -595,6 +617,7 @@ void PythonNodeMakerPanel::RenderSetting(nm::Setting& s, size_t index, bool& rem
                                       : type == nm::SettingType::WholeNumber ? "1"
                                       : type == nm::SettingType::OnOff       ? "true"
                                                                              : std::string();
+                    s.size = type == nm::SettingType::Quantity ? 1 : 0;
                     if (type == nm::SettingType::Choice) {
                         if (s.choices.empty()) s.choices = {"first", "second"};
                         s.default_value = s.choices.front();
@@ -604,8 +627,11 @@ void PythonNodeMakerPanel::RenderSetting(nm::Setting& s, size_t index, bool& rem
             ImGui::EndCombo();
         }
         ImGui::TableNextColumn();
-        ui::FieldLabel("Default");
+        ui::FieldLabel(s.type == nm::SettingType::Quantity ? "Numbers per copy (0: any)" : "Default");
         switch (s.type) {
+            case nm::SettingType::Quantity:
+                ui::NumberField("##default", &s.size, 0, 1000000, 1, 56.0f);
+                break;
             case nm::SettingType::Number: {
                 double value = std::strtod(s.default_value.c_str(), nullptr);
                 ui::NumberFieldOptions options;
@@ -773,8 +799,10 @@ void PythonNodeMakerPanel::RenderFooter(float height) {
 
     ImVec4 dot = t.pending;
     std::string title = "Not checked yet";
-    std::string detail = "Check compares backward with small changes of the input (and of every learned value) "
-                         "before you create the node.";
+    std::string detail = form_.kind == nm::Kind::RewardTerm
+                             ? "Check runs the term on a made-up step of 3 copies before you create it."
+                             : "Check compares backward with small changes of the input (and of every learned value) "
+                               "before you create the node.";
     if (!blocker.empty() && result_ != Result::Busy) {
         dot = t.warning;
         title = "Not ready yet";

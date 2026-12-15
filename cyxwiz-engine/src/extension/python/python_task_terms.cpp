@@ -2,6 +2,7 @@
 
 #include "python_node_factory.h"
 
+#include <exception>
 #include <filesystem>
 #include <utility>
 
@@ -27,7 +28,7 @@ rl::EngineTermParameter::Kind ParameterKind(const std::string& type) {
 
 }  // namespace
 
-rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundleTerm& term, bool approved) {
+rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundleTerm& term, bool approved, bool changed) {
     const ExtensionNodeDescriptor& d = term.descriptor;
     rl::EngineTermKind kind;
     kind.id = rl::kPythonTermPrefix + bundle.id + "/" + d.type_name;
@@ -39,6 +40,7 @@ rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundle
     kind.code_path = (bundle.folder / "node.py").string();
     kind.entry = term.entry_class;
     kind.approved = approved;
+    kind.changed = changed;
     for (const auto& p : d.metadata.parameters) {
         rl::EngineTermParameter parameter;
         parameter.name = p.name;
@@ -63,17 +65,28 @@ py::memoryview Floats(const float* values, size_t count) {
                                        {static_cast<py::ssize_t>(sizeof(float))});
 }
 
-std::string Failed(const std::string& name, const std::string& why) { return "Reward '" + name + "' failed: " + why; }
+// What went wrong in a term's code: where, in Python's words, then the whole traceback
+std::string Failed(const rl::EngineTerm& term, const std::exception& error) {
+    const std::string who = rl::TermFailedWords(term.name) + term.kind.label + " (Python bundle " + term.kind.provider + ")";
+    const auto* python = dynamic_cast<const py::error_already_set*>(&error);
+    if (!python) return who + ": " + error.what();
+    try {
+        const auto said = py::module_::import("pycyxwiz.nodes").attr("_engine_failure")(python->value());
+        return who + ", " + said.cast<std::string>();
+    } catch (const std::exception&) {  // the error would not be described: its own text
+        return who + ": " + error.what();
+    }
+}
 
 class PythonTerms final : public rl::IEngineTerms {
 public:
     ~PythonTerms() override {
         if (Py_IsInitialized()) {
             py::gil_scoped_acquire gil;
-            terms_.clear();
+            objects_.clear();
             make_step_ = reward_ = end_step_ = py::object();
         } else {  // the interpreter is gone
-            for (auto& [name, term] : terms_) term.release();
+            for (auto& object : objects_) object.release();
             make_step_.release();
             reward_.release();
             end_step_.release();
@@ -89,21 +102,22 @@ public:
         for (const auto& term : terms) {
             const std::string folder = std::filesystem::path(term.kind.code_path).parent_path().string();
             try {
-                terms_.emplace_back(term.name, nodes.attr("_engine_create_term")(
-                                                   folder, PythonBundleModuleName(term.kind.provider, term.kind.content_hash),
-                                                   term.kind.entry, term.settings));
+                objects_.push_back(nodes.attr("_engine_create_term")(
+                    folder, PythonBundleModuleName(term.kind.provider, term.kind.content_hash), term.kind.entry,
+                    term.settings));
             } catch (const std::exception& e) {
-                error = Failed(term.name, e.what());
+                error = Failed(term, e);
                 return false;
             }
         }
+        terms_ = terms;
         return true;
     }
 
     bool Rewards(const rl::EngineTermStep& step, float* rewards, std::string& error) override {
         const auto copies = static_cast<size_t>(step.copies);
         const py::gil_scoped_acquire gil;
-        std::string asked;
+        const rl::EngineTerm* asked = nullptr;
         try {
             py::dict quantities;
             for (const auto& q : step.quantities)
@@ -115,21 +129,22 @@ public:
                                step.observation_size),
                 Floats(step.terminated, copies), Floats(step.truncated, copies));
             for (size_t t = 0; t < terms_.size(); ++t) {
-                asked = terms_[t].first;
-                reward_(terms_[t].second, shown,
+                asked = &terms_[t];
+                reward_(objects_[t], shown,
                         py::memoryview::from_buffer(rewards + t * copies, {static_cast<py::ssize_t>(copies)},
                                                     {static_cast<py::ssize_t>(sizeof(float))}));
             }
             end_step_(shown);
             return true;
         } catch (const std::exception& e) {  // a Python error: its message and traceback
-            error = asked.empty() ? std::string("The task's Python terms failed: ") + e.what() : Failed(asked, e.what());
+            error = asked ? Failed(*asked, e) : std::string("The task's Python terms failed: ") + e.what();
             return false;
         }
     }
 
 private:
-    std::vector<std::pair<std::string, py::object>> terms_;
+    std::vector<rl::EngineTerm> terms_;
+    std::vector<py::object> objects_;  // one per term
     py::object make_step_, reward_, end_step_;
 };
 

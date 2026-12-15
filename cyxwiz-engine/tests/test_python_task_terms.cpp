@@ -133,7 +133,7 @@ void CheckSameAsCpp(PythonNodeProvider& provider) {
     Check(!python.empty(), "Cart Pole steps with two Python terms: " + error);
     Check(Has(cost, "Python terms: ") && Has(cost, "ms a step"), "their cost is measured: " + cost);
 
-    auto kinds = rl::EngineTermRegistry::Instance().Kinds(1);
+    auto kinds = rl::EngineTermRegistry::Instance().Kinds();
     rl::EngineTermRegistry::Instance().Set(std::move(kinds), [](const std::vector<rl::EngineTerm>& terms, std::string&) {
         return std::make_unique<CppTerms>(terms);
     });
@@ -162,8 +162,8 @@ void CheckMistakes() {
     Check(Has(error, "Reward 'endless' gave ") && Has(error, "for copy 0 (Infinite.value in ") && Has(error, "node.py)"),
           "not finite: " + error);
     error = said("Fails", "broken");
-    Check(Has(error, "Reward 'broken' failed") && Has(error, "ZeroDivisionError") && Has(error, "node.py(") &&
-              Has(error, "value"),
+    Check(Has(error, "Reward 'broken' failed: Fails (Python bundle com.example.terms), node.py line ") &&
+              Has(error, ": division by zero\n") && Has(error, "Traceback") && Has(error, "in value"),
           "a Python error, with where it was raised: " + error);
     error = said("Upright", "upright", {{"angle", TaskValue::Text("cart.height")}});
     Check(Has(error, "does not measure 'cart.height'"), "a quantity that is not there: " + error);
@@ -235,7 +235,7 @@ int main() {
     PythonNodeApprovals approvals(work / "node_approvals.json");
     PythonNodeProvider provider(approvals);
     provider.Refresh({work / "nodes"});
-    const auto kinds = rl::EngineTermRegistry::Instance().Kinds(1);
+    const auto kinds = rl::EngineTermRegistry::Instance().Kinds();
     Check(provider.Issues().empty() && kinds.size() == 6, "the bundle's six terms are kinds of reward");
     const auto settings = Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}})});
     std::string error;

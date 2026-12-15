@@ -15,8 +15,9 @@
 
 namespace cyxwiz {
 
-// "py:<bundle id>/<Name>" with the term's settings from node.json
-rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundleTerm& term, bool approved);
+// "py:<bundle id>/<Name>" with the term's settings from node.json. `changed`:
+// not approved, but other code of this bundle was.
+rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundleTerm& term, bool approved, bool changed);
 
 // The terms' objects, ready to answer (an rl::EngineTermsMaker). One call of
 // Rewards takes the interpreter lock once for all of them.

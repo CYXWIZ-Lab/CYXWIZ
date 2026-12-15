@@ -314,7 +314,11 @@ std::string WriteTaskDocument(const TaskDocument& document) {
                 {"fields", ValuesJson(document.fields)},
                 {"settings", SettingsJson(document.settings)}};
     if (!document.about.empty()) out["about"] = WordsJson(document.about);
-    for (int g = 0; g < kTaskGroupCount; ++g) out[kGroupKeys[g]] = TermsJson(document.groups[static_cast<size_t>(g)]);
+    for (int g = 0; g < kTaskGroupCount; ++g) {
+        out[kGroupKeys[g]] = TermsJson(document.groups[static_cast<size_t>(g)]);
+        const int more = document.engine_terms[static_cast<size_t>(g)];
+        if (more > 0) out["engine_terms"][kGroupKeys[g]] = more;
+    }
     return Text(out);
 }
 

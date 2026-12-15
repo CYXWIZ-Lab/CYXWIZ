@@ -62,6 +62,12 @@ private:
     std::function<void()> on_play_;  // SetOnPlay
     rl::PolicyPlayback playback_;
     std::string file_name_;
+    // "The Python code of 'x' has changed since this policy was trained.", asked again when the policy
+    // or the Python bundles change
+    const std::string& CodeChange(const rl::TrainedPolicy& policy);
+    std::string code_change_;
+    const rl::TrainedPolicy* code_change_of_ = nullptr;
+    uint64_t code_change_at_ = 0;
     bool visible_ = false;
     bool was_visible_ = false;  // closing the window stops the playback
     std::string start_error_;   // why Play policy could not start again

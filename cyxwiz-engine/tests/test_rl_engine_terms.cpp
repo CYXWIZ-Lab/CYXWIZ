@@ -161,6 +161,11 @@ void CheckProblems() {
     found = problem({good});
     Check(found.message == "Reward 'upright': the code of Python bundle com.example.terms is not approved yet.",
           "code that is not approved: " + found.message);
+    unapproved.changed = true;
+    Install({unapproved});
+    found = problem({good});
+    Check(found.message == "Reward 'upright': the code of Python bundle com.example.terms changed since it was approved.",
+          "code that changed since: " + found.message);
     Install({Kind(kUpright, "Upright")});
     found = problem({Term(kUpright, "upright")});
     Check(Has(found.message, "pick the quantity") && found.key == "angle", "a quantity not picked: " + found.message);
@@ -171,6 +176,14 @@ void CheckProblems() {
     document.groups[0] = {good};
     found = rl::FindEngineTermProblem(document);
     Check(Has(found.message, "Rewards") && found.group == 0, "a reward among the observations: " + found.message);
+    document.groups[0].clear();
+    document.groups[1] = {Term("travel", "forward"), good};
+    plugin::PluginEnvironmentInfo environment;
+    environment.name = "Cart Pole";
+    environment.quantities = {{"pole.angle", "", "", "", 2, ""}};
+    found = rl::FindEngineTermProblem(document, &environment);
+    Check(found.term == 1 && found.key == "angle" && Has(found.message, "needs 1 number per copy; 'pole.angle' has 2"),
+          "with the environment known, a quantity of another size: " + found.message);
 }
 
 // What one run of Cart Pole gave
@@ -254,7 +267,8 @@ void CheckSteps() {
     plugin::PluginEnvironmentRegistry::Environment described;
     Check(registry.Describe(kCartPole, settings, described, error) && described.info.reward_terms.size() == 3 &&
               described.info.reward_terms[0].name == "Environment" && described.info.reward_terms[1].name == "upright" &&
-              described.info.reward_terms[2].name == "slow" && described.info.reward_terms[2].note == "Travel",
+              described.info.reward_terms[2].name == "slow" &&
+              described.info.reward_terms[2].note == "Travel (Python) \xC3\x97 -0.5",
           "the description names the terms after the environment's own reward: " + error);
     auto batch = registry.Create(kCartPole, settings, kCopies, error);
     if (!batch) return Check(false, "Cart Pole with two terms: " + error);
@@ -283,7 +297,7 @@ void CheckSteps() {
     Check(sums, "a row adds up to the reward");
     const auto stats = batch->Stats();
     Check(stats.size() == 1 && stats[0].label == "Python terms" && Has(stats[0].value, "ms a step") &&
-              Has(stats[0].note, "% of the environment's step"),
+              Has(stats[0].note, "% of a step \xC2\xB7 2 terms"),
           "what the terms cost is among the batch's numbers");
     Check(!batch->SelectQuantities({"cart.position"}, error), "the terms have selected the quantities");
 
@@ -381,7 +395,11 @@ void CheckRefusals() {
     Check(Has(error, "'angle' needs 3 numbers per copy; 'pole.angle' has 1"), "a quantity of another size: " + error);
     Install({});
     error = StepError(Upright, good);
-    Check(Has(error, "no Python bundle here has the term 'Upright'"), "a term that is not here: " + error);
+    Check(error == "Reward 'upright': the Python bundle com.example.terms is not on this PC.", "a term that is not here: " + error);
+    Install({Kind(kTravel, "Travel")});
+    error = StepError(Upright, good);
+    Check(error == "Reward 'upright': the Python bundle com.example.terms has no term 'Upright'.",
+          "a bundle that no longer has the term: " + error);
     const int made = g_made;
     auto unapproved = Kind(kUpright, "Upright");
     unapproved.approved = false;

@@ -221,6 +221,14 @@ void CheckEnds() {
         Same(h.pill, "Failed", "failed: pill");
         Same(h.result, "PPO training failed: out of memory", "failed: the run's words");
         Check(h.result_tone == Tone::Error && h.pill_tone == Tone::Error, "failed: error tone");
+        Check(h.failed_term.empty() && h.code_words.empty(), "failed: no term's code is at fault");
+        f.end_message = "PPO training failed: Reward 'it's tall' failed: Target height (Python bundle a.b), node.py line 13: "
+                        "no 'targt'\nTraceback\n  line 13";
+        const Header term = BuildHeader(f);
+        Same(term.failed_term, "it's tall", "failed in a term's code: which");
+        Same(term.result, "PPO training failed: Reward 'it's tall' failed: Target height (Python bundle a.b), node.py line 13: "
+                          "no 'targt'", "failed in a term's code: one line");
+        Same(term.code_words, "Traceback\n  line 13", "failed in a term's code: Python's own words apart");
     }
 }
 

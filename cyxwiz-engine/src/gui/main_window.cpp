@@ -1247,6 +1247,9 @@ MainWindow::MainWindow()
     node_editor_->SetOpenPythonNodeMakerCallback([this]() {
         if (python_node_maker_) python_node_maker_->Open();
     });
+    node_editor_->SetMakePythonTermCallback([this]() {
+        if (python_node_maker_) python_node_maker_->Open(cyxwiz::node_maker::Kind::RewardTerm);
+    });
 
     // Set up callbacks in the toolbar
     toolbar_->SetResetLayoutCallback([this]() {

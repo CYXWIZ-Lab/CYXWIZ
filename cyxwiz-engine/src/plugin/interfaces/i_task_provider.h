@@ -42,6 +42,12 @@
 // gives with a task; the Engine keeps them with the graph and hands them
 // back unchanged, and leaves the key out when there are none.
 //
+// A task can also have terms the Engine runs itself, from the user's Python
+// bundles: it adds their numbers to each copy's reward after your step. They
+// are not in the document's lists. "engine_terms": {"rewards": 2} says how
+// many there are, by group (the key is left out when there are none), so a
+// task with no reward term of yours still rewards something: accept it.
+//
 // Text is UTF-8 everywhere in this interface: the document, a model's
 // reference and label, a part's name, a message, and the path of a task file
 // (make a path of it with std::filesystem::path(std::u8string(...)), not with

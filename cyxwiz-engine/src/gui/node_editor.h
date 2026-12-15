@@ -443,6 +443,10 @@ public:
 
     // Make a Python node, from the Studio toolbar's More menu
     void SetOpenPythonNodeMakerCallback(std::function<void()> callback) { open_python_node_maker_callback_ = std::move(callback); }
+    // The same window set to a task term, from a Rewards node's list of kinds
+    void SetMakePythonTermCallback(std::function<void()> callback) { make_python_term_callback_ = std::move(callback); }
+    bool CanMakePythonTerm() const { return static_cast<bool>(make_python_term_callback_); }
+    void MakePythonTerm() { if (make_python_term_callback_) make_python_term_callback_(); }
 
     // Open Studio Debugger callback - opens the debugger panel from the Studio toolbar
     using OpenStudioDebuggerCallback = std::function<void()>;
@@ -1260,6 +1264,7 @@ private:
 
     // Opens Make a Python node
     std::function<void()> open_python_node_maker_callback_;
+    std::function<void()> make_python_term_callback_;
     OpenPluginManagerCallback open_plugin_manager_callback_;
 
     // Open Studio Debugger callback (opens StudioDebuggerPanel)

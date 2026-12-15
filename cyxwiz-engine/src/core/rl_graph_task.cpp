@@ -85,6 +85,23 @@ int GraphTaskNode(const GraphTask& task, const gui::MLNode& environment, int gro
     return id < 0 ? environment.id : id;
 }
 
+int FindRewardTerm(const std::vector<gui::MLNode>& nodes, const std::string& name, int& index, rl::TaskTerm& term) {
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TaskRewards) continue;
+        const auto text = node.parameters.find(kTaskTermsParam);
+        std::vector<rl::TaskTerm> terms;
+        std::string error;
+        if (text == node.parameters.end() || !rl::ReadTaskTerms(text->second, terms, error)) continue;
+        for (size_t i = 0; i < terms.size(); ++i) {
+            if (terms[i].name != name) continue;
+            index = static_cast<int>(i);
+            term = terms[i];
+            return node.id;
+        }
+    }
+    return -1;
+}
+
 bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                          const gui::MLNode& environment, const std::string& task_setting,
                          std::map<std::string, std::string>& settings, GraphTaskProblem& problem) {

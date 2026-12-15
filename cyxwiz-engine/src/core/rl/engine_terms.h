@@ -55,6 +55,7 @@ struct EngineTermKind {
     std::string code_path{};     // the file its code is in
     std::string entry{};         // the class in it
     bool approved = false;       // its code may run on this PC
+    bool changed = false;        // not approved, but other code of this bundle was
     std::vector<EngineTermParameter> parameters{};
     // What is wrong with these settings, in words that begin with the setting's name; empty: nothing
     std::function<std::string(const std::map<std::string, std::string>&)> check{};
@@ -107,7 +108,7 @@ public:
 
     // The whole list, replacing the last one (the Python bundles were read again)
     void Set(std::vector<EngineTermKind> kinds, EngineTermsMaker maker);
-    std::vector<EngineTermKind> Kinds(int group) const;  // by label
+    std::vector<EngineTermKind> Kinds() const;  // by label
     bool Find(const std::string& id, EngineTermKind& out) const;
     uint64_t Changes() const;  // grows with every Set
     std::unique_ptr<IEngineTerms> Make(const std::vector<EngineTerm>& terms, std::string& error) const;
@@ -135,8 +136,11 @@ SplitTask SplitTaskDocument(const TaskDocument& document);
 
 // What is wrong with the Engine's terms of a task before the environment is
 // known: a kind that is not here, code that is not approved, a setting out of
-// its range, a quantity that is not picked. The first one, or an empty message.
-TaskProblem FindEngineTermProblem(const TaskDocument& document);
+// its range, a quantity that is not picked. The first one, or an empty
+// message. With the environment (it may be null), also a quantity it does not
+// measure, or measures in another size than the term needs.
+TaskProblem FindEngineTermProblem(const TaskDocument& document,
+                                  const plugin::PluginEnvironmentInfo* environment = nullptr);
 
 // ---- In a run
 
@@ -150,6 +154,12 @@ std::string StampEngineTerms(const std::string& text);
 // One line when the code of a stamped term is no longer the code it was
 // stamped with; empty when it is (or the text was never stamped).
 std::string EngineTermsCodeChange(const std::string& text);
+
+// What a run says when a term's code fails: "Reward '<name>' failed: ", then
+// where and why; lines after the first are the code's own words. The term's
+// name in such a message; empty: the message is about something else.
+std::string TermFailedWords(const std::string& term_name);
+std::string FailedTermName(const std::string& message);
 
 // An environment's terms in its description and in its steps. Made by the
 // registry's environment batch.

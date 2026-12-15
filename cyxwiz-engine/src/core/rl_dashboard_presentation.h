@@ -165,6 +165,8 @@ struct Header {
     Tone note_tone = Tone::Faint;
     std::string result;  // how it ended, in a sentence
     Tone result_tone = Tone::Plain;
+    std::string failed_term;  // the task's Python term whose code stopped the run; empty: none did
+    std::string code_words;   // Python's own words about it (the traceback)
     std::string policy_line;  // what to do with the trained policy
     std::string hint;         // no run: how to start one
     std::vector<Row> details;  // Run details: route, compute path, updates, reference, note

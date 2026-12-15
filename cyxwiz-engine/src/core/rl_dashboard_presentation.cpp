@@ -1,5 +1,7 @@
 #include "rl_dashboard_presentation.h"
 
+#include "rl/engine_terms.h"
+
 #include "rl_playback_presentation.h"
 
 #include <algorithm>
@@ -240,6 +242,11 @@ Header BuildHeader(const RunFacts& f) {
         break;
     case State::Failed:
         h.result = f.end_message.empty() ? std::string("The run failed.") : f.end_message;
+        h.failed_term = rl::FailedTermName(f.end_message);
+        if (const size_t line = h.result.find('\n'); !h.failed_term.empty() && line != std::string::npos) {
+            h.code_words = h.result.substr(line + 1);
+            h.result.resize(line);
+        }
         h.result_tone = Tone::Error;
         break;
     default: break;

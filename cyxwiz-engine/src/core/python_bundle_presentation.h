@@ -30,8 +30,8 @@ struct PythonBundleCard {
     std::string id;      // "com.example.acts"
     std::string scope;   // "This project", "All your projects", "With a plugin"
     std::string folder;
-    std::string adds;    // "Adds: 2 trainable nodes (Activation)"
-    std::vector<PythonBundleNodeRow> nodes;
+    std::string adds;    // "Adds: 2 trainable nodes (Activation), 1 task term"
+    std::vector<PythonBundleNodeRow> nodes;  // its nodes, then its task terms
     bool approved = false;
     std::string status;       // "Approved 2026-10-17" / "Not approved yet"
     std::string status_note;
@@ -59,6 +59,8 @@ PythonBundleIssueCard BuildPythonBundleIssueCard(const std::filesystem::path& fo
 
 // "1 bundle · 1 not read", "No bundles found".
 std::string PythonBundleSectionSummary(size_t bundles, size_t issues);
+// "2 nodes", "1 task term", "2 nodes, 1 task term"
+std::string PythonBundleCounts(const PythonBundle& bundle);
 // The empty section: where to put bundles.
 std::vector<std::string> PythonBundleEmptyLines(const PythonBundleRoots& roots);
 
@@ -95,6 +97,7 @@ struct CreateNodeFound {
     bool checked = false;
     PythonCheckKind kind = PythonCheckKind::NotChecked;
     std::string check{};  // "Gradient passed 4.5e-05"
+    bool term = false;    // a task term: no pins, no gradient
 };
 
 struct CreateNodeInputs {
@@ -136,5 +139,9 @@ std::string CheckBundleName(const std::string& name);
 // "Gradient not checked: <reason>".
 std::string PythonCheckLine(const std::string& status, double max_relative_error, const std::string& where,
                             const std::string& error, PythonCheckKind& kind);
+// A task term's: "Check passed: one number per copy", "Check failed: <what is wrong>",
+// "Not checked: <reason>".
+std::string PythonTermCheckLine(const std::string& status, const std::string& where, const std::string& error,
+                                PythonCheckKind& kind);
 
 }  // namespace cyxwiz

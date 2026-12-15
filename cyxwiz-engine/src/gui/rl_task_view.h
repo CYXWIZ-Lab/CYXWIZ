@@ -2,7 +2,8 @@
 
 // The task a task node or an Environment node belongs to, with what the
 // plugin behind the environment says about it: the kinds of term it has and
-// its check of the task as the graph has it now. The canvas rows and
+// its check of the task as the graph has it now, with the Engine's own terms
+// (Python bundles) among the plugin's. The canvas rows and
 // Properties read the same view, so they agree. The plugin is asked when the
 // task changes (and now and then while it does not fit, so a model added
 // outside the graph is seen), never every frame. Main thread only.
@@ -34,7 +35,9 @@ struct TaskView {
     // (`engine_problem` says why)
     bool read = false;
     cyxwiz::rl_graph::GraphTask task{};
-    // The task as one document's text (what the plugin is handed); empty when not read
+    // The task in its two parts: the plugin's terms, and the Engine's (Python bundles)
+    cyxwiz::rl::SplitTask split{};
+    // The plugin's part as one document's text (what the plugin is handed); empty when not read
     std::string written{};
     // What the Engine sees is wrong before the plugin is asked; empty: nothing
     std::string engine_problem{};
@@ -42,10 +45,16 @@ struct TaskView {
     int engine_term = -1;
     int engine_node = -1;
 
-    // The plugin's check; `checked` false: not asked, or it failed (`plugin_error`)
+    // The plugin's check, as a check of the whole task (rl_task::WholeTaskCheck);
+    // `checked` false: not asked, or it failed (`plugin_error`)
     bool checked = false;
     cyxwiz::plugin::PluginTaskCheck check{};
     std::string plugin_error{};
+
+    // What the environment measures, for the Engine's terms to read. Asked for
+    // only when the task has such a term and the plugin's part fits.
+    bool quantities_known = false;
+    std::vector<cyxwiz::plugin::PluginEnvironmentQuantity> quantities{};
 
     const cyxwiz::plugin::PluginTaskDescription* Description() const { return described ? &description : nullptr; }
     const cyxwiz::plugin::PluginTaskCheck* Check() const { return checked ? &check : nullptr; }

@@ -180,7 +180,12 @@ void PythonNodeProvider::Register() {
                 issues_.push_back({folder, error});
             }
         }
-        for (const auto& term : state.bundle.terms) terms.push_back(PythonTermKind(state.bundle, term, state.approved));
+        const auto approved = approvals_.All();
+        const bool changed = !state.approved && std::any_of(approved.begin(), approved.end(), [&state](const auto& a) {
+            return a.bundle_id == state.bundle.id;
+        });
+        for (const auto& term : state.bundle.terms)
+            terms.push_back(PythonTermKind(state.bundle, term, state.approved, changed));
         if (registered > 0) registered_providers_.insert(state.bundle.id);
         spdlog::info("Python node bundle {} ({}): {} node(s), {} task term(s), {}", state.bundle.id, folder.string(),
                      registered, state.bundle.terms.size(), state.approved ? "approved" : "not approved yet");

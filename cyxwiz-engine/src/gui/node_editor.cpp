@@ -53,7 +53,10 @@
 #include "../plugin/registries/plugin_simulation_registry.h"
 #include "../core/extension_node_presentation.h"
 #include "../core/node_metadata_registry.h"
+#include "../core/rl/engine_terms.h"
+#include "../core/rl_graph_task.h"
 #include "graph_training_launcher.h"
+#include "python_bundle_ui.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <imnodes.h>
@@ -4567,6 +4570,23 @@ bool NodeEditor::StartRLTraining(std::shared_ptr<const cyxwiz::RLTrainingConfigu
         return view;
     };
     controls.show_view = [environment_key]() { cyxwiz::PolicyPlaybackPanel::ShowView(environment_key); };
+    controls.show_term = [this](const std::string& name) {
+        int index = 0;
+        cyxwiz::rl::TaskTerm term;
+        const int node = cyxwiz::rl_graph::FindRewardTerm(nodes_, name, index, term);
+        if (node < 0) return;  // renamed or removed since
+        SelectTaskTerm(node, index);
+        FocusNode(node);
+    };
+    controls.view_code = [this](const std::string& name) {
+        int index = 0;
+        cyxwiz::rl::TaskTerm term;
+        cyxwiz::rl::EngineTermKind kind;
+        if (cyxwiz::rl_graph::FindRewardTerm(nodes_, name, index, term) < 0 ||
+            !cyxwiz::rl::EngineTermRegistry::Instance().Find(term.kind, kind))
+            return;
+        if (const auto* bundle = cyxwiz::python_ui::FindBundle(kind.provider)) cyxwiz::python_ui::OpenCode(*bundle);
+    };
     {
         const auto& prefs = cyxwiz::core::EngineConfig::Instance();
         rl_watch_mode_ = view_title.empty() ? 0 : prefs.WatchTrainingMode();
