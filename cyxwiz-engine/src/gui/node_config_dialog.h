@@ -469,8 +469,12 @@ private:
     float duration_sec_ = 5.0f;     // the length cap of Head, Centre and Random
     cyxwiz::AudioClipMode clip_mode_ = cyxwiz::AudioClipMode::Head;
     // The loaded set as the audio options show it (audio_input_presentation.h),
-    // for the dataset named audio_facts_for_ (empty: not loaded).
-    std::string audio_facts_for_ = "\x01";  // never a dataset name: worked out on the first frame
+    // for the dataset named audio_facts_for_ (empty: not loaded). A load that
+    // succeeds forgets them (ForgetLoadedSetFacts): an Apply under the same
+    // name may have loaded another folder, CSV or rate.
+    static constexpr const char* kFactsNotWorkedOut = "\x01";  // never a dataset name
+    std::string audio_facts_for_ = kFactsNotWorkedOut;  // worked out on the first frame
+    void ForgetLoadedSetFacts() { audio_facts_for_ = kFactsNotWorkedOut; }
     std::optional<cyxwiz::audio_input_view::SetFacts> audio_facts_;
     std::vector<cyxwiz::audio_input_view::FormatChip> audio_format_chips_;
 

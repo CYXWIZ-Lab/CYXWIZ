@@ -2126,8 +2126,8 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
                          "'" + layer.name + "' reads the padding after each shorter clip as " + steps +
-                             " of silence (zeros): with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention "
-                             "layers, Conv1D, Max / Avg Pool 1D and Global Avg / Max Pool on the " + steps + " skip it",
+                             " of silence (zeros): with Whole clip on the Data Input, only " + kWholeClipLengthReaders +
+                             " on the " + steps + " skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:

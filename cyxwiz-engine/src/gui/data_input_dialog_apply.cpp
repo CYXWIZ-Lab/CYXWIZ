@@ -824,7 +824,10 @@ void DataInputDialog::PollAsyncLoadResult() {
             }
         }
 
-        if (apply_success_) CommitApplied();
+        if (apply_success_) {
+            CommitApplied();
+            ForgetLoadedSetFacts();
+        }
         spdlog::info("DataInputDialog: async load complete - {}", apply_status_message_);
     } else {
         apply_success_ = false;

@@ -7,6 +7,7 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/audio_clip_policy.h"
 #include "../core/audio_features.h"
 #include "../core/audio_formats.h"
 #include "../core/audio_manifest.h"
@@ -683,14 +684,17 @@ void DataInputDialog::RenderAudioLoading() {
         clip_mode_ = static_cast<cyxwiz::AudioClipMode>(mode);
         has_changes_ = true;
     }
-    cyxwiz::ui::Tooltip("Which part of each recording the model reads.\n"
-                        "Head: from its start, cut at the length or padded with silence after its end.\n"
-                        "Centre: around its middle, cut at the length; a shorter one padded after its end.\n"
-                        "Random (Train): a window at a place drawn each epoch from the run's seed, the epoch and the "
-                        "clip's row (a resume draws the same); Validation and Test take the middle.\n"
-                        "Whole clip: every recording whole; a batch is padded to its longest clip and carries each "
-                        "clip's length (LSTM, GRU, RNN, attention, Transformer Encoder and Global Avg / Max Pool "
-                        "layers read it).");
+    cyxwiz::ui::Tooltip((std::string("Which part of each recording the model reads.\n"
+                                     "Head: from its start, cut at the length or padded with silence after its end.\n"
+                                     "Centre: around its middle, cut at the length; a shorter one padded after its "
+                                     "end.\n"
+                                     "Random (Train): a window at a place drawn each epoch from the run's seed, the "
+                                     "epoch and the clip's row (a resume draws the same); Validation and Test take the "
+                                     "middle.\n"
+                                     "Whole clip: every recording whole; a batch is padded to its longest clip and "
+                                     "carries each clip's length, which ") +
+                         cyxwiz::kWholeClipLengthReaders + " read.")
+                            .c_str());
     // No feature node: the model reads the raw waveform, and the card says so;
     // a feature node whose settings are wrong gives no frame line.
     cyxwiz::AudioPreprocessingConfig feature;

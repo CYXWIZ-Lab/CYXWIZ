@@ -27,6 +27,13 @@ struct AudioClipWindow {
     int64_t samples = 0;
 };
 
+// The layers that read each clip's own length in Whole clip mode
+// (sequence_length_readers.h), in words: the Data Input's clip-length hover
+// and Compile's Whole clip warning say the same.
+inline constexpr char kWholeClipLengthReaders[] =
+    "LSTM, GRU, RNN, the attention layers, Conv1D, Max / Avg Pool 1D, a Batch Norm between them and Global Avg / Max "
+    "Pool";
+
 // The window of a recording of `total` samples at the Data Input's rate.
 // `cap`: the length cap in samples (Head, Centre, Random). `train`: a Train
 // row of a training pass (Random draws only for it). `seed`: the epoch's;
