@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -433,6 +434,35 @@ void BindLossBase(py::module_& m) {
         }
         return reinterpret_cast<std::uintptr_t>(loss.cast<Loss*>());
     }, py::arg("loss"));
+}
+
+// The Engine's float buffers in and out of a task term (pycyxwiz.nodes'
+// _engine_step and _engine_reward): plain memory, so neither side needs NumPy.
+void BindTermBuffers(py::module_& m) {
+    m.def("_tensor_from_floats", [](const py::buffer& values, const std::vector<size_t>& shape) {
+        const py::buffer_info info = values.request();
+        size_t wanted = 1;
+        for (const size_t dim : shape) wanted *= dim;
+        if (!info.item_type_is_equivalent_to<float>() || info.ndim != 1 ||
+            info.strides[0] != static_cast<py::ssize_t>(sizeof(float)) || static_cast<size_t>(info.size) != wanted) {
+            throw py::value_error("_tensor_from_floats expects as many floats as the shape holds");
+        }
+        return Tensor(shape, info.ptr, cyxwiz::DataType::Float32);
+    }, py::arg("values"), py::arg("shape"));
+    m.def("_tensor_to_floats", [](const Tensor& tensor, const py::buffer& out) {
+        const py::buffer_info info = out.request(true);
+        if (!info.item_type_is_equivalent_to<float>() || info.ndim != 1 ||
+            info.strides[0] != static_cast<py::ssize_t>(sizeof(float)) ||
+            static_cast<size_t>(info.size) != tensor.NumElements()) {
+            throw py::value_error("_tensor_to_floats expects room for the tensor's numbers");
+        }
+        auto* to = static_cast<float*>(info.ptr);
+        if (tensor.GetDataType() == cyxwiz::DataType::Float32) {
+            std::memcpy(to, tensor.Data(), tensor.NumBytes());
+            return;
+        }
+        for (size_t i = 0; i < tensor.NumElements(); ++i) to[i] = tensor.At(i);
+    }, py::arg("tensor"), py::arg("out"));
 }
 
 void BindModuleBase(py::module_& m) {

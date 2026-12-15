@@ -1170,6 +1170,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Base Loss class, subclassable in Python (TOFIX125 P7).
     pycyxwiz_bindings::BindLossBase(m);
+    pycyxwiz_bindings::BindTermBuffers(m);
 
     // MSE Loss (concrete implementation)
     py::class_<cyxwiz::MSELoss, cyxwiz::Loss>(m, "MSELoss")

@@ -811,7 +811,7 @@ if(CYXWIZ_HAS_PYTHON AND pybind11_FOUND)
     # against the utilities fixture (D12): run with the Python
     # pycyxwiz is built for; the backend DLLs are in the runtime folder.
     if(Python3_EXECUTABLE)
-        foreach(_pycyxwiz_test python_modules python_nodes python_bundle python_text python_optimize python_model python_utilities python_system)
+        foreach(_pycyxwiz_test python_modules python_nodes python_losses python_terms python_bundle python_text python_optimize python_model python_utilities python_system)
             add_test(NAME pycyxwiz_${_pycyxwiz_test}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/tests/test_${_pycyxwiz_test}.py
                         $<TARGET_FILE_DIR:pycyxwiz> ${CMAKE_BINARY_DIR}/bin/$<CONFIG>)

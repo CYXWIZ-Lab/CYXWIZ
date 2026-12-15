@@ -20,6 +20,7 @@ void BindModuleBase(pybind11::module_& m);
 // forward(predictions, targets) -> one value, backward(predictions, targets)
 // -> dLoss/dpredictions. Call before any built-in loss class is bound.
 void BindLossBase(pybind11::module_& m);
+void BindTermBuffers(pybind11::module_& m);
 
 // pycyxwiz.gradcheck and its result type: the backend's gradient checker,
 // the one the Engine runs (TOFIX125 P3 step 3.3).
