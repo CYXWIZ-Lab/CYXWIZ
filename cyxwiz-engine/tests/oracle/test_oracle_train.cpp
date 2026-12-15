@@ -511,7 +511,10 @@ ZooModel Conv1DTextPadded() {
 // (mean over each row's own steps), Dense 3. Each Batch Norm normalises each
 // channel over the batch's real steps only and keeps torch's running
 // estimates over them; the export gathers the real steps for BatchNorm1d and
-// puts them back.
+// puts them back. SGD, not Adam: a Batch Norm takes the mean of the Conv1D's
+// bias, so only rounding moves that bias, and Adam scales the rounding up to
+// whole steps, which the running means then follow. PyTorch differs from
+// itself by 9e-3 there (float32 against float64) and by 2e-7 elsewhere.
 ZooModel Conv1DBatchNormTextPadded() {
     GraphBuilder g;
     const int data = g.Data({8});
@@ -527,13 +530,13 @@ ZooModel Conv1DBatchNormTextPadded() {
                g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}}),
                g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
     const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
-    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}});
-    g.Finish(data, last, loss, adam);
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
     ZooModel model;
     model.name = "conv1d_bn_text_padded";
     model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k3, same), "
                     "Batch Norm over the real steps, ReLU, Max Pool 1D 2, Conv1D 6 (k3, same), Batch Norm (momentum "
-                    "0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; Adam";
+                    "0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; SGD momentum";
     model.input_shape = {8};
     model.token_ids = 20;
     model.token_padding = true;

@@ -37,7 +37,7 @@
     }
   ],
   "rows": 40,
-  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k3, same), Batch Norm over the real steps, ReLU, Max Pool 1D 2, Conv1D 6 (k3, same), Batch Norm (momentum 0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; Adam",
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k3, same), Batch Norm over the real steps, ReLU, Max Pool 1D 2, Conv1D 6 (k3, same), Batch Norm (momentum 0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; SGD momentum",
   "task": "classification",
   "token_ids": 20,
   "token_padding": true

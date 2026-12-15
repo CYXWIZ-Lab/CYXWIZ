@@ -236,16 +236,27 @@ void CheckRowsAlone(SequencePoolStatistic statistic) {
     }
 }
 
-// Lengths that are all T: the bits of no lengths (a batch without lengths
-// computes the same way).
+// Lengths that are all T give what no lengths give, to 1e-6: the two are other
+// expressions, and OpenCL's compiler may round their kernels apart.
 void CheckFullLengthsAreNoLengths(SequencePoolStatistic statistic) {
     const auto x = Values(kBatch * kSteps * kWidth, 41);
     const auto upstream = Values(kBatch * WidthOf(statistic), 42);
     const std::vector<int32_t> full(kBatch, static_cast<int32_t>(kSteps));
     const Run with = Pool(statistic, x, upstream, kBatch, kSteps, &full);
     const Run without = Pool(statistic, x, upstream, kBatch, kSteps, nullptr);
-    Check(SameBits(with.y, without.y) && SameBits(with.dx, without.dx),
-          std::string(NameOf(statistic)) + ": lengths that are all T give the bits of no lengths");
+    double worst = 0.0;
+    const auto close = [&worst](const std::vector<float>& one, const std::vector<float>& other) {
+        bool same = one.size() == other.size();
+        for (size_t i = 0; i < one.size() && same; ++i) {
+            const double difference = std::abs(static_cast<double>(one[i]) - other[i]);
+            worst = (std::max)(worst, difference);
+            same = difference <= 1e-6;  // false for a NaN
+        }
+        return same;
+    };
+    const bool same_y = close(with.y, without.y), same_dx = close(with.dx, without.dx);
+    Check(same_y && same_dx, std::string(NameOf(statistic)) + ": lengths that are all T give what no lengths give");
+    std::printf("    %s: full lengths against none differ by %.1e\n", NameOf(statistic), worst);
 }
 
 // Lengths serve one forward; the next forward without them reads every step.

@@ -213,7 +213,7 @@ if __name__ == '__main__':
 
     # Loss (from the graph's loss node) and optimizer (from its optimizer node)
     criterion = nn.CrossEntropyLoss(reduction='mean', ignore_index=-100, label_smoothing=0.0)
-    optimizer = optim.Adam(model.parameters(), lr=0.01, betas=(0.9, 0.999), eps=1e-8)
+    optimizer = optim.SGD(model.parameters(), lr=0.05, momentum=0.9, weight_decay=0)
 
     # TODO: Add your training data here
     # Example training loop:
