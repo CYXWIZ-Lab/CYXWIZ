@@ -1,7 +1,7 @@
 #include "rl_task_view.h"
 
-#include "../core/rl/engine_terms.h"
 #include "../core/rl/task_document.h"
+#include "../core/rl_graph_presentation.h"
 #include "../core/rl_task_presentation.h"
 #include "../plugin/registries/plugin_environment_registry.h"
 #include "../plugin/registries/plugin_task_registry.h"

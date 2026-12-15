@@ -9,6 +9,7 @@
 // outside the graph is seen), never every frame. Main thread only.
 
 #include "../core/graph_model.h"
+#include "../core/rl/engine_terms.h"
 #include "../core/rl_graph_task.h"
 #include "../plugin/interfaces/i_task_provider.h"
 

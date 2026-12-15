@@ -115,14 +115,14 @@ int main() {
     Check(Contains(nm::Generate(any_size, "x"), "    body = nodes.Quantity()\n"), "a quantity of any size says nothing");
     any_size.settings[1].name = "weight";
     Check(HasIssue(any_size, "Every reward has a weight already"), "a setting cannot be called weight");
-    nm::NodeForm named = term_form;
-    named.display_name = "Mine";
-    const nm::NodeForm as_layer = nm::WithKind(named, nm::Kind::Layer);
+    nm::NodeForm named_term = term_form;
+    named_term.display_name = "Mine";
+    const nm::NodeForm as_layer = nm::WithKind(named_term, nm::Kind::Layer);
     Check(as_layer.display_name == "Mine" && as_layer.settings.size() == 1 && as_layer.settings[0].name == "target" &&
               nm::Validate(as_layer).empty(),
           "a term turned into a layer drops its quantity");
-    const nm::NodeForm back = nm::WithKind(as_layer, nm::Kind::RewardTerm);
-    Check(back.category.empty() && nm::Validate(back).empty(), "and back into a term");
+    const nm::NodeForm as_term = nm::WithKind(as_layer, nm::Kind::RewardTerm);
+    Check(as_term.category.empty() && nm::Validate(as_term).empty(), "and back into a term");
     Check(nm::SettingTypes(nm::Kind::RewardTerm).size() == 6 && nm::SettingTypes(nm::Kind::Layer).size() == 5,
           "only a term offers a quantity");
 
