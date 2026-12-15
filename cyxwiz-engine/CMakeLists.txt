@@ -8178,6 +8178,7 @@ add_test(NAME time_series_recurrent_rows COMMAND test_time_series_recurrent_rows
 add_executable(test_conv1d_graph_training
     tests/test_conv1d_graph_training.cpp
 )
+target_link_libraries(test_conv1d_graph_training PRIVATE cyxwiz-engine-lib)  # compiled_node_presentation
 configure_training_executor_harness(test_conv1d_graph_training)
 target_compile_definitions(test_conv1d_graph_training PRIVATE
     CYXWIZ_CONV1D_GRAPH_FIXTURE="${CYXWIZ_CONV1D_GRAPH_PYTORCH_FIXTURE}"
