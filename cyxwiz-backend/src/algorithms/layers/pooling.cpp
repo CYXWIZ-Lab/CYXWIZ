@@ -755,7 +755,6 @@ Tensor SequencePoolLayer::Backward(const Tensor& grad_output) {
         } else {
             const af::array g_mean = af::moddims(g(af::span, af::seq(0, static_cast<double>(df - 1))), dn, 1, df);
             grad_input = af::tile(g_mean / count, 1, steps);
-            if (lengths_) grad_input = af::select(valid, grad_input, 0.0f);
             if (statistic_ == SequencePoolStatistic::MeanStd) {
                 // d std / d x_t = (x_t - mean) / (count * std): the mean's own
                 // part cancels (the centred steps sum to 0), and the centred
@@ -766,6 +765,10 @@ Tensor SequencePoolLayer::Backward(const Tensor& grad_output) {
                 const af::array deviation = af::moddims(TensorToAf(std_), dn, 1, df);
                 grad_input = grad_input + af::tile(g_std / (count * deviation), 1, steps) * TensorToAf(centred_);
             }
+            // The padded steps get exactly 0, selected after both terms: a NaN
+            // among a row's real steps makes its std NaN, and NaN times the
+            // pads' centred 0 would be NaN (torch's where gives 0 there).
+            if (lengths_) grad_input = af::select(valid, grad_input, 0.0f);
         }
         if (axis_ == SequenceTimeAxis::TimeFirst) grad_input = af::reorder(grad_input, 1, 2, 0);  // [T,F,N]
         grad_input.eval();
