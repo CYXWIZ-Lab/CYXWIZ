@@ -184,8 +184,8 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
     std::cout << with_loss << " committed graphs with a loss checked against their last activation\n";
 }
 
-// The Conv1D audio examples (TOFIX251 251.10b) as saved, on the spoken digits
-// sample in the repo: they compile against the loaded recordings (whole
+// The whole-clip audio examples as saved (Dense on MFCC statistics, TOFIX251
+// 251.10a; the Conv1D ones, 251.10b), on the spoken digits sample in the repo: they compile against the loaded recordings (whole
 // clips, so the shapes are the longest clip's) and train one epoch on the
 // test device to a finite loss.
 void TrainConv1DAudioExamples(const fs::path& repo) {
@@ -196,7 +196,8 @@ void TrainConv1DAudioExamples(const fs::path& repo) {
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    for (const char* example : {"audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph"}) {
+    for (const char* example : {"audio/test_07_mfcc_statistics_pooling.cyxgraph", "audio/test_08_mel_conv1d_cnn.cyxgraph",
+                                "audio/test_09_mfcc_tdnn.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
         std::vector<gui::NodeLink> links;
         if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
