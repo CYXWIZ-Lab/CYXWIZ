@@ -197,7 +197,7 @@ void TrainConv1DAudioExamples(const fs::path& repo) {
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     for (const char* example : {"audio/test_07_mfcc_statistics_pooling.cyxgraph", "audio/test_08_mel_conv1d_cnn.cyxgraph",
-                                "audio/test_09_mfcc_tdnn.cyxgraph"}) {
+                                "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
         std::vector<gui::NodeLink> links;
         if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
@@ -362,7 +362,7 @@ int main() {
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
                                 "audio/test_07_mfcc_statistics_pooling.cyxgraph",
                                 "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
-                                "timeseries/airline_passengers_dense.cyxgraph"}) {
+                                "audio/test_10_mfcc_deltas.cyxgraph", "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);
         std::string sample;
