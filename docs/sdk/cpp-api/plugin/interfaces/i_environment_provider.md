@@ -86,6 +86,19 @@ One part of a step's reward (plugin API 1.7): its name ("forward") and, optional
 - `std::string name`
 - `std::string note`
 
+## PluginEnvironmentQuantity
+
+`struct cyxwiz::plugin::PluginEnvironmentQuantity`
+
+Something the environment can measure, by name (plugin API 1.7): a joint's position, a body's place, a room's temperature. The Engine lists them, the user picks some, and the Engine reads the picked ones for every copy each step (IEnvironmentBatch::SelectQuantities, ReadQuantities).
+
+- `std::string name`: stable, unique in the environment: "body/torso.position"
+- `std::string label`: for people: "Torso position"
+- `std::string group`: how a picker groups them: "Bodies"
+- `std::string description`
+- `int size = 1`: numbers per copy, 1 or more
+- `std::string unit`: the unit its numbers are in, as SI text: "m", "rad/s"; "1" for none
+
 ## PluginEnvironmentInfo
 
 `struct cyxwiz::plugin::PluginEnvironmentInfo`
@@ -107,6 +120,7 @@ One part of a step's reward (plugin API 1.7): its name ("forward") and, optional
 - `std::vector<PluginEnvironmentRewardTerm> reward_terms`: Optional (plugin API 1.7): the parts a step's reward is the sum of, by name. An environment that names them fills PluginEnvironmentStepBuffers::reward_terms when the Engine gives that buffer, and its batch says how many it writes (IEnvironmentBatch::RewardTermCount); the dashboard then shows where the return comes from. Empty: the reward is one number. A name is never empty.
 - `std::vector<std::string> endings`: Optional (plugin API 1.7): the reasons an episode can end before its step limit, by name ("tipped_over"). An environment that names them fills PluginEnvironmentStepBuffers::ended_by when the Engine gives that buffer, and its batch says how many there are (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes ended. A name is never empty.
 - `std::string task_setting {}`: Optional (plugin API 1.7): this environment runs a task built in the graph (i_task_provider.h). The key of the setting that takes the task document; the Engine fills it from the task nodes wired into the Environment node and never draws it as a field. As GetEnvironments lists such an environment it has no task yet, so its sizes may be 0; DescribeEnvironment with the task gives them. The key need not be in `settings` (it is never drawn), and no other setting may use it. Empty: an ordinary environment.
+- `std::vector<PluginEnvironmentQuantity> quantities {}`: Optional (plugin API 1.7): what the environment can measure, by name. A name is never empty and is there once; a size is 1 or more. An environment that lists quantities implements IEnvironmentBatch::SelectQuantities, QuantityWidth and ReadQuantities. Empty: nothing can be read by name (the observation and the reward still can).
 
 ## PluginEnvironmentStepBuffers
 
@@ -129,18 +143,38 @@ Where Step writes. final_observations holds, for each copy that ended in this St
 Copies of one environment. It is the plugin's object but stands alone: it must not use the plugin object, because it may outlive the plugin's OnShutdown (the Engine keeps the library loaded until Release). One thread at a time calls it.
 
 - `virtual int Count() const = 0`
+
 - `virtual int ObservationSize() const = 0`
+
 - `virtual int ActionSize() const = 0`
+
 - `virtual bool Reset(uint64_t seed, float* observations) = 0`: Starts every copy. Copy i's randomness comes from (seed, i) alone, so a seed gives the same runs whatever the number of threads. Writes [count x observation_size].
+
 - `virtual bool Step(const float* actions, const PluginEnvironmentStepBuffers& out) = 0`: Applies one action per copy and advances every copy by one step. A copy whose episode ends starts its next episode in the same call. False: the step failed; LastError says why.
+
 - `virtual std::string LastError() const = 0`
+
 - `virtual bool ShowCopy(int)`: Optional: shows copy `copy` in the plugin's own view (the MuJoCo plugin's viewport) as later Resets and Steps move it, until ShowCopy(-1) or Release. False: these environments have no picture (the Engine then draws what it can, or says there is no view).
+
 - `virtual void Release() = 0`: Frees the batch inside the plugin's own module.
+
 - `virtual std::vector<PluginEnvironmentStat> Stats() const`: Optional: numbers about the copies so far (a curriculum's level, how many episodes ended in a fall), read between steps for the dashboard. Declared last, so the order of the earlier functions stays as it was.
+
 - `virtual void LabelShownCopy(const PluginShownCopyLabel&)`: Optional: how the view names the copy ShowCopy shows (the Engine's training preview, or a training copy). ShowCopy starts it empty: the view's own words. Declared last, like Stats.
+
 - `virtual bool ShowCopyAsGhost(int, const std::string&)`: Optional: shows copy `copy` see-through in the plugin's view, beside the copy another batch shows (ShowCopy), as later Resets and Steps move it, until ShowCopyAsGhost(-1, "") or Release: a second policy to compare. `name` names it in the view (the policy). False: the view draws no ghost. Declared last, like LabelShownCopy.
+
 - `virtual int RewardTermCount() const`: Plugin API 1.7: how many numbers per copy Step writes into PluginEnvironmentStepBuffers::reward_terms. A batch whose environment names reward terms returns their number; the Engine refuses a batch whose number is not the description's, so a Step never writes past the Engine's buffer. Default: none. Declared last, like ShowCopyAsGhost.
+
 - `virtual int EndingCount() const`: Plugin API 1.7: how many endings Step's ended_by counts (the largest index it writes, plus one). Checked against the description like RewardTermCount. Default: none. Declared last.
+
+- `virtual bool SelectQuantities(const std::vector<std::string>&)`: Plugin API 1.7, named quantities (PluginEnvironmentInfo::quantities). Called by the thread that steps; the buffers are the Engine's; values are float, in each quantity's unit. Declared last, like EndingCount.
+
+  SelectQuantities: once, before the first Reset. The quantities ReadQuantities gives, by name, in this order, for as long as the batch lives. Resolve the names here, so that reading copies numbers only. False (LastError says why) for a name the environment lacks. The Engine asks only for names the description lists, each once.
+
+- `virtual int QuantityWidth() const`: The numbers per copy of the selection: the sizes of the selected quantities, added up. The Engine refuses a batch whose width is not the description's, so ReadQuantities never writes past its buffers.
+
+- `virtual bool ReadQuantities(float*, float*)`: After a Reset or a Step that returned true. `values` is [count x QuantityWidth()]: each copy's values now (for a copy whose episode ended in the last Step: its new episode's start). `final_values` (may be null), the same shape: for each copy whose episode ended in the last Step, the values that episode ended on; the rows of the other copies are left as they were (the rule of final_observations).
 
 ## PluginEnvironmentCreateResult
 
