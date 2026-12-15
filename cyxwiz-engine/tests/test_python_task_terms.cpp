@@ -12,10 +12,13 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/rl/engine_terms.h"
+#include "../src/core/rl/policy_playback.h"
 #include "../src/core/rl/rl_training_run.h"
 #include "../src/core/rl/trained_policy.h"
+#include "../src/core/rl_graph_presentation.h"
 #include "../src/extension/python/python_node_factory.h"
 #include "../src/extension/python/python_node_provider.h"
+#include "../src/extension/python/python_task_terms.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
 #include "rl_graph_test_support.h"
 #include "route_qualification_test_fixture.h"
@@ -181,26 +184,62 @@ void CheckMistakes() {
     Check(Has(error, "does not measure 'cart.height'"), "a quantity that is not there: " + error);
 }
 
-void CheckTraining() {
+// A saved policy remembers which code its terms ran, and playback refuses an
+// environment that no longer gives what the policy was trained on
+void CheckTrainedPolicy(const std::shared_ptr<rl::TrainedPolicy>& trained, const fs::path& work, PythonNodeProvider& provider) {
+    std::string error;
+    const fs::path file = work / "terms.cyxmodel";
+    Check(rl::SaveTrainedPolicy(*trained, file, error), "the policy is saved: " + error);
+    const auto change = [](const rl::TrainedPolicy& policy) {
+        return rl::EngineTermsCodeChange(policy.config.environment_settings.at(rl::kEngineTermsSetting));
+    };
+    auto loaded = rl::LoadTrainedPolicy(file, error);
+    Check(loaded && loaded->config.observation_size == 6 && change(*loaded).empty(), "and loaded, with the same code: " + error);
+    auto kinds = rl::EngineTermRegistry::Instance().Kinds();
+    for (auto& kind : kinds) kind.content_hash = "sha256:other";
+    rl::EngineTermRegistry::Instance().Set(std::move(kinds), MakePythonTerms);
+    loaded = rl::LoadTrainedPolicy(file, error);
+    Check(loaded && Has(change(*loaded), "has changed since this policy was trained"),
+          "loaded beside other code, it says so: " + error);
+    provider.Rescan();
+
+    rl::PolicyPlayback playback;
+    playback.SetConditions(Settings({}), 1);  // the observation's numbers are gone
+    const bool started = playback.Start(trained, rl::PlaybackSpeed::Fastest, true, error);
+    const auto since = std::chrono::steady_clock::now();
+    while (started && playback.Get().state == rl::PolicyPlayback::State::Playing &&
+           std::chrono::steady_clock::now() - since < std::chrono::seconds(20))
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto seen = playback.Get();
+    Check(seen.state == rl::PolicyPlayback::State::Failed &&
+              Has(seen.message, "trained on 6 observed values; the environment now gives 4"),
+          "playback refuses an environment of another size: " + error + seen.message);
+    playback.Stop();
+}
+
+void CheckTraining(const fs::path& work, PythonNodeProvider& provider) {
     std::printf("PPO trains on a Python reward and a Python observation\n");
     rl_graph_test::Ids ids;
-    const auto graph = rl_graph_test::Pattern(ids);
+    auto graph = rl_graph_test::Pattern(ids);
+    graph.At(ids.env).parameters[std::string(rl_graph::kSettingPrefix) + rl::kEngineTermsSetting] =
+        Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}})},
+                 {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})})
+            .at(rl::kEngineTermsSetting);
+    SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
+                              plugin::PluginEnvironmentInfo& info, std::string& why) {
+        plugin::PluginEnvironmentRegistry::Environment found;
+        if (!plugin::PluginEnvironmentRegistry::Instance().Describe(key, settings, found, why)) return false;
+        info = found.info;
+        return true;
+    });
     GraphCompiler compiler;
     const auto compiled = compiler.Compile(graph.nodes, graph.links, true);
     Check(compiled.is_valid && compiled.rl, "the PPO pattern compiles: " + compiled.error_message);
     if (!compiled.rl) return;
     auto config = std::make_shared<RLTrainingConfiguration>(*compiled.rl);
-    config->environment_settings = Settings(
-        {Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}})},
-        {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})});
-    plugin::PluginEnvironmentRegistry::Environment described;
     std::string error;
-    Check(plugin::PluginEnvironmentRegistry::Instance().Describe(config->environment_key, config->environment_settings,
-                                                                 described, error) &&
-              described.info.reward_terms.size() == 2 && described.info.observation_size == 6,
-          "the environment with a reward and an observation of the bundle's: " + error);
-    config->environment = described.info;
-    config->observation_size = static_cast<size_t>(described.info.observation_size);
+    Check(config->environment.reward_terms.size() == 2 && config->observation_size == 6,
+          "its environment has a reward and an observation of the bundle's");
     config->ppo.total_timesteps = 3 * static_cast<int64_t>(config->copies) * config->ppo.n_steps;
     config->ppo.target_return = std::numeric_limits<float>::quiet_NaN();
 
@@ -230,6 +269,7 @@ void CheckTraining() {
     Check(cost, "the dashboard is given what the term costs");
     const auto& kept = trained->config.environment_settings.at(rl::kEngineTermsSetting);
     Check(Has(kept, "sha256:") && rl::EngineTermsCodeChange(kept).empty(), "the trained policy keeps the code's hash");
+    CheckTrainedPolicy(trained, work, provider);
 }
 
 }  // namespace
@@ -285,7 +325,7 @@ int main() {
         py::gil_scoped_release released;  // as in the Engine: a run's thread takes the lock
         CheckSameAsCpp(provider);
         CheckMistakes();
-        CheckTraining();
+        CheckTraining(work, provider);
         provider.Clear();
     }
     fs::remove_all(work, ec);

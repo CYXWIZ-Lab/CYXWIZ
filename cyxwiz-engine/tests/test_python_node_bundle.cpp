@@ -111,7 +111,8 @@ int main() {
     fs::remove_all(work);
     fs::create_directories(work / "nodes" / "not-a-bundle");
     const auto found = cyxwiz::FindPythonBundles({FixtureBundle().parent_path(), work / "nodes", work / "missing"});
-    Check(found.size() == 1 && found[0] == FixtureBundle(), "FindPythonBundles lists *.cyxnode folders only");
+    Check(found.size() == 2 && found[0] == FixtureBundle() && found[1].filename() == "example-terms.cyxnode",
+          "FindPythonBundles lists *.cyxnode folders only");
     {
         // The roots keep their order (project, then user, then plugins): a
         // root whose path sorts later still comes first when given first.

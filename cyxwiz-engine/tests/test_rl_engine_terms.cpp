@@ -163,6 +163,7 @@ void CheckSplit() {
     Check(rl::ReadEngineTerms(all.engine_terms, terms, error) && terms.size() == 2, "both are read back: " + error);
     plugin::PluginEnvironmentInfo info;
     info.task_setting = "task";
+    info.quantities = {{"pole.angle", "", "", "", 1, ""}};
     Check(rl::EngineTermRun::Describe(terms, info, error) && info.reward_terms.size() == 2 &&
               info.reward_terms[0].name == "upright" && info.reward_terms[1].name == "again",
           "a task of terms has no reward of its own to list beside them: " + error);
