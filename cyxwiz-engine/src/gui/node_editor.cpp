@@ -2217,7 +2217,9 @@ void NodeEditor::RenderNodes() {
                 }
                 break;
             }
-            case NodeType::MaxPool2D: {
+            case NodeType::MaxPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D: {
                 auto it = node.parameters.find("pool_size");
                 if (it != node.parameters.end() && !it->second.empty()) {
                     ImGui::TextColored(t.accent_text, "Pool: %s", it->second.c_str());

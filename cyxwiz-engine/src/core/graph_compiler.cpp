@@ -2092,13 +2092,13 @@ bool IsAudioFeatureNode(gui::NodeType type) {
 
 // Whole clip mode: each batch has the frames of its longest clip, and each
 // clip's own frames end at its length. Along the layers that keep the frames
-// (sequence_length_readers.h) the recurrent and attention layers read the
-// lengths; the first layer that ends or changes the frames decides: LSTM, GRU
-// and RNN end them at each clip's last real frame, and Global Avg / Max Pool
-// pools each clip's own frames (sequence_pool_layers.h); a convolution reads
-// the padding as silence (a warning); a layer whose size follows the number
-// of frames (Flatten, Reshape, Conv2D ...) cannot take batches of different
-// lengths (an error).
+// (sequence_length_readers.h) the recurrent and attention layers, Conv1D and
+// Max / Avg Pool 1D read the lengths; the first layer that ends or changes the
+// frames decides: LSTM, GRU and RNN end them at each clip's last real frame,
+// and Global Avg / Max Pool pools each clip's own frames (sequence_pool_layers.h);
+// Adaptive Avg Pool reads the padding as silence (a warning); a layer whose
+// size follows the number of frames (Flatten, Reshape, Conv2D ...) cannot
+// take batches of different lengths (an error).
 void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
     // A branched graph: the layers that read the features themselves.
     for (size_t index = 0; index < config.layers.size(); ++index) {
@@ -2112,14 +2112,13 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                 break;
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool:
-                if (PoolsSequenceSteps(config, index)) break;
+                if (BuildsSequencePoolModule(config, index)) break;
                 [[fallthrough]];
-            case gui::NodeType::Conv1D:
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
                          "'" + layer.name + "' reads the padding after each shorter clip as frames of silence (zeros): "
-                         "with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention layers and Global "
-                         "Avg / Max Pool on the frames skip it",
+                         "with Whole clip on the Data Input, only LSTM, GRU, RNN, the attention layers, Conv1D, "
+                         "Max / Avg Pool 1D and Global Avg / Max Pool on the frames skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:
@@ -5869,25 +5868,29 @@ TrainingConfiguration GraphCompiler::Compile(
             }
 
             // Infer output shape
-            if (node->type == gui::NodeType::Conv1D) {
+            if (spatial::IsSequenceWindowLayer(node->type)) {
                 // sequence_conv_section.h: first in the model, the input rows
-                // are its [L, C] sample; after an Embedding, [L, E].
-                if (config.layers.empty()) {
+                // are Conv1D's [L, C] sample; after an Embedding, [L, E]. The
+                // 1-D pools run after a Conv1D, inside its section.
+                if (config.layers.empty() && node->type == gui::NodeType::Conv1D) {
                     current_shape = SequenceInputSample(config);
                     layer.input_shape = current_shape;
                 }
                 layer.output_shape.clear();
                 try {
                     if (current_shape.size() == 2) {
-                        layer.output_shape = spatial::Conv1DSampleShapeAfter(layer.parameters, current_shape);
+                        layer.output_shape = spatial::SequenceSampleShapeAfter(node->type, layer.parameters,
+                                                                               current_shape);
                     } else if (current_shape.empty()) {
                         spatial::ResolveGeometry(node->type, layer.parameters, 0);
                     } else {
                         AddIssue(config, IssueLevel::Error,
                                  node->name + " needs an [L, C] sequence and gets [" +
-                                     ShapeListText(current_shape) + "]: make it the first model layer "
-                                     "(time-series windows, audio features, table rows) or put it after an "
-                                     "Embedding",
+                                     ShapeListText(current_shape) + "]: " +
+                                     (node->type == gui::NodeType::Conv1D
+                                          ? "make it the first model layer (time-series windows, audio features, "
+                                            "table rows) or put it after an Embedding"
+                                          : "put it after a Conv1D"),
                                  node->id, node->name, errors::Compiler::TensorShapeMismatch);
                     }
                 } catch (const std::invalid_argument& error) {
@@ -7189,6 +7192,8 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::DepthwiseConv2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::AdaptiveAvgPool:
@@ -8313,6 +8318,8 @@ CompiledLayer GraphCompiler::ExtractLayerConfig(const gui::MLNode& node) const {
         case gui::NodeType::DepthwiseConv2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
             // The spatial rule resolves the geometry ("same" and "valid" are
             // words); a bad value becomes a compile issue in the shape loop.
             try {

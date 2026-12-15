@@ -7,9 +7,11 @@
 // non-causal Multi-Head Attention, Transformer Encoder and non-causal Linear
 // Attention (2.5g: padded keys get no attention; a causal attention needs no
 // key mask, Q26), and a Global Avg / Max Pool that pools the steps (251.10a:
-// each row over its own steps, sequence_pool_layers.h); the walk stops
-// at the first layer that ends or changes the time axis (a recurrent layer
-// without return_sequences, Flatten, reshapes, convolutions, pools,
+// each row over its own steps, sequence_pool_layers.h), and Conv1D and Max /
+// Avg Pool 1D with the global pool closing their section (251.10b: each reads
+// its rows' own steps after the windows before it); the walk stops at the
+// first layer that ends or changes the time axis otherwise (a recurrent layer
+// without return_sequences, Flatten, reshapes, 2-D convolutions and pools,
 // reductions, Dense). Position-wise layers (Embedding, Positional Encoding,
 // Layer Norm, Dropout, Time Distributed, activations, Softmax, the word + POS
 // fusion) and the attention blocks that read the lengths or are causal keep
@@ -52,21 +54,24 @@ inline bool BoolParameter(const std::map<std::string, std::string>& parameters, 
 
 // Layer `index` is built as a module that can take the lengths (one
 // SequenceLengthReader module per such layer, in layer order): the recurrent
-// and attention layers, and the global pools built as SequencePoolModule.
+// and attention layers, Conv1D and the 1-D pools, and the global pools built
+// as SequencePoolModule.
 inline bool TakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const gui::NodeType type = config.layers[index].type;
     return type == gui::NodeType::LSTM || type == gui::NodeType::GRU || type == gui::NodeType::RNN ||
            type == gui::NodeType::MultiHeadAttention || type == gui::NodeType::TransformerEncoder ||
-           type == gui::NodeType::LinearAttention || BuildsSequencePoolModule(config, index);
+           type == gui::NodeType::LinearAttention || spatial::IsSequenceWindowLayer(type) ||
+           BuildsSequencePoolModule(config, index);
 }
 
 // Layer `index` reads the lengths when the padded steps reach it: a
-// non-causal attention, a recurrent layer, a global pool over the steps.
+// non-causal attention, a recurrent layer, Conv1D and the 1-D pools, a global
+// pool over the steps or closing the Conv1D section.
 inline bool ReadsSequenceLengths(const TrainingConfiguration& config, size_t index) {
     const auto& layer = config.layers[index];
     if (layer.type == gui::NodeType::MultiHeadAttention || layer.type == gui::NodeType::LinearAttention)
         return !sequence_length_detail::BoolParameter(layer.parameters, "causal");
-    if (spatial::IsGlobalPoolLayer(layer.type)) return PoolsSequenceSteps(config, index);
+    if (spatial::IsGlobalPoolLayer(layer.type)) return BuildsSequencePoolModule(config, index);
     return TakesSequenceLengths(config, index);
 }
 

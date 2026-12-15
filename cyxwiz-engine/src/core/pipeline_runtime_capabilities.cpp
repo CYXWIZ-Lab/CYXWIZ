@@ -1248,7 +1248,14 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::MaxPool2D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as an ArrayFire pooling layer"},
         {gui::NodeType::Conv1D, PipelineTrainingSupportRole::ModelLayer,
-         "compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding)"},
+         "compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding), "
+         "with dilation and groups, reading each row's length when the batch carries it"},
+        {gui::NodeType::MaxPool1D, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as an ArrayFire 1-D max pool inside the Conv1D section, reading each row's length when the "
+         "batch carries it"},
+        {gui::NodeType::AvgPool1D, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as an ArrayFire 1-D average pool inside the Conv1D section, reading each row's length when the "
+         "batch carries it"},
         {gui::NodeType::Conv3D, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable ArrayFire 3-D convolution on [D,H,W,C] volume rows"},
         {gui::NodeType::AdaptiveAvgPool, PipelineTrainingSupportRole::ModelLayer,

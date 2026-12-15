@@ -700,6 +700,10 @@ enum class NodeType {
     TaskStart,          // how an episode starts
     TaskActions,        // how the policy's actions reach the motors
 
+    // ===== Appended 1-D pools (TOFIX251 251.10b) =====
+    MaxPool1D,          // torch MaxPool1d inside a Conv1D section
+    AvgPool1D,          // torch AvgPool1d inside a Conv1D section
+
     // Special sentinel value
     Unknown
 };

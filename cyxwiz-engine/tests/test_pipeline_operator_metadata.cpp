@@ -1587,11 +1587,18 @@ void CheckConvolutionPoolingFamilyContract(
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::AdaptiveAvgPool);
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::DepthwiseConv2D);
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::Conv3D);
+    CheckSpatialLayerImplementedContract(metadata, gui::NodeType::MaxPool1D);
+    CheckSpatialLayerImplementedContract(metadata, gui::NodeType::AvgPool1D);
 
     for (const auto type : {gui::NodeType::Conv1D,
                             gui::NodeType::Conv3D}) {
         const auto* meta = metadata.GetMetadata(type);
-        Check(meta->parameters.size() == 6 &&
+        // Conv1D adds dilation and groups (TOFIX251 251.10b), both 1 by
+        // default so a graph saved before them computes as it did.
+        const bool conv1d = type == gui::NodeType::Conv1D;
+        Check(meta->parameters.size() == (conv1d ? 8u : 6u) &&
+                  (!conv1d || (ParameterMatches(meta, "dilation", "int", "1") &&
+                               ParameterMatches(meta, "groups", "int", "1"))) &&
                   ParameterMatches(meta, "filters", "int", "32") &&
                   ParameterMatches(meta, "kernel_size", "int", "3") &&
                   ParameterMatches(meta, "stride", "int", "1") &&
@@ -1615,7 +1622,9 @@ void CheckConvolutionPoolingFamilyContract(
           "DepthwiseConv2D takes kernel_size/stride/padding/depth_multiplier; its channels come from the input");
 
     for (const auto type : {gui::NodeType::MaxPool2D,
-                            gui::NodeType::AvgPool2D}) {
+                            gui::NodeType::AvgPool2D,
+                            gui::NodeType::MaxPool1D,
+                            gui::NodeType::AvgPool1D}) {
         const auto* meta = metadata.GetMetadata(type);
         Check(meta->parameters.size() == 3 &&
                   ParameterMatches(meta, "pool_size", "int", "2") &&

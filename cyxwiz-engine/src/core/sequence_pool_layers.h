@@ -11,7 +11,8 @@
 // fusion), an LSTM / GRU / RNN with return_sequences, Multi-Head, Linear or
 // Cross Attention, a Transformer Encoder or Decoder. Activations, Dropout,
 // Layer Norm, Positional Encoding, Time Distributed, Softmax and Identity keep
-// it; any other layer ends it (Dense too: it reads each row's steps as one
+// it, and so do Conv1D and Max / Avg Pool 1D (TOFIX251 251.10b: fewer steps,
+// each row's own computed from its length); any other layer ends it (Dense too: it reads each row's steps as one
 // row of values; Time Distributed is the Dense on every step). One table,
 // SequenceStepRuleOf, says both what keeps the steps and what keeps the padded
 // steps out of the real ones (so the lengths pass: sequence_length_readers.h).
@@ -20,7 +21,8 @@
 // feature axis keeps it. A global pool fed a sequence pools each feature over
 // the steps (SequencePoolModule, batch-first), reading each row's length when
 // the run has lengths. The Conv1D section's closing pool runs on [L, C, N]
-// (sequence_conv_section.h); a feature map's on [H, W, C, N].
+// (SequencePoolModule, time-first, sequence_conv_section.h), reading each
+// row's steps after the section's windows; a feature map's on [H, W, C, N].
 
 #include "audio_features.h"
 #include "global_pool_statistics.h"
@@ -105,6 +107,14 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
         case gui::NodeType::Identity:
         case gui::NodeType::Softmax:
         case gui::NodeType::PReLU:
+            return {false, true, true};
+        // A window along the steps (the Conv1D section): fewer steps, and each
+        // row's own steps after it follow from its length
+        // (SequenceLengthAfterWindow). They read their rows' real steps only
+        // and write 0 after them, so the padding never reaches a real step.
+        case gui::NodeType::Conv1D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
             return {false, true, true};
         default:
             // The element-wise activations and Dropout keep each step;
@@ -217,15 +227,11 @@ inline bool ClosesSequenceConvSection(const TrainingConfiguration& config, size_
 }
 
 // The model builder makes layer `index` a SequencePoolModule (a module that
-// can take the lengths): a global pool over a sequence's steps, and Global Avg
-// Pool's mean + std statistics closing the Conv1D section (time-first, the
-// lengths not carried through Conv1D). Conv1D's closing mean and max keep
-// their own modules.
+// can take the lengths): a global pool over a sequence's steps (batch-first),
+// or the one closing the Conv1D section (time-first, any statistics).
 inline bool BuildsSequencePoolModule(const TrainingConfiguration& config, size_t index) {
     if (index >= config.layers.size() || !spatial::IsGlobalPoolLayer(config.layers[index].type)) return false;
-    if (PoolsSequenceSteps(config, index)) return true;
-    const auto& layer = config.layers[index];
-    return GivesMeanAndStd(layer.type, layer.parameters) && ClosesSequenceConvSection(config, index);
+    return PoolsSequenceSteps(config, index) || ClosesSequenceConvSection(config, index);
 }
 
 }  // namespace cyxwiz

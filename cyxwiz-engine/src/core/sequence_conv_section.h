@@ -5,6 +5,8 @@
 #include "graph_compiler.h"
 #include "spatial_layer_shapes.h"
 
+#include <cyxwiz/sequence_lengths.h>
+
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -18,7 +20,11 @@ namespace cyxwiz {
 // Avg / Max Pool that turns each sample back into a row for Dense. It opens either
 // on the model's input (Conv1D first: the rows of time-series windows and
 // tables, the [N,L,C] features of audio) or after an Embedding ([N,L,E] token
-// vectors).
+// vectors). Inside it run Conv1D, Max / Avg Pool 1D (TOFIX251 251.10b), the
+// activations and Dropout. When the batches carry each row's length, every
+// Conv1D and 1-D pool reads its row's own steps and the closing global pool
+// pools them (sequence_length_readers.h): `windows` gives each layer the
+// windows between the section's input and it, so it knows its rows' lengths.
 // The compiler reports its rules; ModelBuilder builds from it.
 struct SequenceConvSection {
   static constexpr size_t kNone = std::numeric_limits<size_t>::max();
@@ -31,7 +37,18 @@ struct SequenceConvSection {
   // The [L,C] sample entering each section layer (index = layer index);
   // empty when the input length is not known yet (audio that is not loaded).
   std::vector<std::vector<size_t>> input_shapes;
+  // The 1-D windows (Conv1D, the pools) between the section's input and
+  // each section layer and the close (index = layer index), in order.
+  std::vector<std::vector<SequenceWindow>> windows;
 };
+
+// The window a Conv1D or 1-D pool slides along the steps. Throws
+// std::invalid_argument for a setting the shape rule refuses.
+inline SequenceWindow SequenceWindowOf(const CompiledLayer &layer) {
+  const spatial::Geometry g = spatial::ResolveGeometry(layer.type, layer.parameters, 0);
+  return {static_cast<size_t>(g.kernel), static_cast<size_t>(g.stride), static_cast<size_t>(g.padding),
+          static_cast<size_t>(g.dilation)};
+}
 
 // The [L,C] sample of the model's input when Conv1D is the first layer. Audio
 // features are [N,L,C] batches, a frame after another. Rows are channel-major,
@@ -57,6 +74,13 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
       break;
     }
   }
+  const auto outside = [&layers](size_t i) {
+    return std::invalid_argument(layers[i].name + " runs on a Conv1D's [L, C] output: put it after a Conv1D, before "
+                                 "the Flatten or global pool that ends the sequence section (index " +
+                                 std::to_string(i) + ")");
+  };
+  for (size_t i = 0; i < layers.size() && i < open; ++i)
+    if (spatial::IsSequenceWindowLayer(layers[i].type)) throw outside(i);
   if (open == SequenceConvSection::kNone) return std::nullopt;
 
   SequenceConvSection section;
@@ -76,14 +100,18 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
   }
 
   bool closed = false;
+  std::vector<SequenceWindow> windows;  // those before layer i
   for (size_t i = open; i < layers.size(); ++i) {
     const auto &layer = layers[i];
     if (closed) {
       if (layer.type == gui::NodeType::Conv1D)
         throw std::invalid_argument("Conv1D cannot follow the Flatten or global pool that ended the "
                                     "sequence section (index " + std::to_string(i) + ")");
+      if (spatial::IsSequenceWindowLayer(layer.type)) throw outside(i);
       continue;
     }
+    section.windows.resize(i + 1);
+    section.windows[i] = windows;
     if (layer.type == gui::NodeType::Flatten || spatial::IsGlobalPoolLayer(layer.type)) {
       section.close_index = i;
       section.global_pool = spatial::IsGlobalPoolLayer(layer.type);
@@ -99,18 +127,19 @@ ResolveSequenceConvSection(const TrainingConfiguration &config) {
     section.input_shapes.resize(i + 1);
     section.input_shapes[i] = shape;
     if (spatial::IsShapePreservingLayer(layer.type)) continue;
-    if (layer.type != gui::NodeType::Conv1D)
+    if (!spatial::IsSequenceWindowLayer(layer.type))
       throw std::invalid_argument(
           "The sequence section needs Flatten or a global pool before layer index " + std::to_string(i) +
-          "; only Conv1D, activations and Dropout run on [L, C] sequences");
+          "; only Conv1D, Max / Avg Pool 1D, activations and Dropout run on [L, C] sequences");
     try {
       if (shape.empty())
-        spatial::ResolveGeometry(gui::NodeType::Conv1D, layer.parameters, 0);
+        spatial::ResolveGeometry(layer.type, layer.parameters, 0);
       else
-        shape = spatial::Conv1DSampleShapeAfter(layer.parameters, shape);
+        shape = spatial::SequenceSampleShapeAfter(layer.type, layer.parameters, shape);
+      windows.push_back(SequenceWindowOf(layer));
     } catch (const std::invalid_argument &error) {
-      throw std::invalid_argument("invalid Conv1D configuration at index " + std::to_string(i) + ": " +
-                                  error.what());
+      throw std::invalid_argument("invalid " + std::string(layer.type == gui::NodeType::Conv1D ? "Conv1D" : "pool") +
+                                  " configuration at index " + std::to_string(i) + ": " + error.what());
     }
   }
   if (!closed)

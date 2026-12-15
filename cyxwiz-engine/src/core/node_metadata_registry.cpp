@@ -2851,25 +2851,37 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     RegisterNode({NodeType::Conv1D, NodeCategory::Layers, "Conv1D", ICON_FA_BORDER_ALL,
         {"conv", "convolution", "1d", "sequence"}, 0, false,
         "1-D convolution over a sequence: [L, C] -> [L_out, filters]",
-        "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - kernel_size) / stride) + 1. First in the "
-        "model it reads the input rows as channel-major sequences (time-series windows: one channel per "
-        "feature; audio features: one channel per frequency bin; table rows: one channel); after an "
-        "Embedding it convolves over the tokens with one channel per embedding dimension. End the "
-        "sequence layers with Flatten or Global Avg Pool before Dense.",
-        "",
+        "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - dilation (kernel_size - 1) - 1) / stride) + 1. "
+        "First in the model it reads the input rows as channel-major sequences (time-series windows: one "
+        "channel per feature; audio features: one channel per frequency bin; table rows: one channel); after "
+        "an Embedding it convolves over the tokens with one channel per embedding dimension. Dilation spaces "
+        "the taps (TCN, x-vector / TDNN layers); groups splits the channels (groups = input channels is a "
+        "depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the "
+        "batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps "
+        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End "
+        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. Runs on the run's device.",
+        "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
           "[L, C] sequence: the model's input rows, or an Embedding's [L, E] output"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, filters] sequence; connect Conv1D, an activation, Flatten or Global Avg Pool"}},
-        {{"filters", "int", "32", "Output channels", {}, "1-1048576",
+          "[L_out, filters] sequence; connect Conv1D, Max / Avg Pool 1D, an activation, Flatten or Global Avg "
+          "/ Max Pool"}},
+        {{"filters", "int", "32", "Output channels; a multiple of groups", {}, "1-1048576",
           "Output Channels", "Convolution", true, false},
          {"kernel_size", "int", "3", "Kernel width along the sequence", {}, "1-1048576",
           "Kernel Size", "Convolution", true, false},
          {"stride", "int", "1", "Step along the sequence", {}, "1-1048576",
           "Stride", "Convolution", true, false},
-         {"padding", "enum", "same", "same: (kernel_size - 1) / 2 zeros each side (odd kernels), keeps L at "
-          "stride 1; valid: none",
+         {"padding", "enum", "same", "same: dilation (kernel_size - 1) / 2 zeros each side (odd kernels), "
+          "keeps L at stride 1; valid: none",
           {"same", "valid"}, "", "Padding", "Convolution", true, false},
+         {"dilation", "int", "1", "Steps between the kernel's taps (torch dilation): a kernel of k taps spans "
+          "dilation (k - 1) + 1 steps. 1: neighbouring steps. TCN and x-vector / TDNN layers grow it layer by "
+          "layer", {}, "1-1048576", "Dilation", "Convolution", false, false},
+         {"groups", "int", "1", "Splits the input and output channels into this many groups, each convolved "
+          "on its own (torch groups); it must divide both. 1: every output reads every input channel; the "
+          "input channels: depthwise (one filter set per channel), then a Conv1D with kernel 1 mixes them "
+          "(depthwise-separable)", {}, "1-1048576", "Groups", "Convolution", false, false},
          {"use_bias", "bool", "true", "Adds a learned value per output channel. Turn it off when a BatchNorm "
           "follows (the BatchNorm's shift does the same job), as torchvision's ResNet and MobileNet do", {}, "",
           "Bias", "Convolution", false, false}},
@@ -3440,6 +3452,48 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
          {"padding", "int", "0", "Cells added on every side before pooling, at most half the pool size "
           "(torch padding). ResNet's first pool is size 3, stride 2, padding 1", {}, "0-524288",
           "Padding", "Pooling", false, false}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MaxPool1D, NodeCategory::Pooling, "Max Pool 1D", ICON_FA_COMPRESS,
+        {"maxpool", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
+        "Keeps the largest value of each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "torch.nn.MaxPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
+        "stride) + 1, the channels stay (ceil_mode off). Runs inside a Conv1D section: after a Conv1D, before "
+        "the Flatten or Global Avg / Max Pool that ends it. The gradient goes to the first step holding the "
+        "window's maximum, as torch. When the batch carries each row's length (Whole clip audio, padded token "
+        "rows) a row's windows read only its own steps, so the padding never wins, and its outputs after its "
+        "own are 0. Runs on the run's device.",
+        "Mel Spectrogram -> Normalize -> Conv1D -> ReLU -> Max Pool 1D -> Conv1D -> Global Max Pool -> Dense",
+        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Output", PinType::Tensor, true,
+          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+        {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
+          "Pool Size", "Pooling", true, false},
+         {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
+          "Stride", "Pooling", true, false},
+         {"padding", "int", "0", "Steps added at each end before pooling, never the maximum, at most half the "
+          "pool size (torch padding)", {}, "0-524288", "Padding", "Pooling", false, false}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::AvgPool1D, NodeCategory::Pooling, "Avg Pool 1D", ICON_FA_COMPRESS,
+        {"avgpool", "average", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
+        "Averages each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "torch.nn.AvgPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
+        "stride) + 1, the channels stay (ceil_mode off, count_include_pad on: the window's sum over pool_size, "
+        "zero padding included). Runs inside a Conv1D section: after a Conv1D, before the Flatten or Global "
+        "Avg / Max Pool that ends it. When the batch carries each row's length (Whole clip audio, padded token "
+        "rows) a row's windows read only its own steps (the padding counts as zeros, as torch pads the row "
+        "alone), and its outputs after its own are 0. Runs on the run's device.",
+        "MFCC -> Normalize -> Conv1D -> ReLU -> Avg Pool 1D -> Conv1D -> Global Avg Pool -> Dense",
+        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Output", PinType::Tensor, true,
+          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+        {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
+          "Pool Size", "Pooling", true, false},
+         {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
+          "Stride", "Pooling", true, false},
+         {"padding", "int", "0", "Zero steps added at each end before pooling, at most half the pool size "
+          "(torch padding)", {}, "0-524288", "Padding", "Pooling", false, false}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::GlobalMaxPool, NodeCategory::Pooling, "Global Max Pool", ICON_FA_COMPRESS,

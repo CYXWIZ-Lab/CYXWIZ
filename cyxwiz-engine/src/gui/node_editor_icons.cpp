@@ -98,6 +98,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             // Pooling Layers
             case NodeType::MaxPool2D:
             case NodeType::AvgPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D:
             case NodeType::GlobalMaxPool:
             case NodeType::GlobalAvgPool:
             case NodeType::AdaptiveAvgPool:
@@ -549,6 +551,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             // Pooling Layers
             case NodeType::MaxPool2D:
             case NodeType::AvgPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D:
             case NodeType::GlobalMaxPool:
             case NodeType::GlobalAvgPool:
             case NodeType::AdaptiveAvgPool:
@@ -921,6 +925,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             // Pooling Layers
             case NodeType::MaxPool2D:
             case NodeType::AvgPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D:
             case NodeType::GlobalMaxPool:
             case NodeType::GlobalAvgPool:
             case NodeType::AdaptiveAvgPool:
@@ -1249,6 +1255,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             // Pooling Layers
             case NodeType::MaxPool2D:
             case NodeType::AvgPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D:
             case NodeType::GlobalMaxPool:
             case NodeType::GlobalAvgPool:
             case NodeType::AdaptiveAvgPool:
@@ -1577,6 +1585,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             // Pooling Layers
             case NodeType::MaxPool2D:
             case NodeType::AvgPool2D:
+            case NodeType::MaxPool1D:
+            case NodeType::AvgPool1D:
             case NodeType::GlobalMaxPool:
             case NodeType::GlobalAvgPool:
             case NodeType::AdaptiveAvgPool:
@@ -1868,6 +1878,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         // Pooling Layers
         case NodeType::MaxPool2D:
         case NodeType::AvgPool2D:
+        case NodeType::MaxPool1D:
+        case NodeType::AvgPool1D:
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
         case NodeType::AdaptiveAvgPool:

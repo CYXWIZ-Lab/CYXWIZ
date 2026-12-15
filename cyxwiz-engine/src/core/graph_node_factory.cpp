@@ -104,7 +104,9 @@ MLNode CreateGraphNode(NodeType type,
         }
 
         case NodeType::MaxPool2D:
-        case NodeType::AvgPool2D: {
+        case NodeType::AvgPool2D:
+        case NodeType::MaxPool1D:
+        case NodeType::AvgPool1D: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

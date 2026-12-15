@@ -162,6 +162,8 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         // Pooling
         case NodeType::MaxPool2D:
         case NodeType::AvgPool2D:
+        case NodeType::MaxPool1D:
+        case NodeType::AvgPool1D:
         case NodeType::GlobalMaxPool:
         case NodeType::GlobalAvgPool:
         case NodeType::AdaptiveAvgPool:
@@ -365,14 +367,18 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Conv1D",
         "1D convolution over a sequence: slides a kernel along the length to extract local "
         "patterns. Put it first for time-series windows, audio features or table rows (channel-major "
-        "rows), or after an Embedding for text. End with Flatten or Global Avg Pool before Dense.",
-        "[L, C] -> [floor((L + 2p - k) / s) + 1, filters], as torch.nn.Conv1d on (batch, channels, "
-        "length).",
+        "rows), or after an Embedding for text. End with Flatten or Global Avg / Max Pool before Dense. "
+        "When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its "
+        "own steps and its outputs after its own are 0.",
+        "[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, "
+        "channels, length) with dilation d and groups.",
         {
-            {"filters", "Number of output channels/filters"},
+            {"filters", "Number of output channels/filters; a multiple of groups"},
             {"kernel_size", "Size of the sliding window"},
             {"stride", "Step size between kernel applications"},
-            {"padding", "Zero-padding added to both sides"},
+            {"padding", "Zero-padding added to both sides ('same': dilation (k - 1) / 2)"},
+            {"dilation", "Steps between the kernel's taps (1: neighbours); TCN and TDNN layers grow it"},
+            {"groups", "Channel groups, dividing input and output channels; the input channels: depthwise"},
             {"use_bias", "A learned value per output channel; off when a BatchNorm follows"}
         },
         {
@@ -476,6 +482,43 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Better for regression tasks where all values matter",
             "Less aggressive than max pooling"
+        },
+        "Pooling"
+    };
+
+    docs_[NodeType::MaxPool1D] = {
+        "Max Pool 1D",
+        "Downsamples a Conv1D's output along its steps by keeping each window's largest value. Runs inside "
+        "the Conv1D section, before the Flatten or global pool that ends it.",
+        "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.MaxPool1d; the gradient goes to the first "
+        "step holding the window's maximum. With each row's length in the batch, a row's windows read only "
+        "its own steps.",
+        {
+            {"pool_size", "Window width along the steps"},
+            {"stride", "Step between windows (torch's default: the pool size)"},
+            {"padding", "Steps added at each end, never the maximum; at most half the pool size"}
+        },
+        {
+            "Halve the steps between Conv1D layers: pool_size 2, stride 2",
+            "Raw-waveform and mel CNNs (M5-style) pool after each convolution block"
+        },
+        "Pooling"
+    };
+
+    docs_[NodeType::AvgPool1D] = {
+        "Avg Pool 1D",
+        "Downsamples a Conv1D's output along its steps by averaging each window. Runs inside the Conv1D "
+        "section, before the Flatten or global pool that ends it.",
+        "[L, C] -> [floor((L + 2p - k) / s) + 1, C], as torch.nn.AvgPool1d (zero padding counted: the sum "
+        "over pool_size). With each row's length in the batch, a row's windows read only its own steps.",
+        {
+            {"pool_size", "Window width along the steps"},
+            {"stride", "Step between windows (torch's default: the pool size)"},
+            {"padding", "Zero steps added at each end, counted in the average; at most half the pool size"}
+        },
+        {
+            "Smoother than max pooling: every step of the window counts",
+            "TDNN and x-vector models average frames between layers"
         },
         "Pooling"
     };

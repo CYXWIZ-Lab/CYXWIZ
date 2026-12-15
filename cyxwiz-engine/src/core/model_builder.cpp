@@ -1438,11 +1438,41 @@ bool BuildSequential(
                     }
                 }
                 const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, in_shape[1]);
-                model.Add<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out, g.kernel,
-                                        g.stride, g.padding, 1, g.use_bias);
-                CYXWIZ_BUILDER_INFO("  [{}] Conv1D({} -> {}, k={}, s={}, p={}) on [L={}, C={}]", i,
-                                    in_shape[1], g.channels_out, g.kernel, g.stride, g.padding,
+                auto conv = std::make_unique<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out, g.kernel,
+                                                           g.stride, g.padding, g.dilation, g.use_bias, g.groups);
+                conv->SetLengthWindows(sequence_section->windows[i]);
+                model.AddModule(std::move(conv));
+                CYXWIZ_BUILDER_INFO("  [{}] Conv1D({} -> {}, k={}, s={}, p={}, d={}, groups={}) on [L={}, C={}]", i,
+                                    in_shape[1], g.channels_out, g.kernel, g.stride, g.padding, g.dilation, g.groups,
                                     in_shape[0], in_shape[1]);
+                break;
+            }
+
+            // Max / Avg Pool 1D inside the Conv1D section ([L,C,N], torch
+            // MaxPool1d / AvgPool1d); they read the rows' lengths through the
+            // windows before them, as Conv1D does.
+            case gui::NodeType::MaxPool1D:
+            case gui::NodeType::AvgPool1D: {
+                if (!sequence_section || i <= sequence_section->open_index ||
+                    i >= sequence_section->windows.size()) {
+                    throw std::runtime_error(layer_cfg.name + " at index " + std::to_string(i) +
+                                             " runs on a Conv1D's [L, C] output: put it after a Conv1D");
+                }
+                const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, 0);
+                const bool max = layer_cfg.type == gui::NodeType::MaxPool1D;
+                std::unique_ptr<Module> pool;
+                if (max) {
+                    auto typed = std::make_unique<MaxPool1DModule>(g.kernel, g.stride, g.padding);
+                    typed->SetLengthWindows(sequence_section->windows[i]);
+                    pool = std::move(typed);
+                } else {
+                    auto typed = std::make_unique<AvgPool1DModule>(g.kernel, g.stride, g.padding);
+                    typed->SetLengthWindows(sequence_section->windows[i]);
+                    pool = std::move(typed);
+                }
+                model.AddModule(std::move(pool));
+                CYXWIZ_BUILDER_INFO("  [{}] {}(pool={}, s={}, p={})", i, max ? "MaxPool1D" : "AvgPool1D", g.kernel,
+                                    g.stride, g.padding);
                 break;
             }
 
@@ -1761,21 +1791,18 @@ bool BuildSequential(
                 const bool average = layer_cfg.type == gui::NodeType::GlobalAvgPool;
                 const SequencePoolStatistic statistic = GlobalPoolStatistic(layer_cfg.type, layer_cfg.parameters);
                 const size_t widths = statistic == SequencePoolStatistic::MeanStd ? 2 : 1;
-                if (PoolsSequenceSteps(config, i)) {
+                if (sequence_section && sequence_section->close_index == i) {
+                    // The Conv1D section's [L,C,N]: each row's steps after the
+                    // section's windows when the batch carries lengths.
+                    auto close = std::make_unique<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst,
+                                                                      kSequencePoolStdEpsilon);
+                    close->SetLengthWindows(sequence_section->windows[i]);
+                    model.AddModule(std::move(close));
+                    current_input_size = sequence_section->features;
+                } else if (PoolsSequenceSteps(config, i)) {
                     model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::BatchFirst, kSequencePoolStdEpsilon);
                     current_input_size =
                         widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
-                } else if (sequence_section && sequence_section->close_index == i &&
-                           statistic == SequencePoolStatistic::MeanStd) {
-                    model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst, kSequencePoolStdEpsilon);
-                    current_input_size = sequence_section->features;
-                } else if (sequence_section && sequence_section->close_index == i) {
-                    if (average) {
-                        model.Add<SequenceGlobalAvgPoolModule>();
-                    } else {
-                        model.Add<SequenceGlobalMaxPoolModule>();
-                    }
-                    current_input_size = sequence_section->features;
                 } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {
                     if (average) {
                         model.Add<GlobalAvgPool2DModule>();

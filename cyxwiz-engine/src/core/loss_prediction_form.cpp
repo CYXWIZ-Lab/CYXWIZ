@@ -97,6 +97,8 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::AdaptiveAvgPool:

@@ -15,6 +15,8 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"DepthwiseConv2D", NodeType::DepthwiseConv2D},
         {"MaxPool2D", NodeType::MaxPool2D},
         {"AvgPool2D", NodeType::AvgPool2D},
+        {"MaxPool1D", NodeType::MaxPool1D},
+        {"AvgPool1D", NodeType::AvgPool1D},
         {"GlobalMaxPool", NodeType::GlobalMaxPool},
         {"GlobalAvgPool", NodeType::GlobalAvgPool},
         {"AdaptiveAvgPool", NodeType::AdaptiveAvgPool},

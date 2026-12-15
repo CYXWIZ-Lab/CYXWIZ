@@ -409,9 +409,11 @@ static_assert(Number(NodeType::TaskRewards) == 388);
 static_assert(Number(NodeType::TaskEnds) == 389);
 static_assert(Number(NodeType::TaskStart) == 390);
 static_assert(Number(NodeType::TaskActions) == 391);
+static_assert(Number(NodeType::MaxPool1D) == 392);
+static_assert(Number(NodeType::AvgPool1D) == 393);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 392);
+static_assert(Number(NodeType::Unknown) == 394);
 
 }  // namespace
 

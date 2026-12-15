@@ -211,8 +211,8 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
             view.mode_text = "Every clip keeps its whole length" + lengths +
                              ". A batch is padded to its longest clip and carries each clip's length: Normalize "
                              "leaves the padding out, LSTM, GRU and RNN layers stop at each clip's end, attention "
-                             "and Transformer Encoder layers do not look at it, and Global Avg / Max Pool on the "
-                             "frames pools each clip's own frames. Conv1D reads the padding as silence; Flatten, "
+                             "and Transformer Encoder layers do not look at it, Conv1D and Max / Avg Pool 1D read each "
+                             "clip's own frames, and Global Avg / Max Pool pools each clip's own frames. Flatten, "
                              "Reshape and Conv2D need one length for every clip, and the graph says so.\nSpeech of different lengths needs this mode.";
             break;
         }
@@ -313,8 +313,8 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
         for (size_t i = 0; i < compiled->layers.size(); ++i)
             if (compiled->layers[i].node_id == node.id) index = i;
     const bool known = compiled && index < compiled->layers.size();
-    const bool steps = known && PoolsSequenceSteps(*compiled, index);
-    const bool conv = known && !steps && ClosesSequenceConvSection(*compiled, index);
+    const bool conv = known && ClosesSequenceConvSection(*compiled, index);
+    const bool steps = known && !conv && PoolsSequenceSteps(*compiled, index);
     const std::string what = !average ? "maximum" : with_std ? "mean, then its standard deviation," : "mean";
     if (!known) {
         rows.push_back({"Computes", "Each channel's " + what + " over a feature map, a Conv1D's output or a "
@@ -326,7 +326,10 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
                                                           "), the variance over the same steps as the mean."
                                                     : ".")});
     } else if (conv) {
-        rows.push_back({"Computes", "Each channel's " + what + " over the Conv1D's output, [L, C]."});
+        rows.push_back({"Computes", "Each channel's " + what + " over the Conv1D section's output, [L, C]" +
+                                        (with_std ? std::string(": sqrt(variance + ") + kSequencePoolStdEpsilonText +
+                                                        "), over the same steps as the mean."
+                                                  : ".")});
     } else {
         rows.push_back({"Computes", "Each channel's " + what + " over the feature map's height and width."});
     }
@@ -349,16 +352,26 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
                   (stop && *stop != index ? ": they stop at '" + compiled->layers[*stop].name + "'." : std::string("."));
     } else if (steps) {
         lengths = "Not needed: every row has the same steps (Head, Centre or Random clips, or rows without padding).";
+    } else if (conv && LayersReadingSequenceLengths(*compiled)[index]) {
+        lengths = "Read: each row is pooled over its own steps after the section's convolutions and pools (" +
+                  std::string(compiled->preprocessing_domain == PreprocessingDomain::Audio ? "each clip's own frames"
+                                                                                           : "each row's real tokens") +
+                  " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
+                  "is 0.";
     } else if (conv) {
-        lengths = RunHasSequenceLengths(*compiled) ? "Not read: Conv1D does not carry the lengths, so the padding "
-                                                     "counts as silence."
-                                                   : "Not needed: every row has the same steps.";
+        lengths = "Not needed: every row has the same steps.";
     } else {
         lengths = "Not used: a feature map has no steps.";
     }
     rows.push_back({"Sequence lengths", lengths});
     rows.push_back({"Runs on", "The run's training device, on every batch."});
-    rows.push_back({"Matches", steps ? std::string("PyTorch: ") +
+    rows.push_back({"Matches", conv ? std::string("PyTorch: ") +
+                                          (!average   ? "x.max(dim=2).values"
+                                           : with_std ? "torch.cat([mean, sqrt(var(unbiased=False) + " +
+                                                            std::string(kSequencePoolStdEpsilonText) + ")], 1)"
+                                                      : "x.mean(dim=2)") +
+                                          " on [N, C, L] over each row's own steps (masked), float64"
+                             : steps ? std::string("PyTorch: ") +
                                            (!average   ? "x.max(dim=1).values"
                                             : with_std ? "torch.cat([mean, sqrt(var(unbiased=False) + " +
                                                              std::string(kSequencePoolStdEpsilonText) + ")], 1)"
@@ -369,12 +382,61 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     return rows;
 }
 
+// Conv1D, Max Pool 1D, Avg Pool 1D: what they compute in the Conv1D
+// section, and whether they read each row's length.
+std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+    std::vector<Row> rows;
+    const bool conv = node.type == ::gui::NodeType::Conv1D;
+    const bool max = node.type == ::gui::NodeType::MaxPool1D;
+    size_t index = compiled ? compiled->layers.size() : 0;
+    if (compiled)
+        for (size_t i = 0; i < compiled->layers.size(); ++i)
+            if (compiled->layers[i].node_id == node.id) index = i;
+    const bool known = compiled && index < compiled->layers.size();
+    const char* const steps_rule = "floor((L + 2p - d(k - 1) - 1) / s) + 1";
+    rows.push_back({"Computes", conv ? std::string("A 1-D convolution along the steps, each output channel over its "
+                                                   "group's input channels (groups 1: all of them; groups = input "
+                                                   "channels: depthwise), its taps dilation steps apart.")
+                                : max ? std::string("Each window's largest value along the steps; the gradient goes "
+                                                    "to the first step holding it.")
+                                      : std::string("Each window's average along the steps; the zero padding counts "
+                                                    "(the window size divides).")});
+    const auto& output = known ? compiled->layers[index].output_shape : std::vector<size_t>{};
+    rows.push_back({"Gives", output.size() == 2 ? "[" + std::to_string(output[0]) + ", " + std::to_string(output[1]) +
+                                                      "] per sample: " + steps_rule + " steps"
+                                                : std::string("[L_out, C] per sample: ") + steps_rule + " steps"});
+    std::string lengths;
+    if (!known) {
+        lengths = "Known when the graph compiles.";
+    } else if (LayersReadingSequenceLengths(*compiled)[index]) {
+        lengths = std::string("Read: each row reads its own steps only (") +
+                  (compiled->preprocessing_domain == PreprocessingDomain::Audio ? "each clip's own frames"
+                                                                                : "each row's real tokens") +
+                  "; the padding is read as " + (max ? "-inf" : "0") + ", as the row alone is padded), its own " +
+                  "output steps are " + steps_rule + " of its length, the ones after them are 0, and no gradient " +
+                  "reaches the padding.";
+    } else {
+        lengths = "Not needed: every row has the same steps.";
+    }
+    rows.push_back({"Sequence lengths", lengths});
+    rows.push_back({"Runs on", "The run's training device, on every batch."});
+    rows.push_back({"Matches", conv  ? "PyTorch: torch.nn.Conv1d(kernel_size, stride, padding, dilation, groups) on "
+                                       "[N, C, L], float64"
+                               : max ? "PyTorch: torch.nn.MaxPool1d(kernel_size, stride, padding) on [N, C, L], float64"
+                                     : "PyTorch: torch.nn.AvgPool1d(kernel_size, stride, padding) on [N, C, L], "
+                                       "float64"});
+    return rows;
+}
+
 }  // namespace
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     std::vector<Row> rows;
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
+    if (node.type == ::gui::NodeType::Conv1D || node.type == ::gui::NodeType::MaxPool1D ||
+        node.type == ::gui::NodeType::AvgPool1D)
+        return SequenceWindowRows(node, compiled);
     const char* const runs_in = "Train, Validation, Test, Run Test and Local Debug";
     if (node.type == ::gui::NodeType::Normalize) {
         const auto it = node.parameters.find("statistics");
