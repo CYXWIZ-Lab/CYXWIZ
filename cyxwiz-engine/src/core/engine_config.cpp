@@ -315,6 +315,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             training_dashboard_.smooth = d.value("smooth", false);
             training_dashboard_.smooth_window =
                 std::clamp(d.value("smooth_window", 5), TD::kMinSmoothWindow, TD::kMaxSmoothWindow);
+            training_dashboard_.show_each_loss = d.value("show_each_loss", true);
         }
         training_defaults_ = TrainingDefaultsConfig{};
         if (config.contains("training_defaults") && config["training_defaults"].is_object()) {
@@ -704,7 +705,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                                         {"epoch_window", training_dashboard_.epoch_window},
                                         {"log_loss_axis", training_dashboard_.log_loss_axis},
                                         {"smooth", training_dashboard_.smooth},
-                                        {"smooth_window", training_dashboard_.smooth_window}};
+                                        {"smooth_window", training_dashboard_.smooth_window},
+                                        {"show_each_loss", training_dashboard_.show_each_loss}};
 
         config["studio_debugger"] = {
             {"capture_when", studio_debugger_.capture_when == LayerCaptureWhen::LocalDebug ? "local_debug"

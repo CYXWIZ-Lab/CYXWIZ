@@ -74,6 +74,14 @@ struct TrainingRunLive {
     float train_mae = 0.0f;
     float train_rmse = 0.0f;
 
+    // A graph with several losses (TOFIX251 251.15): each loss's own value
+    // (not times its weight), in the losses' order; empty with one loss. The
+    // epoch's training so far, the latest Dashboard point (its window) and
+    // the latest validation.
+    std::vector<float> train_loss_parts;
+    std::vector<float> report_loss_parts;
+    std::vector<float> val_loss_parts;
+
     // Validation metrics
     float val_loss = 0.0f;
     float val_accuracy = 0.0f;
@@ -174,6 +182,9 @@ struct TrainingRunSeries {
     // Post-step learning rates, one entry per scheduler advance. The initial
     // rate is reported separately by learning_rate before the first advance.
     std::vector<double> learning_rate_history;
+    // A graph with several losses: each loss's histories, in the losses'
+    // order (a resumed run's earlier epochs included); empty with one.
+    std::vector<LossPartHistory> loss_histories;
 };
 
 // A run's whole record: what a finished run reports, and what a checkpoint
@@ -189,6 +200,9 @@ struct ObjectiveEvaluationMetrics {
     float entity_f1 = 0.0f;   // token tagging
     size_t token_count = 0;   // a sequence pass's scored tokens
     size_t batches = 0;
+    // A graph with several losses: each loss's own value, in the losses'
+    // order (`loss` is their total); empty with one.
+    std::vector<float> losses;
 };
 
 // One batch as the training and evaluation loops see it, and one pass's

@@ -116,6 +116,15 @@ struct TrainingBestRecord {
 };
 
 // runtime.json: where the run is and what it has done.
+// One loss of a graph with several (TOFIX251 251.15): its training value per
+// epoch and its validation value per validated epoch, each the loss's own
+// (not times its weight).
+struct LossPartHistory {
+    std::vector<float> train;
+    std::vector<float> val;
+    bool operator==(const LossPartHistory&) const = default;
+};
+
 struct TrainingResumeRuntime {
     TrainingRunPlan plan;
     int completed_epoch = 0;
@@ -137,6 +146,9 @@ struct TrainingResumeRuntime {
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
+    // A graph with several losses: each loss's histories, in the losses'
+    // order (runtime.json histories.losses); empty with one loss.
+    std::vector<LossPartHistory> loss_histories;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };

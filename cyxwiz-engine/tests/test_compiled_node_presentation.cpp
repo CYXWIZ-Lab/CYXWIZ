@@ -197,6 +197,39 @@ void CheckPaddedTargetLossCard() {
     config.fields.clear();
     const auto table = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
     Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");
+
+    // Several losses (TOFIX251 251.15): each card names its weight and the
+    // head whose output it reads.
+    gui::MLNode head;
+    head.id = 3;
+    head.name = "Duration head";
+    head.type = gui::NodeType::Dense;
+    cyxwiz::CompiledLayer head_layer;
+    head_layer.node_id = 3;
+    head_layer.output_shape = {7, 1};
+    config.layers = {head_layer};
+    cyxwiz::CompiledLoss first;
+    first.node_id = 4;
+    first.weight = 0.1f;
+    first.prediction_pin_id = 41;
+    cyxwiz::CompiledLoss second;
+    second.node_id = 5;
+    config.losses = {first, second};
+    gui::NodeLink into_loss{};
+    into_loss.from_node = 3;
+    into_loss.to_node = 4;
+    into_loss.to_pin = 41;
+    const auto several = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    Check(detail(several, "Weight") == "0.1 (the total is each loss times its weight)",
+          "with several losses the card names the weight: " + detail(several, "Weight"));
+    Check(detail(several, "Prediction") == "'Duration head', [7, 1] a sample",
+          "and the head it reads: " + detail(several, "Prediction"));
+    // One loss at another weight: the weight row only.
+    config.losses = {first};
+    const auto weighted = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    Check(detail(weighted, "Weight") == "0.1 (the run trains and reports weight x loss)" &&
+              detail(weighted, "Prediction") == "(none)",
+          "one loss at weight 0.1: " + detail(weighted, "Weight"));
 }
 
 // A paired speech feature node the model does not read (TOFIX251 251.14):

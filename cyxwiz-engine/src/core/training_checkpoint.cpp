@@ -315,6 +315,12 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"val_mae", r.val_mae_history},
              {"val_rmse", r.val_rmse_history},
              {"learning_rate", r.learning_rate_history}}}};
+    // Each loss's histories, only with several (a one-loss file as before).
+    if (!r.loss_histories.empty()) {
+        json losses = json::array();
+        for (const LossPartHistory& h : r.loss_histories) losses.push_back({{"train", h.train}, {"val", h.val}});
+        j["histories"]["losses"] = std::move(losses);
+    }
     if (!r.compute_path_json.empty()) {
         const json record = json::parse(r.compute_path_json, nullptr, false);
         if (record.is_object()) j["compute_path"] = record;
@@ -384,6 +390,10 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.val_mae_history = h.at("val_mae").get<std::vector<float>>();
     r.val_rmse_history = h.at("val_rmse").get<std::vector<float>>();
     r.learning_rate_history = h.at("learning_rate").get<std::vector<double>>();
+    if (h.contains("losses"))
+        for (const auto& loss : h.at("losses"))
+            r.loss_histories.push_back(
+                {loss.at("train").get<std::vector<float>>(), loss.at("val").get<std::vector<float>>()});
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;

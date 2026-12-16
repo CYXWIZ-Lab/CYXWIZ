@@ -73,6 +73,10 @@ struct ResumedEpoch {
     double train_loss = -1.0, val_loss = -1.0;
     double train_accuracy = -1.0, val_accuracy = -1.0;  // fractions
     double train_mae = -1.0, train_rmse = -1.0, val_mae = -1.0, val_rmse = -1.0;
+    // A graph with several losses (TOFIX251 251.15): each loss's own, in the
+    // losses' order; val_losses empty when the epoch did not validate. Both
+    // empty with one loss.
+    std::vector<float> train_losses, val_losses;
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
 // (`restored`: the histories, completed_epoch and plan.validation_freq). The

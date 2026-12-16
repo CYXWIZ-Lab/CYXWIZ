@@ -309,6 +309,16 @@ int main() {
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
+        // A graph with two losses (TOFIX251 251.15): each loss's earlier
+        // epochs go back onto the Dashboard, validation where it ran.
+        restored.plan.validation_freq = 2;
+        restored.val_loss_history = {0.9f, 0.55f};
+        restored.loss_histories = {{{0.7f, 0.6f, 0.5f, 0.4f}, {0.65f, 0.45f}}, {{3.0f, 2.0f, 1.0f, 1.0f}, {2.5f, 1.0f}}};
+        const auto parts = cyxwiz::ResumedEpochs(restored);
+        Check(parts.size() == 4 && parts[2].train_losses == std::vector<float>{0.5f, 1.0f} &&
+                  parts[2].val_losses.empty() && parts[3].val_losses == std::vector<float>{0.45f, 1.0f},
+              "two losses: each loss's training per epoch, its validation on the epochs that validated");
     }
 
     fs::remove_all(work);

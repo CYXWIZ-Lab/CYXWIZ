@@ -151,7 +151,10 @@ compute devices and their **GPU provider** line are described in
 - **Training Dashboard**: how its charts start each time the Engine starts:
   **Auto scale**, **Follow the latest epoch** (with the epochs shown, 3 to
   50), **Log loss axis**, **Smooth** (with the points in the moving average,
-  2 to 50). The dashboard's View options change them for the session.
+  2 to 50), and **Show each loss**: for a graph with several losses, whether
+  the loss chart starts with each loss's lines beside the total (off: the
+  total only). The dashboard's View options and chips change them for the
+  session.
 
 ## Servers
 

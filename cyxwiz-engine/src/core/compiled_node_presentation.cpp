@@ -410,6 +410,16 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
                                               [node_id](const CompiledLoss& l) { return l.node_id == node_id; });
                loss != run_losses.end()) {
         card.role = "Loss: " + (inputs.type_label.empty() ? node->name : inputs.type_label);
+        // Its weight in the total (TOFIX251 251.15): with several losses, or
+        // one at another weight than 1 (one loss at 1 shows the card as before).
+        const bool several = run_losses.size() > 1;
+        if (several || loss->weight != 1.0f) {
+            char weight[32];
+            std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(loss->weight));
+            card.details.emplace_back("Weight", std::string(weight) +
+                                                    (several ? " (the total is each loss times its weight)"
+                                                             : " (the run trains and reports weight x loss)"));
+        }
         // A loss on a named part of a paired speech set (TOFIX251 251.14):
         // what it averages over, and what it compares with. Each loss of the
         // graph has its own card (251.15).
@@ -425,6 +435,22 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.details.emplace_back("Target", "'" + target->name + "' of '" +
                                                     (source ? source->name : std::string("the Data Input")) + "'" +
                                                     (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+        }
+        // With several losses: the head whose output it reads, and its shape.
+        if (several) {
+            const auto in = std::find_if(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                return link.to_node == node_id && link.to_pin == loss->prediction_pin_id;
+            });
+            const gui::MLNode* head = in != links.end() ? NodeById(nodes, in->from_node) : nullptr;
+            if (head) {
+                const auto layer = std::find_if(config->layers.begin(), config->layers.end(),
+                                                [&](const CompiledLayer& l) { return l.node_id == head->id; });
+                card.details.emplace_back(
+                    "Prediction", "'" + head->name + "'" +
+                                      (layer != config->layers.end() && !layer->output_shape.empty()
+                                           ? ", " + FormatCompiledShape(layer->output_shape) + " a sample"
+                                           : std::string()));
+            }
         }
     } else if (node_id == config->optimizer_node_id) {
         card.role = "Optimizer: " + (inputs.type_label.empty() ? node->name : inputs.type_label);

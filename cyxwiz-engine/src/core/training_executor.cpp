@@ -837,6 +837,10 @@ void TrainingExecutor::Train(
         m.accuracy_history.clear();
         m.val_loss_history.clear();
         m.val_accuracy_history.clear();
+        m.loss_histories.clear();
+        m.train_loss_parts.clear();
+        m.report_loss_parts.clear();
+        m.val_loss_parts.clear();
         m.has_validation_metrics = false;
         m.optimizer_step_count = 0;
         m.scheduler_step_count = 0;
@@ -1534,6 +1538,7 @@ void TrainingExecutor::Train(
             m.val_mae_history = restored.val_mae_history;
             m.val_rmse_history = restored.val_rmse_history;
             m.learning_rate_history = restored.learning_rate_history;
+            m.loss_histories = restored.loss_histories;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -1752,6 +1757,15 @@ void TrainingExecutor::Train(
                 m.rmse_history.push_back(m.train_rmse);
             } else {
                 m.accuracy_history.push_back(m.train_accuracy);
+            }
+            // Each loss's (several losses only).
+            if (!m.train_loss_parts.empty()) {
+                m.loss_histories.resize(m.train_loss_parts.size());
+                for (size_t i = 0; i < m.train_loss_parts.size(); ++i) {
+                    m.loss_histories[i].train.push_back(m.train_loss_parts[i]);
+                    if (validation_ran_this_epoch && i < m.val_loss_parts.size())
+                        m.loss_histories[i].val.push_back(m.val_loss_parts[i]);
+                }
             }
             if (validation_ran_this_epoch) {
                 m.val_loss_history.push_back(m.val_loss);
@@ -2782,6 +2796,7 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.rmse_history = snapshot.rmse_history;
     runtime.val_loss_history = snapshot.val_loss_history;
     runtime.val_accuracy_history = snapshot.val_accuracy_history;
+    runtime.loss_histories = snapshot.loss_histories;
     runtime.val_mae_history = snapshot.val_mae_history;
     runtime.val_rmse_history = snapshot.val_rmse_history;
     runtime.learning_rate_history = snapshot.learning_rate_history;
@@ -3149,6 +3164,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     };
     const auto publish = [&](TrainingMetrics& m) {
         m.train_loss = current_loss;
+        // Each loss's own, with several (read with the total).
+        m.train_loss_parts.clear();
+        if (pass.Count() > 1)
+            for (size_t i = 0; i < pass.Count(); ++i) m.train_loss_parts.push_back(pass.Loss(i));
         m.train_accuracy = current_acc;
         if (metrics.Sequences()) {
             m.train_token_accuracy = current_acc;
@@ -3327,17 +3346,20 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (ReportWindow::Ends(epoch, batch_num)) {
                 // Each loss's window, times its weight: the total's window.
                 float window_loss = 0.0f;
+                std::vector<float> window_parts;  // each loss's own, with several
                 for (size_t i = 0; i < pass.Count(); ++i) {
                     const float part = report_windows[i].Loss(objective_->LossAt(i).GetReduction(), pass.Loss(i),
                                                               pass.Part(i).totals.weight_sum);
+                    if (pass.Count() > 1) window_parts.push_back(part);
                     const float weight = objective_->At(i).weight;
                     const float weighted = weight == 1.0f ? part : weight * part;
                     window_loss = i == 0 ? weighted : window_loss + weighted;
                 }
                 const float window_acc = report_windows.front().Accuracy(metrics.Correct(), metrics.Total(), current_acc);
                 const bool regression = metrics.Regression();
-                UpdateMetrics([window_loss, window_acc, regression](TrainingMetrics& m) {
+                UpdateMetrics([window_loss, window_acc, regression, &window_parts](TrainingMetrics& m) {
                     m.report_loss = window_loss;
+                    m.report_loss_parts = std::move(window_parts);
                     if (!regression) m.report_accuracy = window_acc;
                 });
             }
@@ -3495,6 +3517,8 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     }
     // The total: early stopping and the best checkpoint follow it (design section 17).
     evaluation.loss = pass.Total();
+    if (pass.Count() > 1)
+        for (size_t i = 0; i < pass.Count(); ++i) evaluation.losses.push_back(pass.Loss(i));
     evaluation.accuracy = metrics.Accuracy();
     evaluation.mae = metrics.Mae();
     evaluation.rmse = metrics.Rmse();
@@ -3523,8 +3547,9 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
     const auto evaluation = Evaluate(batches);
     const bool sequences = batches.Sequences();
     if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();
-    UpdateMetrics([evaluation, sequences](TrainingMetrics& m) {
+    UpdateMetrics([&evaluation, sequences](TrainingMetrics& m) {
         m.val_loss = evaluation.loss;
+        m.val_loss_parts = evaluation.losses;
         m.val_accuracy = evaluation.accuracy;
         m.has_validation_metrics = true;
         if (sequences) {

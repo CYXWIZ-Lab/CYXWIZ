@@ -149,6 +149,33 @@ before the stop are not kept. See
 - In a chart's own window the wheel zooms, and the same options sit in its
   toolbar.
 
+### A graph with several losses
+
+A graph that trains on several losses (see
+[Several losses](../user-guide/training/losses-and-optimizers.md#several-losses))
+shows the total it trains on and each loss beside it. A graph with one loss
+shows the dashboard as above.
+
+- **Cards**: **Total loss** first, with the sum it is made of under its value
+  ("1 × L1 Loss · audio + 0.1 × MSE · durations"; its best epoch is in the
+  hover), then a card per loss with that loss's own value (not times its
+  weight) and what it averages over: "over real frames only" (a padded audio
+  target), "over real tokens only" (a padded text target such as the
+  durations) or "over every row". The validation card is the total's.
+- **Loss chart**: the total in the training-loss colour and each loss in a
+  colour of its own; training lines are solid and validation lines dashed.
+  The card's line reads "training and validation, each loss and the total".
+- **Chips**: beside **Loss** in the Charts row, **Total** and one chip per
+  loss show or hide that group of lines. Whether each loss starts shown is
+  **Show each loss** in **Preferences > Training**.
+- **Statistics**: rows **Total train** and **Total val**, then each loss's
+  train and val rows.
+- **Metrics (CSV)**: the total stays in `TrainLoss` and `ValLoss`; each loss
+  adds `<label>_train_loss` and `<label>_val_loss`, the label in lower case
+  with every other character an underscore (`mse_durations_val_loss`).
+- A run continued with **Train > Resume a run...** draws each loss's earlier
+  epochs too.
+
 ## Runs
 
 **Runs** lists the training runs that ended in this session, the best held-out
@@ -180,7 +207,7 @@ Each export asks where to save (the project's `exports` folder at first) and
 then says where it saved, or why it could not, under the menu you used.
 
 - **Metrics (CSV)**: the loss, accuracy and metric points of the run on the
-  charts.
+  charts (with several losses, each loss's too).
 - **Runs (CSV)**: every run in the Runs table with all its columns, plus when
   it ended, the epochs that ran and its device.
 - **Clear all...** clears the run's charts, cards and metrics from the

@@ -145,6 +145,9 @@ struct TrainingDashboardConfig {
     bool log_loss_axis = false;
     bool smooth = false;
     int smooth_window = 5;  // points in the moving average
+    // A graph with several losses (TOFIX251 251.15): each loss's line shown in
+    // the loss chart when a run starts (its chip), else the total only.
+    bool show_each_loss = true;
     bool operator==(const TrainingDashboardConfig&) const = default;
 };
 

@@ -1506,6 +1506,21 @@ void CheckTwoLossResume() {
     straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { a = m; });
     Check(a.terminal_status == "completed" && a.loss_history.size() == 2,
           "the run with two losses trains two epochs (" + a.terminal_status + ": " + a.terminal_reason + ")");
+    // Each loss's own value per epoch (the Dashboard's lines): the total is
+    // the first plus 0.5 x the second, bit for bit, in training and validation.
+    {
+        const auto& h = a.loss_histories;
+        bool sums = h.size() == 2 && h[0].train.size() == a.loss_history.size() &&
+                    h[1].train.size() == a.loss_history.size() && h[0].val.size() == a.val_loss_history.size() &&
+                    h[1].val.size() == a.val_loss_history.size();
+        for (size_t e = 0; sums && e < a.loss_history.size(); ++e)
+            sums = h[0].train[e] + 0.5f * h[1].train[e] == a.loss_history[e];
+        for (size_t e = 0; sums && e < a.val_loss_history.size(); ++e)
+            sums = h[0].val[e] + 0.5f * h[1].val[e] == a.val_loss_history[e];
+        Check(sums && !a.val_loss_history.empty(),
+              "each loss's training and validation per epoch, their weighted sum the total (" +
+                  std::to_string(h.size()) + " losses)");
+    }
 
     // The checkpoint taken inside epoch 2.
     std::optional<std::filesystem::path> inside;
@@ -1527,6 +1542,11 @@ void CheckTwoLossResume() {
               "the run plan keeps both losses by node, label and weight; its loss is the first's: " + plan.dump());
         Check(runtime.at("in_epoch").contains("loss_sums") && runtime.at("in_epoch").at("loss_sums").size() == 1,
               "the checkpoint keeps the second loss's sums");
+        const auto& histories = runtime.at("histories");
+        Check(histories.contains("losses") && histories.at("losses").size() == 2 &&
+                  histories.at("losses")[1].at("train").size() == 1 &&
+                  histories.at("losses")[1].at("train")[0].get<float>() == a.loss_histories.at(1).train.at(0),
+              "the checkpoint keeps each loss's histories (epoch 1's): " + histories.dump());
     }
 
     cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
@@ -1536,6 +1556,8 @@ void CheckTwoLossResume() {
     resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
     Check(b.terminal_status == "completed", "the resumed run completes (" + b.terminal_status + ": " +
                                                 b.terminal_reason + ")");
+    Check(b.loss_histories == a.loss_histories,
+          "the resumed run's histories of each loss, epoch 1 restored, are the uninterrupted run's, bit for bit");
     Check(b.loss_history == a.loss_history && b.val_loss_history == a.val_loss_history,
           "the resumed run's training and validation totals are the uninterrupted run's, bit for bit (" +
               (b.loss_history.empty() ? std::string("none") : std::to_string(b.loss_history.back())) + " vs " +

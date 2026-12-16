@@ -305,6 +305,7 @@ struct Series {
     bool x_sorted = false;  // x ascends (hover finds the nearest x by search)
     int colour = -1;        // theme series colour index; -1: by position
     bool markers = false;   // lines: also a marker at every point
+    bool dashed = false;    // lines: drawn in dashes (a validation curve beside its training curve)
 };
 
 // Data ready to draw: built off the UI thread from a source, then only drawn.

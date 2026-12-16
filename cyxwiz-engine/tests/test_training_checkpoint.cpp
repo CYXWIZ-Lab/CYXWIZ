@@ -415,6 +415,8 @@ void TestRunCheckpoint(const fs::path& work) {
         const json written = json::parse(ReadText(*latest / "runtime.json"));
         Check(!written.at("plan").contains("losses") && runtime.plan.losses.empty(),
               "a one-loss runtime.json has no list of losses");
+        Check(!written.at("histories").contains("losses") && runtime.loss_histories.empty(),
+              "a one-loss runtime.json has no histories per loss");
     }
     Check(runtime.plan.epochs == 2 && runtime.plan.batch_size == 3 && runtime.plan.grad_accum_steps == 1 &&
               !runtime.plan.execution_device.empty(),

@@ -163,6 +163,7 @@ int main() {
           "dashboard windows stay in range");
     view.epoch_window = 12;
     view.smooth_window = 9;
+    view.show_each_loss = false;  // a graph with several losses: the total only at the start
     config.SetTrainingDashboard(view);
     Check(config.Save(path), "the B9 settings should persist");
     config.SetEditor({});

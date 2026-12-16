@@ -114,6 +114,14 @@ optimizer's **Loss** input, which takes any number of links.
   and the best checkpoint follow it. Accuracy, MAE and RMSE are those of
   the first loss, the loss node added first.
 - **Run Test** shows the total and each loss with its weight.
+- Once the graph compiles, each loss's Properties card shows its **Weight**
+  and the **Prediction** it reads (the head and its shape a sample); a loss
+  on a paired speech set's part adds its **Reduction** and **Target**. One
+  loss at weight 1 shows the card as before.
+- The [Training Dashboard](../../main-window/training-dashboard.md#a-graph-with-several-losses)
+  shows the total and each loss: a card each, the loss chart's lines
+  (validation dashed), Statistics rows and metrics CSV columns. A resumed
+  run draws each loss's earlier epochs.
 - A loss that becomes NaN or infinite stops the run, and the message names
   that loss.
 - Compile refuses, naming the losses: gradient accumulation above 1, an

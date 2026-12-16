@@ -181,7 +181,9 @@ continued run then writes its own checkpoints and ends on its own best.
   epoch's loss, MAE and RMSE are the uninterrupted run's.
 - A graph with [several losses](losses-and-optimizers.md#several-losses)
   keeps every loss's sums in the checkpoint, so a run resumed inside an
-  epoch ends with the uninterrupted run's total. Its resume names a changed
+  epoch ends with the uninterrupted run's total, and each loss's figures
+  per epoch, which the Training Dashboard draws again beside the total's.
+  Its resume names a changed
   loss ("the loss 'L1' has weight 0.2; the checkpoint's run trained with
   0.1") or a changed count of losses ("this graph has 2 losses; the
   checkpoint's run trained with 1").

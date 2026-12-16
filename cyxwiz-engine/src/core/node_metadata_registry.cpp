@@ -4582,7 +4582,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         cyxwiz::kLossWeightParameter, "float", "1",
         "What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, "
         "with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains "
-        "as before, at another weight it trains and reports weight x loss. A resume refuses a changed weight",
+        "as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and "
+        "each loss's own value (not times its weight). A resume refuses a changed weight",
         {}, "", "Weight"};
     for (auto& [type, metadata] : metadata_)
         if (cyxwiz::IsBuiltInLossNodeType(type)) metadata.parameters.insert(metadata.parameters.begin(), loss_weight);

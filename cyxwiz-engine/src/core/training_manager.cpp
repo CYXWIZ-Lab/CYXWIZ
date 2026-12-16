@@ -24,6 +24,26 @@
 namespace cyxwiz {
 
 namespace {
+
+// The Dashboard's losses of a graph with several (TOFIX251 251.15): each
+// one's label, weight and what it averages over; none with one loss.
+std::vector<TrainingPlotPanel::RunLoss> DashboardLosses(const TrainingConfiguration& config) {
+    std::vector<TrainingPlotPanel::RunLoss> out;
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return out;
+    for (const CompiledLoss& loss : losses) {
+        TrainingPlotPanel::RunLoss shown;
+        shown.label = loss.label;
+        shown.weight = loss.weight;
+        // A padded target is read by each row's length (the loss refuses it
+        // otherwise): the audio's frames, or a text part's tokens.
+        if (loss.target_padded)
+            shown.scope = loss.target_part == "audio" ? training_dashboard::LossScope::RealFrames
+                                                      : training_dashboard::LossScope::RealTokens;
+        out.push_back(std::move(shown));
+    }
+    return out;
+}
 std::optional<ProcessDeviceSelection> CurrentThreadModelDevice() {
     if (const auto* device = Device::GetCurrentDevice()) {
         return ProcessDeviceSelection{device->GetType(), device->GetDeviceId()};
@@ -738,6 +758,7 @@ void TrainingManager::TrainingThreadFunc(
         restored.val_accuracy_history = run.val_accuracy_history;
         restored.val_mae_history = run.val_mae_history;
         restored.val_rmse_history = run.val_rmse_history;
+        restored.loss_histories = run.loss_histories;
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         {
@@ -756,6 +777,7 @@ void TrainingManager::TrainingThreadFunc(
         if (auto panel = plot_panel.lock()) {
             for (const auto& e : epochs_done) {
                 panel->AddEpochLoss(e.epoch, e.train_loss, e.val_loss);
+                panel->AddEpochLossParts(e.epoch, e.train_losses, e.val_losses);
                 if (regression) {
                     panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
                     panel->AddCustomMetric("Train RMSE", e.epoch, e.train_rmse);
@@ -848,6 +870,9 @@ void TrainingManager::TrainingThreadFunc(
                 TrainingTraceStage::UIPlotUpdate, epoch, 0, 0,
                 train_loss, train_acc);
             panel->AddEpochLoss(epoch, static_cast<double>(train_loss), static_cast<double>(val_loss));
+            // Each loss of several (TOFIX251 251.15), its validation when the epoch validated.
+            panel->AddEpochLossParts(epoch, objective_metrics.train_loss_parts,
+                                     val_loss >= 0.0f ? objective_metrics.val_loss_parts : std::vector<float>{});
             if (regression_mode) {
                 panel->ShowAccuracyPlot(false);
                 panel->AddCustomMetric("Train MAE", epoch,
@@ -951,6 +976,7 @@ void TrainingManager::TrainingThreadFunc(
                     exec->GetConfig().log_interval);
                 panel->SetBatchComposition(exec->GetConfig().batch_size,
                                            exec->GetConfig().grad_accum_steps);
+                panel->SetRunLosses(DashboardLosses(exec->GetConfig()));
                 panel->SetGenerationPreviewFolder({});
             }
             // Per-batch callback — keeps the Training Dashboard responsive during
@@ -1015,6 +1041,7 @@ void TrainingManager::TrainingThreadFunc(
                         panel->AddLossPoint(frac_epoch,
                                             static_cast<double>(exec ? point.report_loss : batch_loss),
                                             -1.0);
+                        panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
                         if (!regression_mode) {
                             panel->AddAccuracyPoint(
                                 frac_epoch,

@@ -162,7 +162,7 @@ Some views have choices you can change while you work, such as a chart's
 scale or a panel's view mode. Where the Engine keeps a saved default for
 such a choice, it is on the matching Preferences page: for example the
 Training Dashboard chart options (**Auto scale**, **Follow the latest
-epoch**, **Log loss axis**, **Smooth**) on **Training**, and the Nodes panel's
+epoch**, **Log loss axis**, **Smooth**, **Show each loss**) on **Training**, and the Nodes panel's
 **Grid** or **List** view on **Nodes panel**. A choice that has no entry in
 Preferences has no saved default.
 
