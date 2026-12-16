@@ -34,6 +34,10 @@ void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_i
 // category does. A part the set lacks is refused by Compile when wired.
 inline constexpr const char* kPairedSpeechFieldPins[] = {"text", "speaker", "audio", "durations"};
 bool IsPairedSpeechDataInput(const MLNode& node);
+// The paired speech Data Input upstream of `node` (a Data Loader's source);
+// null when none is. Compile and Properties read it.
+const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,
+                                   const std::vector<NodeLink>& links);
 
 // A pin a parameter-driven sync removed.
 struct RemovedPin {

@@ -226,7 +226,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
         text_lengths[i] = text_length_[rows[i]];
         width = std::max(width, static_cast<size_t>(text_lengths[i]));
     }
-    std::vector<int64_t> text(n * width, 0);
+    std::vector<int64_t> text(n * width, kSpeechTextPadId);
     for (size_t i = 0; i < n; ++i)
         std::copy_n(text_ids_.begin() + text_start_[rows[i]], text_lengths[i], text.begin() + i * width);
 

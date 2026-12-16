@@ -7,6 +7,7 @@
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
+#include "graph_node_factory.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -14,6 +15,7 @@
 #include "rl/engine_terms.h"
 #include "rl_graph_compile.h"
 #include "sequence_conv_section.h"
+#include "sequence_length_readers.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -160,9 +162,13 @@ std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
 
 // A recurrent layer that reads the rows' lengths: the padded rows packed
 // around it (each row runs its own steps; 0 past its length after).
-std::string PackedRecurrentLines(const std::string& call) {
-    return "        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)\n" +
-           call + "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)\n";
+// `lengths` and `steps` name the input's lengths and its steps (a named
+// input's own, TOFIX251 251.13).
+std::string PackedRecurrentLines(const std::string& call, const std::string& lengths = "lengths",
+                                 const std::string& steps = "steps") {
+    return "        x = nn.utils.rnn.pack_padded_sequence(x, " + lengths +
+           ", batch_first=True, enforce_sorted=False)\n" + call +
+           "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=" + steps + ")\n";
 }
 
 // A simple RNN's activation as the frameworks spell it ('tanh' or 'relu');
@@ -479,6 +485,24 @@ private:
     // graph compiler leaves it out of the trained model, so every export
     // leaves it out too and both train one model. -1: none.
     int left_out_node_id_ = -1;
+
+    // A graph on a Data Input's named pins (a paired speech Data Input,
+    // TOFIX251 251.13): that Data Input, and the parts the model reads in pin
+    // order (CodeExportOptions::named_inputs, else from one compile here).
+    const MLNode* named_source_ = nullptr;
+    std::vector<ExportNamedInput> named_inputs_;
+    // The part a model node's input reads straight from the Data Input's pin,
+    // or null.
+    const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
+        if (!named_source_ || source.node != named_source_->id || source.pin >= named_source_->outputs.size())
+            return nullptr;
+        for (const auto& input : named_inputs_)
+            if (input.pin_id == named_source_->outputs[source.pin].id) return &input;
+        return nullptr;
+    }
+    // Why `framework` does not write this graph on named pins; empty when it
+    // does (PyTorch, given the parts the model reads).
+    std::optional<std::string> FindNamedPinsRefusal(CodeFramework framework) const;
 };
 
 }  // namespace
@@ -531,15 +555,35 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     // The model the Engine trains: without the activation the loss applies
     // itself (loss_prediction_form.h), which the compiler decides; a caller
     // that compiled the graph already passes it.
-    if (options_.output_activation_left_out_node_id) {
-        left_out_node_id_ = *options_.output_activation_left_out_node_id;
-    } else {
-        left_out_node_id_ = GraphCompiler{}
-                                .Compile(nodes_, links_, /*allow_unloaded_data=*/true,
-                                         GraphCompiler::Purpose::ModelImport)
-                                .output_activation_left_out_node_id;
-    }
+    // At most one compile for what the caller did not give.
+    std::optional<TrainingConfiguration> compile;
+    const auto compiled = [&]() -> const TrainingConfiguration& {
+        if (!compile)
+            compile = GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true,
+                                              GraphCompiler::Purpose::ModelImport);
+        return *compile;
+    };
+    left_out_node_id_ = options_.output_activation_left_out_node_id ? *options_.output_activation_left_out_node_id
+                                                                     : compiled().output_activation_left_out_node_id;
     sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
+    // A paired speech Data Input gives its parts on named pins (TOFIX251
+    // 251.13): PyTorch takes each part the model reads as an argument, from
+    // the caller's compile or from one here.
+    named_source_ = nullptr;
+    named_inputs_.clear();
+    for (const int id : sorted_ids)
+        if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataInput(*node)) {
+            named_source_ = node;
+            break;
+        }
+    if (named_source_ && framework == CodeFramework::PyTorch) {
+        named_inputs_ = options_.named_inputs;
+        if (named_inputs_.empty()) {
+            CodeExportOptions found;
+            AddSequenceLengthsToExport(compiled(), found);
+            named_inputs_ = std::move(found.named_inputs);
+        }
+    }
     modules_.clear();
     ReadSequenceSection();
     switch (framework) {
@@ -550,6 +594,19 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     }
     if (framework == CodeFramework::PyTorch) out.modules = modules_;
     return out;
+}
+
+std::optional<std::string> GraphCodeExporter::FindNamedPinsRefusal(CodeFramework framework) const {
+    if (!named_source_) return std::nullopt;
+    std::string pins;
+    for (const char* pin : ::gui::kPairedSpeechFieldPins) pins += (pins.empty() ? "" : ", ") + std::string(pin);
+    if (framework != CodeFramework::PyTorch)
+        return EffectiveNodeName(*named_source_) + ": code export writes a graph on a Data Input's named pins (" +
+               pins + ") for PyTorch only yet; export PyTorch or train it in Studio";
+    if (named_inputs_.empty())
+        return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
+               ") that the model reads; wire a part to a model layer, and compile the graph to see why";
+    return std::nullopt;
 }
 
 // An RL graph: Environment, Policy Head, Value Head, PPO (TOFIX195 S4.3)
@@ -1070,6 +1127,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         return BlockedCodegenConfiguration("PyTorch", *error);
     }
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
+    if (const auto error = FindNamedPinsRefusal(CodeFramework::PyTorch))
+        return BlockedCodegenConfiguration("PyTorch", *error);
 
     std::string code;
 
@@ -1352,7 +1411,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     std::map<int, int> fusion_embedding_layer;  // Embedding node id -> layer index
     for (const auto& candidate : nodes_) {
-        if (fusion_input_embedding(candidate, 0) && fusion_input_embedding(candidate, 1)) {
+        // Embeddings of two named parts joined are two inputs, not the fusion.
+        if (!named_source_ && fusion_input_embedding(candidate, 0) && fusion_input_embedding(candidate, 1)) {
             fusion_embedding_layer[fusion_input_embedding(candidate, 0)->id] = -1;
             fusion_embedding_layer[fusion_input_embedding(candidate, 1)->id] = -1;
         }
@@ -1367,8 +1427,27 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // inputs keep the chain form.
     // A Split (A19) writes its two outputs as v<id>_0 and v<id>_1, and each
     // reader reads the output its link comes from.
+    // A graph on a Data Input's named pins (TOFIX251 251.13) takes the branch
+    // form: each part is a forward argument, and the node a pin feeds (or the
+    // data step after it, the audio's feature node) reads that argument. The
+    // Data Input and the data steps after its Dataset pin (Data Split, Data
+    // Loader: the run's rows and batches) are not the forward's.
+    const bool named = named_source_ != nullptr;
     ModelGraph graph = ReadModelGraph(sorted_ids);
-    const bool follow_branches = fusion_embedding_layer.empty() && graph.entry_nodes <= 1;
+    const bool follow_branches = named || (fusion_embedding_layer.empty() && graph.entry_nodes <= 1);
+    std::set<int> off_forward;
+    if (named) {
+        off_forward.insert(named_source_->id);
+        for (const int id : graph.order) {
+            bool fed = false, off = true;
+            for (const ModelSource& source : graph.inputs[id]) {
+                if (!source.node) continue;
+                fed = true;
+                off = off && off_forward.count(source.node) && !NamedInputAt(source);
+            }
+            if (fed && off) off_forward.insert(id);
+        }
+    }
     if (!follow_branches) {
         for (const int id : graph.order)
             if (const MLNode* n = FindNodeById(id); n->type == NodeType::Split) {
@@ -1385,7 +1464,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     std::set<int> saved;  // nodes whose output is kept as v<id>
     if (follow_branches) {
         for (const auto& [from, readers] : graph.readers) {
-            if (is_split(from)) continue;  // read through v<id>_<pin>
+            if (is_split(from) || off_forward.count(from)) continue;  // read through v<id>_<pin>, or not the forward's
             bool keep = readers.size() > 1;
             for (const int reader : readers) {
                 if (IsMergeNode(FindNodeById(reader)->type)) keep = true;
@@ -1399,6 +1478,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     int pending_save = 0;  // a node to keep as v<id> before the next line
     // What a reader of `source` reads: a Split's output, a kept output, or x
     const auto read = [&](const ModelSource& source) -> std::string {
+        if (const ExportNamedInput* input = NamedInputAt(source)) return input->name;
         if (is_split(source.node)) return var(source.node) + "_" + std::to_string(source.pin);
         return saved.count(source.node) ? var(source.node) : std::string("x");
     };
@@ -1408,15 +1488,89 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
 
     // Forward pass
-    const bool lengths_argument = options_.lengths_argument && !options_.token_pad_id &&
+    const bool lengths_argument = !named && options_.lengths_argument && !options_.token_pad_id &&
                                   !options_.packed_layer_nodes.empty();
-    code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
+    // A named part's lengths come as an argument beside it unless they are
+    // counted from its pad id (the text's).
+    const auto lengths_given = [](const ExportNamedInput& input) {
+        return !input.pad_id && !input.packed_layer_nodes.empty();
+    };
+    // The named parts as the forward takes them: each in pin order, then the
+    // lengths given beside them.
+    std::string arguments;
+    if (named) {
+        for (const auto& input : named_inputs_) arguments += (arguments.empty() ? "" : ", ") + input.name;
+        for (const auto& input : named_inputs_)
+            if (lengths_given(input)) arguments += ", " + input.name + "_lengths";
+        std::string signature = "    def forward(self";
+        for (const auto& input : named_inputs_) signature += ", " + input.name;
+        for (const auto& input : named_inputs_)
+            if (lengths_given(input)) signature += ", " + input.name + "_lengths=None";
+        code += signature + "):\n";
+        code += "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
+                "(a part after a feature node: its features)\n";
+    } else {
+        code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
+    }
+    // The named part whose lengths layer `id` reads, or null.
+    const auto lengths_input = [&](int id) -> const ExportNamedInput* {
+        for (const auto& input : named_inputs_)
+            if (std::find(input.packed_layer_nodes.begin(), input.packed_layer_nodes.end(), id) !=
+                input.packed_layer_nodes.end())
+                return &input;
+        return nullptr;
+    };
     // Rows padded at the end whose recurrent layers read each row's length
     const auto packed = [&](int id) {
+        if (named) return lengths_input(id) != nullptr;
         return (options_.token_pad_id || lengths_argument) &&
                std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
                    options_.packed_layer_nodes.end();
     };
+    // What layer `id` reads its rows' lengths, the key padding and the steps
+    // from: its named part's own, or the one input's.
+    const auto lengths_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + "_lengths" : std::string("lengths");
+    };
+    const auto key_padding_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + "_key_padding" : std::string("key_padding");
+    };
+    const auto steps_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + ".size(1)" : std::string("steps");
+    };
+    const auto reads_with_attention = [this](const std::vector<int>& ids) {
+        bool attention = false;
+        for (const int id : ids)
+            if (const MLNode* n = FindNodeById(id))
+                attention = attention || n->type == NodeType::MultiHeadAttention ||
+                            n->type == NodeType::TransformerEncoder;
+        return attention;
+    };
+    // Each named part's lengths, and its key padding for the attention that
+    // reads them: counted from the text's pad id as a token graph counts
+    // them, or given beside the part (None: every step is real).
+    for (const auto& input : named_inputs_) {
+        if (input.packed_layer_nodes.empty()) continue;
+        const std::string& part = input.name;
+        if (input.pad_id) {
+            const std::string pad = std::to_string(*input.pad_id);
+            code += "        # Each " + part + " row's real tokens: padded at the end with " + pad +
+                    " (the Engine reads the same lengths)\n";
+            code += "        " + part + "_lengths = (" + part + " != " + pad + ").sum(dim=1).clamp(min=1).cpu()\n";
+        } else {
+            code += "        # Each " + part + " row's own steps: padded at the end to the batch's longest, and the "
+                    "batch carries each row's length (the Engine reads the same lengths); None: every step is real\n";
+            code += "        " + part + "_lengths = torch.full((" + part + ".size(0),), " + part +
+                    ".size(1), dtype=torch.long) if " + part + "_lengths is None else " + part + "_lengths.cpu()\n";
+        }
+        if (reads_with_attention(input.packed_layer_nodes))
+            code += "        " + part + "_key_padding = torch.arange(" + part + ".size(1), device=" + part +
+                    ".device)[None, :] >= " + part + "_lengths.to(" + part +
+                    ".device)[:, None]  # True: a pad key, no attention\n";
+    }
     if (lengths_argument) {
         code += "        # Each row's own steps: the rows are padded at the end to the batch's longest, and the batch "
                 "carries each row's length (the Engine reads the same lengths); None: every step is real\n";
@@ -1424,7 +1578,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else "
                 "lengths.cpu()\n";
     }
-    if (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty())) {
+    if (!named && (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty()))) {
         if (!lengths_argument) {
             const std::string pad = std::to_string(*options_.token_pad_id);
             code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
@@ -1433,12 +1587,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     ").sum(dim=1).clamp(min=1).cpu()\n";
             code += "        steps = x.size(1)\n";
         }
-        bool attention = false;
-        for (const int id : options_.packed_layer_nodes)
-            if (const MLNode* n = FindNodeById(id))
-                attention = attention || n->type == NodeType::MultiHeadAttention ||
-                            n->type == NodeType::TransformerEncoder;
-        if (attention)
+        if (reads_with_attention(options_.packed_layer_nodes))
             code += "        key_padding = torch.arange(steps, device=x.device)[None, :] >= "
                     "lengths.to(x.device)[:, None]  # True: a pad key, no attention\n";
     }
@@ -1449,6 +1598,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         if (!node) continue;
 
         if (follow_branches && graph.position.count(node->id)) {
+            if (off_forward.count(node->id)) continue;
             if (pending_save) {
                 code += "        " + var(pending_save) + " = x\n";
                 pending_save = 0;
@@ -1473,7 +1623,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 continue;
             }
             const ModelSource from = first_source(*node);
-            if (from.node && (is_split(from.node) || (from.node != current && saved.count(from.node))))
+            if (from.node && (NamedInputAt(from) || is_split(from.node) ||
+                              (from.node != current && saved.count(from.node))))
                 code += "        x = " + read(from) + "\n";
             if (node->type == NodeType::Split) {
                 // Output 1 = the first split_size entries along dim, Output 2 =
@@ -1542,7 +1693,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                         ", -1)  # the rows are channel-major: [batch, channels, steps]\n";
             else
                 code += "        x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them\n";
-            if (packed(node->id)) code += "        conv_lengths = lengths  # each row's own steps\n";
+            if (packed(node->id)) code += "        conv_lengths = " + lengths_of(node->id) + "  # each row's own steps\n";
         }
         if (IsSequenceSectionWindow(node->type)) {
             code += SequenceWindowLines(*node, "self.layer" + std::to_string(layer_idx++) + "(x)", packed(node->id));
@@ -1618,7 +1769,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             // ===== Transformer Layers =====
             case NodeType::TransformerEncoder:
                 code += "        x = self.layer" + std::to_string(layer_idx++) +
-                        (packed(node->id) ? "(x, src_key_padding_mask=key_padding)\n" : "(x)\n");
+                        (packed(node->id) ? "(x, src_key_padding_mask=" + key_padding_of(node->id) + ")\n"
+                                          : std::string("(x)\n"));
                 break;
 
             case NodeType::CyxTransformerDecoder:
@@ -1637,7 +1789,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
                                                                                    : "        x, h_n = ") +
                                          "self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += packed(node->id) ? PackedRecurrentLines(call) : call;
+                code += packed(node->id) ? PackedRecurrentLines(call, lengths_of(node->id), steps_of(node->id)) : call;
                 code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
             }
@@ -1659,9 +1811,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             // ===== Attention =====
             case NodeType::MultiHeadAttention:
                 code += "        x, _ = self.layer" + std::to_string(layer_idx++) +
-                        (packed(node->id) ? "(x, x, x, key_padding_mask=key_padding)  # self-attention, pad keys "
-                                            "hidden\n"
-                                          : "(x, x, x)  # self-attention\n");
+                        (packed(node->id) ? "(x, x, x, key_padding_mask=" + key_padding_of(node->id) +
+                                                ")  # self-attention, pad keys hidden\n"
+                                          : std::string("(x, x, x)  # self-attention\n"));
                 break;
 
             // ===== Signal / Control Nodes =====
@@ -1739,7 +1891,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (!NodeTypeToPythonLayer(*node).empty()) {
                     code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
                 } else if (LayoutRead(*node) == InputLayout::Sequence) {  // [batch, length, features]: over time
-                    code += SequencePoolLines(*node, packed(node->id));
+                    code += SequencePoolLines(*node, packed(node->id), lengths_of(node->id));
                 } else if (GivesMeanAndStd(node->type, node->parameters) && ReadsFeatureMap(*node)) {
                     if (unwritten_layer.empty())
                         unwritten_layer = EffectiveNodeName(*node) +
@@ -1800,9 +1952,12 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "    # TODO: Add your training data here\n";
     code += "    # Example training loop:\n";
     code += "    # for epoch in range(num_epochs):\n";
-    code += "    #     for batch_idx, (data, target) in enumerate(train_loader):\n";
+    // Each batch: the forward's arguments (data, or the named parts in pin
+    // order and the lengths given beside them), then the target.
+    const std::string batch = named ? arguments : std::string("data");
+    code += "    #     for batch_idx, (" + batch + ", target) in enumerate(train_loader):\n";
     code += "    #         optimizer.zero_grad()\n";
-    code += "    #         output = model(data)\n";
+    code += "    #         output = model(" + batch + ")\n";
     code += "    #         loss = criterion(" + criterion.arguments + ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
@@ -2028,6 +2183,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     if (IsRLGraph(sorted_ids)) {
         return "# RL graphs generate Stable-Baselines3 (PyTorch) code.\n\n" + GenerateRLCode(sorted_ids);
     }
+    if (const auto error = FindNamedPinsRefusal(CodeFramework::TensorFlow)) {
+        return BlockedCodegenConfiguration("TensorFlow", *error);
+    }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
@@ -2180,6 +2338,9 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     if (IsRLGraph(sorted_ids)) {
         return "# RL graphs generate Stable-Baselines3 (PyTorch) code.\n\n" + GenerateRLCode(sorted_ids);
     }
+    if (const auto error = FindNamedPinsRefusal(CodeFramework::Keras)) {
+        return BlockedCodegenConfiguration("Keras", *error);
+    }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("Keras", *error);
     }
@@ -2282,6 +2443,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     // Check if this is an RL graph
     if (IsRLGraph(sorted_ids)) {
         return GenerateRLCode(sorted_ids);
+    }
+    if (const auto error = FindNamedPinsRefusal(CodeFramework::PyCyxWiz)) {
+        return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);

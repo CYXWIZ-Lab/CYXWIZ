@@ -2995,9 +2995,10 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
 // A paired speech Data Input (a table file of recordings with their text): its
 // columns, durations and case, set in the Data Input dialog; no label column
 // and no classes. In Align mode the durations say, in Compile's words, that
-// this build has no aligner (the durations pin cannot be wired).
+// this build has no aligner, when the durations pin is wired (Compile
+// refuses it); unwired, they say what the pin will give.
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
-                                          const DatasetTruthFact* fact) {
+                                          const DatasetTruthFact* fact, const NodeTruthContext& context) {
     namespace view = cyxwiz::audio_input_view;
     const view::PairedSpeechSettings settings = view::ReadPairedSpeechSettings(node.parameters);
     const auto add = [&](const char* label, const char* key, std::string value, std::string message,
@@ -3024,10 +3025,21 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
     column("Text column", "audio_text_col", settings.text_column, "found by its name");
     column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
     column("Group column", "audio_group_col", settings.group_column, "none");
-    if (settings.durations == cyxwiz::AudioDurationsMode::Align)
+    // Until the aligner exists only a wired durations pin is refused.
+    bool durations_wired = false;
+    for (const auto& pin : node.outputs) {
+        if (pin.name != cyxwiz::kSpeechDurationsField || !context.links) continue;
+        durations_wired = std::any_of(context.links->begin(), context.links->end(),
+                                      [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
+    }
+    if (settings.durations == cyxwiz::AudioDurationsMode::Align && durations_wired)
         add("Durations", "audio_durations", "align in the Engine",
             std::string(cyxwiz::kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in this mode.",
             TruthStatus::Unsupported);
+    else if (settings.durations == cyxwiz::AudioDurationsMode::Align)
+        add("Durations", "audio_durations", "align in the Engine",
+            "The durations pin gives each character's Mel frames from the aligner while training. It is not wired; "
+            "wired, Compile refuses it until the aligner exists.");
     else
         add("Durations", "audio_durations",
             "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
@@ -3040,7 +3052,7 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
     NodeTruthReport report;
 
     if (node.type == NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters)) {
-        AddPairedSpeechDataInputTruth(report, node, FindDatasetFact(node, context));
+        AddPairedSpeechDataInputTruth(report, node, FindDatasetFact(node, context), context);
     } else if (node.type == NodeType::DataInput &&
         cyxwiz::ReadSequenceTaggingContract(node).is_sequence) {
         const DatasetTruthFact* fact = FindDatasetFact(node, context);

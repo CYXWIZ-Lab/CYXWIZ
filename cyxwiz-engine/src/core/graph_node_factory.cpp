@@ -4,6 +4,7 @@
 
 #include "graph_node_factory.h"
 
+#include "graph_topology_utils.h"
 #include "node_metadata_registry.h"
 #include "sql_step_contract.h"
 #include "extension_node_registry.h"
@@ -1563,14 +1564,16 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 namespace {
 
 // The paired speech parts' pins, after Dataset. Each hover states the part's
-// contract, as the dialog's Output pins card does.
+// contract, as the dialog's Output pins card does; where the durations come
+// from depends on the Durations setting, so the canvas hover adds it
+// (audio_input_view::CanvasPinLabels).
 void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
     static constexpr const char* kDescriptions[] = {
         "The transcript's character ids, Int64 [batch, tokens], 0 after each row's text, with each row's length",
         "The speaker's number in the Train rows' map, Int64 [batch]",
         "The recording's features from the feature node, Float32 [batch, frames, bins], 0 after each row's "
         "frames, with each row's frames",
-        "Mel frames per character, Int32 [batch, tokens], from the durations column",
+        "Mel frames per character, Int32 [batch, tokens], from the durations column or, in Align mode, the aligner",
     };
     static_assert(std::size(kDescriptions) == std::size(kPairedSpeechFieldPins));
     for (size_t i = 0; i < std::size(kPairedSpeechFieldPins); ++i) {
@@ -1595,6 +1598,14 @@ bool IsPairedSpeechDataInput(const MLNode& node) {
     if (node.type != NodeType::DataInput) return false;
     const auto category = node.parameters.find("file_category");
     return category != node.parameters.end() && category->second == "paired_speech";
+}
+
+const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,
+                                   const std::vector<NodeLink>& links) {
+    const auto ancestors = cyxwiz::CollectAncestorNodeIds(node.id, links);
+    for (const auto& candidate : nodes)
+        if (ancestors.count(candidate.id) > 0 && IsPairedSpeechDataInput(candidate)) return &candidate;
+    return nullptr;
 }
 
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id) {

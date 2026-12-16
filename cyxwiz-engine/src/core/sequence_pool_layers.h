@@ -30,6 +30,7 @@
 #include "audio_features.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
+#include "paired_speech_text.h"
 #include "sequence_conv_section.h"
 #include "spatial_layer_shapes.h"
 
@@ -258,10 +259,26 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
 }
 
 // Whether a sequence reaches each layer: batch-first, or time-first inside
-// the Conv1D section (its windows keep the steps, so the lengths pass).
+// the Conv1D section (its windows keep the steps, so the lengths pass). A
+// source with named parts (TOFIX251 251.13): one walk per part the model
+// reads, from that part's pin only. The audio part's features are steps from
+// the pin; any other part's only after a layer that starts them, and a layer
+// that gives one vector per row (an Embedding of the speaker's one id, [D])
+// gives none, so a pool on the speaker's branch pools no steps.
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
-    return WalkLayerInputs(config, InputIsSequenceSteps(config),
-                           [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); });
+    const auto gives = [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); };
+    if (!config.HasFields()) return WalkLayerInputs(config, InputIsSequenceSteps(config), gives);
+    const auto gives_in_part = [&](size_t i, bool steps) {
+        return gives(i, steps) && config.layers[i].output_shape.size() != 1;
+    };
+    std::vector<bool> on_steps(config.layers.size(), false);
+    for (const CompiledFieldPin& field : config.fields) {
+        if (field.role != FieldRole::Input || field.pin_id < 0) continue;
+        const bool frames = field.name == kSpeechAudioField && InputIsSequenceSteps(config);
+        const auto part = WalkLayerInputs(config, frames, gives_in_part, field.pin_id);
+        for (size_t i = 0; i < on_steps.size(); ++i) on_steps[i] = on_steps[i] || part[i];
+    }
+    return on_steps;
 }
 
 // Layer `index` is a Global Avg / Max Pool that pools a batch-first sequence

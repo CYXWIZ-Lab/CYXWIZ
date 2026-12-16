@@ -15,12 +15,6 @@
 
 namespace cyxwiz {
 
-// The batch fields of a paired speech set, in this order (Batch::fields).
-inline constexpr const char* kSpeechTextField = "text";
-inline constexpr const char* kSpeechSpeakerField = "speaker";
-inline constexpr const char* kSpeechDurationsField = "durations";
-inline constexpr const char* kSpeechAudioField = "audio";
-
 /**
  * SpeechBatcher: the batcher of a paired speech Data Input (TOFIX251 251.12):
  * recordings with their transcripts, each row's parts as named fields of one

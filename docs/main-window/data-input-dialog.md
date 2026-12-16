@@ -134,12 +134,17 @@ text spoken in it. The Source tab shows, in order: **Reading the file**
 columns), **Durations** (**Align in the Engine** or **From a column**),
 **Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
 **Mel targets** with **Sample rate**, and after Apply **Checked**,
-**Speakers** and, with a Data Split after the input, **Parts**. **First
-rows** ends it. A file shaped as LJSpeech's `metadata.csv` gets a line
-naming it and **Use these settings**. While Apply reads the rows, **Stop**
-ends it. Every field's hover gives its meaning. This build loads and
-checks paired speech, and a graph on the node's pins compiles, but it
-cannot train or test one yet; the dialog and Train say so. See [Load recordings with their
+**Speakers**, **Output pins** and, with a Data Split after the input,
+**Parts**. **First rows** ends it. **Output pins** lists the node's four
+pins after Dataset, on its right edge, with their types: *text · Int64
+[batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
+[batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
+from the aligner while training (greyed: this build has no aligner) or
+from the column; before Apply it follows **Mel targets**. A file shaped as
+LJSpeech's `metadata.csv` gets a line naming it and **Use these
+settings**. While Apply reads the rows, **Stop** ends it. Every field's
+hover gives its meaning. A graph on the node's pins compiles, trains and
+runs Run Test. See [Load recordings with their
 text](../user-guide/training/speech-data.md).
 
 ### Class names of an image folder

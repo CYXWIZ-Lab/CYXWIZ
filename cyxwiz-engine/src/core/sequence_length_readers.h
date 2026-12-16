@@ -37,6 +37,7 @@
 #include "code_export.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
+#include "paired_speech_text.h"
 #include "sequence_pool_layers.h"
 
 #include <cyxwiz/sequence_lengths.h>
@@ -291,10 +292,31 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // lengths (CodeExportOptions::token_pad_id / packed_layer_nodes): the Text
 // Tokenizer's pad id, or the token sequences' word pad id. Whole audio clips
 // carry their lengths with the batch: the forward takes them
-// (CodeExportOptions::lengths_argument).
+// (CodeExportOptions::lengths_argument). A source with named parts (TOFIX251
+// 251.13): each part bound as an input is one argument, with the layers that
+// read its own lengths (LayersSequenceLengthsInput); the text's are counted
+// from its pad id, every other part's are given beside it.
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
-    const auto reads = LayersReadingSequenceLengths(config);
     options.packed_layer_nodes.clear();
+    options.named_inputs.clear();
+    if (config.HasFields()) {
+        options.token_pad_id.reset();
+        options.lengths_argument = false;
+        const auto input = LayersSequenceLengthsInput(config);
+        for (size_t f = 0; f < config.fields.size(); ++f) {
+            const CompiledFieldPin& field = config.fields[f];
+            if (field.role != FieldRole::Input || field.pin_id < 0) continue;
+            ExportNamedInput named;
+            named.name = field.name;
+            named.pin_id = field.pin_id;
+            for (size_t i = 0; i < input.size(); ++i)
+                if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
+            if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;
+            options.named_inputs.push_back(std::move(named));
+        }
+        return;
+    }
+    const auto reads = LayersReadingSequenceLengths(config);
     for (size_t i = 0; i < reads.size(); ++i)
         if (reads[i]) options.packed_layer_nodes.push_back(config.layers[i].node_id);
     options.token_pad_id = SequenceLengthsPadId(config);
