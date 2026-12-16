@@ -968,6 +968,7 @@ void TrainingExecutor::Train(
     // checkpoint too (below).
     std::vector<FittedStep> source_steps;
     bool from_checkpoint = false;
+    bool checkpoint_before_fitted_steps = false;  // a format 1.0 checkpoint keeps none
     if (active_train_ibatcher) {
         try {
             const std::vector<FittedStep> no_steps;
@@ -994,7 +995,10 @@ void TrainingExecutor::Train(
                     return;
                 }
                 // Legacy checkpoints have no fitted steps or immutable manifest.
-                if (checkpoint->Summary().format == 1) checkpoint.reset();
+                if (checkpoint->Summary().format == 1) {
+                    checkpoint_before_fitted_steps = true;
+                    checkpoint.reset();
+                }
             }
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test
@@ -1034,6 +1038,9 @@ void TrainingExecutor::Train(
         if (from_checkpoint) {
             if (const FittedStep* kept = FindFittedStep(source_steps, kNormalizeTrainingStatistics))
                 measured = RestoreNormalization(*kept, config_.preprocessing, &error);
+            else if (checkpoint_before_fitted_steps)
+                error = "the checkpoint was saved before the Engine kept Normalize's values measured from the "
+                        "training rows with it: train from the start";
             else
                 error = "the checkpoint keeps no Normalize values measured from the training rows (it trained on "
                         "other values): train from the start";
