@@ -166,8 +166,8 @@ signed so its largest weight is positive.
   **Matrix** input. The matrix's number columns are the outputs (with
   **prefix**). Its rows weigh the data's columns in order, or as its text
   column names them, for example a matrix exported from this window or
-  another run's loadings. The Matrix table is a parameter, not training
-  rows.
+  another run's loadings. The Matrix table supplies the coefficients.
+  Cancelling a run also stops the read between blocks of coefficients.
 
 The example `examples/cyxgraph/linear_algebra/sensor_calibration.cyxgraph`
 finds a meter's calibration weights from three sensors with Linear Solve

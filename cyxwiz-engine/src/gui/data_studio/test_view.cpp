@@ -230,7 +230,7 @@ void TestView::Render() {
     }
     RenderSource();
     if (source_ == Source::Table) {
-        const TableAnswer* answer = table_job_.Answer(table_key_);
+        const TableAnswer* answer = table_job_.Answer("table");
         if (answer != table_answer_) {
             table_answer_ = answer;
             dirty_ = true;
@@ -331,17 +331,23 @@ void TestView::RenderTableChoices() {
     ImGui::SameLine();
     Pick("##table", table_name_, tables, "Pick a table", 240.0f);
     const auto table = table_name_.empty() ? nullptr : RegisteredTable(table_name_);
+    auto& columns = table_selection_.Select(table_name_, table);
+    const auto update_request = [&] {
+        const auto action = table_selection_.Update();
+        if (action != TestTableSelection::Action::Keep) {
+            table_answer_ = nullptr;
+            table_job_.Reset();  // retire the old answer and ignore late completion
+            dirty_ = true;
+        }
+        return action;
+    };
     if (!table) {
+        update_request();
         Wrapped(t.text_dim, tables.empty() ? "No table is loaded. Bring one in (a Data Input), or run a step that makes one."
                                            : "Pick a table with a true column and a predicted column, and scores for the "
                                              "curves: a model scored in a script, an imported CSV, a node's result.");
         return;
     }
-    if (columns_for_ != table_name_) {
-        columns_for_ = table_name_;
-        columns_ = GuessPredictionColumns(*table);
-    }
-    columns_.dataset = table_name_;
     std::vector<std::string> names, numbers;
     for (const auto& field : table->schema()->fields()) {
         names.push_back(field->name());
@@ -351,54 +357,47 @@ void TestView::RenderTableChoices() {
     }
     ui::FlowRow row;
     static const char* const kKinds[] = {"Classes", "Numbers"};
-    int kind = columns_.numbers ? 1 : 0;
+    int kind = columns.numbers ? 1 : 0;
     row.Next(ImGui::CalcTextSize("Classes Numbers").x + 40.0f);
     if (ui::SegmentedControl("##kind", kKinds, 2, &kind)) {
-        columns_.numbers = kind == 1;
-        if (columns_.numbers) columns_.scores.clear();
+        columns.numbers = kind == 1;
+        if (columns.numbers) columns.scores.clear();
+        columns.positive.clear();
     }
     row.Next(ImGui::CalcTextSize("True").x + 200.0f);
     Label("True");
-    Pick("##truth", columns_.truth, names, "pick", 180.0f);
+    if (Pick("##truth", columns.truth, names, "pick", 180.0f)) columns.positive.clear();
     row.Next(ImGui::CalcTextSize("Predicted").x + 200.0f);
     Label("Predicted");
-    Pick("##predicted", columns_.predicted, names, "pick", 180.0f);
-    if (!columns_.numbers) {
+    if (Pick("##predicted", columns.predicted, names, "pick", 180.0f)) columns.positive.clear();
+    if (!columns.numbers) {
         // Scores: none, one per class (score_<class>), or one column (two classes).
         std::vector<std::string> per_class;
         for (const auto& name : names)
             if (name.rfind("score_", 0) == 0) per_class.push_back(name);
-        std::string scores = columns_.scores.empty() ? std::string() : columns_.scores.size() == 1 ? columns_.scores[0]
+        std::string scores = columns.scores.empty() ? std::string() : columns.scores.size() == 1 ? columns.scores[0]
                                                                                                     : "score_ (one per class)";
         std::vector<std::string> options;
         if (per_class.size() >= 2) options.push_back("score_ (one per class)");
         for (const auto& name : numbers)
-            if (name != columns_.truth && name != columns_.predicted) options.push_back(name);
+            if (name != columns.truth && name != columns.predicted) options.push_back(name);
         row.Next(ImGui::CalcTextSize("Scores").x + 220.0f);
         Label("Scores");
         if (Pick("##scores", scores, options, "none (no curves)", 200.0f)) {
-            columns_.positive.clear();
-            if (scores.empty()) columns_.scores.clear();
-            else if (scores == "score_ (one per class)") columns_.scores = per_class;
-            else columns_.scores = {scores};
+            columns.positive.clear();
+            if (scores.empty()) columns.scores.clear();
+            else if (scores == "score_ (one per class)") columns.scores = per_class;
+            else columns.scores = {scores};
         }
     }
 
-    const std::string key = table_name_ + "#" + std::to_string(reinterpret_cast<uintptr_t>(table.get())) + "|" + columns_.truth +
-                            "|" + columns_.predicted + "|" + (columns_.numbers ? "n" : "c") + "|" + columns_.positive + "|" +
-                            [&] {
-                                std::string s;
-                                for (const auto& c : columns_.scores) s += c + ",";
-                                return s;
-                            }();
-    if (columns_.truth.empty() || columns_.predicted.empty()) {
+    const auto action = update_request();
+    if (columns.truth.empty() || columns.predicted.empty()) {
         Wrapped(t.text_dim, "Pick the true column and the predicted column.");
         return;
     }
-    if (key != table_key_) {
-        table_key_ = key;
-        const PredictionColumns columns = columns_;
-        table_job_.Ask("Reading a table as a test", key, [table, columns](LambdaTask&) {
+    if (action == TestTableSelection::Action::Read) {
+        table_job_.Ask("Reading a table as a test", "table", [table, columns](LambdaTask&) {
             TableAnswer a;
             if (!MetricsFromColumns(*table, columns, a.metrics, a.left_out, a.error) && a.error.empty())
                 a.error = "the columns cannot be read as a test";
@@ -409,14 +408,14 @@ void TestView::RenderTableChoices() {
         ImGui::TextColored(t.text_dim, ICON_FA_SPINNER " Reading the table...");
     } else if (!table_job_.Error().empty()) {
         Wrapped(t.error, table_job_.Error());
-    } else if (const TableAnswer* a = table_job_.Answer(table_key_)) {
+    } else if (const TableAnswer* a = table_job_.Answer("table")) {
         const auto& m = a->metrics;
         // One score for two classes: whose score it is.
-        if (columns_.scores.size() == 1 && m.per_class_metrics.size() == 2) {
+        if (columns.scores.size() == 1 && m.per_class_metrics.size() == 2) {
             std::vector<std::string> classes = {test_report::ClassName(m, 0), test_report::ClassName(m, 1)};
-            std::string of = columns_.positive.empty() ? classes[1] : columns_.positive;
+            std::string of = columns.positive.empty() ? classes[1] : columns.positive;
             Label("The score is the chance of");
-            if (Pick("##score_of", of, classes, nullptr, 160.0f)) columns_.positive = of;
+            if (Pick("##score_of", of, classes, nullptr, 160.0f)) columns.positive = of;
         }
         if (a->left_out > 0)
             Wrapped(t.text_dim, FormatCompiledCount(a->left_out) + " rows without a true or predicted value (or score) are left out.");

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -307,12 +308,13 @@ arrow::Status WhiteningOperator::Fit(const NumberColumns& train, const std::vect
         return arrow::Status::OK();
     }
     // ZCA: V diag(scale) V^T, on the device.
-    LinearMatrix scaled = vt;  // diag(scale) V^T
-    for (size_t c = 0; c < scaled.size(); ++c)
-        for (double& v : scaled[c]) v *= scale[c];
-    const MatrixResult w = LinearAlgebra::Multiply(LinearAlgebra::Transpose(vt).matrix, scaled);
+    const MatrixResult directions = LinearAlgebra::Transpose(vt);
+    if (!directions.success) return arrow::Status::ExecutionError("Whitening: " + directions.error_message);
+    for (size_t c = 0; c < vt.size(); ++c)
+        for (double& v : vt[c]) v *= scale[c];
+    MatrixResult w = LinearAlgebra::Multiply(directions.matrix, vt);
     if (!w.success) return arrow::Status::ExecutionError("Whitening: " + w.error_message);
-    map.w = w.matrix;
+    map.w = std::move(w.matrix);
     for (const auto& f : features) map.outputs.push_back(f + "_white");
     return arrow::Status::OK();
 }
@@ -467,7 +469,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearProjectionOperator::Apply(con
     std::vector<std::string> checked;
     ARROW_RETURN_NOT_OK(ResolveNumberFeatures(matrix_, outputs, "", GetName(), checked));
     FeatureRows m;
-    ARROW_RETURN_NOT_OK(ReadFeatureRows(matrix_, outputs, GetName(), false, m));
+    ARROW_RETURN_NOT_OK(ReadFeatureRows(matrix_, outputs, GetName(), false, m, GetCancellationQuery()));
     if (m.rows.size() != static_cast<size_t>(m.total)) return arrow::Status::Invalid("LinearProjection: the matrix has a missing value");
     std::vector<std::string> features;
     if (!names.empty()) {
@@ -482,7 +484,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearProjectionOperator::Apply(con
     map.inputs = features;
     map.shift.assign(features.size(), 0.0);
     map.divisor.assign(features.size(), 1.0);
-    map.w = m.data;
+    map.w = std::move(m.data);
     for (const auto& o : outputs) map.outputs.push_back(prefix_ + o);
     NumberColumns rows;
     ARROW_RETURN_NOT_OK(ReadNumberColumns(input, features, GetName(), rows, GetCancellationQuery()));

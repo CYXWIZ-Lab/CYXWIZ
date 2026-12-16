@@ -13,33 +13,52 @@ arrow::Status ReadFeatureRows(const std::shared_ptr<arrow::Table>& table, const 
     if (!table) return arrow::Status::Invalid(op_name + ": input table is null");
     out.total = table->num_rows();
     const size_t d = names.size();
-    // Each feature as one float64 array (a cast keeps nulls; NaN counts as missing below).
-    std::vector<std::shared_ptr<arrow::DoubleArray>> columns;
+    // Align the selected columns at Arrow chunk boundaries and cap the
+    // temporary cast buffers. Existing doubles are read as slices.
+    std::vector<int> indices;
+    indices.reserve(d);
     for (const auto& name : names) {
-        auto column = table->GetColumnByName(name);
-        if (!column) return arrow::Status::KeyError(op_name + ": feature column '" + name + "' not found");
-        ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(arrow::Datum(column), arrow::float64()));
-        const auto& chunks = cast.chunked_array()->chunks();
-        std::shared_ptr<arrow::Array> joined;
-        if (chunks.empty()) {
-            ARROW_ASSIGN_OR_RAISE(joined, arrow::MakeArrayOfNull(arrow::float64(), 0));
-        } else {
-            ARROW_ASSIGN_OR_RAISE(joined, arrow::Concatenate(chunks));
-        }
-        if (joined->length() != out.total) return arrow::Status::Invalid(op_name + ": feature '" + name + "' has a different row count");
-        columns.push_back(std::static_pointer_cast<arrow::DoubleArray>(joined));
+        const int index = table->schema()->GetFieldIndex(name);
+        if (index < 0) return arrow::Status::KeyError(op_name + ": feature column '" + name + "' not found");
+        if (table->column(index)->length() != out.total)
+            return arrow::Status::Invalid(op_name + ": feature '" + name + "' has a different row count");
+        indices.push_back(index);
     }
-    for (int64_t r = 0; r < out.total; ++r) {
-        if ((r & 4095) == 0 && cancelled && cancelled()) return arrow::Status::Cancelled(op_name + ": cancelled while reading features");
-        std::vector<double> row(d);
-        bool complete = true;
-        for (size_t j = 0; j < d && complete; ++j) {
-            complete = columns[j]->IsValid(r) && std::isfinite(columns[j]->Value(r));
-            if (complete) row[j] = columns[j]->Value(r);
+    ARROW_ASSIGN_OR_RAISE(auto selected, table->SelectColumns(indices));
+    arrow::TableBatchReader reader(selected);
+    reader.set_chunksize(4096);
+    std::vector<std::shared_ptr<arrow::DoubleArray>> columns;
+    columns.reserve(d);
+    std::vector<double> features;
+    int64_t offset = 0;
+    while (offset < out.total) {
+        if (cancelled && cancelled()) return arrow::Status::Cancelled(op_name + ": cancelled while reading features");
+        std::shared_ptr<arrow::RecordBatch> batch;
+        ARROW_RETURN_NOT_OK(reader.ReadNext(&batch));
+        if (!batch) return arrow::Status::Invalid(op_name + ": incomplete feature columns");
+        columns.clear();
+        for (const auto& column : batch->columns()) {
+            if (column->type_id() == arrow::Type::DOUBLE) {
+                columns.push_back(std::static_pointer_cast<arrow::DoubleArray>(column));
+            } else {
+                ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(*column, arrow::float64()));
+                columns.push_back(std::static_pointer_cast<arrow::DoubleArray>(cast));
+            }
         }
-        if (!complete) continue;
-        out.data.push_back(std::move(row));
-        out.rows.push_back(r);
+        for (int64_t r = 0; r < batch->num_rows(); ++r) {
+            features.clear();
+            features.reserve(d);
+            for (const auto& column : columns) {
+                if (column->IsNull(r)) break;
+                const double value = column->Value(r);
+                if (!std::isfinite(value)) break;
+                features.push_back(value);
+            }
+            if (features.size() != d) continue;
+            out.data.push_back(std::move(features));
+            out.rows.push_back(offset + r);
+        }
+        offset += batch->num_rows();
     }
     if (!standardise || out.data.empty()) return arrow::Status::OK();
     const double n = static_cast<double>(out.data.size());

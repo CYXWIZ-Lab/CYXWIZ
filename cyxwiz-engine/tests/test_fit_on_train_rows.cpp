@@ -435,6 +435,15 @@ void CheckSolveAndProjection() {
     LinearProjectionOperator alone;
     std::string error;
     Check(alone.Configure({}, error) && !alone.Apply(Table()).ok(), "Linear Projection without a Matrix is refused");
+
+    // The coefficient read must observe cancellation before shape validation.
+    alone.SetSecondTable(Table()->SelectColumns({0}).ValueOrDie());
+    const auto mismatch = alone.Apply(Table());
+    Check(!mismatch.ok() && mismatch.status().IsInvalid(), "Linear Projection refuses a six-row matrix for two features");
+    PipelineOperatorExecutionContext context;
+    context.cancellation_requested = [] { return true; };
+    alone.SetExecutionContext(context);
+    Check(alone.Apply(Table()).status().IsCancelled(), "Linear Projection can stop while reading the matrix");
     fs::remove_all(dir, ec);
 }
 
