@@ -35,6 +35,7 @@
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
+#include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
@@ -554,6 +555,9 @@ void TrainingExecutor::Train(
     // gets an id of its own: its run folder must not be another run's.
     const std::string training_run_id =
         started_run ? started_run->run_id : CrashRunRecorder::NewTrainingRunId();
+    // Every line this thread logs from here on carries the run (the Logs tab
+    // groups them under it); the device joins once it is bound below.
+    ScopedRuntimeLogRunContext log_run_context(training_run_id);
     auto& training_trace = TrainingTraceCollector::Instance();
     if (!training_trace.ContinueRun(training_run_id)) {
         training_trace.StartRun(training_run_id);
@@ -674,6 +678,7 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
+    log_run_context.SetDevice(execution_context);
     run_plan_ = TrainingRunPlan{};
     run_plan_.execution_device =
         execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);

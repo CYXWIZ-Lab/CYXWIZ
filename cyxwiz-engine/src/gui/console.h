@@ -160,8 +160,7 @@ private:
   bool commands_wrap_ = true;  // Wrap long messages, or one line each.
   // Logs tab (TOFIX159 B3): message line counts per row (width, lines), the
   // columns left out as empty, and the details' Show raw.
-  std::unordered_map<uint64_t, std::pair<float, int>> inspector_row_lines_;
-  std::string inspector_hidden_columns_;
+  bool logs_show_run_columns_ = false;  // Run and Device as columns too (Actions)
   bool inspector_raw_json_ = false;
   std::unordered_map<uint64_t, std::string> block_logs_filters_;  // block -> filter
   std::unordered_map<uint64_t, std::string> open_event_text_;     // row -> its message

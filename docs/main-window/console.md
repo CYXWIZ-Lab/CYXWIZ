@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-16
 related:
   - status-bar.md
   - ../user-guide/scripting/python-console.md
@@ -104,20 +104,47 @@ example `category = "training" and level >= warn`.
 
 ## The list and the details
 
-The list shows **Time**, **Level**, **Category** and **Message**.
-**Source**, **Code**, **Run** and **Device** appear only when a shown row
-has a value for them; the status line says which are hidden. A message
-wraps to two lines in its column and ends with "..." when it goes on.
+The list shows **Time**, **Level**, **Category** and **Message**, one line
+per event. **Source** and **Code** appear when a shown row has a value for
+them (Source only for a logger other than the Engine's own). A cell with
+nothing to say stays blank.
+
+- **Time** is the local time in a fixed-width font; hover it for the UTC
+  time and the date.
+- **Message** is the first line of the event. Pairs written as `key=value`
+  (a training step's `seq_loss=60.4670`) show as a muted key and a
+  highlighted value. A message that goes on ends with "..."; select the
+  row to read all of it.
+- **Identical consecutive lines** fold into one row that ends with how
+  many there were; hover the count for the first and last time.
+- **A run's lines sit under a header.** A line logged from a task's
+  thread carries the task; when a training run starts, the lines its
+  thread logs carry the run and its device as well, and the list puts a
+  header above them: the run id, the executor, the device and
+  the start time. A line from another thread (a task notification) can sit
+  between the run's lines without repeating the header; a line from another
+  run opens that run's header. The header's run is the one in the **Run** and **Device** filters. Tick
+  **Show Run and Device columns** in **Actions** to see the two as columns
+  as well.
 
 Click a row for its details: beside the list when the Console is wide (the
 list keeps its height), under it otherwise. They show:
 
 - the whole message in a field you can select from;
 - a JSON ending formatted (tick **Show raw** for it as written);
-- every field (click a value to copy it);
+- the fields in four groups, **When** (local and UTC time, sequence),
+  **Where** (run, task, device, node, dataset, thread), **What** (level,
+  category, source, event, codes, phase, component and the event's own
+  details) and **Source** (the file, line and function of the logging
+  call); click a value to copy it;
 - **Copy message**, **Copy row** and **Copy as JSON**.
 
 Esc or **Close** closes them.
+
+The status line under the toolbar says what the list shows in one sentence,
+for example "Live · showing all 1,915 events kept". Hover the sentence for
+the counts: events retained against the capacity, evicted, dropped,
+rejected, suppressed and the high-water mark.
 
 ## The Actions menu
 
@@ -129,6 +156,8 @@ Esc or **Close** closes them.
 - **Clear view** hides the rows so far without deleting them; **Show
   retained** brings them back; **Reset filters** clears the search, the
   levels, the field and structured filters and the selection;
+- **Show Run and Device columns**, off by default: the run header and
+  the details carry them;
 - **Open log file** and **Show log file in folder** (`engine_log.txt`).
 
 ## Export the logs

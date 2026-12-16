@@ -5160,6 +5160,7 @@ foreach(hdf5_inspection_test IN ITEMS test_hdf5_inspection_task test_hdf5_inspec
         src/core/hdf5_input_settings.cpp
         src/core/hdf5_table_adapter.cpp
         src/core/async_task_manager.cpp
+        src/core/runtime_log_run_context.cpp
         src/core/training_trace_collector.cpp
         src/core/crash_run_recorder.cpp)
     if(hdf5_inspection_test MATCHES "^test_hdf5_source_load_task")
