@@ -1852,17 +1852,22 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Normalize] = {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
-        "Statistics: same for every channel (one mean and std: tables, audio, images), per bin (audio features: one "
+        "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
+        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
         "batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding "
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
-            {"statistics", "same, per_bin, per_clip, per_channel or imagenet"},
+            {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
+            {"per", "From the training rows: one value, or one pair for each image channel"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
+            "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
+            "rows",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once "
             "did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

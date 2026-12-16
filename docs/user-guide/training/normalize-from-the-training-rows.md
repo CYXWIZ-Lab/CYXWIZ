@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-17
 related:
   - ../../reference/nodes/preprocessing/normalize.md
   - ../data-studio/profile.md
@@ -25,7 +25,7 @@ the validation and test rows never shape them.
 1. Select the **Normalize** node. New Normalize nodes already have
    **Statistics: From the training rows**; on an older graph, pick it.
 2. Choose **Per**:
-   - **One value**: one mean and std over every value (tables, audio and
+   - **One value**: one mean and std over every value (tables and
      images).
    - **Each channel**: one pair for each image channel (R, G, B, or the
      channels after Grayscale or Image Edges). Images only.
@@ -52,8 +52,12 @@ them before training starts (a few seconds per 10,000 images).*
   once), the same figures as Data Studio's Channel statistics. When an
   image step runs on each batch, the run reads the training images as
   validation sees them (no random step) and measures those.
-- **Tables and audio:** every feature value of the training rows or clips,
-  as the batches carry them before Normalize.
+- **Tables:** every feature value of the training rows, as the batches
+  carry them before Normalize.
+- **Audio** is refused: measuring every value would count each clip's
+  padding. Use **Per bin** (measured on the training clips' own frames,
+  after a feature node) or **Per clip**
+  ([Audio](audio.md#scale-the-features)).
 - A Data Split, a Quality node's rejects and unreadable files count as in
   training: only the Train part is measured.
 

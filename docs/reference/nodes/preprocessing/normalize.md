@@ -83,11 +83,12 @@ Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothi
 ```
 
 ```text
-Statistics: same for every channel (one mean and std: tables, audio, images), per bin (audio features: one mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip (audio features: each clip by its own real frames), per channel (one for each image channel, applied each batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding after a clip's own frames is 0 afterwards. Same result in training, validation and test.
+Statistics: from the training rows (tables and images: measured at the start of every run on the Train part only, one value or one per image channel, kept with the model; not for audio), same for every channel (one mean and std: tables, audio, images), per bin (audio features: one mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip (audio features: each clip by its own real frames), per channel (one for each image channel, applied each batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding after a clip's own frames is 0 afterwards. Same result in training, validation and test.
 ```
 
 ## Tips
 
+- Tables and images: From the training rows needs nothing typed and never sees the validation or test rows.
 - Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once did without a node.
 - ImageNet statistics for models pretrained on ImageNet.
 - Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize.
@@ -122,7 +123,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
-| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Every kind of data; *Each channel* for images |
+| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |

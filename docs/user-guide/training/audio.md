@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -233,7 +233,8 @@ after the feature node and choose its **Statistics**:
   the node.
 
 After any of them, the frames after a clip's own stay 0. **Per channel** and
-**ImageNet** are for images and are refused here. Properties shows, under the
+**ImageNet** are for images and are refused here. **From the training rows**
+is refused too: measuring every value would count each clip's padding. Properties shows, under the
 choices, whether the active model has fitted per-bin statistics for this
 node name. Renaming the node or changing the active model refreshes the
 display immediately. **What it does** says what the node computes.

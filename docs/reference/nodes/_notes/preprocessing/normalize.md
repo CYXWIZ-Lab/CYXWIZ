@@ -6,7 +6,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
-| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Every kind of data; *Each channel* for images |
+| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |
