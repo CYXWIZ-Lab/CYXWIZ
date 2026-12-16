@@ -128,20 +128,67 @@ void TestOutput() {
 
 void TestStatus() {
     using namespace cyxwiz::commands;
-    auto status = BuildBlockStatus(false, true, false, 0, 5);
-    Check(status.kind == BlockStatus::Kind::Ok && status.text == "5 rows", "rows");
-    status = BuildBlockStatus(false, true, false, 0, 1);
-    Check(status.text == "1 row", "one row");
-    status = BuildBlockStatus(false, true, false, 0, 0);
-    Check(status.text.empty(), "plain success");
-    status = BuildBlockStatus(false, false, false, 0, 0);
+    auto status = BuildBlockStatus(false, true, false, 0.012, 5);
+    Check(status.kind == BlockStatus::Kind::Ok && status.text == "done \xC2\xB7 5 rows \xC2\xB7 12 ms",
+          "done with rows and duration: " + status.text);
+    status = BuildBlockStatus(false, true, false, -1.0, 1);
+    Check(status.text == "done \xC2\xB7 1 row", "one row, duration not measured");
+    status = BuildBlockStatus(false, true, false, -1.0, 0);
+    Check(status.text == "done", "plain success");
+    status = BuildBlockStatus(false, false, false, 0.001, 0);
     Check(status.kind == BlockStatus::Kind::Error && status.text == "error", "error");
+    status = BuildBlockStatus(false, false, false, 0.001, 0, true);
+    Check(status.kind == BlockStatus::Kind::Error && status.text == "unknown command", "unknown");
     status = BuildBlockStatus(true, true, false, 12.4, 0);
-    Check(status.kind == BlockStatus::Kind::Running && status.text == "Running \xC2\xB7 12 s",
+    Check(status.kind == BlockStatus::Kind::Running && status.text == "running \xC2\xB7 12 s",
           "running");
     status = BuildBlockStatus(false, false, true, 0, 0);
     Check(status.kind == BlockStatus::Kind::Cancelled, "cancelled");
     Check(FormatElapsed(125) == "2 min 05 s" && FormatElapsed(0.84) == "0.8 s", "elapsed");
+    Check(FormatDuration(0.0004) == "<1 ms" && FormatDuration(0.0123) == "12 ms" &&
+              FormatDuration(2.5) == "2.5 s",
+          "duration");
+}
+
+void TestUnknownHint() {
+    using namespace cyxwiz::commands;
+    const auto forms = BuildCommandForms(Sources());
+    auto hint = HintForUnknownCommand(forms, "logs tail");
+    Check(hint.missing == "logs", "the word not known");
+    Check(hint.suggestion == "show logs last <n>" && hint.suggestion_insert == "show logs last " &&
+              hint.help_command == "help show",
+          "a word the forms share picks the first shortest form: " + hint.suggestion);
+    hint = HintForUnknownCommand(forms, "hlep");
+    Check(hint.suggestion == "help" && hint.help_command == "help help", "a misspelling: " + hint.suggestion);
+    hint = HintForUnknownCommand(forms, "device active");
+    Check(hint.suggestion == "show device active", "two shared words beat one: " + hint.suggestion);
+    hint = HintForUnknownCommand(forms, "frobnicate");
+    Check(hint.suggestion.empty() && hint.help_command == "help", "nothing close");
+    Check(IsUnknownCommandLine("Unknown command: logs") && !IsUnknownCommandLine("Usage: show"),
+          "the service's unknown line");
+}
+
+void TestEventTable() {
+    using namespace cyxwiz::commands;
+    cyxwiz::RuntimeLogEvent a;
+    a.source = "cyxwiz";
+    a.run_id = "train-1";
+    cyxwiz::RuntimeLogEvent b;
+    b.source = "cyxwiz";
+    b.primary_error_code = "CW-D-0412";
+    cyxwiz::RuntimeLogEvent c;
+    c.source = "plugin.x";
+    c.run_id = "train-2";
+    auto columns = ColumnsForEvents({&a, &b});
+    Check(columns.run && columns.code && !columns.source, "run and code columns, no source");
+    columns = ColumnsForEvents({&c});
+    Check(columns.source && !columns.code, "a plugin source makes the column");
+    Check(SharedRunId({&a, &b}) == "train-1", "rows without a run do not break the shared run");
+    Check(SharedRunId({&a, &c}).empty(), "two runs share none");
+    Check(SharedRunId({&b}).empty(), "no run at all");
+    Check(FilterWithRun("", "train-1") == "run = \"train-1\"", "run alone");
+    Check(FilterWithRun(" level >= warn ", "train-1") == "(level >= warn) and run = \"train-1\"",
+          "run joined to a filter: " + FilterWithRun(" level >= warn ", "train-1"));
 }
 
 }  // namespace
@@ -151,6 +198,8 @@ int main() {
     TestMatching();
     TestOutput();
     TestStatus();
+    TestUnknownHint();
+    TestEventTable();
     if (failures) {
         std::cerr << failures << " console commands presentation check(s) failed\n";
         return EXIT_FAILURE;

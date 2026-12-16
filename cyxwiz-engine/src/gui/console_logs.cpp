@@ -852,7 +852,7 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
   // details; they are columns only on request (Actions).
   bool any_source = false, any_code = false;
   for (const auto &event : events) {
-    any_source = any_source || (!event.source.empty() && event.source != "cyxwiz");
+    any_source = any_source || !cyxwiz::logs::ShownSource(event).empty();
     any_code = any_code || !event.primary_error_code.empty();
   }
 
@@ -1079,8 +1079,8 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
         break;
       case kSource:
         // The Engine's own logger says nothing; a plugin's or an executor's name does.
-        if (!event.source.empty() && event.source != "cyxwiz")
-          ImGui::TextColored(kMuted, "%s", event.source.c_str());
+        if (const std::string source = cyxwiz::logs::ShownSource(event); !source.empty())
+          ImGui::TextColored(kMuted, "%s", source.c_str());
         break;
       case kCode:
         if (!event.primary_error_code.empty())

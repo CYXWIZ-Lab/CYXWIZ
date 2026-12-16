@@ -133,6 +133,10 @@ std::vector<std::pair<std::string, std::string>> DetailFields(
     const RuntimeLogEvent &event);
 
 // The same fields grouped for the details pane: When (times, sequence),
+// The source worth showing: a logger other than the Engine's own ("cyxwiz")
+// and other than the store's stand-in for none ("unknown"); "" otherwise.
+std::string ShownSource(const RuntimeLogEvent& e);
+
 // Where (run, task, device, thread), What (level, category, source, event,
 // codes, phase, component and the event's own detail pairs) and Source
 // (the logging call's file, line and function). Empty groups are left out.

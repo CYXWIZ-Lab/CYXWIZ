@@ -262,6 +262,20 @@ void TestStatusSentence() {
 
 }  // namespace
 
+void TestShownSource() {
+    cyxwiz::RuntimeLogEvent e;
+    e.source = "cyxwiz";
+    Check(cyxwiz::logs::ShownSource(e).empty(), "the Engine's own logger says nothing");
+    e.source = "unknown";
+    Check(cyxwiz::logs::ShownSource(e).empty(), "the store's stand-in says nothing");
+    e.source = "training_manager";
+    Check(cyxwiz::logs::ShownSource(e) == "training_manager", "another logger shows");
+    e.run_id = "train-1";
+    Check(cyxwiz::logs::RunHeaderText(e).find("training_manager") != std::string::npos, "header names it");
+    e.source = "unknown";
+    Check(cyxwiz::logs::RunHeaderText(e).find("unknown") == std::string::npos, "header skips the stand-in");
+}
+
 int main() {
     TestFormatting();
     TestLevelsAndDevice();
@@ -272,6 +286,7 @@ int main() {
     TestDisplayRows();
     TestDetailGroups();
     TestStatusSentence();
+    TestShownSource();
     if (failures) {
         std::cerr << failures << " runtime log presentation check(s) failed\n";
         return EXIT_FAILURE;

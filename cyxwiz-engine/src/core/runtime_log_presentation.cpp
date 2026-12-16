@@ -192,9 +192,14 @@ std::vector<DisplayRow> BuildDisplayRows(const std::vector<RuntimeLogEvent> &eve
     return rows;
 }
 
+std::string ShownSource(const RuntimeLogEvent& e) {
+    if (e.source.empty() || e.source == "cyxwiz" || e.source == "unknown") return std::string();
+    return e.source;
+}
+
 std::string RunHeaderText(const RuntimeLogEvent &e) {
     std::string text = "Run " + e.run_id;
-    if (!e.source.empty() && e.source != "cyxwiz") text += " \xC2\xB7 " + e.source;
+    if (const std::string source = ShownSource(e); !source.empty()) text += " \xC2\xB7 " + source;
     const std::string device = DeviceLabel(e);
     if (!device.empty()) text += " \xC2\xB7 " + device;
     if (!e.device_name.empty()) text += " \xC2\xB7 " + e.device_name;
@@ -301,7 +306,7 @@ std::vector<DetailGroup> DetailGroups(const RuntimeLogEvent &e) {
     auto &what = group("What");
     add(what, "Level", LevelLabel(e.level));
     add(what, "Category", e.category);
-    add(what, "Source", e.source);
+    add(what, "Source", ShownSource(e));
     add(what, "Event", e.event_name);
     add(what, "Code", e.primary_error_code);
     std::string issues;

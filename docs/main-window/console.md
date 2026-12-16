@@ -193,24 +193,38 @@ example:
 - `show logs last 50`
 - `show logs where category=training and level>=warn`
 
-`help` lists every form. Each match is a row:
+`help` lists every form. Each command is a block:
 
-- the event number, the local time (hover it for the full UTC time), the
-  level and the category in fixed columns;
-- the message in its own column. **Wrap** (the default, top right) wraps a
-  long message inside that column; **One line** keeps each to one line, cut
-  with "...";
-- under it, the event's other fields on one faint line (a code, a run, a
-  backend, a device, its details), when it has any;
+- its first line shows the command, then at the right the outcome (a dot
+  and a word: **done**, **error**, **unknown command**, **running**,
+  **cancelled**), the number of rows, how long the command took and the
+  time it ran;
+- the matches come back as a table: the event number, the local time
+  (hover it for the full UTC time), the level, the category and the
+  message, plus a **Source**, **Code** or **Run** column when any row has
+  one. The newest 25 rows show; a line above the table says how many older
+  rows are folded, with **Show all here** and **Open in Logs**;
+- **Wrap** (the default, top right) wraps a long message inside its
+  column; **One line** keeps each to one line, cut with "..." (hover for
+  the whole message);
 - a message that ends in JSON (a generation sample, a provenance record)
   shows its text and a **Show JSON** link with the size and number of
   entries. The JSON opens formatted, arrays of numbers on one line, in a
   field you can select and copy from;
-- click a message to open it in a field you can select from; right-click
-  for **Copy message** and **Copy row**.
+- click a message to open it in a field you can select from, with the
+  event's other fields (a task, a node, a backend, a device, its details)
+  under it; right-click for **Copy message** and **Copy row**.
 
 **Open in Logs** on the command's line shows the same events in the Logs
-session, with the command's filter in its structured filter.
+session, with the command's filter in its structured filter. When every
+row that names a run names the same one, **Open in Logs with this run**
+narrows that filter to the run.
+
+A command the Engine does not know says so in its own words: `No command
+"logs". Did you mean show logs last <n>? Type help show for the show
+commands.` The suggested form goes to the prompt when you click it; the
+help command runs when you click it. A wrong form of a known command shows
+its usage line instead.
 
 ## Recording Debug
 
