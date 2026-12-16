@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 467 | 327 |
+| Engine tests | 468 | 328 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -489,6 +489,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_example_graphs_compile` | The shipped examples compile: the text classifiers and the image ResNet. | yes |
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
 | `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
+| `test_graph_compiler_paired` | A paired speech Data Input's parts bound at Compile. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |

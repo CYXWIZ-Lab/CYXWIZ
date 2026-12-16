@@ -74,6 +74,14 @@ The fitted parts (the vocabulary, the speaker map, the per-bin statistics)
 are fitted on the Train rows only. A resumed run or a later test hands them
 back through `PrepareFittedSteps`, so it reads the same ids.
 
+Compile binds each field to the paired Data Input's pin of the same name
+(`TrainingConfiguration::fields` and `CompiledGraphPlan::field_pins`, in pin
+order: text, speaker, audio, durations) as an input of the model, the loss's
+target or unwired (`CompileFieldBinding` in `graph_compiler.cpp`). A
+configuration with fields always builds a `GraphExecutableModel`
+(`RunsOnGraphRuntime`), and its plan has no data pin. In this build
+`ResolveRun` refuses it before any batcher: no recipe reads the fields yet.
+
 ## An epoch
 
 A batcher serves one part at a time (`SetPhase`: Train, Validation or
@@ -119,6 +127,7 @@ worker thread. It moves each batch whole, so `fields`, `row_ids`,
 | Audio skips by place and draws by epoch and row | `test_audio_clip_policy` |
 | Each speech field against its rows on their own | `test_speech_batcher` |
 | Every speech batch against Python reading the same file, with and without drop-last | `test_paired_speech_source` |
+| Each pin bound at Compile, and each refusal by its words | `test_graph_compiler_paired` |
 | A resumed run serves the straight run's rows and every field's values | `test_oracle_data` (replay) |
 
 See [The parity oracle](../parity-oracle.md) for how the Python fixtures

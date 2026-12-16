@@ -149,8 +149,6 @@ private:
     std::optional<RoleTransform> targets_;
 };
 
-// The Data Split's settings for the training dataset's audio batcher.
-SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
 // The group column whose rows the entry's split keeps together (its
 // manifest's); empty: none, or not loaded.
 std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
@@ -159,9 +157,9 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
 // lack some); empty when they are the same.
 std::string AudioSplitGroupChange(const std::string& kept, const std::string& now);
 // Why a paired speech entry (recordings with their text, TOFIX251 251.11)
-// cannot be read as labelled clips: every place that takes an audio entry
-// refuses it with this until its batcher exists (251.12). Empty for any other
-// entry.
+// cannot be read as labelled clips: every place that reads an audio entry as
+// clips refuses it with this (its parts leave by the Data Input's pins,
+// 251.13). Empty for any other entry.
 std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry);
 // The audio batcher training reads for `entry` (TrainingManager, Local
 // Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and

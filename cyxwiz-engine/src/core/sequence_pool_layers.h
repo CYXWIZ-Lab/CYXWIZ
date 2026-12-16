@@ -186,7 +186,7 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 template <class After>
 std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after) {
     std::vector<bool> reaching(config.layers.size(), false);
-    if (config.graph_op_node_ids.empty() && config.multi_input_layer_node_ids.empty()) {
+    if (!config.RunsOnGraphRuntime()) {
         bool carried = at_input;
         for (size_t i = 0; i < config.layers.size(); ++i) {
             reaching[i] = carried;

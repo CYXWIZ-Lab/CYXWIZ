@@ -2,6 +2,8 @@
 
 #include "graph_model.h"
 
+#include <cyxwiz/tensor.h>
+
 #include <map>
 #include <optional>
 #include <string>
@@ -34,12 +36,35 @@ struct CompiledGraphEdge {
     int to_pin_id = -1;
 };
 
+// What Compile bound a named part of the batch to (TOFIX251 251.13): a
+// paired speech Data Input gives each part on its own pin (text, speaker,
+// audio, durations; gui::kPairedSpeechFieldPins), and each pin feeds the
+// model (Input), the loss's targets through data steps only (Target), or
+// nothing that trains (Unwired).
+enum class FieldRole { Unwired, Input, Target };
+
+struct CompiledFieldPin {
+    std::string name;  // the part's name, as Batch::fields names it
+    int pin_id = -1;   // the Data Input's output pin; -1: the node has no such pin
+    FieldRole role = FieldRole::Unwired;
+    bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
+    DataType dtype = DataType::Float32;
+
+    bool operator==(const CompiledFieldPin&) const = default;
+};
+
 struct CompiledGraphPlan {
     bool available = false;
     std::vector<CompiledGraphNode> nodes;
     std::vector<CompiledGraphEdge> edges;
 
+    // A source with named parts: each part's pin and role, in pin order
+    // (TrainingConfiguration::fields). Empty: the batch is one input.
+    std::vector<CompiledFieldPin> field_pins;
+
     int data_node_id = -1;
+    // -1 for a dataset.v2 Data Input (its only Tensor outputs are a paired
+    // speech set's parts, which field_pins names).
     int data_pin_id = -1;
     int label_pin_id = -1;
     int prediction_pin_id = -1;

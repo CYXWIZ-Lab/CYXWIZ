@@ -33,10 +33,12 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// What Compile says of a graph that reads a paired speech Data Input until
-// its batcher exists; the Data Input dialog says it in the same words.
+// What Train and Run Test say of a graph on a paired speech Data Input's pins
+// until the run reads its parts (TOFIX251 251.13: Compile binds the pins, the
+// run comes with the named forward and the speech recipe); the Data Input
+// dialog and Properties say it in the same words.
 inline constexpr const char* kPairedSpeechCannotTrain =
-    "A paired speech Data Input gives text, speaker and audio together; this build cannot train a graph on it yet";
+    "A graph on a paired speech Data Input's pins compiles; this build cannot train or test it yet";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
@@ -104,6 +106,11 @@ std::vector<std::string> SpeakerMapOf(const FittedStep& step);
 // Each row's speaker id; -1 for a speaker the Train rows do not have (or none).
 std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const std::vector<std::string>& speakers);
+// The rows of `rows` whose speaker `speakers` (a speaker map) does not have,
+// or that have none: the ones SpeakerIds gives -1. A wired speaker pin
+// needs none (TOFIX251 251.13, Q2): Compile refuses it on the parts' rows.
+std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                      const std::vector<std::string>& speakers);
 
 // --- Durations against the Mel frames -----------------------------------
 

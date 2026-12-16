@@ -164,11 +164,6 @@ void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     reader_.SetNormalize(transform);
 }
 
-SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
-    return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
-}
-
 std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
     return entry.manifest ? entry.manifest->group_column : std::string();
 }
@@ -176,7 +171,8 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
 std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry) {
     if (!entry.paired) return {};
     return "'" + dataset_name +
-           "' is paired speech (recordings with their text); this build cannot train or test a graph on it yet";
+           "' is paired speech (recordings with their text): it is read through its Data Input's named pins, not as "
+           "labelled clips";
 }
 
 std::string AudioSplitGroupChange(const std::string& kept, const std::string& now) {

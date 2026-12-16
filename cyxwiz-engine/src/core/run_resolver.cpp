@@ -1,6 +1,7 @@
 #include "run_resolver.h"
 
 #include "arrow_dataset.h"
+#include "paired_speech_text.h"
 #include "parquet_backed_dataset.h"
 #include "sequence_arrow_batcher.h"
 #include "sparse_feature_dataset.h"
@@ -167,6 +168,10 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     const std::string& name = config.dataset_name;
     const std::string& label = config.dataset_roles.train.label_column;
     if (name.empty()) return FailedTrainingRecipe("the run names no training dataset");
+    // A graph on a paired speech Data Input's pins (TOFIX251 251.13): Compile
+    // binds them, and no recipe reads a batch's named parts yet. Refused here,
+    // before any batcher or model, for Train, Run Test and every host.
+    if (config.HasFields()) return FailedTrainingRecipe(std::string(kPairedSpeechCannotTrain) + ".");
 
     if (config.sequence_batch.enabled) return SequenceRecipe(config, data, name);
 

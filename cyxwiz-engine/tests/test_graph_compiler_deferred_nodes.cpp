@@ -2769,10 +2769,10 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "multi-input graph with two dataset sources feeding one loss should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "multi-input graph should report single dataset-source training contract");
-    Check(HasIssueText(config, "typed named-batch contract"),
-          "multi-input graph should point to missing named-batch contract");
+    Check(HasIssueText(config, "give several inputs from one Data Input (a paired speech set has one pin per part)"),
+          "multi-input graph should point to one Data Input's several pins");
 
     // A second Data Input into a Linear Projection's Matrix pin is that
     // step's parameters, not training rows (TOFIX129 D9): no second source.
@@ -2791,7 +2791,7 @@ int main() {
         Link(6, 4, 403, 5, 501),
     };
     config = compiler.Compile(nodes, links, true);
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "a Data Input into Linear Projection's Matrix pin is not a second dataset source");
 
     auto role_train = Node(
@@ -2853,7 +2853,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
           "Train plus role-matched external Test should compile");
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "role-matched external Test must not be treated as a second Train source");
     Check(config.dataset_roles.train.dataset_name == "role_train_dataset" &&
               config.dataset_roles.test.dataset_name == "role_test_dataset" &&
@@ -3024,7 +3024,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "Test role wired to the Training Dataset pin should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "misrouted Test role must retain the multi-source safety guard");
 
     links[1] = Link(2, 61, 6101, 62, 6203);
@@ -3032,7 +3032,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "Test role with an extra model-input branch should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "every selected-path branch from Test must enter its named split pin");
 
     auto side_data = second_data;
@@ -3060,7 +3060,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
           "side dataset source outside selected loss path should not block compile");
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "side dataset source should not report multi-input training contract");
 
     config = compiler.Compile({data, dense, loss, optimizer},

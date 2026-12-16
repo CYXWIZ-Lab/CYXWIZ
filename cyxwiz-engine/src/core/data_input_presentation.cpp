@@ -60,7 +60,7 @@ std::string KindWord(const StripInput& in) {
 
 // How the loaded data is held.
 std::string Holding(const StripInput& in) {
-    // Nothing is prepared for a set no graph can train on yet; Compile's words.
+    // Nothing is prepared for a set no graph can train on yet; Train's words.
     if (in.paired_speech) return std::string(kPairedSpeechCannotTrain) + ".";
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";

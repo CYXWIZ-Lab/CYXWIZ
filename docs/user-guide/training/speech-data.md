@@ -18,9 +18,9 @@ redirect_from: []
 Use this when you have recordings and the text spoken in each one: a
 speech-recognition or text-to-speech dataset such as LJSpeech. The Data
 Input reads it as **Paired speech** and checks every row. This build loads
-and checks paired speech; it cannot train a graph on it yet. Compile says
-so: *A paired speech Data Input gives text, speaker and audio together;
-this build cannot train a graph on it yet*. To train on recordings with a
+and checks paired speech, and a graph on the node's pins compiles; Train and
+Run Test refuse it: *A graph on a paired speech Data Input's pins compiles;
+this build cannot train or test it yet*. To train on recordings with a
 class, see [Train on audio](audio.md).
 
 ## Before you start
@@ -107,7 +107,8 @@ Durations say how many Mel frames each character of the text lasts.
   frames, within 2.
 
 The dialog says under both choices that this build cannot train a graph
-on paired speech yet.
+on paired speech yet. Compile refuses the **durations** pin wired in Align
+mode: this build has no aligner.
 
 ## Read LJSpeech
 
@@ -169,7 +170,32 @@ shuffling. Switching the node to another kind of data removes the four pins
 and their links. Each removed link is named under the data strip and in the
 log ("Removed the link 'Speech' text -> 'Embed' Input (link #12): 'Speech'
 no longer gives paired speech"), and **Undo** (Ctrl+Z) puts back the setting,
-the pins and the links. A graph cannot train from these pins yet.
+the pins and the links.
+
+## Compile a graph on the pins
+
+Wire each part you use from its pin: the text and the audio into the model
+(the audio through a Mel Spectrogram, Spectrogram or MFCC), the speaker to
+the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
+unwired. Compile binds each pin to what it reaches: an input of the model,
+the target of the loss, or nothing. The model is built as a graph with
+several inputs. Train and Run Test refuse a graph on the pins in this
+build.
+
+Compile refuses, each by name:
+
+| What | What to do |
+| --- | --- |
+| The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
+| The **durations** pin wired in Align mode | Choose **From a column**, or unwire the pin |
+| A padded part (text, audio, durations) as the loss's target | Use the speaker as the target: the loss would average over the padding too |
+| One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
+| The Data Loader's **Data** or **Labels** wired | Unwire them: the set leaves by the pins |
+| A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
+| The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
+| An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
+| A second loss | Keep one loss |
+| Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
 
 ## Where else it shows
 

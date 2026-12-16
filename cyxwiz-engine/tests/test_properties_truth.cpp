@@ -652,7 +652,7 @@ int main() {
 
     {
         // A paired speech file: its columns and durations, no label column and
-        // no classes, and that no graph trains on it yet, in Compile's words.
+        // no classes, and that no graph trains on it yet, in Train's words.
         auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
         input.parameters["file_category"] = "paired_speech";
         input.parameters["dataset_name"] = "speech";
@@ -674,8 +674,8 @@ int main() {
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
         const auto* training = FindProperty(unloaded, "paired_speech_training");
         Check(training && HasStatus(*training, gui::properties_truth::TruthStatus::Unsupported) &&
-                  training->message.find("cannot train a graph on it yet") != std::string::npos,
-              "paired speech: no graph trains on it yet, said as Compile says it");
+                  training->message.find("cannot train or test it yet") != std::string::npos,
+              "paired speech: no graph trains on it yet, said as Train says it");
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";

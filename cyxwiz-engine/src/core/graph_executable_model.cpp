@@ -452,7 +452,8 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
         const Module* module = model_->GetModule(i);
         multi_input_layer = multi_input_layer || (module && module->InputCount() > 1);
     }
-    if (graph_op_node_ids_.empty() && !multi_input_layer) {
+    // A source with named parts feeds the model by several pins: never one chain.
+    if (graph_op_node_ids_.empty() && !multi_input_layer && plan_.field_pins.empty()) {
         std::string reason;
         if (!CanRunLinearPlan(plan_, layer_node_ids_, &reason)) {
             throw std::invalid_argument(

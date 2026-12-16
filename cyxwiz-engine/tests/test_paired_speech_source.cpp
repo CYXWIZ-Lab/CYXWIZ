@@ -9,10 +9,12 @@
 // tab-separated file an empty first or last cell is a cell (only the line
 // end comes off a line); blank lines and lines of tabs alone are skipped.
 //
-// Until its batcher exists every place that takes an audio entry refuses a
-// paired one by name: Compile, the training recipe and Run Test, the batcher,
-// a wired Validation / Test set, Local Debug, remote job planning; the audit,
-// the catalog and the run identity read it as what it is.
+// Read as labelled clips, every place that takes an audio entry refuses a
+// paired one by name: Compile (its Data Loader's Data and Labels wired; its
+// parts leave by the Data Input's pins, TOFIX251 251.13), the training recipe
+// and Run Test, the batcher, a wired Validation / Test set, Local Debug,
+// remote job planning; the audit, the catalog and the run identity read it as
+// what it is.
 //
 // Fitted on the Train rows only (paired_speech_text.h): the character
 // vocabulary (count, then character; the four special tokens first), ids that
@@ -373,9 +375,10 @@ void TestRefusals(const fs::path& root) {
             node.parameters["file_category"] = "paired_speech";
             node.parameters["file_path"] = cyxwiz::PathText(folder / "metadata.csv");
         }
+    // Read as clips through the Data Loader: Compile names the pins it leaves by.
     const auto config = ag::Compile(graph);
-    Check(Has(ag::ErrorsOf(config), "A paired speech Data Input gives text, speaker and audio together; this build "
-                                    "cannot train a graph on it yet"),
+    Check(Has(ag::ErrorsOf(config), "A paired speech set leaves by the Data Input's named pins; unwire the Data "
+                                    "Loader's Data and Labels"),
           "Compile refuses it: " + ag::ErrorsOf(config));
 
     const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);

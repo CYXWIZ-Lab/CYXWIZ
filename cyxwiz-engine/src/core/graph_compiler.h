@@ -17,6 +17,7 @@
 #include "graph_model.h"
 #include "image_cv_steps.h"
 #include "image_split_counts.h"
+#include "sample_split.h"
 #include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
 #include <cyxwiz/audio_dsp.h>
@@ -487,6 +488,11 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
+    // A source with named parts (a paired speech Data Input, TOFIX251
+    // 251.13): each part's pin, what Compile bound it to, in pin order; also
+    // in graph_plan.field_pins. Empty: the batch is one input. Such a graph
+    // always runs on the graph runtime (RunsOnGraphRuntime).
+    std::vector<CompiledFieldPin> fields;
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -747,6 +753,20 @@ struct TrainingConfiguration {
     }
     bool HasErrors() const { return CountIssues(IssueLevel::Error) > 0; }
 
+    // The batch has named parts (fields above).
+    bool HasFields() const { return !fields.empty(); }
+    // The part bound to the loss's targets; null when none is.
+    const CompiledFieldPin* TargetField() const {
+        for (const auto& field : fields)
+            if (field.role == FieldRole::Target) return &field;
+        return nullptr;
+    }
+    // The model is a GraphExecutableModel, not a layer stack: graph
+    // operations, layers with several inputs, or a source with named parts.
+    bool RunsOnGraphRuntime() const {
+        return !graph_op_node_ids.empty() || !multi_input_layer_node_ids.empty() || HasFields();
+    }
+
     BackendPlacementSummary SummarizeBackendPlacements() const {
         BackendPlacementSummary summary;
         summary.total = backend_placements.size();
@@ -869,6 +889,14 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
 // Data Input dialog reads a linked split the same way to show its parts.
 void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
 
+// The Data Split's settings for the training dataset's audio rows: what the
+// audio and speech batchers split by (AudioEpochOrder), and what Compile
+// splits a paired speech set by to check its Train rows (TOFIX251 251.13).
+inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
+    return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
+            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
+}
+
 class GraphCompiler {
 public:
     GraphCompiler() = default;
@@ -943,6 +971,11 @@ private:
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;
 
     bool IsTrainableExtensionLayer(const gui::MLNode& node) const;
+    // A node of the model (a layer, activation, pooling, normalisation,
+    // attention, recurrent, shape or merge op, upsampling, regularisation, or
+    // a trainable extension layer), by its registered category: what Labels
+    // may not reach, and what makes a paired speech part a model input.
+    bool IsModelNode(const gui::MLNode& node) const;
 
     // Check if node is an activation function
     bool IsActivation(gui::NodeType type) const;
@@ -998,6 +1031,23 @@ private:
     void ValidateLossPredictionsReachModel(
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
+        TrainingConfiguration& config
+    ) const;
+
+    // A paired speech Data Input's parts (TOFIX251 251.13): each pin bound to
+    // a model input, the loss's targets or nothing (config.fields, in pin
+    // order), and what a run cannot read refused by name: a part the set
+    // lacks, durations in Align mode, a pin that is both input and target, a
+    // padded target, the Data Loader's Data or Labels wired, a wired
+    // Validation or Test Dataset, a wired speaker with speakers not in Train,
+    // an Embedding smaller than the text's vocabulary or the speaker count.
+    // Returns the text, durations and speaker pins' sample shapes (the audio
+    // pin's comes from its feature node). Nothing for any other source.
+    std::map<int, std::vector<size_t>> CompileFieldBinding(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links,
+        const gui::MLNode* dataset_node,
+        const gui::MLNode* loss_node,
         TrainingConfiguration& config
     ) const;
 

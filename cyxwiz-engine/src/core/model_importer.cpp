@@ -195,12 +195,6 @@ static bool CompileModelGraph(
     }
 }
 
-// A graph with branches (merges, splits, multi-input layers) runs as a
-// GraphExecutableModel; its layers alone are not the model.
-static bool HasBranches(const TrainingConfiguration& config) {
-    return !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
-}
-
 // The compile's warnings about extension nodes (TOFIX125 P6): an installed
 // extension that is not the one the model was trained with ("is not the one
 // this graph was saved with ..."). The weights still load; the user is told.
@@ -223,7 +217,7 @@ static bool BuildModelFromGraph(
     TrainingConfiguration config;
     if (!CompileModelGraph(graph_json, config, error_message)) return false;
     warnings = ExtensionWarnings(config);
-    if (HasBranches(config)) {
+    if (config.RunsOnGraphRuntime()) {
         error_message = "the package holds a graph with branches; it loads as a graph model "
                         "(ModelImporter::ImportExecutableModel), not as a layer stack";
         return false;
@@ -945,7 +939,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         model = std::shared_ptr<IExecutableModel>(std::move(built.model));
         if (progress_cb) progress_cb(4, 4, "Import complete!");
         spdlog::info("Imported {} from {} ({} parameters, {} layers)",
-                     HasBranches(config) ? "a graph model" : "a layer stack", input_path, result.num_parameters,
+                     config.RunsOnGraphRuntime() ? "a graph model" : "a layer stack", input_path, result.num_parameters,
                      result.num_layers);
     } catch (const std::exception& e) {
         model.reset();

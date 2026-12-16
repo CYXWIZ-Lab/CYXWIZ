@@ -2994,7 +2994,7 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
 
 // A paired speech Data Input (a table file of recordings with their text): its
 // columns, durations and case, set in the Data Input dialog; no label column
-// and no classes. It says, in Compile's words, that no graph trains on it yet.
+// and no classes. It says, in Train's words, that no graph trains on it yet.
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
                                           const DatasetTruthFact* fact) {
     namespace view = cyxwiz::audio_input_view;

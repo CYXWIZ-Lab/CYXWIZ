@@ -198,6 +198,15 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
     return ids;
 }
 
+std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                      const std::vector<std::string>& speakers) {
+    const std::vector<int32_t> ids = SpeakerIds(manifest, rows, speakers);
+    std::vector<size_t> unseen;
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (ids[i] < 0) unseen.push_back(rows[i]);
+    return unseen;
+}
+
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames) {
     int64_t sum = 0;
     for (const int32_t d : durations) sum += d;
