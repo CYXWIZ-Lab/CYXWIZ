@@ -648,16 +648,19 @@ CellOutput FromNotebookOutput(const nb::Output& o) {
 
 nb::Output ToNotebookOutput(const CellOutput& out, int execution_count) {
     nb::Output o;
-    o.raw = out.ipynb_raw;
+    // WriteOutput uses the saved JSON for imported outputs. Rebuilding the
+    // display fields here would even re-encode PNGs that it never reads.
+    if (!out.ipynb_raw.empty()) {
+        o.raw = out.ipynb_raw;
+        return o;
+    }
     switch (out.type) {
         case OutputType::Error: {
-            const std::string raw = o.raw;
             o = nb::ErrorFromText(out.data);
             if (!out.ename.empty()) {
                 o.ename = out.ename;
                 o.evalue = out.evalue;
             }
-            o.raw = raw;
             break;
         }
         case OutputType::Image:

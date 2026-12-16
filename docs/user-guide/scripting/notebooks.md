@@ -127,10 +127,11 @@ zoom and pan). See
 
 ## Save
 
-**Save** (Ctrl+S) writes a `.ipynb` file as Jupyter notebook format 4 with
-its outputs; what the Engine does not draw (metadata, attachments, other
-outputs) is written back unchanged. A `.cyx` notebook keeps the cells'
-text only, not their outputs.
+**Save** (Ctrl+S) writes an `.ipynb` file in Jupyter notebook format 4.
+The editor reuses saved outputs for cells you haven't rerun or cleared,
+so it skips re-encoding their figures. It preserves metadata, attachments
+and output formats it can't display. When you rerun a cell, its new
+outputs replace the old ones. A `.cyx` notebook keeps only the cell text.
 
 Unsaved notebooks (and an unsaved graph on the canvas) are listed when you
 close the Engine, under **Unsaved work**, with **Save and close**, **Close

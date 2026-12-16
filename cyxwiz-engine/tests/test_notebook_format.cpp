@@ -92,6 +92,29 @@ int main() {
     Notebook again;
     Check(ParseIpynb(written, again) && SerializeIpynb(again) == written, "stable over repeated saves");
 
+    // The editor forwards imported outputs as raw JSON alone. A different
+    // cell can have a fresh figure in the same save.
+    for (auto& output : again.cells[2].outputs) {
+        Output saved;
+        saved.raw = output.raw;
+        output = saved;
+    }
+    Output figure;
+    figure.kind = Output::Kind::Display;
+    figure.png_base64 = EncodeBase64(std::vector<unsigned char>(96 * 1024, 0x42));
+    figure.text = "Figure 2";
+    figure.html = "<b>Figure 2</b>";
+    again.cells[3].outputs.push_back(figure);
+    const auto mixed = SerializeIpynb(again);
+    const auto saved = nlohmann::json::parse(mixed);
+    Check(saved["cells"][2]["outputs"] == b["cells"][2]["outputs"],
+          "raw-only figure, custom MIME metadata and error survive saving");
+    const auto& data = saved["cells"][3]["outputs"][0]["data"];
+    Check(data["image/png"] == figure.png_base64 && data["text/plain"][0] == figure.text &&
+              data["text/html"][0] == figure.html,
+          "new figure keeps its image and both fallbacks");
+    Check(SerializeIpynb(again) == mixed, "saving twice leaves the live output buffers intact");
+
     // A cell edited and run here is written fresh, with lines split as Jupyter does.
     nb.cells[3].source = "x = 1\nx";
     nb.cells[3].execution_count = 3;
