@@ -1,9 +1,9 @@
 {
   "id": "drone_sound_detector",
   "name": "Drone Sound Detector",
-  "description": "Acoustic drone detection from audio recordings. Trains a deep MLP on Mel spectrogram features to distinguish drone signatures (motor whir, propeller blade tones) from background ambient sound. Targets the Kaggle 'Drone Audio Detection' benchmark — best public submissions hover around 92-95% accuracy. Uses 1-second 16 kHz windows (match the actual clip length — longer windows waste ~80% of the feature map on zero padding and slow training 5x), heavy dropout (0.4) for robustness against environmental noise, and a 4-layer Dense head. Configure the DataInput node to point at a folder with two subdirectories: drone/ and background/ (or any binary split).",
+  "description": "Tells drone sound from other sound in one-second 16 kHz clips: a Mel Spectrogram in dB, Normalize per clip and a dense network with strong dropout. Point the Data Input at your own recordings, one folder per class (for example drone/ and background/). When the clips are pieces of longer recordings, keep all pieces of a recording in one part (wire your own Validation and Test Data Inputs into the Data Split): a random split tests on recordings the model has already heard. When one class is rare, read the per-class recall in the Test results, not the accuracy alone.",
   "category": "Training Pipeline",
-  "tags": ["drone", "audio", "detection", "binary", "spectrogram", "kaggle", "training"],
+  "tags": ["drone", "audio", "detection", "binary", "spectrogram", "training"],
   "parameters": [
     {
       "name": "batch_size",
@@ -33,7 +33,7 @@
       "name": "dropout_rate",
       "type": "float",
       "default_value": "0.4",
-      "description": "Dropout for noise robustness — higher = more regularization",
+      "description": "Dropout for noise robustness: higher = more regularization",
       "min_value": "0.0",
       "max_value": "0.7"
     }

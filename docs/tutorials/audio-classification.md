@@ -96,8 +96,4 @@ a speaker the model never heard before you trust it.
   example `examples/cyxgraph/call_center_sentiment.cyxgraph` trains this kind
   of graph on acted emotional speech (CREMA-D); `call_center_sentiment.md`
   beside it says how to download and sort the clips
-- Read a test score honestly when clips are pieces of longer recordings and
-  one class is rare: the example `examples/cyxgraph/drone_sound_detector.cyxgraph`
-  splits by recording and reports per-class recall; `drone_sound_detector.md`
-  beside it says how to get the data
 - [Train a time-series forecaster](time-series-forecasting.md)
