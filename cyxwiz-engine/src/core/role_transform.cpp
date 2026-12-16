@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 namespace cyxwiz {
@@ -127,6 +128,9 @@ RoleTransform ItemRoleTransform(const TrainingConfiguration& config, std::shared
 Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& classes, const char* batcher) {
     const size_t n = classes.size();
     if (transform.form == TargetForm::ClassIndex) {
+        // HostBatchTensor copies the values into tensor-owned storage.
+        if constexpr (std::is_same_v<int, int32_t>)
+            return HostBatchTensor(batcher, "labels", {n}, classes.data(), DataType::Int32);
         std::vector<int32_t> targets(classes.begin(), classes.end());
         return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
     }
