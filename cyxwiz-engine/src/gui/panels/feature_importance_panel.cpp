@@ -24,6 +24,16 @@
 
 namespace cyxwiz {
 
+namespace {
+
+// The decision the model's rows are scored with (Results > Test); a result
+// computed under another is dropped.
+ModelDecision DecisionOf(const ActiveModelInfo& info) {
+    return info.evaluation_config ? info.evaluation_config->decision : ModelDecision{};
+}
+
+}  // namespace
+
 FeatureImportancePanel::FeatureImportancePanel() {
     std::memset(export_path_, 0, sizeof(export_path_));
 }
@@ -39,7 +49,7 @@ void FeatureImportancePanel::Render() {
         const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
         const auto& model = active.model;
         const ActiveModelInfo& info = *active.info;
-        run_.Refresh(model);
+        run_.Refresh(model, DecisionOf(info));
         RenderToolbar();
 
         RefreshModelInputs(model.get(), info);
@@ -522,7 +532,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
     const auto active = training.GetActiveModelSnapshot();
     if (!active.model) return;
     if (!use) {
-        run_.Fail(active.model, busy + "; compute importance when it has finished.");
+        run_.Fail(active.model, DecisionOf(*active.info), busy + "; compute importance when it has finished.");
         return;
     }
     const std::optional<TrainingConfiguration>& trained = active.info->evaluation_config;
@@ -531,7 +541,8 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
     try {
         auto input = PrepareData(*active.info);
         if (input.scored.empty() || (method_ != 2 && input.rows.empty())) {
-            run_.Fail(active.model, "No rows to measure: every row has a missing input or target.");
+            run_.Fail(active.model, DecisionOf(*active.info),
+                      "No rows to measure: every row has a missing input or target.");
             return;
         }
         progress_feature_ = 0;
@@ -598,12 +609,13 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
             return result;
         };
         // Release the model claim and the input rows on completion, even if the panel is hidden.
-        run_.Start(active.model, std::async(std::launch::async, [task = std::move(compute)]() mutable {
-            auto work = std::move(task);
-            return work();
-        }));
+        run_.Start(active.model, DecisionOf(*active.info),
+                   std::async(std::launch::async, [task = std::move(compute)]() mutable {
+                       auto work = std::move(task);
+                       return work();
+                   }));
     } catch (const std::exception& e) {
-        run_.Fail(active.model, e.what());
+        run_.Fail(active.model, DecisionOf(*active.info), e.what());
     }
 }
 

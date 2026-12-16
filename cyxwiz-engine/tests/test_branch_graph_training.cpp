@@ -698,27 +698,38 @@ void CheckGraphFeatureImportance() {
     auto& model = *active;
 
     cyxwiz::FeatureImportanceRun run;
+    const cyxwiz::ModelDecision none;
     std::promise<cyxwiz::FeatureImportanceResult> pending;
-    run.Start(active, pending.get_future());
-    run.Refresh(active);
+    run.Start(active, none, pending.get_future());
+    run.Refresh(active, none);
     Check(run.Busy() && !run.CanExport(), "pending importance is not exportable");
     run.Invalidate();
     cyxwiz::FeatureImportanceResult success;
     success.success = true;
     pending.set_value(success);
-    run.Refresh(active);
+    run.Refresh(active, none);
     Check(!run.Busy() && !run.Result(), "an edit discards a late worker result");
     std::promise<cyxwiz::FeatureImportanceResult> completed;
-    run.Start(active, completed.get_future());
+    run.Start(active, none, completed.get_future());
     completed.set_value(success);
-    run.Refresh(active);
+    run.Refresh(active, none);
     Check(run.CanExport(), "the current model's completed ranking is exportable");
-    run.Refresh(nullptr);
+    cyxwiz::ModelDecision threshold;
+    threshold.has_threshold = true;
+    threshold.threshold = 0.3;
+    run.Refresh(active, threshold);
+    Check(!run.Result() && !run.CanExport(), "a new decision for the same model drops its ranking");
+    std::promise<cyxwiz::FeatureImportanceResult> again;
+    run.Start(active, threshold, again.get_future());
+    again.set_value(success);
+    run.Refresh(active, threshold);
+    Check(run.CanExport(), "a ranking computed under the decision in use is kept");
+    run.Refresh(nullptr, threshold);
     Check(!run.Result() && !run.CanExport(), "clearing the model removes its ranking");
     std::promise<cyxwiz::FeatureImportanceResult> failed;
-    run.Start(active, failed.get_future());
+    run.Start(active, none, failed.get_future());
     failed.set_exception(std::make_exception_ptr(std::runtime_error("analysis failed")));
-    run.Refresh(active);
+    run.Refresh(active, none);
     Check(run.Result() && run.Result()->error_message == "analysis failed" && !run.CanExport(),
           "analysis errors reach the UI without a stale export");
 
