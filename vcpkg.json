@@ -30,6 +30,10 @@
     "catch2",
     "highfive",
     {
+      "name": "libjpeg-turbo",
+      "features": ["jpeg8"]
+    },
+    {
       "name": "opencv4",
       "default-features": true,
       "platform": "!android"
