@@ -35,6 +35,7 @@
 #include "../../src/core/parquet_backed_dataset.h"
 #include "../../src/core/prepared_image_set.h"
 #include "../../src/core/sequence_arrow_batcher.h"
+#include "../../src/core/speech_batcher.h"
 #include "../../src/core/sample_split.h"
 #include "../../src/core/data_registry.h"
 #include "../../src/core/debug_run_paths.h"
@@ -681,7 +682,9 @@ struct ServedEpoch {
 
 uint64_t ReplaySeed(int epoch) { return cyxwiz::TrainingEpochSeed(static_cast<uint64_t>(kLoaderSeed), epoch); }
 
-// The epoch's batches from where the batcher is to the epoch's end.
+// The epoch's batches from where the batcher is to the epoch's end. A
+// fielded batch (several inputs: dataset_batcher.h) is read field by field,
+// each field's values and then its lengths.
 void ServeRest(cyxwiz::IBatcher& batcher, ServedEpoch& out) {
     while (!batcher.IsEpochComplete()) {
         const cyxwiz::Batch batch = batcher.GetNextBatch();
@@ -689,7 +692,15 @@ void ServeRest(cyxwiz::IBatcher& batcher, ServedEpoch& out) {
         out.rows.insert(out.rows.end(), batch.row_ids.begin(), batch.row_ids.end());
         out.batch_rows.push_back(batch.row_ids.size());
         const size_t values_before = out.values.size();
-        if (batch.HasSparseFeatures()) {
+        if (batch.HasFields()) {
+            for (const cyxwiz::BatchField& field : batch.fields) {
+                const auto values = Values(field.values);
+                out.values.insert(out.values.end(), values.begin(), values.end());
+                if (!field.HasLengths()) continue;
+                const auto lengths = Values(field.lengths);
+                out.values.insert(out.values.end(), lengths.begin(), lengths.end());
+            }
+        } else if (batch.HasSparseFeatures()) {
             const auto& csr = *batch.sparse_features;
             out.values.insert(out.values.end(), csr.values.begin(), csr.values.end());
         } else {
@@ -1680,6 +1691,52 @@ void RunAudio() {
     TrainKind("audio frames", sequence, AudioSequenceModel(), "audio_sequence_model", [](cyxwiz::TrainingConfiguration&) {}, make);
 }
 
+// Paired speech (TOFIX251 251.12): the speech fixture's pipe file
+// (data_parity_speech.json, generate_speech_parity_fixtures.py) through
+// SpeechBatcher with durations from its column and Normalize per bin, its
+// batches field by field (text, speaker, durations, audio). Its batches
+// against Python are test_paired_speech_source's; here the replay.
+void RunSpeechReplays() {
+    const json f = LoadKind("speech");
+    std::cout << "speech: " << f.at("summary").get<std::string>() << "\n";
+    cyxwiz::DataRegistry::AudioDatasetEntry entry;
+    entry.paired = true;
+    entry.labeled_subdirs = false;
+    entry.csv_path = ModelDir() / f.at("csv").get<std::string>();
+    entry.folder_path = entry.csv_path.parent_path();
+    entry.group_col = f.at("group_column").get<std::string>();
+    entry.durations_col = f.at("durations_column").get<std::string>();
+    entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
+    entry.target_sr = f.at("sample_rate").get<int>();
+    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+    cyxwiz::LoadAudioManifest(entry);
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.sample_rate = entry.target_sr;
+    mel.spec.n_fft = f.at("n_fft").get<int>();
+    mel.spec.hop_length = f.at("hop").get<int>();
+    mel.spec.n_mels = f.at("n_mels").get<int>();
+    mel.spec.power = 2.0f;
+    mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
+    mel.spec.top_db = f.at("top_db").get<float>();
+    const json& s = f.at("split");
+    cyxwiz::SampleSplitSettings split{s.at("train").get<float>(), s.at("val").get<float>(), s.at("test").get<float>(),
+                                      false, s.at("seed").get<uint32_t>()};
+    split.shuffle = s.at("shuffle").get<bool>();
+    const int batch_size = f.at("batching").at("batch_size").get<int>();
+    CheckReplay<cyxwiz::IBatcher>("paired speech, text, speaker, durations and audio fields", [&]() {
+        auto speech = std::make_shared<cyxwiz::SpeechBatcher>(entry, mel, batch_size, split, true, kLoaderSeed);
+        cyxwiz::RoleTransform per_bin;
+        per_bin.normalize = true;
+        per_bin.statistics = "per_bin";
+        speech->SetRoleTransform(per_bin);
+        (void)speech->PrepareFittedSteps({}, true);
+        speech->SetPhase(cyxwiz::BatcherPhase::Train);
+        return std::shared_ptr<cyxwiz::IBatcher>(speech);
+    }, false);
+}
+
 // Sparse: the text CSV through TFIDFVectorizer (sparse output, vocabulary
 // and idf from the Train rows) with the training split ->
 // BuildSparseTrainingBatchers.
@@ -1756,7 +1813,7 @@ int main(int argc, char** argv) {
                   << fixture.at("numpy_version").get<std::string>() << "\n";
         Run(fixture);
         RunUnshuffledSplit(fixture);
-        for (const auto& kind : {RunText, RunSeries, RunImage, RunAudio, RunSparse, RunSequenceReplays}) {
+        for (const auto& kind : {RunText, RunSeries, RunImage, RunAudio, RunSpeechReplays, RunSparse, RunSequenceReplays}) {
             try {
                 kind();
             } catch (const std::exception& e) {
