@@ -41,6 +41,7 @@ struct LabelDistribution {
     std::vector<std::pair<std::string, std::size_t>> values;
     std::string column;
     std::size_t total = 0;
+    std::string error;
 };
 
 PreviewTable LoadDelimitedPreview(

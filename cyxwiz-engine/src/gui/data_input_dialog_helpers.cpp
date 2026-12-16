@@ -109,7 +109,7 @@ void DataInputDialog::LoadColumnList() {
         return;
     }
 
-    const auto table = data_input::LoadDelimitedPreview(
+    auto table = data_input::LoadDelimitedPreview(
         file_path_,
         has_header_,
         custom_delimiter_[0],
@@ -119,7 +119,7 @@ void DataInputDialog::LoadColumnList() {
             ? preview_sample_rows_ + (has_header_ ? 1 : 0) : 25,
         quote_char_[0]);
     if (!table.error.empty()) {
-        preview_error_ = table.error;
+        preview_error_ = std::move(table.error);
         return;
     }
 
@@ -127,9 +127,9 @@ void DataInputDialog::LoadColumnList() {
     if (available_columns_ != table.columns || selected_columns_.size() != table.columns.size()) {
         selected_columns_.assign(table.columns.size(), true);
     }
-    available_columns_ = table.columns;
-    preview_data_ = table.rows;
-    preview_total_rows_ = static_cast<int64_t>(table.rows.size());
+    available_columns_ = std::move(table.columns);
+    preview_data_ = std::move(table.rows);
+    preview_total_rows_ = static_cast<int64_t>(preview_data_.size());
     preview_next_offset_ = preview_total_rows_;
     preview_has_next_ = false;
     preview_backend_ = "Source";
