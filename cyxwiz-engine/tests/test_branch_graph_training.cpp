@@ -1422,7 +1422,7 @@ void CheckTwoLossTraining() {
     const std::string keras = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::Keras).code;
     Check(keras.find("code export writes a graph with several losses (2: 'MSE', 'L1') for PyTorch only") !=
               std::string::npos,
-          "the Keras export refuses a graph with two losses by name");
+          "the Keras export refuses a graph with two losses by name (" + keras.substr(0, 240) + ")");
     const cyxwiz::DebugTraceRecord explained =
         cyxwiz::DebugLossMetricExplainer{}.BuildTrace("two_loss", config, g.nodes, {});
     Check(!explained.issues.empty() &&

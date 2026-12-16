@@ -6513,7 +6513,10 @@ TrainingConfiguration GraphCompiler::Compile(
             }
 
             // Infer output shape
-            if (spatial::IsSequenceWindowLayer(node->type)) {
+            if (node->type == gui::NodeType::LengthRegulator) {
+                // Set above (CompileLengthRegulator): [frames, D], not its
+                // Encodings' [characters, D].
+            } else if (spatial::IsSequenceWindowLayer(node->type)) {
                 // sequence_conv_section.h: first in the model, the input rows
                 // are Conv1D's [L, C] sample; after an Embedding, [L, E]. The
                 // 1-D pools run after a Conv1D, inside its section.
@@ -10435,24 +10438,12 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
                errors::Compiler::InvalidConnectivity);
     } else {
         layer.frames_part = parts.front();
-        // The frames' steps (the longest recording's; each batch's own come
-        // with it at run time). A feature node on the loss's Targets gives
-        // them from its settings and the loaded clips (the walk records a
-        // feature node with the shape it was reached with, which for paired
-        // speech is not its frames); any other node, as the walk has it.
+        // The frames' steps as the shape walk has them (the longest
+        // recording's; each batch's own come with it at run time). A feature
+        // node the sort reaches after the regulator is not known yet: 1 then
+        // (only the summary shows it; no check reads this axis).
         for (const auto& link : links) {
             if (link.to_node != frames_loss->node_id || link.to_pin == frames_loss->prediction_pin_id) continue;
-            const gui::MLNode* source = FindNodeById(link.from_node, nodes);
-            const auto clips = GraphAudioClipsOf(config.dataset_name);
-            if (source && IsAudioFeatureNode(source->type)) {
-                if (!clips) continue;
-                AudioPreprocessingConfig audio = config.audio_preprocessing;
-                if (!ReadAudioFeatureNode(*source, audio).empty()) continue;
-                audio.clip_mode = clips->clip_mode;
-                const AudioFeatureShape shape = AudioFeatureShapeOf(audio, clips->sample_rate, clips->samples);
-                if (shape.error.empty() && shape.frames > 0) frames = shape.frames;
-                continue;
-            }
             const auto found = pin_shapes.find(link.from_pin);
             if (found != pin_shapes.end() && !found->second.empty()) frames = found->second.front();
         }
