@@ -349,6 +349,12 @@ DataInputDialog::DataInputDialog(MLNode* node)
                     sizeof(audio_label_col_) - 1);
             audio_label_col_[sizeof(audio_label_col_) - 1] = '\0';
         }
+        if (node_->parameters.count("audio_group_col")) {
+            strncpy(audio_group_col_,
+                    node_->parameters["audio_group_col"].c_str(),
+                    sizeof(audio_group_col_) - 1);
+            audio_group_col_[sizeof(audio_group_col_) - 1] = '\0';
+        }
 
         // Restore data load state by probing the registry directly. The
         // registry is the source of truth — the parameters["data_loaded"]

@@ -60,6 +60,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
         entry.csv_path     = cyxwiz::PathFromText(ctx.audio_labels_csv);
         entry.filename_col = ctx.audio_filename_col;
         entry.label_col    = ctx.audio_label_col;
+        entry.group_col    = ctx.audio_group_col;
     }
     entry.target_sr    = ctx.audio_target_sr;
     entry.max_duration = ctx.audio_max_duration > 0.0f ? ctx.audio_max_duration : 5.0f;
@@ -173,6 +174,7 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         {"audio_labels_csv",    "",      "Labels CSV path (FlatWithCSV)"},
         {"audio_filename_col",  "",      "Filename column (auto-detect if empty)"},
         {"audio_label_col",     "",      "Label column (auto-detect if empty)"},
+        {"audio_group_col",     "",      "Group column: its rows stay in one part of the split (none if empty)"},
         {"sample_rate",         "16000", "Target sample rate (Hz)"},
         {"max_duration",        "5",     "Length cap (seconds) of Head, Centre and Random"},
         {"audio_clip_mode",     "head",  "head, centre, random or whole"},

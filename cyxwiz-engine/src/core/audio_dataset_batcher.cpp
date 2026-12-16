@@ -73,8 +73,9 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     set_kind_ = PreparedAudioKindFor(clip_mode_, preprocessing_);
 
     // Train / validation / test by the shared rule (by class when
-    // stratified); the split has its own seed, apart from the batch order.
-    auto parts = SplitSamples(manifest_->UsableRows(), manifest_->Labels(), split);
+    // stratified; with a group column, each group whole and not by class);
+    // the split has its own seed, apart from the batch order.
+    auto parts = SplitSamples(manifest_->UsableRows(), manifest_->Labels(), split, manifest_->Groups());
     train_indices_ = std::move(parts.train);
     val_indices_ = std::move(parts.val);
     test_indices_ = std::move(parts.test);
@@ -624,6 +625,19 @@ void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
+}
+
+std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
+    return entry.manifest ? entry.manifest->group_column : std::string();
+}
+
+std::string AudioSplitGroupChange(const std::string& kept, const std::string& now) {
+    if (kept == now) return {};
+    const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
+    const std::string is = now.empty() ? "has no group column" : "keeps each '" + now + "' in one part";
+    return "the model's Data Split " + was + ", and the Data Input now " + is +
+           ": its test part would not be the one the model was kept from. Set the group column back and Apply, or "
+           "train again";
 }
 
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,

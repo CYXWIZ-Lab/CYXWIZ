@@ -176,6 +176,11 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
             // that cannot read the clips' labels.
             std::shared_ptr<const LabelPolicy> labels;
             std::shared_ptr<AudioDatasetBatcher> batcher;
+            // The batcher keeps the entry's groups whole (its manifest's group
+            // column): the run's split and its record say the same.
+            config.dataset_roles.policy.group_column.clear();
+            config.dataset_roles.manifest.group_column.clear();
+            SetSplitGroupColumn(config.dataset_roles, AudioGroupColumn(audio_entry));
             try {
                 batcher = MakeAudioTrainingBatcher(audio_entry, config, batch_size, AudioTrainingSplit(config), &labels);
             } catch (const std::exception& e) {
@@ -262,6 +267,12 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 const auto found = WiredAudioEntry(wired, "test", audio_entry, config, error);
                 if (!found) throw std::runtime_error(error);
                 entry = *found;
+            }
+            if (!whole) {
+                // The test part is the trained split's only with the same groups.
+                const std::string kept = (trained ? trained->config : config).dataset_roles.policy.group_column;
+                const std::string change = AudioSplitGroupChange(kept, AudioGroupColumn(entry));
+                if (!change.empty()) throw std::runtime_error(change);
             }
             const SampleSplitSettings split =
                 whole ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}

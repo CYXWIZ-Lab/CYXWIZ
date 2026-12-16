@@ -193,6 +193,11 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
                                            {"label", "labels", "class", "class_name", "category", "categories", "target",
                                             "y", "emotion", "sentiment", "intent", "diagnosis"},
                                            std::min<size_t>(1, header.size() - 1), csv);
+    // The group column only when named: a column picked by its name could
+    // join rows that are not one speaker.
+    const size_t group_column =
+        entry.group_col.empty() ? header.size() : FindColumn(header, entry.group_col, "group", {}, 0, csv);
+    list.group_column = entry.group_col;
 
     const ClipResolver resolver(folder);
     std::vector<std::string> label_of;  // each clip's label text
@@ -229,6 +234,17 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
                      name.empty() ? "the row gives no file name" : "the row gives no label");
             continue;
         }
+        std::string group;
+        if (group_column < header.size()) {
+            group = row[group_column];
+            Trim(group);
+            // Left in, it would be in no group and could share a speaker
+            // with rows in another part.
+            if (group.empty()) {
+                unusable(name, "the row gives no " + entry.group_col + " (the group column)");
+                continue;
+            }
+        }
         const std::vector<fs::path> fits = resolver.Find(name);
         if (fits.size() > 1) {
             // Picking one would attach the label to another recording.
@@ -262,6 +278,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
             continue;
         }
         list.clips.push_back(ClipOf(folder, fits.front(), -1));
+        list.clips.back().group = std::move(group);
         label_of.push_back(label);
     }
     if (ambiguous > 0)

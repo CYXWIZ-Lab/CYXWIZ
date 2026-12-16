@@ -623,6 +623,13 @@ void DataInputDialog::RenderAudioLoading() {
         if (ImGui::InputText("##audiolabelcol", audio_label_col_, sizeof(audio_label_col_))) has_changes_ = true;
         ImGui::TextDisabled("Left empty, they are found by name: filename / file / id / call_id and "
                             "label / class / category.");
+        FieldLabel("Group column");
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::InputText("##audiogroupcol", audio_group_col_, sizeof(audio_group_col_))) has_changes_ = true;
+        cyxwiz::ui::Tooltip("Optional: a column such as speaker or session. The Data Split keeps every row of a "
+                            "value in one part, so the model is tested on voices (or sessions) it never trained on; "
+                            "the split is then not by class. A row with this cell empty cannot be used. Left "
+                            "empty: no groups (never guessed from the header).");
     }
 
     // The set as loaded (its clips' lengths, its files' types), worked out

@@ -502,6 +502,7 @@ private:
     char audio_labels_csv_[512] = {};
     char audio_filename_col_[64] = {};   // empty = auto-detect
     char audio_label_col_[64] = {};      // empty = auto-detect
+    char audio_group_col_[64] = {};      // empty = none (never guessed)
 
     // STATE: Column selection
     bool select_all_columns_ = true;

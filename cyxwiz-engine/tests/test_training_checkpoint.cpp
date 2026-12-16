@@ -221,6 +221,17 @@ void TestPreparationRoundTrip() {
     Check(split.known && split.train == 0.7f && split.val == 0.2f && split.test == 0.1f && split.stratified &&
               split.seed == 11 && !split.shuffle && split.excluded_files == preparation.data_split.excluded_files,
           "the data split round trips");
+    // The group column the split kept whole: absent from the file without
+    // one (the file every earlier run wrote), and read back when set.
+    Check(split.group_column.empty() &&
+              cyxwiz::PreparationManifestJson(preparation).find("group_column") == std::string::npos,
+          "a split without a group column writes no group_column and reads as none");
+    auto grouped = preparation;
+    grouped.data_split.group_column = "speaker";
+    grouped.data_split.stratified = false;
+    const auto grouped_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(grouped), error);
+    Check(grouped_read && grouped_read->data_split.group_column == "speaker" && !grouped_read->data_split.stratified,
+          "a split's group column round trips");
 
     // Text classes and a run without a label policy.
     auto texts = std::make_shared<cyxwiz::LabelPolicy>();

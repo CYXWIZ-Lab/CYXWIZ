@@ -180,6 +180,9 @@ struct CheckpointDataSplit {
     std::vector<std::string> excluded_files;  // images a Quality node left out
     // The Data Split's own Shuffle (on in checkpoints that did not record it).
     bool shuffle{true};
+    // The column whose rows the split kept together (SplitPolicy::group_column);
+    // empty: none, and absent from the file (checkpoints before it read as none).
+    std::string group_column;
 };
 
 // What a checkpoint records about its run, as dialogs and Run Test show it:

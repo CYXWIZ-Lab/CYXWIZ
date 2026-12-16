@@ -152,6 +152,7 @@ struct ApplyContext {
     std::string audio_labels_csv;
     std::string audio_filename_col;
     std::string audio_label_col;
+    std::string audio_group_col;  // empty: none (rows kept together by the split)
     bool audio_labeled_subdirs = true;
     int audio_target_sr = 16000;
     float audio_max_duration = 5.0f;  // the length cap of Head, Centre and Random

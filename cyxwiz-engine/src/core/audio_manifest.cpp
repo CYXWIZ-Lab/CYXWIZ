@@ -1,6 +1,7 @@
 #include "audio_manifest.h"
 
 #include "audio_clip_list.h"
+#include "datasets/class_order.h"
 #include "path_text.h"
 #include "prepared_audio_set.h"
 #include "project_cache_dir.h"
@@ -50,6 +51,12 @@ std::string Fingerprint(const AudioClipList& list) {
     for (const auto& clip : list.clips)
         text += clip.name + '|' + std::to_string(clip.label) + '|' + std::to_string(clip.bytes) + '|' +
                 std::to_string(clip.modified) + '|' + clip.unusable + '\n';
+    // A group column adds its name and each row's cell; a set without one
+    // keeps the text, so the fingerprint, kept checks and prepared sets it had.
+    if (!list.group_column.empty()) {
+        text += "group_column|" + list.group_column + '\n';
+        for (const auto& clip : list.clips) text += "group|" + clip.name + '|' + clip.group + '\n';
+    }
     Sha256Hasher hasher;
     std::string digest, error;
     if (!hasher.Update(text, error) || !hasher.Finish(digest, error))
@@ -151,6 +158,14 @@ std::vector<size_t> AudioManifest::UsableRows() const {
     return usable;
 }
 
+std::vector<int64_t> AudioManifest::Groups() const {
+    if (group_column.empty()) return {};
+    std::vector<int64_t> groups;
+    groups.reserve(rows.size());
+    for (const auto& row : rows) groups.push_back(row.group);
+    return groups;
+}
+
 std::vector<int> AudioManifest::Labels() const {
     std::vector<int> labels;
     labels.reserve(rows.size());
@@ -171,6 +186,21 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
         Keep(manifest->fingerprint, manifest->rows);
     }
     manifest->class_names = std::move(list.class_names);
+    if (!list.group_column.empty()) {
+        // Numbered by name, not by row: the same CSV in another row order
+        // splits alike (AssignGroupedSplitPartitions).
+        manifest->group_column = list.group_column;
+        for (const auto& clip : list.clips)
+            if (!clip.group.empty()) manifest->group_names.push_back(clip.group);
+        auto& names = manifest->group_names;
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        SortClassNames(names);
+        std::map<std::string, int> index_of;
+        for (size_t g = 0; g < names.size(); ++g) index_of[names[g]] = static_cast<int>(g);
+        for (size_t i = 0; i < list.clips.size(); ++i)
+            if (!list.clips[i].group.empty()) manifest->rows[i].group = index_of.at(list.clips[i].group);
+    }
 
     // Not a fact of the file but of the sample rate asked for.
     for (auto& row : manifest->rows)
@@ -219,6 +249,11 @@ std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry) {
         if (it->second->bytes != clip.bytes || it->second->modified != clip.modified)
             return "'" + clip.name + "' was changed (its size or write time is another)";
         if (it->second->label != clip.label) return "'" + clip.name + "' has another label";
+        const int group = it->second->group;
+        const std::string was_group =
+            group >= 0 && static_cast<size_t>(group) < was.group_names.size() ? was.group_names[group] : std::string();
+        if (was_group != clip.group)
+            return "'" + clip.name + "' has another " + (now.group_column.empty() ? "group" : now.group_column);
     }
     for (const auto& row : was.rows)
         if (!after.count(row.path)) return "'" + row.path + "' was removed";

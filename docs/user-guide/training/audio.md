@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -367,6 +367,33 @@ Train and Test. A later row with the same label is left out and counted
 ("listed again on line 9; its first row (line 4) is used"). A later row
 with another label is refused, with up to three examples, since the file
 cannot have both: give each file one row.
+
+## Keep each speaker in one part
+
+When the same people speak in every class, a split that mixes their
+recordings tests the model on voices it trained on, and the score says
+little about a new voice. On the spoken digits (four speakers), a small
+model scored 89 % with the voices mixed and 49 % on a voice it never heard.
+To test on new voices:
+
+1. Give the labels CSV a column that names the speaker (or the session, the
+   microphone: anything whose rows must stay together), for example
+   `examples/datasets/spoken_digits/utterances.csv`'s `speaker`.
+2. In the Data Input dialog, under the CSV's columns, type its name in
+   **Group column** and select **OK**.
+3. Compile. The Data Split's messages give the parts' counts, *each value
+   of 'speaker' in one part*, and warn when the parts' shares are more than
+   5 points from the ratios.
+
+The rule is in [Split images and
+audio](../data-studio/split-images-and-audio.md#keep-a-speaker-in-one-part).
+A row with the group cell empty is left out and counted. The column is
+never guessed from the header: left empty, there are no groups. Changing a
+row's group in the CSV after **Apply** stops **Train** and **Run Test**
+until you apply again, as for a label. A run records its group column, and
+**Run Test** refuses a Data Input that now keeps another one (or none),
+since its test part would not be the one the model was kept from.
+Class folders have no group column yet: use a labels CSV.
 
 ## See what was left out
 

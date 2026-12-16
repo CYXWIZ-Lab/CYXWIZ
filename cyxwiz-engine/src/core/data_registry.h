@@ -409,6 +409,11 @@ public:
         std::filesystem::path csv_path;
         std::string filename_col;
         std::string label_col;
+        // The CSV's group column (a speaker, a recording session): the rows
+        // with one value stay in one part of the split (sample_split.h). Empty:
+        // none (never guessed from the header). A row with an empty cell
+        // cannot be used (TOFIX251 251.11).
+        std::string group_col;
 
         int target_sr = 16000;           // resample to this rate (mono)
         float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random

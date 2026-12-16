@@ -29,6 +29,7 @@
 #include "audio_features.h"
 #include "audio_clip_policy.h"
 #include "audio_shortest_clip.h"
+#include "audio_manifest.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
@@ -67,6 +68,7 @@
 namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
+void CompileAudioGroupedSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
 void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
                                     const std::unordered_set<int>& training_path_ids);
@@ -492,6 +494,10 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
         : partitions.train.source_fingerprint;
     manifest.feature_schema_fingerprint =
         partitions.train.feature_schema_fingerprint;
+    // An audio labels CSV with a group column: its groups stay whole, and the
+    // split is not by class (TOFIX251 251.11; CompileAudioGroupedSplit).
+    if (const auto clips = GraphAudioClipsOf(config.dataset_name); clips && clips->manifest)
+        SetSplitGroupColumn(partitions, clips->manifest->group_column);
 
     const auto compatibility_with_train = [&](const DatasetSourceRef& role) {
         if (!role.IsSupplied()) return PartitionCompatibility::Compatible;
@@ -6754,6 +6760,7 @@ TrainingConfiguration GraphCompiler::Compile(
     }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
+    if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);
 
     // The masks set features to 0 after Normalize: the mean when a per-clip or
     // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
@@ -7499,6 +7506,74 @@ void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::M
                      std::to_string(names.size()),
                  dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
     }
+}
+
+// An audio split that keeps a group column's rows together (TOFIX251 251.11),
+// on the Data Split node when the graph has one: refused when the usable rows
+// have fewer groups than the parts asked for; a warning when a part's share
+// of the rows is more than 5 points from the asked one (whole groups cannot
+// be cut finer); the counts, and that the split is not by class.
+void CompileAudioGroupedSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes) {
+    const std::string& column = config.dataset_roles.policy.group_column;
+    if (column.empty()) return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips || !clips->manifest || clips->manifest->group_column != column) return;
+    const AudioManifest& manifest = *clips->manifest;
+    const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
+    const int node_id = split_node ? split_node->id : -1;
+    const std::string node_name = split_node ? split_node->name : std::string();
+
+    const std::vector<int64_t> groups = manifest.Groups();
+    std::vector<int64_t> group_of_row;
+    for (const size_t row : manifest.UsableRows()) group_of_row.push_back(groups[row]);
+    if (group_of_row.empty()) return;
+    const bool shuffled = config.dataset_roles.policy.shuffle;
+    const auto split = AssignGroupedSplitPartitions(group_of_row, config.train_ratio, config.val_ratio,
+                                                    config.test_ratio, shuffled,
+                                                    static_cast<uint32_t>(config.split_seed));
+    const size_t asked = static_cast<size_t>(std::count(split.asked.begin(), split.asked.end(), true));
+    const std::string quoted = "'" + column + "'";
+    const std::string values =
+        std::to_string(split.group_count) + (split.group_count == 1 ? " value" : " values");
+    if (split.group_count < asked) {
+        AddIssue(config, IssueLevel::Error,
+                 "Keeping " + quoted + " together: " + std::to_string(asked) + " parts need " +
+                     std::to_string(asked) + " groups; " + quoted + " has " + values +
+                     " among the usable rows. Set a part's ratio to 0, or pick another group column on the Data Input",
+                 node_id, node_name, errors::Data::InvalidSplit);
+        return;
+    }
+
+    const auto normalized = split_partition_detail::Normalize(config.train_ratio, config.val_ratio, config.test_ratio);
+    const double shares[3] = {normalized.train, normalized.val, normalized.test};
+    const double rows = static_cast<double>(group_of_row.size());
+    bool off = false;
+    std::string got, wanted;
+    for (size_t p = 0; p < 3; ++p) {
+        const double got_percent = 100.0 * static_cast<double>(split.rows[p]) / rows;
+        const double wanted_percent = 100.0 * shares[p];
+        off = off || (split.asked[p] && std::abs(got_percent - wanted_percent) > 5.0);
+        char text[2][16];
+        std::snprintf(text[0], sizeof(text[0]), "%.0f", got_percent);
+        std::snprintf(text[1], sizeof(text[1]), "%.0f", wanted_percent);
+        got += (p ? " / " : "") + std::string(text[0]);
+        wanted += (p ? " / " : "") + std::string(text[1]);
+    }
+    if (off)
+        AddIssue(config, IssueLevel::Warning,
+                 "Keeping " + quoted + " together gives " + got + " % of the rows (asked " + wanted + "), with " +
+                     values + " kept whole: more values, or other ratios, come closer",
+                 node_id, node_name, errors::Data::InvalidSplit);
+
+    char seed[32];
+    std::snprintf(seed, sizeof(seed), "%d", config.split_seed);
+    AddIssue(config, IssueLevel::Info,
+             "Audio: " + CountText(split.rows[0]) + " train · " + CountText(split.rows[1]) + " validation · " +
+                 CountText(split.rows[2]) + " test clips, each value of " + quoted + " in one part (" + values +
+                 (shuffled ? std::string(", seed ") + seed + ")." : std::string(", in file order).")) +
+                 (config.stratified ? " Not by class: Stratified does not apply when a group column keeps rows together."
+                                    : ""),
+             node_id, node_name);
 }
 
 // The image split's counts and messages (TOFIX178 1.5), on the Data Split

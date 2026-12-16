@@ -14,8 +14,11 @@
 // groups allow it; with fewer groups than parts the counts say so; rows alone
 // are groups of one; SplitSamples skips the samples not usable and reads each
 // sample's group by its number; without groups SplitSamples is what it was.
+// The partition fingerprint and policy: a split without a group column keeps
+// the fingerprint it had; SetSplitGroupColumn makes the split not by class.
 #include "oracle/oracle_header.h"
 
+#include "../src/core/dataset_partitions.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/split_partitioning.h"
 
@@ -164,6 +167,33 @@ void CheckSplitSamples() {
           "no groups: the split without them");
 }
 
+// The fingerprint of the default partition manifest, worked out by hand
+// (FNV-1a 64 of its text): a split without a group column keeps the one it
+// had, so earlier runs still compare as the same split.
+void CheckPartitionFingerprint() {
+    cyxwiz::ResolvedDatasetPartitions partitions;
+    Check(cyxwiz::BuildPartitionManifestFingerprint(partitions.manifest) == "e324e774225b3b05",
+          "the partition fingerprint without a group column is the one it always was");
+    partitions.policy.stratified = true;
+    partitions.policy.method = cyxwiz::PartitionSplitMethod::Stratified;
+    partitions.manifest.stratified = true;
+    partitions.manifest.split_method = cyxwiz::PartitionSplitMethod::Stratified;
+    cyxwiz::SetSplitGroupColumn(partitions, "");
+    Check(partitions.policy.group_column.empty() && partitions.policy.stratified,
+          "no group column changes nothing");
+    cyxwiz::SetSplitGroupColumn(partitions, "speaker");
+    Check(partitions.policy.group_column == "speaker" && !partitions.policy.stratified &&
+              partitions.policy.method == cyxwiz::PartitionSplitMethod::Random &&
+              partitions.manifest.group_column == "speaker" && !partitions.manifest.stratified,
+          "a group column: the split keeps it whole and is not by class");
+    Check(cyxwiz::BuildPartitionManifestFingerprint(partitions.manifest) == "daada6dc697bb07b",
+          "the group column is part of the partition fingerprint");
+    cyxwiz::ResolvedDatasetPartitions supplied;
+    supplied.policy.method = cyxwiz::PartitionSplitMethod::None;
+    cyxwiz::SetSplitGroupColumn(supplied, "speaker");
+    Check(supplied.policy.group_column.empty(), "every role supplied: nothing is split, no group column");
+}
+
 }  // namespace
 
 int main() {
@@ -181,6 +211,7 @@ int main() {
     CheckRowOrderDoesNotMatter(fixture);
     CheckRowsAlone();
     CheckSplitSamples();
+    CheckPartitionFingerprint();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

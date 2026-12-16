@@ -25,6 +25,7 @@ enum class PreprocessingDomain;
 class ArrowDataset;
 class ParquetBackedDataset;
 class SparseFeatureDataset;
+struct AudioManifest;
 
 struct GraphCompilerDatasetHooks {
     // True when a loaded dataset of this name is held by some loader.
@@ -72,6 +73,8 @@ struct GraphAudioClips {
     int64_t samples = 0;  // the length cap, or in Whole clip mode the longest recording
     AudioClipMode clip_mode = AudioClipMode::Head;
     int64_t shortest = 0;  // the shortest usable recording (0: not known)
+    // Its rows as loaded: the split's groups (a labels CSV's group column).
+    std::shared_ptr<const AudioManifest> manifest;
 };
 
 struct GraphDatasetCatalog {

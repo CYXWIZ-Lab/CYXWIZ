@@ -221,6 +221,13 @@ private:
 
 // The Data Split's settings for the training dataset's audio batcher.
 SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
+// The group column whose rows the entry's split keeps together (its
+// manifest's); empty: none, or not loaded.
+std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
+// Why a model trained with the groups of `kept` cannot be tested on a split
+// made with those of `now` (its test part would hold clips it trained on, or
+// lack some); empty when they are the same.
+std::string AudioSplitGroupChange(const std::string& kept, const std::string& now);
 // The audio batcher training reads for `entry` (TrainingManager, Local
 // Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and
 // the run's role transform (ItemRoleTransform: the target form, Normalize).

@@ -568,6 +568,9 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.split_seed = metadata->split.seed;
             trained.dataset_roles.policy.shuffle = metadata->split.shuffle;
             trained.image_excluded_files = metadata->split.excluded_files;
+            // The groups it kept whole (none in checkpoints before them): the
+            // audio recipe's Run Test refuses a Data Input that keeps others.
+            trained.dataset_roles.policy.group_column = metadata->split.group_column;
         }
     }
 

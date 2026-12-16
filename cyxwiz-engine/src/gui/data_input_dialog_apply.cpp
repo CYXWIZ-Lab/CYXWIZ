@@ -140,6 +140,7 @@ void DataInputDialog::Apply() {
     node_->parameters["audio_labels_csv"] = audio_labels_csv_;
     node_->parameters["audio_filename_col"] = audio_filename_col_;
     node_->parameters["audio_label_col"] = audio_label_col_;
+    node_->parameters["audio_group_col"] = audio_group_col_;
 
     // Source-specific parameters
     {
@@ -566,6 +567,7 @@ void DataInputDialog::Apply() {
             audio_labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.audio_filename_col     = audio_filename_col_;
         ctx.audio_label_col        = audio_label_col_;
+        ctx.audio_group_col        = audio_group_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
