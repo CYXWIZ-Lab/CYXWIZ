@@ -230,6 +230,20 @@ int main() {
               std::vector<int64_t>({2, 1, 9, 7, 9, 7, 4, 3}),
           "sequence attention mask should normalize word/POS padded tokens");
 
+    const auto pad = [](int64_t id) { return id == 0; };
+    const std::vector<int64_t> two_rows = {1, 2, 0, 7, 0, 8};
+    Check(cyxwiz::FirstRowPaddedInside(two_rows, 3, pad, {1, 1, 0, 1, 1, 1}) == "row 1",
+          "an all-visible mask cannot hide a token after a pad ID");
+    Check(cyxwiz::FirstRowPaddedInside(two_rows, 3, pad) == "row 1",
+          "a token after a pad ID is rejected without a mask");
+    Check(cyxwiz::FirstRowPaddedInside(two_rows, 3, pad, {1, 1, 0, 1, 0, 0}).empty(),
+          "masked suffix IDs are replaced before the model reads them");
+    Check(cyxwiz::FirstRowPaddedInside(two_rows, 3, pad, {1, 0, 1, 1, 0, 0}) == "row 0",
+          "a mask cannot restart even on a pad ID");
+    Check(cyxwiz::FirstRowPaddedInside(two_rows, 3, [](int64_t id) { return id == 9; },
+                                       {1, 1, 1, 1, 1, 1}).empty(),
+          "zero is a valid token when the model uses a different pad ID");
+
     bool missing_pos_failed = false;
     try {
         (void)cyxwiz::SequenceRequestInput(word_ids, {}, no_mask, 2, 2, 0, 0, true);
