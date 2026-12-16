@@ -4,6 +4,7 @@
 #include <cstring>
 #include <algorithm>
 #include <numeric>
+#include <limits>
 #include <set>
 
 namespace cyxwiz {
@@ -292,6 +293,18 @@ std::vector<RegionProposal> LabelingUtils::EdgeBoxes(
     }
 }
 
+// Rasterise once. Float mask callers and COCO counts use the same pixel convention.
+static cv::Mat DrawContourMask(const std::vector<Point2D>& contour, int width, int height, int thickness) {
+    cv::Mat mask = cv::Mat::zeros(height, width, CV_8UC1);
+    std::vector<std::vector<cv::Point>> contours(1);
+    contours.front().reserve(contour.size());
+    for (const auto& p : contour) {
+        contours.front().emplace_back(static_cast<int>(p.x), static_cast<int>(p.y));
+    }
+    cv::drawContours(mask, contours, 0, cv::Scalar(255), thickness);
+    return mask;
+}
+
 std::vector<float> LabelingUtils::CreateMaskFromContour(
     const std::vector<Point2D>& contour,
     int width, int height,
@@ -304,21 +317,7 @@ std::vector<float> LabelingUtils::CreateMaskFromContour(
     }
 
     try {
-        cv::Mat mask_mat = cv::Mat::zeros(height, width, CV_8UC1);
-
-        // Convert points
-        std::vector<cv::Point> cv_contour;
-        for (const auto& p : contour) {
-            cv_contour.push_back(cv::Point(static_cast<int>(p.x), static_cast<int>(p.y)));
-        }
-
-        std::vector<std::vector<cv::Point>> contours = {cv_contour};
-
-        if (fill) {
-            cv::drawContours(mask_mat, contours, 0, cv::Scalar(255), cv::FILLED);
-        } else {
-            cv::drawContours(mask_mat, contours, 0, cv::Scalar(255), thickness);
-        }
+        const cv::Mat mask_mat = DrawContourMask(contour, width, height, fill ? cv::FILLED : thickness);
 
         // Convert to float
         for (int y = 0; y < height; ++y) {
@@ -675,8 +674,15 @@ std::vector<int> LabelingUtils::PolygonToRLE(
         return rle;
     }
 
-    // Create mask from contour
-    auto mask = CreateMaskFromContour(contour, width, height, true);
+    if (width <= 0 || height <= 0) return {0};
+    cv::Mat mask;
+    try {
+        mask = DrawContourMask(contour, width, height, cv::FILLED);
+    } catch (const cv::Exception& e) {
+        spdlog::error("LabelingUtils: OpenCV exception in PolygonToRLE: {}", e.what());
+        if (height > (std::numeric_limits<int>::max)() / width) return {};
+        return {width * height};  // same all-background result as the float mask
+    }
 
     // Convert to RLE (column-major order for COCO format)
     bool prev_val = false;
@@ -684,7 +690,7 @@ std::vector<int> LabelingUtils::PolygonToRLE(
 
     for (int x = 0; x < width; ++x) {
         for (int y = 0; y < height; ++y) {
-            bool val = mask[y * width + x] > 0.5f;
+            const bool val = mask.at<uint8_t>(y, x) > 127;
 
             if (val != prev_val) {
                 rle.push_back(count);

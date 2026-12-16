@@ -6,6 +6,7 @@
 #include <ctime>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -58,7 +59,7 @@ nlohmann::json Annotation::ToJson() const {
     for (const auto& pt : polygon) {
         poly_json.push_back({pt.x, pt.y});
     }
-    j["polygon"] = poly_json;
+    j["polygon"] = std::move(poly_json);
 
     // RLE
     j["rle"] = rle;
@@ -106,11 +107,14 @@ Annotation Annotation::FromJson(const nlohmann::json& j) {
 // ImageAnnotations Implementation
 // ============================================================================
 
+static int AppendAnnotation(ImageAnnotations& image, Annotation ann) {
+    ann.id = image.next_annotation_id;
+    image.annotations.push_back(std::move(ann));
+    return image.next_annotation_id++;
+}
+
 int ImageAnnotations::AddAnnotation(const Annotation& ann) {
-    Annotation new_ann = ann;
-    new_ann.id = next_annotation_id++;
-    annotations.push_back(new_ann);
-    return new_ann.id;
+    return AppendAnnotation(*this, ann);
 }
 
 bool ImageAnnotations::RemoveAnnotation(int ann_id) {
@@ -146,7 +150,7 @@ nlohmann::json ImageAnnotations::ToJson() const {
     for (const auto& ann : annotations) {
         anns.push_back(ann.ToJson());
     }
-    j["annotations"] = anns;
+    j["annotations"] = std::move(anns);
 
     return j;
 }
@@ -248,7 +252,7 @@ nlohmann::json AnnotationSet::ToJson() const {
     for (const auto& [idx, img] : images) {
         imgs[std::to_string(idx)] = img.ToJson();
     }
-    j["images"] = imgs;
+    j["images"] = std::move(imgs);
 
     return j;
 }
@@ -353,7 +357,7 @@ int AnnotationManager::AddAnnotation(const std::string& dataset_id, size_t image
         }
     }
 
-    int ann_id = img.AddAnnotation(ann);
+    const int ann_id = AppendAnnotation(img, std::move(ann));
     spdlog::debug("AnnotationManager: Added annotation {} to dataset '{}' image {}",
                   ann_id, dataset_id, image_idx);
     return ann_id;
@@ -431,7 +435,7 @@ bool AnnotationManager::ExportCOCO(const std::string& dataset_id, const std::str
                 {"supercategory", "object"}
             });
         }
-        coco["categories"] = categories;
+        coco["categories"] = std::move(categories);
 
         // Images and annotations
         nlohmann::json images_json = nlohmann::json::array();
@@ -474,8 +478,8 @@ bool AnnotationManager::ExportCOCO(const std::string& dataset_id, const std::str
                         poly.push_back(pt.x);
                         poly.push_back(pt.y);
                     }
-                    seg.push_back(poly);
-                    ann_json["segmentation"] = seg;
+                    seg.push_back(std::move(poly));
+                    ann_json["segmentation"] = std::move(seg);
                 } else if (ann.type == AnnotationType::Mask && !ann.rle.empty()) {
                     // RLE format
                     ann_json["segmentation"] = {
@@ -487,12 +491,12 @@ bool AnnotationManager::ExportCOCO(const std::string& dataset_id, const std::str
                     ann_json["segmentation"] = nlohmann::json::array();
                 }
 
-                annotations_json.push_back(ann_json);
+                annotations_json.push_back(std::move(ann_json));
             }
         }
 
-        coco["images"] = images_json;
-        coco["annotations"] = annotations_json;
+        coco["images"] = std::move(images_json);
+        coco["annotations"] = std::move(annotations_json);
 
         // Write to file
         std::ofstream file(output_path);
@@ -501,8 +505,12 @@ bool AnnotationManager::ExportCOCO(const std::string& dataset_id, const std::str
             return false;
         }
 
-        file << coco.dump(2);
+        file << std::setw(2) << coco;
         file.close();
+        if (!file) {
+            spdlog::error("AnnotationManager: Failed to write COCO annotations to '{}'", output_path);
+            return false;
+        }
 
         spdlog::info("AnnotationManager: Exported COCO annotations to '{}'", output_path);
         return true;

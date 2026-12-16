@@ -1,5 +1,6 @@
 // Explore > Images > Viewer: zoom, pan, rotation and flip (core/image_viewer)
 // and the full-size pixels, histograms and channel planes (core/image_pixels).
+#include "../src/core/annotation_manager.h"
 #include "../src/core/image_pixels.h"
 #include "../src/core/image_viewer.h"
 #include "../src/core/texture_manager.h"
@@ -31,6 +32,46 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << '\n';
         ++failures;
     }
+}
+
+void CheckAnnotations(const fs::path& dir) {
+    using namespace cyxwiz;
+    const std::vector<Point2D> square{{0.2f, 0.9f}, {1.8f, 0.4f}, {1.6f, 1.1f}, {0.1f, 1.5f}};
+    const auto counts = LabelingUtils::PolygonToRLE(square, 4, 3);
+    Check(counts == std::vector<int>({0, 2, 1, 2, 7}), "COCO counts start with background and scan columns");
+    const std::vector<std::vector<Point2D>> cases{square, {{1, 1}, {1, 1}, {1, 1}},
+                                                 {{-2, 0}, {5, 2}, {2, 4}}, {{0, 0}, {3, 0}, {3, 2}, {0, 2}}};
+    for (const auto& contour : cases) {
+        const auto encoded = LabelingUtils::PolygonToRLE(contour, 4, 3);
+        Check(LabelingUtils::RLEToMask(encoded, 4, 3) == LabelingUtils::CreateMaskFromContour(contour, 4, 3, true),
+              "byte encoding matches the filled mask");
+    }
+    Check(LabelingUtils::PolygonToRLE({{0, 0}, {1, 1}}, 4, 3).empty(), "incomplete polygon has no counts");
+
+    AnnotationManager manager;
+    const int label = manager.AddClass("example", "plant");
+    const int id = manager.AddAnnotation("example", 4, label, AnnotationType::Polygon, square, {}, 4, 3);
+    auto& image = manager.GetAnnotationSet("example")->images.at(4);
+    const auto saved = image.ToJson();
+    auto restored = ImageAnnotations::FromJson(saved);
+    Check(id == 1 && restored.ToJson() == saved && restored.annotations.size() == 1,
+          "annotation JSON preserves image and next ID");
+    const auto& item = restored.annotations.at(0);
+    Check(item.class_name == "plant" && item.rle == counts && item.polygon.size() == square.size(),
+          "stored class and polygon counts");
+    Check(image.AddAnnotation(item) == 2 && item.id == 1 && image.annotations.back().rle == counts,
+          "adding an lvalue leaves its ID and counts intact");
+
+    const auto path = dir / "annotations.json";
+    Check(manager.ExportCOCO("example", path.string()), "export annotation file");
+    std::ifstream stream(path);
+    const auto coco = nlohmann::json::parse(stream);
+    const auto& rows = coco.at("annotations");
+    const auto& points = rows.at(0).at("segmentation").at(0);
+    Check(rows.size() == 2 && rows.at(1).at("id") == 2 && rows.at(0).at("image_id") == 5 &&
+              rows.at(0).at("category_id") == label + 1 && points.size() == 8 &&
+              points.at(0).get<float>() == square.front().x && points.at(7).get<float>() == square.back().y,
+          "COCO keeps original coordinates and one-based IDs");
 }
 
 // Record the GL ownership calls without a window or driver context.
@@ -340,6 +381,7 @@ int main() {
     CheckZoom();
     CheckOrientation();
     CheckPixels(dir);
+    CheckAnnotations(dir);
     CheckTextureOwnership(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);
