@@ -298,6 +298,31 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
+// Unsqueeze: the node's dim counts a sample's axes (the compiler's rule),
+// torch's the batch first, so a dim of 0 or more is one more in the export.
+void CheckUnsqueeze() {
+    const auto with_dim = [](const std::string& dim) {
+        Graph g;
+        const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+        const int hidden = g.Add(gui::NodeType::Dense, "Hidden", {{"units", "4"}});
+        const int axis = g.Add(gui::NodeType::Unsqueeze, "Axis", {{"dim", dim}});
+        const int head = g.Add(gui::NodeType::TimeDistributed, "Head", {{"units", "1"}});
+        g.Connect(data, hidden);
+        g.Connect(hidden, axis);
+        g.Connect(axis, head);
+        return PyTorchOf(g);
+    };
+    const std::string first = with_dim("0");
+    Check(Contains(first, "        x = self.layer0(x)\n        x = x.unsqueeze(1)  # the node's dim 0, counted after "
+                          "the batch\n        x = self.layer1(x)\n") &&
+              !Contains(first, "does not write"),
+          "Unsqueeze dim 0: written as unsqueeze(1), between the layers it joins");
+    Check(Contains(with_dim("-1"), "        x = x.unsqueeze(-1)  # the node's dim -1, counted after the batch\n"),
+          "Unsqueeze dim -1: the same axis in torch");
+    Check(Contains(with_dim("one"), "Axis: dim must be a whole number, not \\'one\\'"),
+          "a dim that is not a number: refused, naming the node");
+}
+
 // The committed graphs' export (TOFIX233 A): the width a layer reads comes
 // from the graph, the frameworks' own spellings, and a graph with no model.
 void CheckWidthsAndNoModel() {
@@ -1364,6 +1389,7 @@ int main() {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
+        CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
         CheckConv1DSection();

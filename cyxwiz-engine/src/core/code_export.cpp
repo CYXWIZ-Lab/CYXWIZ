@@ -1784,6 +1784,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 break;
             }
 
+            // The node's dim counts a sample's axes, as the compiler reads it;
+            // torch counts the batch first.
+            case NodeType::Unsqueeze: {
+                try {
+                    const int dim = spatial::ParseIntParam(node->parameters, "dim", 0);
+                    code += "        x = x.unsqueeze(" + std::to_string(dim >= 0 ? dim + 1 : dim) +
+                            ")  # the node's dim " + std::to_string(dim) + ", counted after the batch\n";
+                } catch (const std::exception& error) {
+                    if (unwritten_layer.empty()) unwritten_layer = EffectiveNodeName(*node) + ": " + error.what();
+                }
+                break;
+            }
+
             case NodeType::Output:
             case NodeType::SequenceTagOutput:
                 code += "        # Output layer\n";
