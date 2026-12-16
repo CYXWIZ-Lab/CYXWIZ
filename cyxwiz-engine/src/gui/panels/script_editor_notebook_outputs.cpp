@@ -34,6 +34,10 @@ namespace cyxwiz {
 namespace {
 constexpr int kLongOutputLines = 400;  // longer text shows its start and end until "Show all"
 
+bool HasLiveTable(const Cell& cell, const CellOutput& out) {
+    return nbview::HasLiveResult(cell.execution_count, out.live_result, !out.ipynb_raw.empty());
+}
+
 int CountLines(const std::string& s) {
     int n = 1;
     for (char c : s) n += c == '\n';
@@ -326,7 +330,11 @@ void ScriptEditorPanel::RenderTableOutput(Cell& cell, CellOutput& out, float wid
         ImGui::TextColored(t.text_dim, "%s", table.footer.empty() ? shape : table.footer.c_str());
     ImGui::SameLine(0.0f, 14.0f);
     if (ui::LinkButton("Open in Table Viewer")) OpenResultInTableViewer(cell, out);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("Every row of this value, in the Table Viewer");
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
+        ImGui::SetTooltip("%s", scripting_engine_ && HasLiveTable(cell, out)
+            ? "Open the current Python result in the Table Viewer"
+            : "Open only the rows shown here. Run this cell again to see the full Python result.");
+    }
     if (!table_open_error_.empty() && table_open_error_cell_ == cell.id) {
         ImGui::SameLine();
         ImGui::TextColored(t.warning, "%s", table_open_error_.c_str());
@@ -339,10 +347,12 @@ void ScriptEditorPanel::OpenResultInTableViewer(Cell& cell, const CellOutput& ou
     table_open_error_cell_ = cell.id;
     const std::string name = "Out[" + std::to_string(cell.execution_count) + "]";
     // The rows the output shows, when the whole value cannot be read.
-    std::shared_ptr<DataTable> shown;
-    if (out.table_cache) shown = ToDataTable(*out.table_cache, std::filesystem::path(tab.filename).stem().string() + " " + name + " (shown rows)");
-    if (!scripting_engine_ || cell.execution_count <= 0) {
-        if (shown && open_table_callback_) open_table_callback_(shown);
+    auto shown_rows = [cache = out.table_cache, title = std::filesystem::path(tab.filename).stem().string() +
+                                                      " " + name + " (shown rows)"]() -> std::shared_ptr<DataTable> {
+        return cache ? ToDataTable(*cache, title) : nullptr;
+    };
+    if (!scripting_engine_ || !HasLiveTable(cell, out)) {
+        if (auto shown = shown_rows(); shown && open_table_callback_) open_table_callback_(shown);
         else table_open_error_ = "Nothing to open";
         return;
     }
@@ -357,7 +367,7 @@ void ScriptEditorPanel::OpenResultInTableViewer(Cell& cell, const CellOutput& ou
     r.path_json = request.path;
     const std::string cell_id = cell.id;
     VariablesView::Read(scripting_engine_.get(), std::move(r), this,
-                        [this, request, shown, cell_id](const scripting::VariablesService::Result& result) {
+                        [this, request, shown_rows, cell_id](const scripting::VariablesService::Result& result) {
                             if (result.table && result.error.empty()) {
                                 if (open_variable_callback_) open_variable_callback_(request, result);
                                 spdlog::info("Opened {} in the Table Viewer ({} rows)", request.name, result.shown);
@@ -365,7 +375,7 @@ void ScriptEditorPanel::OpenResultInTableViewer(Cell& cell, const CellOutput& ou
                             }
                             table_open_error_cell_ = cell_id;
                             const std::string why = result.busy ? "a run is active" : result.error;
-                            if (shown && open_table_callback_) {
+                            if (auto shown = shown_rows(); shown && open_table_callback_) {
                                 open_table_callback_(shown);
                                 table_open_error_ = "Showing only the rows above: " + why;
                             } else {

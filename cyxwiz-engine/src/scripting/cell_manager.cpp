@@ -3,15 +3,21 @@
 #include "../core/notebook_format.h"
 #include "scripting_engine.h"
 #include <spdlog/spdlog.h>
+#include <atomic>
 #include <sstream>
 #include <algorithm>
 #include <regex>
 
 namespace cyxwiz {
 
-CellManager::CellManager() {
-    static std::uint64_t next_namespace = 1;
-    namespace_key_ = "notebook-" + std::to_string(next_namespace++);
+namespace {
+std::string NewNotebookNamespace() {
+    static std::atomic<std::uint64_t> next_namespace{1};
+    return "notebook-" + std::to_string(next_namespace.fetch_add(1, std::memory_order_relaxed));
+}
+}  // namespace
+
+CellManager::CellManager() : namespace_key_(NewNotebookNamespace()) {
     // Start with one empty code cell
     AddCell(CellType::Code);
 }
@@ -249,7 +255,8 @@ void CellManager::ClearAllOutputs() {
     for (auto& cell : cells_) {
         cell.ClearOutputs();
     }
-    execution_counter_ = 0;
+    // Clearing the display keeps the Python namespace and its existing
+    // Out[n] entries. Only a restart can safely reuse their numbers.
 }
 
 void CellManager::AddCellOutput(int index, const CellOutput& output) {
@@ -324,14 +331,20 @@ bool CellManager::TryRestart() {
     if (!restart_pending_) return true;
     if (is_running_) return false;
     if (scripting_engine_ && !scripting_engine_->DropNotebookNamespace(namespace_key_)) return false;
+    // Reads queued before the restart and open viewers retain the old key.
+    namespace_key_ = NewNotebookNamespace();
     restart_pending_ = false;
     ++run_generation_;
     execution_counter_ = 0;
     batch_position_ = batch_total_ = 0;
     stopped_at_count_ = 0;
     stopped_by_interrupt_ = false;
-    for (auto& cell : cells_)
+    // Preserve saved outputs, execution numbers and their gutter status.
+    // The new namespace can reuse Out[n] for an entirely different value.
+    for (auto& cell : cells_) {
+        for (auto& output : cell.outputs) output.live_result = false;
         if (cell.state == CellState::Queued || cell.state == CellState::Running) cell.state = CellState::Idle;
+    }
     spdlog::info("Notebook restarted: its variables are cleared");
     return true;
 }
@@ -460,6 +473,7 @@ void CellManager::ExecuteCellInternal(int index) {
         if (!result.result_repr.empty()) {
             CellOutput out = CellOutput::Text(result.result_repr);
             out.is_result = true;
+            out.live_result = result.success && !result.was_cancelled;
             out.html = result.result_html;
             add(std::move(out));
         }
@@ -507,7 +521,7 @@ void CellManager::Pump() {
                 if (index >= 0) AppendStream(cells_[index], "stderr", e.text);
                 break;
             case RunEvent::Kind::Add:
-                if (index >= 0) cells_[index].AddOutput(e.output);
+                if (index >= 0) cells_[index].outputs.push_back(std::move(e.output));
                 break;
             case RunEvent::Kind::Done:
                 if (index >= 0) {

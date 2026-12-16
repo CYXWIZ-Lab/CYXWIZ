@@ -11,6 +11,11 @@ enum class Tone { Muted, Success, Error, Running, Warning };
 
 enum class CellRun { Idle, Queued, Running, Success, Error, NotRun };
 
+// Execution numbers can be reused by a different cell after import or restart.
+inline bool HasLiveResult(int execution_count, bool succeeded_this_session, bool imported) {
+    return execution_count > 0 && succeeded_this_session && !imported;
+}
+
 // "0.02 s", "2.04 s", "12.3 s", "1 min 4 s".
 std::string FormatDuration(double seconds);
 
