@@ -1004,6 +1004,22 @@ void TestResumePlan(const fs::path& work) {
                                        std::string::npos &&
               same_type.refusal.empty() && same_type.not_exact.empty(),
           "another device type continues, not exactly, saying why (" + moved.not_exact + ")");
+    // The graph's fingerprint holds every node's settings: a changed learning
+    // rate changes it too. The named difference is the refusal, and "a
+    // different graph" only when nothing named differs (Q11 of 251.15).
+    {
+        cyxwiz::RunIdentity saved, now;
+        saved.graph_fingerprint = "graph-a";
+        now.graph_fingerprint = "graph-b";
+        cyxwiz::TrainingRunPlan was, is;
+        was.learning_rate = 0.05;
+        is.learning_rate = 0.02;
+        const auto named = cyxwiz::CheckResumePlan(saved, was, now, is);
+        const auto graph = cyxwiz::CheckResumePlan(saved, was, now, was);
+        Check(named.refusal == "the learning rate is 0.02; the checkpoint's run trained with 0.05" &&
+                  graph.refusal == "the checkpoint belongs to a different graph",
+              "a named difference is refused before the graph's (" + named.refusal + " | " + graph.refusal + ")");
+    }
     std::cout << "PASS: the resume checks the plan\n";
 }
 

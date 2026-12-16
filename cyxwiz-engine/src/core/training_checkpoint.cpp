@@ -1147,9 +1147,6 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
     };
     const auto recorded = [](const std::string& value) { return !value.empty() && value != "unrecorded"; };
     const TrainingRunPlan& was = saved_plan;
-    if (recorded(run.graph_fingerprint) && recorded(saved_identity.graph_fingerprint) &&
-        run.graph_fingerprint != saved_identity.graph_fingerprint)
-        refuse("the checkpoint belongs to a different graph");
     if (!run.dataset_manifest_json.empty()) {
         const std::string data = DataFilesDifference(saved_identity.dataset_manifest_json, run.dataset_manifest_json);
         if (!data.empty()) refuse(data);
@@ -1211,6 +1208,12 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
             out.notes.push_back("this run trains " + std::to_string(plan.epochs) + " epochs; the checkpoint's run planned " +
                                 std::to_string(was.epochs));
     }
+    // The graph last (TOFIX251 251.15 Q11): its fingerprint holds every
+    // node's settings, so a changed loss or optimizer setting is named above
+    // before "a different graph" (refuse keeps the first reason).
+    if (recorded(run.graph_fingerprint) && recorded(saved_identity.graph_fingerprint) &&
+        run.graph_fingerprint != saved_identity.graph_fingerprint)
+        refuse("the checkpoint belongs to a different graph");
     if (!plan.execution_device.empty() && !was.execution_device.empty() &&
         BackendOf(plan.execution_device) != BackendOf(was.execution_device))
         out.not_exact = "the checkpoint's run trained on " + was.execution_device + ", this run on " +
