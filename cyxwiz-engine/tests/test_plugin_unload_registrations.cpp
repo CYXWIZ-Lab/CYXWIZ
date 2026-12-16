@@ -6,6 +6,8 @@
 // permissions, so it initialises without the approval dialog).
 #include "../src/core/extension_node_registry.h"
 #include "../src/plugin/plugin_manager.h"
+#include "../src/plugin/plugin_session.h"
+#include "../src/plugin/security/permission_store.h"
 #include "../src/plugin/registries/plugin_panel_registry.h"
 #include "../src/plugin/registries/plugin_command_registry.h"
 #include "../src/plugin/registries/plugin_preferences_registry.h"
@@ -961,11 +963,31 @@ void CheckEnvironmentQuantities() {
 
 }  // namespace
 
+// The user's answers last: saved, then read again when the Engine starts.
+void CheckPermissionAnswersAreKept() {
+    using cyxwiz::plugin::PluginPermission;
+    using cyxwiz::plugin::security::PermissionDecision;
+    auto& store = cyxwiz::plugin::security::PermissionStore::Instance();
+    store.SetDecision("org.kept", "1.0.0", PluginPermission::SystemCommands, PermissionDecision::Allowed);
+    store.SetDecision("org.kept", "1.0.0", PluginPermission::Network, PermissionDecision::Denied);
+    store.Save();
+    store.ClearPlugin("org.kept");
+    cyxwiz::plugin::LoadStartupPlugins(cyxwiz::plugin::PluginManager::Instance());
+    Check(store.GetDecision("org.kept", "1.0.0", PluginPermission::SystemCommands) == PermissionDecision::Allowed &&
+                store.GetDecision("org.kept", "1.0.0", PluginPermission::Network) == PermissionDecision::Denied,
+            "a start of the Engine reads the saved permission answers");
+    Check(store.GetDecision("org.kept", "1.1.0", PluginPermission::SystemCommands) == PermissionDecision::Undecided,
+            "another version asks again");
+    store.ClearPlugin("org.kept");
+    store.Save();
+}
+
 int main() {
     // Plugin library copies, permissions and the startup list go to a test
     // profile, never the user's folders.
     cyxwiz::ScopedUserFoldersOverrideForTesting folders(
         std::filesystem::temp_directory_path() / "cyxwiz-plugin-unload-profile");
+    CheckPermissionAnswersAreKept();
     CheckCommandRegistry();
     CheckPreferencesRegistry();
     CheckPluginSettings();
