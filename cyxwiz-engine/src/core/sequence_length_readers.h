@@ -136,11 +136,56 @@ inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfi
     return reaching;
 }
 
+// Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 6):
+// a Length Regulator gives its frames' lengths (each row's sum of its
+// durations), so its output pin starts a walk of its own, as a part's pin
+// does. Each such domain counts as its frames part (CompiledLayer::frames_part:
+// in training its lengths are that part's) and names the layer that makes it.
+struct SequenceLengthsDomain {
+    size_t field = 0;                // its index in config.fields
+    std::optional<size_t> made_by;   // the layer that makes its lengths; none: the part's own
+};
+
+// Layer `index` makes its output's lengths (a SequenceLengthsMaker module)
+// and reads its inputs' by slot (a SequenceLengthsBySlotReader): a Length
+// Regulator with its frames part found.
+inline bool MakesSequenceLengths(const TrainingConfiguration& config, size_t index) {
+    return config.layers[index].type == gui::NodeType::LengthRegulator && !config.layers[index].frames_part.empty();
+}
+
+inline std::optional<size_t> FieldIndex(const TrainingConfiguration& config, const std::string& name) {
+    for (size_t f = 0; f < config.fields.size(); ++f)
+        if (config.fields[f].name == name) return f;
+    return std::nullopt;
+}
+
+// Per layer, the domains whose rows reach it: the padded input parts'
+// (FieldsReachingLayers, in pin order), then the made ones in layer order.
+// A graph without a layer that makes lengths: exactly the parts'.
+inline std::vector<std::vector<SequenceLengthsDomain>> DomainsReachingLayers(const TrainingConfiguration& config) {
+    std::vector<std::vector<SequenceLengthsDomain>> reaching(config.layers.size());
+    const auto fields = FieldsReachingLayers(config);
+    for (size_t i = 0; i < fields.size(); ++i)
+        for (size_t f : fields[i]) reaching[i].push_back({f, std::nullopt});
+    if (!config.RunsOnGraphRuntime() || !config.graph_plan.available) return reaching;
+    for (size_t m = 0; m < config.layers.size(); ++m) {
+        if (!MakesSequenceLengths(config, m)) continue;
+        const auto frames = FieldIndex(config, config.layers[m].frames_part);
+        const auto node = std::find_if(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                       [&](const CompiledGraphNode& n) { return n.node_id == config.layers[m].node_id; });
+        if (!frames || node == config.graph_plan.nodes.end() || node->output_pin_ids.empty()) continue;
+        const auto made = PaddedRowsReaching(config, node->output_pin_ids.front());
+        for (size_t i = 0; i < made.size(); ++i)
+            if (made[i]) reaching[i].push_back({*frames, m});
+    }
+    return reaching;
+}
+
 inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
     std::vector<bool> reads(config.layers.size(), false);
     if (!RunHasSequenceLengths(config)) return reads;
     if (config.HasFields()) {
-        const auto reaching = FieldsReachingLayers(config);
+        const auto reaching = DomainsReachingLayers(config);
         for (size_t i = 0; i < config.layers.size(); ++i)
             reads[i] = !reaching[i].empty() && ReadsSequenceLengths(config, i);
         return reads;
@@ -170,6 +215,31 @@ inline std::vector<std::optional<size_t>> LayersSequenceLengthsInput(const Train
     return input;
 }
 
+// The layer whose made lengths each layer reads (TOFIX251 251.16): a reading
+// layer that only a made domain reaches (after a Length Regulator); empty
+// for every other layer, and for every layer of a graph without one.
+inline std::vector<std::optional<size_t>> LayersMadeSequenceLengthsBy(const TrainingConfiguration& config) {
+    std::vector<std::optional<size_t>> made_by(config.layers.size());
+    if (!config.HasFields() || !RunHasSequenceLengths(config)) return made_by;
+    const auto reaching = DomainsReachingLayers(config);
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (!reaching[i].empty() && reaching[i].front().made_by && ReadsSequenceLengths(config, i))
+            made_by[i] = reaching[i].front().made_by;
+    return made_by;
+}
+
+// A part a route reads lengths of, so a step gives them (ForwardStep): a
+// padded input part, or the frames part of a layer that makes lengths (the
+// Length Regulator's frame count; it may be a loss's target only).
+inline bool IsLengthsField(const TrainingConfiguration& config, size_t f) {
+    const CompiledFieldPin& field = config.fields[f];
+    if (IsPaddedInputField(field)) return true;
+    if (!field.lengths_padded) return false;
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (MakesSequenceLengths(config, i) && config.layers[i].frames_part == field.name) return true;
+    return false;
+}
+
 // A layer that reads lengths and that the padded rows of two parts reach
 // (TOFIX251 251.13): it masks by one part's lengths, so Compile refuses it,
 // naming the layer (its index) and the first two parts (their indices in
@@ -183,10 +253,16 @@ struct SequenceLengthsClash {
 inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingConfiguration& config) {
     std::vector<SequenceLengthsClash> clashes;
     if (!config.HasFields() || !RunHasSequenceLengths(config)) return clashes;
-    const auto reaching = FieldsReachingLayers(config);
-    for (size_t i = 0; i < config.layers.size(); ++i)
-        if (reaching[i].size() >= 2 && ReadsSequenceLengths(config, i))
-            clashes.push_back({i, reaching[i][0], reaching[i][1]});
+    // A made domain counts as its frames part (TOFIX251 251.16): the text's
+    // and the frames' rows meeting in one reader are two lengths.
+    const auto reaching = DomainsReachingLayers(config);
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        if (reaching[i].size() < 2 || !ReadsSequenceLengths(config, i)) continue;
+        const auto other = std::find_if(reaching[i].begin() + 1, reaching[i].end(), [&](const SequenceLengthsDomain& d) {
+            return d.field != reaching[i].front().field;
+        });
+        if (other != reaching[i].end()) clashes.push_back({i, reaching[i].front().field, other->field});
+    }
     return clashes;
 }
 
@@ -200,8 +276,8 @@ inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration
     if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
     std::vector<bool> padded;
     if (config.HasFields()) {
-        const auto reaching = FieldsReachingLayers(config);
-        for (const auto& fields : reaching) padded.push_back(!fields.empty());
+        const auto reaching = DomainsReachingLayers(config);
+        for (const auto& domains : reaching) padded.push_back(!domains.empty());
     } else {
         padded = PaddedRowsReaching(config);
     }
@@ -278,6 +354,60 @@ std::vector<SequenceLengthsRoute> LengthReaderModules(const std::vector<std::opt
     return routed;
 }
 
+// The routes of the layers that make lengths (TOFIX251 251.16), added to
+// `routed` (LengthReaderModules'): the k-th SequenceLengthsBySlotReader
+// module is the k-th such layer (MakesSequenceLengths); it reads the text's
+// lengths on slot 0 (its tokens) and its frames part's on slot 1 (the frame
+// count). A reader that only a made domain reaches reads the made lengths:
+// made_by its maker's module, handed on after that module's forward. Nothing
+// for a graph without such a layer.
+template <class ModuleAt>
+void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
+                                  std::vector<SequenceLengthsRoute>& routed) {
+    std::vector<size_t> maker_layers, maker_modules;
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (MakesSequenceLengths(config, i)) maker_layers.push_back(i);
+    if (maker_layers.empty()) return;
+    for (size_t m = 0; m < module_count; ++m)
+        if (dynamic_cast<SequenceLengthsBySlotReader*>(module_at(m)) && dynamic_cast<SequenceLengthsMaker*>(module_at(m)))
+            maker_modules.push_back(m);
+    if (maker_modules.size() != maker_layers.size()) {
+        spdlog::warn("ModelBuilder: {} layers make sequence lengths but the model has {} modules that make them; "
+                     "the layers after them read every frame",
+                     maker_layers.size(), maker_modules.size());
+        return;
+    }
+    const auto fields = FieldsReachingLayers(config);
+    for (size_t k = 0; k < maker_layers.size(); ++k) {
+        const CompiledLayer& layer = config.layers[maker_layers[k]];
+        std::optional<size_t> tokens = FieldIndex(config, kSpeechTextField);
+        const auto& reaching = fields[maker_layers[k]];
+        if (!tokens || std::find(reaching.begin(), reaching.end(), *tokens) == reaching.end())
+            tokens = reaching.empty() ? std::nullopt : std::optional<size_t>(reaching.front());
+        if (tokens) routed.push_back({maker_modules[k], *tokens, LengthRegulatorModule::kTokenLengthsSlot});
+        if (const auto frames = FieldIndex(config, layer.frames_part))
+            routed.push_back({maker_modules[k], *frames, LengthRegulatorModule::kFrameLengthsSlot});
+    }
+    // The readers after a maker (no part's rows reach them, so
+    // LengthReaderModules gave them no route): the k-th SequenceLengthReader
+    // module is the k-th layer that takes lengths, as it pairs them.
+    const auto made_by = LayersMadeSequenceLengthsBy(config);
+    const std::vector<size_t> reader_modules = SequenceLengthReaderModules(module_count, module_at);
+    std::vector<size_t> reader_layers;
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (TakesSequenceLengths(config, i)) reader_layers.push_back(i);
+    if (reader_modules.size() != reader_layers.size()) return;
+    for (size_t r = 0; r < reader_layers.size(); ++r) {
+        const auto& maker = made_by[reader_layers[r]];
+        if (!maker) continue;
+        const size_t k = static_cast<size_t>(std::find(maker_layers.begin(), maker_layers.end(), *maker) -
+                                             maker_layers.begin());
+        if (k >= maker_modules.size()) continue;
+        if (const auto frames = FieldIndex(config, config.layers[*maker].frames_part))
+            routed.push_back({reader_modules[r], *frames, 0, maker_modules[k]});
+    }
+}
+
 // Routes the run's lengths to the modules of the layers that read them, each
 // with the input its lengths come from (IExecutableModel::RouteSequenceLengths),
 // and the pad id a forward without a batch's lengths reads them with
@@ -285,6 +415,8 @@ std::vector<SequenceLengthsRoute> LengthReaderModules(const std::vector<std::opt
 inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
     auto routed = LengthReaderModules(SequenceLengthReaderInputs(config), model.LayerCount(),
                                       [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
+    AddMadeSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
+                                 routed);
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }

@@ -66,6 +66,9 @@ void SortByInputPin(std::vector<CompiledGraphEdge>& edges, const CompiledGraphNo
 
 // Cross Attention requires the first edge for each declared pin. A
 // disconnected layer must still fail when it is executed, even after sorting.
+// A pin the metadata marks not required (TOFIX251 251.16) and nothing feeds
+// keeps its place with an edge from no node (UnwiredOptionalInput): the
+// layer gets an empty tensor there and gives it no gradient.
 std::vector<CompiledGraphEdge> TensorIncomingEdgesByPin(
     const std::vector<CompiledGraphEdge>& incoming, const CompiledGraphNode& node) {
     std::vector<CompiledGraphEdge> edges;
@@ -73,11 +76,21 @@ std::vector<CompiledGraphEdge> TensorIncomingEdgesByPin(
     for (int pin_id : node.input_pin_ids) {
         const auto found = std::find_if(incoming.begin(), incoming.end(),
                                         [pin_id](const CompiledGraphEdge& edge) { return edge.to_pin_id == pin_id; });
-        if (found == incoming.end()) return {};
+        if (found == incoming.end()) {
+            const auto& optional = node.optional_input_pin_ids;
+            if (std::find(optional.begin(), optional.end(), pin_id) == optional.end()) return {};
+            edges.push_back({-1, -1, node.node_id, pin_id});
+            continue;
+        }
         edges.push_back(*found);
     }
     return edges;
 }
+
+bool UnwiredOptionalInput(const CompiledGraphEdge& edge) { return edge.from_node_id < 0; }
+
+// A gradient a layer gives no input (an empty Tensor: Durations, Predicted).
+bool NoGradient(const Tensor& grad) { return grad.Shape().empty() || grad.NumElements() == 0; }
 
 void RequireLayerInputs(const std::vector<CompiledGraphEdge>& incoming, int node_id) {
     if (incoming.empty()) {
@@ -702,6 +715,10 @@ Tensor GraphExecutableModel::RunPlan() {
                 RequireLayerInputs(incoming, node.node_id);
                 inputs.reserve(incoming.size());
                 for (const auto& edge : incoming) {
+                    if (UnwiredOptionalInput(edge)) {
+                        inputs.emplace_back();
+                        continue;
+                    }
                     const Tensor* input_tensor = FindCachedTensor(edge.from_node_id, edge.from_pin_id);
                     if (!input_tensor) {
                         throw std::runtime_error("GraphExecutableModel missing cached input tensor");
@@ -712,6 +729,8 @@ Tensor GraphExecutableModel::RunPlan() {
                 output = module->ForwardInputs(inputs);
                 TraceLayer("ModelForward", module_index, *module, layer_start);
                 ObserveLayer(module_index, inputs.front(), output, layer_start);
+                // A Length Regulator's frames' lengths to the layers after it.
+                HandOnMadeSequenceLengths(module_index);
                 executed = true;
             } else {
             if (incoming.size() != 1) {
@@ -920,6 +939,9 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
                                              std::to_string(incoming.size()) + " inputs");
                 }
                 for (size_t i = 0; i < incoming.size(); ++i) {
+                    // No gradient for an unwired pin, nor where the layer
+                    // gives none (a Length Regulator's durations).
+                    if (UnwiredOptionalInput(incoming[i]) || NoGradient(input_grads[i])) continue;
                     AccumulatePinGrad(pin_grads, incoming[i].from_node_id, incoming[i].from_pin_id, input_grads[i]);
                 }
                 continue;

@@ -178,11 +178,12 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     // A batch without lengths gives none (not counted from its ids, 2.5i).
     // A batch with named parts (TOFIX251 251.13): each padded input part's own
     // lengths to the modules routed to it, the part found by its compiled
-    // name; a part the batch gives no lengths gives none.
+    // name; a part the batch gives no lengths gives none. A Length
+    // Regulator's frames part too (TOFIX251 251.16), a loss's target only.
     if (model.ReadsSequenceLengths()) {
         if (step.batch->HasFields()) {
             for (size_t f = 0; f < config.fields.size(); ++f) {
-                if (!IsPaddedInputField(config.fields[f])) continue;
+                if (!IsLengthsField(config, f)) continue;
                 const BatchField* field = step.batch->FindField(config.fields[f].name);
                 model.SetSequenceLengths(f, field && field->HasLengths()
                                                 ? std::make_shared<const SequenceLengths>(

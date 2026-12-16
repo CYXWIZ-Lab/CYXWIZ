@@ -9327,6 +9327,16 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
+add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
+target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_length_regulator_graph_training PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
+endif()
+add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
+
 # ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
 add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
 target_link_libraries(test_graph_compiler_multi_loss PRIVATE cyxwiz-training-core)

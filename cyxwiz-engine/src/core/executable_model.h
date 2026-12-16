@@ -24,9 +24,15 @@ struct Batch;  // dataset_batcher.h
 // A layer module that reads a padded batch's lengths, and the input they come
 // from (TOFIX251 251.13): 0 for the one input of a run; a part's index in
 // TrainingConfiguration::fields for a source with named parts.
+// A module that reads by slot (SequenceLengthsBySlotReader, TOFIX251 251.16)
+// takes the input's lengths on `slot`; a module after a layer that makes its
+// lengths (SequenceLengthsMaker) reads them, made_by that layer's module
+// (`field` then names the part they stand for), handed on after its forward.
 struct SequenceLengthsRoute {
     size_t module_index = 0;
     size_t field = 0;
+    size_t slot = 0;
+    std::optional<size_t> made_by;
 
     bool operator==(const SequenceLengthsRoute&) const = default;
 };
@@ -121,11 +127,26 @@ public:
     // forward inherits them. `field`: a part's index in
     // TrainingConfiguration::fields; 0 for the one input of a run.
     void SetSequenceLengths(size_t field, const std::shared_ptr<const SequenceLengths>& lengths) {
-        for (const SequenceLengthsRoute& route : length_readers_)
-            if (route.field == field)
-                if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(route.module_index)))
-                    reader->SetSequenceLengths(lengths);
+        for (const SequenceLengthsRoute& route : length_readers_) {
+            if (route.field != field || route.made_by) continue;
+            Module* module = LayerModule(route.module_index);
+            if (auto* reader = dynamic_cast<SequenceLengthReader*>(module))
+                reader->SetSequenceLengths(lengths);
+            else if (auto* slots = dynamic_cast<SequenceLengthsBySlotReader*>(module))
+                slots->SetSequenceLengthsAt(route.slot, lengths);
+        }
         lengths_given_ = true;  // null: this forward reads none
+    }
+    // After module `maker_module`'s forward (a SequenceLengthsMaker, TOFIX251
+    // 251.16): the lengths it made to the modules routed made_by it, for
+    // their next forward. Nothing for any other module.
+    void HandOnMadeSequenceLengths(size_t maker_module) {
+        const auto* maker = dynamic_cast<const SequenceLengthsMaker*>(LayerModule(maker_module));
+        if (!maker) return;
+        for (const SequenceLengthsRoute& route : length_readers_)
+            if (route.made_by == maker_module)
+                if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(route.module_index)))
+                    reader->SetSequenceLengths(maker->MadeSequenceLengths());
     }
     // The one input's lengths (field 0): a run without named parts.
     void SetSequenceLengths(const std::shared_ptr<const SequenceLengths>& lengths) { SetSequenceLengths(0, lengths); }

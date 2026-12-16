@@ -27,6 +27,10 @@ struct CompiledGraphNode {
     std::map<std::string, std::string> parameters{};
     std::vector<int> input_pin_ids{};
     std::vector<int> output_pin_ids{};
+    // The input pins the node's metadata marks not required (TOFIX251
+    // 251.16: a Length Regulator's Predicted durations): a layer with several
+    // inputs runs with an empty tensor there when nothing is wired.
+    std::vector<int> optional_input_pin_ids{};
 };
 
 struct CompiledGraphEdge {
