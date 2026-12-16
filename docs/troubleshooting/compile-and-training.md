@@ -119,7 +119,7 @@ Code `[CW-T-0501]`.
 **Cause:** a training or validation step failed. The words before the
 colon name the batch (*Batch 3 of epoch 1*, or *Batch 2 of the evaluation
 after epoch 1* for the validation rows) and what it held: each part's
-name, type and shape. A graph on a paired speech Data Input's pins lists
+name, type and shape. A graph on a paired speech set's Data Loader pins lists
 its parts (*text Int64 [4, 37], speaker Int64 [4], audio Float32 [4, 412,
 40]*). The error after the colon names the layer.
 
@@ -130,8 +130,8 @@ the frames first with an LSTM, GRU or RNN or a pool.
 
 ## "Local Debug runs one input; a graph with several runs in training"
 
-**Cause:** the graph reads several named parts of one Data Input (a
-paired speech set's text, speaker and audio pins). Local Debug runs one
+**Cause:** the graph reads several named parts of one Data Input (the
+text, speaker and audio pins of a paired speech set's Data Loader). Local Debug runs one
 sample through one input.
 
 **Fix:** train the graph; see

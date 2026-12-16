@@ -18,7 +18,7 @@ redirect_from: []
 Use this when you have recordings and the text spoken in each one: a
 speech-recognition or text-to-speech dataset such as LJSpeech. The Data
 Input reads it as **Paired speech** and checks every row, and a graph on
-the node's pins trains and is tested like any other. To train on recordings
+its Data Loader's pins trains and is tested like any other. To train on recordings
 with a class, see [Train on audio](audio.md).
 
 ## Before you start
@@ -154,12 +154,15 @@ commas.
 **First rows** shows the file's first rows; after Apply, each recording's
 length, or why it is left out. The **Preview** tab shows more of them.
 
-## The node's pins
+## The Data Loader's pins
 
-A paired speech Data Input has four pins after **Dataset**, in this order.
-Each pin's name is written inside the node beside it, and the node is as
-wide as its longest name; the pins keep the node's colour. Hover a pin for
-what it carries:
+A paired speech set leaves by the Data Loader after its Data Input, as
+every graph's batches do. Link the Data Input's **Dataset** to a Data
+Split and the Split to a Data Loader, or the Data Input straight to a
+Data Loader. The Data Loader then gives four pins in place of
+**Data** and **Labels**, in this order. Each pin's name is written inside
+the Data Loader beside it, and the node is as wide as its longest name.
+Hover a pin for what it carries:
 
 | Pin | Carries |
 | --- | --- |
@@ -168,35 +171,52 @@ what it carries:
 | **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
 | **durations** | Mel frames per character, from the durations column or, in Align mode, the aligner |
 
-While **Align in the Engine** is chosen, the **durations** label is greyed
-and its hover says *from the aligner while training; Compile refuses it
-wired until the aligner exists*. The dialog's **Output pins** card, under
-**Speakers**, lists the four pins in the same order with their types.
+While **Align in the Engine** is chosen on the Data Input, the
+**durations** label is greyed and its hover says *from the aligner while
+training; Compile refuses it wired until the aligner exists*. The dialog's
+**Output pins** card, under **Speakers**, lists the four pins in the same
+order with their types, and its last line names the Data Loader they are on
+(*On the right edge of 'Loader', the Data Loader this set reaches, in this
+order.*), or says that none is linked yet.
+
+The Data Loader still sets the batch size, epochs and shuffling; its
+**Properties** says so: *A paired speech set leaves this Data Loader by its
+text, speaker, audio and durations pins; the batch size, epochs, shuffle
+and drop-last are set here.* The Data Input's **Properties** has a
+**Parts** row that names the Data Loader (*text, speaker, audio and
+durations leave by 'Loader' (#3)*), or says how to link one.
 
 The four pins are there whatever the column settings: a setting never
-removes a pin, so it never removes a link. **Dataset** still goes to the
-Data Split, and the Data Loader still gives the batch size, epochs and
-shuffling. Switching the node to another kind of data removes the four pins
-and their links. Each removed link is named under the data strip and in the
-log ("Removed the link 'Speech' text -> 'Embed' Input (link #12): 'Speech'
-no longer gives paired speech"), and **Undo** (Ctrl+Z) puts back the setting,
-the pins and the links. The Data Loader's **Properties** says so: *A paired
-speech set leaves by the Data Input's named pins; this Data Loader gives
-the batch size, epochs, shuffle and drop-last.*
+removes a pin, so it never removes a link. While none of its pins is wired,
+a Data Loader follows the Data Input upstream: linking a paired speech Data
+Input to it gives the four pins, and linking a table gives **Data** and
+**Labels**. Once a pin is wired, the pins stay when a link upstream is
+removed or changed, and Compile names a Data Loader whose pins do not fit
+its source; its **Properties** says the same in the warning colour.
+Switching the Data Input to another kind of data in its dialog remakes the
+pins of each Data Loader it reaches and removes their links. Each removed
+link is named under the data strip and in the log ("Removed the link
+'Loader' text -> 'Embed' Input (link #12): 'Speech' no longer gives paired
+speech"), and **Undo** (Ctrl+Z) puts back the setting, the pins and the
+links.
 
 ## Compile a graph on the pins
 
-Wire each part you use from its pin: the text and the audio into the model
-(the audio through a Mel Spectrogram, Spectrogram or MFCC), the speaker to
-the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
-unwired. Compile binds each pin to what it reaches: an input of the model,
-the target of the loss, or nothing. The model is built as a graph with
-several inputs (see
+Wire each part you use from its pin on the Data Loader: the text and the
+audio into the model (the audio through a Mel Spectrogram, Spectrogram or
+MFCC), the speaker to the loss's **Targets**. Compile binds each pin to
+what it reaches: an input of the model, the target of the loss, or nothing.
+The model is built as a graph with several inputs (see
 [Several inputs](../graph-editor/branched-graphs.md#several-inputs) for
 joining the branches). Local Debug (F6) refuses it before it builds the model:
 *Local Debug runs one input; a graph with several runs in training*. Each input
 part reaches only its own pin: the text's branch reads the text and the
 audio's branch the audio, never one tensor on every pin.
+
+Before the recordings are loaded, the audio's frames are not known. Compile
+says on the Data Input that its data is not loaded (*Data is not loaded -
+open the node and click Apply*), and a node that joins the audio's branch
+to another, such as a Concatenate, reports no shape error until it is.
 
 ### A model that does not read the audio
 
@@ -224,11 +244,15 @@ Compile refuses, each by name:
 | Reduction none on a padded target | Choose mean or sum: training needs one number |
 | **Targets** log(1 + target) on a target other than the durations | Set **Targets** to as they are |
 | One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
-| The Data Loader's **Data** or **Labels** wired | Unwire them: the set leaves by the pins |
+| No Data Loader after the Data Input ("'Speech' is paired speech, and no Data Loader reaches it") | Link it to a Data Split and then a Data Loader, or straight to a Data Loader |
+| A Data Loader that gives **Data** and **Labels** under paired speech | Unwire them, and the Data Loader gives the four pins |
+| A Data Loader that gives the four pins under a Data Input of another kind | Unwire the four pins, and the Data Loader gives **Data** and **Labels** again |
+| A Data Loader that gives the four pins wired, and no Data Input reaches it | Link a paired speech Data Input to it, through a Data Split or straight |
+| A second Data Loader that gives the same set's pins wired | Read the pins from one Data Loader: the run batches by the first one the Data Input reaches |
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
 | The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
-| No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
+| No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Loader's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
 | Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
@@ -246,7 +270,7 @@ after the Mel Spectrogram each row up to its audio length. The
 speaker added to every token (a size-1 step broadcast) passes none on, and a
 Cross Attention stops them, as in any graph. A Global Avg / Max Pool on the
 speaker's branch (speaker -> Embedding -> pool) pools no steps: the
-Embedding of one id per row gives one vector, not steps. The Data Input's
+Embedding of one id per row gives one vector, not steps. The Data Loader's
 **Properties** has a row per pin: its type, what it is wired to and, after
 Compile, the layers that read its lengths (*text: Int64 [batch, tokens] +
 lengths · wired to Embedding (#12) · its lengths read by Transformer Encoder
@@ -353,10 +377,11 @@ durations_lengths, 'mean') + 1 * criterion_speaker(speaker_pred, speaker)`.
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
-- **Properties** lists the columns, the durations and **Lower case**
-  (in Align mode with the durations pin wired, that this build has no
-  aligner), and a row per pin: its type, what it is wired to and, after
-  Compile, which layers read its lengths.
+- The Data Input's **Properties** lists the columns, the durations and
+  **Lower case** (in Align mode with the durations pin wired, that this
+  build has no aligner), and the **Parts** row; the Data Loader's has a row
+  per pin: its type, what it is wired to and, after Compile, which layers
+  read its lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
   speech file*.
 

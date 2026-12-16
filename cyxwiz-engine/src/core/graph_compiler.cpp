@@ -3570,35 +3570,31 @@ void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std:
 // Data Loader. The editor keeps a wired Data Loader's pins when a link or the
 // source upstream changes; a headless graph is never synced. `run_loader`:
 // the Data Loader the run batches by (null: none); `field_node`: the one that
-// gives the parts (null: none).
+// gives the parts (null: none). C1-C3's words are the Data Loader's
+// Properties note too (DataLoaderPartsMismatch).
 void ValidateDataLoaderParts(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              const gui::MLNode* dataset_node, const gui::MLNode* run_loader,
                              const gui::MLNode* field_node, TrainingConfiguration& config) {
     const auto quoted = [](const gui::MLNode& node) { return "'" + node.name + "'"; };
-    if (dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader && !field_node)
+    // C5: the parts leave by a Data Loader, and none is reached.
+    if (dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && !run_loader)
         AddIssue(config, IssueLevel::Error,
-                 quoted(*run_loader) + " gives Data and Labels, and " + quoted(*dataset_node) +
-                     " is paired speech: its parts leave the Data Loader by the text, speaker, audio and durations "
-                     "pins. Unwire Data and Labels, and the Data Loader gives the four pins",
-                 run_loader->id, run_loader->name, errors::Compiler::InvalidConnectivity);
+                 quoted(*dataset_node) + " is paired speech, and no Data Loader reaches it: its parts leave by a Data "
+                                         "Loader. Link it to a Data Split and then a Data Loader, or straight to a "
+                                         "Data Loader",
+                 dataset_node->id, dataset_node->name, errors::Compiler::InvalidConnectivity);
     std::unordered_set<int> linked_outputs;
     for (const auto& link : links) linked_outputs.insert(link.from_pin);
     for (const auto& loader : nodes) {
-        if (!gui::IsPairedSpeechDataLoader(loader)) continue;
+        if (loader.type != gui::NodeType::DataLoader) continue;
         const bool wired = std::any_of(loader.outputs.begin(), loader.outputs.end(),
                                        [&](const gui::NodePin& pin) { return linked_outputs.count(pin.id) > 0; });
         const gui::MLNode* source = gui::DataInputUpstreamOf(loader, nodes, links);
-        if (source && !gui::IsPairedSpeechDataInput(*source)) {
-            AddIssue(config, IssueLevel::Error,
-                     quoted(loader) + " gives the paired speech parts (text, speaker, audio and durations), and " +
-                         quoted(*source) +
-                         " is not paired speech. Unwire the four pins, and the Data Loader gives Data and Labels again",
-                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
-        } else if (!source && wired) {
-            AddIssue(config, IssueLevel::Error,
-                     quoted(loader) + " gives the paired speech parts, and no Data Input reaches it: link a paired "
-                                      "speech Data Input to it, through a Data Split or straight",
-                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
+        // C1 (Data and Labels from paired speech), C2 (the parts from a source
+        // that is not) and C3 (the parts wired, no source).
+        if (std::string words = gui::DataLoaderPartsMismatch(loader, nodes, links); !words.empty()) {
+            AddIssue(config, IssueLevel::Error, std::move(words), loader.id, loader.name,
+                     errors::Compiler::InvalidConnectivity);
         } else if (source && field_node && &loader != field_node && source == dataset_node && wired) {
             AddIssue(config, IssueLevel::Error,
                      quoted(loader) + " gives the parts of " + quoted(*source) + " too, and the run batches by " +
@@ -6059,6 +6055,8 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Extract model layers and preprocessing in execution order
     std::vector<size_t> current_shape = config.input_shape;
+    // Whether the shapes the data gives are known (no data source: as given).
+    const bool data_loaded = !dataset_node || GraphDatasetIsRegistered(config.dataset_name);
     bool sequence_fusion_emitted = false;
 
     // A branched graph (TOFIX140 A2): every node takes the sample shape of the
@@ -6266,7 +6264,17 @@ TrainingConfiguration GraphCompiler::Compile(
                 }
                 std::vector<size_t> merged = inputs.empty() ? current_shape : inputs.front();
                 std::string mismatch;
-                if (node->type == gui::NodeType::TensorDot) {
+                // Before the data is loaded a branch's shape may be unknown
+                // (a paired speech set's audio frames come from its loaded
+                // recordings): the merge's shape is unknown too, not a
+                // mismatch; the Data Input's not-loaded error says what to
+                // do (TOFIX251 251.13b).
+                const bool waits_for_data =
+                    !data_loaded && std::any_of(inputs.begin(), inputs.end(),
+                                                [](const std::vector<size_t>& shape) { return shape.empty(); });
+                if (waits_for_data) {
+                    merged.clear();
+                } else if (node->type == gui::NodeType::TensorDot) {
                     merged = {1};
                 } else if (node->type == gui::NodeType::TensorBatchMatMul) {
                     // Per sample [n, k] x [k, m] -> [n, m] (Input 1 times Input 2).

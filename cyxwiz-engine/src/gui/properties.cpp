@@ -634,7 +634,7 @@ void Properties::RenderSettings(MLNode& node) {
     const bool any_loose = std::any_of(view_.loose_truths.begin(), view_.loose_truths.end(),
                                        [this](const cyxwiz::properties_view::Truth* tr) { return !shown_truth_keys_.count(tr->canonical_key); });
     if (view_.data || any_loose) RenderLooseTruths(node);
-    if (!view_.settings_note.empty()) Wrapped(t.text_dim, view_.settings_note);
+    if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
 
     if (!view_.truths.empty()) {
         const bool open = settings_details_open_.count(node.id) > 0;

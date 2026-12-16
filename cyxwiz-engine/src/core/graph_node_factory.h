@@ -40,6 +40,10 @@ inline constexpr const char* kPairedSpeechFieldPins[] = {"text", "speaker", "aud
 inline constexpr const char* kBatchPartsParameter = "batch_parts";
 inline constexpr const char* kPairedSpeechBatchParts = "paired_speech";
 bool IsPairedSpeechDataInput(const MLNode& node);
+// A saved parameter the node's own pins are built from (the data nodes' pin
+// contract and migration mark, a Data Loader's batch_parts): current state,
+// though no metadata declares it.
+bool IsPinContractParameter(const MLNode& node, const std::string& key);
 // A Data Loader that gives a paired speech set's parts (its batch_parts).
 bool IsPairedSpeechDataLoader(const MLNode& node);
 // The Data Input upstream of `node`: the paired speech one when one is, else
@@ -54,6 +58,13 @@ const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>
 // in node order.
 std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::vector<MLNode>& nodes,
                                          const std::vector<NodeLink>& links);
+// Why a Data Loader's pins do not fit its source, in Compile's words, or ""
+// when they do: Data and Labels from paired speech, the four parts from a
+// Data Input that is not paired speech, or the parts wired with no Data
+// Input upstream. Compile refuses it on the Data Loader; its Properties say
+// the same.
+std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
+                                    const std::vector<NodeLink>& links);
 // A dataset.v2 Data Loader's outputs from its batch_parts: the four parts, or
 // Data and Labels. Outputs only, with new ids: its Partitions input and the
 // link into it stay.

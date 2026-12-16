@@ -1813,7 +1813,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Data Loader",
         "Creates runtime batchers from the resolved Dataset partitions. "
         "Train updates weights; Validation/Test batchers are owned by runtime evaluation.",
-        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels.",
+        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels; under a paired "
+        "speech Data Input, the set's text, speaker, audio and durations pins instead.",
         {
             {"batch_size", "Samples per batch"},
             {"shuffle", "Randomize training order each epoch (a table on disk mixes several row groups)"},
@@ -1821,7 +1822,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         {
             "Training shuffle/balancing applies to Train only",
-            "Validation and Test are resolved from the partition manifest, not separate canvas branches"
+            "Validation and Test are resolved from the partition manifest, not separate canvas branches",
+            "The pins follow the Data Input upstream while none is wired; Compile names a Data Loader whose pins "
+            "do not fit its source"
         },
         "Data Pipeline"
     };

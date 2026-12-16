@@ -2736,9 +2736,8 @@ void AddRawParameters(NodeTruthReport& report, const MLNode& node, const NodeTru
             raw.maps_to = "dataset_name";
             AddStatus(raw, TruthStatus::AliasUsed);
         } else if ((context.declared_parameters && context.declared_parameters->count(key) > 0) ||
-                   (node.type == NodeType::DataLoader && key == kBatchPartsParameter)) {
-            // A Data Loader's batch_parts is current: its output pins are
-            // built from it (set by the editor from its source).
+                   IsPinContractParameter(node, key)) {
+            // A parameter the node's pins are built from is current too.
             raw.maps_to = key;
             AddStatus(raw, TruthStatus::OK);
         } else {

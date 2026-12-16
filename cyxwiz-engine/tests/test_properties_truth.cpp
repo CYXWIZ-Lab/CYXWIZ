@@ -743,6 +743,25 @@ int main() {
         Check(parts != loader_truth.raw_parameters.end() &&
                   !HasStatus(*parts, gui::properties_truth::TruthStatus::Stale),
               "a Data Loader's batch_parts is not stale");
+        // The pin contract the data nodes' pins are built from is current on
+        // each of them, not stale.
+        for (const auto type : {gui::NodeType::DataInput, gui::NodeType::DataSplit, gui::NodeType::DataLoader}) {
+            auto data_node = MakeNode(9, type, "Data node");
+            data_node.parameters["data_boundary_pin_contract"] = "dataset.v2";
+            const auto truth = gui::properties_truth::ResolveNodeTruth(data_node, gui::properties_truth::NodeTruthContext{});
+            const auto contract = std::find_if(truth.raw_parameters.begin(), truth.raw_parameters.end(),
+                                               [](const auto& raw) { return raw.key == "data_boundary_pin_contract"; });
+            Check(contract != truth.raw_parameters.end() &&
+                      !HasStatus(*contract, gui::properties_truth::TruthStatus::Stale),
+                  "the data boundary pin contract is not stale on a data node");
+        }
+        auto dense_node = MakeNode(10, gui::NodeType::Dense, "Dense");
+        dense_node.parameters["data_boundary_pin_contract"] = "dataset.v2";
+        const auto dense_truth = gui::properties_truth::ResolveNodeTruth(dense_node, gui::properties_truth::NodeTruthContext{});
+        const auto stray = std::find_if(dense_truth.raw_parameters.begin(), dense_truth.raw_parameters.end(),
+                                        [](const auto& raw) { return raw.key == "data_boundary_pin_contract"; });
+        Check(stray != dense_truth.raw_parameters.end() && HasStatus(*stray, gui::properties_truth::TruthStatus::Stale),
+              "the same key on a layer is stale");
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";

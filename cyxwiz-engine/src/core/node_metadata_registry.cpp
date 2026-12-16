@@ -1272,18 +1272,17 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
         "(recordings with the text spoken in them, checked row by row). "
-        "Paired speech also gives its parts on four pins after Dataset, each labelled inside the node: text, "
-        "speaker, audio and durations. They make a model with several inputs: wire each part into its own "
-        "branch or to the loss's Targets (the audio through a Mel Spectrogram, Spectrogram or MFCC, with no "
-        "Audio Augmentation), and leave the Data Loader's Data and Labels unwired. The text, audio and durations "
-        "carry each row's length, read only by the layers their own pin feeds; a layer two padded pins reach "
-        "is refused (a layer masks by one). Compile binds each pin to what it reaches and names what a run "
-        "cannot read. Train fits the character vocabulary and speaker map on the Train rows and keeps them "
-        "with the model; Run Test reads them from the model and reports the loss and accuracy, no per-row "
-        "results. Durations in Align mode come from the aligner, which this build does not have: the "
-        "durations label is greyed then, and Compile refuses the pin wired. Properties has a row per pin: its "
-        "type and shape, what it is wired to, and the layers that read its lengths. "
-        "Switching the node to another kind removes the pins and their links, each link named.",
+        "Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), "
+        "on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with "
+        "several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel "
+        "Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data "
+        "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
+        "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
+        "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
+        "Durations in Align mode come from the aligner, which this build does not have: the Data Loader's "
+        "durations label is greyed then, and Compile refuses the pin wired. Properties has a Parts row naming "
+        "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
+        "and removes their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
@@ -1307,11 +1306,22 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
 
     RegisterNode({NodeType::DataLoader, NodeCategory::DataPipeline, "Data Loader", ICON_FA_DATABASE,
         {"batch", "loader", "dataloader", "shuffle", "epoch", "training"}, 0, false,
-        "Creates runtime batchers from resolved dataset partitions", "", "",
+        "Creates runtime batchers from resolved dataset partitions",
+        "Gives Data and Labels. Under a paired speech Data Input it gives the set's parts instead, on four "
+        "pins each labelled inside the node: text (Int64 [batch, tokens] + lengths), speaker (Int64 [batch]), "
+        "audio (Float32 [batch, frames, bins] + lengths, from the Mel node after it) and durations (Int32 "
+        "[batch, tokens]). The text, audio and durations carry each row's length, read only by the layers "
+        "their own pin feeds; a layer two padded pins reach is refused (a layer masks by one). While none of "
+        "its pins is wired the node follows the Data Input upstream; the pins stay when a link upstream is "
+        "removed, and Compile names a Data Loader whose pins do not fit its source (Properties says the same). "
+        "Properties has a row per part pin: its type and shape, what it is wired to, and the layers that read "
+        "its lengths.",
+        "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
-        {{"Data", PinType::Tensor, true, "Batched training features"},
+        {{"Data", PinType::Tensor, true, "Batched training features (not for paired speech: its parts have their own pins)"},
          {"Labels", PinType::Labels, false,
-          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model)"}},
+          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model; "
+          "not for paired speech)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
          {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},

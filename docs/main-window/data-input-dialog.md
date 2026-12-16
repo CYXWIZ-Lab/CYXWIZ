@@ -135,12 +135,13 @@ columns), **Durations** (**Align in the Engine** or **From a column**),
 **Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
 **Mel targets** with **Sample rate**, and after Apply **Checked**,
 **Speakers**, **Output pins** and, with a Data Split after the input,
-**Parts**. **First rows** ends it. **Output pins** lists the node's four
-pins after Dataset, on its right edge, with their types: *text · Int64
+**Parts**. **First rows** ends it. **Output pins** lists the four pins the
+set gives on the Data Loader after the input, with their types: *text · Int64
 [batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
 [batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
 from the aligner while training (greyed: this build has no aligner) or
-from the column; before Apply it follows **Mel targets**. A file shaped as
+from the column; before Apply it follows **Mel targets**. Its last line names
+that Data Loader, or says that none is linked yet. A file shaped as
 LJSpeech's `metadata.csv` gets a line naming it and **Use these
 settings**. While Apply reads the rows, **Stop** ends it. Every field's
 hover gives its meaning. A graph on the node's pins compiles, trains and
