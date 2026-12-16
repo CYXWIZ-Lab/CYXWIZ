@@ -1109,7 +1109,10 @@ void CheckTargetsAreTheBoundPart() {
         cyxwiz::TrainingStepInput step;
         Check(batches.Next(step), "the pass gives its batch");
         const cyxwiz::BatchField* durations = step.batch->FindField("durations");
-        Check(step.target_lengths == &durations->lengths, "target_lengths points at the target part's lengths");
+        Check(step.target_lengths && step.target_lengths->Batch() == 1 && step.target_lengths->MaxLength() == 3 &&
+                  step.target_lengths->Lengths().ReadData<int32_t>()[0] ==
+                      durations->lengths.ReadData<int32_t>()[0],
+              "target_lengths are the target part's lengths, over its steps");
         const float* values = step.targets->ReadData<float>();
         Check(step.targets->Shape() == std::vector<size_t>({1, 3}) && values[0] == 4.0f && values[1] == 1.0f &&
                   values[2] == 0.0f,

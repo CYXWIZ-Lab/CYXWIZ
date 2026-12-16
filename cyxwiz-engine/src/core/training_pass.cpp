@@ -2,6 +2,7 @@
 
 #include "classification_decision.h"
 #include "label_policy.h"
+#include "loss_node_types.h"
 #include "model_builder.h"
 #include "sequence_length_readers.h"
 #include "spatial_batch_layout.h"
@@ -10,6 +11,7 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -30,6 +32,7 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfig
     const CompiledFieldPin* target = config.TargetField();
     target_part_ = target ? target->name : std::string();
     float_targets_ = UsesContinuousTargetMetrics(config);
+    log1p_targets_ = float_targets_ && LossTargetsLog1p(config.loss_params);
 }
 
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
@@ -52,17 +55,23 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
                           BatchShapesText(batch_) + ")");
         }
         // A regression loss reads Float32: an integer part is cast on the
-        // device, once per batch. A classification loss takes the integer
+        // device, once per batch, and log(1 + target) taken in the same pass
+        // when the loss asks for it. A classification loss takes the integer
         // ids as they are, as it takes a class label's.
         const DataType type = part->values.GetDataType();
-        if (float_targets_ && type != DataType::Float32 && type != DataType::Float64) {
-            cast_targets_ = Tensor::FromRowMajorFlatArray(af::flat(part->values.GetRowMajorFlatArray()).as(f32),
-                                                          part->values.Shape());
+        if (log1p_targets_ || (float_targets_ && type != DataType::Float32 && type != DataType::Float64)) {
+            af::array values = af::flat(part->values.GetRowMajorFlatArray()).as(f32);
+            if (log1p_targets_) values = af::log1p(values);
+            cast_targets_ = Tensor::FromRowMajorFlatArray(values, part->values.Shape());
             step.targets = &cast_targets_;
         } else {
             step.targets = &part->values;
         }
-        step.target_lengths = part->HasLengths() ? &part->lengths : nullptr;
+        // A padded part's lengths, one object for the step's loss forward and
+        // backward and its metrics (the mask made once, on the device).
+        step.target_lengths = part->HasLengths() ? std::make_shared<const SequenceLengths>(
+                                                       part->lengths, part->values.Shape().at(1))
+                                                 : nullptr;
     } else {
         step.targets = &batch_.labels;
     }
@@ -167,8 +176,45 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     return model.Forward(step.batch->data);
 }
 
+void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
+    if (auto* reader = dynamic_cast<SequenceLengthReader*>(&loss)) {
+        reader->SetSequenceLengths(step.target_lengths);
+    } else if (step.target_lengths) {
+        throw std::runtime_error("'" + loss.GetName() +
+                                 "' reads every position of its targets, and the targets are padded after each "
+                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
+    }
+}
+
+namespace {
+
+// The step's targets as the loss reads them: a padded [B, T] target against a
+// [B, T, 1] prediction seen as [B, T, 1] (`viewed` holds it); else the
+// targets as they are.
+const Tensor& LossTargets(const Tensor& predictions, const TrainingStepInput& step, Tensor& viewed) {
+    const Tensor& targets = *step.targets;
+    if (!step.target_lengths) return targets;
+    const auto& shape = predictions.Shape();
+    const auto& target_shape = targets.Shape();
+    if (shape.size() != target_shape.size() + 1 || shape.back() != 1 ||
+        !std::equal(target_shape.begin(), target_shape.end(), shape.begin()))
+        return targets;
+    viewed = targets.Reshape(shape);
+    return viewed;
+}
+
+}  // namespace
+
+Tensor StepLossForward(Loss& loss, const Tensor& predictions, const TrainingStepInput& step) {
+    GiveLossTargetLengths(loss, step);
+    Tensor viewed;
+    return loss.Forward(predictions, LossTargets(predictions, step, viewed));
+}
+
 void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step) {
-    Tensor grad = loss.Backward(predictions, *step.targets);
+    GiveLossTargetLengths(loss, step);
+    Tensor viewed;
+    Tensor grad = loss.Backward(predictions, LossTargets(predictions, step, viewed));
     // ArrayFire can flatten trailing-1 dimensions (e.g. [16,1] -> [16]):
     // the model's shape back, without a host copy.
     if (grad.Shape() != predictions.Shape() && grad.NumElements() == predictions.NumElements()) {
@@ -220,7 +266,10 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
     if (step.Rows()) {
-        if (regression_) {
+        if (regression_ && step.target_lengths) {
+            // A padded target: only each row's real steps count (251.14).
+            sums.AddMaskedRegression(predictions, *step.targets, *step.target_lengths);
+        } else if (regression_) {
             sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
@@ -265,7 +314,7 @@ float PassMetrics::EntityF1() {
 
 Tensor AddStepLoss(Loss& loss, const Tensor& predictions, const TrainingStepInput& step, PassMetrics& metrics,
                    bool counts) {
-    Tensor batch_loss = loss.Forward(predictions, *step.targets);
+    Tensor batch_loss = StepLossForward(loss, predictions, step);
     // The weight after the loss: a Mean loss's denominator is its last forward's.
     metrics.AddLoss(batch_loss, StepLossWeight(loss, step));
     metrics.Add(step, predictions, counts);

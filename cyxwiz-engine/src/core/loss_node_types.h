@@ -2,6 +2,9 @@
 
 #include "graph_model.h"
 
+#include <map>
+#include <string>
+
 namespace cyxwiz {
 
 // The built-in loss nodes: one list for the compiler, the code export and the
@@ -28,6 +31,17 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         default:
             return false;
     }
+}
+
+// A regression loss node's `targets` parameter (TOFIX251 251.14, ruling Q4):
+// "as_is" (the default) or "log1p", log(1 + target) applied on the device in
+// the step's target cast (the durations as log frames; Compile accepts it on
+// the durations part only).
+inline constexpr const char* kLossTargetsParameter = "targets";
+inline constexpr const char* kLossTargetsLog1p = "log1p";
+inline bool LossTargetsLog1p(const std::map<std::string, std::string>& loss_params) {
+    const auto it = loss_params.find(kLossTargetsParameter);
+    return it != loss_params.end() && it->second == kLossTargetsLog1p;
 }
 
 }  // namespace cyxwiz

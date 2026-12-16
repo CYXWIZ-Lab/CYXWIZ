@@ -609,12 +609,6 @@ private:
     Tensor ForwardBatch(const Batch& batch);
 
     /**
-     * Compute loss between predictions and targets
-     */
-    Tensor ComputeLossTensor(const Tensor& predictions, const Tensor& targets);
-
-
-    /**
      * Accumulate current model gradients and step optimizer at the configured
      * grad_accum_steps boundary, or when force_step is true for a final partial
      * accumulation window. A window of one batch steps the model's gradients

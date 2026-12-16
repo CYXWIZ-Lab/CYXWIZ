@@ -2313,17 +2313,6 @@ Tensor TrainingExecutor::ForwardBatch(const Batch& batch) {
     return last_predictions_;
 }
 
-Tensor TrainingExecutor::ComputeLossTensor(
-    const Tensor& predictions,
-    const Tensor& targets) {
-    if (!loss_) {
-        spdlog::error("TrainingExecutor::ComputeLoss: No loss function");
-        return Tensor::Zeros({1}, DataType::Float32);
-    }
-
-    return loss_->Forward(predictions, targets);
-}
-
 void TrainingExecutor::PublishGradNorm() {
     if (!pending_grad_norm_) return;
     float norm = 0.0f;
@@ -3256,7 +3245,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
             const auto loss_start = std::chrono::steady_clock::now();
-            const Tensor loss_tensor = ComputeLossTensor(predictions, *step.targets);
+            if (!loss_) throw std::runtime_error("TrainingExecutor: the loss is not built");
+            const Tensor loss_tensor = StepLossForward(*loss_, predictions, step);
             // The batch's own loss: the range test reads every batch's (the run
             // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
             // read only while a plugin listens.
