@@ -32,7 +32,8 @@ public:
 
     // Downloads one dataset file into the directory; false with a reason that
     // names the gateway, the file and what went wrong.
-    bool Fetch(const cyxwiz::protocol::CloudDatasetSource& source, std::filesystem::path& file, std::string& error);
+    bool Fetch(const cyxwiz::protocol::CloudDatasetSource& source, std::filesystem::path& file, std::string& error,
+               std::string* sha256 = nullptr);  // sha256 (optional): the verified file's digest
 
     // Unblocks a running Fetch (job stopped).
     void Cancel();

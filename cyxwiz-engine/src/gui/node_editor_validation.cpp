@@ -168,7 +168,9 @@ bool NodeEditor::Is4DOutputNode(NodeType type) const {
            type == NodeType::Conv3D ||
            type == NodeType::DepthwiseConv2D ||
            type == NodeType::MaxPool2D ||
-           type == NodeType::AvgPool2D;
+           type == NodeType::AvgPool2D ||
+           type == NodeType::MaxPool1D ||
+           type == NodeType::AvgPool1D;
 }
 
 bool NodeEditor::Expects2DInput(NodeType type) const {

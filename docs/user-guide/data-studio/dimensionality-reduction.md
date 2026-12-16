@@ -115,7 +115,11 @@ updates.
 
 ## The nodes
 
-- **PCA**: **keep_columns** (default off) keeps the input columns and adds
+- For **PCA**, enter a positive whole number for **n_components**. The
+  step saves fitted values after it builds the output table. A missing
+  label or a conflict with an existing component name leaves any previously
+  saved values unchanged, even when overwrite is enabled.
+- **keep_columns** (default off) keeps the input columns and adds
   Float64 `pc_0` .. beside them, null on rows missing a feature. Off, the
   output is Float32 `pc_*` (and the label as `y`) for the rows with every
   feature. **scale** standardises first. The other linear steps (Truncated

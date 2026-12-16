@@ -1,0 +1,619 @@
+#include "prepared_audio_set.h"
+
+#include "algorithms/arrayfire_host_materialization.h"
+#include "audio_clip_policy.h"
+#include "audio_features.h"
+#include "audio_manifest.h"
+#include "cache_prune.h"
+#include "device_data_budget.h"
+#include "path_text.h"
+#include "project_cache_dir.h"
+#include "sha256_digest.h"
+#include "waveform_batch.h"
+#include "worker_pool.h"
+
+#include "cyxwiz/neural_provider.h"
+#include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/audio_processing.h>
+
+#include <arrayfire.h>
+#include <arrow/api.h>
+#include <arrow/io/api.h>
+#include <arrow/ipc/api.h>
+#include <arrow/util/key_value_metadata.h>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+namespace cyxwiz {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr const char* kFormat = "cyxwiz_prepared_audio_v1";
+constexpr const char* kExtension = ".arrow";
+constexpr const char* kUploader = "PreparedAudioSet";
+constexpr size_t kChunkClips = 256;  // recordings a chunk holds at most
+// A chunk's working memory when the device does not say how much it has.
+constexpr uint64_t kUnknownDeviceChunkBytes = uint64_t{256} << 20;
+
+// `value` as an int32 (a clip's samples or frames, a list offset), or an
+// error naming `what`: Arrow's lists and the batches count in int32.
+int32_t Int32Of(int64_t value, const std::string& what) {
+    if (value < 0 || value > std::numeric_limits<int32_t>::max())
+        throw std::runtime_error(what + " is " + std::to_string(value) + " values, more than a prepared audio set holds (" +
+                                 std::to_string(std::numeric_limits<int32_t>::max()) + ")");
+    return static_cast<int32_t>(value);
+}
+
+// FNV-like mixing of 8-byte words: the checksum of a record batch's rows. Not
+// cryptographic; it finds a file whose bytes changed or were cut.
+class Checksum {
+public:
+    void Add(const void* data, size_t bytes) {
+        const auto* p = static_cast<const unsigned char*>(data);
+        size_t i = 0;
+        for (; i + 8 <= bytes; i += 8) {
+            uint64_t word;
+            std::memcpy(&word, p + i, 8);
+            Mix(word);
+        }
+        uint64_t tail = 0;
+        if (i < bytes) {
+            std::memcpy(&tail, p + i, bytes - i);
+            Mix(tail);
+        }
+        Mix(static_cast<uint64_t>(bytes));
+    }
+    std::string Hex() const {
+        char text[17];
+        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash_));
+        return text;
+    }
+
+private:
+    void Mix(uint64_t word) {
+        hash_ ^= word;
+        hash_ *= 0x100000001B3ull;
+        hash_ ^= hash_ >> 29;
+    }
+    uint64_t hash_ = 0xCBF29CE484222325ull;
+};
+
+std::string Number(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.9g", value);
+    return text;
+}
+
+// Every setting of the feature node, in words: another value is another set.
+// The deltas are named only when there are some, so the sets made before them
+// keep their keys.
+std::string FeatureText(const AudioPreprocessingConfig& features) {
+    const audio::AudioFeatureSpec& s = features.spec;
+    const std::string deltas = features.deltas == AudioDeltas::None
+                                   ? std::string()
+                                   : std::string(" deltas=") + kAudioDeltaWords.at(static_cast<size_t>(features.deltas)) +
+                                         " delta_win_length=" + std::to_string(features.delta_win_length);
+    return std::string("feature=") + AudioFeatureName(features.feature_type) + " n_fft=" + std::to_string(s.n_fft) +
+           " win_length=" + std::to_string(s.WinLength()) + " hop=" + std::to_string(s.HopLength()) +
+           " window=" + kAudioWindowWords.at(static_cast<size_t>(s.window)) + " center=" + (s.center ? "1" : "0") +
+           " pad=" + kAudioPadWords.at(static_cast<size_t>(s.pad_mode)) + " power=" + Number(s.power) +
+           " n_mels=" + std::to_string(s.n_mels) + " f_min=" + Number(s.f_min) + " f_max=" + Number(s.f_max) +
+           " mel_scale=" + kAudioMelScaleWords.at(static_cast<size_t>(s.mel_scale)) +
+           " mel_norm=" + kAudioMelNormWords.at(static_cast<size_t>(s.mel_norm)) +
+           " scale=" + kAudioScaleWords.at(static_cast<size_t>(s.scale)) + " floor=" + Number(s.floor) +
+           " top_db=" + Number(s.top_db) + " n_mfcc=" + std::to_string(s.n_mfcc) + deltas;
+}
+
+std::shared_ptr<const arrow::KeyValueMetadata> Metadata(std::vector<std::string> keys, std::vector<std::string> values) {
+    return std::make_shared<arrow::KeyValueMetadata>(std::move(keys), std::move(values));
+}
+
+std::string MetadataValue(const std::shared_ptr<const arrow::KeyValueMetadata>& metadata, const std::string& key) {
+    if (!metadata) return {};
+    const int i = metadata->FindKey(key);
+    return i < 0 ? std::string() : metadata->value(i);
+}
+
+// The checksum of rows [0, n) of a batch's columns.
+std::string RowsChecksum(const int64_t* ids, const int32_t* lengths, const float* values, size_t n, size_t floats) {
+    Checksum sum;
+    sum.Add(ids, n * sizeof(int64_t));
+    sum.Add(lengths, n * sizeof(int32_t));
+    sum.Add(values, floats * sizeof(float));
+    return sum.Hex();
+}
+
+}  // namespace
+
+PreparedAudioKind PreparedAudioKindFor(AudioClipMode mode, const AudioPreprocessingConfig& features) {
+    // Masks run on the features: only gain and noise need the waveforms. With
+    // no feature node the model reads the waveforms themselves.
+    return mode == AudioClipMode::Random || !features.has_feature_node ||
+                   (features.has_augmentation && features.augmentation.OnWaveforms())
+               ? PreparedAudioKind::Waveform
+               : PreparedAudioKind::Features;
+}
+
+std::string PreparedAudioDeviceId() {
+    const NeuralDeviceTarget device = CaptureCurrentNeuralDeviceTarget();
+    char name[256] = {}, platform[256] = {}, toolkit[256] = {}, compute[256] = {};
+    try {
+        af::deviceInfo(name, platform, toolkit, compute);
+    } catch (const af::exception&) {
+        name[0] = '\0';
+    }
+    return std::string("arrayfire_") + NeuralDevicePlatformName(device.platform) + ":" + name;
+}
+
+std::string PreparedAudioSetKey(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
+                                const std::string& device) {
+    if (!entry.manifest) throw std::invalid_argument("the recordings were not loaded");
+    std::string text = std::string(kFormat) + "\nkind=" + PreparedAudioKindWord(spec.kind) +
+                       "\nrecordings=" + entry.manifest->fingerprint + "\nrate=" + std::to_string(spec.sample_rate) +
+                       "\ndsp=" + std::to_string(audio::kDspVersion) + "\ndevice=" + device;
+    // A waveform set holds every recording whole at the rate: the clip
+    // policy and the features are the batches' business.
+    if (spec.kind == PreparedAudioKind::Features) {
+        text += std::string("\nclip=") + AudioClipModeWord(spec.clip_mode);
+        if (spec.clip_mode != AudioClipMode::Whole) text += "\ncap=" + std::to_string(spec.clip_samples);
+        text += "\n" + FeatureText(spec.features);
+        // Centre windows of recordings at another rate are read from a block
+        // before them since TOFIX251 251.10d (audit 2), so they equal the
+        // whole recording resampled: the sets made before hold other values.
+        if (spec.clip_mode == AudioClipMode::Centre &&
+            std::any_of(entry.manifest->rows.begin(), entry.manifest->rows.end(), [&](const AudioManifestRow& row) {
+                return row.Usable() && row.sample_rate != spec.sample_rate &&
+                       RecordingSamples(row, spec.sample_rate) > spec.clip_samples;
+            }))
+            text += "\ncentre_read=from_resampled_block";
+    }
+    Sha256Hasher hasher;
+    std::string digest, error;
+    if (!hasher.Update(text, error) || !hasher.Finish(digest, error))
+        throw std::runtime_error("the prepared audio set's key cannot be computed: " + error);
+    return digest;
+}
+
+fs::path PreparedAudioSetPath(const std::string& key) { return ProjectCacheDir("audio") / (key + kExtension); }
+
+uint64_t PreparedAudioClipWorkingBytes(int64_t samples, const PreparedAudioSpec& spec) {
+    const auto n = static_cast<uint64_t>(std::max<int64_t>(1, samples));
+    uint64_t bytes = n * sizeof(float) * 3;  // decoded, uploaded, resampled
+    if (spec.kind != PreparedAudioKind::Features) return bytes;
+    const audio::AudioFeatureSpec& s = spec.features.spec;
+    const auto fft = static_cast<uint64_t>(std::max(1, s.n_fft));
+    const auto hop = static_cast<uint64_t>(std::max(1, s.HopLength()));
+    const uint64_t frames = n / hop + 1;
+    const uint64_t spectrum = fft / 2 + 1;
+    bytes += frames * fft * sizeof(float) * 2;            // the framed and windowed signal
+    bytes += frames * spectrum * 2 * sizeof(float) * 2;   // its complex spectrum and a working copy
+    bytes += frames * spectrum * sizeof(float) * 3;       // power, mel or dB steps, the features read back
+    // Deltas: the joined features (every block) and a working pair per block.
+    const uint64_t blocks = AudioFeatureBlocks(spec.features);
+    if (blocks > 1) bytes += frames * spectrum * sizeof(float) * blocks * 3;
+    return bytes;
+}
+
+size_t PreparedAudioChunkClips(int64_t samples, const PreparedAudioSpec& spec, uint64_t budget) {
+    const uint64_t clip = PreparedAudioClipWorkingBytes(samples, spec);
+    return static_cast<size_t>(std::clamp<uint64_t>(budget / clip, 1, kChunkClips));
+}
+
+void PruneAudioCache() {
+    NamedCacheFolder cache;
+    cache.folder.path = ProjectCacheDir("audio");
+    cache.rules = AudioCacheRules(cache.folder.path);  // open sets are held
+    const auto pruned = PruneNamedCacheFolder(cache);
+    if (pruned.removed > 0)
+        spdlog::info("Prepared audio: the cache rule removed {} older file{} ({} bytes)", pruned.removed,
+                     pruned.removed == 1 ? "" : "s", pruned.freed_bytes);
+}
+
+PreparedAudioSet::~PreparedAudioSet() {
+    batches_.clear();
+    if (file_) {
+        (void)file_->Close();
+        ReleaseCacheFile(path_);
+    }
+}
+
+std::shared_ptr<const PreparedAudioSet> PreparedAudioSet::Open(const fs::path& path, const std::string& key,
+                                                               size_t manifest_rows, std::string* error) {
+    const auto fail = [&](const std::string& why) -> std::shared_ptr<const PreparedAudioSet> {
+        if (error) *error = why;
+        return nullptr;
+    };
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec)) return fail("no prepared audio set at " + PathText(path));
+    auto file = arrow::io::MemoryMappedFile::Open(PathText(path), arrow::io::FileMode::READ);
+    if (!file.ok()) return fail("cannot map " + PathText(path) + ": " + file.status().ToString());
+    std::shared_ptr<PreparedAudioSet> set(new PreparedAudioSet());
+    set->path_ = path;
+    set->file_ = *file;
+    HoldCacheFile(path);  // released by the destructor, even when the checks below refuse it
+
+    // A file cut short has no footer, so Arrow refuses it here.
+    auto reader = arrow::ipc::RecordBatchFileReader::Open(set->file_);
+    if (!reader.ok()) return fail("not a whole prepared audio set: " + PathText(path) + " (" + reader.status().ToString() + ")");
+    const auto schema = (*reader)->schema();
+    const auto metadata = schema->metadata();
+    if (MetadataValue(metadata, "format") != kFormat) return fail("not a prepared audio set of this Engine: " + PathText(path));
+    set->key_ = MetadataValue(metadata, "key");
+    if (set->key_ != key) return fail("the prepared audio set's key differs: " + PathText(path));
+    set->kind_ = MetadataValue(metadata, "kind") == PreparedAudioKindWord(PreparedAudioKind::Waveform)
+                     ? PreparedAudioKind::Waveform
+                     : PreparedAudioKind::Features;
+    set->device_ = MetadataValue(metadata, "device");
+    size_t rows = 0;
+    try {
+        set->bins_ = std::stoull(MetadataValue(metadata, "bins"));
+        set->fixed_frames_ = std::stoull(MetadataValue(metadata, "fixed_frames"));
+        rows = std::stoull(MetadataValue(metadata, "rows"));
+    } catch (const std::exception&) {
+        return fail("the prepared audio set's header is not whole: " + PathText(path));
+    }
+    if (set->bins_ == 0 || schema->num_fields() != 3) return fail("the prepared audio set's layout is not this Engine's: " + PathText(path));
+
+    const size_t fixed = set->fixed_frames_ * set->bins_;
+    set->row_ids_.reserve(rows);
+    set->lengths_.reserve(rows);
+    set->values_.reserve(rows);
+    for (int b = 0; b < (*reader)->num_record_batches(); ++b) {
+        auto read = (*reader)->ReadRecordBatchWithCustomMetadata(b);
+        if (!read.ok()) return fail("a part of " + PathText(path) + " cannot be read: " + read.status().ToString());
+        const std::shared_ptr<arrow::RecordBatch> batch = read->batch;
+        if (!batch || !batch->ValidateFull().ok() || batch->num_columns() != 3 ||
+            batch->column(0)->type_id() != arrow::Type::INT64 || batch->column(1)->type_id() != arrow::Type::INT32 ||
+            batch->column(2)->null_count() != 0)
+            return fail("a part of " + PathText(path) + " is not whole");
+        const auto& ids = static_cast<const arrow::Int64Array&>(*batch->column(0));
+        const auto& lengths = static_cast<const arrow::Int32Array&>(*batch->column(1));
+        const auto n = static_cast<size_t>(batch->num_rows());
+        const float* values = nullptr;
+        size_t floats = 0;
+        std::vector<size_t> starts(n);
+        if (fixed > 0) {
+            if (batch->column(2)->type_id() != arrow::Type::FIXED_SIZE_LIST) return fail("a part of " + PathText(path) + " is not whole");
+            const auto& list = static_cast<const arrow::FixedSizeListArray&>(*batch->column(2));
+            if (static_cast<size_t>(list.value_length()) != fixed || list.values()->type_id() != arrow::Type::FLOAT)
+                return fail("a part of " + PathText(path) + " is not whole");
+            const auto& child = static_cast<const arrow::FloatArray&>(*list.values());
+            values = child.raw_values() + list.value_offset(0);
+            floats = n * fixed;
+            for (size_t i = 0; i < n; ++i) starts[i] = i * fixed;
+        } else {
+            if (batch->column(2)->type_id() != arrow::Type::LIST) return fail("a part of " + PathText(path) + " is not whole");
+            const auto& list = static_cast<const arrow::ListArray&>(*batch->column(2));
+            if (list.values()->type_id() != arrow::Type::FLOAT) return fail("a part of " + PathText(path) + " is not whole");
+            const auto& child = static_cast<const arrow::FloatArray&>(*list.values());
+            values = child.raw_values() + list.value_offset(0);
+            floats = static_cast<size_t>(list.value_offset(static_cast<int64_t>(n)) - list.value_offset(0));
+            for (size_t i = 0; i < n; ++i) {
+                starts[i] = static_cast<size_t>(list.value_offset(static_cast<int64_t>(i)) - list.value_offset(0));
+                if (static_cast<size_t>(list.value_length(static_cast<int64_t>(i))) !=
+                    static_cast<size_t>(std::max(0, lengths.Value(static_cast<int64_t>(i)))) * set->bins_)
+                    return fail("a row of " + PathText(path) + " does not hold its length's values");
+            }
+        }
+        if (RowsChecksum(ids.raw_values(), lengths.raw_values(), values, n, floats) != MetadataValue(read->custom_metadata, "checksum"))
+            return fail("a part of " + PathText(path) + " does not match its checksum: the file was changed or damaged");
+        for (size_t i = 0; i < n; ++i) {
+            const int64_t id = ids.Value(static_cast<int64_t>(i));
+            const int32_t length = lengths.Value(static_cast<int64_t>(i));
+            if (id < 0 || static_cast<size_t>(id) >= manifest_rows || (!set->row_ids_.empty() && id <= set->row_ids_.back()) ||
+                length < 1 || (set->fixed_frames_ > 0 && static_cast<size_t>(length) > set->fixed_frames_))
+                return fail("the rows of " + PathText(path) + " are not the recordings'");
+            set->row_ids_.push_back(id);
+            set->lengths_.push_back(length);
+            set->values_.push_back(values + starts[i]);
+        }
+        set->total_values_ += floats;
+        set->batches_.push_back(batch);
+    }
+    if (set->row_ids_.size() != rows) return fail("the prepared audio set " + PathText(path) + " is not whole");
+    set->row_of_.assign(manifest_rows, -1);
+    for (size_t i = 0; i < set->row_ids_.size(); ++i) set->row_of_[static_cast<size_t>(set->row_ids_[i])] = static_cast<int64_t>(i);
+    return set;
+}
+
+namespace {
+
+// The set's file, written chunk by chunk to a temporary file beside it.
+class SetWriter {
+public:
+    SetWriter(const fs::path& path, const std::shared_ptr<arrow::Schema>& schema) {
+        // Keep the staging name shorter than the 64-digit cache key plus
+        // extension. Appending a suffix could cross the Windows path limit
+        // even when the final file fits. Keep the native parent path intact.
+        const auto thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
+        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+        temp_ = path.parent_path() / ("audio.tmp." + std::to_string(thread) + "." + std::to_string(tick));
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        if (ec) throw std::runtime_error("cannot create " + PathText(path.parent_path()) + ": " + ec.message());
+        auto stream = arrow::io::FileOutputStream::Open(PathText(temp_));
+        if (!stream.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + ": " + stream.status().ToString());
+        stream_ = *stream;
+        auto writer = arrow::ipc::MakeFileWriter(stream_, schema);
+        if (!writer.ok()) {
+            // Construction has not finished, so the destructor cannot clean up.
+            (void)stream_->Close();
+            fs::remove(temp_, ec);
+            throw std::runtime_error("cannot write " + PathText(temp_) + ": " + writer.status().ToString());
+        }
+        writer_ = *writer;
+    }
+    ~SetWriter() {
+        if (!finished_) {
+            if (writer_) (void)writer_->Close();
+            if (stream_) (void)stream_->Close();
+            std::error_code ec;
+            fs::remove(temp_, ec);
+        }
+    }
+    void Write(const std::shared_ptr<arrow::RecordBatch>& batch, const std::string& checksum) {
+        const auto status = writer_->WriteRecordBatch(*batch, Metadata({"checksum"}, {checksum}));
+        if (!status.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + " (disk full?): " + status.ToString());
+    }
+    // Closes the file and renames it to `path`. False when another run's file
+    // is there and could not be replaced (it is open there): theirs is used.
+    bool Finish(const fs::path& path) {
+        auto status = writer_->Close();
+        if (status.ok()) status = stream_->Close();
+        if (!status.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + " (disk full?): " + status.ToString());
+        finished_ = true;
+        std::error_code ec;
+        fs::rename(temp_, path, ec);
+        if (!ec) return true;
+        fs::remove(temp_, ec);
+        return false;
+    }
+
+private:
+    fs::path temp_;
+    std::shared_ptr<arrow::io::FileOutputStream> stream_;
+    std::shared_ptr<arrow::ipc::RecordBatchWriter> writer_;
+    bool finished_ = false;
+};
+
+std::shared_ptr<arrow::RecordBatch> MakeBatch(const std::shared_ptr<arrow::Schema>& schema, std::vector<int64_t> ids,
+                                              std::vector<int32_t> lengths, std::vector<float> values,
+                                              const std::vector<int32_t>& offsets, size_t fixed) {
+    const auto n = static_cast<int64_t>(ids.size());
+    auto id_array = std::make_shared<arrow::Int64Array>(n, arrow::Buffer::FromVector(std::move(ids)));
+    auto length_array = std::make_shared<arrow::Int32Array>(n, arrow::Buffer::FromVector(std::move(lengths)));
+    const auto count = static_cast<int64_t>(values.size());
+    auto child = std::make_shared<arrow::FloatArray>(count, arrow::Buffer::FromVector(std::move(values)));
+    std::shared_ptr<arrow::Array> list;
+    if (fixed > 0) {
+        list = std::make_shared<arrow::FixedSizeListArray>(schema->field(2)->type(), n, child);
+    } else {
+        auto offset_buffer = arrow::Buffer::FromVector(std::vector<int32_t>(offsets));
+        list = std::make_shared<arrow::ListArray>(schema->field(2)->type(), n, offset_buffer, child);
+    }
+    return arrow::RecordBatch::Make(schema, n, {id_array, length_array, list});
+}
+
+// The usable rows of the manifest in chunks of at most `clips_for(longest)`
+// recordings, the longest being the chunk's longest recording.
+std::vector<std::vector<size_t>> Chunks(const std::vector<size_t>& rows, const std::function<int64_t(size_t)>& samples_of,
+                                        const std::function<size_t(int64_t)>& clips_for) {
+    std::vector<std::vector<size_t>> chunks;
+    std::vector<size_t> chunk;
+    int64_t longest = 0;
+    for (const size_t row : rows) {
+        const int64_t samples = std::max<int64_t>(1, samples_of(row));
+        const int64_t wider = std::max(longest, samples);
+        if (!chunk.empty() && chunk.size() + 1 > clips_for(wider)) {
+            chunks.push_back(std::move(chunk));
+            chunk.clear();
+            longest = 0;
+        }
+        chunk.push_back(row);
+        longest = std::max(longest, samples);
+    }
+    if (!chunk.empty()) chunks.push_back(std::move(chunk));
+    return chunks;
+}
+
+}  // namespace
+
+PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry, const PreparedAudioSpec& spec,
+                                    int threads, const PreparedAudioProgress& progress) {
+    PreparedAudioResult result;
+    if (!entry.manifest) {
+        result.error = "the recordings were not loaded";
+        return result;
+    }
+    const AudioManifest& manifest = *entry.manifest;
+    const bool features = spec.kind == PreparedAudioKind::Features;
+    const std::string device = PreparedAudioDeviceId();
+    const std::string key = PreparedAudioSetKey(entry, spec, device);
+    const fs::path path = PreparedAudioSetPath(key);
+    std::error_code ec;
+    if (fs::exists(path, ec)) {
+        std::string why;
+        if (auto set = PreparedAudioSet::Open(path, key, manifest.rows.size(), &why)) {
+            fs::last_write_time(path, fs::file_time_type::clock::now(), ec);  // recently used
+            result.set = std::move(set);
+            result.from_cache = true;
+            return result;
+        }
+        spdlog::warn("Prepared audio: {}; preparing again", why);
+    }
+
+    const auto started = std::chrono::steady_clock::now();
+    const std::vector<size_t> rows = manifest.UsableRows();
+    const int rate = spec.sample_rate;
+    AudioPreprocessingConfig node = spec.features;
+    node.clip_mode = spec.clip_mode;
+    size_t bins = 1, fixed_frames = 0;
+    int64_t minimum = 1;
+    if (features) {
+        const AudioFeatureShape shape = AudioFeatureShapeOf(node, rate, spec.clip_mode == AudioClipMode::Whole
+                                                                            ? AudioSetClipSamples(entry)
+                                                                            : spec.clip_samples);
+        if (!shape.error.empty()) {
+            result.error = "the recordings give no features: " + shape.error;
+            return result;
+        }
+        bins = shape.bins;
+        if (spec.clip_mode != AudioClipMode::Whole) fixed_frames = shape.frames;
+        minimum = MinimumClipSamples(AudioFeatureSpecOf(node, rate));
+    }
+    const size_t fixed = fixed_frames * bins;
+    const auto item = arrow::field("item", arrow::float32(), false);
+    const auto schema = arrow::schema(
+        {arrow::field("row_id", arrow::int64(), false), arrow::field("length", arrow::int32(), false),
+         arrow::field(features ? "features" : "waveform",
+                      fixed > 0 ? arrow::fixed_size_list(item, static_cast<int32_t>(fixed)) : arrow::list(item), false)},
+        Metadata({"format", "key", "kind", "bins", "fixed_frames", "rows", "device", "sample_rate", "clip", "settings"},
+                 {kFormat, key, PreparedAudioKindWord(spec.kind), std::to_string(bins), std::to_string(fixed_frames),
+                  std::to_string(rows.size()), device, std::to_string(rate), AudioClipModeWord(spec.clip_mode),
+                  features ? FeatureText(node) : std::string("waveform")}));
+
+    // The samples each recording gives a chunk: its window (Head, Centre) or
+    // all of it at the rate.
+    const auto window_of = [&](size_t row) {
+        const int64_t total = RecordingSamples(manifest.rows[row], rate);
+        if (!features || spec.clip_mode == AudioClipMode::Whole) return AudioClipWindow{0, total};
+        return AudioClipWindowOf(spec.clip_mode, total, spec.clip_samples, false, 0, static_cast<int64_t>(row));
+    };
+    // Each chunk's working memory within the device's data budget (on the
+    // CPU, a quarter of the data budget).
+    uint64_t budget = ResidentDataBudgetBytes();
+    if (budget == 0) budget = kUnknownDeviceChunkBytes;
+    const auto chunks = Chunks(rows, [&](size_t row) { return window_of(row).samples; },
+                               [&](int64_t longest) { return PreparedAudioChunkClips(longest, spec, budget); });
+    WorkerPool decoders(threads > 0 ? threads : static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
+    size_t part_clips = 0;  // the chunk being prepared, for an out-of-memory message
+    try {
+        SetWriter writer(path, schema);
+        size_t done = 0;
+        for (const auto& chunk : chunks) {
+            const size_t n = chunk.size();
+            part_clips = n;
+            std::vector<AudioData> clips(n);
+            std::vector<int64_t> skips(n, 0);
+            decoders.Run(n, [&](size_t i) {
+                const AudioManifestRow& recording = manifest.rows[chunk[i]];
+                const AudioClipWindow window = window_of(chunk[i]);
+                // The window's samples as the whole recording resampled holds
+                // them (a waveform set's), decoding only what decides them.
+                const bool whole = !features || spec.clip_mode == AudioClipMode::Whole;
+                clips[i] = ReadClipWindow(entry.folder_path / PathFromText(recording.path), recording.sample_rate,
+                                          window.first, whole ? 0 : window.samples, rate, skips[i]);
+                // The manifest decoded it whole, so the file changed or went since.
+                if (!clips[i].valid)
+                    throw std::runtime_error("the recording '" + recording.path + "' can no longer be read: " +
+                                             clips[i].error_message);
+            });
+            result.decoded += n;
+
+            // Each clip's own samples at the rate; the chunk is the length cap
+            // long, or as long as its longest clip.
+            std::vector<int32_t> own(n);
+            int64_t samples = features && spec.clip_mode != AudioClipMode::Whole ? spec.clip_samples : minimum;
+            for (size_t i = 0; i < n; ++i) {
+                const int64_t length =
+                    audio::ResampledLength(static_cast<int64_t>(clips[i].samples.size()), clips[i].sample_rate, rate) -
+                    skips[i];
+                if (!features || spec.clip_mode == AudioClipMode::Whole) samples = std::max(samples, length);
+                own[i] = Int32Of(length, "the recording '" + manifest.rows[chunk[i]].path + "'");
+            }
+            for (auto& length : own) length = static_cast<int32_t>(std::min<int64_t>(length, samples));
+
+            std::vector<int64_t> ids(chunk.begin(), chunk.end());
+            std::vector<int32_t> lengths, offsets{0};
+            std::vector<float> values;
+            const bool at_rate = std::all_of(clips.begin(), clips.end(), [&](const AudioData& c) { return c.sample_rate == rate; });
+            if (!features && at_rate) {
+                // Nothing to compute: the decoded samples as they are.
+                for (size_t i = 0; i < n; ++i) {
+                    values.insert(values.end(), clips[i].samples.begin(), clips[i].samples.begin() + own[i]);
+                    offsets.push_back(Int32Of(static_cast<int64_t>(values.size()), "a part of the prepared audio set"));
+                }
+                lengths = own;
+            } else {
+                WaveformBatch waves = MakeWaveformBatch(kUploader, clips, ids, rate, samples, skips);
+                af::array computed;
+                std::vector<int32_t> frames;
+                if (features) {
+                    computed = ComputeAudioFeatures(waves.waveform, own, rate, node, frames);
+                } else {
+                    // (1, samples, clips): one value a frame, as features are (bins, frames, clips).
+                    computed = af::moddims(waves.waveform.GetRowMajorFlatArray(), 1, static_cast<dim_t>(samples),
+                                           static_cast<dim_t>(n));
+                    frames = own;
+                }
+                const auto per_clip = static_cast<size_t>(computed.dims(0) * computed.dims(1));
+                std::vector<float> host(per_clip * n);
+                MaterializeArrayFireToHost(computed.as(f32), host.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                           "PrepareAudioSet", "arrayfire_column_major_clips",
+                                           "prepared_audio_set_write", "a chunk of the prepared audio set, written to its file");
+                if (fixed > 0) {
+                    if (per_clip != fixed)
+                        throw std::runtime_error("the features of a chunk are " + std::to_string(per_clip) +
+                                                 " values a clip, not the " + std::to_string(fixed) + " of its shape");
+                    values = std::move(host);
+                } else {
+                    for (size_t i = 0; i < n; ++i) {
+                        const auto own_values = static_cast<size_t>(frames[i]) * bins;
+                        values.insert(values.end(), host.begin() + static_cast<std::ptrdiff_t>(i * per_clip),
+                                      host.begin() + static_cast<std::ptrdiff_t>(i * per_clip + own_values));
+                        offsets.push_back(Int32Of(static_cast<int64_t>(values.size()), "a part of the prepared audio set"));
+                    }
+                }
+                lengths = frames;
+            }
+            const std::string checksum = RowsChecksum(ids.data(), lengths.data(), values.data(), n, values.size());
+            writer.Write(MakeBatch(schema, std::move(ids), std::move(lengths), std::move(values), offsets, fixed), checksum);
+            done += n;
+            if (progress && !progress(done, rows.size())) {
+                result.error = "stopped";
+                return result;  // the writer removes its temporary file
+            }
+        }
+        if (!writer.Finish(path)) spdlog::info("Prepared audio: another run wrote {} meanwhile; it is used", PathText(path));
+    } catch (af::exception& e) {  // err() is not const
+        result.error = e.err() == AF_ERR_NO_MEM
+                           ? "the device (" + device + ") ran out of memory preparing " + std::to_string(part_clips) +
+                                 " recordings at a time; free memory on it (close other programs that use it) or train on "
+                                 "another device"
+                           : std::string(e.what());
+        return result;
+    } catch (const std::bad_alloc&) {
+        result.error = "this computer ran out of memory preparing " + std::to_string(part_clips) +
+                       " recordings at a time; close other programs or lower the data budget in Preferences";
+        return result;
+    } catch (const std::exception& e) {
+        result.error = e.what();
+        return result;
+    }
+    std::string why;
+    result.set = PreparedAudioSet::Open(path, key, manifest.rows.size(), &why);
+    if (!result.set) {
+        result.error = "the prepared audio set just written cannot be read: " + why;
+        return result;
+    }
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    PruneAudioCache();
+    spdlog::info("Prepared audio: {} recordings ({}) in {:.1f} s on {}, {:.1f} MB -> {}", rows.size(),
+                 features ? std::string(AudioFeatureName(node.feature_type)) + " features" : std::string("whole waveforms"),
+                 result.seconds, device, static_cast<double>(fs::file_size(path, ec)) / 1048576.0, PathText(path));
+    return result;
+}
+
+}  // namespace cyxwiz

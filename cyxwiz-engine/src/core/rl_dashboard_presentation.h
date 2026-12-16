@@ -5,6 +5,7 @@
 // CSV, from a PPO run's updates or a script's reported values. Pure data in
 // and out (no ImGui, no ArrayFire); the panel only draws it.
 
+#include "rl/engine_terms.h"
 #include "rl_device_presentation.h"
 
 #include <cmath>
@@ -47,6 +48,24 @@ struct Update {
     long long buffer_size = 0;
     long long buffer_capacity = 0;
     unsigned long long buffer_bytes = 0;  // the whole table on the device
+
+    // Each reward term's part of an episode's return, the mean over the same
+    // last 100 episodes as mean_return, in the order of RunFacts::reward_terms.
+    // Empty: the environment names no terms, or no episode has finished.
+    std::vector<double> reward_terms;
+};
+
+// A part of the reward the environment names (rl::RewardTermPart): "forward",
+// and a few words beside it ("travel_speed x 2"; may be empty)
+struct RewardTerm {
+    std::string name, note;
+};
+
+// The share (0 to 1) of the last 100 episodes that ended this way
+// (rl::EpisodeEnding), as the last update reported it
+struct EndingShare {
+    std::string name;
+    double share = 0;
 };
 
 // A SAC, TD3 or DQN run's settings the header and the cards show
@@ -117,6 +136,8 @@ struct RunFacts {
     std::optional<double> reference_now;  // the reference's return at the last update's step
     // Views of the panel's own lists (read every frame, never copied)
     std::span<const Update> updates;
+    std::span<const RewardTerm> reward_terms;  // the terms the updates' reward_terms count
+    std::span<const EndingShare> endings;      // at the last update
 
     // A script's values (no PPO run)
     std::span<const double> script_rewards, script_lengths, script_policy_losses;
@@ -145,6 +166,8 @@ struct Header {
     Tone note_tone = Tone::Faint;
     std::string result;  // how it ended, in a sentence
     Tone result_tone = Tone::Plain;
+    rl::FailedTerm failed_term;  // the task's Python term whose code stopped the run; no name: none did
+    std::string code_words;   // Python's own words about it (the traceback)
     std::string policy_line;  // what to do with the trained policy
     std::string hint;         // no run: how to start one
     std::vector<Row> details;  // Run details: route, compute path, updates, reference, note
@@ -165,6 +188,36 @@ struct Card {
 };
 std::vector<Card> BuildCards(const RunFacts& facts);
 
+// Where the return comes from: a row per reward term the environment names,
+// the mean return under them, and how the last episodes ended.
+struct TermRow {
+    std::string name, note;
+    std::string value;  // "+961.9": the term's part of an episode
+    std::string share;  // "83 %": its size among the sizes of all the parts
+    double bar = 0;     // -1..1: the bar's length on its side of zero, over the longest on that side
+    int series = 0;     // the dot's colour and the chart line's; -1: the part no term names (dim)
+};
+struct ReturnParts {
+    std::string title, subtitle;  // empty when the environment names endings only
+    std::vector<TermRow> rows;
+    double zero = 0;  // where zero is across the bars: the longest loss over (longest loss + longest gain)
+    std::string total_label, total;  // "Mean return", "1147.6"
+    std::string endings_label;       // "How episodes ended (last 100)"
+    std::vector<std::string> endings;  // "time limit 97 %"
+    bool Shown() const { return !rows.empty() || !endings.empty(); }
+};
+ReturnParts BuildReturnParts(const RunFacts& facts);
+
+// The chart of the parts over the run: one line per reward term, by
+// environment step, from the updates that have them. Names are unique: a
+// second term of the same name reads "alive (2)".
+struct TermSeries {
+    std::vector<double> steps;
+    std::vector<std::string> names;
+    std::vector<std::vector<double>> values;  // [term][update]
+};
+TermSeries BuildTermSeries(const RunFacts& facts);
+
 // The time the updates took (each update's steps at its own speed), which
 // leaves out the time a run was paused or waited
 double TrainingSeconds(std::span<const Update> updates);
@@ -174,7 +227,9 @@ std::string Duration(double seconds);
 // Every update, one row each: steps, the returns, the losses, speed. Empty
 // cells where an update has no value. off_policy: a SAC, TD3 or DQN run's
 // reports, with their own columns (gradient steps, the Q and actor losses,
-// mean Q, entropy weight, exploration, replay buffer).
-std::string UpdatesCsv(std::span<const Update> updates, bool off_policy = false);
+// mean Q, entropy weight, exploration, replay buffer). reward_terms: a last
+// column per term ("reward_forward"), its part of an episode at that update.
+std::string UpdatesCsv(std::span<const Update> updates, bool off_policy = false,
+                       std::span<const RewardTerm> reward_terms = {});
 
 }  // namespace cyxwiz::rl_dashboard

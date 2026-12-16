@@ -1,0 +1,35 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "image_rows": false,
+  "input_shape": [
+    12
+  ],
+  "model": "conv1d_rows",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Dilated"
+    },
+    {
+      "module": "layer1",
+      "node": "Average"
+    },
+    {
+      "module": "layer2",
+      "node": "Grouped"
+    },
+    {
+      "module": "layer3",
+      "node": "Max"
+    },
+    {
+      "module": "layer4",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "rows as one channel of 12 steps: Conv1D 4 (k3, dilation 2), ReLU, Avg Pool 1D 2, Conv1D 4 (k3, groups 2, same), ReLU, Max Pool 1D 2, Flatten 8, Dense 3; cross-entropy; SGD momentum",
+  "task": "classification",
+  "token_ids": 0
+}

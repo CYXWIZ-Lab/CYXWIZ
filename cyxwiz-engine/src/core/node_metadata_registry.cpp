@@ -1,4 +1,5 @@
 #include "node_metadata_registry.h"
+#include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
 #include "data_convert_formats.h"
@@ -813,7 +814,9 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "GraphCompiler compiles the RL graph and the Engine's PPO, SAC, TD3 or DQN (core/rl) trains it on the "
         "environment's copies; PipelineExecutor and the supervised trainer do not run it.";
     for (NodeType node_type : {NodeType::RLEnvironment, NodeType::PolicyHead, NodeType::ValueHead, NodeType::PPO,
-                               NodeType::QHead, NodeType::SAC, NodeType::TD3, NodeType::DQN}) {
+                               NodeType::QHead, NodeType::SAC, NodeType::TD3, NodeType::DQN,
+                               NodeType::TaskObservations, NodeType::TaskRewards, NodeType::TaskEnds,
+                               NodeType::TaskStart, NodeType::TaskActions}) {
         auto it = metadata_.find(node_type);
         if (it == metadata_.end()) continue;
         apply_workflow_lane_guidance(node_type, "reinforcement_learning", rl_reason.c_str());
@@ -1231,7 +1234,6 @@ void NodeMetadataRegistry::InitializeCatalogPreviewNodes() {
         {NodeType::ArgMax, NodeCategory::Utility, "ArgMax", {"tensor", "argmax"}},
         {NodeType::TopK, NodeCategory::Utility, "Top K", {"tensor", "topk"}},
         {NodeType::ThresholdFilter, NodeCategory::DNN, "Threshold Filter", {"threshold", "filter"}},
-        {NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", {"audio", "augmentation"}},
         {NodeType::PivotTable, NodeCategory::DataTransform, "Pivot Table", {"table", "pivot"}},
         {NodeType::UnionTables, NodeCategory::DataTransform, "Union Tables", {"table", "union"}},
         {NodeType::CrossTabulation, NodeCategory::DataTransform, "Cross Tabulation", {"table", "crosstab"}},
@@ -1296,18 +1298,18 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"Labels", PinType::Labels, false, "Batched training labels"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
-         {"shuffle", "bool", "true", "Shuffle training batches", {}, "", "", "Training", false, false},
+         {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
          {"drop_last", "bool", "false", "Drop incomplete final batch", {}, "", "", "Training", false, false},
          {"num_workers", "int", "0", "Worker count for batch preparation", {}, "0-128", "", "Runtime", false, true},
          {"prefetch_factor", "int", "2", "Prefetch factor when workers are active", {}, "0-64", "", "Runtime", false, true},
-         {"log_interval", "int", "10", "Training metric and log interval in batches", {}, "0-100000", "", "Training", false, true},
+         {"log_interval", "int", "10", "Batches between training loss and metric reports; the loss and metrics are read from the device there, and a NaN or infinite loss stops the run at the next one; the trace's full events and the Health gradient sizes are taken there too (0: each epoch's first and last batch)", {}, "0-100000", "", "Training", false, true},
          {"validation_freq", "int", "1", "Validation frequency in epochs", {}, "1-10000", "", "Training", false, true},
-         {"seed", "int", "42", "Batching random seed", {}, "0-2147483647", "", "Training", false, true},
-         {"model_seed", "int", "-1", "Model RNG seed: -1 leaves unset; seeds fresh-run ArrayFire initialization and dropout, not checkpoint continuation", {}, "-1-2147483647", "", "Training", false, true},
+         {"seed", "int", "42", "DataLoader seed: each epoch's batch order, class balancing draw and image / audio augmentation (the Data Split's seed decides the split)", {}, "0-2147483647", "", "Training", false, true},
+         {"model_seed", "int", "-1", "Model seed: weight initialisation, dropout and noise layers (each batch's draws come from it, the epoch and the batch number). -1 draws a seed when the run starts and records it in the run's trace, so a resumed run continues with it", {}, "-1-2147483647", "", "Training", false, true},
          {training_contract::kGradientAccumulationStepsKey,
           "int",
           training_contract::kGradientAccumulationStepsDefaultValue,
-          "Gradient accumulation steps",
+          "Batches per optimizer step; the batches left at an epoch's end get one more step, so no epoch's gradients reach the next",
           {},
           training_contract::kGradientAccumulationStepsValidation,
           "",
@@ -1323,11 +1325,12 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"balance_mode", "enum", "none", "Class balancing mode", {"none", "oversample", "undersample", "weighted_sampler"}, "", "", "Balancing", false, true},
          {"balance_target", "string", "max", "Class balancing target", {}, "", "", "Balancing", false, true},
          {"balance_seed", "int", "42", "Class balancing seed", {}, "0-2147483647", "", "Balancing", false, true},
-         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint", {}, "", "", "Checkpoint", false, true},
+         {"save_best_checkpoint", "bool", "true", "Save best validation checkpoint: each better validation loss saves best-<epoch> in the run's folder with the weights, the optimizer and the learning rate schedule of that epoch (the older best goes), and the run ends on it, all three put back", {}, "", "", "Checkpoint", false, true},
          {"early_stopping_patience", "int", "5", "Early stopping patience in validation checks", {}, "0-10000", "", "Checkpoint", false, true},
-         {"checkpoint_dir", "directory", "", "Checkpoint output directory", {}, "", "", "Checkpoint", false, true},
+         {"checkpoint_dir", "directory", "", "Checkpoint output directory: each run writes its checkpoints into <this folder>/<run>/ (best-<epoch>, resume checkpoints); empty = the project's checkpoints folder, or with no project open the Engine's own checkpoints cache", {}, "", "", "Checkpoint", false, true},
+         {"keep_resume_checkpoints", "int", "1", "Resume checkpoints kept in the run's folder: one is written at each epoch end (resume-<next epoch>-0000000: the weights, the optimizer, the learning rate schedule, the seeds and where the run is) and the newest this many stay; Stop and keep a checkpoint writes one where the run stops. Train > Resume a run... lists each one kept and continues the one you pick. 0 = none: a stopped run cannot be continued. A new Data Loader starts with Preferences > Training > Resume checkpoints", {}, "0-100", "Keep resume checkpoints", "Checkpoint", false, true},
          {"initialize_from_checkpoint", "directory", "",
-          "A checkpoint folder from an earlier run (for example checkpoints/<run>/train-<id>/best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
+          "A checkpoint folder from an earlier run (for example checkpoints/train-<id>/best-0007), or the run's folder (its best). Its weights become this model's starting point (warm start): every layer starts from the trained values and keeps training on this run's data (full fine-tuning; no layers are frozen). Only the weights are loaded: the optimizer, learning-rate schedule, epochs and random seed start fresh. Layer names and shapes, and for language models the tokenizer, must match the checkpoint exactly, or the run stops with the reason and the model is left untouched. New checkpoints record this folder as initialized_from. Empty = start from random weights.",
           {}, "", "Start from", "Checkpoint", false, true},
          {"initialize_from_weights_file", "file", "",
           "A published weight file: a PyTorch state-dict (.pth, .pt) or a .safetensors file. A layer takes the "
@@ -1351,9 +1354,10 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"train_ratio", "float", "0.8", "Training fraction", {}, "0-1", "", "Split", false, false},
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "", "Split", false, false},
-         {"stratified", "bool", "true", "Preserve class proportions when labels allow it", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk", {}, "", "", "Split", false, false},
+         {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
-         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label", {}, "", "", "Split", false, false}},
+         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false}},
         NodeImplementationStatus::Implemented});
     RegisterNode({NodeType::DeployToNodeEditorNode, NodeCategory::DataSources, "Deploy to Node Editor", ICON_FA_FILE_EXPORT,
         {"deploy", "node", "editor", "handoff", "dataset"}, 0, false,
@@ -1545,15 +1549,6 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"file_path", "file", "", "NumPy file", {}, "*.npy;*.npz"}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::AudioFolderDataset, NodeCategory::DataSources, "Audio Folder", ICON_FA_FOLDER_OPEN,
-        {"audio", "wav", "flac", "ogg", "sound", "folder"}, 0, false,
-        "Load audio files from class folders", "", "",
-        {}, {{"Dataset", PinType::Dataset, false, "Dataset"}},
-        {{"folder", "folder", "", "Audio folder", {}, ""},
-         {"feature", "dropdown", "mfcc", "Feature", {"waveform", "spectrogram", "mel_spectrogram", "mfcc"}, ""},
-         {"sample_rate", "int", "16000", "Sample rate", {}, ""}},
-        NodeImplementationStatus::Implemented});
-
     RegisterNode({NodeType::TimeSeriesCSV, NodeCategory::DataSources, "Time Series Reader", ICON_FA_CHART_LINE,
         {"timeseries", "csv", "temporal", "sequence", "forecast"}, 0, false,
         "Load time series CSV with windowing", "", "",
@@ -1671,19 +1666,36 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         NodeImplementationStatus::Implemented});
 
     {
-        // Statistics (TOFIX178 1.4): one pair for every value, or one per image channel.
+        // Statistics (TOFIX178 1.4): one pair for every value, or one per image
+        // channel; audio features (TOFIX251 251.7) per bin or per clip.
         ParameterDefinition statistics{"statistics", "enum", "same",
-                                       "same: one mean and std for every value (tables, audio, images); per_channel: "
-                                       "one per image channel; imagenet: torchvision's ImageNet values",
-                                       {"same", "per_channel", "imagenet"}, "", "Statistics"};
-        statistics.enum_labels = {"Same for every channel", "Per channel", "ImageNet"};
+                                       "same: one mean and std typed here for every value (tables, audio, images); "
+                                       "per_bin: audio features, one mean and std per feature row (mel bin, frequency "
+                                       "bin or coefficient), fitted on the Train clips' real frames when training "
+                                       "starts (each clip as Validation reads it: with Random (Train), its middle "
+                                       "window) and kept with the model and its checkpoints, not for the raw "
+                                       "waveform (no feature node: no bins); per_clip: audio, "
+                                       "each clip by the mean and std of its own real frames (with a feature node's "
+                                       "deltas, the values, the deltas and the delta-deltas each by their own), or "
+                                       "of its own samples on the raw waveform, nothing kept; "
+                                       "per_channel: one per image channel; imagenet: torchvision's ImageNet values",
+                                       {"same", "per_bin", "per_clip", "per_channel", "imagenet"}, "", "Statistics"};
+        statistics.enum_labels = {"Same for every channel", "Per bin, fitted on Train", "Per clip", "Per channel",
+                                  "ImageNet"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,
-            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet"}, 0, false,
-            "Centre and scale the inputs with a fixed mean and standard deviation",
-            "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std: tables, "
-            "audio, images), per channel (one for each image channel, often measured in Data Studio), or ImageNet "
-            "(0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for models pretrained on ImageNet). Same result in "
-            "training, validation and test.",
+            {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet", "per bin", "per clip",
+             "audio"}, 0, false,
+            "Centre and scale the inputs by a mean and standard deviation",
+            "Each value becomes (x - mean) / std. Statistics: same for every channel (one mean and std typed here: "
+            "tables, audio, images), per bin (audio features: one mean and std per mel bin, frequency bin or "
+            "coefficient, fitted on the Train clips' real frames when training starts, each clip as Validation reads "
+            "it (with Random (Train), its middle window), and kept with the model and "
+            "its checkpoints, so Run Test, a warm start and a resume use the same), per clip (audio features: each "
+            "clip by the mean and std of its own real frames, nothing kept), per channel (one for each image "
+            "channel, often measured in Data Studio), or ImageNet (0.485, 0.456, 0.406 / 0.229, 0.224, 0.225, for "
+            "models pretrained on ImageNet). On audio features the padding after each clip's own frames is 0 "
+            "afterwards and carried by the clip lengths; nothing else scales audio features, so without Normalize "
+            "the model reads them as the feature node gives them. Same result in training, validation and test.",
             "Resize -> image steps -> Normalize -> Conv2D. Data Studio > Explore > Profile > Channel statistics > "
             "Use in Normalize fills it from the set this graph trains from.",
             {{"Input", PinType::Tensor, true, "Batched feature tensor to normalize"}},
@@ -1701,10 +1713,10 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
 
     RegisterNode({NodeType::OneHotEncode, NodeCategory::Preprocessing, "One-Hot Encode", ICON_FA_TH,
         {"onehot", "encode", "categorical", "labels"}, 0, false,
-        "Convert integer class indices into one-hot vectors", "", "",
+        "States the class count of the labels. Cross Entropy, NLL and Focal still train on the class numbers (as PyTorch takes them), so a weighted Cross Entropy divides by the weight sum; other class losses (Dice, Tversky, Jaccard, plugin losses on classes) and mixup / cutmix train on one-hot rows of this width", "", "",
         {{"Labels", PinType::Labels, true, "Integer class indices in [0, num_classes)"}},
         {{"OneHot", PinType::Tensor, true, "One-hot tensor with shape [batch, num_classes]"}},
-        {{"num_classes", "int", "10", "Total number of target classes", {}, "1-100000"}},
+        {{"num_classes", "int", "10", "Total number of target classes: the model's class outputs", {}, "1-100000"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Resize, NodeCategory::Preprocessing, "Resize", ICON_FA_EXPAND,
@@ -2800,8 +2812,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Maps input features to a configurable output width. Add a separate "
         "activation node when nonlinear behavior is required. In training on a "
         "CUDA GPU with the NVIDIA provider, Dense layers that follow each other "
-        "(with the activation after each) run as one fused call; Compile says "
-        "which do and why the others do not.",
+        "(with the activation after each) run as one fused call, up to the size "
+        "the fused kernels are faster for (Verify measures it on your GPU); "
+        "Compile says which do and why the others do not.",
         "",
         {{"Input", PinType::Tensor, true,
           "Input features [batch, in_features]. Flatten higher-rank inputs first."}},
@@ -2841,25 +2854,38 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
     RegisterNode({NodeType::Conv1D, NodeCategory::Layers, "Conv1D", ICON_FA_BORDER_ALL,
         {"conv", "convolution", "1d", "sequence"}, 0, false,
         "1-D convolution over a sequence: [L, C] -> [L_out, filters]",
-        "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - kernel_size) / stride) + 1. First in the "
-        "model it reads the input rows as channel-major sequences (time-series windows: one channel per "
-        "feature; audio features: one channel per frequency bin; table rows: one channel); after an "
-        "Embedding it convolves over the tokens with one channel per embedding dimension. End the "
-        "sequence layers with Flatten or Global Avg Pool before Dense.",
-        "",
+        "torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - dilation (kernel_size - 1) - 1) / stride) + 1. "
+        "First in the model it reads the input rows as channel-major sequences (time-series windows: one "
+        "channel per feature; audio features: one channel per frequency bin; table rows: one channel); after "
+        "an Embedding it convolves over the tokens with one channel per embedding dimension. Dilation spaces "
+        "the taps (TCN, x-vector / TDNN layers); groups splits the channels (groups = input channels is a "
+        "depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the "
+        "batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps "
+        "(the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End "
+        "the sequence layers with Flatten or Global Avg / Max Pool before Dense. In a graph that branches (Add, "
+        "Concatenate, Split, Cross Attention) Compile refuses it. Runs on the run's device.",
+        "MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense",
         {{"Input", PinType::Tensor, true,
           "[L, C] sequence: the model's input rows, or an Embedding's [L, E] output"}},
         {{"Output", PinType::Tensor, true,
-          "[L_out, filters] sequence; connect Conv1D, an activation, Flatten or Global Avg Pool"}},
-        {{"filters", "int", "32", "Output channels", {}, "1-1048576",
+          "[L_out, filters] sequence; connect Conv1D, Max / Avg Pool 1D, an activation, Flatten or Global Avg "
+          "/ Max Pool"}},
+        {{"filters", "int", "32", "Output channels; a multiple of groups", {}, "1-1048576",
           "Output Channels", "Convolution", true, false},
          {"kernel_size", "int", "3", "Kernel width along the sequence", {}, "1-1048576",
           "Kernel Size", "Convolution", true, false},
          {"stride", "int", "1", "Step along the sequence", {}, "1-1048576",
           "Stride", "Convolution", true, false},
-         {"padding", "enum", "same", "same: (kernel_size - 1) / 2 zeros each side (odd kernels), keeps L at "
-          "stride 1; valid: none",
+         {"padding", "enum", "same", "same: dilation (kernel_size - 1) / 2 zeros each side (odd kernels), "
+          "keeps L at stride 1; valid: none",
           {"same", "valid"}, "", "Padding", "Convolution", true, false},
+         {"dilation", "int", "1", "Steps between the kernel's taps (torch dilation): a kernel of k taps spans "
+          "dilation (k - 1) + 1 steps. 1: neighbouring steps. TCN and x-vector / TDNN layers grow it layer by "
+          "layer", {}, "1-1048576", "Dilation", "Convolution", false, false},
+         {"groups", "int", "1", "Splits the input and output channels into this many groups, each convolved "
+          "on its own (torch groups); it must divide both. 1: every output reads every input channel; the "
+          "input channels: depthwise (one filter set per channel), then a Conv1D with kernel 1 mixes them "
+          "(depthwise-separable)", {}, "1-1048576", "Groups", "Convolution", false, false},
          {"use_bias", "bool", "true", "Adds a learned value per output channel. Turn it off when a BatchNorm "
           "follows (the BatchNorm's shift does the same job), as torchvision's ResNet and MobileNet do", {}, "",
           "Bias", "Convolution", false, false}},
@@ -2919,9 +2945,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"lstm", "recurrent", "sequence"}, 0, false,
         "Trainable long short-term memory sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "LSTM with dropout=0.0; each direction runs as an independent "
-        "single-direction LSTM on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device. When none "
+        "LSTM, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction LSTM on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2937,11 +2963,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse LSTM branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2949,9 +2981,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"gru", "recurrent", "sequence"}, 0, false,
         "Trainable gated recurrent unit sequence layer",
         "Engine training supports unidirectional and split-path bidirectional "
-        "GRU with dropout=0.0; each direction runs as an independent "
-        "single-direction GRU on ArrayFire (the selected device), or on the "
-        "native neural provider when one serves the run's device. When none "
+        "GRU, with dropout between stacked layers; each direction runs as an "
+        "independent single-direction GRU on ArrayFire (the selected device), or "
+        "on the native neural provider when one serves the run's device. When none "
         "does, Compile says why and what to do (for example: install the CUDA "
         "GPU pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2967,11 +2999,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse GRU branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false}},
         NodeImplementationStatus::Implemented});
 
@@ -2979,9 +3017,9 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"rnn", "recurrent", "sequence"}, 0, false,
         "Trainable simple (Elman) recurrent sequence layer",
         "Engine training supports stacked simple RNN with tanh or relu "
-        "nonlinearity and dropout=0.0, unidirectional or split-path "
-        "bidirectional, on ArrayFire (the selected device) or the native "
-        "neural provider (CUDA/OpenCL). When no provider serves the device, "
+        "nonlinearity and dropout between stacked layers, unidirectional or "
+        "split-path bidirectional, on ArrayFire (the selected device) or the "
+        "native neural provider (CUDA/OpenCL). When no provider serves the device, "
         "Compile says why and what to do (for example: install the CUDA GPU "
         "pack). "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.", "",
@@ -2997,11 +3035,17 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Hidden Size", "Recurrent", true, false},
          {"num_layers", "int", "1", "Number of stacked recurrent layers", {}, "1-1048576",
           "Layers", "Recurrent", true, false},
-         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches", {}, "",
+         {"bidirectional", "bool", "false", "Run explicit forward and reverse RNN branches. On padded tokens the reverse branch reads each row "
+          "backwards from its last real token, as PyTorch's packed sequences", {}, "",
           "Bidirectional", "Recurrent", true, false},
-         {"return_sequences", "bool", "false", "Return every timestep instead of the final timestep", {}, "",
+         {"return_sequences", "bool", "false", "Return every timestep instead of the final step. Off: the last step; "
+          "bidirectional, the forward direction at the last step joined with the reverse direction at the first "
+          "step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the "
+          "last step is each row's last real token, and with it on the steps past a row's length are 0", {}, "",
           "Return Sequences", "Output", true, false},
-         {"dropout", "float", "0.0", "Must remain 0.0; use an explicit Dropout node", {}, "0.0-0.0",
+         {"dropout", "float", "0.0", "Share of each stacked layer's outputs dropped while training, between the "
+          "layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops "
+          "nothing; with Layers 1 it has nothing to drop (a warning)", {}, "0.0-0.999",
           "Dropout", "Regularization", true, false},
          {"nonlinearity", "enum", "tanh", "Cell nonlinearity: tanh or relu", {"tanh", "relu"}, "",
           "Nonlinearity", "Recurrent", true, false}},
@@ -3036,10 +3080,13 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Normalize activations with batch statistics and running estimates",
         "Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and "
         "variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is "
-        "BatchNorm1D: one per feature of [batch, features]. Training updates the running mean and variance; "
-        "evaluation and testing reuse those estimates.", "",
+        "BatchNorm1D: one per feature of [batch, features]. Inside a Conv1D section (after its first Conv1D, "
+        "[L, C] per sample) it is BatchNorm1d on [N, C, L]: one per channel over the batch and the steps, and "
+        "when the batches carry each row's length, over the real steps only, the padding left 0. Training "
+        "updates the running mean and variance; evaluation and testing reuse those estimates.", "",
         {{"Input", PinType::Tensor, true,
-          "Float32 activations: [H, W, C] images per sample before Flatten, [batch, features] after."}},
+          "Float32 activations: [H, W, C] images per sample before Flatten, [L, C] steps inside a Conv1D "
+          "section, [batch, features] after."}},
         {{"Output", PinType::Tensor, true, "The same shape, normalized and scaled per channel or feature."}},
         {{"eps", "float", "1e-5", "Positive numerical stability term", {}, "0.000000001-3.402823e38",
           "Epsilon", "Normalization", true, false},
@@ -3134,8 +3181,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"attention", "transformer", "self-attention"}, 0, false,
         "Trainable self-attention over a sequence tensor",
         "Connect one sequence tensor to Query. Studio uses it as query, key, and value. "
-        "For attention over another sequence use the Cross Attention node; attention masks "
-        "remain fail-closed. On a GPU its attention runs on the device's provider where one takes it. "
+        "For attention over another sequence use the Cross Attention node. On padded token rows the "
+        "padded keys get no attention, as PyTorch's key_padding_mask (causal: as is_causal with it, so a "
+        "padded position reads the row's real tokens only; not with a sliding window). On a GPU its "
+        "attention runs on the device's "
+        "provider where one takes it. "
         "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.",
         "",
         {{"Query", PinType::Tensor, true,
@@ -3157,7 +3207,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Dropout", "Regularization", false, false},
          {"use_bias", "bool", "true", "Enable bias in the attention projections", {}, "",
           "Use Bias", "Advanced", false, true},
-         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder).", {}, "",
+         {"causal", "bool", "false", "Hide future positions (decoder / language-model attention). Off = bidirectional (encoder). "
+          "On padded token rows the padded keys are hidden either way (causal with a sliding window: not hidden).", {}, "",
           "Causal", "Attention", false, false},
          {"position_encoding", "enum", "none", "none (positions come from elsewhere), rope (rotary embedding on queries and keys) or alibi (linear distance penalty; needs causal).", {"none", "rope", "alibi"}, "",
           "Position Encoding", "Attention", false, false},
@@ -3179,7 +3230,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         {"transformer", "attention", "encoder"}, 0, false,
         "One trainable transformer encoder block for sequence tensors",
         "Connect Float32 [batch, sequence, d_model]. This node constructs one "
-        "self-attention/feed-forward block; stack nodes to create multiple layers.", "",
+        "self-attention/feed-forward block; stack nodes to create multiple layers. On padded token rows "
+        "the padded keys get no attention, as PyTorch's src_key_padding_mask.", "",
         {{"Input", PinType::Tensor, true, "Float32 sequence [batch, sequence, d_model]."}},
         {{"Output", PinType::Tensor, true, "Same-shape encoded Float32 sequence."}},
         {{"d_model", "int", "512", "Required input/output feature width", {}, "1-65536",
@@ -3368,7 +3420,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           {"elu", "relu"}, "", "Feature Map", "Attention", true, false},
          {"eps", "float", "1e-6", "Added to each normaliser to avoid division by zero", {}, "0.0-1.0",
           "Epsilon", "Advanced", false, true},
-         {"causal", "bool", "false", "Attend to the current and earlier positions only", {}, "",
+         {"causal", "bool", "false", "Attend to the current and earlier positions only. Off: every position. On "
+          "padded token rows the padded keys are left out of the sums either way.", {}, "",
           "Causal", "Attention", false, false},
          {"use_bias", "bool", "true", "Enable bias in the Q, K, V and output projections", {}, "",
           "Use Bias", "Advanced", false, true}},
@@ -3408,24 +3461,98 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Padding", "Pooling", false, false}},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::MaxPool1D, NodeCategory::Pooling, "Max Pool 1D", ICON_FA_COMPRESS,
+        {"maxpool", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
+        "Keeps the largest value of each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "torch.nn.MaxPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
+        "stride) + 1, the channels stay (ceil_mode off). Runs inside a Conv1D section: after a Conv1D, before "
+        "the Flatten or Global Avg / Max Pool that ends it. The gradient goes to the first step holding the "
+        "window's maximum, as torch. When the batch carries each row's length (Whole clip audio, padded token "
+        "rows) a row's windows read only its own steps, so the padding never wins, and its outputs after its "
+        "own are 0. Runs on the run's device.",
+        "Mel Spectrogram -> Normalize -> Conv1D -> ReLU -> Max Pool 1D -> Conv1D -> Global Max Pool -> Dense",
+        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Output", PinType::Tensor, true,
+          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+        {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
+          "Pool Size", "Pooling", true, false},
+         {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
+          "Stride", "Pooling", true, false},
+         {"padding", "int", "0", "Steps added at each end before pooling, never the maximum, at most half the "
+          "pool size (torch padding)", {}, "0-524288", "Padding", "Pooling", false, false}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::AvgPool1D, NodeCategory::Pooling, "Avg Pool 1D", ICON_FA_COMPRESS,
+        {"avgpool", "average", "pooling", "1d", "sequence", "audio", "conv1d"}, 0, false,
+        "Averages each window along a Conv1D's steps: [L, C] -> [L_out, C]",
+        "torch.nn.AvgPool1d(pool_size, stride, padding) on [N, C, L]: L_out = floor((L + 2p - pool_size) / "
+        "stride) + 1, the channels stay (ceil_mode off, count_include_pad on: the window's sum over pool_size, "
+        "zero padding included). Runs inside a Conv1D section: after a Conv1D, before the Flatten or Global "
+        "Avg / Max Pool that ends it. When the batch carries each row's length (Whole clip audio, padded token "
+        "rows) a row's windows read only its own steps (the padding counts as zeros, as torch pads the row "
+        "alone), and its outputs after its own are 0. Runs on the run's device.",
+        "MFCC -> Normalize -> Conv1D -> ReLU -> Avg Pool 1D -> Conv1D -> Global Avg Pool -> Dense",
+        {{"Input", PinType::Tensor, true, "[L, C] sequence from a Conv1D (or an activation after it)"}},
+        {{"Output", PinType::Tensor, true,
+          "[L_out, C] sequence; connect Conv1D, an activation, Flatten or Global Avg / Max Pool"}},
+        {{"pool_size", "int", "2", "Window width along the sequence", {}, "1-1048576",
+          "Pool Size", "Pooling", true, false},
+         {"stride", "int", "2", "Step between windows (torch's default is the pool size)", {}, "1-1048576",
+          "Stride", "Pooling", true, false},
+         {"padding", "int", "0", "Zero steps added at each end before pooling, at most half the pool size "
+          "(torch padding)", {}, "0-524288", "Padding", "Pooling", false, false}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::GlobalMaxPool, NodeCategory::Pooling, "Global Max Pool", ICON_FA_COMPRESS,
-        {"global", "max", "pooling"}, 0, false,
-        "Takes each channel's maximum over H and W ([H,W,C] -> [C]) or over L ([L,C] -> [C])",
+        {"global", "max", "pooling", "max over time", "sequence", "audio"}, 0, false,
+        "Takes each channel's maximum over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature's "
+        "maximum over a sequence's steps ([steps,F] -> [F])",
         "torch adaptive_max_pool2d(x, 1).flatten(1) (adaptive_max_pool1d after Conv1D): ends the "
-        "convolution section the way Flatten does, with one value per channel; the gradient goes to the "
-        "position holding the maximum.", "",
-        {{"Input", PinType::Tensor, true, "[H,W,C] feature map or [L,C] sequence from a convolution layer"}},
-        {{"Output", PinType::Tensor, true, "[C] channel maxima; connect a Dense layer"}},
+        "convolution section the way Flatten does, with one value per channel. On a sequence (audio features, "
+        "an Embedding's token vectors, a recurrent layer that returns its sequences, an attention or Transformer "
+        "layer) it takes each feature's maximum over the steps, x.max(dim=1).values; when the batch carries each row's "
+        "length (Whole clip audio, padded token rows) only the row's own steps count, so the padding never wins, "
+        "whatever it holds. The gradient goes to the first step holding the maximum (as torch.max(dim)); a tie "
+        "gives it to the earliest step only. Runs on the run's device.", "",
+        {{"Input", PinType::Tensor, true,
+          "[H,W,C] feature map, [L,C] sequence from a convolution layer, or a sequence's [steps, features]"}},
+        {{"Output", PinType::Tensor, true, "[C] channel maxima ([F] feature maxima); connect a Dense layer"}},
         {}, NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::GlobalAvgPool, NodeCategory::Pooling, "Global Avg Pool", ICON_FA_COMPRESS,
-        {"global", "average", "pooling"}, 0, false,
-        "Averages each channel over H and W: [H,W,C] -> [C]",
-        "torch adaptive_avg_pool2d(x, 1).flatten(1): ends the convolution section the way Flatten "
-        "does, with one value per channel instead of H x W x C, so the Dense after it needs C inputs.", "",
-        {{"Input", PinType::Tensor, true, "[H,W,C] feature map from a convolution, pooling or normalisation layer"}},
-        {{"Output", PinType::Tensor, true, "[C] channel averages; connect a Dense layer"}},
-        {}, NodeImplementationStatus::Implemented});
+    {
+        ParameterDefinition statistics{"statistics", "enum", "mean",
+                                       std::string("What each feature gives. Mean: its average. Mean + std "
+                                                   "(statistics pooling, x-vector): its average, then its standard "
+                                                   "deviation, twice the features, so the Dense after it takes 2F "
+                                                   "inputs. The std is the population one, sqrt(variance + ") +
+                                           kSequencePoolStdEpsilonText +
+                                           "), over the same steps as the mean; a row of one step gives sqrt(" +
+                                           kSequencePoolStdEpsilonText +
+                                           "). Mean + std pools a sequence or a Conv1D's output, not an [H,W,C] "
+                                           "feature map",
+                                       {"mean", "mean_std"}, "", "Statistics", "Pooling", false, false};
+        statistics.enum_labels = {"Mean", "Mean + std"};
+        RegisterNode({NodeType::GlobalAvgPool, NodeCategory::Pooling, "Global Avg Pool", ICON_FA_COMPRESS,
+            {"global", "average", "pooling", "mean over time", "statistics pooling", "x-vector", "std", "sequence",
+             "audio"}, 0, false,
+            "Averages each channel over H and W ([H,W,C] -> [C]), over L ([L,C] -> [C]), or each feature over a "
+            "sequence's steps ([steps,F] -> [F], or [2F] with its std)",
+            "torch adaptive_avg_pool2d(x, 1).flatten(1): ends the convolution section the way Flatten "
+            "does, with one value per channel instead of H x W x C, so the Dense after it needs C inputs. On a "
+            "sequence (audio features, an Embedding's token vectors, a recurrent layer that returns its sequences, "
+            "an attention or Transformer layer) it averages each feature over the steps, x.mean(dim=1); when the "
+            "batch carries each row's length (Whole clip audio, padded token rows) a row's mean is the sum of its "
+            "own steps divided by its own length, and the padding is never read (its gradient is 0). Statistics "
+            "Mean + std adds each feature's standard deviation over the same steps. Runs on the run's device.",
+            "MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense",
+            {{"Input", PinType::Tensor, true,
+              "[H,W,C] feature map from a convolution, pooling or normalisation layer, [L,C] from Conv1D, or a "
+              "sequence's [steps, features]"}},
+            {{"Output", PinType::Tensor, true,
+              "[C] channel averages ([F] feature means; [2F] means then stds with Mean + std); connect a Dense "
+              "layer"}},
+            {statistics}, NodeImplementationStatus::Implemented});
+    }
 
     RegisterNode({NodeType::AdaptiveAvgPool, NodeCategory::Pooling,
         "Adaptive Average Pool", ICON_FA_COMPRESS,
@@ -3753,11 +3880,11 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Exact integer token IDs [sequence] or [batch, sequence]; Float32, Int32, and Int64 ingress are accepted."}},
         {{"Embeddings", PinType::Tensor, true,
           "Float32 vectors [sequence, embedding_dim] or [batch, sequence, embedding_dim]."}},
-        {{"num_embeddings", "int", "10000", "Number of token rows in the lookup table", {},
+        {{"num_embeddings", "int", "10000", "Number of token rows in the lookup table: at least the Text Tokenizer's vocabulary size (its Max vocabulary size, 4 special tokens included, or its vocabulary file's tokens). Fewer is refused when the run starts (and when the graph compiles, if the tokenized table is loaded); compiling warns when it is below the tokenizer's Max vocabulary size. Token tagging and language models set it from the vocabulary built from the data, and the run log says so", {},
           "2-2147483647", "Vocabulary Size", "Shape", true, false},
          {"embedding_dim", "int", "256", "Features in each learned token vector", {},
           "1-2147483647", "Embedding Dimension", "Shape", true, false},
-         {"padding_idx", "int", "-1", "Token row forced to zero and excluded from gradients; -1 disables padding", {},
+         {"padding_idx", "int", "-1", "Token row forced to zero and excluded from gradients; -1 disables padding. Use the Text Tokenizer's pad value (0 by default): another row is warned when the run starts, since the padding is then learned as a token", {},
           "", "Padding Index", "Lookup", false, false},
          {"max_norm", "float", "0", "Maximum L2 norm applied before lookup; 0 disables clipping", {},
           "0-3.402823e38", "Maximum Norm", "Lookup", false, true},
@@ -3783,13 +3910,23 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Sigmoid, NodeCategory::Activation, "Sigmoid", ICON_FA_BOLT,
-        {"sigmoid", "logistic"}, 0, false, "Sigmoid activation", "", "",
+        {"sigmoid", "logistic"}, 0, false,
+        "Sigmoid activation: each value squeezed to 0..1",
+        "As the last operation before BCE with Logits it is left out of the trained model (the loss applies the "
+        "sigmoid itself); BCE Loss needs it right before; before Cross Entropy or Focal Loss it is warned (they "
+        "apply softmax themselves).",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Activated"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Softmax, NodeCategory::Activation, "Softmax", ICON_FA_BOLT,
-        {"softmax", "probability"}, 0, false, "Softmax activation", "", "",
+        {"softmax", "probability"}, 0, false,
+        "Softmax activation: a probability distribution over the last axis",
+        "As the last operation before Cross Entropy or Focal Loss it is left out of the trained model (the loss "
+        "applies softmax itself); a Softmax inside the model stays. Softmax then Tensor Log gives the "
+        "log-probabilities NLL Loss takes. Over one output it is always 1, and the graph is refused.",
+        "",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "Probabilities"}},
         {},
@@ -3867,7 +4004,8 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
         {"hardsigmoid", "hard sigmoid", "h-sigmoid", "activation", "gate", "mobilenet"}, 0, false,
         "Hardsigmoid activation: relu6(x + 3) / 6",
         "A sigmoid made of straight pieces: 0 below -3, 1 above 3, (x + 3) / 6 between. "
-        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid.",
+        "Cheap to compute; MobileNetV3 uses it as the gate of its Squeeze-Excitation blocks. Same as torch.nn.Hardsigmoid. "
+        "As the last operation before BCE with Logits it is left out of the trained model, as a Sigmoid is.",
         "Dense -> Hardsigmoid",
         {{"Input", PinType::Tensor, true, "Input"}},
         {{"Output", PinType::Tensor, true, "A value between 0 and 1"}},
@@ -3890,7 +4028,7 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
 void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
          {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
@@ -3903,14 +4041,14 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "optimization", "loss"},
         0, false,
         "Class or token-level cross-entropy loss", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C] or token logits [N,T,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C] or token scores [N,T,C]. Cross Entropy applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), a Sigmoid before it is warned, and Softmax then Tensor Log trains the same. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N] or token labels [N,T]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging and language models: the padded tags, and the positions without a next token, hold this id, and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""},
          {"label_smoothing", "float", "0.0", "Label smoothing", {}, ""},
-         {"class_weight", "enum", "none", "Class weight mode", {"none", "manual", "balanced"}, ""},
-         {"class_weights", "string", "", "Manual per-class weights", {}, ""}},
+         {"class_weight", "enum", "none", "Class weight mode. none: every class counts the same. manual: the Manual per-class weights, one per class output. balanced: n / (K x n_c) from the Train part's class counts (n Train rows, K class outputs, n_c rows of class c), worked out once when the run starts, for every kind of data (tables in memory or on disk, sparse sets, images, audio). The Local Debug step and the Smoke Run use the run's weights, from the Train part of their data; Run Test uses the weights of the run that trained the model (a loaded checkpoint's are worked out again from the training data's Train part). The weighted loss divides by the weight sum (PyTorch's class-index mean), with a One-Hot node too. A class with no Train rows, or data with no class labels to count, stops the run with the reason", {"none", "manual", "balanced"}, ""},
+         {"class_weights", "string", "", "Manual per-class weights, one per class output in class order, e.g. [1, 4] (class_weight manual)", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::FocalLoss, NodeCategory::Training, "Focal Loss", ICON_FA_CHART_PIE,
@@ -3918,7 +4056,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "class imbalance", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Focal loss for imbalanced multiclass classification logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Class logits [N,C]"},
+        {{"Logits", PinType::Tensor, true, "Raw class scores (logits) [N,C]. Focal Loss applies softmax itself: a Softmax right before it is left out of the trained model (the compile report says so on the Softmax), and a Sigmoid before it is warned. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels [N]"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
@@ -3969,8 +4107,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"bce", "binary", "binary cross entropy", "classification", "criterion",
          "objective", "optimization", "loss"},
         0, false, "Binary cross-entropy loss for probability predictions", "", "",
-        {{"Predictions", PinType::Tensor, true, "Predicted probabilities"},
-         {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
+        {{"Predictions", PinType::Tensor, true, "Probabilities 0..1, one per row: put a Sigmoid right before the loss. Raw scores (a layer, Tanh, ReLU) and log-probabilities are refused when the graph compiles; for raw scores use BCE with Logits"},
+         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values (PyTorch's BCE refuses a target outside [0, 1])"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
         NodeImplementationStatus::Implemented});
@@ -3980,8 +4118,8 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          "classification", "criterion", "objective", "optimization", "loss"},
         0, false,
         "Numerically stable binary cross-entropy loss for logits", "", "",
-        {{"Logits", PinType::Tensor, true, "Binary logits"},
-         {"Targets", PinType::Labels, true, "Same-shaped binary Float32 targets"}},
+        {{"Logits", PinType::Tensor, true, "Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused"},
+         {"Targets", PinType::Labels, true, "Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"pos_weight", "float", "1.0", "Positive-class weight", {}, ""},
@@ -4024,11 +4162,11 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {"nll", "negative log likelihood", "log likelihood", "classification",
          "multiclass", "criterion", "objective", "optimization", "loss"},
         0, false, "Negative log-likelihood loss for log-probability inputs", "", "",
-        {{"Log Probabilities", PinType::Tensor, true, "Log-probability predictions"},
+        {{"Log Probabilities", PinType::Tensor, true, "Log-probabilities: put Softmax then Tensor Log right before the loss. Raw scores, a Sigmoid or a Softmax alone are refused when the graph compiles; Cross Entropy does the same maths on raw scores. At least two outputs"},
          {"Labels", PinType::Labels, true, "Class labels"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""}},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
@@ -4258,7 +4396,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"Predictions", PinType::Tensor, false,
           "Optional identity relay for the final model tensor."}},
         {{"num_classes", "int", "10",
-          "Expected classification output width", {}, "1-1048576",
+          "Expected classification output width: the last layer's units. At least the label's classes: fewer is refused when the run starts (and when the graph compiles, for a table in memory or an image folder); more trains, and an output no row has is never chosen", {}, "1-1048576",
           "Classes", "Output", false, false}},
         NodeImplementationStatus::Implemented});
 
@@ -4468,9 +4606,14 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"padding", "bool", "true", "Pad short sequences", {}, ""},
          {"truncation", "bool", "true", "Truncate long sequences", {}, ""},
          {"min_word_freq", "int", "2", "Minimum token frequency", {}, ""},
-         {"max_vocab_size", "int", "10000", "Vocabulary cap", {}, ""},
+         {"max_vocab_size", "int", "10000", "Vocabulary cap: the most tokens the vocabulary keeps, its 4 special tokens ([PAD], [UNK], [BOS], [EOS]) included, so ids run from 0 to this - 1. The Embedding that reads the ids needs at least this many rows (num_embeddings); compiling warns when it has fewer, and the run checks the real vocabulary when it starts", {}, ""},
          {"vocab_file", "string", "", "Vocabulary file", {}, ""},
-         {"pad_value", "int", "0", "Padding token id", {}, ""},
+         {"pad_value", "int", "0",
+          "Padding token id: the id after each row's tokens, up to Max length (the vocabulary's [PAD], 0, by default). Training counts "
+          "each row's real tokens up to its first pad, so a row with a token after a pad (padded at the front, or a "
+          "pad inside the text) stops the run with its row, and a row of pads only reads as one token. It cannot be "
+          "a real token's id (such as [UNK]'s): that value is refused, since padding and the token would read the "
+          "same; use the vocabulary's pad id or an id no token has.", {}, ""},
          {"vocab_build_if_missing", "bool", "false", "Build and save a missing vocabulary", {}, ""},
          {"source_csv", "file", "", "Optional corpus used by the vocabulary builder", {}, "*.csv", "", "", false, false,
           ParameterConsumption::UiOnly}},
@@ -4494,16 +4637,16 @@ void NodeMetadataRegistry::InitializeTextNodes() {
 
     RegisterNode(WithPropertiesEditor({NodeType::NERSequenceBuilder, NodeCategory::TextProcessing, "NER Sequence Builder", ICON_FA_TAG,
         {"ner", "sequence", "builder", "token", "tagging"}, 0, false,
-        "Build token-level sequence samples for NER", "", "",
+        "Build token-level sequence samples for NER. Training reads each sentence up to its length (the padding "
+        "is always masked), and so do Run Test, the Studio Debugger and a served model", "", "",
         {{"Rows", PinType::Dataset, true, "Already-tokenized token/POS/tag rows"}},
-        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, attention_mask, tag_ids"}},
+        {{"Sequence Samples", PinType::Tensor, true, "word_ids, optional pos_ids, tag_ids; each sentence's length (its padding is masked)"}},
         {{"token_column", "string", "tokens", "Token column", {}, ""},
          {"pos_column", "string", "", "Optional POS column", {}, ""},
          {"tag_column", "string", "ner_tags", "NER tag column", {}, ""},
          {"sentence_id_column", "string", "", "Optional sentence id column", {}, ""},
          {"max_sequence_length", "int", "0", "Max sequence length (0 = infer)", {}, ""},
-         {"ignore_index", "int", "-100", "Padding label ignore index", {}, ""},
-        {"create_attention_mask", "bool", "true", "Create attention mask", {}, ""}},
+         {"ignore_index", "int", "-100", "Tag id the padded positions hold. Training uses the loss's ignore_index instead when the Cross Entropy or NLL loss sets one (one value for the padding, the loss and the metrics; the run log says so); this value when the loss sets none, and in the Data Studio preview table", {}, ""}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
 
     RegisterNode(WithPropertiesEditor({NodeType::TokenVocabulary, NodeCategory::TextProcessing, "Token Vocabulary", ICON_FA_BOOK,
@@ -4676,57 +4819,203 @@ void NodeMetadataRegistry::InitializeTimeSeriesNodes() {
 // =============================================================================
 // Audio Nodes
 // =============================================================================
-void NodeMetadataRegistry::InitializeAudioNodes() {
-    RegisterNode({NodeType::AudioInput, NodeCategory::Audio, "Audio Input", ICON_FA_WAVE_SQUARE,
-        {"audio", "waveform", "dataset", "source"}, 0, false,
-        "Expose waveform and label batches from the loaded project audio dataset", "", "",
-        {}, {{"Waveform", PinType::Tensor, true, "Batched audio waveform tensor"},
-             {"Labels", PinType::Labels, false, "Optional batched class labels"}},
-        {},
-        NodeImplementationStatus::Implemented});
+namespace {
 
+// The parameters of the Spectrogram, Mel Spectrogram and MFCC nodes, read by
+// ReadAudioFeatureNode (audio_features.h). Their defaults are torchaudio's.
+std::vector<ParameterDefinition> AudioFeatureParameters(gui::NodeType type) {
+    const bool mel = type != gui::NodeType::Spectrogram;
+    const bool mfcc = type == gui::NodeType::MFCC;
+    const char* frames = "Frames";
+    const char* bands = "Mel bands";
+    const char* values = "Values";
+    std::vector<ParameterDefinition> parameters;
+    if (mfcc)
+        parameters.push_back({"n_mfcc", "int", "40",
+            "Coefficients kept of the type-2 orthonormal DCT of each frame's mel bands: the model's inputs per "
+            "frame. At most N Mels",
+            {}, ">0", "N MFCC", values});
+    parameters.push_back({"n_fft", "int", "400",
+        "FFT size in samples: a frame's frequencies are the sample rate / n_fft apart, up to half the sample rate. "
+        "With Centre frames and reflected ends, a clip must be longer than half of it",
+        {}, ">1", "N FFT", frames});
+    parameters.push_back({"win_length", "int", "0",
+        "Samples of the clip each frame looks at, at most N FFT (shorter: zeros on both sides). 0 = N FFT",
+        {}, ">=0", "Window length", frames});
+    parameters.push_back({"hop_length", "int", "0",
+        "Samples from one frame to the next: with Centre frames a clip gives 1 + samples / hop of them. 0 = half the "
+        "window",
+        {}, ">=0", "Hop length", frames});
+    ParameterDefinition window{"window", "enum", "hann",
+        "The weight of each sample in a frame, periodic as torch.hann_window and torch.hamming_window make them. "
+        "Rectangular: every sample counts the same",
+        {"hann", "hamming", "rectangular"}, "", "Window", frames};
+    window.enum_labels = {"Hann", "Hamming", "Rectangular"};
+    parameters.push_back(std::move(window));
+    parameters.push_back({"center", "bool", "true",
+        "Each frame is centred on its sample: the clip's ends are padded by half of N FFT. Off: the first frame "
+        "starts at the first sample, and only whole frames count",
+        {}, "", "Centre frames", frames});
+    ParameterDefinition pad{"pad_mode", "enum", "reflect",
+        "What the padding at the clip's ends holds (Centre frames only): the clip mirrored, zeros, or its first and "
+        "last sample repeated",
+        {"reflect", "constant", "replicate"}, "", "Padding", frames, false, true};
+    pad.enum_labels = {"Reflection", "Zeros", "Edge sample"};
+    parameters.push_back(std::move(pad));
+    if (mel) {
+        parameters.push_back({"n_mels", "int", "128",
+            mfcc ? "Mel bands each frame is summed into before the DCT. More than N FFT can tell apart leaves bands "
+                   "without a frequency, and Compile warns"
+                 : "Mel bands each frame is summed into: the model's inputs per frame. More than N FFT can tell apart "
+                   "leaves bands without a frequency, and Compile warns",
+            {}, ">0", "N Mels", bands});
+        parameters.push_back({"fmin", "float", "0", "The lowest band's lower edge in Hz", {}, ">=0", "F min (Hz)", bands});
+        parameters.push_back({"fmax", "float", "0",
+            "The highest band's upper edge in Hz. 0 = half the sample rate, the highest frequency a recording holds",
+            {}, ">=0", "F max (Hz)", bands});
+        ParameterDefinition scale{"mel_scale", "enum", "htk",
+            "The formula that spaces the bands. HTK: 2595 log10(1 + f / 700), torchaudio's default. Slaney: even "
+            "steps up to 1 kHz and logarithmic above, librosa's default",
+            {"htk", "slaney"}, "", "Mel scale", bands};
+        scale.enum_labels = {"HTK", "Slaney"};
+        parameters.push_back(std::move(scale));
+        ParameterDefinition norm{"mel_norm", "enum", "none",
+            "None: every band's filter peaks at 1. Slaney: each is divided by its width in Hz, so wide bands do not "
+            "weigh more; librosa's default",
+            {"none", "slaney"}, "", "Mel norm", bands};
+        norm.enum_labels = {"None", "Slaney"};
+        parameters.push_back(std::move(norm));
+    }
+    ParameterDefinition power{"power", "enum", "2",
+        "What a frequency's size is before the bands and the scale: its power (the squared magnitude) or its magnitude",
+        {"2", "1"}, "", "Power", values};
+    power.enum_labels = {"Power", "Magnitude"};
+    parameters.push_back(std::move(power));
+    ParameterDefinition scale{"scale", "enum", "db",
+        mfcc ? "What the DCT reads. dB: 10 log10 of the mel energies (torchaudio's MFCC). Natural log: ln of them"
+             : "dB: 10 log10 of the power, 20 log10 of the magnitude (torchaudio's AmplitudeToDB). Natural log: ln. "
+               "Linear: the values as they are, where a few loud ones cover the rest",
+        {"db", "log"}, "", mfcc ? "Mel input" : "Scale", values};
+    scale.enum_labels = {"dB", "Natural log"};
+    if (!mfcc) {
+        scale.enum_values.push_back("linear");
+        scale.enum_labels.push_back("Linear");
+    }
+    parameters.push_back(std::move(scale));
+    parameters.push_back({"top_db", "float", "80",
+        "dB only: values further below the clip's loudest are raised to this distance, so near-silence does not "
+        "stretch the range. 0 = no limit",
+        {}, ">=0", "Top dB", values});
+    parameters.push_back({"floor", "float", "1e-10",
+        "dB and natural log: smaller values are raised to this one first, since the log of 0 is minus infinity",
+        {}, ">0", "Floor", values, false, true});
+    const char* deltas_group = "Deltas";
+    const std::string what = mfcc ? "coefficient" : mel ? "band" : "frequency bin";
+    ParameterDefinition deltas{"deltas", "enum", "none",
+        "Each " + what + "'s change over time, appended after the values above (torchaudio's compute_deltas): "
+        "Delta doubles the values per frame, Delta and delta-delta (the deltas' own change) triples them; 13 MFCCs "
+        "with both give the classic 39 values a frame of speech models. Each clip's own frames: at its first and last "
+        "frame the frame itself is repeated past the end, never the padding of a shorter clip. Computed before "
+        "Normalize, so Per bin fits every value and Per clip takes the values, the deltas and the delta-deltas each by "
+        "their own mean and std. An Audio Augmentation's frequency mask removes the same band from all three (the "
+        "Engine's rule: torchaudio has none for masking stacked deltas)",
+        {"none", "delta", "delta_delta"}, "", "Deltas", deltas_group};
+    deltas.enum_labels = {"None", "Delta", "Delta and delta-delta"};
+    parameters.push_back(std::move(deltas));
+    parameters.push_back({"delta_win_length", "int", "5",
+        "Frames each delta reads, odd, 3 to 99: d(t) = sum over k = 1 .. N of k (c(t + k) - c(t - k)) / (2 sum k^2), "
+        "N = (window - 1) / 2. 5 (torchaudio's and the usual speech setting) reads 2 frames either side; a wider "
+        "window gives smoother, slower deltas. The delta-deltas use the same window",
+        {}, "3-99", "Delta window", deltas_group});
+    return parameters;
+}
+
+}  // namespace
+
+void NodeMetadataRegistry::InitializeAudioNodes() {
     RegisterNode({NodeType::Spectrogram, NodeCategory::Audio, "Spectrogram", ICON_FA_CHART_AREA,
-        {"spectrogram", "stft"}, 0, false, "Compute spectrogram", "", "",
+        {"spectrogram", "stft", "audio", "frequency"}, 0, false,
+        "The frequencies of every clip over time: a short-time Fourier transform, its power or magnitude, in dB by "
+        "default. Computed on the training device as torchaudio computes it, once when training starts into the "
+        "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, "
+        "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
+        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"Spectrogram", PinType::Tensor, true, "Spectrogram"}},
-        {{"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
-         {"log_scale", "bool", "true", "Convert magnitudes to logarithmic scale", {}, ""}},
+        {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas)"}},
+        AudioFeatureParameters(NodeType::Spectrogram),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MelSpectrogram, NodeCategory::Audio, "Mel Spectrogram", ICON_FA_CHART_AREA,
-        {"mel", "spectrogram"}, 0, false, "Mel spectrogram", "", "",
+        {"mel", "spectrogram", "audio", "speech"}, 0, false,
+        "Every clip's spectrogram summed into mel bands, which are narrow at low frequencies and wide at high ones as "
+        "hearing is, in dB by default. Computed on the training device as torchaudio computes it, once when training "
+        "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), "
+        "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
+        " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MelSpec", PinType::Tensor, true, "Mel spec"}},
-        {{"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
-         {"n_mels", "int", "128", "Mel bands", {}, ">0"},
-         {"fmin", "float", "0", "Minimum analysis frequency", {}, ">=0"},
-         {"fmax", "float", "0", "Maximum frequency, or 0 for Nyquist", {}, ">=0"},
-         {"log_scale", "bool", "true", "Convert magnitudes to logarithmic scale", {}, ""}},
+        {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas)"}},
+        AudioFeatureParameters(NodeType::MelSpectrogram),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::MFCC, NodeCategory::Audio, "MFCC", ICON_FA_WAVE_SQUARE,
-        {"mfcc", "cepstral"}, 0, false, "Extract MFCCs", "", "",
+        {"mfcc", "cepstral", "audio", "speech"}, 0, false,
+        "Every clip's mel-frequency cepstral coefficients: the discrete cosine transform of each frame's mel bands in "
+        "dB, a short description of the sound's shape. Computed on the training device as torchaudio computes them, "
+        "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
+        "Audio Augmentation's gain or noise), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
+        "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
-        {{"MFCC", PinType::Tensor, true, "MFCCs"}},
-        {{"n_mfcc", "int", "13", "Number of cepstral coefficients", {}, ">0"},
-         {"n_fft", "int", "512", "FFT window size", {}, ">0"},
-         {"hop_length", "int", "256", "Samples advanced between frames", {}, ">0"},
-         {"n_mels", "int", "128", "Mel bands used before the DCT", {}, ">0"}},
+        {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas)"}},
+        AudioFeatureParameters(NodeType::MFCC),
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::AudioAugmentation, NodeCategory::Audio, "Audio Augmentation", ICON_FA_WAND_MAGIC_SPARKLES,
-        {"audio", "augmentation", "noise", "stretch", "pitch"}, 0, false,
-        "Configure training-time waveform augmentation before feature extraction",
-        "Blocked because the current graph noise_level contract is amplitude-like while the backend AddNoise helper expects SNR dB. Time-stretch and pitch-shift ranges are also hardcoded and lack deterministic node-level policy.",
-        "",
-        {{"Audio", PinType::Tensor, true, "Input waveform batch"}},
-        {{"Augmented", PinType::Tensor, true, "Training waveform after configured augmentation"}},
-        {{"noise_level", "float", "0.01", "Requested additive-noise control; units are not yet aligned with the backend helper", {}, ">=0", "Noise level", "Augmentation", false},
-         {"time_stretch", "bool", "false", "Enable bounded random time stretching", {}, "", "Time stretch", "Augmentation"},
-         {"pitch_shift", "bool", "false", "Enable bounded random pitch shifting", {}, "", "Pitch shift", "Augmentation"}},
-        NodeImplementationStatus::Template, "Blocked"});
+        {"audio", "augmentation", "noise", "gain", "specaugment", "mask"}, 0, false,
+        "Changes each Train clip of a training pass: a gain, Gaussian noise at a signal-to-noise ratio, and "
+        "SpecAugment frequency and time masks, each with its own probability per clip (torchaudio's gain, add_noise "
+        "and mask_along_axis). Drawn from the run's seed, the epoch and the clip, so a resumed run draws the same; "
+        "Validation, Test, Run Test and the fitted Normalize statistics read every clip unchanged. Gain and noise "
+        "run on each batch's waveforms before the feature node, so the prepared audio set keeps the recordings' "
+        "waveforms and the features are computed every batch; masks alone run on the features and keep the prepared "
+        "features. Gain is before noise: on dB features a gain of g dB moves every value of the clip by g, the top_db "
+        "floor included (values clamped at the floor setting excepted), so a per-clip Normalize removes it and a "
+        "per-bin one keeps it. Masks run after Normalize and set the masked values to 0: the mean when a per-clip or "
+        "per-bin Normalize centres them. Put one after the feature node: without it, 0 is not silence for dB, log or "
+        "MFCC features but a loud value (0 dB is a power of 1), and Compile warns. With no feature node the model "
+        "reads the raw waveform: gain and noise run on it, and masks (in bins and frames) are refused, so set both "
+        "mask probabilities to 0. Everything runs on the training device", "", "",
+        {{"Audio", PinType::Tensor, true, "Waveform"}},
+        {{"Augmented", PinType::Tensor, true, "Waveform (Train clips augmented)"}},
+        {{"gain_probability", "float", "0.5", "The chance a Train clip gets a gain. 0 = never", {}, "0-1",
+          "Gain probability", "Gain"},
+         {"gain_min_db", "float", "-6", "The lowest gain drawn, in dB (negative: quieter)", {}, "-60-60", "Gain min (dB)",
+          "Gain"},
+         {"gain_max_db", "float", "6", "The highest gain drawn, in dB", {}, "-60-60", "Gain max (dB)", "Gain"},
+         {"noise_probability", "float", "0.5", "The chance a Train clip gets Gaussian noise. 0 = never. A silent clip "
+          "gets none (no SNR can be measured)", {}, "0-1", "Noise probability", "Noise"},
+         {"snr_min_db", "float", "10", "The lowest signal-to-noise ratio drawn, in dB over the clip's own samples "
+          "(lower: louder noise)", {}, "-30-100", "SNR min (dB)", "Noise"},
+         {"snr_max_db", "float", "30", "The highest signal-to-noise ratio drawn, in dB", {}, "-30-100", "SNR max (dB)",
+          "Noise"},
+         {"freq_mask_probability", "float", "0.5", "The chance a Train clip gets its frequency masks. 0 = never", {},
+          "0-1", "Frequency mask probability", "Frequency masks"},
+         {"freq_masks", "int", "1", "Frequency masks a clip gets: bands of bins set to 0 in every frame. With the "
+          "feature node's Deltas, each band is set to 0 in the values and at the same bins of the deltas and "
+          "delta-deltas (the Engine's rule: torchaudio has none for it), so the band is gone from all three", {}, "0-10",
+          "Frequency masks", "Frequency masks"},
+         {"freq_mask_bins", "int", "10", "The widest band, in bins (mel bands, frequency bins or coefficients; "
+          "with Deltas, the feature's own bins, never the deltas appended to them); the width is drawn from 0 to this",
+          {}, "1-4096", "Frequency mask bins", "Frequency masks"},
+         {"time_mask_probability", "float", "0.5", "The chance a Train clip gets its time masks. 0 = never", {}, "0-1",
+          "Time mask probability", "Time masks"},
+         {"time_masks", "int", "1", "Time masks a clip gets: runs of frames set to 0 in every bin, inside the clip's "
+          "own frames", {}, "0-10", "Time masks", "Time masks"},
+         {"time_mask_frames", "int", "20", "The longest run, in frames (at most the clip's own frames); the length is "
+          "drawn from 0 to this", {}, "1-100000", "Time mask frames", "Time masks"}},
+        NodeImplementationStatus::Implemented});
 }
 
 // =============================================================================
@@ -4802,9 +5091,19 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies "
         "side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the "
         "learner, PPO, SAC, TD3 or DQN. "
-        "The environment's own settings come from its plugin.",
+        "The environment's own settings come from its plugin. An environment that takes its task from the graph "
+        "(a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions "
+        "nodes into the five task pins and pick the model they are about; Properties says whether the task fits "
+        "the model, and training does not start until it does. Any other environment ignores the task pins.",
         "Environment -> Dense -> Tanh -> Dense -> Tanh -> Policy Head -> PPO",
-        {},
+        {{"Observations", PinType::Task, false,
+          "From an Observations node: what the policy observes. Only an environment that takes its task from the "
+          "graph reads it."},
+         {"Rewards", PinType::Task, false, "From a Rewards node: the terms a step's reward is the sum of."},
+         {"Ends", PinType::Task, false, "From an Ends node: what ends an episode."},
+         {"Start", PinType::Task, false, "From a Start node: how an episode starts. Optional."},
+         {"Actions", PinType::Task, false,
+          "From an Actions node: how the policy's actions reach the motors. Optional: without it they go as they are."}},
         {{"Observation", PinType::Tensor, true,
           "What each copy observes, [copies, observation size]: connect it to the first policy and value layers."},
          {"Environment", PinType::Environment, true,
@@ -4813,8 +5112,80 @@ void NodeMetadataRegistry::InitializeRLNodes() {
           "The environment, as <provider>:<id> (the built-in ones are cyxwiz.builtin)", {}, "",
           "Environment", "Environment", true},
          {"copies", "int", "8", "Copies stepped side by side; one rollout is copies x steps per copy", {},
-          "1-1024", "Copies", "Environment", true}},
+          "1-1024", "Copies", "Environment", true},
+         // A task from the graph (the task nodes hold its terms; these are the rest of it)
+         {"task_model", "string", "",
+          "The model the graph's task is about, as its plugin names it. Picked in Properties from the plugin's models",
+          {}, "", "Model", "Task"},
+         {"task_fields", "multiline", "",
+          "The task's own numbers (how many model steps one step takes, the episode limit), as JSON. Set in Properties",
+          {}, "", "Task numbers", "Task"},
+         {"task_settings", "multiline", "",
+          "The task's settings, as a JSON list: named numbers its terms can use instead of typed ones. Set in Properties",
+          {}, "", "Task settings", "Task"},
+         {"task_about", "multiline", "",
+          "What a task opened from a task file says about itself (its name, its description), as JSON. Kept so that "
+          "saving it as a task file gives the same task",
+          {}, "", "About the task", "Task"}},
         NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
+
+    // The task nodes: each a list of terms for one of the Environment node's task
+    // pins. What a term is comes from the plugin behind the environment
+    // (ITaskProvider); the node keeps them as JSON text.
+    struct TaskNode {
+        NodeType type;
+        const char* name;
+        const char* icon;
+        std::vector<std::string> keywords;
+        const char* brief;
+        const char* help;
+        const char* pin;
+        bool python = false;  // takes terms written in Python too
+    };
+    const TaskNode task_nodes[] = {
+        {NodeType::TaskObservations, "Observations", ICON_FA_EYE, {"observations", "observe", "sensors", "task", "rl"},
+         "What the policy observes, term by term",
+         "A list of observation terms (joint positions, a body's velocity, sensor readings ...). The policy's input is "
+         "their values, one after the other, in the order of the list. Add and change terms in Properties; each row "
+         "ends with how many numbers the term gives on the picked model.",
+         "The terms the policy observes: connect it to the Environment's Observations.", true},
+        {NodeType::TaskRewards, "Rewards", ICON_FA_TROPHY, {"rewards", "reward", "cost", "task", "rl"},
+         "What a step's reward is the sum of",
+         "A list of reward terms. A step's reward is the sum of the terms, each times its weight; a cost is a term "
+         "with a negative weight. A weight is a typed number or one of the task's settings times a factor. The RL "
+         "Training Dashboard shows how much of the return each term gave.",
+         "The reward terms: connect it to the Environment's Rewards.", true},
+        {NodeType::TaskEnds, "Ends", ICON_FA_STOP, {"ends", "termination", "done", "fall", "task", "rl"},
+         "What ends an episode",
+         "A list of ending terms (the body tilted too far, a joint out of range ...). The first one that is true ends "
+         "the episode as failed; the episode limit ends it as cut. The RL Training Dashboard shows how episodes ended.",
+         "The ending terms: connect it to the Environment's Ends.", true},
+        {NodeType::TaskStart, "Start", ICON_FA_ROTATE_LEFT, {"start", "reset", "initial", "noise", "task", "rl"},
+         "How an episode starts",
+         "A list of start terms, applied in order when an episode begins: a keyframe of the model, noise on the "
+         "joints, a target drawn at random. Without one, an episode starts from the model's own rest state.",
+         "The start terms: connect it to the Environment's Start."},
+        {NodeType::TaskActions, "Actions", ICON_FA_GEARS, {"actions", "motors", "actuators", "control", "task", "rl"},
+         "How the policy's actions reach the motors",
+         "A list of action terms: how a policy output in [-1, 1] becomes a motor command (for example an offset "
+         "from a keyframe, times a scale). Without one, the policy's actions go to the motors as they are.",
+         "The action terms: connect it to the Environment's Actions."},
+    };
+    for (const TaskNode& task : task_nodes) {
+        RegisterNode(WithPropertiesEditor({task.type, NodeCategory::RL, task.name, task.icon, task.keywords, 0, false,
+            task.brief,
+            std::string(task.help) + " The kinds of term and their settings come from the plugin behind the "
+            "Environment node this feeds" +
+            (task.python ? ", and from the Python bundles in the project (More > Make a Python node writes one)" : "") +
+            "; the node works with an environment that takes its task from the graph.",
+            "Observations, Rewards, Ends, Start, Actions -> Environment -> Dense -> Policy Head -> PPO",
+            {},
+            {{"Terms", PinType::Task, true, task.pin}},
+            {{"terms", "multiline", "",
+              "The terms, as a JSON list. Add, order and change them in Properties rather than here", {}, "",
+              "Terms", "Task"}},
+            NodeImplementationStatus::Implemented}, NodePropertiesEditor::Custom));
+    }
 
     RegisterNode({NodeType::PolicyHead, NodeCategory::RL, "Policy Head", ICON_FA_BULLSEYE,
         {"policy", "actor", "head", "rl", "ppo"}, 0, false,
@@ -4851,7 +5222,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "updates both networks for several epochs of minibatches with the clipped objective (Adam, eps 1e-5). "
         "Optionally normalises observations and rewards as VecNormalize does. The defaults are SB3's; "
         "Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks, its Adam step or one of PPO's steps (sampling, loss, advantages) would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are larger than the fused kernels are faster for (a size Verify measures on your GPU), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Value Head -> PPO",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4924,7 +5295,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "device, and after the random steps first updates the twin Q networks, the policy (a tanh-squashed "
         "Gaussian) and the entropy weight from minibatches drawn from it, with Polyak-averaged target Q networks. "
         "The defaults are SB3's; Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are larger than the fused kernels are faster for (a size Verify measures on your GPU), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> SAC",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -4966,7 +5337,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "action) every Policy every steps from minibatches drawn from it, with Polyak-averaged target networks "
         "and smoothed target actions. It explores with Gaussian noise on its actions. The defaults are SB3's "
         "except the noise (RL Zoo's 0.1); Tuned for loads RL Zoo's values for the environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are larger than the fused kernels are faster for (a size Verify measures on your GPU), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Policy Head / Q Head -> TD3",
         {{"Policy", PinType::Tensor, true, "From the Policy Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."},
@@ -5006,7 +5377,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         "highest Q value; while training it picks at random a share of the time (epsilon), falling from Start to "
         "End over the first part of the run. The defaults are SB3's; Tuned for loads RL Zoo's values for the "
         "environment. "
-        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are above the fused kernels' size limit (where ArrayFire is faster), run on ArrayFire by design and are not refused.",
+        "Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when its networks or its Adam step would not run on the NVIDIA provider. Networks that are not a chain of Dense layers and activations, and networks whose calls are larger than the fused kernels are faster for (a size Verify measures on your GPU), run on ArrayFire by design and are not refused.",
         "Environment -> ... -> Q Head -> DQN",
         {{"Q", PinType::Tensor, true, "From the Q Head."},
          {"Environment", PinType::Environment, true, "From the Environment's Environment pin."}},

@@ -955,18 +955,126 @@ void TestStrictPathPlan() {
         auto context = DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility);
         context.effective_backend = "arrayfire_cpu";
         context.selection_fallback_applied = true;
-        context.error = "device check failed";
+        context.selection_fallback_cause = cyxwiz::SelectionFallbackCause::NotVerified;
+        context.selection_fallback_reason = "This route has no retained qualification evidence";
+        context.error = "Requested selection failed at stage=execution_validation error=0 (This route has no retained "
+                        "qualification evidence); ArrayFire CPU preflight succeeded";
         plan = cyxwiz::BuildExecutionPlacementPlan(config, context);
         entry = LstmEntry(plan);
         Check(entry && entry->expected_path == "cyxwiz.nvidia-cublas-cell" && entry->planned_path == "arrayfire" &&
                   entry->path_reason == "backend_unavailable" &&
-                  entry->path_detail ==
-                      "The chosen device failed its check and the run recovered on the CPU (device check failed).",
+                  entry->path_detail == "The run moved from CUDA to the CPU.",
               "a run that fell back to the CPU cannot pass by meeting the CPU's expectations: " +
                   (entry ? entry->path_reason + " " + entry->path_detail : std::string()));
-        const auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
+        auto record = cyxwiz::JoinComputePathRecord(plan, {}, context, true);
         Check(record.requested_device == "cuda:0" && record.runtime_device == "cpu:0" && record.Deviations() == 2,
               "its record is judged against cuda and says it ran on the cpu");
+        // Its line is about the device, with what to do, and lists no part:
+        // every part is where it is because of the device
+        std::string line = cyxwiz::ComputePathRecordLine(record);
+        Check(line == "The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in "
+                      "Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected "
+                      "on CUDA.",
+              "a run that moved to the CPU says why and what to do: " + line);
+        Check(!Contains(line, "expected the") && !Contains(line, "stage=") && !Contains(line, "error=") &&
+                  !Contains(line, "retained qualification"),
+              "no part by part list and no selection error text in it: " + line);
+        Check(cyxwiz::ComputePathRecordJson(record).value("device_fallback", std::string()) == record.device_fallback &&
+                  !record.device_fallback.empty(),
+              "the record keeps the sentence as data");
+        // Each cause has its own words; none carries a stage name or a code
+        const auto words = [&context](cyxwiz::SelectionFallbackCause cause, const std::string& reason) {
+            context.selection_fallback_cause = cause;
+            context.selection_fallback_reason = reason;
+            return cyxwiz::SelectionFallbackWords(context);
+        };
+        const std::string head = "The run was set for CUDA and ran on the CPU: ";
+        std::string said = words(cyxwiz::SelectionFallbackCause::VerificationNotValid, "Evidence is for another driver");
+        Check(said == head + "CUDA has no valid verification on this PC. Preferences > Devices shows why; verify it "
+                             "again there.",
+              "a verification that failed or is for another driver or runtime: " + said);
+        // The model cannot run there: the reason is the sentence, with its own remedy, and nothing about verifying
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported,
+                     "Conv2D cannot run on ArrayFire CUDA here. Install the CUDA GPU pack");
+        Check(said == head + "Conv2D cannot run on ArrayFire CUDA here. Install the CUDA GPU pack." &&
+                  !Contains(said, "erif"),
+              "a model the picked device cannot run says the model's reason: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported, "");
+        Check(said == head + "this model cannot run on CUDA here.", "and has words without a reason: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DeviceNotFound, "Requested route is not present in the current inventory");
+        // The selection's own message is two sentences with a backend code: it is not quoted
+        Check(said == head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                             "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and "
+                             "choose the device again.",
+              "a saved device that is not on this PC: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "out of device memory");
+        Check(said == head + "CUDA did not start (out of device memory). Verify it again in Preferences > Devices to "
+                             "see what is wrong.",
+              "a verified device that did not start: " + said);
+        // ArrayFire's error words end with a full stop or a space
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, "Failed to load dynamic library. ");
+        Check(Contains(said, "CUDA did not start (Failed to load dynamic library). Verify"),
+              "a reason's own full stop and spaces stay out of the brackets: " + said);
+        said = words(cyxwiz::SelectionFallbackCause::DidNotStart, " . ");
+        Check(Contains(said, "CUDA did not start. Verify"), "a reason of nothing but those leaves no brackets: " + said);
+        // The model's real reason has its own colon and remedy, and reads as one sentence after the head
+        said = words(cyxwiz::SelectionFallbackCause::ModelUnsupported,
+                     "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install the CUDA "
+                     "GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices (faster than the CPU)");
+        Check(said == head + "Conv2D cannot run on ArrayFire CUDA here: the NVIDIA provider is not installed. Install "
+                             "the CUDA GPU pack, or choose ArrayFire OpenCL on this GPU in Preferences > Devices "
+                             "(faster than the CPU).",
+              "the model's reason as the Engine words it: " + said);
+        for (const auto cause :
+             {cyxwiz::SelectionFallbackCause::NotVerified, cyxwiz::SelectionFallbackCause::VerificationNotValid,
+              cyxwiz::SelectionFallbackCause::ModelUnsupported, cyxwiz::SelectionFallbackCause::DeviceNotFound,
+              cyxwiz::SelectionFallbackCause::DidNotStart}) {
+            said = words(cause, "its reason");
+            Check(!Contains(said, "stage=") && !Contains(said, "error=") && !Contains(said, "preflight"),
+                  "no stage name or code in the words of a cause: " + said);
+        }
+        // A context that names no cause has the selection's own words
+        said = words(cyxwiz::SelectionFallbackCause::None, "");
+        Check(Contains(said, head + "CUDA could not be used (Requested selection failed at stage=execution_validation"),
+              "a fallback without a cause keeps the selection's words: " + said);
+        // The record's line follows the cause
+        context.selection_fallback_cause = cyxwiz::SelectionFallbackCause::DidNotStart;
+        context.selection_fallback_reason = "out of device memory";
+        record = cyxwiz::JoinComputePathRecord(cyxwiz::BuildExecutionPlacementPlan(config, context), {}, context, true);
+        line = cyxwiz::ComputePathRecordLine(record);
+        Check(Contains(line, head + "CUDA did not start (out of device memory). Verify it again in Preferences > "
+                                    "Devices to see what is wrong. 2 of its 2 provider parts are off"),
+              "the record's line follows it: " + line);
+        // One provider part, and none: the count agrees in number, and is left out when nothing is off
+        {
+            cyxwiz::ComputePathRecord one;
+            one.requested_device = "cuda:0";
+            one.device_fallback = "It moved.";
+            cyxwiz::ComputePathRecordRow row;
+            row.what = "LSTM";
+            row.expected = "cyxwiz.nvidia-cublas-cell";
+            row.ran = "arrayfire";
+            row.deviation = true;
+            one.rows.push_back(row);
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved. 1 of its 1 provider part is off the path expected on CUDA.",
+                  "one provider part off: " + cyxwiz::ComputePathRecordLine(one));
+            one.rows.front().deviation = false;
+            Check(cyxwiz::ComputePathRecordLine(one) == "It moved.",
+                  "no part off its path: the sentence alone: " + cyxwiz::ComputePathRecordLine(one));
+        }
+        // A fallback within one backend (another device of it) does not read as "from the CPU to the CPU"
+        {
+            auto same = DeviceContext("arrayfire_cpu", ExecutionPolicy::Compatibility);
+            same.selection_fallback_applied = true;
+            same.selection_fallback_cause = cyxwiz::SelectionFallbackCause::DeviceNotFound;
+            const std::string text = cyxwiz::SelectionFallbackWords(same);
+            Check(text.rfind("The run is not on the device that was picked: the device chosen in Preferences", 0) == 0 &&
+                      cyxwiz::SelectionFallbackPartWords(same) == "The run is not on the device that was picked.",
+                  "another device of the same backend: " + text);
+        }
+        // A run on the device that was picked has no such sentence
+        Check(cyxwiz::SelectionFallbackWords(DeviceContext("arrayfire_cuda", ExecutionPolicy::Compatibility)).empty(),
+              "no fallback, no words");
     }
     cyxwiz::SetNeuralProvidersDisabledForTesting(false);
 }
@@ -1022,11 +1130,11 @@ void TestRLSizeLimitPlan() {
     const auto plan = cyxwiz::BuildRLExecutionPlacementPlan(td3, context);
     const auto networks = std::find_if(plan.entries.begin(), plan.entries.end(),
                                        [](const cyxwiz::BackendPlacementEntry& e) { return e.node_name == "networks"; });
-    std::string limit = std::to_string(cyxwiz::rl::kFusedNetworkLimitWork);
-    for (size_t at = limit.size(); at > 3; at -= 3) limit.insert(at - 3, ",");
+    // No Verify measure here: the reference figure, said as such
     const std::string words = "critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights "
-                              "per call each, above the limit of " + limit +
-                              " under which the fused small-network kernels are faster than ArrayFire";
+                              "per call each. The fused small-network kernels are faster up to " +
+                              cyxwiz::GroupedWork(cyxwiz::kRlNetworkReferenceWork) +
+                              " rows x weights (a reference figure from a GTX 1050 Ti; Verify measures your GPU)";
     Check(networks != plan.entries.end() && networks->compute_family == "fused_mlp" &&
               networks->expected_path == "cyxwiz.nvidia-cublas-cell" && networks->expected_path_status == "shipped" &&
               networks->planned_path == "arrayfire" && networks->path_reason == "dense_chain_above_ceiling" &&
@@ -1049,8 +1157,9 @@ void TestRLSizeLimitPlan() {
     std::vector<cyxwiz::NeuralOpRequest> chains{chain({17, 400, 300, 6}), chain({17, 400, 300, 6})};
     for (int i = 0; i < 4; ++i) chains.push_back(chain({23, 400, 300, 1}));
     cyxwiz::FusedMlp::Plan above;
-    Check(cyxwiz::rl::AboveFusedNetworkLimit(learner, chains,
-                                             cyxwiz::rl::FusedNetworkLimitWork(cyxwiz::DeviceType::CUDA), above),
+    Check(cyxwiz::rl::AboveFusedNetworkLimit(
+              learner, chains,
+              cyxwiz::FusedWorkLimitFor({cyxwiz::DeviceType::CUDA, 0}, cyxwiz::FusedWorkConsumer::RlNetworks), above),
           "the run's planner finds the same networks above the limit");
     const cyxwiz::rl::NetworkRoute route =
         cyxwiz::rl::ArrayFireNetworkRoute(above.refusal, cyxwiz::rl::NetworksNamed(learner, above.refused));
@@ -1674,12 +1783,162 @@ void TestStrictPathNamesFailedCheck() {
                   cyxwiz::BackendFallbackReasonName(cyxwiz::BackendFallbackReason::ProviderFailedVerification),
           "the LSTM is planned on ArrayFire because its provider failed its check: " +
               (entry ? entry->path_reason : std::string("no entry")));
-    Check(!plan.IsStrictlyExecutable() &&
-              plan.StrictBlockerSummary() ==
-                  "The recurrent layer LSTM and the Adam step should run on the NVIDIA provider on CUDA, but would "
-                  "run on ArrayFire: NVIDIA provider failed its check on this device. Preferences > Devices shows "
-                  "what failed and the fix; Verify again there once it is fixed.",
-          "Strict + path refuses the run and names the failed check: " + plan.StrictBlockerSummary());
+    // Only the family that failed is left out: the Adam step is not refused for the recurrent check (with no CUDA
+    // device in this process it has a reason of its own, after the LSTM's)
+    const std::string lstm =
+        "The recurrent layer LSTM should run on the NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA "
+        "provider failed its check on this device. Preferences > Devices shows what failed and the fix; Verify again "
+        "there once it is fixed.";
+    const std::string said = plan.StrictBlockerSummary();
+    Check(!plan.IsStrictlyExecutable() && said.compare(0, lstm.size(), lstm) == 0 &&
+              said.find("failed its check", lstm.size()) == std::string::npos,
+          "Strict + path refuses the run and names the failed check: " + said);
+}
+
+// The fused kernels' size limit from Verify's measure (fused_work_limit.h):
+// the measure of a Verified fused MLP entry, for the module loaded now, on a
+// route whose evidence is current, becomes the device's figure times the
+// consumer's factor; another module, a route that is not current, another
+// device or no measure leave the reference figure. The run's planner and
+// Compile's forecast read the same figure. Plan level: no CUDA device is used.
+void TestFusedWorkLimitFromEvidence() {
+    using cyxwiz::FusedWorkConsumer;
+    using cyxwiz::FusedWorkLimitFor;
+    constexpr const char* kNvidia = "cyxwiz.nvidia-cublas-cell";
+    const cyxwiz::NeuralDeviceTarget cuda0{cyxwiz::DeviceType::CUDA, 0};
+    struct Restore {
+        ~Restore() { cyxwiz::SetMeasuredFusedSpeeds({}); }
+    } restore;
+    cyxwiz::SetMeasuredFusedSpeeds({});
+
+    // None: the reference figures on CUDA, none elsewhere
+    auto limit = FusedWorkLimitFor(cuda0, FusedWorkConsumer::RlNetworks);
+    Check(!limit.measured && limit.work == cyxwiz::kRlNetworkReferenceWork &&
+              limit.Sentence() == "The fused small-network kernels are faster up to 20,000,000 rows x weights (a "
+                                  "reference figure from a GTX 1050 Ti; Verify measures your GPU)",
+          "no measure: the RL reference figure, said as such: " + limit.Sentence());
+    Check(FusedWorkLimitFor(cuda0, FusedWorkConsumer::SupervisedChains).work == cyxwiz::kSupervisedChainReferenceWork,
+          "no measure: the supervised chains' reference figure");
+    Check(FusedWorkLimitFor({cyxwiz::DeviceType::OPENCL, 0}, FusedWorkConsumer::RlNetworks).work == 0 &&
+              FusedWorkLimitFor({cyxwiz::DeviceType::CPU, 0}, FusedWorkConsumer::SupervisedChains).work == 0 &&
+              FusedWorkLimitFor({cyxwiz::DeviceType::CPU, 0}, FusedWorkConsumer::SupervisedChains).Sentence().empty(),
+          "no limit off CUDA (the OpenCL provider keeps its own ceiling)");
+
+    cyxwiz::LoadedProviderModule module;
+    module.provider_id = kNvidia;
+    module.file = "cyxwiz-nvidia-provider.dll";
+    module.version = "cyxwiz.nvidia-cublas-cell 0.8.0 / route test";
+    module.abi = 5;
+    module.sha256 = std::string(64, 'e');
+    cyxwiz::ComputePathEvidence fused;
+    fused.family = "fused_mlp";
+    fused.provider_id = kNvidia;
+    fused.status = "shipped";
+    fused.result = cyxwiz::ComputePathEvidenceResult::Verified;
+    fused.module_file = module.file;
+    fused.module_version = module.version;
+    fused.module_abi = module.abi;
+    fused.module_sha256 = module.sha256;
+    fused.fused_speed.bound = "crossed";
+    fused.fused_speed.faster_up_to = 5'000'000;
+    fused.fused_speed.points = {{1'949'696, 0.4, 0.9}, {7'976'960, 1.2, 0.95}};
+    cyxwiz::RouteQualificationRecord record;
+    record.type = cyxwiz::DeviceType::CUDA;
+    record.device_id = 0;
+    record.physical_fingerprint = "pci:test:0000:01:00.0";
+    record.display_name = "NVIDIA GeForce Test GPU";
+    record.identity_source = "test_inventory";
+    record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+    record.pass_count = record.operation_count;
+    record.certified = true;
+    record.compute_paths = {fused};
+    cyxwiz::RouteQualificationSnapshot snapshot;
+    snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+    snapshot.captured_at = "2026-12-11T01:22:03Z";
+    snapshot.routes = {record};
+    cyxwiz::DeviceInfo route;
+    route.type = cyxwiz::DeviceType::CUDA;
+    route.device_id = 0;
+    route.physical_fingerprint = record.physical_fingerprint;
+    route.physical_fingerprint_known = true;
+    const auto loaded_as = [](cyxwiz::LoadedProviderModule loaded) {
+        return [loaded](cyxwiz::DeviceType platform) {
+            return platform == cyxwiz::DeviceType::CUDA ? std::optional<cyxwiz::LoadedProviderModule>(loaded)
+                                                         : std::nullopt;
+        };
+    };
+    const auto scaled = [](double measured, double factor) {
+        return static_cast<std::uint64_t>(std::llround(measured * factor / 1e5)) * 100'000u;
+    };
+
+    // Measured, current, this module: measured x the consumer's factor
+    cyxwiz::ApplyComputePathEvidence(snapshot, {route}, loaded_as(module));
+    limit = FusedWorkLimitFor(cuda0, FusedWorkConsumer::RlNetworks);
+    const std::uint64_t rl_work = scaled(5'000'000, cyxwiz::kRlNetworkSpeedFactor);
+    Check(limit.measured && limit.measured_work == 5'000'000 && limit.work == rl_work &&
+              limit.Sentence() == "On NVIDIA GeForce Test GPU, the fused small-network kernels are faster up to " +
+                                      cyxwiz::GroupedWork(rl_work) + " rows x weights (measured by Verify on 2026-12-11)",
+          "the measure, scaled for the RL networks, said with the GPU and the day: " + limit.Sentence());
+    const auto chains = FusedWorkLimitFor(cuda0, FusedWorkConsumer::SupervisedChains);
+    Check(chains.measured && chains.work == scaled(5'000'000, cyxwiz::kSupervisedChainSpeedFactor),
+          "the same measure, scaled for the supervised chains: " + chains.Sentence());
+    Check(!FusedWorkLimitFor({cyxwiz::DeviceType::CUDA, 1}, FusedWorkConsumer::RlNetworks).measured,
+          "another CUDA device keeps the reference figure");
+
+    // The planners read it: TD3 400-300 at 256 (33,152,000 per critic) is
+    // above the measured figure here, in its words, in the run's plan and in
+    // Compile's forecast
+    cyxwiz::RLTrainingConfiguration td3 = PpoPlanConfig();
+    td3.algorithm = cyxwiz::RLAlgorithm::TD3;
+    td3.copies = 1;
+    td3.td3.batch_size = 256;
+    td3.policy_layers.clear();
+    for (const int units : {400, 300}) {
+        cyxwiz::CompiledLayer dense;
+        dense.type = gui::NodeType::Dense;
+        dense.units = units;
+        td3.policy_layers.push_back(dense);
+        cyxwiz::CompiledLayer relu;
+        relu.type = gui::NodeType::ReLU;
+        td3.policy_layers.push_back(relu);
+    }
+    td3.q_layers = td3.policy_layers;
+    td3.value_layers.clear();
+    const auto forecast = cyxwiz::ForecastRLNetworks(td3, cyxwiz::DeviceType::CUDA, 0);
+    Check(forecast.above_limit && Contains(forecast.why, limit.Sentence()),
+          "Compile's forecast gives the measured figure: " + forecast.why);
+    const auto plan = cyxwiz::BuildRLExecutionPlacementPlan(
+        td3, DeviceContext("arrayfire_cuda", cyxwiz::ExecutionPolicy::StrictPath));
+    const auto networks = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                       [](const cyxwiz::BackendPlacementEntry& e) { return e.node_name == "networks"; });
+    Check(networks != plan.entries.end() && networks->path_reason == "dense_chain_above_ceiling" &&
+              networks->path_detail == forecast.why && !cyxwiz::IsStrictPathBlocker(*networks),
+          "the run's plan says the same, and Strict + path does not refuse it");
+    // A measure above the run's networks: under the limit, by the same lookup
+    snapshot.routes[0].compute_paths[0].fused_speed.faster_up_to = 40'000'000;
+    cyxwiz::ApplyComputePathEvidence(snapshot, {route}, loaded_as(module));
+    Check(!cyxwiz::ForecastRLNetworks(td3, cyxwiz::DeviceType::CUDA, 0).above_limit,
+          "a faster GPU's measure keeps TD3 400-300 under the limit");
+
+    // Another module: not this module's measure
+    cyxwiz::LoadedProviderModule newer = module;
+    newer.version = "cyxwiz.nvidia-cublas-cell 0.9.0 / route test";
+    const auto other = cyxwiz::ApplyComputePathEvidence(snapshot, {route}, loaded_as(newer));
+    Check(other.Count(cyxwiz::ComputePathEvidenceUse::OtherModule) == 1 &&
+              !FusedWorkLimitFor(cuda0, FusedWorkConsumer::RlNetworks).measured,
+          "a measure of another module is not used");
+    // A route whose evidence is not current (another physical GPU)
+    cyxwiz::DeviceInfo moved = route;
+    moved.physical_fingerprint = "pci:test:0000:02:00.0";
+    const auto stale = cyxwiz::ApplyComputePathEvidence(snapshot, {moved}, loaded_as(module));
+    Check(stale.Count(cyxwiz::ComputePathEvidenceUse::StaleRoute) == 1 &&
+              !FusedWorkLimitFor(cuda0, FusedWorkConsumer::RlNetworks).measured,
+          "a stale route's measure is not used");
+    // A Verified entry without a measure (evidence from before the measure)
+    snapshot.routes[0].compute_paths[0].fused_speed = {};
+    cyxwiz::ApplyComputePathEvidence(snapshot, {route}, loaded_as(module));
+    Check(!FusedWorkLimitFor(cuda0, FusedWorkConsumer::RlNetworks).measured,
+          "older evidence without a measure: the reference figure");
 }
 
 int main() {
@@ -1709,6 +1968,7 @@ int main() {
     TestStrictPathPlan();
     TestStrictPathRefusalGroupsParts();
     TestStrictPathNamesFailedCheck();
+    TestFusedWorkLimitFromEvidence();
     TestRLPlan();
     TestMidRunDecline();
     TestUnplannedPart();

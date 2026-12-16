@@ -3,9 +3,12 @@
 #include <arrow/api.h>
 
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
+#include <set>
 #include <string>
 
 namespace {
@@ -58,6 +61,28 @@ cyxwiz::MaterializationCacheKeyInput MakeKeyInput() {
     return input;
 }
 
+fs::path CacheRoot() {
+    struct OwnedRoot {
+        fs::path path;
+        OwnedRoot() {
+            const auto parent = fs::absolute(fs::temp_directory_path());
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            for (int attempt = 0; attempt < 32 && path.empty(); ++attempt) {
+                const auto candidate = parent / ("cyxwiz_materialization_cache_test_" +
+                    std::to_string(stamp) + "_" + std::to_string(attempt));
+                if (fs::create_directory(candidate)) path = candidate;
+            }
+            Check(!path.empty(), "create an exclusive materialization-cache fixture directory");
+        }
+        ~OwnedRoot() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    };
+    static const OwnedRoot owned;
+    return owned.path;
+}
+
 } // namespace
 
 int main() {
@@ -107,6 +132,20 @@ int main() {
     Check(cyxwiz::ComputeMaterializationCacheKey(changed_source) != key,
           "source file size changes should invalidate the cache key");
 
+    // Canonical-key coverage is independent of a filesystem's supported dates.
+    auto changed_time = input;
+    std::set<std::string> time_keys;
+    using FileClockRep = decltype(input.source_file_mtime);
+    const FileClockRep ticks[] = {std::numeric_limits<FileClockRep>::min(), -2048, -2047,
+                                 0, 2048, std::numeric_limits<FileClockRep>::max()};
+    for (const auto tick : ticks) {
+        changed_time.source_file_mtime = tick;
+        Check((changed_time.source_file_mtime < 0) == (tick < 0),
+              "the canonical timestamp field must preserve its sign");
+        Check(time_keys.insert(cyxwiz::ComputeMaterializationCacheKey(changed_time)).second,
+              "signed timestamps and one-tick differences must retain distinct keys");
+    }
+
     Check(key.size() == 32,
           "materialization cache keys should be 128-bit (32 hex characters)");
 
@@ -146,9 +185,7 @@ int main() {
     Check(cyxwiz::ComputeMaterializationCacheKey(changed_dependency) != key,
           "fitted-state content changes should invalidate the cache key");
 
-    const fs::path root =
-        fs::temp_directory_path() / "cyxwiz_materialization_cache_test";
-    fs::remove_all(root);
+    const fs::path root = CacheRoot();
     cyxwiz::MaterializationCacheConfig config;
     config.mode = cyxwiz::MaterializationCacheMode::Auto;
     config.cache_root = root / ".cyxwiz";
@@ -236,6 +273,14 @@ int main() {
           "matching manifest with existing artifact should be usable");
     Check(validation.status == cyxwiz::MaterializationCacheStatus::Hit,
           "matching manifest should validate as cache hit");
+
+    auto old_identity = loaded;
+    old_identity.materializer_cache_schema_version = 5;
+    const auto old_validation = cyxwiz::ValidateMaterializationCacheManifest(
+        old_identity, key, manifest.schema_fingerprint);
+    Check(!old_validation.usable &&
+              old_validation.status == cyxwiz::MaterializationCacheStatus::Stale,
+          "schema-5 entries using truncated timestamps must be rebuilt");
 
     auto stale_schema = cyxwiz::ValidateMaterializationCacheManifest(
         loaded, key, cyxwiz::ComputeSchemaFingerprint(changed_schema));

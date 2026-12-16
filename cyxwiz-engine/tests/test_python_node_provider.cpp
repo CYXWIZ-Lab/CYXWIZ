@@ -7,6 +7,7 @@
 #include "../src/core/extension_node_registry.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_document.h"
+#include "../src/core/rl/engine_terms.h"
 #include "../src/extension/python/python_node_provider.h"
 #include "causal_lm_token_window_fixture.h"
 
@@ -171,6 +172,39 @@ int main() {
         Check(registry.Has(kSnake), "back for the next check");
     }
     Check(!registry.Has(kSnake), "the provider removes its nodes when it ends");
+
+    std::cout << "a bundle's task terms go to the terms' registry, not to the nodes\n";
+    {
+        const fs::path terms_nodes = work / "terms_nodes";
+        const fs::path terms = kFixture.parent_path() / "example-terms.cyxnode";
+        fs::create_directories(terms_nodes / "example-terms.cyxnode");
+        for (const char* file : {"node.json", "node.py"})
+            fs::copy_file(terms / file, terms_nodes / "example-terms.cyxnode" / file);
+        auto& kinds = cyxwiz::rl::EngineTermRegistry::Instance();
+        const std::string upright = "py:com.example.terms/Upright";
+        const auto changes = kinds.Changes();
+        cyxwiz::PythonNodeProvider provider(approvals);
+        provider.Refresh({terms_nodes});
+        cyxwiz::rl::EngineTermKind kind;
+        Check(kinds.Changes() > changes && kinds.Find(upright, kind) && !kind.approved && provider.Issues().empty() &&
+                  !registry.Has("com.example.terms:Upright"),
+              "a term of an unapproved bundle is listed and is no node");
+        Check(kind.label == "Upright" && kind.entry == "Upright" && kind.parameters.size() == 2 &&
+                  kind.parameters[0].kind == cyxwiz::rl::EngineTermParameter::Kind::Quantity && kind.parameters[0].size == 1,
+              "its settings come from node.json");
+        Check(kind.check({{"scale", "-1"}}) == "scale must be at least 0" && kind.check({{"scale", "2"}}).empty(),
+              "and are checked without Python");
+        gui::MLNode rewards;
+        rewards.type = gui::NodeType::TaskRewards;
+        rewards.parameters["terms"] = R"([{"kind": "py:com.example.terms/Upright", "name": "upright", "params": {}}])";
+        Check(!provider.UsesApprovedNode({rewards}), "a task with a term that is not approved does not start Python");
+        approvals.Approve({"com.example.terms", provider.Bundles().at(0).bundle.content_hash, "", "", "approved"});
+        provider.Refresh({terms_nodes});
+        Check(kinds.Find(upright, kind) && kind.approved && provider.UsesApprovedNode({rewards}),
+              "an approved one does");
+        provider.Clear();
+        Check(!kinds.Find(upright, kind), "the terms go with the bundle");
+    }
 
     std::cout << "a loss node registers with a loss factory\n";
     {

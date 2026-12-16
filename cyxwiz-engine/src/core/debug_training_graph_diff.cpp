@@ -176,6 +176,7 @@ nlohmann::json CompiledConfigJson(
         {"val_ratio", config.val_ratio},
         {"test_ratio", config.test_ratio},
         {"stratified", config.stratified},
+        {"split_shuffle", config.split_shuffle},
         {"loss", config.loss},
         {"optimizer", config.optimizer},
         {"learning_rate", config.learning_rate},

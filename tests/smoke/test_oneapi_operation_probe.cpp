@@ -630,6 +630,17 @@ void RunProviderChecks(const ProbeOptions &options) {
     evidence.module_version = check.module_version;
     evidence.module_abi = check.module_abi;
     evidence.module_sha256 = check.module_sha256;
+    const cyxwiz::FusedSpeedMeasure &speed = check.fused_speed;
+    if (speed.bound != cyxwiz::FusedSpeedMeasure::Bound::None ||
+        !speed.note.empty()) {
+      evidence.fused_speed.bound = cyxwiz::FusedSpeedBoundName(speed.bound);
+      evidence.fused_speed.faster_up_to = speed.faster_up_to;
+      evidence.fused_speed.measure_ms = speed.milliseconds;
+      evidence.fused_speed.note = speed.note;
+      for (const auto &point : speed.points)
+        evidence.fused_speed.points.push_back(
+            {point.work, point.fused_ms, point.arrayfire_ms});
+    }
     std::cout << "provider_result_json="
               << cyxwiz::ComputePathEvidenceJson(evidence) << std::endl;
   }

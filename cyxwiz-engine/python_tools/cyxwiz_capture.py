@@ -1,4 +1,4 @@
-"""Figures and plots from Python into the Engine (TOFIX134 P5).
+"""Figures and plots from Python into the Engine.
 
 The Engine calls install(...) once when Python starts. From then on
 matplotlib uses the bundled backend cyxwiz_mpl_backend, so plt.show() in a

@@ -10,6 +10,7 @@
 #include <arrow/api.h>
 
 #include <cstdlib>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -219,7 +220,25 @@ namespace {
 constexpr const char* kDatasetName = "prepared_cache_tokenizer_source";
 
 std::filesystem::path CacheRoot() {
-    return std::filesystem::temp_directory_path() / "cyxwiz_prepared_data_cache_test";
+    struct OwnedRoot {
+        std::filesystem::path path;
+        OwnedRoot() {
+            const auto parent = std::filesystem::absolute(std::filesystem::temp_directory_path());
+            const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+            for (int attempt = 0; attempt < 32 && path.empty(); ++attempt) {
+                const auto candidate = parent / ("cyxwiz_prepared_data_cache_test_" +
+                    std::to_string(stamp) + "_" + std::to_string(attempt));
+                if (std::filesystem::create_directory(candidate)) path = candidate;
+            }
+            Check(!path.empty(), "create an exclusive prepared-cache fixture directory");
+        }
+        ~OwnedRoot() {
+            std::error_code ignored;
+            std::filesystem::remove_all(path, ignored);
+        }
+    };
+    static const OwnedRoot owned;
+    return owned.path;
 }
 
 cyxwiz::MaterializationCacheConfig AutoConfig(const std::filesystem::path& root) {
@@ -235,6 +254,131 @@ std::vector<gui::NodeLink> TokenizerLinks() {
 
 std::vector<gui::MLNode> TokenizerGraph() {
     return {MakeDataInputNode(kDatasetName), MakeTokenizerNode()};
+}
+
+// Exercise the production key and artifact lookup, keeping the registered
+// table unchanged so only the file's stamp can invalidate the saved result.
+void TestSourceFileStamp(cyxwiz::DataRegistry& registry) {
+    namespace fs = std::filesystem;
+    using FileTime = fs::file_time_type;
+    using FileDuration = FileTime::duration;
+    using namespace std::chrono;
+    const auto root = CacheRoot() / "source_stamp";
+    fs::create_directory(root);
+    const auto csv = root / "source.csv";
+    const auto write_source = [&](const char* text) {
+        std::ofstream out(csv, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();
+        Check(!out.fail(), "write source-stamp fixture");
+    };
+    auto nodes = TokenizerGraph();
+    nodes[0].parameters["file_path"] = csv.string();
+    const auto key_of = [&] {
+        return cyxwiz::ComputePreparedDataKey(nodes, TokenizerLinks(), 2, registry, root.string());
+    };
+    const auto config = AutoConfig(root);
+    const auto table = registry.GetArrowDataset(kDatasetName)->GetArrowTable();
+    const std::string loaded_name = "prepared_stamp_stale";
+    const auto check_change = [&](FileTime first, FileTime second, const std::string& label) {
+        write_source("source-a");
+        fs::last_write_time(csv, first);
+        const auto observed_first = fs::last_write_time(csv);
+        const auto size = fs::file_size(csv);
+        const auto before = key_of();
+        Check(before.cacheable && !before.key.empty(), label + ": source key is cacheable");
+        std::string error;
+        Check(cyxwiz::SavePreparedData(config, before, table, "stamp_result", &error),
+              label + ": save original prepared result: " + error);
+        Check(cyxwiz::ProbePreparedData(config, before), label + ": saved artifact is usable");
+
+        write_source("source-b");
+        fs::last_write_time(csv, second);
+        const auto observed_second = fs::last_write_time(csv);
+        Check(observed_first != observed_second && fs::file_size(csv) == size &&
+                  duration_cast<seconds>(observed_first.time_since_epoch()) ==
+                      duration_cast<seconds>(observed_second.time_since_epoch()),
+              label + ": equal-size edit has distinct observed times in one whole second");
+        const auto after = key_of();
+        Check(after.cacheable && after.key != before.key,
+              label + ": full production key preserves the timestamp change");
+        Check(!cyxwiz::ProbePreparedData(config, after), label + ": stale artifact is not a hit");
+        Check(!cyxwiz::LoadPreparedData(config, after, registry, loaded_name, &error) &&
+                  !registry.GetArrowDataset(loaded_name),
+              label + ": stale artifact cannot load into the registry");
+
+        // This intentionally remains a metadata identity, not a content digest.
+        write_source("source-c");
+        fs::last_write_time(csv, observed_second);
+        Check(key_of().key == after.key,
+              label + ": equal size and exact same timestamp remain equivalent");
+    };
+    const auto base = FileTime(duration_cast<FileDuration>(
+        floor<seconds>(FileTime::clock::now()).time_since_epoch()));
+    const auto first = base + duration_cast<FileDuration>(milliseconds(100));
+    const auto second = base + duration_cast<FileDuration>(milliseconds(800));
+    write_source("source-a");
+    std::error_code precision_error;
+    fs::last_write_time(csv, first, precision_error);
+    bool supports_subsecond = !precision_error;
+    const auto observed_first = fs::last_write_time(csv, precision_error);
+    supports_subsecond = supports_subsecond && !precision_error;
+    fs::last_write_time(csv, second, precision_error);
+    supports_subsecond = supports_subsecond && !precision_error;
+    const auto observed_second = fs::last_write_time(csv, precision_error);
+    supports_subsecond = supports_subsecond && !precision_error && observed_first != observed_second &&
+        duration_cast<seconds>(observed_first.time_since_epoch()) ==
+            duration_cast<seconds>(observed_second.time_since_epoch());
+    if (supports_subsecond) {
+        check_change(first, second, "same-second edit");
+    } else {
+        std::cout << "SKIP: filesystem cannot distinguish the same-second timestamp fixture; "
+                     "native tick keys are covered by test_materialization_cache\n";
+    }
+
+    // Some file clocks have a future epoch and ordinary files have negative
+    // ticks. Others cannot store a pre-epoch time: report that case explicitly.
+    const auto negative = FileTime(duration_cast<FileDuration>(seconds(-1234)));
+    const auto negative_first = negative + duration_cast<FileDuration>(milliseconds(100));
+    const auto negative_second = negative + duration_cast<FileDuration>(milliseconds(800));
+    std::error_code ec;
+    fs::last_write_time(csv, negative_first, ec);
+    bool supports_negative = !ec;
+    if (supports_negative) supports_negative = fs::last_write_time(csv, ec) == negative_first && !ec;
+    if (supports_negative) {
+        fs::last_write_time(csv, negative_second, ec);
+        supports_negative = !ec;
+        if (supports_negative) supports_negative = fs::last_write_time(csv, ec) == negative_second && !ec;
+    }
+    if (supports_negative) {
+        check_change(negative_first, negative_second, "negative-clock edit");
+    } else {
+        std::cout << "SKIP: filesystem cannot round-trip the negative file-clock fixture; "
+                     "signed canonical keys are covered by test_materialization_cache\n";
+    }
+}
+
+void TestUnavailableSourceMetadata(cyxwiz::DataRegistry& registry) {
+    const auto root = CacheRoot() / "metadata_unavailable";
+    std::filesystem::create_directory(root);
+    const std::string name = "prepared_cache_metadata_unavailable";
+    const auto original = MakeTextTable();
+    const auto replacement = original->SetColumn(0, original->field(0),
+        std::make_shared<arrow::ChunkedArray>(
+            FinishStringArray({"changed one", "changed two", "changed three", "changed four"})));
+    Check(replacement.ok(), "construct changed rows with the same schema and row count");
+    for (const auto& path : {root / "missing.csv", root}) {
+        auto nodes = TokenizerGraph();
+        nodes[0] = MakeDataInputNode(name, path.string());
+        Check(registry.RegisterArrowTable(original, name) != nullptr, "register original metadata fixture");
+        const auto before = cyxwiz::ComputePreparedDataKey(nodes, TokenizerLinks(), 2, registry, root.string());
+        registry.UnregisterTabularDataset(name);
+        Check(registry.RegisterArrowTable(*replacement, name) != nullptr, "register changed metadata fixture");
+        const auto after = cyxwiz::ComputePreparedDataKey(nodes, TokenizerLinks(), 2, registry, root.string());
+        Check(before.cacheable && after.cacheable && before.key != after.key,
+              "unavailable file metadata uses row content for missing and nonregular paths");
+        registry.UnregisterTabularDataset(name);
+    }
 }
 
 // What the pipeline run's Text Tokenizer step makes from the source table.
@@ -493,8 +637,9 @@ int main() {
     Check(registry.RegisterArrowTable(MakeTextTable(), kDatasetName) != nullptr,
           "source Arrow dataset should register");
     const auto cache_root = CacheRoot();
-    std::filesystem::remove_all(cache_root);
 
+    TestSourceFileStamp(registry);
+    TestUnavailableSourceMetadata(registry);
     TestPreparedTableRoundTrip(registry);
     TestKeyCoversTheSteps(registry);
     TestFittedStateAndDependencies(registry);

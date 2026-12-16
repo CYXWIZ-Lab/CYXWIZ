@@ -27,8 +27,8 @@ The **Activation** group of the node palette has 14 nodes: all run.
 | [ReLU](../activation/relu.md) | Runs | ReLU activation. |
 | [ReLU6](../activation/relu6.md) | Runs | ReLU6 activation: min(max(x, 0), 6) |
 | [SELU](../activation/selu.md) | Runs | Scaled exponential linear unit. |
-| [Sigmoid](../activation/sigmoid.md) | Runs | Sigmoid activation. |
-| [Softmax](../activation/softmax.md) | Runs | Softmax activation. |
+| [Sigmoid](../activation/sigmoid.md) | Runs | Sigmoid activation: each value squeezed to 0..1. |
+| [Softmax](../activation/softmax.md) | Runs | Softmax activation: a probability distribution over the last axis. |
 | [Swish](../activation/swish.md) | Runs | Swish activation. |
 | [Tanh](../activation/tanh.md) | Runs | Tanh activation. |
 

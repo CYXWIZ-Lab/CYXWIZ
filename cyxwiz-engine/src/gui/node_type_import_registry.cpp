@@ -15,6 +15,8 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"DepthwiseConv2D", NodeType::DepthwiseConv2D},
         {"MaxPool2D", NodeType::MaxPool2D},
         {"AvgPool2D", NodeType::AvgPool2D},
+        {"MaxPool1D", NodeType::MaxPool1D},
+        {"AvgPool1D", NodeType::AvgPool1D},
         {"GlobalMaxPool", NodeType::GlobalMaxPool},
         {"GlobalAvgPool", NodeType::GlobalAvgPool},
         {"AdaptiveAvgPool", NodeType::AdaptiveAvgPool},
@@ -263,6 +265,11 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"SAC", NodeType::SAC},
         {"TD3", NodeType::TD3},
         {"DQN", NodeType::DQN},
+        {"TaskObservations", NodeType::TaskObservations},
+        {"TaskRewards", NodeType::TaskRewards},
+        {"TaskEnds", NodeType::TaskEnds},
+        {"TaskStart", NodeType::TaskStart},
+        {"TaskActions", NodeType::TaskActions},
 });
 
 } // namespace

@@ -1,3 +1,5 @@
 # Reference generation only. This is not a CyxWiz runtime dependency.
 torch==2.10.0
+# Audio fixtures (generate_audio_dsp_fixtures.py), from the oracle venv: see ../README.md.
+torchaudio==2.10.0
 scikit-learn==1.8.0

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <spdlog/spdlog.h>
+#include "../arrayfire_matmul.h"
 
 namespace cyxwiz {
 
@@ -31,7 +32,11 @@ Tensor LSTMLayer::Backward(const Tensor& grad_output) {
     if (bidirectional_) {
         return recurrent_detail::BidirectionalBackward(
             forward_levels_, reverse_levels_, grad_output, batch_first_,
-            static_cast<size_t>(hidden_size_), dropout_masks_);
+            static_cast<size_t>(hidden_size_), dropout_masks_, forward_lengths_.get());
+    }
+    if (forward_lengths_) {
+        // A padded batch: no gradient reaches a step past its row's length
+        return BackwardArrayFire(recurrent_detail::MaskPastLength(grad_output, *forward_lengths_));
     }
     if (provider_forward_used_) {
         provider_forward_used_ = false;
@@ -106,6 +111,10 @@ Tensor LSTMLayer::BackwardArrayFire(const Tensor& grad_output) {
         if (batch_first_) {
             layer_grad = af::reorder(layer_grad, 1, 0, 2);
         }
+        // A padded batch: a step past a row's length froze h and c, so there
+        // the gates get no gradient (nothing reaches the weights or x_t) and
+        // dh / dc pass through unchanged.
+        const af::array valid_steps = forward_lengths_ ? recurrent_detail::ValidSteps(*forward_lengths_) : af::array();
 
         for (int layer = num_layers_ - 1; layer >= 0; --layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
@@ -144,16 +153,20 @@ Tensor LSTMLayer::BackwardArrayFire(const Tensor& grad_output) {
                 const af::array df_pre = dc * c_prev * f_gate * (1.0f - f_gate);
                 const af::array di_pre = dc * g_gate * i_gate * (1.0f - i_gate);
                 const af::array dg_pre = dc * i_gate * (1.0f - g_gate * g_gate);
-                dc_next = dc * f_gate;
+                const af::array keep = forward_lengths_ ? recurrent_detail::StepRows(valid_steps, t, H) : af::array();
+                dc_next = forward_lengths_ ? af::select(keep, dc * f_gate, dc_next) : dc * f_gate;
 
-                const af::array dgates = af::join(1, di_pre, df_pre, dg_pre, do_pre);
+                const af::array dgates_step = af::join(1, di_pre, df_pre, dg_pre, do_pre);
+                const af::array dgates =
+                    forward_lengths_ ? af::select(af::tile(keep, 1, 4), dgates_step, 0.0) : dgates_step;
                 const af::array x_t = af::moddims(cached_input(t, af::span, af::span), af::dim4(batch_i, in_i));
-                dW_ih = dW_ih + af::matmul(af::transpose(dgates), x_t);
-                dW_hh = dW_hh + af::matmul(af::transpose(dgates), h_prev);
+                dW_ih = dW_ih + cyxwiz::DeviceMatMul(af::transpose(dgates), x_t);
+                dW_hh = dW_hh + cyxwiz::DeviceMatMul(af::transpose(dgates), h_prev);
                 db = db + af::moddims(af::sum(dgates, 0), af::dim4(G));
                 d_layer_input(t, af::span, af::span) =
-                    af::moddims(af::matmul(dgates, W_ih), af::dim4(1, batch_i, in_i));
-                dh_next = af::matmul(dgates, W_hh);
+                    af::moddims(cyxwiz::DeviceMatMul(dgates, W_ih), af::dim4(1, batch_i, in_i));
+                dh_next = forward_lengths_ ? af::select(keep, cyxwiz::DeviceMatMul(dgates, W_hh), dh)
+                                           : cyxwiz::DeviceMatMul(dgates, W_hh);
                 const int reverse_step = seq_i - 1 - t;
                 if (eval_interval <= 1 || reverse_step % eval_interval == 0 || t == 0) {
                     dW_ih.eval();

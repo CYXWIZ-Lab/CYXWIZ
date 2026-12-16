@@ -656,7 +656,173 @@ void Check(const DeclaredComputePath& entry, const NeuralDeviceTarget& target, C
     check.result = ComputePathCheckResult::Verified;
 }
 
+// ---- The fused small networks' speed beside ArrayFire -----------------------
+// Measured after the fused MLP check passed (the compute path standard's
+// per-device size limits, TOFIX116): where the fused kernels' time, which
+// grows with rows x weights, meets ArrayFire's, which stays nearly flat. The
+// Engine scales it per consumer (fused_work_limit.h) against whole runs.
+
+// One network: 64 inputs, two hidden layers of `hidden` with ReLU, 16
+// outputs, at 256 rows. The widths put a call near 2, 8, 16 and 32 million
+// rows x weights (256 x (64h + h^2 + 16h)).
+constexpr unsigned kSpeedRows = 256;
+constexpr unsigned kSpeedInputs = 64;
+constexpr unsigned kSpeedOutputs = 16;
+constexpr unsigned kSpeedHidden[] = {56, 141, 213, 316};
+// Each path's timing at each size, twice (the faster kept): about 0.6 s in all
+constexpr double kSpeedBudgetMs = 35.0;
+constexpr int kSpeedLeastSteps = 4;
+
+uint64_t SpeedWork(unsigned hidden) {
+    const uint64_t h = hidden;
+    return kSpeedRows * (kSpeedInputs * h + h * h + h * kSpeedOutputs);
+}
+
+// The mean time of one `step` in milliseconds: two steps first (kernels
+// compiled, memory taken), then steps until the budget is spent
+template <typename Step>
+double StepMilliseconds(const Step& step) {
+    step();
+    step();
+    int steps = 0;
+    const auto start = std::chrono::steady_clock::now();
+    double spent = 0.0;
+    do {
+        step();
+        ++steps;
+        spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    } while (steps < kSpeedLeastSteps || spent < kSpeedBudgetMs);
+    return spent / steps;
+}
+
+// One size: the step on the provider and as the layers on ArrayFire. The
+// point's fused time stays 0 when the provider does not take the size.
+FusedSpeedPoint MeasureSpeedAt(unsigned hidden, FusedSpeedMeasure& measure) {
+    FusedSpeedPoint point;
+    point.work = SpeedWork(hidden);
+    SequentialModel model;
+    model.Add<LinearModule>(kSpeedInputs, hidden, true);
+    model.Add<ReLUModule>();
+    model.Add<LinearModule>(hidden, hidden, true);
+    model.Add<ReLUModule>();
+    model.Add<LinearModule>(hidden, kSpeedOutputs, true);
+    model.SetTraining(true);
+    FusedMlpCall forward;
+    forward.networks = {0};
+    forward.rows = kSpeedRows;
+    forward.keep = true;
+    FusedMlpCall backward = forward;
+    backward.op = NeuralOp::MlpBackward;
+    backward.keep = false;
+    FusedMlp::Planned planned = FusedMlp::PlanFor({&model}, {forward, backward}, false);
+    if (planned.networks.empty()) {
+        if (measure.note.empty())
+            measure.note = "the provider does not take " + std::to_string(point.work) +
+                           " rows x weights: " + planned.plan.refusal.text;
+        return point;
+    }
+    FusedMlp& fused = *planned.networks.front();
+    const Tensor x = OnActiveBackend(Random({kSpeedRows, kSpeedInputs}, 101, 1.0f));
+    const Tensor dy = OnActiveBackend(Random({kSpeedRows, kSpeedOutputs}, 102, 0.1f));
+    // A training step's calls, synchronised once at its end as a step is
+    const auto on_provider = [&]() {
+        fused.Forward(x, true);
+        fused.BackwardIntoLayers(dy, false);
+        af::sync();
+    };
+    const auto on_arrayfire = [&]() {
+        model.Forward(x);
+        model.Backward(dy);
+        af::sync();
+    };
+    double fused_ms = 0.0, arrayfire_ms = 0.0;
+    for (int round = 0; round < 2; ++round) {
+        const double f = StepMilliseconds(on_provider);
+        const NeuralDispatchTally tally;
+        const double a = StepMilliseconds(on_arrayfire);
+        for (const auto& entry : tally.Entries())
+            if (entry.ran > 0)  // not a size the provider declined: the whole measure is void
+                throw std::logic_error(entry.provider_id + " ran " + entry.op +
+                                       " in the layers' own path, so ArrayFire's time is not ArrayFire's");
+        fused_ms = round == 0 ? f : (std::min)(fused_ms, f);
+        arrayfire_ms = round == 0 ? a : (std::min)(arrayfire_ms, a);
+    }
+    point.fused_ms = fused_ms;
+    point.arrayfire_ms = arrayfire_ms;
+    return point;
+}
+
+void MeasureFusedSpeed(ComputePathCheck& check) {
+    FusedSpeedMeasure& measure = check.fused_speed;
+    const auto started = std::chrono::steady_clock::now();
+    try {
+        for (const unsigned hidden : kSpeedHidden) {
+            FusedSpeedPoint point;
+            try {
+                point = MeasureSpeedAt(hidden, measure);
+            } catch (const std::runtime_error& e) {
+                // A fused call that did not run at this size: the provider
+                // does not take it (the dispatch said why)
+                point = FusedSpeedPoint{SpeedWork(hidden), 0.0, 0.0};
+                if (measure.note.empty()) measure.note = e.what();
+            }
+            measure.points.push_back(point);
+            if (point.fused_ms == 0.0) break;  // larger sizes are not taken either
+        }
+        DecideFusedSpeed(measure);
+        if (measure.bound == FusedSpeedMeasure::Bound::None && measure.note.empty())
+            measure.note = "no size was timed on both paths";
+    } catch (const std::exception& e) {
+        measure = FusedSpeedMeasure{};
+        measure.note = std::string("not measured: ") + e.what();
+    } catch (...) {
+        measure = FusedSpeedMeasure{};
+        measure.note = "not measured: an unknown exception";
+    }
+    measure.milliseconds =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+}
+
 }  // namespace
+
+const char* FusedSpeedBoundName(FusedSpeedMeasure::Bound bound) {
+    switch (bound) {
+        case FusedSpeedMeasure::Bound::Crossed: return "crossed";
+        case FusedSpeedMeasure::Bound::FasterAtEverySize: return "faster_at_every_size";
+        case FusedSpeedMeasure::Bound::SlowerAtEverySize: return "slower_at_every_size";
+        case FusedSpeedMeasure::Bound::None: return "none";
+    }
+    return "none";
+}
+
+void DecideFusedSpeed(FusedSpeedMeasure& measure) {
+    measure.bound = FusedSpeedMeasure::Bound::None;
+    measure.faster_up_to = 0;
+    const FusedSpeedPoint* before = nullptr;  // the last timed size where the fused kernels were faster
+    for (const FusedSpeedPoint& point : measure.points) {
+        if (point.fused_ms <= 0.0 || point.arrayfire_ms <= 0.0) continue;
+        if (point.fused_ms < point.arrayfire_ms) {
+            before = &point;
+            continue;
+        }
+        if (!before) {
+            measure.bound = FusedSpeedMeasure::Bound::SlowerAtEverySize;
+            measure.faster_up_to = point.work;
+            return;
+        }
+        // Where fused - ArrayFire reaches 0, linearly in work between the two
+        const double lead = before->arrayfire_ms - before->fused_ms;      // > 0
+        const double lag = point.fused_ms - point.arrayfire_ms;           // >= 0
+        const double span = static_cast<double>(point.work - before->work);
+        measure.bound = FusedSpeedMeasure::Bound::Crossed;
+        measure.faster_up_to = before->work + static_cast<uint64_t>(span * lead / (lead + lag));
+        return;
+    }
+    if (before) {
+        measure.bound = FusedSpeedMeasure::Bound::FasterAtEverySize;
+        measure.faster_up_to = before->work;
+    }
+}
 
 const char* ComputePathCheckResultName(ComputePathCheckResult result) {
     switch (result) {
@@ -694,6 +860,8 @@ ComputePathCheck QualifyDeclaredComputePath(const DeclaredComputePath& entry, co
     }
     check.milliseconds =
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    if (entry.family == GpuOperationFamily::FusedMlp && check.result == ComputePathCheckResult::Verified)
+        MeasureFusedSpeed(check);
     return check;
 }
 

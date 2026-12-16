@@ -59,7 +59,8 @@ a node.
 | See the selected nodes | Press **F** with nodes selected. |
 | Overview | Press **M** for the minimap, or **View > Minimaps > Studio Minimap**. Click the minimap to move the view; right-click it to move it to a corner or hide it. |
 
-Zoom runs from 25% to 200%. The Studio bar's **View** button shows the
+Zoom runs from 25% to 200%. A node, its pins and its links scale together.
+The Studio bar's **View** button shows the
 current level.
 
 Left-drag on empty canvas always pans. There is no box (rubber-band)

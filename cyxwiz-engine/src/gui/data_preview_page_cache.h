@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +27,30 @@ public:
 
     void Clear() {
         pages_.clear();
+        source_.reset();
+        source_generation_ = 0;
         access_clock_ = 0;
+    }
+
+    // Catalog notifications catch replacement while browsing cached rows.
+    // Completions always check the actual owner, even before the next catalog pump.
+    bool NeedsSourceCheck(uint64_t generation) const {
+        return !pages_.empty() && (generation != source_generation_ || source_.expired());
+    }
+
+    bool CheckSource(const std::weak_ptr<const void>& current, uint64_t generation,
+                     const std::weak_ptr<const void>* incoming = nullptr) {
+        const auto matches = [&](const auto& other) {
+            return !current.owner_before(other) && !other.owner_before(current);
+        };
+        if (current.expired() || (!pages_.empty() && !matches(source_)) ||
+            (incoming && !matches(*incoming))) {
+            Clear();
+            return false;
+        }
+        source_ = current;
+        source_generation_ = generation;
+        return true;
     }
 
     int64_t PageSize() const { return page_size_; }
@@ -88,6 +112,8 @@ private:
 
     int64_t page_size_ = 100;
     std::size_t max_pages_ = 5;
+    std::weak_ptr<const void> source_;
+    uint64_t source_generation_ = 0;
     uint64_t access_clock_ = 0;
     std::map<int64_t, Page> pages_;
 };

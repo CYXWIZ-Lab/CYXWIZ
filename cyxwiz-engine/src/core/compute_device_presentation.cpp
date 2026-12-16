@@ -1,4 +1,5 @@
 #include "compute_device_presentation.h"
+#include "core/compute_path_veto.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/gpu_execution_modes.h>
@@ -490,8 +491,14 @@ std::optional<ComputeProviderView> BuildProvider(const ComputeRouteInput& input,
             if (Vetoes(it->result)) also.push_back(CheckLabel(it->family));
         view.text = FailureSentence(*first_failed);
         if (!also.empty()) view.text += " Also failed: " + JoinWords(also) + ".";
-        view.text += " The provider is left out on this device for every operation, and ArrayFire runs them "
-                     "instead, which is slower. Update the " + pack + ", then Verify again.";
+        if (NarrowedVetoFamilies(entries).empty()) {
+            view.text += " The provider is left out on this device for every operation, and ArrayFire runs them "
+                         "instead, which is slower. Update the " + pack + ", then Verify again.";
+        } else {
+            view.text += " The provider is left out on this device for the failed operations only, and ArrayFire "
+                         "runs those; its other operations still run on it. Update the " + pack +
+                         ", then Verify again.";
+        }
         view.badge = "Provider failed";
         result_detail = CheckResultWords(*first_failed);
         if (first_failed->result == ComputePathEvidenceResult::Failed && !first_failed->stage.empty())

@@ -254,6 +254,13 @@ public:
         }
         if (request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) {
             capability.detail = attention_contract::Error(request);
+            // Padded keys (TOFIX242 2.5h, review amendment): this kernel takes
+            // them once it is verified on a oneAPI device; until then
+            // ArrayFire's masked path runs them on the same device.
+            if (capability.detail.empty() && request.key_lengths) {
+                capability.detail =
+                    "the oneAPI attention kernel takes no key lengths yet (ArrayFire's masked path runs padded keys)";
+            }
             if (!capability.detail.empty()) return capability;
             // ExecuteDevice asks this too, so a declined size never runs here
             if (oneapi_attention_floor::Declines(request, g_attention_floor_scores.load(), capability)) {

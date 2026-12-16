@@ -76,6 +76,8 @@ std::string ZeroCostWords(gui::NodeType type) {
             return "A table lookup: no multiply-adds.";
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::AdaptiveAvgPool:
@@ -130,6 +132,8 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
             case gui::NodeType::Conv1D:
                 cost.kind = LayerCostKind::Conv1D;
                 cost.kernel = kernel(1);
+                if (layer.input_shape.size() > 1)
+                    cost.groups = spatial::ResolveGeometry(layer.type, layer.parameters, layer.input_shape[1]).groups;
                 break;
             case gui::NodeType::Conv3D:
                 cost.kind = LayerCostKind::Conv3D;

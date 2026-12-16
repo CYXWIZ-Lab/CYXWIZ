@@ -221,6 +221,18 @@ void CheckEnds() {
         Same(h.pill, "Failed", "failed: pill");
         Same(h.result, "PPO training failed: out of memory", "failed: the run's words");
         Check(h.result_tone == Tone::Error && h.pill_tone == Tone::Error, "failed: error tone");
+        Check(h.failed_term.name.empty() && h.code_words.empty(), "failed: no term's code is at fault");
+        f.end_message = "PPO training failed: Reward 'it's tall' failed: Target height (Python bundle a.b), node.py line 13: "
+                        "no 'targt'\nTraceback\n  line 13";
+        const Header term = BuildHeader(f);
+        Same(term.failed_term.name, "it's tall", "failed in a term's code: which");
+        Check(term.failed_term.group == 1, "failed in a term's code: a reward");
+        f.end_message = "SAC training failed: Observation 'lean' failed: it gave nan for copy 0 (Lean.observe in node.py).";
+        Check(BuildHeader(f).failed_term.group == 0 && BuildHeader(f).failed_term.name == "lean",
+              "failed in a term's code: an observation");
+        Same(term.result, "PPO training failed: Reward 'it's tall' failed: Target height (Python bundle a.b), node.py line 13: "
+                          "no 'targt'", "failed in a term's code: one line");
+        Same(term.code_words, "Traceback\n  line 13", "failed in a term's code: Python's own words apart");
     }
 }
 
@@ -455,9 +467,123 @@ void CheckOffPolicy() {
     Same(UpdatesCsv(reports, true).substr(0, 39), "report,steps,gradient_steps,mean_return", "off-policy: CSV columns");
 }
 
+// Where the return comes from (TOFIX257 A3): the walking task's run on screen (2026-12-14): mean
+// return 1147.6 from four reward terms, 97 of the last 100 episodes cut at the step limit
+void CheckReturnParts() {
+    const std::string times = " \xC3\x97 ";
+    const std::vector<RewardTerm> terms = {{"forward", "travel_speed" + times + "2"},
+                                           {"alive", times.substr(1) + "0.2"},
+                                           {"upright", "up_direction" + times + "0.2"},
+                                           {"smooth", "action_rate" + times + "-0.01"}};
+    const std::vector<EndingShare> endings = {{"time limit", 0.97}, {"tipped_over", 0.02}, {"too_low", 0.01}};
+    std::vector<Update> u(3);
+    for (int i = 0; i < 3; ++i) {
+        u[i].update = i + 1;
+        u[i].steps = 4096.0 * (i + 1);
+        u[i].steps_per_second = 4259;
+    }
+    u[1].mean_return = 310.5;
+    u[1].reward_terms = {250.0, 40.25, 30.5, -10.25};
+    u[2].mean_return = 1147.6;
+    u[2].reward_terms = {961.9, 97.2, 94.8, -6.3};
+    RunFacts f;
+    f.ppo = true;
+    f.environment = "Go1Walk";
+    f.running = true;
+    f.device = Cpu();
+    f.updates = u;
+    f.reward_terms = terms;
+    f.endings = endings;
+
+    const ReturnParts parts = BuildReturnParts(f);
+    Check(parts.Shown(), "return parts: shown for an environment that names its terms");
+    Same(parts.title, "Where the return comes from", "return parts: title");
+    Same(parts.subtitle, "each reward term's part of an episode, mean of the last 100", "return parts: subtitle");
+    Check(parts.rows.size() == 4, "return parts: a row per term, no other row when the terms add up");
+    if (parts.rows.size() == 4) {
+        const auto& forward = parts.rows[0];
+        const auto& smooth = parts.rows[3];
+        Same(forward.name + "|" + forward.note + "|" + forward.value + "|" + forward.share,
+             "forward|travel_speed" + times + "2|+961.9|83 %", "return parts: the largest term");
+        Same(parts.rows[1].value + "|" + parts.rows[1].share + "|" + parts.rows[2].value + "|" + parts.rows[2].share,
+             "+97.2|8 %|+94.8|8 %", "return parts: the smaller gains");
+        Same(smooth.name + "|" + smooth.value + "|" + smooth.share, "smooth|-6.3|1 %", "return parts: a cost");
+        Check(forward.bar == 1.0 && std::abs(parts.rows[1].bar - 97.2 / 961.9) < 1e-12 && smooth.bar == -1.0,
+              "return parts: bars over the longest on their side of zero");
+        Check(forward.series == 0 && smooth.series == 3, "return parts: a term's colour is its place in the list");
+        Check(std::abs(parts.zero - 6.3 / (961.9 + 6.3)) < 1e-12, "return parts: zero sits where the longest loss ends");
+    }
+    Same(parts.total_label + " " + parts.total, "Mean return 1147.6", "return parts: the sum row is the mean return");
+    Same(parts.endings_label, "How episodes ended (last 100)", "return parts: endings label");
+    Check(parts.endings == std::vector<std::string>({"time limit 97 %", "tipped_over 2 %", "too_low 1 %"}),
+          "return parts: each ending's share");
+
+    // Terms that do not add up to the return: the rest is shown, never hidden
+    u[2].mean_return = 1200.0;
+    const ReturnParts short_parts = BuildReturnParts(f);
+    Check(short_parts.rows.size() == 5 && short_parts.rows[4].name == "other" && short_parts.rows[4].value == "+52.4" &&
+              short_parts.rows[4].series == -1 && short_parts.total == "1200.0",
+          "return parts: reward outside the named terms gets a row of its own");
+    u[2].mean_return = 1147.6;
+
+    // Nothing but costs, and a term at zero
+    u[2].reward_terms = {0.0, -4.0, -1.0, 0.0};
+    u[2].mean_return = -5.0;
+    const ReturnParts costs = BuildReturnParts(f);
+    Check(costs.rows.size() == 4 && costs.zero == 1.0 && costs.rows[0].value == "0.0" && costs.rows[0].bar == 0.0 &&
+              costs.rows[1].bar == -1.0 && costs.rows[2].bar == -0.25 && costs.rows[1].share == "80 %" &&
+              costs.rows[0].share == "0 %",
+          "return parts: only costs put zero at the right; a term at zero has no bar");
+    u[2].reward_terms = {961.9, 97.2, 94.8, -6.3};
+    u[2].mean_return = 1147.6;
+
+    // The chart: a line per term, from the updates that have the parts
+    const TermSeries series = BuildTermSeries(f);
+    Check(series.names == std::vector<std::string>({"forward", "alive", "upright", "smooth"}) &&
+              series.steps == std::vector<double>({8192.0, 12288.0}) && series.values.size() == 4 &&
+              series.values[0] == std::vector<double>({250.0, 961.9}) &&
+              series.values[3] == std::vector<double>({-10.25, -6.3}),
+          "term series: by environment step, without the update before the first finished episode");
+
+    const std::vector<RewardTerm> twins = {{"alive", ""}, {"alive", ""}, {"alive (2)", ""}, {"alive", ""}};
+    f.reward_terms = twins;
+    Check(BuildTermSeries(f).names == std::vector<std::string>({"alive", "alive (2)", "alive (2) (2)", "alive (3)"}),
+          "term series: terms of one name get lines of their own");
+    f.reward_terms = terms;
+
+    // The CSV: a column per term after the others
+    const std::string csv = UpdatesCsv(u, false, terms);
+    Check(csv.find("steps_per_second,reached_target,reward_forward,reward_alive,reward_upright,reward_smooth\n") !=
+              std::string::npos,
+          "updates CSV: a column per reward term");
+    Check(csv.find("\n1,4096,,,0,0,0,0,0,,,4259,0,,,,\n") != std::string::npos &&
+              csv.find(",4259,0,961.9,97.2,94.8,-6.3\n") != std::string::npos,
+          "updates CSV: the parts at each update, empty before the first finished episode");
+    const std::vector<RewardTerm> odd = {{"a,b", ""}, {"say \"hi\"", ""}};
+    Check(UpdatesCsv(u, true, odd).find("reached_target,\"reward_a,b\",\"reward_say \"\"hi\"\"\"\n") != std::string::npos,
+          "updates CSV: a term name with a comma or a quote is quoted");
+
+    // An environment that names nothing, and a run before its first update
+    f.reward_terms = {};
+    f.endings = {};
+    Check(!BuildReturnParts(f).Shown() && BuildTermSeries(f).steps.empty(), "return parts: none without named terms");
+    f.reward_terms = terms;
+    f.updates = {};
+    Check(!BuildReturnParts(f).Shown(), "return parts: none before the first update");
+    // Endings without terms
+    f.updates = u;
+    f.reward_terms = {};
+    f.endings = endings;
+    const ReturnParts only_endings = BuildReturnParts(f);
+    Check(only_endings.Shown() && only_endings.rows.empty() && only_endings.endings.size() == 3 &&
+              only_endings.total.empty() && only_endings.title.empty() && only_endings.subtitle.empty(),
+          "return parts: an environment that names only its endings shows only them, with no title about reward terms");
+}
+
 }  // namespace
 
 int main() {
+    CheckReturnParts();
     CheckTraining();
     CheckEnds();
     CheckWhileRunning();

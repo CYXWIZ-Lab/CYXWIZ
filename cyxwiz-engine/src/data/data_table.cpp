@@ -19,6 +19,20 @@ CYXWIZ_GCC_IGNORE_END
 
 namespace cyxwiz {
 
+namespace {
+DataTable::CellValue ParseCell(std::string text) {
+    if (text.empty()) return std::monostate{};
+    long long integer = 0;
+    if (csv::ParseInt(text, integer)) return static_cast<int64_t>(integer);
+
+    // An integer outside the signed range would lose digits as a double.
+    if (text.find_first_not_of("+-0123456789 \t\r\n") == std::string::npos) return text;
+    double number = 0;
+    if (csv::ParseDouble(text, number)) return number;
+    return text;
+}
+}  // namespace
+
 // ============================================================================
 // DataTable Implementation
 // ============================================================================
@@ -98,29 +112,8 @@ bool DataTable::SetCellFromString(size_t row, size_t col, const std::string& val
         return false;
     }
 
-    // Try to parse as number, otherwise store as string
-    if (value.empty()) {
-        return SetCell(row, col, std::monostate{});
-    }
-
-    // Try integer first
-    try {
-        if (value.find('.') == std::string::npos &&
-            value.find('e') == std::string::npos &&
-            value.find('E') == std::string::npos) {
-            int64_t int_val = std::stoll(value);
-            return SetCell(row, col, int_val);
-        }
-    } catch (...) {}
-
-    // Try double
-    try {
-        double dbl_val = std::stod(value);
-        return SetCell(row, col, dbl_val);
-    } catch (...) {}
-
-    // Store as string
-    return SetCell(row, col, value);
+    rows_[row][col] = ParseCell(value);
+    return true;
 }
 
 // ============================================================================
@@ -150,14 +143,7 @@ bool DataTable::LoadFromCSV(const std::string& filepath) {
         }
         Row row;
         row.reserve(tokens.size());
-        for (auto& str : tokens) {
-            long long i = 0;
-            double d = 0.0;
-            if (str.empty()) row.push_back(std::monostate{});
-            else if (csv::ParseInt(str, i)) row.push_back(static_cast<int64_t>(i));
-            else if (csv::ParseDouble(str, d)) row.push_back(d);
-            else row.push_back(std::move(str));
-        }
+        for (auto& str : tokens) row.push_back(ParseCell(std::move(str)));
         AddRow(std::move(row));
     }
 
@@ -231,28 +217,9 @@ bool DataTable::LoadFromTXT(const std::string& filepath, char delimiter) {
             SetHeaders(tokens);
             first_row = false;
         } else {
-            // Data rows - try to parse as numbers
             Row row;
-            for (const auto& str : tokens) {
-                if (str.empty()) {
-                    row.push_back(std::monostate{});
-                } else {
-                    // Try to parse as number
-                    try {
-                        // Check if it's an integer
-                        if (str.find('.') == std::string::npos && str.find('e') == std::string::npos && str.find('E') == std::string::npos) {
-                            int64_t val = std::stoll(str);
-                            row.push_back(val);
-                        } else {
-                            double val = std::stod(str);
-                            row.push_back(val);
-                        }
-                    } catch (...) {
-                        // Not a number, store as string
-                        row.push_back(str);
-                    }
-                }
-            }
+            row.reserve(tokens.size());
+            for (auto& str : tokens) row.push_back(ParseCell(std::move(str)));
             AddRow(std::move(row));
         }
     }

@@ -6,7 +6,11 @@
 #include "normalize_statistics.h"
 #include "sample_split.h"
 #include "count_text.h"
+#include "class_label_range.h"
 #include "classification_decision.h"
+#include "loss_prediction_form.h"
+#include "training_batcher_setup.h"
+#include "text_token_metadata.h"
 #include "sequence_fusion_presentation.h"
 #include "quiet_build_log.h"
 #include "training_randomness.h"
@@ -22,6 +26,11 @@
 #include "upsampling_configuration_policy.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
+#include "audio_features.h"
+#include "audio_clip_policy.h"
+#include "audio_shortest_clip.h"
+#include "sequence_length_readers.h"
+#include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
@@ -40,6 +49,7 @@
 #include <chrono>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
@@ -57,6 +67,9 @@
 namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids);
 
 namespace {
 // "28, 28, 1"
@@ -198,6 +211,45 @@ void CollectDatasetSourceOrigins(
     }
     if (!found_dataset_input) invalid_path = true;
     active_path.erase(node->id);
+}
+
+// A step that turns the Data Input's rows into the rows that train: a table
+// operator (the Text Tokenizer, scalers, encoders) or a pipeline-run step (SQL,
+// Row Filter). The Quality Analyzer only leaves files out.
+bool IsTableDataStep(gui::NodeType type) {
+    if (type == gui::NodeType::QualityAnalyzer) return false;
+    const auto support = ResolvePipelineRuntimeSupport(type);
+    const bool table_operator = support.mode == PipelineRuntimeSupportMode::OperatorBacked &&
+                                support.implementation_owner ==
+                                    PipelineRuntimeImplementationOwner::PipelineOperatorFactory &&
+                                support.materializer_arrow_table_supported;
+    return table_operator || IsPipelineRunTrainingStep(type);
+}
+
+// True when a data step reads the Data Input's dataset (through Dataset links)
+// before training: what trains is its result, not the registered table
+// (TOFIX242 2.7c: the compile reads the label of the registered table only when
+// it is what trains, so it is never stricter than the run start).
+bool DataStepReadsTheSource(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int data_node_id) {
+    std::vector<int> frontier{data_node_id};
+    std::unordered_set<int> seen{data_node_id};
+    while (!frontier.empty()) {
+        const int from = frontier.back();
+        frontier.pop_back();
+        const gui::MLNode* from_node = FindNodeById(nodes, from);
+        if (!from_node) continue;
+        for (const auto& link : links) {
+            if (link.from_node != from || !seen.insert(link.to_node).second) continue;
+            const auto* pin = FindPinById(from_node->outputs, link.from_pin);
+            if (!pin || pin->type != gui::PinType::Dataset) continue;
+            const gui::MLNode* to = FindNodeById(nodes, link.to_node);
+            if (!to) continue;
+            if (IsTableDataStep(to->type)) return true;
+            frontier.push_back(to->id);
+        }
+    }
+    return false;
 }
 
 const gui::MLNode* FindDatasetSourceConnectedToSplitInput(
@@ -387,29 +439,25 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
         policy.stratified &&
         partitions.train.storage_kind ==
             DatasetStorageKind::DiskBackedParquet;
+    // policy.shuffle is the Data Split's own Shuffle as compiled (on without a
+    // Data Split), and the one place the split builders read it from. It is
+    // off where no row is drawn: every role supplied, or a time series (cut
+    // in time order).
     if (all_roles_external) {
         policy.method = PartitionSplitMethod::None;
         policy.shuffle = false;
     } else if (parquet_stratified_fallback) {
-        // ParquetArrowBatcher currently derives roles through deterministic
-        // row-group slicing. Keep the requested config intact for its runtime
-        // diagnostic, but record the policy that will actually execute.
+        // Recorded as a random split for a training set kept on disk; the
+        // split's Shuffle stays as set.
         policy.method = PartitionSplitMethod::Random;
-        policy.shuffle = false;
         policy.stratified = false;
     } else if (config.is_time_series) {
         policy.method = PartitionSplitMethod::TimeOrdered;
         policy.shuffle = false;
     } else if (policy.stratified) {
         policy.method = PartitionSplitMethod::Stratified;
-        // The existing stratified partitioner currently shares Data Loader's
-        // shuffle flag. Phase 2 will move this setting fully into SplitPolicy.
-        policy.shuffle = config.shuffle;
     } else {
         policy.method = PartitionSplitMethod::Random;
-        // Ratio slicing is deterministic and contiguous when no stratified
-        // partition column is generated.
-        policy.shuffle = false;
     }
 
     auto& manifest = partitions.manifest;
@@ -1382,13 +1430,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
                 sequence.max_sequence_length = 0;
             }
         }
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         std::string generative_key;
         if (LooksLikeGenerativeTrainingSketch(node, generative_key)) {
             sequence.enabled = true;
@@ -1418,13 +1459,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         copy_param("decoder_target_column", sequence.target_column);
         copy_param("sentence_id_column", sequence.sentence_id_column);
         copy_param("sequence_id_column", sequence.sentence_id_column);
-
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
 
         auto ignore_it = params.find("ignore_index");
         if (ignore_it != params.end()) {
@@ -1464,13 +1498,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         auto layout_it = params.find("batch_layout");
         if (layout_it != params.end()) {
             sequence.batch_first = LowerParamValue(layout_it->second) != "time_first";
-        }
-
-        auto mask_it = params.find("attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
         }
 
         auto causal_it = params.find("create_causal_lm_targets");
@@ -1519,13 +1546,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
     }
 
     if (node.type == gui::NodeType::TextPadding) {
-        auto mask_it = params.find("create_attention_mask");
-        if (mask_it != params.end()) {
-            const std::string value = LowerParamValue(mask_it->second);
-            sequence.create_attention_mask =
-                value != "false" && value != "0" && value != "off";
-        }
-
         auto max_sequence_it = params.find("max_length");
         if (max_sequence_it == params.end()) {
             max_sequence_it = params.find("max_sequence_length");
@@ -1540,25 +1560,6 @@ void ExtractSequenceBatchContractFromNode(const gui::MLNode& node,
         }
     }
 
-    if (node.type == gui::NodeType::CrossEntropyLoss) {
-        auto ignore_it = params.find("ignore_index");
-        if (ignore_it != params.end()) {
-            try {
-                sequence.ignore_index = std::stoi(ignore_it->second);
-            } catch (...) {
-                sequence.ignore_index = -100;
-            }
-        }
-
-        auto target_ignore_it = params.find("target_ignore_index");
-        if (target_ignore_it != params.end()) {
-            try {
-                sequence.target_ignore_index = std::stoi(target_ignore_it->second);
-            } catch (...) {
-                sequence.target_ignore_index = -100;
-            }
-        }
-    }
 }
 
 void ExtractSequenceBatchContract(
@@ -2067,6 +2068,145 @@ void ApplyImageInputShape(TrainingConfiguration& config) {
         cyxwiz::CompiledImageChannels(config.image_augmentation, config.image_cv_steps, DecodedImageShape(config));
 }
 
+// An audio Data Input feeds [frames, bins] samples: what `node` (the feature
+// node) gives for clips of the loaded set's length and rate. Unknown until the
+// set is loaded.
+void ApplyAudioFeatureShape(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio ||
+        config.audio_preprocessing.feature_node_id != node.id)
+        return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips) return;
+    config.audio_preprocessing.clip_mode = clips->clip_mode;
+    const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
+    if (shape.error.empty()) {
+        ApplyAudioInputShape(shape, config);
+        if (const std::string warning = EmptyMelBandsWarning(config.audio_preprocessing, clips->sample_rate); !warning.empty())
+            AddIssue(config, IssueLevel::Warning, warning, node.id, node.name, errors::Compiler::InvalidParameter);
+    } else {
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "' gives no features: " + shape.error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+    }
+}
+
+bool IsAudioFeatureNode(gui::NodeType type) {
+    return type == gui::NodeType::Spectrogram || type == gui::NodeType::MelSpectrogram || type == gui::NodeType::MFCC;
+}
+
+// The model's steps in words: a clip's frames (a feature node) or its samples
+// (the raw waveform).
+const char* AudioStepsWord(const TrainingConfiguration& config) {
+    return config.audio_preprocessing.has_feature_node ? "frames" : "samples";
+}
+
+// Whole clip mode: each batch has the frames of its longest clip, and each
+// clip's own frames end at its length. Along the layers that keep the frames
+// (sequence_length_readers.h) the recurrent and attention layers, Conv1D and
+// Max / Avg Pool 1D read the lengths; the first layer that ends or changes the
+// frames decides: LSTM, GRU and RNN end them at each clip's last real frame,
+// and Global Avg / Max Pool pools each clip's own frames (sequence_pool_layers.h);
+// Adaptive Avg Pool reads the padding as silence (a warning); a layer whose
+// size follows the number of frames (Flatten, Reshape, Conv2D ...) cannot
+// take batches of different lengths (an error).
+void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
+    const std::string steps = AudioStepsWord(config);
+    // A branched graph: the layers that read the features themselves.
+    for (size_t index = 0; index < config.layers.size(); ++index) {
+        const auto& layer = config.layers[index];
+        if (branched && layer.input_shape != features) continue;
+        if (KeepsSequenceAxis(config, index)) continue;
+        switch (layer.type) {
+            case gui::NodeType::LSTM:
+            case gui::NodeType::GRU:
+            case gui::NodeType::RNN:
+                break;
+            case gui::NodeType::GlobalAvgPool:
+            case gui::NodeType::GlobalMaxPool:
+                if (BuildsSequencePoolModule(config, index)) break;
+                [[fallthrough]];
+            case gui::NodeType::AdaptiveAvgPool:
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + layer.name + "' reads the padding after each shorter clip as " + steps +
+                             " of silence (zeros): with Whole clip on the Data Input, only " + kWholeClipLengthReaders +
+                             " on the " + steps + " skip it",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                break;
+            default:
+                AddIssue(config, IssueLevel::Error,
+                         "'" + layer.name + "' needs every clip to have the same number of " + steps +
+                             ", and Whole clip on the Data Input gives each batch the length of its longest clip: "
+                             "choose Head, Centre or Random there, or end the " + steps +
+                             " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
+                         layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                break;
+        }
+        if (!branched) return;
+    }
+}
+
+// Whole clip mode with a Conv1D section on the clips (audio_shortest_clip.h):
+// the shortest recording of the training dataset and of each dataset wired to
+// the Data Split must keep a step through every window; refused on the first
+// layer that leaves one of them none, naming the dataset and its part. A
+// wired dataset not loaded yet is checked when the run reads it.
+void CheckShortestClipSteps(TrainingConfiguration& config, const SequenceConvSection& section) {
+    const auto check = [&](const std::string& name, const std::string& part) {
+        const auto clips = GraphAudioClipsOf(name);
+        if (!clips || clips->clip_mode != AudioClipMode::Whole) return;
+        const auto refusal = RefuseShortestClip(config, section, {clips->sample_rate, clips->shortest, clips->samples},
+                                                "'" + name + "' (" + part + ")");
+        if (!refusal) return;
+        const CompiledLayer& layer = config.layers[refusal->layer];
+        AddIssue(config, IssueLevel::Error, refusal->message, layer.node_id, layer.name,
+                 errors::Compiler::TensorShapeMismatch);
+    };
+    check(config.dataset_name, "the training dataset");
+    for (const auto& [role, part] : {std::pair{&config.dataset_roles.dev, "wired as validation"},
+                                     std::pair{&config.dataset_roles.test, "wired as test"}})
+        if (role->IsSupplied() && !role->joined_to_training) check(role->dataset_name, part);
+}
+
+// Audio features are [frames, bins] samples, the raw waveform [samples, 1]. A
+// Dense or a Batch Norm reads a sample as one row of values, so the first one
+// needs a Flatten before it; on the raw waveform the first is refused on the
+// Data Input with CW-C-0205, whose quick fix adds a feature node after it.
+void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dataset_node) {
+    const bool waveform = !config.audio_preprocessing.has_feature_node;
+    const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
+    const std::vector<size_t> features = ReadsFrameSequences(config) ? config.input_shape : std::vector<size_t>{};
+    bool first = true;  // only activations and Dropout so far
+    for (const auto& layer : config.layers) {
+        const bool reads_features = first || (branched && !features.empty() && layer.input_shape == features);
+        if (!spatial::IsShapePreservingLayer(layer.type)) first = false;
+        if (!reads_features) continue;
+        if ((layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) && waveform &&
+            dataset_node) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + layer.name + "' reads one row of values per clip, and with no Spectrogram, Mel Spectrogram "
+                     "or MFCC after '" + dataset_node->name + "' the raw waveform reaches it as samples x 1: add a "
+                     "feature node after the Data Loader, start the model with a Conv1D (with a stride), or put a "
+                     "Flatten before it",
+                     dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
+        } else if (layer.type == gui::NodeType::Dense || layer.type == gui::NodeType::BatchNorm) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + layer.name + "' reads one row of values per clip, and the audio features reach it as "
+                     "frames x bins: put a Flatten before it" +
+                         (layer.type == gui::NodeType::Dense ? " (or use Time Distributed, a Dense on every frame)" : ""),
+                     layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        } else if ((layer.type == gui::NodeType::Reshape || layer.type == gui::NodeType::View) && !features.empty() &&
+                   features[0] != features[1] && layer.output_shape.size() == 3 &&
+                   layer.output_shape[0] == features[1] && layer.output_shape[1] == features[0]) {
+            AddIssue(config, IssueLevel::Warning,
+                     "'" + layer.name + "' reads the audio features as bins x frames, and they are frames x bins: it "
+                     "mixes values of different frames. Use " + std::to_string(features[0]) + "," +
+                         std::to_string(features[1]) + "," + std::to_string(layer.output_shape[2]),
+                     layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+        }
+    }
+    if (config.audio_preprocessing.clip_mode == AudioClipMode::Whole && !features.empty())
+        CheckWholeClipLayers(config, features, branched);
+}
+
 void ApplyTextInputShape(TrainingConfiguration& config) {
     if (config.preprocessing_domain != PreprocessingDomain::Text) {
         return;
@@ -2115,8 +2255,11 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
     // A sequential model's chains of Dense layers, fused where the registry
     // names a provider for them (the run plans them the same way)
     const DenseChainPlan dense_chains = PlanDenseChains(config, compile_target);
+    const auto length_readers = RunHasSequenceLengths(config) ? LayersReadingSequenceLengths(config)
+                                                              : std::vector<bool>{};
     for (size_t layer_index = 0; layer_index < config.layers.size(); ++layer_index) {
         const auto& layer = config.layers[layer_index];
+        const bool reads_lengths = !length_readers.empty() && length_readers[layer_index];
         if (layer.type == gui::NodeType::PluginCustom) {
             config.backend_placements.push_back(
                 backend_placement::BuildExtensionPlacement(layer));
@@ -2130,8 +2273,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
                 ApplyProviderPlacement(placement, layer.type, compile_target,
-                                       ProviderRequestsForLayer(config, layer_index, compile_target),
-                                       LayerProviderShapesKnown(config, layer_index));
+                                       ProviderRequestsForLayer(config, layer_index, compile_target, reads_lengths),
+                                       LayerProviderShapesKnown(config, layer_index), reads_lengths);
                 if (const DenseChain* chain = StampDenseChainPath(placement, config, dense_chains, layer_index,
                                                                   compile_target.platform)) {
                     placement.expected_backend = "native provider " + chain->provider_id;
@@ -2200,8 +2343,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 "the native provider verdict below applies per branch.";
         }
         ApplyProviderPlacement(placement, layer.type, compile_target,
-                               ProviderRequestsForLayer(config, layer_index, compile_target),
-                               LayerProviderShapesKnown(config, layer_index));
+                               ProviderRequestsForLayer(config, layer_index, compile_target, reads_lengths),
+                               LayerProviderShapesKnown(config, layer_index), reads_lengths);
         config.backend_placements.push_back(placement);
     }
 
@@ -3114,6 +3257,64 @@ bool ContainsWhenFiltered(
     int node_id) {
 
     return node_ids.empty() || node_ids.count(node_id) > 0;
+}
+
+// No Spectrogram, Mel Spectrogram or MFCC on the training path (TOFIX251
+// 251.10d): the model reads the raw waveform, [samples, 1] for clips of the
+// loaded set's length (in Whole clip mode the longest recording's), so the
+// layers' shapes and the memory estimate see the real step count. Unknown
+// until the set is loaded.
+void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                             const std::unordered_set<int>& training_path_ids) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio) return;
+    for (const auto& node : nodes)
+        if (IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id)) return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips) return;
+    config.audio_preprocessing.clip_mode = clips->clip_mode;
+    const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
+    if (shape.error.empty()) ApplyAudioInputShape(shape, config);
+}
+
+// A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
+// Augmentation's gain and noise on the waveforms, then the feature node, then
+// Normalize on its features, then the masks. The nodes' places on the canvas
+// were never checked against it: a Normalize before the feature node, or an
+// Audio Augmentation after it, compiled and ran in the run's order instead.
+// Both are refused by name, saying where the node goes.
+void CheckAudioNodeOrder(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                         const std::vector<gui::NodeLink>& links, const std::unordered_set<int>& training_path_ids) {
+    if (config.preprocessing_domain != PreprocessingDomain::Audio || !config.audio_preprocessing.has_feature_node) return;
+    const gui::MLNode* feature = FindNodeById(nodes, config.audio_preprocessing.feature_node_id);
+    if (!feature) return;
+    // Whether data flows from `from` to `to` along the links.
+    const auto reaches = [&](int from, int to) {
+        std::unordered_set<int> seen{from};
+        std::vector<int> frontier{from};
+        for (size_t i = 0; i < frontier.size(); ++i) {
+            for (const auto& link : links) {
+                if (link.from_node != frontier[i] || !seen.insert(link.to_node).second) continue;
+                if (link.to_node == to) return true;
+                frontier.push_back(link.to_node);
+            }
+        }
+        return false;
+    };
+    for (const auto& node : nodes) {
+        if (!ContainsWhenFiltered(training_path_ids, node.id)) continue;
+        if (node.type == gui::NodeType::Normalize && reaches(node.id, feature->id)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' comes before '" + feature->name + "', and a run scales the features '" +
+                         feature->name + "' makes, after it: put the Normalize after '" + feature->name + "'",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        } else if (node.type == gui::NodeType::AudioAugmentation && reaches(feature->id, node.id)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node.name + "' comes after '" + feature->name + "', and a run puts its gain and noise on the "
+                         "waveforms before the feature node (its masks on the features after Normalize): put it "
+                         "before '" + feature->name + "'",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
 }
 
 std::vector<std::string> ParseOrderedColumnList(const std::string& value) {
@@ -4727,6 +4928,16 @@ TrainingConfiguration GraphCompiler::Compile(
         std::string requested_label_col = dataset_node->parameters.count("label_column")
             ? dataset_node->parameters.at("label_column")
             : std::string();
+        // A text Data Input names its label in text_label_column (its dialog's
+        // text Label column) and leaves label_column empty: that is the label
+        // the graph asks for. Without it a text graph trained with no label:
+        // the Text Tokenizer's class column y was read as a feature (the
+        // review starter stopped on its input width), and no label policy
+        // checked the classes (found in TOFIX242 2.7c).
+        if (TrimAscii(requested_label_col).empty() && cat_str == "text") {
+            const auto text_label = dataset_node->parameters.find("text_label_column");
+            if (text_label != dataset_node->parameters.end()) requested_label_col = TrimAscii(text_label->second);
+        }
         // The Data Split's Label column wins (TOFIX178 S0-e): steps before the
         // Split can make or rename the label.
         if (const gui::MLNode* label_split =
@@ -4743,8 +4954,13 @@ TrainingConfiguration GraphCompiler::Compile(
             tabular_schema = parquet_dataset->GetSchema();
         }
 
-        const int resolved_label_index = ResolveLabelColumnIndex(
-            tabular_schema, requested_label_col);
+        // The label is the column the user chose. No choice ("(none)" in the
+        // Data Input, saved as an empty label_column) is no label: a column is
+        // never picked by its name (it once was, so an unlabelled table with a
+        // measurement `y` trained to predict `y` and lost it as an input).
+        const int resolved_label_index = tabular_schema && !requested_label_col.empty()
+            ? tabular_schema->GetFieldIndex(requested_label_col)
+            : -1;
         const std::string resolved_label_col = resolved_label_index >= 0
             ? tabular_schema->field(resolved_label_index)->name()
             : std::string{};
@@ -4767,6 +4983,14 @@ TrainingConfiguration GraphCompiler::Compile(
                     if (id != "id" && id != "group" && id != "weight" && id != "ignore") continue;
                     config.excluded_feature_columns.push_back(column);
                     kept_out.push_back(column + " (" + id + ")");
+                    // Training weighs no rows by it yet (TOFIX242 2.1g; the
+                    // weighting itself is its follow-up F1): say so, not only
+                    // that it is kept out of the features.
+                    if (id == "weight")
+                        AddIssue(config, IssueLevel::Warning,
+                                 "The Weight column '" + column + "' is not used in training yet: it is kept out of "
+                                 "the features and every row counts the same in the loss and the metrics",
+                                 dataset_node->id, dataset_node->name, errors::Compiler::WeightColumnUnused);
                 }
                 if (!kept_out.empty()) {
                     std::string list;
@@ -4837,24 +5061,20 @@ TrainingConfiguration GraphCompiler::Compile(
                              ? errors::Data::RequiredLabelColumnMissing
                              : "");
             }
-        } else if (requested_label_col.empty() &&
-                   !resolved_label_col.empty()) {
-            AddIssue(config, IssueLevel::Info,
-                     "Auto-resolved label column '" + resolved_label_col +
-                         "' from the registered dataset schema",
-                     dataset_node->id, dataset_node->name);
         } else if (requested_label_col.empty() && !labels_from_structure &&
                    config.target.required_by_objective &&
                    !config.target.IsResolved()) {
+            // A loss needs a target and the graph names none: the fix is the
+            // user's choice, never a column picked by its name. Without a
+            // table to read here (not loaded, or data that is not a table)
+            // it only warns.
             const IssueLevel level = tabular_schema
                 ? IssueLevel::Error
                 : IssueLevel::Warning;
             AddIssue(config, level,
-                     tabular_schema
-                         ? "No label column selected and no common label name "
-                           "was found in the registered dataset schema"
-                         : "No label column selected - apply the Data Input "
-                           "node so the compiler can inspect its schema",
+                     "The loss needs a label and '" + dataset_node->name +
+                         "' has none: pick a Label column on the Data Input, or on the Data Split "
+                         "(its Label column wins)",
                      dataset_node->id, dataset_node->name,
                      tabular_schema
                          ? errors::Data::RequiredLabelColumnMissing
@@ -4930,8 +5150,11 @@ TrainingConfiguration GraphCompiler::Compile(
         const bool windowed_series = std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return node.type == gui::NodeType::TimeSeriesWindow && ContainsWhenFiltered(training_path_ids, node.id);
         });
+        // Text gets its features from the Text Tokenizer or a vectorizer, not
+        // from the raw table's number columns (its label resolved since the
+        // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
-            resolved_label_index >= 0 && !windowed_series) {
+            resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
             const size_t feature_count = CountNumericBatchFeatureColumns(
                 tabular_schema, resolved_label_index, {}, config.excluded_feature_columns);
             if (feature_count == 0) {
@@ -4947,8 +5170,10 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.input_size = feature_count;
                 CYXWIZ_BUILDER_INFO(
                     "GraphCompiler: derived tabular input width {} from "
-                    "dataset '{}' (label='{}')",
-                    feature_count, config.dataset_name, resolved_label_col);
+                    "dataset '{}' ({})",
+                    feature_count, config.dataset_name,
+                    resolved_label_col.empty() ? std::string("no label column")
+                                               : "label column '" + resolved_label_col + "'");
             }
         }
     }
@@ -4976,6 +5201,11 @@ TrainingConfiguration GraphCompiler::Compile(
             if (split_node->parameters.count("stratified"))
                 config.stratified =
                     IsTruthyParameterValue(split_node->parameters.at("stratified"));
+            // The split's own Shuffle (SplitPolicy::shuffle): the Data
+            // Loader's shuffle orders the batches and no longer decides this.
+            if (split_node->parameters.count("shuffle"))
+                config.dataset_roles.policy.shuffle =
+                    IsTruthyParameterValue(split_node->parameters.at("shuffle"));
         } catch (const std::exception& e) {
             spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
         }
@@ -5000,11 +5230,16 @@ TrainingConfiguration GraphCompiler::Compile(
             config.dataset_roles.test.IsSupplied());
     }
     if (config.has_data_split) {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}",
+        CYXWIZ_BUILDER_INFO("GraphCompiler: DataSplit node found - train={:.2f}, val={:.2f}, test={:.2f}, seed={}, stratified={}, shuffle={}",
                      config.train_ratio, config.val_ratio, config.test_ratio,
-                     config.split_seed, config.stratified);
+                     config.split_seed, config.stratified, config.dataset_roles.policy.shuffle);
     } else {
-        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train=0.80, val=0.10, test=0.10)");
+        // No Data Split: the same seeded rule at the default shares, shuffled
+        // (the rows once kept their file order, so a file sorted by class
+        // validated on one class).
+        CYXWIZ_BUILDER_INFO("GraphCompiler: No DataSplit node - using defaults (train={:.2f}, val={:.2f}, test={:.2f}, "
+                            "seed={}, shuffled)",
+                     config.train_ratio, config.val_ratio, config.test_ratio, config.split_seed);
     }
 
     // Extract training-loop config from DataLoader node if present.
@@ -5107,6 +5342,9 @@ TrainingConfiguration GraphCompiler::Compile(
                 config.early_stopping_patience = std::stoi(loader_node->parameters.at("early_stopping_patience"));
             if (loader_node->parameters.count("checkpoint_dir"))
                 config.checkpoint_dir = loader_node->parameters.at("checkpoint_dir");
+            if (loader_node->parameters.count("keep_resume_checkpoints"))
+                config.keep_resume_checkpoints =
+                    std::clamp(std::stoi(loader_node->parameters.at("keep_resume_checkpoints")), 0, 100);
             if (loader_node->parameters.count("initialize_from_checkpoint"))
                 config.initialize_from_checkpoint = loader_node->parameters.at("initialize_from_checkpoint");
             if (loader_node->parameters.count("initialize_from_weights_file"))
@@ -5139,26 +5377,29 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
-    if (loss_node && config.sequence_batch.enabled) {
-        ExtractSequenceBatchContractFromNode(*loss_node, config.sequence_batch);
-    }
-    // One ignore index for language-model targets (TOFIX223 0.19, audit
-    // TXT-02): the loss skips its ignore_index (Cross Entropy, NLL), so the batcher
-    // fills the positions that are no target with that id and the metrics skip
-    // it too. A separate target_ignore_index left the two apart: with
-    // ignore_index 0 every padded position became a target of class -100.
+    // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
+    // the batcher fills the padded tags and the positions without a next token
+    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // or the Data Loader's own value gives way to the loss's: two values left
+    // the padding a target of the loss (-1 against -100 was refused at the
+    // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss) &&
-        config.sequence_batch.create_causal_lm_targets) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
                 const int loss_ignore = std::stoi(it->second);
-                if (loss_ignore != config.sequence_batch.target_ignore_index) {
-                    spdlog::info("GraphCompiler: language-model targets use the loss's ignore_index {} (not {})",
-                                 loss_ignore, config.sequence_batch.target_ignore_index);
+                auto& sequence = config.sequence_batch;
+                const int contract =
+                    sequence.create_causal_lm_targets ? sequence.target_ignore_index : sequence.ignore_index;
+                if (sequence.enabled && loss_ignore != contract) {
+                    spdlog::info("GraphCompiler: padded {} use the loss's ignore_index {} (not {})",
+                                 sequence.create_causal_lm_targets ? "language-model targets" : "tags", loss_ignore,
+                                 contract);
                 }
-                config.sequence_batch.target_ignore_index = loss_ignore;
+                sequence.ignore_index = loss_ignore;
+                sequence.target_ignore_index = loss_ignore;
             } catch (...) {
                 // An invalid ignore_index: the loss reports it and uses its default.
             }
@@ -5199,7 +5440,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // one-hot) and drives index selection from the __partition__ column
     // emitted by TimeSeriesSplitOperator. The downstream batcher is the
     // same ArrowDatasetBatcher used by tabular classification — only
-    // the constructor args and SetRegressionMode switch differ.
+    // the constructor args and the role transform's Float target form differ.
     //
     // Also override config.input_size to match the operator's
     // input_width. The raw CSV column count is meaningless once
@@ -5279,6 +5520,7 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Get topologically sorted node IDs
     ApplyImageInputShape(config);
+    ApplyAudioWaveformShape(config, nodes, training_path_ids);
 
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
@@ -5321,14 +5563,17 @@ TrainingConfiguration GraphCompiler::Compile(
                  errors::Compiler::UnsupportedTrainingNode);
     }
 
-    // CrossEntropy/Focal consume logits and apply softmax internally.
-    bool using_cross_entropy =
-        loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss ||
-         loss_node->type == gui::NodeType::FocalLoss);
+    // The loss against the last op on the prediction path (TOFIX242 2.7a,
+    // TRN-18): an activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits) is left out of the
+    // trained model; only that node, so a Softmax inside the model stays.
+    const LastPredictionOp last_prediction_op = FindLastPredictionOp(config.graph_plan);
+    if (loss_node && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
+        config.output_activation_left_out_node_id = last_prediction_op.node_id;
+    }
 
     // Log all nodes in the graph for debugging
-    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes (using_cross_entropy={})", sorted_ids.size(), using_cross_entropy);
+    CYXWIZ_BUILDER_INFO("GraphCompiler: Processing {} nodes", sorted_ids.size());
     for (int node_id : sorted_ids) {
         const gui::MLNode* n = FindNodeById(node_id, nodes);
         if (n) {
@@ -5344,6 +5589,27 @@ TrainingConfiguration GraphCompiler::Compile(
     // pin that feeds it, not of the node before it in sort order.
     const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
     std::unordered_map<int, std::vector<size_t>> pin_shapes;
+    // A Conv1D in a graph that branches (TOFIX251 251.10d audit; the feature
+    // is TOFIX255 item 11): the Conv1D section is one chain of config.layers,
+    // and the model builder adds a layout module before its first Conv1D that
+    // the graph runtime does not expect, so every such graph stopped when its
+    // model was built ("module count does not match layer node ids"), however
+    // it branched (before, inside or after the section). Refused here, by
+    // name, on the first Conv1D; the Conv1D shape rules below stay quiet.
+    if (branched) {
+        for (int node_id : sorted_ids) {
+            const gui::MLNode* node = FindNodeById(node_id, nodes);
+            if (!node || node->type != gui::NodeType::Conv1D || !ContainsWhenFiltered(training_path_ids, node->id))
+                continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + node->name + "' is a Conv1D in a graph that branches (an Add, Concatenate, Split or other "
+                     "graph operation, or a layer with several inputs), and this version cannot build such a model. "
+                     "Make the graph one chain: the input, the Conv1D layers and their pools, the Flatten or "
+                     "global pool that ends them, then the Dense layers and the loss",
+                     node->id, node->name, errors::Compiler::UnsupportedTrainingNode);
+            break;
+        }
+    }
     const auto source_shape = [&](const gui::MLNode& n, size_t input_index)
         -> const std::vector<size_t>* {
         if (n.inputs.size() <= input_index) return nullptr;
@@ -5468,9 +5734,30 @@ TrainingConfiguration GraphCompiler::Compile(
         // Handle preprocessing nodes
         if (IsPreprocessing(node->type)) {
             CYXWIZ_BUILDER_INFO("GraphCompiler: Found preprocessing node '{}' (type={})", node->name, static_cast<int>(node->type));
+            // Each of them reads the clips' waveforms, so a second one would
+            // not add to the first but replace it.
+            // One draw per Train clip and step: a second node would replace
+            // the first's settings.
+            if (node->type == gui::NodeType::AudioAugmentation && config.audio_preprocessing.has_augmentation) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "': the graph has another Audio Augmentation node, and a run applies "
+                         "one: keep one and set all its steps there",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+                continue;
+            }
+            if (IsAudioFeatureNode(node->type) && config.audio_preprocessing.has_feature_node) {
+                const gui::MLNode* first = FindNodeById(config.audio_preprocessing.feature_node_id, nodes);
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "' and '" + (first ? first->name : std::string("another node")) +
+                             "' both turn the clips into features, and the model reads one set of features: keep one "
+                             "of them",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+                continue;
+            }
             ExtractPreprocessing(*node, config);
             ApplyTextInputShape(config);
             ApplyImageInputShape(config);
+            ApplyAudioFeatureShape(*node, config);
             current_shape = config.input_shape;
             if (branched) record_outputs(*node, current_shape);
             if (node->type == gui::NodeType::Normalize) {
@@ -5480,12 +5767,8 @@ TrainingConfiguration GraphCompiler::Compile(
             continue;
         }
 
-        // Skip Softmax when using a logits-based class loss.
-        // This prevents double-softmax which kills gradients
-        if (node->type == gui::NodeType::Softmax && using_cross_entropy) {
-            spdlog::warn(
-                "GraphCompiler: Softmax layer skipped - {} loss applies softmax internally",
-                config.GetLossName());
+        // The last activation the loss applies itself (an Info issue says so).
+        if (node->id == config.output_activation_left_out_node_id) {
             continue;
         }
 
@@ -5692,10 +5975,25 @@ TrainingConfiguration GraphCompiler::Compile(
                 AddIssue(config, IssueLevel::Error, *reason, node->id,
                          node->name,
                          errors::Compiler::UnsupportedTrainingNode);
+            } else if (const auto warning = RecurrentDropoutWarning(node->type, layer.parameters)) {
+                AddIssue(config, IssueLevel::Warning, *warning, node->id, node->name);
             }
-            if ((node->type == gui::NodeType::LSTM ||
-                 node->type == gui::NodeType::GRU ||
-                 node->type == gui::NodeType::RNN) &&
+            const bool recurrent = node->type == gui::NodeType::LSTM || node->type == gui::NodeType::GRU ||
+                                   node->type == gui::NodeType::RNN;
+            // A recurrent layer on a Time Series Window's rows in a graph that
+            // branches: the model builder turns the rows into time steps with
+            // two layout modules of its own, which the graph runtime does not
+            // expect (as a branched Conv1D above).
+            if (branched && recurrent && config.sequence_input_shape.size() == 2 &&
+                layer.input_shape == config.input_shape) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + node->name + "' reads a Time Series Window's rows in a graph that branches (an Add, "
+                         "Concatenate, Split or other graph operation, or a layer with several inputs), and this "
+                         "version cannot build such a model. Make the graph one chain: the window, the LSTM, GRU or "
+                         "RNN layers, then the Dense layers and the loss",
+                         node->id, node->name, errors::Compiler::UnsupportedTrainingNode);
+            }
+            if (recurrent &&
                 HasConnectedSelectedOutputPinNamed(
                     *node, links, training_path_ids, "Hidden")) {
                 AddIssue(
@@ -5709,25 +6007,29 @@ TrainingConfiguration GraphCompiler::Compile(
             }
 
             // Infer output shape
-            if (node->type == gui::NodeType::Conv1D) {
+            if (spatial::IsSequenceWindowLayer(node->type)) {
                 // sequence_conv_section.h: first in the model, the input rows
-                // are its [L, C] sample; after an Embedding, [L, E].
-                if (config.layers.empty()) {
+                // are Conv1D's [L, C] sample; after an Embedding, [L, E]. The
+                // 1-D pools run after a Conv1D, inside its section.
+                if (config.layers.empty() && node->type == gui::NodeType::Conv1D) {
                     current_shape = SequenceInputSample(config);
                     layer.input_shape = current_shape;
                 }
                 layer.output_shape.clear();
                 try {
                     if (current_shape.size() == 2) {
-                        layer.output_shape = spatial::Conv1DSampleShapeAfter(layer.parameters, current_shape);
+                        layer.output_shape = spatial::SequenceSampleShapeAfter(node->type, layer.parameters,
+                                                                               current_shape);
                     } else if (current_shape.empty()) {
                         spatial::ResolveGeometry(node->type, layer.parameters, 0);
-                    } else {
+                    } else if (!branched) {  // a branched graph is refused above
                         AddIssue(config, IssueLevel::Error,
                                  node->name + " needs an [L, C] sequence and gets [" +
-                                     ShapeListText(current_shape) + "]: make it the first model layer "
-                                     "(time-series windows, audio features, table rows) or put it after an "
-                                     "Embedding",
+                                     ShapeListText(current_shape) + "]: " +
+                                     (node->type == gui::NodeType::Conv1D
+                                          ? "make it the first model layer (time-series windows, audio features, "
+                                            "table rows) or put it after an Embedding"
+                                          : "put it after a Conv1D"),
                                  node->id, node->name, errors::Compiler::TensorShapeMismatch);
                     }
                 } catch (const std::invalid_argument& error) {
@@ -6012,9 +6314,9 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // Set one-hot encoding if we have classification (CrossEntropy loss)
-    if (config.loss_type == gui::NodeType::CrossEntropyLoss ||
-        config.loss_type == gui::NodeType::FocalLoss) {
+    // The class-index losses (Cross Entropy, Focal, NLL): at least two
+    // outputs, and the Output node's class count is the output width.
+    if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
         }
@@ -6107,6 +6409,83 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
+    // What the loss takes against what the last op gives (loss_prediction_form.h).
+    if (loss_node) {
+        const LossFormCheck form =
+            CheckLossPredictionForm(loss_node->type, last_prediction_op, config.output_size);
+        if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
+            form.verdict == LossFormVerdict::Error) {
+            const IssueLevel level = form.verdict == LossFormVerdict::Error     ? IssueLevel::Error
+                                     : form.verdict == LossFormVerdict::Warning ? IssueLevel::Warning
+                                                                                : IssueLevel::Info;
+            AddIssue(config, level, form.message,
+                     form.on_last_op ? last_prediction_op.node_id : loss_node->id,
+                     form.on_last_op ? last_prediction_op.node_name : loss_node->name,
+                     errors::Compiler::LossPredictionForm);
+        }
+    }
+
+    // The labels against the model's outputs (TOFIX242 2.7c, TAB-03's compile
+    // side), where the compile sees what trains: an in-memory table's label
+    // column with no step before the training, read by the run's own label
+    // pass. Its refusals are the run start's (a fraction; more different
+    // values than outputs). A Parquet table and data a step changes first (a
+    // Text Tokenizer, a Row Filter, a binning step): the run start.
+    if (dataset_node && loss_node && !config.training_data_needs_pipeline_run &&
+        !DataStepReadsTheSource(nodes, links, dataset_node->id) &&
+        config.target.origin == TargetOrigin::DatasetColumn && !config.target.primary_column.empty() &&
+        !GraphParquetDataset(config.dataset_name)) {
+        if (const auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
+            const std::string refusal =
+                CompileLabelRefusal(config, arrow_dataset->GetArrowTable(), config.target.primary_column);
+            if (!refusal.empty()) {
+                AddIssue(config, IssueLevel::Error, refusal, dataset_node->id, dataset_node->name,
+                         errors::Data::ClassLabelMismatch);
+            }
+        }
+    }
+    // The Embedding against the token vocabulary (TOFIX242 2.7e, TXT-19): the
+    // registered table's own (a tokenized table) as at run start, else the
+    // Text Tokenizer's cap on the path, which the real vocabulary may stay below.
+    if (!config.sequence_batch.enabled) {
+        const bool source_trains = dataset_node && !config.training_data_needs_pipeline_run &&
+                                   !DataStepReadsTheSource(nodes, links, dataset_node->id);
+        const auto arrow_dataset = source_trains ? GraphArrowDataset(config.dataset_name) : nullptr;
+        const auto table = arrow_dataset ? arrow_dataset->GetArrowTable() : nullptr;
+        const TokenVocabularyCheck vocabulary = CheckTokenVocabulary(config, table ? table->schema() : nullptr);
+        if (!vocabulary.refusal.empty()) {
+            AddIssue(config, IssueLevel::Error, vocabulary.refusal, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!vocabulary.warning.empty()) {
+            AddIssue(config, IssueLevel::Warning, vocabulary.warning, vocabulary.embedding_node_id,
+                     vocabulary.embedding_name, errors::Compiler::InvalidParameter);
+        }
+        if (!table || !ReadTextTokenVocabulary(*table->schema())) {
+            WarnEmbeddingBelowTokenizerCap(config, nodes, training_path_ids);
+        }
+    }
+
+    // A continuous loss on one label column compares one value per row: the
+    // first batch would refuse a wider output.
+    if (loss_node && config.target.origin == TargetOrigin::DatasetColumn && UsesContinuousTargetMetrics(config) &&
+        !config.is_time_series && !config.sequence_batch.enabled && config.target.width > 0 &&
+        config.output_size > 0 && config.output_size != config.target.width && !config.layers.empty()) {
+        const CompiledLayer* last = &config.layers.back();
+        for (auto it = config.layers.rbegin(); it != config.layers.rend(); ++it) {
+            if (it->type == gui::NodeType::Dense || it->type == gui::NodeType::TimeDistributed) {
+                last = &*it;
+                break;
+            }
+        }
+        const std::string width = std::to_string(config.target.width);
+        AddIssue(config, IssueLevel::Error,
+                 LossDisplayName(loss_node->type) + " compares the model's " + std::to_string(config.output_size) +
+                     " outputs with the label's " + width + (config.target.width == 1 ? " value" : " values") +
+                     " per row: set the last layer's units to " + width,
+                 last->node_id, last->name, errors::Compiler::LabelOutputShapeMismatch);
+    }
+
     // === Post-compile sanity checks ===
     // These need the values populated by the layer-extraction passes
     // above, so they live at the end of Compile().
@@ -6195,10 +6574,9 @@ TrainingConfiguration GraphCompiler::Compile(
     //     batch size vs row count) run on the pre-materialized CSV —
     //     validating the user's raw column pick, not the post-window
     //     x_0..x_n schema.
-    //   - Audio: either the graph has extractor nodes (Spectrogram /
-    //     MelSpec / MFCC) that populate config.audio_preprocessing later,
-    //     or we fall back to the dialog-baked defaults on the registry
-    //     entry. The end-of-Compile() log reports which mode won.
+    //   - Audio: the graph's Spectrogram / MelSpec / MFCC node gives the
+    //     features (config.audio_preprocessing); a graph without one is
+    //     refused.
     //   - Text: tokenizing runs only in the Text Tokenizer (or a
     //     vectorizer) operator; text without one is refused.
     if (dataset_node) {
@@ -6254,26 +6632,16 @@ TrainingConfiguration GraphCompiler::Compile(
                          dataset_node->id, dataset_node->name, errors::Compiler::ImageNotResized);
             }
 
-            // Check 2: Flatten required before Dense layers for images.
-            // Images are 3D (H×W×C); Dense expects a 1D flat vector.
-            if (!config.layers.empty()) {
-                auto first_layer = config.layers[0];
-                if (first_layer.type == gui::NodeType::Dense) {
-                    bool has_flatten_before_dense = false;
-                    for (const auto& node : nodes) {
-                        if (node.type == gui::NodeType::Flatten) {
-                            has_flatten_before_dense = true;
-                            break;
-                        }
-                    }
-                    if (!has_flatten_before_dense) {
-                        AddIssue(config, IssueLevel::Error,
-                                 "First model layer is Dense but no Flatten node "
-                                 "found. Image data is 3D (H x W x C) and needs "
-                                 "Flatten before Dense layers.",
-                                 first_layer.node_id, first_layer.name);
-                    }
-                }
+            // Check 2: images are [H, W, C]; a Dense as the first layer of the
+            // training path has no Flatten before it (config.layers holds the
+            // path's layers only). Any Flatten in the graph, on the path or
+            // not, passed this check before (TOFIX242 2.7b, TRN-18).
+            if (!config.layers.empty() && config.layers.front().type == gui::NodeType::Dense) {
+                const auto& first_layer = config.layers.front();
+                AddIssue(config, IssueLevel::Error,
+                         "'" + first_layer.name + "' is the first layer and the images reach it as height x width x "
+                         "channels: put a Flatten before it (or start with a convolution)",
+                         first_layer.node_id, first_layer.name, errors::Compiler::TensorShapeMismatch);
             }
 
             // mixup / cutmix mix the one-hot labels, which only Cross Entropy takes.
@@ -6319,6 +6687,7 @@ TrainingConfiguration GraphCompiler::Compile(
             // parts that would come out empty. Known once the images are indexed.
             if (GraphDatasetIsKind(config.dataset_name, GraphDatasetKind::Image)) {
                 CompileImageSplit(config, nodes);
+                CheckImageClassesAgainstOutputs(config, *dataset_node);
             }
 
             // Check 4: Pipeline ordering — Normalize before Resize is
@@ -6357,10 +6726,58 @@ TrainingConfiguration GraphCompiler::Compile(
         CYXWIZ_BUILDER_INFO("GraphCompiler: audio feature extraction driven by graph node (type={})",
                             static_cast<int>(config.audio_preprocessing.feature_type));
     } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
-        AddIssue(config, IssueLevel::Error,
-                 "'" + dataset_node->name + "' gives audio, and no node turns it into features: add a Mel "
-                 "Spectrogram, Spectrogram or MFCC after the Data Loader",
-                 dataset_node->id, dataset_node->name, errors::Compiler::AudioFeaturesMissing);
+        // No feature node: the model reads the raw waveform (TOFIX251 251.10d).
+        AddIssue(config, IssueLevel::Info,
+                 "'" + dataset_node->name + "' gives the model the raw waveform: no Spectrogram, Mel Spectrogram or "
+                 "MFCC is on the path, so each clip is samples x 1. Open the model with a Conv1D with a stride (a "
+                 "learned filter bank), or add a feature node after the Data Loader",
+                 dataset_node->id, dataset_node->name);
+        const auto on_path = [&](gui::NodeType type) {
+            return std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+                return node.type == type && ContainsWhenFiltered(training_path_ids, node.id);
+            });
+        };
+        const auto& sound = config.audio_preprocessing;
+        if (const auto augmentation = on_path(gui::NodeType::AudioAugmentation);
+            sound.has_augmentation && sound.augmentation.OnFeatures() && augmentation != nodes.end())
+            AddIssue(config, IssueLevel::Error,
+                     "'" + augmentation->name + "': " + kAudioMasksNeedFeaturesMessage, augmentation->id,
+                     augmentation->name, errors::Compiler::InvalidParameter);
+        if (const auto normalize = on_path(gui::NodeType::Normalize);
+            config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "per_bin" &&
+            normalize != nodes.end())
+            AddIssue(config, IssueLevel::Error,
+                     "'" + normalize->name + "': Per bin scales each feature row (mel band, frequency bin or "
+                     "coefficient), and with no Spectrogram, Mel Spectrogram or MFCC the model reads the raw waveform: "
+                     "use Per clip (each clip's own samples) or Same for every channel, or add a feature node",
+                     normalize->id, normalize->name, errors::Compiler::InvalidParameter);
+    }
+    if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
+    CheckAudioNodeOrder(config, nodes, links, training_path_ids);
+
+    // The masks set features to 0 after Normalize: the mean when a per-clip or
+    // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
+    // log and MFCC features (0 dB is a power of 1), so a mask paints a band
+    // instead of hiding one: say so, and what to do.
+    if (const auto& sound = config.audio_preprocessing;
+        config.preprocessing_domain == PreprocessingDomain::Audio && sound.has_feature_node &&
+        sound.has_augmentation && sound.augmentation.OnFeatures() &&
+        (sound.feature_type == AudioFeatureType::MFCC || sound.spec.scale != audio::FeatureScale::Linear) &&
+        (!config.preprocessing.has_normalization || config.preprocessing.norm_statistics == "same")) {
+        const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
+        });
+        const std::string kind = sound.feature_type == AudioFeatureType::MFCC ? "MFCC"
+                                 : sound.spec.scale == audio::FeatureScale::Decibel ? "dB"
+                                                                                   : "log";
+        const std::string name = augmentation != nodes.end() ? augmentation->name : std::string("Audio Augmentation");
+        AddIssue(config, IssueLevel::Warning,
+                 "'" + name + "': its frequency and time masks set the features to 0, and the graph has no "
+                 "Normalize that centres them (per clip or per bin) after the feature node. For " + kind +
+                 " features 0 is not silence but a loud value (0 dB is a power of 1), so a mask adds a band "
+                 "instead of hiding one: add a Normalize with per-clip or per-bin statistics after the feature "
+                 "node, or set both mask probabilities to 0",
+                 augmentation != nodes.end() ? augmentation->id : -1, name);
     }
 
     // Data Input only loads text (TOFIX129 B-8); a node turns it into
@@ -6477,6 +6894,7 @@ TrainingConfiguration GraphCompiler::Compile(
         } catch (const std::invalid_argument& error) {
             report_layer_rule(error.what());
         }
+        if (sequence_section) CheckShortestClipSteps(config, *sequence_section);
     }
     if (!config.HasErrors()) {
         // The volume section (TOFIX140 Group C): Conv3D runs on [D,H,W,C]
@@ -6546,8 +6964,10 @@ TrainingConfiguration GraphCompiler::Compile(
         };
         // Before the data is loaded the rows' width is unknown; the data's
         // compile checks it.
+        // Audio features, [frames, bins], are as many values in the same order.
         const bool rows_fit = first.input_shape.empty() ||
-                              (first.input_shape.size() == 1 && elements(first.input_shape) == elements(first.output_shape));
+                              ((first.input_shape.size() == 1 || ReadsFrameSequences(config)) &&
+                               elements(first.input_shape) == elements(first.output_shape));
         if ((first.type == gui::NodeType::Reshape || first.type == gui::NodeType::View) && rows_fit && first.output_shape.size() == 3 &&
             (spatial::IsSpatialLayer(next) || spatial::IsGlobalPoolLayer(next))) {
             config.input_shape = first.output_shape;
@@ -6589,10 +7009,36 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
     if (!config.HasErrors()) {
-        // A global pool only ends a spatial ([H,W,C]) or sequence ([L,C]) section.
+        // A global pool ends a spatial ([H,W,C]) or Conv1D ([L,C]) section,
+        // or pools a sequence's steps (sequence_pool_layers.h).
         for (size_t i = 0; i < config.layers.size(); ++i) {
             const auto& layer = config.layers[i];
             if (!spatial::IsGlobalPoolLayer(layer.type)) continue;
+            try {
+                GlobalPoolStatistic(layer.type, layer.parameters);
+            } catch (const std::invalid_argument& error) {
+                AddIssue(config, IssueLevel::Error, layer.name + ": " + error.what(), layer.node_id, layer.name,
+                         errors::Compiler::InvalidParameter);
+                continue;
+            }
+            if (PoolsSequenceSteps(config, i)) {
+                // The batches carry each row's length and they do not reach
+                // the pool: it pools the padding too (TOFIX251 251.10a R10a-1).
+                if (const auto stop = SequencePoolLengthsStop(config, i)) {
+                    const std::string where =
+                        *stop == i ? std::string("they do not reach it")
+                                   : "they stop at '" + config.layers[*stop].name +
+                                         (config.layers[*stop].type == gui::NodeType::CrossAttention
+                                              ? "', whose unmasked keys mix the padding into the real steps"
+                                              : "', which does not keep the padded steps apart");
+                    AddIssue(config, IssueLevel::Warning,
+                             "'" + layer.name + "' pools every step of each row, the padding included: the batches "
+                             "carry each row's length, but " + where + ". Pool before that layer, or give rows "
+                             "of one length",
+                             layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
+                }
+                continue;
+            }
             if (sequence_section && sequence_section->close_index == i) continue;
             const bool after_spatial =
                 i == 0 ? UsesSpatialSequentialInput(config)
@@ -6600,8 +7046,10 @@ TrainingConfiguration GraphCompiler::Compile(
                              spatial::IsShapePreservingLayer(config.layers[i - 1].type);
             if (!UsesSpatialSequentialInput(config) || !after_spatial) {
                 AddIssue(config, IssueLevel::Error,
-                         layer.name + " pools each channel of an [H,W,C] or [L,C] sample: place it after a "
-                         "convolution, pooling or normalisation layer (and their activations), before Dense",
+                         layer.name + " pools each channel of an [H,W,C] or [L,C] sample, or each feature of a "
+                         "sequence over its steps: place it after a convolution, pooling or normalisation layer "
+                         "(and their activations), or on audio features, an Embedding, a recurrent layer that "
+                         "returns its sequences, an attention or Transformer layer, before Dense",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
             }
         }
@@ -6906,6 +7354,8 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::DepthwiseConv2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::AdaptiveAvgPool:
@@ -6992,14 +7442,74 @@ std::string JoinedNames(const std::vector<std::string>& names) {
 
 }  // namespace
 
+// A Text Tokenizer on the path with a Max vocabulary size and no vocabulary
+// file can give ids up to that size - 1: an Embedding with fewer rows is
+// warned (the real vocabulary, checked when the run starts, may be smaller).
+void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
+                                    const std::unordered_set<int>& training_path_ids) {
+    const CompiledLayer* embedding = nullptr;
+    for (const auto& layer : config.layers) {
+        if (layer.type == gui::NodeType::Embedding) {
+            embedding = &layer;
+            break;
+        }
+    }
+    if (!embedding) return;
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::TextTokenizer || !ContainsWhenFiltered(training_path_ids, node.id)) continue;
+        const auto file = node.parameters.find("vocab_file");
+        if (file != node.parameters.end() && !file->second.empty()) return;
+        const long long cap = spatial::ParseIntParam(node.parameters, "max_vocab_size", 10000);
+        const long long rows = spatial::ParseIntParam(embedding->parameters, "num_embeddings", 10000);
+        if (cap > 0 && rows < cap) {
+            AddIssue(config, IssueLevel::Warning,
+                     "Embedding '" + embedding->name + "' has " + std::to_string(rows) + " rows (num_embeddings), "
+                     "and '" + node.name + "' can give ids up to " + std::to_string(cap - 1) +
+                     " (Max vocabulary size " + std::to_string(cap) + "): the run checks the real vocabulary "
+                     "when it starts. Set num_embeddings to " + std::to_string(cap) + " to be sure.",
+                     embedding->node_id, embedding->name, errors::Compiler::InvalidParameter);
+        }
+        return;
+    }
+}
+
+// An image folder's classes against the model's class outputs (TOFIX242
+// 2.7c): more classes than outputs, or other than two for a binary loss, is
+// refused when the run starts (the one-hot width check; for a binary loss
+// ItemRoleTransform, with the same message); said here, on the Data Input.
+void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node) {
+    const auto& names = config.image_split.class_names;
+    if (!config.image_split.known || names.empty()) return;
+    if (UsesScalarBinaryTargets(config.loss_type)) {
+        const std::string refusal = BinaryLossClassCountRefusal("'" + dataset_node.name + "'", names);
+        if (!refusal.empty())
+            AddIssue(config, IssueLevel::Error, refusal, dataset_node.id, dataset_node.name,
+                     errors::Data::ClassLabelMismatch);
+        return;
+    }
+    std::string listed;
+    for (size_t c = 0; c < names.size() && c < 6; ++c) listed += (c ? ", " : "") + names[c];
+    if (names.size() > 6) listed += " ...";
+    const std::string classes = std::to_string(names.size()) + " classes (" + listed + ")";
+    const size_t outputs = RunClassOutputs(config);
+    if (UsesClassIndexTargets(config.loss_type) && outputs > 0 && names.size() > outputs) {
+        AddIssue(config, IssueLevel::Error,
+                 "'" + dataset_node.name + "' holds " + classes + ", and the model has " + std::to_string(outputs) +
+                     " class outputs: set the last layer's units (and the Output's classes) to " +
+                     std::to_string(names.size()),
+                 dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
+    }
+}
+
 // The image split's counts and messages (TOFIX178 1.5), on the Data Split
 // node when the graph has one.
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes) {
     const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
     const int node_id = split_node ? split_node->id : -1;
     const std::string node_name = split_node ? split_node->name : std::string();
+    const bool shuffled = config.dataset_roles.policy.shuffle;
     const SampleSplitSettings split{config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
-                                    static_cast<uint32_t>(config.split_seed)};
+                                    static_cast<uint32_t>(config.split_seed), shuffled};
     const auto counts = GraphImageSplit(config.dataset_name, split, config.image_excluded_files);
     if (!counts || !counts->known) return;
     config.image_split = *counts;
@@ -7034,7 +7544,8 @@ void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLN
     AddIssue(config, IssueLevel::Info,
              "Images: " + CountText(counts->parts[0]) + " train · " + CountText(val) +
                  " validation · " + CountText(test) + " test, " +
-                 (config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ").",
+                 (shuffled ? std::string(config.stratified ? "by class" : "one shuffle") + " (seed " + seed + ")."
+                           : std::string(config.stratified ? "by class, in file order." : "in file order.")),
              node_id, node_name);
 
     // A class too small for a part's share: that part has none of it. The
@@ -7123,16 +7634,33 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     if (!error.empty()) return issue(IssueLevel::Error, error);
     const auto it = node.parameters.find("statistics");
     pre.norm_statistics = it == node.parameters.end() || it->second.empty() ? "same" : it->second;
+    pre.norm_node_name = node.name;
     if (pre.norm_statistics == "same") return;
+    const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
+                       : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
+                       : config.preprocessing_domain == PreprocessingDomain::Image ? "images"
+                       : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
+                                                                                    : "not audio or images";
+    // Audio (TOFIX251 251.7): fitted on the Train clips, or each clip's own;
+    // over each clip's real frames (or samples), the padding after them 0.
+    // Whether the graph has a feature node is known after the walk: Per bin
+    // on the raw waveform, and a Normalize before the feature node, are
+    // refused there.
+    if (pre.norm_statistics == "per_bin" || pre.norm_statistics == "per_clip") {
+        if (config.preprocessing_domain != PreprocessingDomain::Audio)
+            return issue(IssueLevel::Error,
+                         std::string(pre.norm_statistics == "per_bin" ? "Per bin" : "Per clip") +
+                             " is for audio: this graph's data is " + data + ". Use Same for every channel.");
+        return;
+    }
     if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet")
-        return issue(IssueLevel::Error, "statistics must be same, per_channel or imagenet");
+        return issue(IssueLevel::Error, "statistics must be same, per_bin, per_clip, per_channel or imagenet");
     if (config.preprocessing_domain != PreprocessingDomain::Image) {
-        const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
-                           : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
-                           : config.preprocessing_domain == PreprocessingDomain::Text  ? "text"
-                                                                                        : "not images";
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
-                                            ". Use Same for every channel.");
+                                            (config.preprocessing_domain == PreprocessingDomain::Audio
+                                                 ? ". Use Per clip or Same for every channel (or Per bin after a "
+                                                   "feature node)."
+                                                 : ". Use Same for every channel."));
     }
     const size_t channels = CurrentImageShape(config).channels;
     pre.norm_channels = channels;
@@ -7765,77 +8293,23 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
 
 // --- Audio extractors (Phase 2.1) ---
 //
-// Each extractor sets has_feature_node=true (except AudioAugmentation,
-// which sets has_augmentation=true) and copies the GUI node's parameters
-// into config.audio_preprocessing. AudioDatasetBatcher builds its
-// AudioDatasetConfig features from this alone; without a feature node the
-// compiler reports CW-C-0205 and the batcher refuses.
+// The feature node's parameters (has_feature_node) and the Audio Augmentation
+// node's (has_augmentation, augmentation) go into config.audio_preprocessing.
+// AudioDatasetBatcher makes the features from this alone; without a feature
+// node the compiler reports CW-C-0205 and the batcher refuses.
 
-static void ExtractSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_type = AudioFeatureType::Spectrogram;
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("log_scale"))
-        config.audio_preprocessing.log_scale = (node.parameters.at("log_scale") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: Spectrogram n_fft={}, hop={}, log={}",
-                 config.audio_preprocessing.n_fft,
-                 config.audio_preprocessing.hop_length,
-                 config.audio_preprocessing.log_scale);
-}
-
-static void ExtractMelSpectrogram(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_type = AudioFeatureType::MelSpectrogram;
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("n_mels"))
-        config.audio_preprocessing.n_mels = std::stoi(node.parameters.at("n_mels"));
-    if (node.parameters.count("fmin"))
-        config.audio_preprocessing.fmin = std::stof(node.parameters.at("fmin"));
-    if (node.parameters.count("fmax"))
-        config.audio_preprocessing.fmax = std::stof(node.parameters.at("fmax"));
-    if (node.parameters.count("log_scale"))
-        config.audio_preprocessing.log_scale = (node.parameters.at("log_scale") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: MelSpectrogram n_mels={}, n_fft={}, hop={}",
-                 config.audio_preprocessing.n_mels,
-                 config.audio_preprocessing.n_fft,
-                 config.audio_preprocessing.hop_length);
-}
-
-static void ExtractMFCC(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_feature_node = true;
-    config.audio_preprocessing.feature_type = AudioFeatureType::MFCC;
-    if (node.parameters.count("n_mfcc"))
-        config.audio_preprocessing.n_mfcc = std::stoi(node.parameters.at("n_mfcc"));
-    if (node.parameters.count("n_fft"))
-        config.audio_preprocessing.n_fft = std::stoi(node.parameters.at("n_fft"));
-    if (node.parameters.count("hop_length"))
-        config.audio_preprocessing.hop_length = std::stoi(node.parameters.at("hop_length"));
-    if (node.parameters.count("n_mels"))
-        config.audio_preprocessing.n_mels = std::stoi(node.parameters.at("n_mels"));
-    CYXWIZ_BUILDER_INFO("GraphCompiler: MFCC n_mfcc={}, n_mels={}, n_fft={}",
-                 config.audio_preprocessing.n_mfcc,
-                 config.audio_preprocessing.n_mels,
-                 config.audio_preprocessing.n_fft);
+static void ExtractAudioFeature(const gui::MLNode& node, TrainingConfiguration& config) {
+    if (const std::string error = ReadAudioFeatureNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
 }
 
 static void ExtractAudioAugmentation(const gui::MLNode& node, TrainingConfiguration& config) {
-    config.audio_preprocessing.has_augmentation = true;
-    if (node.parameters.count("noise_level"))
-        config.audio_preprocessing.noise_level = std::stof(node.parameters.at("noise_level"));
-    if (node.parameters.count("time_stretch"))
-        config.audio_preprocessing.time_stretch = (node.parameters.at("time_stretch") == "true");
-    if (node.parameters.count("pitch_shift"))
-        config.audio_preprocessing.pitch_shift = (node.parameters.at("pitch_shift") == "true");
-    CYXWIZ_BUILDER_INFO("GraphCompiler: AudioAugmentation noise={}, time_stretch={}, pitch_shift={}",
-                 config.audio_preprocessing.noise_level,
-                 config.audio_preprocessing.time_stretch,
-                 config.audio_preprocessing.pitch_shift);
+    if (const std::string error = ReadAudioAugmentationNode(node, config.audio_preprocessing); !error.empty())
+        AddIssue(config, IssueLevel::Error, "'" + node.name + "': " + error, node.id, node.name,
+                 errors::Compiler::InvalidParameter);
+    CYXWIZ_BUILDER_INFO("GraphCompiler: AudioAugmentation {}",
+                        AudioAugmentationSummary(config.audio_preprocessing.augmentation));
 }
 
 // --- Text preprocessing ---
@@ -7849,9 +8323,12 @@ static void ExtractTextTokenizerShape(
         config.text_preprocessing.max_length =
             static_cast<int>(ParseSizeParam(node.parameters, "max_length", 512));
     }
-    if (node.parameters.count("pad_value")) {
-        config.text_preprocessing.pad_value =
-            static_cast<int>(ParseSizeParam(node.parameters, "pad_value", 0));
+    // The token table (output_mode wide) is padded at the end with pad_value:
+    // its rows' real tokens are counted from it.
+    const auto mode = node.parameters.find("output_mode");
+    if (mode == node.parameters.end() || mode->second.empty() || mode->second == "wide") {
+        config.token_padding = TokenPadding{
+            static_cast<int64_t>(ParseSizeParam(node.parameters, "pad_value", 0))};
     }
     CYXWIZ_BUILDER_INFO("GraphCompiler: TextTokenizer max_length={} drives text input shape",
                  config.text_preprocessing.max_length);
@@ -7917,10 +8394,9 @@ static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
     {gui::NodeType::GaussianNoise,      PreprocessingDomain::Image,       ExtractImageTransform},
     {gui::NodeType::RandomGrayscale,    PreprocessingDomain::Image,       ExtractImageTransform},
     // Audio (Phase 2.1)
-    {gui::NodeType::AudioInput,         PreprocessingDomain::Audio,       nullptr},
-    {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractSpectrogram},
-    {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractMelSpectrogram},
-    {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractMFCC},
+    {gui::NodeType::Spectrogram,        PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::MelSpectrogram,     PreprocessingDomain::Audio,       ExtractAudioFeature},
+    {gui::NodeType::MFCC,               PreprocessingDomain::Audio,       ExtractAudioFeature},
     {gui::NodeType::AudioAugmentation,  PreprocessingDomain::Audio,       ExtractAudioAugmentation},
     // Text (Arrow materializer path; extract shape only)
     {gui::NodeType::TextTokenizer,      PreprocessingDomain::Text,        ExtractTextTokenizerShape},
@@ -8007,6 +8483,8 @@ CompiledLayer GraphCompiler::ExtractLayerConfig(const gui::MLNode& node) const {
         case gui::NodeType::DepthwiseConv2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
             // The spatial rule resolves the geometry ("same" and "valid" are
             // words); a bad value becomes a compile issue in the shape loop.
             try {
@@ -8179,14 +8657,17 @@ std::vector<size_t> GraphCompiler::InferOutputShape(
             break;
 
         case gui::NodeType::GlobalMaxPool:
-        case gui::NodeType::GlobalAvgPool:
-            // Global pooling: [H, W, C] -> [C]
+        case gui::NodeType::GlobalAvgPool: {
+            // Global pooling: [H, W, C] -> [C]; a sequence's [steps, F] -> [F]
+            // ([2F] for the mean + std statistics: the means, then the stds).
+            const size_t widths = GivesMeanAndStd(layer.type, layer.parameters) ? 2 : 1;
             if (input_shape.size() >= 3) {
-                output_shape = {input_shape[2]};  // Just channels remain
+                output_shape = {widths * input_shape[2]};  // Just channels remain
             } else if (!input_shape.empty()) {
-                output_shape = {input_shape.back()};
+                output_shape = {widths * input_shape.back()};
             }
             break;
+        }
 
         case gui::NodeType::Flatten:
             // Flatten: [H, W, C] -> [H*W*C]

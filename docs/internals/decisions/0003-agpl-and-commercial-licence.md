@@ -43,3 +43,11 @@ those who cannot accept copyleft terms.
 - Third-party components keep their own licences. Some (FFTW, under the
   GPL) cannot be part of a closed product without their authors' licence.
 - The CyxWiz name and logo are trademarks and are not licensed by the AGPL.
+
+## Notes
+
+- **2026-12-13:** CyxWiz no longer uses or links FFTW; audio, its only user,
+  computes its Fourier transforms on ArrayFire. An ArrayFire that was itself
+  built against FFTW (Homebrew's, which the macOS packages carry, or a source
+  build) still brings it, as that ArrayFire's own dependency. The decision
+  stands.

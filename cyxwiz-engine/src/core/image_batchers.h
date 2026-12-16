@@ -8,8 +8,7 @@
 #include "data_registry.h"
 #include "image_dataset_batcher.h"
 #include "sample_split.h"
-#include "test_dataset_selection.h"
-#include "test_executor.h"
+#include "training_recipe.h"
 
 #include <functional>
 #include <memory>
@@ -18,22 +17,30 @@ namespace cyxwiz {
 
 struct TrainingConfiguration;
 
-// `stop`: polled while the images are decoded (true stops). Throws when the
-// images cannot be prepared.
+// `stop`: polled while the images are decoded (true stops). `run_labels`:
+// null: no label policy; pointing at null: the run's policy is made from
+// this batcher's Train part (ItemLabelPolicy) and stored there; pointing at a
+// policy: that policy (a wired Validation / Test set reads the Train part's,
+// Run Test's wired Test set the trained run's). The batcher gets the
+// run's role transform (ItemRoleTransform). Throws when the images cannot be
+// prepared, the run's loss cannot read their labels (a continuous loss on
+// class names, owner Q18) or the policy cannot be made.
 std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageDatasetEntry& entry,
                                                       const TrainingConfiguration& run, int batch_size,
                                                       const SampleSplitSettings& split,
-                                                      std::function<bool()> stop = {});
+                                                      std::function<bool()> stop = {},
+                                                      std::shared_ptr<const LabelPolicy>* run_labels = nullptr);
 
 // The graph's Data Split settings for the training images (a wired role's
 // share is already 0: the compiler gave it to train).
 SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run);
 
-// Run Test on images: the Data Split's test part of the training images, or
-// all of a dataset given whole (a wired Test dataset, EntireProvidedDataset),
-// labelled with the dataset's class names.
-// `dataset_name`: the image Data Input's dataset (its index table names the rows).
-ExternalTestSource MakeImageTestSource(const std::string& dataset_name, const DataRegistry::ImageDatasetEntry& entry,
-                                       TestDatasetScope scope);
+// The image recipe's test role (Run Test): the Data Split's test part of the
+// training images, or all of a Test image dataset wired to the Data Split,
+// labelled with the dataset's class names; row ids are image numbers of the
+// dataset's index table. Its label policy is made from the training images'
+// Train part, as training made it; a wired Test set reads the trained run's
+// (with none kept, the one made from the training images' Train part).
+TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images);
 
 }  // namespace cyxwiz

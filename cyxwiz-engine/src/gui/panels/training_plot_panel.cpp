@@ -4,15 +4,11 @@
 #include "../missing_values_view.h"
 #include "../../core/training_dashboard_presentation.h"
 #include "../separate_windows.h"
-// Test builds that draw the dashboard without the training system define
-// CYXWIZ_DASHBOARD_WITHOUT_TRAINING (no TrainingManager, task manager or crash recorder).
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
 #include "../../core/async_task_manager.h"
 #include "../../core/crash_run_recorder.h"
 #include "../../core/execution_policy.h"
 #include "../../core/training_manager.h"
 #include "../../core/training_trace_collector.h"
-#endif
 #include "../../core/training_run_comparison.h"
 #include "../../core/route_qualification_snapshot.h"
 #include "../icons.h"
@@ -204,8 +200,7 @@ bool OpenDirectoryInFileBrowser(const std::string& directory) {
 #endif
 }
 
-// The header and Run details read the execution trace (training builds only).
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
+// The header and Run details read the execution trace.
 const char* ClassifyTrainingWarning(const std::string& text) {
     std::string lower = text;
     std::transform(lower.begin(), lower.end(), lower.begin(),
@@ -384,7 +379,6 @@ std::vector<std::string> TraceWarnings(const TrainingTraceSummary& trace) {
     }
     return lines;
 }
-#endif
 
 // One group of Run details: its title and key / value rows, the key column
 // as wide as its longest key, the values wrapped.
@@ -946,6 +940,9 @@ void TrainingPlotPanel::ClearLocked() {
     total_training_time_ = 0.0f;
     terminal_status_.clear();
     terminal_reason_.clear();
+    resumed_after_epoch_ = 0;
+    resume_exact_ = false;
+    resume_not_exact_reason_.clear();
     ClearMissingValues();
     checkpoint_used_.clear();
     checkpoint_epoch_ = 0;
@@ -1034,6 +1031,13 @@ void TrainingPlotPanel::SetTrainingComplete(float total_time_seconds,
     has_test_metrics_ = false;
 }
 
+void TrainingPlotPanel::SetResumedRun(int resumed_after_epoch, bool exact, const std::string& not_exact_reason) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    resumed_after_epoch_ = resumed_after_epoch;
+    resume_exact_ = exact;
+    resume_not_exact_reason_ = not_exact_reason;
+}
+
 void TrainingPlotPanel::SetTrainingComplete(
     float total_time_seconds,
     const TrainingMetrics& metrics) {
@@ -1048,6 +1052,9 @@ void TrainingPlotPanel::SetTrainingComplete(
     total_training_time_ = total_time_seconds;
     terminal_status_ = metrics.terminal_status;
     terminal_reason_ = metrics.terminal_reason;
+    resumed_after_epoch_ = metrics.resumed_after_epoch;
+    resume_exact_ = metrics.resume_exact;
+    resume_not_exact_reason_ = metrics.resume_not_exact_reason;
     ClearMissingValues();
     missing_columns_ = metrics.missing_columns;
     missing_values_total_rows_ = metrics.missing_values_total_rows;
@@ -1062,8 +1069,11 @@ void TrainingPlotPanel::SetTrainingComplete(
     checkpoint_step_ = metrics.restored_checkpoint_step;
     active_model_provenance_ = metrics.active_model_provenance;
     has_checkpoint_validation_metrics_ = metrics.has_validation_metrics;
-    checkpoint_val_loss_ = metrics.val_loss;
-    checkpoint_val_accuracy_ = metrics.val_accuracy;
+    // The restored best's figures, not the last epoch's (the header names
+    // the checkpoint's epoch beside them).
+    const bool restored = metrics.active_model_provenance == "restored_best_checkpoint";
+    checkpoint_val_loss_ = restored ? metrics.restored_checkpoint_val_loss : metrics.val_loss;
+    checkpoint_val_accuracy_ = restored ? metrics.restored_checkpoint_val_accuracy : metrics.val_accuracy;
     active_checkpoint_loaded_ = false;
     if (metrics.train_sample_count > 0) {
         run_train_rows_ = metrics.train_sample_count;
@@ -1990,13 +2000,11 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
 }
 
 void TrainingPlotPanel::RenderActiveTaskSummary() {
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     std::vector<training_dashboard::EngineTask> tasks;
     for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
         tasks.push_back({task.name, task.progress, task.status_message});
     }
     DetailGroup("Engine tasks", training_dashboard::TaskRows(tasks));
-#endif
 }
 
 void TrainingPlotPanel::RenderMaterializationSummary() {
@@ -2567,6 +2575,9 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;
     h.test_mae = test_mae_;
+    h.resumed_after_epoch = resumed_after_epoch_;
+    h.resume_exact = resume_exact_;
+    h.resume_not_exact_reason = resume_not_exact_reason_;
     return h;
 }
 
@@ -2576,7 +2587,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     td::HeaderFacts facts = HeaderFactsNow();
     std::vector<td::DetailRow> where_rows;
     std::vector<std::string> warnings;
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     auto& tm = TrainingManager::Instance();
     const bool training_active = tm.IsTrainingActive();
     facts.paused = tm.IsPaused();
@@ -2586,11 +2596,7 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     for (const auto& task : AsyncTaskManager::Instance().GetActiveTasks()) {
         facts.tasks.push_back({task.name, task.progress, task.status_message});
     }
-#else
-    const bool training_active = false;
-#endif
     const td::Header header = td::BuildHeader(facts_, facts);
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     // The trace is the last run's: shown for a run that trains or ended, not
     // while idle, preparing, waiting or with a loaded checkpoint.
     switch (header.state) {
@@ -2609,7 +2615,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     case td::RunState::Preparing:
     case td::RunState::ModelLoaded: break;
     }
-#endif
 
     ImVec4 state_colour = c.text_dim;
     switch (header.state) {
@@ -2650,9 +2655,16 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     row.Next(0.0f);
     ui::Chip(header.pill.c_str(), state_colour);
     if (!header.status.empty()) {
-        row.Next(ImGui::CalcTextSize(header.status.c_str()).x);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextColored(c.text, "%s", header.status.c_str());
+        const float status_width = ImGui::CalcTextSize(header.status.c_str()).x;
+        row.Next(status_width);
+        if (status_width > ImGui::GetContentRegionAvail().x) {
+            // Wider than the slot (a resumed run names the epochs its time
+            // covers): it wraps instead of being cut.
+            wrapped(c.text, header.status);
+        } else {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(c.text, "%s", header.status.c_str());
+        }
         ui::Tooltip(header.status_tooltip.c_str());
     }
     const char* pause_label = facts.paused ? ICON_FA_PLAY " Resume" : ICON_FA_PAUSE " Pause";
@@ -2665,7 +2677,6 @@ void TrainingPlotPanel::RenderTrainingStatus() {
     if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
@@ -2681,10 +2692,20 @@ void TrainingPlotPanel::RenderTrainingStatus() {
         if (ui::DangerButton(stop_label)) tm.StopTraining();
         ui::Tooltip("Stops training at the next batch boundary and keeps the current model state.");
     }
-#endif
     buttons.Next(ui::ButtonWidth(more_label, ui::ButtonSize::Small));
     if (ui::SecondaryButton(more_label)) ImGui::OpenPopup("##dash_actions");
     if (ImGui::BeginPopup("##dash_actions")) {
+        if (training_active) {
+            const bool keeps = tm.RunKeepsCheckpoints();
+            if (ImGui::MenuItem(ICON_FA_FLOPPY_DISK " Stop and keep a checkpoint", nullptr, false, keeps))
+                tm.StopTrainingWithCheckpoint();
+            ui::Tooltip(keeps ? "Saves a resume checkpoint where the run stops (the batch it is on), then stops. "
+                                "Train > Resume a run... continues it from there. Between two steps of a "
+                                "gradient accumulation nothing is saved: it continues from the newest one."
+                              : "This run keeps no resume checkpoints: its Data Loader's Keep resume checkpoints "
+                                "is 0.");
+            ImGui::Separator();
+        }
         if (ImGui::MenuItem(ICON_FA_FILE_EXPORT " Export metrics (CSV)...")) {
             pending_export_ = PendingExport::Metrics;
             pending_note_at_ = ExportNoteAt::Header;
@@ -2857,12 +2878,7 @@ void TrainingPlotPanel::TrimDataIfNeeded(MetricSeries& series) {
 
 void TrainingPlotPanel::RecordPanelEvent(const std::string& action,
                                          const std::string& detail) const {
-#ifndef CYXWIZ_DASHBOARD_WITHOUT_TRAINING
     CrashRunRecorder::Instance().MarkPanelEvent(action, detail);
-#else
-    (void)action;
-    (void)detail;
-#endif
 }
 
 std::pair<double, double> TrainingPlotPanel::CalculateEpochWindow(const MetricSeries& series) const {

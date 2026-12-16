@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-14
 related:
   - loaded-data.md
   - data-bigger-than-memory.md
@@ -29,15 +29,23 @@ what a cache held is made again when it is needed (slower once).
 | Streamed preparations (this project) | The output of preparing data kept on disk, written again each run | 30 days, 10 GB |
 | Prepared datasets (this project) | Training data after its preparation steps | 32 entries, 10 GB |
 | Saved query answers (this project) | Data Studio and dashboard query results | 512 MB |
+| Prepared audio (this project) | The recordings of audio Data Inputs, checked and prepared once with their features (see [Train on audio](../user-guide/training/audio.md#prepared-once-read-by-every-run)) | 30 days, 10 GB, for the checks and the prepared sets apart; the most recently used set always stays |
 
 Each cache shows what it holds, its folder and **Show in Explorer**; its
 size and number of files; its limit; and **Clear...**, which asks first. A
-file a loaded dataset reads stays.
+file a loaded dataset reads, or a prepared audio set a run reads, stays.
 
 When a project opens, the Engine applies the 30-day / 10 GB rule to that
-project's two folders. The temporary cache gets the same rule when the
+project's folders. The temporary cache gets the same rule when the
 Engine starts. **Tools > Monitoring > Clear Caches...** lists the caches
 with their sizes and clears the ones you tick.
+
+One folder of the project's `cache` is not in the list. It follows the 30-day /
+10 GB rule too, applied when something is added; delete the folder to clear it:
+
+| Folder | What it holds |
+| --- | --- |
+| `cache/images` | Image sets decoded at the Resize size (see [Image transforms](../reference/nodes/categories/preprocessing.md#image-transforms)) |
 
 Example (an MNIST project): Prepared inputs holds 1 file of 3 MB.
 **Clear...**, then **Clear**, shows "Cleared 3 MB (1 file)." The next Apply
@@ -65,8 +73,8 @@ a new one. The key holds:
   the links between them;
 - **the Data Input**: its dataset name, its columns and their types, and,
   for data with no file behind it, its rows' content;
-- **the source file**: its size and modified time (editing or replacing the
-  file makes a new entry);
+- **the source file**: its resolved path, size and full modification timestamp
+  reported by the filesystem; a change to any of these makes a new entry;
 - **files a step reads**: a vocabulary, a lookup table or a Data Convert
   target named in a step's settings, by size and content;
 - **the Data Split's rows**: its shares, seed, label column and Stratified,
@@ -77,6 +85,15 @@ a new one. The key holds:
 - **the entry format**: the Engine's own version of what an entry holds.
   When it changes, older entries no longer match and the data is prepared
   once again; the old entries go by the 30-day rule or **Clear...**.
+
+Source timestamps retain the file clock's sign and precision, so equal-size
+edits within one second are distinguished when the filesystem reports different
+timestamps. This is a metadata check, not a source-content digest: replacing a
+file while preserving both its byte size and exact timestamp keeps the same
+identity. Coarse filesystem timestamps have the same limitation. Clear
+**Prepared datasets** before training after such a replacement, and avoid editing
+source files while they are being prepared. Cache schema 6 invalidates older
+prepared entries so they are rebuilt with the full timestamp identity.
 
 Not in the key, so these keep the entry: the model and everything after the
 Data Split, renaming a step, moving nodes on the canvas, training settings

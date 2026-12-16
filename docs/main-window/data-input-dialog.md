@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-16
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -38,6 +38,23 @@ text, images and audio) is in [Data Input formats](data-input-formats.md).
 | **Rows and columns** | Which columns load, the rows to skip and the row limit. Not shown for an image or audio folder, which has no rows to read. |
 | **Memory** | How the data is held, and unloading it |
 | **Audit** | A check of the loaded dataset |
+
+### Check a text dataset's class counts
+
+If the loaded table is replaced while you browse, Preview discards the old
+pages and refreshes from the first page. This also refreshes label counts,
+even when the new table has the same column names.
+
+Choose a label column with a unique header, then open **Preview > Class
+distribution**. Before **Apply**, the CSV or TSV preview counts only the
+first rows of the file. After **Apply**, the loaded text preview counts
+the full label column, including rows beyond the current page.
+
+The source sample shows empty cells as `(empty)`. The loaded dataset shows
+nulls as `<null>`. If a label already uses that name, the preview adds
+` (2)` to the missing group, then ` (3)` and so on until the name is free.
+The original labels keep their names and counts. If two headers match
+the selected label column, rename one before reading the distribution.
 
 ## Source: the file or folder, then how its rows are used
 
@@ -77,7 +94,10 @@ reads *as sales (time series by date)*. A table kept on disk cannot be put
 in order, and the load says so.
 
 Training, validation and test roles come from the graph's Data Split, not
-from this node.
+from this node. The label column is the one you pick: **(none)** means the
+table has no label, and nothing takes a column by its name for you. How
+training reads it, and when it refuses it, is in [How training reads the
+label](../user-guide/training/labels-and-targets.md).
 
 ### Sequence columns for token tagging
 
@@ -92,7 +112,10 @@ per token.
 | **Tag column** | Required. The per-token labels (BIO tags). It replaces the label column. |
 | **Sentence id column (optional)** | Groups rows into sentences; without it each row is one sentence. |
 | **Max sequence length** | Longer sentences are cut; `0` uses the longest in the data. |
-| **Create attention mask** | Batches also carry a mask that marks the real tokens, not the padding. On at first. |
+
+The padding that fills a sentence up to the batch's longest is always
+masked: the layers that read along the sentence, the loss and the metrics
+count each sentence's real tokens only.
 
 When the file has columns with the usual names (`tokens`, `pos_tags`,
 `ner_tags`, `sentence_id` and similar) that differ from the chosen ones, a
@@ -109,7 +132,11 @@ per class (its label in the CSV, or its folder) with a name to type and a
 **Use suggested** fills them in. Apply saves them with the node (an empty
 name keeps the label), and every screen and the index's `label_name` use
 them at once, without loading the images again. Class indices do not
-change: they follow the labels, sorted (numbers as numbers).
+change. They follow the labels, sorted numerically for numbers.
+
+For image and audio classification with a class-index loss, each batch
+carries one Int32 class ID per example. The target tensor owns those IDs
+even after the batcher starts preparing the next batch.
 
 ## The data strip
 

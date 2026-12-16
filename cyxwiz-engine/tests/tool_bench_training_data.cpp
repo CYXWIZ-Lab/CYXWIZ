@@ -19,6 +19,7 @@
 // JSON line per measurement.
 
 #include "core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "core/dataset_batcher.h"
 #include "core/sparse_feature_dataset.h"
 #include "core/sparse_feature_dataset_batcher.h"
@@ -130,10 +131,11 @@ int main(int argc, char** argv) {
         const auto table = MakeTable(rows, features, kClasses);
         auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "bench_training_data");
         owned = std::make_unique<cyxwiz::ArrowDatasetBatcher>(dataset, "label", batch, true, 1.0f, true);
-        owned->SetNormalization(0.1307f * 255.0f, 0.3081f * 255.0f);
     }
     cyxwiz::IBatcher& batcher = *owned;
-    batcher.SetOneHotEncoding(kClasses);
+    batcher.SetRoleTransform(sparse_nnz > 0 ? cyxwiz::test::OneHotTargets(kClasses)
+                                    : cyxwiz::test::Normalized(cyxwiz::test::OneHotTargets(kClasses),
+                                                               0.1307f * 255.0f, 0.3081f * 255.0f));
 
     cyxwiz::SequentialModel model;
     model.Add<cyxwiz::LinearModule>(static_cast<size_t>(features), 128);

@@ -6,6 +6,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace cyxwiz {
@@ -92,12 +93,14 @@ public:
                                    int checkpoint_step,
                                    const std::string& provenance);
 
-    void MarkCompleted();
+    void MarkCompleted(const std::string& reason = "completed_all_epochs");
     void MarkEarlyStopped(const std::string& reason);
     void MarkCancelled();
     void MarkFailed(const std::string& reason);
 
     static std::optional<CrashRunSummary> LoadLastRun();
+    // A new training run's id: "train-<milliseconds since the epoch>".
+    static std::string NewTrainingRunId();
     static const char* StageName(TrainingTraceStage stage);
 
 private:
@@ -113,6 +116,13 @@ private:
     void WriteRoutineLocked();
     static constexpr std::chrono::milliseconds kRoutineWriteInterval{200};
     std::chrono::steady_clock::time_point last_write_{};
+    // The latest stage mark, kept raw (TOFIX242 2.2b, TRN-07): its time and
+    // thread are formatted when the file is written or a later event lands,
+    // not on every batch.
+    void ApplyStageMarkLocked();
+    const char* marked_stage_ = nullptr;
+    std::chrono::system_clock::time_point marked_at_{};
+    std::thread::id marked_thread_{};
     static std::string DomainName(PreprocessingDomain domain);
     static std::string BackendName();
 

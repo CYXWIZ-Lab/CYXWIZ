@@ -4,7 +4,8 @@
 // writes a node's Python source, checks its gradients and creates the bundle
 // in the open project's nodes folder, approved as the user's, so the node is
 // in the Nodes panel at once. The kind (Activation, Layer, Loss) fixes the
-// pins; the user writes the method bodies. The form and the source it writes
+// pins; the user writes the method bodies. A Reward term has no pins: it is
+// picked on a Rewards node. The form and the source it writes
 // are core/python_node_maker; the Python calls are gui/python_node_calls,
 // shared with Script Editor > Create node from script.
 
@@ -33,6 +34,9 @@ public:
 
     // Shows the window in front.
     void Open();
+    // The same, set to this kind: the form starts over when it has another
+    // (after a question when it holds changes not created yet).
+    void Open(node_maker::Kind kind);
 
     void SetScriptingEngine(std::shared_ptr<scripting::ScriptingEngine> engine) { engine_ = std::move(engine); }
     // Opens a file in the Script Editor (Open in Script Editor, a source not

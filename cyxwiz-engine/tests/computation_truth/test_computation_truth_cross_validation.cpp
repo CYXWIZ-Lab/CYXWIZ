@@ -72,9 +72,15 @@ bool WritePenguins(const nlohmann::json& fixture, const fs::path& path) {
     return out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1000).ok() && (*out)->Close().ok();
 }
 
+// How the graph splits: no Data Split (the default 80 / 10 / 10 shares, so a
+// 10% test share), a Data Split with no test share (every row goes to the
+// folds, as the oracle's folds name every row), or 70 / 10 / 20.
+enum class Split { None, NoTest, Test20 };
+
 // Data Input -> [Split] -> Loader -> Dense 16 -> ReLU -> Dense 3 -> cross
 // entropy -> Adam -> Output, as the oracle's graph.
-nlohmann::json PenguinsGraph(bool with_split, int epochs) {
+nlohmann::json PenguinsGraph(Split split, int epochs) {
+    const bool with_split = split != Split::None;
     using gui::NodeType;
     nlohmann::json nodes = nlohmann::json::array();
     const auto add = [&nodes](int id, NodeType type, const char* name, nlohmann::json parameters) {
@@ -82,8 +88,12 @@ nlohmann::json PenguinsGraph(bool with_split, int epochs) {
     };
     add(1, NodeType::DataInput, "Penguins",
         {{"dataset_name", "penguins"}, {"file_category", "tabular"}, {"file_type", "parquet"}, {"label_column", "species"}});
-    add(2, NodeType::DataSplit, "Split",
-        {{"seed", "42"}, {"stratified", "true"}, {"train_ratio", "0.7"}, {"val_ratio", "0.1"}, {"test_ratio", "0.2"}});
+    if (split == Split::NoTest)
+        add(2, NodeType::DataSplit, "Split",
+            {{"seed", "42"}, {"stratified", "true"}, {"train_ratio", "0.9"}, {"val_ratio", "0.1"}, {"test_ratio", "0"}});
+    else
+        add(2, NodeType::DataSplit, "Split",
+            {{"seed", "42"}, {"stratified", "true"}, {"train_ratio", "0.7"}, {"val_ratio", "0.1"}, {"test_ratio", "0.2"}});
     add(3, NodeType::DataLoader, "Loader",
         {{"batch_size", "32"}, {"epochs", std::to_string(epochs)}, {"shuffle", "true"}, {"seed", "11"}, {"model_seed", "7"}});
     add(4, NodeType::Dense, "Dense 16", {{"units", "16"}});
@@ -122,10 +132,10 @@ struct Prepared {
     std::string error;
 };
 
-Prepared Prepare(const fs::path& parquet, bool with_split, int epochs) {
+Prepared Prepare(const fs::path& parquet, Split split, int epochs) {
     Prepared p;
     cyxwiz::GraphTrainingJobRequest request;
-    request.graph_json = PenguinsGraph(with_split, epochs).dump();
+    request.graph_json = PenguinsGraph(split, epochs).dump();
     request.dataset_files["penguins"] = parquet.string();
     const auto refused = cyxwiz::PrepareGraphJob(request, p.job);
     if (!refused.error.empty()) {
@@ -164,7 +174,7 @@ int main() {
 
     std::cout << "cross-validation on the oracle's folds\n";
     {
-        const Prepared p = Prepare(parquet, false, epochs);
+        const Prepared p = Prepare(parquet, Split::NoTest, epochs);
         Check(p.error.empty() && p.table, "graph prepared" + (p.error.empty() ? "" : ": " + p.error));
         if (p.table) {
             cyxwiz::CrossValidationSettings settings;
@@ -181,7 +191,7 @@ int main() {
             Check(highest_epoch == epochs && last_epoch == epochs,
                   "progress counts epochs 1.." + std::to_string(epochs) + " (highest " + std::to_string(highest_epoch) + ")");
             Check(r.rows == static_cast<int64_t>(folds.size()) && r.test_rows_left_out == 0 && !r.regression,
-                  "every row used, none held out (no Split)");
+                  "every row used, none held out (a Split with no test share)");
             for (size_t k = 0; k < r.runs.size() && k < 5; ++k) {
                 const auto& want = fixture.at("folds").at(k);
                 const auto& run = r.runs[k];
@@ -203,7 +213,7 @@ int main() {
 
     std::cout << "learning curve on the oracle's folds\n";
     {
-        const Prepared p = Prepare(parquet, false, epochs);
+        const Prepared p = Prepare(parquet, Split::NoTest, epochs);
         if (p.table) {
             cyxwiz::CrossValidationSettings settings;
             settings.folds = 5;
@@ -232,9 +242,26 @@ int main() {
         }
     }
 
+    std::cout << "without a Data Split, the default test share is left out\n";
+    {
+        const Prepared p = Prepare(parquet, Split::None, 2);
+        Check(p.error.empty() && p.table, "graph without a Split prepared" + (p.error.empty() ? "" : ": " + p.error));
+        if (p.table) {
+            cyxwiz::CrossValidationSettings settings;
+            settings.folds = 4;
+            settings.seed = 3;
+            const auto r = cyxwiz::RunCrossValidation(p.job.config, p.table, "species", 2, batch, settings);
+            const int64_t n = static_cast<int64_t>(folds.size());
+            Check(r.ok, "trained" + (r.error.empty() ? "" : ": " + r.error));
+            Check(r.test_rows_left_out > 0 && std::abs(static_cast<double>(r.test_rows_left_out) - 0.1 * static_cast<double>(n)) <= 2.0 &&
+                      r.rows + r.test_rows_left_out == n,
+                  "the default 10% test rows are left out: " + std::to_string(r.test_rows_left_out) + " of " + std::to_string(n));
+        }
+    }
+
     std::cout << "the runner's own folds, with the graph's test split\n";
     {
-        const Prepared p = Prepare(parquet, true, 2);
+        const Prepared p = Prepare(parquet, Split::Test20, 2);
         Check(p.error.empty() && p.table, "graph with a Split prepared" + (p.error.empty() ? "" : ": " + p.error));
         if (p.table) {
             cyxwiz::CrossValidationSettings settings;

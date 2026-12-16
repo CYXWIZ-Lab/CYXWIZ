@@ -1,14 +1,15 @@
 {
   "id": "audio_test_05_audio_augmentation",
-  "name": "Audio Test 5 — MelSpectrogram + AudioAugmentation",
-  "description": "Phase 2.1 audio test 5: Graph-driven audio augmentation on top of MelSpectrogram feature extraction. Adds an AudioAugmentation node with noise_level=0.05 to simulate microphone/environmental noise during training. The augmentation applies to the raw waveform BEFORE the spectrogram is computed, so the noise is imprinted into the actual mel features — real augmentation, not just tensor jitter. v1 uses hardcoded ranges: ±10% time stretch, ±2 semitone pitch shift (when enabled). Noise is additive Gaussian with user-configurable level. Expected logs: 'GraphCompiler: AudioAugmentation noise=0.05, time_stretch=false, pitch_shift=false' and 'AudioDatasetBatcher: graph augmentation enabled'. Bonus side-effect: silent files in the dataset (see Kaggle Binary_Drone_Audio's 1089 zero-filled wavs) are no longer rejected when noise augmentation is on — AddNoise makes them non-silent, so they pass the silent-file guard and contribute a small amount of signal.",
+  "name": "Audio features: Mel Spectrogram with Audio Augmentation",
+  "description": "Sound classes from a Mel Spectrogram and a dense network, with the training clips augmented. The Audio Augmentation node gives each Train clip, each with its own chance, a gain of -6 to 6 dB, Gaussian noise at 10 to 30 dB SNR, one frequency mask of up to 8 mel bands and one time mask of up to 10 frames; Validation and Test clips are read as they are. Gain and noise change the waveforms, so the features are computed on every batch on the training device; the masks are set to 0 after Normalize (the clip's mean). Point the Data Input at a folder of recordings with one folder per class (two classes here; change the last Dense and the Output for more), and set the sample rate and length to suit them. Set a probability to 0 to leave that step out.",
   "category": "Training Pipeline",
-  "tags": ["audio", "test", "phase2", "augmentation", "mel-spectrogram", "robustness", "training"],
+  "tags": ["audio", "augmentation", "mel-spectrogram", "specaugment", "training"],
   "parameters": [
     {"name": "batch_size", "type": "int", "default_value": "64", "description": "Training batch size", "min_value": "1", "max_value": "256"},
     {"name": "learning_rate", "type": "float", "default_value": "0.0005", "description": "Adam learning rate", "min_value": "0.0001", "max_value": "0.01"},
-    {"name": "epochs", "type": "int", "default_value": "10", "description": "Number of training epochs (augmentation benefits from more epochs)", "min_value": "1", "max_value": "200"},
-    {"name": "noise_level", "type": "float", "default_value": "0.05", "description": "Additive Gaussian noise amplitude (0 = off, 0.05 = subtle, 0.1 = aggressive)", "min_value": "0.0", "max_value": "0.5"}
+    {"name": "epochs", "type": "int", "default_value": "10", "description": "Number of training epochs (augmentation gains from more of them)", "min_value": "1", "max_value": "200"},
+    {"name": "noise_probability", "type": "float", "default_value": "0.5", "description": "The chance a Train clip gets noise (0 = never)", "min_value": "0", "max_value": "1"},
+    {"name": "snr_min_db", "type": "float", "default_value": "10", "description": "The lowest signal-to-noise ratio drawn, in dB (lower: louder noise)", "min_value": "-30", "max_value": "100"}
   ],
   "template": {
     "nodes": [
@@ -16,11 +17,11 @@
       {"id": "data_split", "type": "DataSplit", "name": "Train/Val Split", "pos": [250, 300], "params": {"train_ratio": "0.8", "val_ratio": "0.1", "test_ratio": "0.1"}},
       {"id": "data_loader", "type": "DataLoader", "name": "DataLoader", "pos": [500, 300], "params": {"batch_size": "$batch_size", "epochs": "$epochs", "shuffle": "true", "seed": "42"}},
 
-      {"id": "augment", "type": "AudioAugmentation", "name": "AudioAugmentation", "pos": [750, 300], "params": {"noise_level": "$noise_level", "time_stretch": "false", "pitch_shift": "false"}},
+      {"id": "augment", "type": "AudioAugmentation", "name": "Audio Augmentation", "pos": [750, 300], "params": {"gain_probability": "0.5", "gain_min_db": "-6", "gain_max_db": "6", "noise_probability": "$noise_probability", "snr_min_db": "$snr_min_db", "snr_max_db": "30", "freq_mask_probability": "0.5", "freq_masks": "1", "freq_mask_bins": "8", "time_mask_probability": "0.5", "time_masks": "1", "time_mask_frames": "10"}},
 
-      {"id": "mel_spec", "type": "MelSpectrogram", "name": "MelSpectrogram", "pos": [1000, 300], "params": {"n_fft": "512", "hop_length": "256", "n_mels": "64", "log_scale": "true"}},
+      {"id": "mel_spec", "type": "MelSpectrogram", "name": "MelSpectrogram", "pos": [1000, 300], "params": {"n_fft": "512", "hop_length": "256", "n_mels": "64", "power": "2", "scale": "db", "top_db": "80"}},
 
-      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1250, 300], "params": {"mean": "0.0", "std": "1.0"}},
+      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1250, 300], "params": {"statistics": "per_clip"}},
       {"id": "flatten", "type": "Flatten", "name": "Flatten", "pos": [1500, 300]},
 
       {"id": "fc1", "type": "Dense", "name": "Dense 512", "pos": [1750, 300], "params": {"units": "512"}},

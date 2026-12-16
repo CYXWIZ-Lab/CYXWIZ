@@ -84,6 +84,13 @@ Input: [batch_size, in_features] or [in_features] Output: [batch_size, out_featu
 
   Returns: Map of parameter name -> gradient tensor
 
+- `void SetGradients(Tensor weight_grad, Tensor bias_grad)`: Set the gradients a backward computed elsewhere (the fused kernels of a chain of Dense layers, FusedMlp::BackwardIntoLayers), as Backward leaves them: GetGradients reports them.
+
+  Parameters:
+
+  - `weight_grad`: [out_features, in_features]
+  - `bias_grad`: [out_features]; ignored without a bias
+
 - `void InitializeWeights()`: Initialize weights using Xavier/Glorot initialization.
 
 **Accessors**

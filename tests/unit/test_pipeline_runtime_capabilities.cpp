@@ -37,7 +37,8 @@ TEST_CASE("Training capability registry allows the CNN stack",
                                 NodeType::PixelShuffle, NodeType::GroupNorm,
                                 NodeType::InstanceNorm, NodeType::GlobalAvgPool, NodeType::Conv1D,
                                 NodeType::GlobalMaxPool, NodeType::AdaptiveAvgPool,
-                                NodeType::DepthwiseConv2D, NodeType::Conv3D}) {
+                                NodeType::DepthwiseConv2D, NodeType::Conv3D, NodeType::MaxPool1D,
+                                NodeType::AvgPool1D}) {
         CAPTURE(static_cast<int>(type));
         const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
         REQUIRE(support.mode == PipelineTrainingBackendSupportMode::Allowed);

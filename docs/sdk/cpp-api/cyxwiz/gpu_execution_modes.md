@@ -65,7 +65,7 @@ The ticket's initial operation families. Granularity follows the audit in a fami
 
   - FusedAttention: attention with a declared mask (MultiHeadAttention with a causal or no mask, a decoder block's self-attention); every other attention form and normalisation stay AttentionNormalization.
   - Convolution2d: Conv2D; Conv1D, Conv3D and pooling stay ConvolutionPooling.
-  - FusedMlp: a small Dense + activation chain run as whole-network kernels (the reinforcement learning networks); a graph's Dense layers stay DenseMatmul.
+  - FusedMlp: a small Dense + activation chain run as whole-network kernels (the reinforcement learning networks). A model graph's Dense layers are DenseMatmul, also where the same kernels run a chain of them (a sequential model's training on CUDA).
   - JointAdam: one Adam step over all of an update's tensors: plain Adam, in a reinforcement learning learner or a model graph, up to 32 tensors; every other optimizer step stays Optimizer.
   - PpoSample, PpoLoss, PpoGae: PPO's sampling, minibatch loss and advantages.
   - DeviceProbe: the provider interface's own check op, in no model. Appended: the values above keep their numbers.
@@ -98,7 +98,7 @@ How far an entry's promise goes.
 
 `struct cyxwiz::GpuReferenceRequest`
 
-The representative request an entry's path is promised for, and its floor: a provider that keeps a floor in code (the OpenCL provider declines a hidden size under 16, the oneAPI provider attention under 1,024 x 1,024 tokens) is promised from this shape up, so its entry's reference is at its floor or above (AttentionLong for the oneAPI provider); one that keeps a ceiling (the OpenCL provider's small networks above 5,000,000 rows x weights) is promised up to it, so the reference is under it (Mlp). Zero: not used by the family. The backend turns it into the provider requests the layers make (ReferenceProviderRequests, neural_provider_dispatch.h). recurrent batch x seq x input -> hidden, `layers` stacked fused attention batch x seq tokens, heads x head_dim convolution batch x height x width x input -> hidden, kernel fused MLP batch rows, input -> `layers` hidden layers of `hidden` (tanh) -> output joint Adam `tensors` tensors in one step PPO batch rows (GAE: copies) x `steps`, `output` actions device probe `elements` values
+The representative request an entry's path is promised for, and its floor: a provider that keeps a floor in code (the OpenCL provider declines a hidden size under 16, the oneAPI provider attention under 1,024 x 1,024 tokens) is promised from this shape up, so its entry's reference is at its floor or above (AttentionLong for the oneAPI provider); one that keeps a ceiling (the OpenCL provider's small networks above 5,000,000 rows x weights) is promised up to it, so the reference is under it (Mlp). Zero: not used by the family. The backend turns it into the provider requests the layers make (ReferenceProviderRequests, neural_provider_dispatch.h). recurrent batch x seq x input -> hidden, `layers` stacked fused attention batch x seq tokens, heads x head_dim convolution batch x height x width x input -> hidden, kernel fused MLP batch rows, input -> `layers` hidden layers of `hidden` (tanh) -> output dense chain the same with ReLU, forward kept and backward with the parameters' and the input's gradients, at batch rows joint Adam `tensors` tensors in one step PPO batch rows (GAE: copies) x `steps`, `output` actions device probe `elements` values
 
 - `unsigned batch = 0`
 - `unsigned seq = 0`
@@ -170,6 +170,7 @@ In `cyxwiz::compute_path_reference`:
 - `constexpr GpuReferenceRequest AttentionLong = {4, 1024, 0, 0, 0, 0, 8, 32, 0, 0, 0, 0, 0, 0}`: At the oneAPI provider's floor (1,024 x 1,024 scores): shorter attention stays on ArrayFire there.
 - `constexpr GpuReferenceRequest Convolution = {32, 0, 3, 16, 0, 0, 0, 0, 32, 32, 3, 0, 0, 0}`
 - `constexpr GpuReferenceRequest Mlp = {64, 0, 17, 64, 6, 2, 0, 0, 0, 0, 0, 0, 0, 0}`
+- `constexpr GpuReferenceRequest DenseChain = {128, 0, 64, 128, 10, 1, 0, 0, 0, 0, 0, 0, 0, 0}`: Under the supervised chains' ceiling (8,000,000 rows x weights): 128 x 9,472.
 - `constexpr GpuReferenceRequest Adam = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0}`
 - `constexpr GpuReferenceRequest PpoSample = {8, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0}`
 - `constexpr GpuReferenceRequest PpoLoss = {64, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0}`

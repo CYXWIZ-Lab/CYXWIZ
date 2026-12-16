@@ -8,7 +8,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <vector>
 
@@ -33,15 +32,6 @@ cyxwiz::protocol::DatasetFileChunk ErrorChunk(const cyxwiz::protocol::DatasetFil
     chunk.mutable_error()->set_code(code);
     chunk.mutable_error()->set_message(message);
     return chunk;
-}
-
-// Dataset names become file names: keep only path-safe characters.
-std::string SafeName(const std::string& text) {
-    std::string safe;
-    for (const char c : text) {
-        safe.push_back((std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') ? c : '_');
-    }
-    return safe.empty() ? std::string("_") : safe;
 }
 
 }  // namespace
@@ -107,9 +97,14 @@ bool DatasetFileServer::Prepare(Job& job, const std::string& dataset_name, Prepa
     }
     PreparedFile prepared;
     if (auto arrow = cyxwiz::GraphArrowDataset(dataset_name)) {
+        // Hash the exact registry name: replacing punctuation or preserving case
+        // in a filename can alias distinct datasets on the host filesystem.
+        cyxwiz::Sha256Hasher name_hasher;
+        std::string name_digest;
+        if (!name_hasher.Update(dataset_name, error) || !name_hasher.Finish(name_digest, error)) return false;
         std::error_code ec;
         fs::create_directories(job.cache_dir, ec);
-        prepared.path = job.cache_dir / (SafeName(dataset_name) + ".arrow");
+        prepared.path = job.cache_dir / (name_digest + ".arrow");
         prepared.format = "arrow_ipc";
         prepared.exported = true;
         if (!arrow->ExportFeather(prepared.path.string())) {
@@ -143,27 +138,28 @@ bool DatasetFileServer::Prepare(Job& job, const std::string& dataset_name, Prepa
 bool DatasetFileServer::HandleRequest(const cyxwiz::protocol::DatasetFileRequest& request, const SendChunk& send,
                                       size_t chunk_bytes) {
     PreparedFile file;
+    int error_code = 0;
+    std::string error;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = jobs_.find(request.job_id());
         if (it == jobs_.end()) {
-            return send(ErrorChunk(request, 1001, "no datasets registered for job " + request.job_id()));
+            error_code = 1001;
+            error = "no datasets registered for job " + request.job_id();
+        } else if (it->second.kept_private.count(request.dataset_name()) > 0) {
+            error_code = 1002;
+            error = "dataset '" + request.dataset_name() + "' is the job's Test input and stays on the Engine";
+        } else if (it->second.ship.count(request.dataset_name()) == 0) {
+            error_code = 1003;
+            error = "dataset '" + request.dataset_name() + "' is not an input of the job's graph";
+        } else if (!Prepare(it->second, request.dataset_name(), file, error)) {
+            error_code = 1004;
         }
-        Job& job = it->second;
-        if (job.kept_private.count(request.dataset_name()) > 0) {
-            return send(ErrorChunk(request, 1002,
-                                   "dataset '" + request.dataset_name() + "' is the job's Test input and stays "
-                                   "on the Engine"));
-        }
-        if (job.ship.count(request.dataset_name()) == 0) {
-            return send(ErrorChunk(request, 1003,
-                                   "dataset '" + request.dataset_name() + "' is not an input of the job's graph"));
-        }
-        std::string error;
-        if (!Prepare(job, request.dataset_name(), file, error)) {
-            spdlog::error("DatasetFileServer: {}", error);
-            return send(ErrorChunk(request, 1004, error));
-        }
+    }
+    // A sender can query or unregister the job while handling the error.
+    if (error_code != 0) {
+        if (error_code == 1004) spdlog::error("DatasetFileServer: {}", error);
+        return send(ErrorChunk(request, error_code, error));
     }
     const auto offset = static_cast<std::uintmax_t>(std::max<int64_t>(0, request.offset()));
     if (offset > file.size) {

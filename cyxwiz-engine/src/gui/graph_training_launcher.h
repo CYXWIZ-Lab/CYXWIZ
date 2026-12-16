@@ -58,10 +58,11 @@ struct GraphMaterializationPreflightResult {
     cyxwiz::PipelineOperatorProgress evidence;
 };
 
+// The dataset to train on and its label column are in the configuration
+// (`config.dataset_name`, `config.dataset_roles.train.label_column`): the
+// launcher writes both before it dispatches.
 using GraphTrainingDispatch = std::function<bool(
     cyxwiz::TrainingConfiguration config,
-    const std::string& dataset_name,
-    const std::string& label_column,
     int epochs,
     int batch_size,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,

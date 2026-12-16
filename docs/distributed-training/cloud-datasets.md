@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-14
 related:
   - data-shipping.md
   - run-a-remote-job.md
@@ -49,7 +49,9 @@ Data Input at the file.
 4. In **Dataset**, pick one of your datasets or one shared with you (with
    its trust word, file count and size). **Refresh** after an upload.
 5. In **File in the dataset**, pick the file. Files that are not Arrow IPC
-   or Parquet are greyed with "not for remote training".
+   or Parquet are greyed with "not for remote training". If the file list
+   fails to load, choose **Refresh** to retry. You can also select another
+   dataset. The file error belongs to the previous selection.
 6. Read **Detected** ("Parquet table, 149.6 MB, file 2f1c7f8e in dataset
    3b9d2c1e") and what happens with it.
 7. Click **Apply**. The node keeps the choice ("Source saved: CyxCloud file
@@ -67,6 +69,10 @@ Right-click a dataset and choose **Use for Training**. A Data Input appears
 on the canvas on the dataset's largest Arrow IPC or Parquet file, with its
 dialog open so you can pick another file. A dataset without such a file
 says so on the browser's error line.
+
+After you confirm **Delete** for a dataset you own, the browser refreshes
+the list automatically. If deletion fails, the loading state ends and the
+browser shows the error; you can retry after resolving it.
 
 ## Train on a node
 

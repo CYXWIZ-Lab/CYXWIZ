@@ -78,19 +78,33 @@ int main(int argc,char** argv) {
         Reject([&]{CyxModelArchive::Read(path,tiny);},"payload budget ignored");
         tiny={}; tiny.entries=1;
         Reject([&]{CyxModelArchive::Read(path,tiny);},"entry budget ignored");
-        // Independent malformed archive fixture exercises reader path validation.
-        auto raw_archive = [&](const std::string& name) {
+        // Recreate the original v3 layout and contiguous digest input independently.
+        auto raw_archive = [](const std::string& name, const std::string& data = "x") {
             std::vector<uint8_t> bytes;
             auto integer=[&](uint64_t value,size_t count) {
                 for(size_t i=0;i<count;++i) bytes.push_back(static_cast<uint8_t>(value>>(8*i)));
             };
             integer(0x43595857,4); integer(3,4); integer(0,4); integer(1,4);
-            integer(name.size(),4); integer(1,8);
-            const auto hash=Utilities::HashText(name+std::string(1,'\0')+"x","sha256").sha256_hash;
-            bytes.insert(bytes.end(),hash.begin(),hash.end());
-            bytes.insert(bytes.end(),name.begin(),name.end()); bytes.push_back('x');
+            integer(name.size(),4); integer(data.size(),8);
+            const auto hash=Utilities::HashText(name+std::string(1,'\0')+data,"sha256");
+            Check(hash.success && hash.sha256_hash.size()==64,"reference SHA-256 failed");
+            bytes.insert(bytes.end(),hash.sha256_hash.begin(),hash.sha256_hash.end());
+            bytes.insert(bytes.end(),name.begin(),name.end());
+            bytes.insert(bytes.end(),data.begin(),data.end());
             return bytes;
         };
+        const auto parity = root/"parity.cyxmodel";
+        const std::string utf8_name = "sub/\xc3\xa9.bin";
+        for (size_t length : {0, 1, 44, 45, 52, 53, 54, 65537}) {
+            std::string data(length, '\0');
+            for (size_t i = 0; i < length; ++i) data[i] = static_cast<char>(i % 256);
+            const auto reference = raw_archive(utf8_name, data);
+            const CyxModelAssets expected = {{utf8_name, std::vector<uint8_t>(data.begin(), data.end())}};
+            Put(parity, reference);
+            Check(CyxModelArchive::Read(parity) == expected,"read original v3 digest");
+            CyxModelArchive::WriteBinary(parity, expected);
+            Check(Bytes(parity) == reference,"v3 archive bytes changed");
+        }
         Put(bad,raw_archive("../escape"));
         Reject([&]{CyxModelArchive::Read(bad);},"reader accepted traversal with valid digest");
         Put(bad,raw_archive(std::string(1,static_cast<char>(255))));
@@ -123,12 +137,23 @@ int main(int argc,char** argv) {
         std::string graph;
         Check(format.Extract(typed.string(),manifest,graph,config,nullptr,loaded,loaded_shapes,nullptr,{},&loaded_dtypes),format.GetLastError());
         Check(weights==loaded && shapes==loaded_shapes && dtypes==loaded_dtypes,"mixed dtype roundtrip");
+        const auto inventory = CyxModelArchive::Read(typed);
+        const auto metadata = nlohmann::json::parse(inventory.at("weights/manifest.json"));
+        size_t serialized_bytes = 0;
+        for (const auto& [name, data] : weights) {
+            // Each rank-one value has a rank, one dimension and a dtype.
+            const auto size = inventory.at("weights/" + name + ".bin").size();
+            Check(size == data.size() + 16, "rank-one serialized size mismatch");
+            serialized_bytes += size;
+        }
+        Check(metadata.at("total_bytes") == serialized_bytes &&
+              metadata.at("total_tensors") == weights.size(), "serialized weight totals");
         const auto before_compress=Bytes(typed);
         options.compress=true;
         Check(!format.Create(typed.string(),manifest,graph,config,nullptr,weights,shapes,nullptr,options,&dtypes),"unimplemented compression must reject");
         Check(Bytes(typed)==before_compress,"failed compression changed existing model");
         const auto folder=root/"source.cyxmodel";
-        CyxModelArchive::WriteDirectory(folder,CyxModelArchive::Read(typed));
+        CyxModelArchive::WriteDirectory(folder,inventory);
         Check(!ModelConverter::DirectoryToBinary(folder.string(),(root/"cancelled").string(),
             [](int,int,const std::string&){throw std::runtime_error("cancelled before publication");}),
             "cancelled conversion should fail");

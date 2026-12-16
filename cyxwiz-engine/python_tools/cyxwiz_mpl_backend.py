@@ -1,4 +1,4 @@
-"""matplotlib backend of the Engine (TOFIX134 P5.2): Agg drawing, and show()
+"""matplotlib backend of the Engine: Agg drawing, and show()
 sends every open figure to the Engine through cyxwiz_capture, then closes
 them. Selected by cyxwiz_capture.install (MPLBACKEND)."""
 

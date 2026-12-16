@@ -57,12 +57,15 @@ On Linux, `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and
 | `python/pycache/` | Caches | An installed Engine's compiled Python bytecode: of its own Python and of every Python it starts (the Python check, new environments, a project's environment, pip) |
 | `cloud/` | Caches | Cached CyxCloud dataset files |
 | `no-project/` | Caches | What a run writes when no project is open: `artifacts/`, `checkpoints/`, `prepared/` (prepared data) |
+| `cyxwiz/audio/` | The temporary folder | Audio recordings checked and prepared with their features when no project is open (a project keeps them in its `cache/audio`) |
 | `cyxwiz/exports/` | The temporary folder | Files an export node writes when no project is open (`no-project/exports/` in Caches if there is no temporary folder) |
+| `cyxwiz/query_sessions/<pid>/` | The temporary folder | Table copies used by the session query service. Startup removes stale or invalid process-ID folders and preserves folders belonging to live processes. IDs must be positive and fit the platform's process-ID range |
 | `.cyxwiz/menagerie/`, `.cyxwiz/imported/` | Your home folder (`%USERPROFILE%` on Windows) | The MuJoCo add-on: downloaded Menagerie models and models imported from a URL |
 
 With a project open, runs write into the project folder (`artifacts/`,
-`checkpoints/`, the prepared-data cache). The project's own caches are
-described in [Disk caches](../concepts/disk-caches.md).
+`checkpoints/`, the prepared-data cache, and the prepared audio sets in
+`cache/audio`). The project's own caches are described in
+[Disk caches](../concepts/disk-caches.md).
 
 On Linux the per-user installation folder (`~/.local/share/cyxwiz`) is never
 used for your files: uninstalling removes it.
@@ -75,6 +78,51 @@ moves them into `~/.cyxwiz` once, at start, and says so in its log. If
 deleted, an older recent projects list is left where it is. An older file
 that is a link is not followed: it stays, and the log says so. Only the first
 running Engine moves files.
+
+## Checkpoints
+
+A run's checkpoints are folders in its run folder, `checkpoints/<run>/`: its
+best (`best-0003`, the epoch it holds; a newer best replaces it) and its
+resume checkpoints (`resume-0004-0000000`: continue at epoch 4, batch 0).
+A run stopped with a checkpoint inside an epoch keeps the batches it trained
+(`resume-0004-0000120`: continue epoch 4 after its batch 120), for every kind
+of data: tables in memory or on disk, text, series, images, audio, sparse
+features and token windows. The resumed run reads past those batches (images
+and audio are loaded again, so their random augmentation draws what it drew)
+and goes on with the epoch's running loss and metrics where they were. A stop
+after an epoch's last batch, while the epoch is being validated, keeps the
+whole epoch; the resumed run validates it and continues.
+A run continued from a checkpoint that is not the folder's newest renames the
+later resume checkpoints, and the bests after it that it does not name, to
+`older-<name>` before it trains (they stay on disk and are no longer listed);
+the Server Node does the same with a checkpoint that cannot continue its
+job. A folder without `manifest.json` (a save cut short) is never read, and
+the next save at that position replaces it.
+Both have the same layout, and a resume checkpoint names the run's best, so a
+continued run ends on the best of the whole run. A checkpoint holds
+everything the run needs to continue exactly:
+
+| File | What it is |
+| --- | --- |
+| `manifest.json` | The checkpoint's kind (`best` or `resume`), run, Engine and ArrayFire versions, the graph's, data's and Data Split's fingerprints, and every file below with its size and SHA-256. It is written last, so a checkpoint is complete or absent, and never changed |
+| `model/parameters.bin` | The model's weights, BatchNorm's running statistics too |
+| `optimizer/state.bin` | The optimizer's whole state (Adam's moments, the step counts) |
+| `scheduler.json` | The learning rate schedule's state (a run with a schedule) |
+| `runtime.json` | The plan (epochs, batch size, gradient accumulation, device, the optimizer and the loss with their settings, a schedule laid over the epochs), where the run is (epoch, batch, optimizer step), the seeds, early stopping, the run's best checkpoint so far and the metric histories; `compute_path` (when recorded): the run's compute path record when the checkpoint was saved, its policy, requested device and, per operation family, the expected, planned and ran paths |
+| `preparation.json` | How the run read its data: the classes and their numbering, the class weights, the target transform and Normalize, the Data Split; for recordings, their sample rate and length and the feature node's settings |
+| `tokenizer/` | Text runs: the tokenizer the model was trained with |
+| `graph.cyxgraph`, `datasets.json` | The graph and the data files the run trained on (each file's path, size and modification time; for a folder of recordings or images, a fingerprint of its files) |
+| `decision.json` | The threshold or calibration kept with the model (Results > Test); the one file that changes after training |
+
+The random draws are not stored: every epoch and batch draws from the run's
+seeds, so the seeds are enough. A file that changed after the checkpoint was
+written (its SHA-256 differs) stops the checkpoint from opening.
+
+A checkpoint written by an older Engine (a `best` folder with a
+`metadata.json`) opens read only: for testing and as a start point. A resume
+checkpoint written by an older Engine cannot continue a run exactly:
+resuming from it is refused with the reason. A server node that finds one in a job's folder starts the
+job fresh and keeps the folder as `older-<name>`.
 
 ## An installed Engine
 

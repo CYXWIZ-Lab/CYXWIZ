@@ -209,7 +209,8 @@ public:
     // Batch Streaming
     // ========================================================================
 
-    // Start streaming batches (non-blocking)
+    // Start streaming batches (non-blocking). Explicit cancellation suppresses
+    // both the success callback and the RPC error callback.
     bool StartStreaming(const std::string& dataset_id,
                         int32_t batch_size,
                         BatchCallback on_batch,
@@ -222,7 +223,8 @@ public:
                         int64_t seed = 0,
                         const std::string& access_token = "");
 
-    // Stop streaming
+    // A worker callback can request cancellation. The owner joins on stop,
+    // restart or disconnect and must retain the client until then.
     void StopStreaming();
 
     // Check if streaming is active
@@ -241,6 +243,7 @@ public:
     std::string GetLastError() const { return last_error_; }
 
 private:
+    friend struct NetworkWorkerTestAccess;
     // Helper to add auth metadata
     void AddAuthMetadata(grpc::ClientContext& context);
 
@@ -276,7 +279,7 @@ private:
     std::atomic<bool> should_stop_{false};
     std::atomic<uint64_t> current_batch_{0};
     std::atomic<uint64_t> total_batches_{0};
-    std::unique_ptr<std::thread> streaming_thread_;
+    std::thread streaming_thread_;
     std::unique_ptr<grpc::ClientContext> stream_context_;
 };
 

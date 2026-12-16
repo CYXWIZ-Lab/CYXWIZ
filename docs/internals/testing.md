@@ -227,6 +227,7 @@ end, the resolved back end, the physical device and any fallback reason.
 | `scripts/checks/check_random_sources.py` | ctest `random_sources_check` | `std::shuffle`, `std::*_distribution` and non-Philox ArrayFire engines, which differ between compilers or devices |
 | `scripts/checks/check_test_device_switch.py` | ctest `test_device_switch_check` | A folder with tests that does not add the test device switch, a test that runs another program directly, a test that reads `CYXWIZ_TEST_ARRAYFIRE_BACKEND` or sets the GPU-hiding variables itself, and a C++ switch, Python switch and ctest rules that hide different stacks |
 | `scripts/checks/check_icon_headers.py` | ctest `icon_headers_check` | An icon macro that does not draw the glyph its comment names |
+| `scripts/checks/check_no_fftw.py` | ctest `no_fftw_link_check` | `cyxwiz-backend` or the Engine loading FFTW (GPL) or importing an FFTW function; the Fourier transforms run on ArrayFire. Skipped without `dumpbin`, `objdump`/`nm` or `otool`/`nm` |
 | `scripts/checks/check_oracle_coverage.py`, `check_oracle_fixtures.py` | ctest `oracle_coverage`, `oracle_fixture_manifest` | A public component with no oracle row; a fixture changed by hand |
 | `scripts/compiler_warnings/report.py` | CI | New compiler warnings against `baseline.json` |
 | `scripts/check_private_details.py` | by hand before a push | Private details (addresses, machine names) from a local pattern list |

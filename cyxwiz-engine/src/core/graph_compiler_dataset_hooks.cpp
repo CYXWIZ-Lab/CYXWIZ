@@ -92,6 +92,12 @@ std::optional<ImageSplitCounts> GraphImageSplit(const std::string& name, const S
     return catalog.image_split(name, split, excluded);
 }
 
+std::optional<GraphAudioClips> GraphAudioClipsOf(const std::string& name) {
+    const auto& catalog = Catalog();
+    if (name.empty() || !catalog.audio_clips) return std::nullopt;
+    return catalog.audio_clips(name);
+}
+
 std::optional<std::string> GraphDatasetSourcePath(const std::string& name) {
     const auto& catalog = Catalog();
     if (name.empty() || !catalog.source_path) return std::nullopt;

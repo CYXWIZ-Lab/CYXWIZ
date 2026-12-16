@@ -17,7 +17,7 @@ related:
 
 Linear projection over the final input dimension.
 
-Maps input features to a configurable output width. Add a separate activation node when nonlinear behavior is required. In training on a CUDA GPU with the NVIDIA provider, Dense layers that follow each other (with the activation after each) run as one fused call; Compile says which do and why the others do not.
+Maps input features to a configurable output width. Add a separate activation node when nonlinear behavior is required. In training on a CUDA GPU with the NVIDIA provider, Dense layers that follow each other (with the activation after each) run as one fused call, up to the size the fused kernels are faster for (Verify measures it on your GPU); Compile says which do and why the others do not.
 
 | | |
 | --- | --- |
@@ -87,10 +87,19 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/cats_dogs_classifier_v2.cyxgraph`: Cats vs Dogs Image Classifier v2
 - `examples/cyxgraph/mnist_classifier.cyxgraph`: MNIST Digit Classifier
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
-- `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio Test 5 — MelSpectrogram + AudioAugmentation
-- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio Test 3 — MFCC node override
-- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio Test 4 — Raw Spectrogram node override
+- `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio features: Mel Spectrogram with Audio Augmentation
+- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
+- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
+- `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
+- `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
+- `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
+- `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)
 - `examples/cyxgraph/task51_bert_encoder_contracts/bert_sequence_classifier_contract.cyxgraph`: Task 51 BERT Sequence Classifier Contract
 - `examples/data/codefeedback_demo_smoke/codefeedback_lang_classifier_multi.cyxgraph`: CodeFeedback Lang Classifier - Multi-Class Text Demo
@@ -115,10 +124,11 @@ Flatten -> Dense -> ReLU -> Dense -> Tanh -> Dropout -> Dense -> Softmax
   layer (Dropout, a normalisation, Softmax, Mish, ...) ends the chain.
 - The provider takes inputs up to 1,024 wide and layers up to 512 wide. A
   wider layer runs on ArrayFire, with the provider's reason.
-- A chain stops before one call would pass 8,000,000 rows x weights (the
-  batch's rows times the sum of inputs x units over its Dense layers):
-  past it the fused kernels' lead fades, and on a GTX 1050 Ti ArrayFire was
-  as fast at 13,000,000 and twice as fast at 17,000,000. A single Dense
+- A chain stops before one call would pass the size the fused kernels are
+  faster for on your GPU (the batch's rows times the sum of inputs x units
+  over its Dense layers). Verify measures it; until it has, the figure is
+  8,000,000, from a GTX 1050 Ti, where ArrayFire was as fast at 13,000,000
+  and twice as fast at 17,000,000 per call. A single Dense
   layer above it runs on ArrayFire with the reason
   `dense_chain_above_ceiling`.
 - Validation, testing and inference run the layers one by one, and so do the

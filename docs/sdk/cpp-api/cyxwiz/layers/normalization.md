@@ -75,3 +75,19 @@ RMSNorm (Zhang and Sennrich, arXiv:1910.07467): y = x / sqrt(mean(x^2) + eps) \*
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+
+## SequenceBatchNormLayer
+
+`class cyxwiz::SequenceBatchNormLayer : public cyxwiz::Layer`
+
+torch.nn.BatchNorm1d on a time-first [L, C, N] batch (the Conv1D section's layout; torch's [N, C, L]): one mean and variance per channel over every row's steps. With lengths (SetSequenceLengths, for the next Forward and its Backward) only each row's own steps 0 .. lengths[b] - 1 count: the padding is left out of the sums and of the count R (the real steps of all rows), it is selected out (never multiplied, so NaN or Inf there change nothing), its output is 0 and no gradient flows to it. That is torch's BatchNorm1d on the [R, C] real steps of the batch put together; without lengths every step is real (R = L N) and it is torch's BatchNorm1d on [N, C, L].
+
+Training normalises with the batch's biased variance and updates the running statistics with momentum, the variance unbiased by R / (R - 1) as torch does; evaluation uses the running statistics. A row with no real step adds nothing. A batch with one real step in all (R = 1), where torch raises, follows the other Batch Norm layers here: variance 0, so the output is beta, the running variance takes 0 with the factor 1, and the input gradient is 0. A batch with none (R = 0) gives 0 and leaves the running statistics as they are. The statistics are kept in float64 where the device has it.
+
+- `SequenceBatchNormLayer(int num_features, float eps = 1e-5f, float momentum = 0.1f)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>& params) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.

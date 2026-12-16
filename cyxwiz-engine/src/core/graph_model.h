@@ -49,7 +49,7 @@ enum class NodeCategory {
     DataPipeline,     // DataLoader, DataSplit, image and text steps
     TextProcessing,   // Tokenizer, Vocabulary, Padding
     TimeSeries,       // Window, Features, Split
-    Audio,            // AudioInput, Spectrogram, MFCC
+    Audio,            // Spectrogram, MelSpectrogram, MFCC
     JsonXml,          // JSON Path, XML Reader (nodes can't run yet)
 
     // Specialized
@@ -286,11 +286,12 @@ enum class NodeType {
     Differencing,       // Subtract lagged values to remove trend/seasonality
 
     // ===== Audio Processing Nodes =====
-    AudioInput,         // Load audio dataset
+    AudioInput,         // Retired (Data Input loads audio): the slot stays so later ids do
+                        // not move; a saved graph with one fails to load.
     Spectrogram,        // Compute spectrogram from waveform
     MelSpectrogram,     // Compute mel-spectrogram
     MFCC,               // Extract MFCC features
-    AudioAugmentation,  // Time stretch, pitch shift, noise
+    AudioAugmentation,  // Training gain, noise at an SNR, frequency and time masks
 
     // ===== Retired RL nodes (TOFIX195 S4.3) =====
     // Environment, Policy Head, Value Head and PPO (appended below) replaced
@@ -331,7 +332,8 @@ enum class NodeType {
     FeatherFile,        // Apache Arrow Feather format
     ArrowIPCFile,       // Arrow IPC binary format
     NumPyFile,          // NumPy .npy/.npz files
-    AudioFolderDataset, // Audio files with class folders
+    AudioFolderDataset, // Retired (Data Input loads a folder of recordings): the slot stays;
+                        // a saved graph with one fails to load.
     TimeSeriesCSV,      // Time series CSV with windowing
     TextCorpusDataset,  // Text corpus for NLP
 
@@ -686,9 +688,38 @@ enum class NodeType {
     // ===== Appended Cyx blocks (TOFIX124) =====
     CyxTransformerDecoder,  // TransformerDecoder whose block can run `repeat` times with one set of weights
 
+    // A task put together in the graph: each of the five nodes below holds a list
+    // of terms and feeds one of the Environment node's task pins. What a term
+    // means is the plugin's (ITaskProvider); the Engine keeps the terms and hands
+    // them over.
+
+    // ===== Appended task nodes (TOFIX257 part B) =====
+    TaskObservations,   // what the policy observes
+    TaskRewards,        // what a step's reward is the sum of
+    TaskEnds,           // what ends an episode
+    TaskStart,          // how an episode starts
+    TaskActions,        // how the policy's actions reach the motors
+
+    // ===== Appended 1-D pools (TOFIX251 251.10b) =====
+    MaxPool1D,          // torch MaxPool1d inside a Conv1D section
+    AvgPool1D,          // torch AvgPool1d inside a Conv1D section
+
     // Special sentinel value
     Unknown
 };
+
+// The task nodes, in the order of the Environment node's task pins (and of
+// the task document's groups); -1: not a task node.
+inline int TaskNodeGroup(NodeType type) {
+    switch (type) {
+    case NodeType::TaskObservations: return 0;
+    case NodeType::TaskRewards: return 1;
+    case NodeType::TaskEnds: return 2;
+    case NodeType::TaskStart: return 3;
+    case NodeType::TaskActions: return 4;
+    default: return -1;
+    }
+}
 
 // The decoder-only transformer block nodes: Transformer Decoder and Cyx
 // Transformer Decoder (the same block plus repeat and step_signal, TOFIX124).
@@ -704,7 +735,8 @@ enum class PinType {
     Loss,        // Loss value
     Optimizer,   // Optimizer state
     Dataset,     // Dataset handle reference
-    Environment  // Environment copies (RL Environment -> PPO)
+    Environment, // Environment copies (RL Environment -> PPO)
+    Task         // A task node's terms (Observations, Rewards ... -> RL Environment)
     // Note: Shape is metadata (node parameter), not a data flow type
 };
 
@@ -723,16 +755,17 @@ inline const char* PinTypeName(PinType type) {
     case PinType::Optimizer: return "Optimizer";
     case PinType::Dataset: return "Dataset";
     case PinType::Environment: return "Environment";
+    case PinType::Task: return "Task terms";
     }
     return "Unknown";
 }
 
 // Node pin structure
 struct NodePin {
-    int id;
-    PinType type;
-    std::string name;
-    bool is_input;  // true = input pin, false = output pin
+    int id = 0;
+    PinType type = PinType::Tensor;
+    std::string name{};
+    bool is_input = false;  // true = input pin, false = output pin
 
     // Hover tooltip text — what does this pin carry, where does it
     // come from, what should connect to it. Empty string = no extra

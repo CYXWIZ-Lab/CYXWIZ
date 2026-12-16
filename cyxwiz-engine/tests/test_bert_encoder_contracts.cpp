@@ -112,7 +112,7 @@ gui::MLNode DataNode() {
     data.parameters["shape"] = "[4]";
     data.parameters["model_family"] = "bert_encoder";
     data.parameters["token_column"] = "token_ids";
-    data.parameters["create_attention_mask"] = "true";
+    data.parameters["attention_mask"] = "true";
     return data;
 }
 

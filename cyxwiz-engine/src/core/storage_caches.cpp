@@ -12,7 +12,7 @@ namespace {
 constexpr const char* kRuleLimit = "kept 30 days, at most 10 GB";
 
 // The ids of PreparedDataCacheFolders, in its order.
-const char* const kFolderIds[] = {"temp", "ingestion", "streamed"};
+const char* const kFolderIds[] = {"temp", "ingestion", "streamed", "audio"};
 
 MaterializationCacheConfig PreparedConfig(const fs::path& project_root) {
     // As the training launcher sets it (graph_training_launcher.cpp).
@@ -81,13 +81,14 @@ std::vector<StorageCache> MeasureStorageCaches(const fs::path& project_root,
     queries.items = q.files;
     caches.push_back(std::move(queries));
 
-    // Files a loaded dataset reads, per folder (Clear keeps them).
+    // Files a loaded dataset reads or a run has open, per folder (Clear
+    // keeps them).
     for (auto& c : caches) {
-        if (!in_use || c.id == "prepared") continue;
+        if (c.id == "prepared") continue;
         std::error_code ec;
         if (!fs::is_directory(c.path, ec)) continue;
         for (fs::directory_iterator it(c.path, ec), end; !ec && it != end; it.increment(ec))
-            if (in_use(it->path())) ++c.in_use;
+            if ((in_use && in_use(it->path())) || CacheFileHeld(it->path())) ++c.in_use;
     }
     return caches;
 }

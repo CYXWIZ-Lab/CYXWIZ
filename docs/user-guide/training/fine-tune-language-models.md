@@ -141,6 +141,11 @@ uses:
 | `vocab.txt` | The vocabulary; its sha256 is the tokenizer's identity (`tokenizer_sha256` in `metadata.json`) |
 | `sequence.json` | What training read from the data: the context length, the vocabulary in id order, the output vocabulary size and the pad ids |
 
+If the Engine reports a tokenizer file error during a save, check the space
+and permissions on the checkpoint drive. Use the last complete checkpoint
+until the next save succeeds. Loading preserves Byte BPE labels byte for
+byte, including tokens that are only part of a UTF-8 character.
+
 Loading a checkpoint (the LM Generation panel, testing, the Generation
 tab's Try now) uses this tokenizer, so the weights always meet the tokenizer
 they were trained with, even if the training data changed since. A

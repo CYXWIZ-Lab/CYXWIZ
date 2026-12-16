@@ -8,6 +8,7 @@
 #endif
 
 #include "inference_server.h"
+#include "inference/numeric_inference_input.h"
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 #include <httplib.h>
@@ -32,6 +33,8 @@ InferenceServer::InferenceServer()
 }
 
 InferenceServer::~InferenceServer() {
+    // The callback may belong to an owner whose members are being destroyed.
+    status_callback_ = nullptr;
     Stop();
 }
 
@@ -41,8 +44,14 @@ bool InferenceServer::Start(int port) {
         return false;
     }
 
+    // A finished listener is still a joinable thread, including after failure.
+    if (server_thread_ && server_thread_->joinable()) server_thread_->join();
+    server_thread_.reset();
+    if (port < 0 || port > 65535) return false;
+
     port_ = port;
-    should_stop_ = false;
+    // Fresh httplib state also avoids retaining duplicate routes on restart.
+    impl_ = std::make_unique<Impl>();
 
     // Set up routes
     impl_->server.Get("/health", [this](const httplib::Request& req, httplib::Response& res) {
@@ -111,45 +120,8 @@ bool InferenceServer::Start(int port) {
             // Parse JSON body
             auto body = json::parse(req.body);
 
-            if (!body.contains("input")) {
-                throw std::runtime_error("Missing 'input' field in request body");
-            }
-
-            // Convert input to tensor
-            std::vector<float> input_data;
-            if (body["input"].is_array()) {
-                // Handle nested arrays (batch input)
-                std::function<void(const json&)> flatten = [&](const json& arr) {
-                    for (const auto& item : arr) {
-                        if (item.is_array()) {
-                            flatten(item);
-                        } else if (item.is_number()) {
-                            input_data.push_back(item.get<float>());
-                        }
-                    }
-                };
-                flatten(body["input"]);
-            } else {
-                throw std::runtime_error("'input' must be an array");
-            }
-
-            if (input_data.empty()) {
-                throw std::runtime_error("Empty input data");
-            }
-
-            // Create input tensor
-            // Infer shape from first layer or use provided shape
-            std::vector<size_t> input_shape;
-            if (body.contains("shape") && body["shape"].is_array()) {
-                for (const auto& dim : body["shape"]) {
-                    input_shape.push_back(static_cast<size_t>(dim.get<int64_t>()));
-                }
-            } else {
-                // Assume 1D batch with size = input_data.size()
-                input_shape = {1, input_data.size()};
-            }
-
-            Tensor input_tensor(input_shape, input_data.data(), DataType::Float32);
+            const auto input = ParseLegacyNumericInferenceInput(body);
+            Tensor input_tensor(input.shape, input.data.data(), DataType::Float32);
 
             // Run inference
             auto output_tensor = model_->Forward(input_tensor);
@@ -243,32 +215,43 @@ bool InferenceServer::Start(int port) {
         res.status = 204;
     });
 
-    // Start server thread
-    server_thread_ = std::make_unique<std::thread>([this]() {
-        running_ = true;
-        spdlog::info("InferenceServer: Starting on port {}", port_);
-
-        if (status_callback_) {
-            status_callback_(true, "Server started on port " + std::to_string(port_));
-        }
-
-        if (!impl_->server.listen("0.0.0.0", port_)) {
-            if (!should_stop_) {
-                spdlog::error("InferenceServer: Failed to start on port {}", port_);
-                if (status_callback_) {
-                    status_callback_(false, "Failed to start on port " + std::to_string(port_));
+    try {
+        server_thread_ = std::make_unique<std::thread>([this]() {
+            try {
+                const bool bound = port_ == 0
+                    ? (port_ = impl_->server.bind_to_any_port("0.0.0.0")) > 0
+                    : impl_->server.bind_to_port("0.0.0.0", port_);
+                if (bound) {
+                    running_ = true;
+                    if (!impl_->server.listen_after_bind()) {
+                        spdlog::error("InferenceServer: Listener failed on port {}", port_);
+                    }
                 }
+            } catch (const std::exception& error) {
+                spdlog::error("InferenceServer: Listener failed: {}", error.what());
+                impl_->server.decommission();
             }
-        }
+            running_ = false;
+        });
+    } catch (const std::exception& error) {
+        spdlog::error("InferenceServer: Could not create listener: {}", error.what());
+        return false;
+    }
 
-        running_ = false;
-        spdlog::info("InferenceServer: Stopped");
-    });
-
-    // Wait briefly to check if server started
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    return running_;
+    // httplib reports readiness after bind/listen, or decommissions on failure.
+    // A delay cannot establish whether a slow worker actually owns the port.
+    impl_->server.wait_until_ready();
+    const bool started = impl_->server.is_running() && running_.load();
+    if (!started) {
+        server_thread_->join();
+        server_thread_.reset();
+    }
+    // Lifecycle callbacks run on the owning thread, as does the panel UI.
+    if (status_callback_) {
+        status_callback_(started, (started ? "Server started on port " : "Failed to start on port ") +
+                                     std::to_string(port_));
+    }
+    return started;
 }
 
 void InferenceServer::Stop() {
@@ -276,7 +259,6 @@ void InferenceServer::Stop() {
         return;
     }
 
-    should_stop_ = true;
     impl_->server.stop();
 
     if (server_thread_ && server_thread_->joinable()) {

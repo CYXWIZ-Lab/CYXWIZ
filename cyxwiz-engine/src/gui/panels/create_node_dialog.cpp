@@ -32,12 +32,14 @@ std::vector<CreateNodeFound> ParseFound(const std::string& text) {
         f.version = node.value("version", "");
         f.category = node.value("category", "");
         const std::string tier = node.value("tier", "");
-        f.tier = tier == "activation" ? "f and df" : tier == "loss" ? "loss" : "module";
+        f.term = tier == "term";
+        f.tier = tier == "activation" ? "f and df" : tier == "loss" ? "loss" : f.term ? node.value("role", "") + " term" : "module";
         std::string in;
         std::string out;
         for (const auto& pin : node.value("inputs", nlohmann::json::array())) in += (in.empty() ? "" : ", ") + pin.value("name", "");
         for (const auto& pin : node.value("outputs", nlohmann::json::array())) out += (out.empty() ? "" : ", ") + pin.value("name", "");
-        f.pins = in + " -> " + out;
+        f.size = node.value("size", 1);
+        f.pins = f.term ? PythonTermNumbers(f.size) : in + " -> " + out;
         for (const auto& p : node.value("parameters", nlohmann::json::array())) {
             std::vector<std::string> choices;
             for (const auto& c : p.value("choices", nlohmann::json::array())) {
@@ -123,8 +125,10 @@ void CreateNodeDialog::Collect() {
                 for (auto& node : inputs_.nodes) {
                     if (node.name != name) continue;
                     node.checked = true;
-                    node.check = PythonCheckLine(r.value("status", ""), r.value("max_relative_error", 0.0),
-                                                 r.value("where", ""), r.value("error", ""), node.kind);
+                    node.check = node.term ? PythonTermCheckLine(node.size, r.value("status", ""), r.value("where", ""),
+                                                                 r.value("error", ""), node.kind)
+                                           : PythonCheckLine(r.value("status", ""), r.value("max_relative_error", 0.0),
+                                                             r.value("where", ""), r.value("error", ""), node.kind);
                 }
             }
             inputs_.stage = CreateNodeStage::Checked;
@@ -175,8 +179,9 @@ void CreateNodeDialog::Render() {
         ui::BeginCard(node.name.c_str());
         ImGui::TextUnformatted(node.name.c_str());
         ImGui::SameLine();
-        ImGui::TextColored(t.text_dim, "%s \xC2\xB7 %s \xC2\xB7 %s", node.version.c_str(), node.category.c_str(),
-                           node.tier.c_str());
+        const std::string facts = node.version + " \xC2\xB7 " +
+                                  (node.category.empty() ? std::string() : node.category + " \xC2\xB7 ") + node.tier;
+        ImGui::TextColored(t.text_dim, "%s", facts.c_str());
         const std::string check = node.checked ? node.check : std::string("Not checked yet");
         const ImVec4 colour = !node.checked ? ui::StatusStyleFor(ui::Status::NotVerifiedYet, t).colour
                               : node.kind == PythonCheckKind::Passed ? ui::StatusStyleFor(ui::Status::Verified, t).colour

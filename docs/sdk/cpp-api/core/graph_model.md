@@ -68,7 +68,7 @@ Node category for organization and UI display.
 - `DataPipeline`: DataLoader, DataSplit, image and text steps.
 - `TextProcessing`: Tokenizer, Vocabulary, Padding.
 - `TimeSeries`: Window, Features, Split.
-- `Audio`: AudioInput, Spectrogram, MFCC.
+- `Audio`: Spectrogram, MelSpectrogram, MFCC.
 - `JsonXml`: JSON Path, XML Reader (nodes can't run yet)
 
 **Specialized**
@@ -342,11 +342,11 @@ Node types for ML model building.
 
 **Audio Processing Nodes**
 
-- `AudioInput`: Load audio dataset.
+- `AudioInput`: Retired (Data Input loads audio): the slot stays so later ids do not move; a saved graph with one fails to load.
 - `Spectrogram`: Compute spectrogram from waveform.
 - `MelSpectrogram`: Compute mel-spectrogram.
 - `MFCC`: Extract MFCC features.
-- `AudioAugmentation`: Time stretch, pitch shift, noise.
+- `AudioAugmentation`: Training gain, noise at an SNR, frequency and time masks.
 
 **Other members**
 
@@ -403,7 +403,7 @@ Node types for ML model building.
 
 - `NumPyFile`: NumPy .npy/.npz files.
 
-- `AudioFolderDataset`: Audio files with class folders.
+- `AudioFolderDataset`: Retired (Data Input loads a folder of recordings): the slot stays; a saved graph with one fails to load.
 
 - `TimeSeriesCSV`: Time series CSV with windowing.
 
@@ -812,6 +812,19 @@ Node types for ML model building.
 **Appended Cyx blocks**
 
 - `CyxTransformerDecoder`: TransformerDecoder whose block can run `repeat` times with one set of weights.
+
+**Appended task nodes**
+
+- `TaskObservations`: what the policy observes
+- `TaskRewards`: what a step's reward is the sum of
+- `TaskEnds`: what ends an episode
+- `TaskStart`: how an episode starts
+- `TaskActions`: how the policy's actions reach the motors
+
+**Appended 1-D pools**
+
+- `MaxPool1D`: torch MaxPool1d inside a Conv1D section
+- `AvgPool1D`: torch AvgPool1d inside a Conv1D section
 - `Unknown`: Special sentinel value.
 
 ## PinType
@@ -827,6 +840,7 @@ Attribute for node pins (inputs/outputs)
 - `Optimizer`: Optimizer state.
 - `Dataset`: Dataset handle reference.
 - `Environment`: Environment copies (RL Environment -> PPO)
+- `Task`: A task node's terms (Observations, Rewards ... -> RL Environment)
 
 ## NodePin
 
@@ -834,13 +848,13 @@ Attribute for node pins (inputs/outputs)
 
 Node pin structure.
 
-- `int id`
+- `int id = 0`
 
-- `PinType type`
+- `PinType type = PinType::Tensor`
 
-- `std::string name`
+- `std::string name {}`
 
-- `bool is_input`: true = input pin, false = output pin
+- `bool is_input = false`: true = input pin, false = output pin
 
 - `std::string description {}`: Hover tooltip text — what does this pin carry, where does it come from, what should connect to it. Empty string = no extra tooltip line (the generic name/type/connection-count tooltip still renders). Author this on the data-chain pins so users know "Labels here is the y in (X, y) ground truth, sourced from the DataInput's label_column setting" without having to read the source.
 
@@ -946,6 +960,7 @@ Subgraph data for encapsulated node groups.
 
 In `gui`:
 
+- `int TaskNodeGroup(NodeType type)`: The task nodes, in the order of the Environment node's task pins (and of the task document's groups); -1: not a task node.
 - `bool IsDecoderBlockNode(NodeType type)`: The decoder-only transformer block nodes: Transformer Decoder and Cyx Transformer Decoder (the same block plus repeat and step_signal).
 - `const char* PinTypeName(PinType type)`: What a pin carries, in words: the canvas pin tooltip, the Info panel and the Nodes panel's tooltip say the same thing.
 - `bool IsGeneratedDenseName(const std::string& name)`

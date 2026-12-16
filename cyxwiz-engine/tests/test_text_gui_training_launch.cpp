@@ -1,4 +1,5 @@
 #include "../src/core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "../src/core/async_task_manager.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/gcc_diagnostics.h"
@@ -10,6 +11,7 @@
 #include "../src/core/node_executors/text_column_utils.h"
 #include "../src/core/parquet_arrow_batcher.h"
 #include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/split_partitioning.h"
 #include "../src/core/data_budget.h"
 #include "../src/core/pipeline_executor.h"
 #include "../src/core/prepared_data_cache.h"
@@ -291,7 +293,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
     config.sequence_batch.pos_column = "pos_tags";
     config.sequence_batch.tag_column = "ner_tags";
     config.sequence_batch.sentence_id_column = "sentence_id";
-    config.sequence_batch.create_attention_mask = true;
     config.sequence_batch.ignore_index = 0;
     config.sequence_batch.target_ignore_index = 0;
     config.sequence_batch.max_sequence_length = 96;
@@ -339,9 +340,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
                 config.sequence_batch.sentence_id_column =
                     node.parameters.at("sentence_id_column");
             }
-            config.sequence_batch.create_attention_mask =
-                ParseBoolParam(node.parameters, "create_attention_mask",
-                               config.sequence_batch.create_attention_mask);
             config.sequence_batch.ignore_index =
                 ParseIntParam(node.parameters, "ignore_index",
                               config.sequence_batch.ignore_index);
@@ -352,9 +350,6 @@ cyxwiz::TrainingConfiguration MakeSavedNerGraphConfig(
                 ParseIntParam(node.parameters, "max_sequence_length",
                               config.sequence_batch.max_sequence_length);
         } else if (node.type == gui::NodeType::TextPadding) {
-            config.sequence_batch.create_attention_mask =
-                ParseBoolParam(node.parameters, "create_attention_mask",
-                               config.sequence_batch.create_attention_mask);
             config.sequence_batch.max_sequence_length =
                 ParseIntParam(node.parameters, "max_length",
                               config.sequence_batch.max_sequence_length);
@@ -655,7 +650,13 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::Adam;
     config.learning_rate = 0.001f;
+    // Train the first three quarters, Validation the rest, in file order (the
+    // cut a run without a Data Split once got; it is now the seeded rule at
+    // its three shares, so the cut is asked for).
     config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.epochs = 1;
     config.batch_size = 2;
@@ -1134,6 +1135,7 @@ void CheckTokenizerStreamsOnDisk(const std::filesystem::path& work_dir) {
         Check(cyxwiz::ClassNamesOfField(*disk_y) == cyxwiz::ClassNamesOfField(*memory_y),
               "the streamed y keeps its class names (for Run Test)");
         cyxwiz::ParquetArrowBatcher batcher(result, "y", 8, false, 1.0f, true);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid() && batch.data.Shape().size() == 2 && batch.data.Shape()[1] == 5,
               "training reads 5 token columns from disk");
@@ -1316,8 +1318,6 @@ int main(int argc, char** argv) {
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
         [](bool) {},
         [](cyxwiz::TrainingConfiguration,
-           const std::string&,
-           const std::string&,
            int,
            int,
            std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -1340,17 +1340,16 @@ int main(int argc, char** argv) {
     const auto prepared_key = cyxwiz::ComputePreparedDataKey(nodes, training_links, 2, registry, "");
 
     auto dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                        const std::string& dataset_name,
-                        const std::string& label_column,
                         int epochs,
                         int batch_size,
                         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                         std::function<void(bool)> callback) {
         dispatch_called.store(true);
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
         Check(dataset_name == prepared_dataset,
-              "dispatch should receive the prepared dataset");
-        Check(dispatch_config.dataset_name == prepared_dataset,
-              "config dataset name should match the prepared dataset");
+              "dispatch should receive the prepared dataset in the configuration");
         Check(label_column == "y", "dispatch should receive runtime y label");
         Check(dispatch_config.target.primary_column == "y",
               "materialization should reconcile the canonical target column to y");
@@ -1387,7 +1386,7 @@ int main(int argc, char** argv) {
             /*shuffle=*/false,
             dispatch_config.train_ratio,
             /*is_training=*/true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid(), "GUI launch batch should be valid");
@@ -1505,23 +1504,21 @@ int main(int argc, char** argv) {
     std::atomic<bool> sparse_dispatch_finished{false};
     auto sparse_dispatch = [&](
         cyxwiz::TrainingConfiguration dispatch_config,
-        const std::string& dataset_name,
-        const std::string& label_column,
         int,
         int batch_size,
         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
         std::function<void(bool)> callback) {
-        Check(dataset_name == sparse_dataset &&
-                  dispatch_config.dataset_name == sparse_dataset,
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
+        Check(dataset_name == sparse_dataset,
               "sparse dispatch must use the prepared dataset identity");
         auto dataset = registry.GetSparseFeatureDataset(dataset_name);
         Check(dataset != nullptr &&
                   !registry.IsArrowDataset(dataset_name),
               "sparse dispatch must resolve typed CSR without a dense table");
         Check(label_column == dataset->GetLabelName() &&
-                  dispatch_config.target.primary_column == label_column &&
-                  dispatch_config.dataset_roles.train.label_column ==
-                      label_column,
+                  dispatch_config.target.primary_column == label_column,
               "sparse dispatch must reconcile the runtime label truth");
         Check(dispatch_config.input_size ==
                   static_cast<size_t>(dataset->GetNumFeatures()) &&
@@ -1532,7 +1529,7 @@ int main(int argc, char** argv) {
         cyxwiz::SparseFeatureDatasetBatcher batcher(
             dataset, static_cast<size_t>(batch_size), false,
             dispatch_config.train_ratio, true);
-        batcher.SetOneHotEncoding(dispatch_config.output_size);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(dispatch_config.output_size));
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid() && batch.data.Shape()[1] ==
                   dispatch_config.input_size,
@@ -1580,7 +1577,6 @@ int main(int argc, char** argv) {
     sequence_config.sequence_batch.enabled = true;
     sequence_config.sequence_batch.token_column = "tokens";
     sequence_config.sequence_batch.tag_column = "ner_tags";
-    sequence_config.sequence_batch.create_attention_mask = true;
     sequence_config.sequence_batch.max_sequence_length = 5;
 
     auto sequence_dataset = std::make_shared<cyxwiz::ArrowDataset>(
@@ -1601,13 +1597,11 @@ int main(int argc, char** argv) {
           "sequence Arrow batcher bridge should expose tag vocabulary size");
     Check(!sequence_build.id_to_label.empty(),
           "sequence Arrow batcher bridge should expose tag label vocabulary");
-    auto sequence_batch = sequence_build.batcher->GetNextSequenceBatch();
-    Check(sequence_batch.IsSupervised(),
+    auto sequence_batch = sequence_build.batcher->GetNextBatch();
+    Check(sequence_batch.IsValid() && sequence_batch.labels.NumElements() > 0,
           "sequence Arrow batcher bridge should produce supervised sequence batches");
-    Check(sequence_batch.sequence_length == 5,
+    Check(sequence_batch.labels.Shape().size() == 2 && sequence_batch.labels.Shape()[1] == 5,
           "sequence Arrow batcher bridge should honor max sequence length");
-    Check(sequence_batch.HasAttentionMask(),
-          "sequence Arrow batcher bridge should honor attention mask config");
 
     auto normalized_sequence_config = sequence_config;
     normalized_sequence_config.input_size = 0;
@@ -1649,8 +1643,6 @@ int main(int argc, char** argv) {
     std::atomic<bool> sequence_dispatch_called{false};
     auto sequence_dispatch = [&](
         cyxwiz::TrainingConfiguration dispatch_config,
-        const std::string&,
-        const std::string&,
         int,
         int,
         std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -1700,7 +1692,7 @@ int main(int argc, char** argv) {
         causal_launch_config.sequence_batch.max_sequence_length = 5;
         std::atomic<bool> dispatched{false};
         auto causal_dispatch = [&](cyxwiz::TrainingConfiguration received,
-                            const std::string&, const std::string&, int, int,
+                            int, int,
                             std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                             std::function<void(bool)>) {
             Check(received.sequence_batch.create_causal_lm_targets,
@@ -1745,13 +1737,14 @@ int main(int argc, char** argv) {
     std::atomic<bool> saved_ners_start_callback{false};
     std::atomic<bool> saved_ners_finish_callback{false};
     auto saved_ners_dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                                  const std::string& materialized_dataset_name,
-                                  const std::string& label_column,
                                   int epochs,
                                   int batch_size,
                                   std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                                   std::function<void(bool)> callback) {
         saved_ners_dispatch_called.store(true);
+        // The dispatch reads the dataset and its label from the configuration.
+        const std::string materialized_dataset_name = dispatch_config.dataset_name;
+        const std::string label_column = dispatch_config.dataset_roles.train.label_column;
         Check(materialized_dataset_name == kSavedNerDatasetName,
               "saved NER launch should use registered dataset name");
         Check(label_column.empty(),
@@ -1792,22 +1785,17 @@ int main(int argc, char** argv) {
         const auto saved_ner_train_samples = sequence_build.batcher->GetNumSamples();
         const size_t total_ner_samples =
             static_cast<size_t>(ner_dataset->num_rows());
-        const size_t expected_train_samples = std::min<size_t>(
-            total_ner_samples,
-            static_cast<size_t>(std::floor(
-                total_ner_samples * dispatch_config.train_ratio)));
-        size_t expected_val_samples = std::min<size_t>(
-            total_ner_samples,
-            static_cast<size_t>(std::floor(
-                total_ner_samples * dispatch_config.val_ratio)));
-        if (expected_train_samples + expected_val_samples > total_ner_samples) {
-            expected_val_samples =
-                expected_train_samples >= total_ner_samples
-                    ? 0
-                    : total_ner_samples - expected_train_samples;
-        }
-        const size_t expected_test_samples =
-            total_ner_samples - expected_train_samples - expected_val_samples;
+        // The shared split rule over the rows (TOFIX242 2.1e), as every path
+        Check(dispatch_config.has_data_split, "the saved NER graph has a Data Split");
+        size_t part_counts[3] = {0, 0, 0};
+        for (const int8_t part : cyxwiz::AssignSplitPartitions(
+                 total_ner_samples, {}, dispatch_config.train_ratio, dispatch_config.val_ratio,
+                 dispatch_config.test_ratio, dispatch_config.shuffle,
+                 static_cast<uint32_t>(std::max(0, dispatch_config.split_seed))))
+            ++part_counts[part];
+        const size_t expected_train_samples = part_counts[0];
+        const size_t expected_val_samples = part_counts[1];
+        const size_t expected_test_samples = part_counts[2];
 
         Check(saved_ner_train_samples == expected_train_samples,
               "saved NER split should allocate expected train samples");
@@ -1833,24 +1821,25 @@ int main(int argc, char** argv) {
                   saved_ner_test_samples ==
                   total_ner_samples,
               "saved NER split should partition all rows across phases");
-        auto batch = sequence_build.batcher->GetNextSequenceBatch();
-        Check(batch.IsSupervised(),
+        // A Train batch (the Test part may be empty under the shared rule)
+        sequence_build.batcher->SetPhase(cyxwiz::BatcherPhase::Train);
+        sequence_build.batcher->Reset();
+        auto batch = sequence_build.batcher->GetNextBatch();
+        Check(batch.IsValid() && batch.labels.NumElements() > 0,
               "saved NER launch should build supervised sequence batches");
-        Check(batch.HasAttentionMask(),
-              "saved NER launch should build attention masks");
         cyxwiz::ApplySequenceBatcherBuildResultToTrainingConfig(
             sequence_build, dispatch_config);
         Check(dispatch_config.output_size == sequence_build.tag_vocabulary_size,
               "saved NER launch should align classifier width with sequence tags");
 
-        const auto batch_shape = batch.word_ids.Shape();
+        const auto batch_shape = batch.labels.Shape();
         Check(batch_shape.size() == 2,
               "saved NER decode should use batched token ids");
         std::vector<float> logits(batch_shape[0] * batch_shape[1] *
                                       sequence_build.tag_vocabulary_size,
                                   -1.0f);
-        const auto* gold_ids = batch.tag_ids.Data<int64_t>();
-        for (size_t i = 0; i < batch.tag_ids.NumElements(); ++i) {
+        const auto* gold_ids = batch.labels.Data<int64_t>();
+        for (size_t i = 0; i < batch.labels.NumElements(); ++i) {
             const int64_t gold = gold_ids[i];
             if (gold < 0 ||
                 static_cast<size_t>(gold) >= sequence_build.tag_vocabulary_size) {
@@ -1865,29 +1854,29 @@ int main(int argc, char** argv) {
                            logits.data(), cyxwiz::DataType::Float32);
         Check(predictions.Shape().size() == 3,
               "saved NER decode should produce sequence logits");
-        Check(predictions.Shape()[0] == batch.word_ids.Shape()[0] &&
-                  predictions.Shape()[1] == batch.word_ids.Shape()[1],
+        Check(predictions.Shape()[0] == batch.labels.Shape()[0] &&
+                  predictions.Shape()[1] == batch.labels.Shape()[1],
               "saved NER decode should preserve batch and token dimensions");
         Check(predictions.Shape()[2] == sequence_build.tag_vocabulary_size,
               "saved NER decode should produce logits for every BIO tag");
         const auto predicted_ids = cyxwiz::ArgmaxSequenceTagLogits(predictions);
-        Check(predicted_ids.Shape() == batch.tag_ids.Shape(),
+        Check(predicted_ids.Shape() == batch.labels.Shape(),
               "saved NER decode should return per-token predicted ids");
         const auto metrics =
             cyxwiz::ComputeSequenceTagMetricsFromLogits(
-                predictions, batch.tag_ids, sequence_build.id_to_label,
+                predictions, batch.labels, sequence_build.id_to_label,
                 dispatch_config.sequence_batch.ignore_index);
         Check(std::isfinite(metrics.token_accuracy),
               "saved NER decode metrics should be finite");
-        Check(predicted_ids.NumElements() == batch.tag_ids.NumElements(),
+        Check(predicted_ids.NumElements() == batch.labels.NumElements(),
               "saved NER decode ids should match target count");
         Check(!sequence_build.id_to_label.empty(),
               "saved NER decode should have label vocabulary available");
 
         const auto* predicted_data = predicted_ids.Data<int64_t>();
-        const auto* gold_data = batch.tag_ids.Data<int64_t>();
+        const auto* gold_data = batch.labels.Data<int64_t>();
         bool observed_gold = false;
-        for (size_t i = 0; i < batch.tag_ids.NumElements(); ++i) {
+        for (size_t i = 0; i < batch.labels.NumElements(); ++i) {
             const int64_t gold = gold_data[i];
             if (gold == dispatch_config.sequence_batch.ignore_index) {
                 continue;
@@ -1952,18 +1941,14 @@ int main(int argc, char** argv) {
     legacy_text_config.dataset_name = kScopeTextDatasetName;
     std::atomic<bool> legacy_text_dispatch_called{false};
     auto legacy_text_dispatch = [&](cyxwiz::TrainingConfiguration dispatch_config,
-                                    const std::string& dataset_name,
-                                    const std::string& label_column,
                                     int epochs,
                                     int batch_size,
                                     std::weak_ptr<cyxwiz::TrainingPlotPanel>,
                                     std::function<void(bool)> callback) {
         legacy_text_dispatch_called.store(true);
         Check(dispatch_config.dataset_name == kScopeTextDatasetName,
-              "legacy text config should keep original dataset");
-        Check(dataset_name == kScopeTextDatasetName,
               "legacy text dispatch should receive original dataset");
-        Check(label_column == "label",
+        Check(dispatch_config.dataset_roles.train.label_column == "label",
               "legacy text dispatch should keep configured label column");
         Check(epochs == 1, "legacy text epochs should match config");
         Check(batch_size == 2, "legacy text batch size should match config");

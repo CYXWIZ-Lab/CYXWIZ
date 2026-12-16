@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-15
 related:
   - ../../concepts/model-formats.md
   - ../../tutorials/save-export-and-use.md
@@ -58,6 +58,38 @@ The result lists the file, its size, the parameters and layers, and the
 time, with **Show in folder**, **Export another** and **Close**. If the
 export fails, the reason is shown with **Try again**.
 
+A model trained on padded token rows (a Tokenizer's table, token tagging)
+whose layers read each row's length ([padded token
+rows](../../concepts/padded-token-rows.md)) keeps its pad id and those layers
+in the package. The inference server then reads each request row up to its
+length. An optional `attention_mask` must put its 1s before its 0s. The
+server replaces masked tokens with the model's pad ID and checks the
+visible IDs too. With pad ID `0`, the row `[7, 0, 8]` is refused even with
+mask `[1, 1, 1]`. Mask `[1, 0, 0]` leaves only `7` visible. A package
+written before this has no such entry and is served as it trained, without
+lengths.
+
+For `/v1/predict`, send `word_ids` as rows of tokens and one optional
+`sequence_lengths` entry per row. Raw scores retain their model shape.
+For taggers, `sequence.batch_first` reports which axis holds the batch.
+If both axes match the row count, the saved layout decides. Decoded tag
+IDs and labels always follow request row order.
+
+## Serve a package in the Engine
+
+1. Sign in and choose **Deploy > Deploy to Server Node... > Embedded**.
+2. Choose **File**, open a `.cyxmodel` package with its graph, and select
+   **Start Server**. **Active Deployments** shows the prediction endpoint.
+3. To change the model or device, choose **Stop** under **Active Deployments**.
+   Select the device in **Preferences > Devices** if needed, then start the
+   server again with the package you want.
+
+Each inference request uses the ArrayFire backend and device on which the
+model was loaded. If a worker cannot activate that device, the request
+returns HTTP 503 with `error.code` set to `model_device_unavailable`. Stop the
+server and reload the package on an available device. A successful health
+check confirms that the server is listening. It does not run the model.
+
 ## Open a model file's graph
 
 1. Choose **File > Open Model File...** (Ctrl+I).
@@ -83,6 +115,10 @@ why. To start a graph from a weights file instead, see
 [Start from pretrained weights](../training/start-from-pretrained-weights.md).
 
 ## Convert between a file and a folder
+
+The Engine verifies each asset's checksum when it reads a binary package.
+If a checksum fails, use a known good copy or export the model again.
+Existing v3 packages work without conversion.
 
 Older Engines saved a `.cyxmodel` package as a folder. **Deploy > Convert
 Model** turns one layout into the other:

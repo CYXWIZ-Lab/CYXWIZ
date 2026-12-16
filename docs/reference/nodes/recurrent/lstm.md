@@ -17,7 +17,7 @@ related:
 
 Trainable long short-term memory sequence layer.
 
-Engine training supports unidirectional and split-path bidirectional LSTM with dropout=0.0; each direction runs as an independent single-direction LSTM on ArrayFire (the selected device), or on the native neural provider when one serves the run's device. When none does, Compile says why and what to do (for example: install the CUDA GPU pack). Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
+Engine training supports unidirectional and split-path bidirectional LSTM, with dropout between stacked layers; each direction runs as an independent single-direction LSTM on ArrayFire (the selected device), or on the native neural provider when one serves the run's device. When none does, Compile says why and what to do (for example: install the CUDA GPU pack). Under the Strict + path policy a run on an NVIDIA GPU (CUDA) is refused before it starts when this layer is known not to run on the NVIDIA provider; when its shapes are only known during the run, the run's compute path says at the end whether it did.
 
 | | |
 | --- | --- |
@@ -45,9 +45,9 @@ Engine training supports unidirectional and split-path bidirectional LSTM with d
 | Recurrent | Input Size | `input_size` | Integer | `0` | `Derived from the previous layer output.` | The run | Auto-derived input feature count. Required. Advanced. |
 | Recurrent | Hidden Size | `hidden_size` | Integer | `256` | `1-1048576` | The run | Hidden-state width. Required. |
 | Recurrent | Layers | `num_layers` | Integer | `1` | `1-1048576` | The run | Number of stacked recurrent layers. Required. |
-| Recurrent | Bidirectional | `bidirectional` | On / off | `false` |   | The run | Run explicit forward and reverse LSTM branches. Required. |
-| Output | Return Sequences | `return_sequences` | On / off | `false` |   | The run | Return every timestep instead of the final timestep. Required. |
-| Regularization | Dropout | `dropout` | Number | `0.0` | `0.0-0.0` | The run | Must remain 0.0; use an explicit Dropout node. Required. |
+| Recurrent | Bidirectional | `bidirectional` | On / off | `false` |   | The run | Run explicit forward and reverse LSTM branches. On padded tokens the reverse branch reads each row backwards from its last real token, as PyTorch's packed sequences. Required. |
+| Output | Return Sequences | `return_sequences` | On / off | `false` |   | The run | Return every timestep instead of the final step. Off: the last step; bidirectional, the forward direction at the last step joined with the reverse direction at the first step, where it has read the whole sequence (PyTorch's h_n, Keras' Bidirectional). On padded tokens the last step is each row's last real token, and with it on the steps past a row's length are 0. Required. |
+| Regularization | Dropout | `dropout` | Number | `0.0` | `0.0-0.999` | The run | Share of each stacked layer's outputs dropped while training, between the layers (not after the last one, not in validation, test or inference), as PyTorch's dropout. 0 drops nothing; with Layers 1 it has nothing to drop (a warning) Required. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
@@ -82,7 +82,7 @@ Input: [batch, sequence_length, features]. Output can retain all timesteps or se
 ## Tips
 
 - Use the Output pin; the legacy Hidden pin is not routed separately.
-- Compile fails closed for bidirectional training or nonzero recurrent dropout.
+- Dropout must be at least 0 and below 1.
 
 ## Examples
 

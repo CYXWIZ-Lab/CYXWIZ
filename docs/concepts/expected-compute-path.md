@@ -35,8 +35,11 @@ reason, in the words of
   expected path, a warning when a part left it.
 - **Compile**, per layer: the row's details give **Operation family**,
   **Expected path**, **Planned path** and, when they differ, **Path reason**.
-- A saved checkpoint (`metadata.json`, `compute_path`) and a saved policy
-  (`compute_path`) keep the record of the run that made them.
+- A saved checkpoint (`runtime.json`, `compute_path`; see
+  [Checkpoints](../reference/user-files.md#checkpoints)) and a saved policy
+  (`compute_path`) keep the record of the run that made them. A checkpoint
+  from an older Engine keeps it in its `metadata.json`, which is still
+  read.
 
 A run on its expected path reads:
 
@@ -59,7 +62,18 @@ Compute path as expected on CUDA: networks on the NVIDIA provider; Adam did not 
 
 The expected path is judged against the device you chose. A run that asked
 for CUDA and recovered on the CPU (Compatibility) is still compared with
-CUDA's expected paths, and its record says it ran on the CPU.
+CUDA's expected paths. Its record then says one thing: why the run is not
+on the device you chose, and what to do about it.
+
+```text
+The run was set for CUDA and ran on the CPU: CUDA is not verified on this PC. Verify it in Preferences > Devices to train on it. 2 of its 2 provider parts are off the path expected on CUDA.
+```
+
+The reason is the real one: the device is not verified, its verification
+no longer holds (for example after a driver update), the model cannot run
+on it, it is no longer on this PC, or it did not start. The parts are not
+listed one by one, because each is where it is for the same reason. The log
+keeps each part with its codes.
 
 ## What each policy does about it
 
@@ -68,6 +82,12 @@ CUDA's expected paths, and its record says it ran on the CPU.
 | **Compatibility** (the default) | The run starts. | The record shows the part and why. |
 | **Strict** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
 | **Strict + path** | The run is refused when a part whose expected path is a provider that ships (today: the NVIDIA provider on CUDA) is not planned on it. | A provider that fails stops the run. A request the provider declines does not: it is counted, and the record shows it at the end. |
+
+For a recurrent layer that reads a different length for each padded row,
+the Engine plans ArrayFire on the selected device. The specialized
+recurrent provider processes whole sequences only. The report explains
+this choice when the device normally uses a provider. **Strict + path**
+still requires the shipped provider where the table above says so.
 
 A refused run says, in plain words, which part it is, the path it should
 take, where it would run instead, why, and what to do:
@@ -118,17 +138,19 @@ What counts as a part that should run on the provider:
   the Adam step did not run on the provider and why.
 - A model's Dense layers on CUDA (chains of them fused on the NVIDIA
   provider) are an experimental path: a chain the provider does not run
-  (above 8,000,000 rows x weights per call, a layer wider than the provider
+  (above the size the fused kernels are faster for on the GPU, which Verify
+  measures, 8,000,000 rows x weights per call until it has; a layer wider than the provider
   takes, a branched graph's Dense layers) runs on ArrayFire, the record says
   why, and the run is never refused for it. Reinforcement learning networks
   that are not a chain of Dense layers and activations (with a Layer Norm or
   a Dropout) are such Dense layers too: they run on ArrayFire layer by
   layer, under every policy, and are not refused.
-- Reinforcement learning networks on CUDA whose largest call is above
-  20,000,000 rows x weights per network, where ArrayFire was measured
-  faster than the fused kernels, run on ArrayFire by design: the run is not
-  refused, and its record says "as expected", naming the networks and their
-  size (`dense_chain_above_ceiling`).
+- Reinforcement learning networks on CUDA whose largest call is above the
+  size the fused kernels are faster for on the GPU (which Verify measures;
+  20,000,000 rows x weights per network until it has), where ArrayFire is
+  faster, run on ArrayFire by design: the run is not refused, and its
+  record says "as expected", naming the networks, their size and the figure
+  used, measured or reference (`dense_chain_above_ceiling`).
 - A layer whose shapes are only known during the run is not judged before
   it: the run starts, and its record says at the end whether the layer ran
   on the provider.

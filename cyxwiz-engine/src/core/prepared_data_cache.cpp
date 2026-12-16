@@ -14,7 +14,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <set>
 #include <system_error>
 
@@ -33,12 +32,6 @@ std::string Param(const gui::MLNode& node, const char* key) {
     return it == node.parameters.end() ? std::string() : it->second;
 }
 
-uint64_t FileTimeStampSeconds(const std::filesystem::file_time_type& time) {
-    const auto seconds =
-        std::chrono::duration_cast<std::chrono::seconds>(time.time_since_epoch()).count();
-    return seconds > 0 ? static_cast<uint64_t>(seconds) : 0;
-}
-
 bool ReplacePath(const std::filesystem::path& source, const std::filesystem::path& target,
                  std::string* error) {
     std::error_code ec;
@@ -54,9 +47,10 @@ bool ReplacePath(const std::filesystem::path& source, const std::filesystem::pat
     return true;
 }
 
-// A source file's path, size and time in the key.
-void PopulateSourceFileIdentity(MaterializationCacheKeyInput& input, const std::string& source_path) {
-    if (source_path.empty()) return;
+// A source file's path, size and exact file-clock time in the key. A successful
+// stat is distinct from size/time zero; partial metadata cannot identify a file.
+bool PopulateSourceFileIdentity(MaterializationCacheKeyInput& input, const std::string& source_path) {
+    if (source_path.empty()) return false;
     std::error_code ec;
     const std::filesystem::path path(source_path);
     auto absolute = std::filesystem::weakly_canonical(path, ec);
@@ -66,14 +60,14 @@ void PopulateSourceFileIdentity(MaterializationCacheKeyInput& input, const std::
     }
     input.source_file_path = ec ? source_path : absolute.string();
     ec.clear();
-    if (std::filesystem::is_regular_file(path, ec)) {
-        ec.clear();
-        input.source_file_size = static_cast<uint64_t>(std::filesystem::file_size(path, ec));
-        if (ec) input.source_file_size = 0;
-        ec.clear();
-        input.source_file_mtime = FileTimeStampSeconds(std::filesystem::last_write_time(path, ec));
-        if (ec) input.source_file_mtime = 0;
-    }
+    if (!std::filesystem::is_regular_file(path, ec) || ec) return false;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) return false;
+    const auto modified = std::filesystem::last_write_time(path, ec);
+    if (ec) return false;
+    input.source_file_size = static_cast<uint64_t>(size);
+    input.source_file_mtime = modified.time_since_epoch().count();
+    return true;
 }
 
 // The artifact file written atomically, and read back as a dataset.
@@ -246,8 +240,7 @@ PreparedDataKey ComputePreparedDataKey(const std::vector<gui::MLNode>& nodes,
         source_path = Param(*source, key);
         if (!source_path.empty()) break;
     }
-    PopulateSourceFileIdentity(input, ResolveProjectDataPath(source_path, project_root));
-    if (input.source_file_size == 0 && input.source_file_mtime == 0) {
+    if (!PopulateSourceFileIdentity(input, ResolveProjectDataPath(source_path, project_root))) {
         if (!source_table) {
             result.reason = "the Data Input has no file and its rows are kept on disk";
             return result;

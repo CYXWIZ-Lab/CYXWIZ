@@ -24,8 +24,10 @@ export such a model, see
 ## Before you start
 
 - A table dataset (CSV, Parquet, Arrow) with a label column of class ids:
-  whole numbers, one per row. Image and audio folders are not supported for
-  metric learning.
+  whole numbers, one per row. The run splits this one table into its parts:
+  a table with its own Validation or Test Data Input, sparse features, image
+  and audio folders and text are not supported for metric learning, and the
+  run stops saying so.
 - A Data Loader batch size that holds several rows per class: for 10
   classes, 64 rows gives about 6 per class.
 

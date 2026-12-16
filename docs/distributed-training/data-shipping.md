@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-15
 related:
   - run-a-remote-job.md
   - cloud-datasets.md
@@ -45,6 +45,16 @@ the Engine sends the table it loaded at **Apply**:
   file as it is.
 - The file travels in ordered chunks with its size and SHA-256; the node
   checks both before it uses the file.
+
+The graph and transfer requests keep each dataset's original name. Engine
+export filenames use a digest of that exact name, so names such as `a.b` and
+`a b`, or `Train` and `train`, have separate cached files even on a filesystem
+that ignores filename case. Repeated requests and resumed transfers read the
+same export for that dataset.
+
+If the Engine refuses a file request or cannot prepare the dataset, it sends
+one error response for that request. The Engine can check or remove the
+job's registration while the response is being sent.
 
 **From CyxCloud.** A Data Input that names a file in a CyxCloud dataset is
 not sent by the Engine. The Engine asks the gateway for an access token

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
+#include <functional>
 #include <mutex>
 #include <memory>
 #include <queue>
@@ -20,18 +21,26 @@ namespace cyxwiz {
 
 class PrefetchBatcher final : public IBatcher {
 public:
-    PrefetchBatcher(IBatcher& source, size_t queue_depth, std::string name)
+    // A worker must activate the captured route before touching its source.
+    // Injection permits testing activation failures without changing device state globally.
+    using DeviceActivator = std::function<void(af::Backend, int)>;
+
+    PrefetchBatcher(IBatcher& source, size_t queue_depth, std::string name,
+                    DeviceActivator activate_device = ActivateDevice)
         : source_(&source)
         , queue_depth_(std::max<size_t>(1, queue_depth))
-        , name_(std::move(name)) {}
+        , name_(std::move(name))
+        , activate_device_(std::move(activate_device)) {}
 
     PrefetchBatcher(std::shared_ptr<IBatcher> source,
                     size_t queue_depth,
-                    std::string name)
+                    std::string name,
+                    DeviceActivator activate_device = ActivateDevice)
         : owned_source_(std::move(source))
         , source_(owned_source_.get())
         , queue_depth_(std::max<size_t>(1, queue_depth))
-        , name_(std::move(name)) {}
+        , name_(std::move(name))
+        , activate_device_(std::move(activate_device)) {}
 
     ~PrefetchBatcher() override {
         StopWorker();
@@ -63,17 +72,17 @@ public:
         return batch;
     }
 
-    bool SetEpochShuffleSeed(uint64_t seed) override { return source_->SetEpochShuffleSeed(seed); }
+    bool BeginEpoch(uint64_t seed) override {
+        StopWorker();
+        const bool exact = source_->BeginEpoch(seed);
+        ClearState();
+        return exact;
+    }
 
     void Reset() override {
         StopWorker();
         source_->Reset();
-
-        std::lock_guard<std::mutex> lock(mutex_);
-        source_complete_ = false;
-        started_ = false;
-        worker_error_ = nullptr;
-        ClearQueue();
+        ClearState();
     }
 
     bool IsEpochComplete() const override {
@@ -92,7 +101,38 @@ public:
 
     size_t GetNumBatches() const override { return source_->GetNumBatches(); }
     size_t GetNumSamples() const override { return source_->GetNumSamples(); }
-    std::optional<std::vector<size_t>> TrainClassCounts() const override { return source_->TrainClassCounts(); }
+
+    // Before the worker starts (an epoch just begun) the source skips, as
+    // reading would have; once batches are queued they are read and dropped.
+    void SkipBatches(size_t batches) override {
+        bool started = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            started = started_;
+        }
+        if (!started) {
+            std::lock_guard<std::mutex> source_lock(source_mutex_);
+            source_->SkipBatches(batches);
+            return;
+        }
+        IBatcher::SkipBatches(batches);
+    }
+
+    // Items by number, their part, name and the classes come from the source
+    // (TOFIX242 2.3d, TRN-15): without these, layer snapshots and sample
+    // lookups switched off whenever prefetch was on. The queue is left alone
+    // (these do not move the source's cursor); a source read is serialised
+    // with the worker's, since a batcher is not safe for two threads at once.
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->GetSourceSamples(indices);
+    }
+    size_t SourceSampleCount() const override { return source_->SourceSampleCount(); }
+    std::optional<BatcherPhase> SourceSamplePart(size_t index) const override {
+        return source_->SourceSamplePart(index);
+    }
+    std::string SourceSampleName(size_t index) const override { return source_->SourceSampleName(index); }
+    std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
 
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();
@@ -104,24 +144,19 @@ public:
         source_ = owned_source_.get();
     }
 
-    void SetNormalization(float mean, float std_dev) override {
+    void SetRoleTransform(const RoleTransform& transform) override {
         StopWorker();
-        source_->SetNormalization(mean, std_dev);
+        source_->SetRoleTransform(transform);
     }
-
-    void SetOneHotEncoding(size_t num_classes) override {
+    const RoleTransform* GetRoleTransform() const override { return source_->GetRoleTransform(); }
+    std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
+                                               const std::function<bool()>& stopped = {}) override {
         StopWorker();
-        source_->SetOneHotEncoding(num_classes);
+        return source_->PrepareFittedSteps(given, may_fit, stopped);
     }
-
-    void SetScalarLabelMode(bool enable) override {
+    void PrepareData(const std::function<bool()>& stopped = {}) override {
         StopWorker();
-        source_->SetScalarLabelMode(enable);
-    }
-
-    void SetClassIndexLabelMode(bool enable) override {
-        StopWorker();
-        source_->SetClassIndexLabelMode(enable);
+        source_->PrepareData(stopped);
     }
 
     void SetFlatten(bool flatten) override {
@@ -150,6 +185,20 @@ public:
     }
 
 private:
+    static void ActivateDevice(af::Backend backend, int device) {
+        af::setBackend(backend);
+        af::setDevice(device);
+    }
+
+    // After the source started a pass: nothing queued, the worker not started
+    void ClearState() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        source_complete_ = false;
+        started_ = false;
+        worker_error_ = nullptr;
+        ClearQueue();
+    }
+
     void StartWorker() {
         std::lock_guard<std::mutex> lock(mutex_);
         if (started_) {
@@ -159,20 +208,27 @@ private:
         stop_requested_ = false;
         source_complete_ = false;
         worker_error_ = nullptr;
-        started_ = true;
         // ArrayFire's backend and device are per thread: the worker prepares
         // batches on the consumer's (device-resident features, TOFIX178 S0-b).
         const af::Backend backend = af::getActiveBackend();
         const int device = af::getDevice();
         worker_ = std::thread([this, backend, device]() {
             try {
-                af::setBackend(backend);
-                af::setDevice(device);
-            } catch (const af::exception& e) {
-                spdlog::warn("PrefetchBatcher '{}': could not use the training device on its thread ({})", name_, e.what());
+                activate_device_(backend, device);
+            } catch (...) {
+                // Publish the original activation error just like a source error.
+                // Continuing here would prepare batches on an unintended route.
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    worker_error_ = std::current_exception();
+                    source_complete_ = true;
+                }
+                not_empty_cv_.notify_all();
+                return;
             }
             WorkerLoop();
         });
+        started_ = true;
         spdlog::info("PrefetchBatcher '{}': started async queue with depth={}",
                      name_, queue_depth_);
     }
@@ -210,6 +266,7 @@ private:
 
             Batch batch;
             try {
+                std::lock_guard<std::mutex> source_lock(source_mutex_);
                 batch = source_->GetNextBatch();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -245,8 +302,11 @@ private:
     IBatcher* source_ = nullptr;
     size_t queue_depth_;
     std::string name_;
+    DeviceActivator activate_device_;
 
     mutable std::mutex mutex_;
+    // Held while the source makes a batch or looks items up by number.
+    std::mutex source_mutex_;
     std::condition_variable not_empty_cv_;
     std::condition_variable not_full_cv_;
     std::queue<Batch> queue_;

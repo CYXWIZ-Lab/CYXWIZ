@@ -114,5 +114,6 @@ void DataInputDialog::PollHdf5Apply() {
         std::to_string(loaded_cols_) + " columns from " + result.source->canonical_path;
     spdlog::info("DataInputDialog: HDF5 Apply loaded '{}' ({} rows, {} columns)", loaded_dataset_name_,
                  loaded_rows_, loaded_cols_);
+    CommitApplied();
 }
 } // namespace gui

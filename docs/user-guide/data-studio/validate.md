@@ -99,6 +99,9 @@ side, before training.
 Opening the job compares the splits in the background (**Background Tasks**
 shows it); so do a change to a split's data and **Check again**. The job's
 line then says what it found (*no leakage*, *leakage found*, *not checked*).
+Switching sets or changing the balance setting clears the old verdict and cards
+while the new comparison runs. If you remove the splits, an earlier background
+check cannot restore their verdict.
 
 ### Read the result
 

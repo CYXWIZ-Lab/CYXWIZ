@@ -1,6 +1,5 @@
 #include "data_registry.h"
 #include "annotation_manager.h"
-#include "../preprocessing/preprocessing_config.h"
 
 #include <spdlog/spdlog.h>
 
@@ -38,6 +37,13 @@ void DataRegistry::ForgetTabularSourcePathUnlocked(const std::string& name) {
         tabular_dataset_by_source_path_.erase(reverse);
     }
     tabular_source_paths_by_name_.erase(it);
+}
+
+// Here with the other lookups (not with the loaders): training's dispatch asks
+// it to name an older registered dataset it refuses, and links only the core.
+bool DataRegistry::HasDataset(const std::string& name) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return datasets_.find(name) != datasets_.end();
 }
 
 bool DataRegistry::IsSparseFeatureDataset(const std::string& name) const {

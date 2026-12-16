@@ -401,6 +401,12 @@ std::string Outcome(RunState state, const HeaderFacts& h, Tone& tone) {
                                        : "Failed: the data has missing values (empty cells or NaN), which training "
                                          "does not use.";
         }
+        // A resume the plan check refused (Train > Resume a run): its reason.
+        if (const std::string prefix = "resume_failed: "; h.terminal_reason.rfind(prefix, 0) == 0) {
+            std::string why = h.terminal_reason.substr(prefix.size());
+            if (!why.empty() && why.back() != '.') why += '.';
+            return "Not resumed: " + why;
+        }
         return h.terminal_reason.empty() ? "Failed." : "Failed: " + h.terminal_reason;
     case RunState::PreparationFailed:
         tone = Tone::Error;
@@ -462,13 +468,24 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
     case RunState::Failed:
     case RunState::Completed: {
         const std::string time = FormatTrainingDuration(run.total_seconds);
+        // A resumed run timed only the part after its checkpoint: the time
+        // names the epochs it covers.
+        std::string timed = " in " + time;
+        if (h.resumed_after_epoch > 0) {
+            const int first = h.resumed_after_epoch + 1;
+            const int last = run.last_executed_epoch;
+            const std::string part = last > first    ? "epochs " + std::to_string(first) + "-" + std::to_string(last) + " in " + time
+                                     : last == first ? "epoch " + std::to_string(first) + " in " + time
+                                                     : time + " since";
+            timed = " (resumed after epoch " + std::to_string(h.resumed_after_epoch) + "; " + part + ")";
+        }
         if (run.total_epochs <= 0) {
             out.status = "Ran for " + time;
         } else if (out.state == RunState::Completed && run.last_executed_epoch >= run.total_epochs) {
-            out.status = "All " + Plural(run.total_epochs, "epoch", "epochs") + " in " + time;
+            out.status = "All " + Plural(run.total_epochs, "epoch", "epochs") + timed;
         } else {
             out.status = std::to_string(run.last_executed_epoch) + " of " +
-                         Plural(run.total_epochs, "epoch", "epochs") + " in " + time;
+                         Plural(run.total_epochs, "epoch", "epochs") + timed;
             if (run.current_epoch > run.last_executed_epoch)
                 out.status += ", stopped during epoch " + std::to_string(run.current_epoch);
         }
@@ -509,6 +526,18 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
                                 (r.device_name.empty() ? "" : kDot + r.device_name);
             if (!r.requested_backend.empty() && r.requested_backend != r.effective_backend)
                 out.where_tooltip += "\nChosen: " + r.requested_backend;
+        }
+        // A resumed run: from which epoch, and whether exactly.
+        if (h.resumed_after_epoch > 0) {
+            const std::string resumed = "resumed after epoch " + std::to_string(h.resumed_after_epoch) + ", " +
+                                        (h.resume_exact ? "exact" : "not exact");
+            out.where = out.where.empty() ? "R" + resumed.substr(1) : out.where + kDot + resumed;
+            if (!out.where_tooltip.empty()) out.where_tooltip += "\n";
+            out.where_tooltip += h.resume_exact
+                ? std::string("Exact: the seeds and the data order replay, so the run gives what it would have "
+                              "given had it never stopped.")
+                : "Not exact: " + (h.resume_not_exact_reason.empty() ? std::string("the run continues, not bit for bit.")
+                                                                     : h.resume_not_exact_reason);
         }
         std::vector<std::string> data;
         if (!h.dataset.empty()) data.push_back(h.dataset);
@@ -572,6 +601,12 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
                                  : IsCode(h.terminal_reason) ? h.terminal_reason
                                                              : h.terminal_status;
         if (!code.empty()) out.run_rows.push_back({"Stop code", code});
+    }
+    if ((running || ended) && h.resumed_after_epoch > 0) {
+        std::string resumed = "after epoch " + std::to_string(h.resumed_after_epoch) + kDot +
+                              (h.resume_exact ? "exact" : "not exact");
+        if (!h.resume_exact && !h.resume_not_exact_reason.empty()) resumed += ": " + h.resume_not_exact_reason;
+        out.run_rows.push_back({"Resumed", resumed});
     }
     if (h.checkpoint_epoch > 0 || h.checkpoint_step > 0) {
         std::string checkpoint;

@@ -901,6 +901,38 @@ int main() {
     }
     Check(!unsupported, "no layer of the CNN stack is reported unsupported");
 
+    // Global Avg Pool's statistics on a feature map (TOFIX251 251.10a): mean
+    // pools each channel ([C]); mean + std pools a sequence over time and is
+    // refused here by its reason; another value is refused by name.
+    {
+        const auto with_pool = [&](const std::map<std::string, std::string>& pool) {
+            std::vector<gui::MLNode> pooled = nodes;
+            for (auto& n : pooled) {
+                if (n.id != 9) continue;
+                n.type = gui::NodeType::GlobalAvgPool;
+                n.name = "GAP";
+                n.parameters = pool;
+            }
+            return compiler.Compile(pooled, links, true);
+        };
+        const auto has_error = [](const cyxwiz::TrainingConfiguration& pooled, const std::string& text) {
+            for (const auto& issue : pooled.issues)
+                if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == "GAP" &&
+                    issue.message.find(text) != std::string::npos)
+                    return true;
+            return false;
+        };
+        const auto mean = with_pool({{"statistics", "mean"}});
+        Check(mean.is_valid && LayerNamed(mean, "GAP").output_shape == std::vector<size_t>{32},
+              "Global Avg Pool (mean) on the feature map gives [32]");
+        const auto mean_std = with_pool({{"statistics", "mean_std"}});
+        Check(!mean_std.is_valid && has_error(mean_std, "on an [H,W,C] feature map choose mean"),
+              "Global Avg Pool (mean + std) on a feature map is refused by its reason");
+        const auto other = with_pool({{"statistics", "median"}});
+        Check(!other.is_valid && has_error(other, "statistics must be mean or mean_std, not 'median'"),
+              "Global Avg Pool with statistics 'median' is refused by name");
+    }
+
     // ---- The spatial head sees the same shapes --------------------------------
     const auto head = cyxwiz::ResolveSpatialSequentialHead(config);
     Check(head.has_value(), "the model opens with a spatial layer");

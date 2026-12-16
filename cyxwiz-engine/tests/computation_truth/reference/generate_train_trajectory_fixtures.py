@@ -91,6 +91,15 @@ def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.T
         x[pad] = 0
         y[pad] = IGNORE_INDEX
         return x.to(torch.float32), y
+    if spec.get("token_padding"):
+        # A padded token table (TOFIX242 2.5f): ids 1.. up to each row's length (1 to input_shape[0]), then 0, and
+        # one row of pads only; the export counts the lengths from the ids (clamped to 1) and packs the rows.
+        width = spec["input_shape"][0]
+        x = torch.randint(1, spec["token_ids"], (rows, width), generator=generator)
+        lengths = torch.randint(1, width + 1, (rows,), generator=generator)
+        lengths[3] = 0
+        x[torch.arange(width).unsqueeze(0) >= lengths.unsqueeze(1)] = 0
+        return x.to(torch.float32), torch.randint(0, spec["classes"], (rows,), generator=generator)
     if spec.get("token_ids"):  # token ids: the Engine reads them as numbers, torch as integers
         x = torch.randint(0, spec["token_ids"], (rows, *spec["input_shape"]), generator=generator).to(torch.float32)
     else:
@@ -191,6 +200,7 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
         "summary": spec["summary"],
         "export_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "task": spec["task"],
+        **({"token_padding": True} if spec.get("token_padding") else {}),
         "classes": spec["classes"],
         "rows": steps * spec["batch_size"],
         "batch_size": spec["batch_size"],

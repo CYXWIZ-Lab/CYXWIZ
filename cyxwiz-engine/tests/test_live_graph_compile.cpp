@@ -6,6 +6,7 @@
 // the count cannot be made).
 #include "../src/core/extension_node_registry.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/rl/engine_terms.h"
 
 #include <cyxwiz/sequential.h>
 
@@ -65,6 +66,24 @@ int main() {
     const std::vector<gui::MLNode> nodes{dense};
     const std::vector<gui::NodeLink> links;
 
+    {
+        using cyxwiz::LiveGraphCompile;
+        auto next = dense;
+        next.id = 8;
+        const gui::NodeLink first{1, 1, 2, 8, 9};
+        const gui::NodeLink second{2, 1, 3, 8, 10};
+        const auto original = LiveGraphCompile::HashGraph({dense, next}, {first, second});
+        Check(original == LiveGraphCompile::HashGraph({next, dense}, {second, first}),
+              "node and link storage order do not change the hash");
+        auto edited = second;
+        ++edited.to_pin;
+        Check(original != LiveGraphCompile::HashGraph({dense, next}, {first, edited}),
+              "changing a destination pin invalidates the hash");
+        next.parameters["units"] = "8";
+        Check(original != LiveGraphCompile::HashGraph({next, dense}, {second, first}),
+              "editing parameters on a reordered graph invalidates the hash");
+    }
+
     cyxwiz::LiveGraphCompile live;
     Clock::time_point now = Clock::now();
 
@@ -123,6 +142,15 @@ int main() {
         live.Update(nodes, links, true, now);
         Finish(live, nodes, links, true, now);
     }
+    // So does a task term of a Python bundle (read again, or its code approved)
+    const auto before_terms = live.ResultSerial();
+    cyxwiz::rl::EngineTermRegistry::Instance().Set({}, {});
+    for (int i = 0; i < 3; ++i) {
+        now += live.debounce + std::chrono::milliseconds(1);
+        live.Update(nodes, links, true, now);
+        Finish(live, nodes, links, true, now);
+    }
+    Check(live.ResultSerial() == before_terms + 1, "the task terms read again compile the graph again, once");
     const auto settled = live.ResultSerial();
 
     // Invalidate (Python started): compiled again without an edit.

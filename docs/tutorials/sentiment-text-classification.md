@@ -113,6 +113,18 @@ dataset's SHA-256, class counts, split sizes and the full results;
 `benchmark_sentiment_text_features.py --dataset <your CSV>` repeats the
 comparison.
 
+## Recurrent graphs
+
+`sentiment_analysis_lstm_classifier.cyxgraph` and
+`sentiment_analysis_gru_classifier.cyxgraph` in the same example folder read
+the Tokenizer's token ids through an Embedding into a one-direction LSTM or
+GRU whose last step goes to the classifier. Each review is read up to its last
+token (the padding after it is skipped, as PyTorch's packed sequences), so the
+classifier reads the review's last real step. With **Bidirectional** on, it
+reads the forward direction's last step joined with the reverse direction's
+first step, each after reading the whole review, as PyTorch's `h_n` (see
+[recurrent layers on tokens](../concepts/padded-token-rows.md#recurrent-layers-on-tokens)).
+
 ## Mind the memory
 
 TF-IDF writes one column per kept term. For 52,681 rows and 8,000 float32

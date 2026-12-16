@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,8 +67,9 @@ struct NumberColumns {
 };
 arrow::Status ReadNumberColumns(const std::shared_ptr<arrow::Table>& table, const std::vector<std::string>& names,
                                 const std::string& op_name, NumberColumns& out, const std::function<bool()>& cancelled = {});
-// The Train rows of `all` (all of them when the table carries no split).
-NumberColumns TrainColumns(const std::shared_ptr<arrow::Table>& table, const NumberColumns& all);
+// No value when all complete rows are Train rows. The caller can borrow
+// its input then. A present, empty subset means no complete Train rows.
+std::optional<NumberColumns> TrainSubset(const std::shared_ptr<arrow::Table>& table, const NumberColumns& all);
 
 // ((x - shift) / divisor) W for each row, on the device (one pass); `out`
 // column-major (rows × outputs).
@@ -75,7 +77,7 @@ bool ApplyLinearMap(const LinearMap& map, const NumberColumns& rows, std::vector
 
 // The output: with `keep_columns`, the input with the outputs beside it
 // (Float64, null on the rows left out); else the outputs alone (Float32) for
-// the rows read, with `y` from `label_col` (int32 codes) and the split carried.
+// the rows read, with `y` from `label_col` (original type and nulls) and the split carried.
 arrow::Result<std::shared_ptr<arrow::Table>> LinearMapTable(const std::shared_ptr<arrow::Table>& input, const LinearMap& map,
                                                             const NumberColumns& rows, const std::vector<double>& mapped,
                                                             bool keep_columns, const std::string& label_col, const std::string& op_name);

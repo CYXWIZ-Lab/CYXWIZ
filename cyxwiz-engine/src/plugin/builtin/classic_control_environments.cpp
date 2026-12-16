@@ -36,13 +36,25 @@ private:
 
 constexpr const char* kCartPoleId = "CartPole-v1";
 constexpr int kCartPoleSteps = 500;
+// The quantities by name: the state's four numbers in the observation's order, then the steps
+constexpr int kCartPoleQuantityCount = 5;
+constexpr const char* kCartPoleQuantities[kCartPoleQuantityCount] = {"cart.position", "cart.speed", "pole.angle",
+                                                                    "pole.speed", "episode.steps"};
 
 // Gymnasium 1.2.3 classic_control/cartpole.py: Euler steps of 0.02 s; +1
 // every step, the last included; ends when the cart leaves [-2.4, 2.4] or
 // the pole leans past 12 degrees.
 class CartPoleBatch final : public IEnvironmentBatch {
 public:
-    CartPoleBatch(int count, int max_steps) : count_(count), max_steps_(max_steps), state_(count), random_(count), steps_(count) {}
+    CartPoleBatch(int count, int max_steps)
+        : count_(count),
+          max_steps_(max_steps),
+          state_(count),
+          random_(count),
+          steps_(count),
+          ended_state_(count),
+          ended_steps_(count),
+          ended_last_(count) {}
 
     int Count() const override { return count_; }
     int ObservationSize() const override { return 4; }
@@ -52,6 +64,7 @@ public:
         for (int i = 0; i < count_; ++i) {
             random_[i] = Random(Random::CopySeed(seed, i));
             Start(i, observations + 4 * i);
+            ended_last_[i] = 0;
         }
         started_ = true;
         return true;
@@ -90,8 +103,11 @@ public:
             out.rewards[i] = 1.0f;
             out.terminated[i] = terminated ? 1 : 0;
             out.truncated[i] = truncated ? 1 : 0;
+            ended_last_[i] = terminated || truncated ? 1 : 0;
             if (terminated || truncated) {
                 for (int k = 0; k < 4; ++k) out.final_observations[4 * i + k] = observation[k];
+                ended_state_[i] = s;  // what the episode ended on, for ReadQuantities
+                ended_steps_[i] = steps_[i];
                 Start(i, observation);
             }
         }
@@ -102,7 +118,52 @@ public:
     std::string LastError() const override { return error_; }
     void Release() override { delete this; }
 
+    // Named quantities: the four numbers of the state, and the episode's steps
+    bool SelectQuantities(const std::vector<std::string>& names) override {
+        std::vector<int> selected;
+        for (const auto& name : names) {
+            int found = -1;
+            for (int k = 0; k < kCartPoleQuantityCount; ++k)
+                if (name == kCartPoleQuantities[k]) found = k;
+            if (found < 0) {
+                error_ = "Cart Pole has no quantity named '" + name + "'.";
+                return false;
+            }
+            selected.push_back(found);
+        }
+        selected_ = std::move(selected);
+        error_.clear();
+        return true;
+    }
+    int QuantityWidth() const override { return static_cast<int>(selected_.size()); }
+    bool ReadQuantities(float* values, float* final_values) override {
+        const size_t width = selected_.size();
+        for (int i = 0; i < count_; ++i) {
+            const size_t row = static_cast<size_t>(i) * width;
+            for (size_t k = 0; k < width; ++k) values[row + k] = Quantity(selected_[k], state_[i], steps_[i]);
+            if (!final_values || !ended_last_[i]) continue;
+            for (size_t k = 0; k < width; ++k)
+                final_values[row + k] = Quantity(selected_[k], ended_state_[i], ended_steps_[i]);
+        }
+        return true;
+    }
+
+    bool RestartCopies(const uint8_t* which, float* observations) override {
+        for (int i = 0; i < count_; ++i) {
+            if (!which[i]) continue;
+            ended_last_[i] = 1;
+            ended_state_[i] = state_[i];
+            ended_steps_[i] = steps_[i];
+            Start(i, observations + 4 * i);
+        }
+        error_.clear();
+        return true;
+    }
+
 private:
+    static float Quantity(int which, const std::array<double, 4>& state, int steps) {
+        return which < 4 ? static_cast<float>(state[static_cast<size_t>(which)]) : static_cast<float>(steps);
+    }
     void Start(int i, float* observation) {
         for (auto& value : state_[i]) value = random_[i].Uniform(-0.05, 0.05);
         steps_[i] = 0;
@@ -117,6 +178,10 @@ private:
     std::vector<std::array<double, 4>> state_;
     std::vector<Random> random_;
     std::vector<int> steps_;
+    std::vector<int> selected_;  // the selected quantities: 0-3 the state's numbers, 4 the steps
+    std::vector<std::array<double, 4>> ended_state_;  // per copy: what its last ended episode ended on
+    std::vector<int> ended_steps_;
+    std::vector<uint8_t> ended_last_;  // per copy: its episode ended in the last Step
     bool started_ = false;
     std::string error_;
 };
@@ -139,6 +204,13 @@ public:
         cartpole.step_seconds = 0.02;
         cartpole.settings = {{"max_episode_steps", "Episode steps", "0",
                               "Steps before an episode is cut; 0 keeps the task's own limit (500)"}};
+        cartpole.quantities = {
+            {kCartPoleQuantities[0], "Cart position", "Cart", "Where the cart is on the track, from its middle", 1, "m"},
+            {kCartPoleQuantities[1], "Cart speed", "Cart", "How fast the cart moves", 1, "m/s"},
+            {kCartPoleQuantities[2], "Pole angle", "Pole", "How far the pole leans from upright", 1, "rad"},
+            {kCartPoleQuantities[3], "Pole speed", "Pole", "How fast the pole turns", 1, "rad/s"},
+            {kCartPoleQuantities[4], "Episode steps", "Episode", "The steps the copy's episode has taken", 1, "1"}};
+        cartpole.restarts_copies = true;
         return {cartpole};
     }
 

@@ -17,7 +17,7 @@ related:
 
 1-D convolution over a sequence: [L, C] -> [L_out, filters].
 
-torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - kernel_size) / stride) + 1. First in the model it reads the input rows as channel-major sequences (time-series windows: one channel per feature; audio features: one channel per frequency bin; table rows: one channel); after an Embedding it convolves over the tokens with one channel per embedding dimension. End the sequence layers with Flatten or Global Avg Pool before Dense.
+torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - dilation (kernel_size - 1) - 1) / stride) + 1. First in the model it reads the input rows as channel-major sequences (time-series windows: one channel per feature; audio features: one channel per frequency bin; table rows: one channel); after an Embedding it convolves over the tokens with one channel per embedding dimension. Dilation spaces the taps (TCN, x-vector / TDNN layers); groups splits the channels (groups = input channels is a depthwise convolution, and a Conv1D with kernel 1 after it makes it depthwise-separable). When the batch carries each row's length (Whole clip audio, padded token rows) a row reads only its own steps (the padding is read as zeros, as torch pads the row alone) and its outputs after its own are 0. End the sequence layers with Flatten or Global Avg / Max Pool before Dense. In a graph that branches (Add, Concatenate, Split, Cross Attention) Compile refuses it. Runs on the run's device.
 
 | | |
 | --- | --- |
@@ -35,16 +35,18 @@ torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - kernel_size) / stride) + 1
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Output** | Tensor | Yes | 1 | [L_out, filters] sequence; connect Conv1D, an activation, Flatten or Global Avg Pool |
+| **Output** | Tensor | Yes | 1 | [L_out, filters] sequence; connect Conv1D, Max / Avg Pool 1D, an activation, Flatten or Global Avg / Max Pool |
 
 ## Settings
 
 | Group | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Convolution | Output Channels | `filters` | Integer | `32` | `1-1048576` | The run | Output channels. Required. |
+| Convolution | Output Channels | `filters` | Integer | `32` | `1-1048576` | The run | Output channels; a multiple of groups. Required. |
 | Convolution | Kernel Size | `kernel_size` | Integer | `3` | `1-1048576` | The run | Kernel width along the sequence. Required. |
 | Convolution | Stride | `stride` | Integer | `1` | `1-1048576` | The run | Step along the sequence. Required. |
-| Convolution | Padding | `padding` | Choice | `same` | `same`, `valid` | The run | same: (kernel_size - 1) / 2 zeros each side (odd kernels), keeps L at stride 1; valid: none. Required. |
+| Convolution | Padding | `padding` | Choice | `same` | `same`, `valid` | The run | same: dilation (kernel_size - 1) / 2 zeros each side (odd kernels), keeps L at stride 1; valid: none. Required. |
+| Convolution | Dilation | `dilation` | Integer | `1` | `1-1048576` | The run | Steps between the kernel's taps (torch dilation): a kernel of k taps spans dilation (k - 1) + 1 steps. 1: neighbouring steps. TCN and x-vector / TDNN layers grow it layer by layer. |
+| Convolution | Groups | `groups` | Integer | `1` | `1-1048576` | The run | Splits the input and output channels into this many groups, each convolved on its own (torch groups); it must divide both. 1: every output reads every input channel; the input channels: depthwise (one filter set per channel), then a Conv1D with kernel 1 mixes them (depthwise-separable) |
 | Convolution | Bias | `use_bias` | On / off | `true` |   | The run | Adds a learned value per output channel. Turn it off when a BatchNorm follows (the BatchNorm's shift does the same job), as torchvision's ResNet and MobileNet do. |
 | Fine-tuning | Frozen | `frozen` | On / off | `false` |   | The run | Keeps this layer's weights as they are while the rest of the model trains: no gradient step, no weight decay, no optimizer memory. Use it on layers that start from a weights file (fine-tuning), then turn it off to train them too. |
 
@@ -54,7 +56,7 @@ torch.nn.Conv1d on [N, C, L]: L_out = floor((L + 2p - kernel_size) / stride) + 1
 
 | Where | Runs |
 | --- | --- |
-| Training (the compiled model) | Yes, as a layer of the model: compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding) |
+| Training (the compiled model) | Yes, as a layer of the model: compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding), with dilation and groups, reading each row's length when the batch carries it |
 
 The node runs on the device chosen for the run (CPU or a GPU); a node does not fix a device.
 
@@ -62,7 +64,7 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 
 | Aspect | Value | Supported | Why |
 | --- | --- | --- | --- |
-| Training Backend | allowed | Yes | compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding) |
+| Training Backend | allowed | Yes | compiled as a trainable ArrayFire 1-D convolution on [L,C,N] sequences (input rows or after an Embedding), with dilation and groups, reading each row's length when the batch carries it |
 | Compile | supported | Yes | As above |
 | Training | supported | Yes | As above |
 | Implementation Owner | training backend | Yes | As above |
@@ -74,7 +76,11 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-[L, C] -> [floor((L + 2p - k) / s) + 1, filters], as torch.nn.Conv1d on (batch, channels, length).
+MFCC -> Normalize -> Conv1D (dilation 2) -> ReLU -> Global Avg Pool (Mean + std) -> Dense
+```
+
+```text
+[L, C] -> [floor((L + 2p - d(k - 1) - 1) / s) + 1, filters], as torch.nn.Conv1d on (batch, channels, length) with dilation d and groups.
 ```
 
 ## Tips
@@ -82,23 +88,48 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 - Use padding='same' to preserve sequence length.
 - Good for NLP when combined with embeddings.
 
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+
 ## Convolution over a sequence
 
 Conv1D slides its kernel along one axis. It runs on `[L, C]` samples (a
-length `L` with `C` channels), as `torch.nn.Conv1d` on `[N, C, L]`. The
-output is `[floor((L + 2p - kernel_size) / stride) + 1, filters]`; `same`
-padding keeps `L` at stride 1 (odd kernels), `valid` adds none.
+length `L` with `C` channels), as `torch.nn.Conv1d(C, filters, kernel_size,
+stride, padding, dilation, groups)` on `[N, C, L]`. The output is
+`[floor((L + 2p - dilation x (kernel_size - 1) - 1) / stride) + 1, filters]`;
+`same` padding (`dilation x (kernel_size - 1) / 2`) keeps `L` at stride 1
+(odd kernels), `valid` adds none.
 
-It gets its sequence one of two ways:
+- **dilation** spreads the kernel's taps apart: kernel 3 at dilation 2 reads
+  steps `t - 2`, `t` and `t + 2`. Stacked dilated layers see a wide context
+  with few weights (a time-delay network).
+- **groups** splits the channels: each filter reads `C / groups` of them.
+  `groups` must divide both `C` and `filters`. `groups` equal to `C` is a
+  depthwise convolution; follow it with a kernel-1 Conv1D (pointwise) for a
+  depthwise-separable block. The weights are `[filters, C / groups,
+  kernel_size]`, torch's own order.
 
-- **As the first model layer**, it reads each input row as channels laid end
-  to end, torch's `x.view(N, C, L)`:
+A graph saved before these settings has `dilation` 1 and `groups` 1, and
+computes as before.
+
+It gets its sequence one of three ways:
+
+- **As the first model layer on rows**, it reads each input row as channels
+  laid end to end, torch's `x.view(N, C, L)`:
 
   | Data | Channels C | Length L |
   | --- | --- | --- |
   | Time Series Window (`input_width` W, `feature_cols`) | 1 + the feature columns | W |
-  | Audio features (Spectrogram, Mel, MFCC) | frequency bins (rows) | frames |
   | Table rows of F numbers | 1 | F |
+
+- **As the first model layer on audio features** (Spectrogram, Mel
+  Spectrogram, MFCC), it convolves the `[frames, bins]` sample over the
+  frames with one channel per bin, torch's `x.transpose(1, 2)`.
 
 - **After an Embedding** (text), it convolves the `[L, E]` token vectors
   over the tokens with one channel per embedding dimension, torch's
@@ -109,13 +140,40 @@ Text:   Data Input -> Embedding -> Conv1D -> ReLU -> Global Max Pool -> Dense ->
 Series: Data Input -> Time Series Window -> Conv1D -> ReLU -> Flatten -> Dense -> MSE
 ```
 
-Only Conv1D, activations and Dropout run on the sequence. End it before
-Dense with **Flatten** (`C x L` values per sample, in torch's `flatten`
-order), **Global Avg Pool** (each channel's mean over `L`) or **Global Max
-Pool** (its maximum: max-over-time pooling for text). The compiler reports
-on the node a Conv1D anywhere else (after Dense or after the Flatten), a
-Dense straight after Conv1D, and a kernel longer than the sequence.
+Only Conv1D, [Max Pool 1D](../pooling/max-pool-1d.md),
+[Avg Pool 1D](../pooling/avg-pool-1d.md), Batch Norm, activations and Dropout
+run on the sequence, in one chain: a graph that branches (an Add,
+Concatenate, Split, or Conv1D layers side by side) cannot hold a Conv1D in
+this version, and Compile refuses it on the first Conv1D.
+End it before Dense with **Flatten** (`C x L` values per sample, in torch's
+`flatten` order), **Global Avg Pool** (each channel's mean over `L`, or mean
++ std) or **Global Max Pool** (its maximum: max-over-time pooling for text).
+The compiler reports on the node a Conv1D or 1-D pool anywhere else (before
+the first Conv1D, after Dense or after the Flatten), a Dense straight after
+Conv1D, a Layer Norm inside the section, `groups` that do not
+divide the channels or the filters, and a kernel (at its dilation) or pool
+longer than the sequence.
+
+## Padded rows
+
+When the batches carry each row's length (Whole clip audio, a Text
+Tokenizer's padded token rows), every Conv1D and 1-D pool reads each row's
+own steps only: the padding after a row is read as 0 (as `-inf` by Max Pool
+1D), and the outputs past the row's own steps are 0. So the padding never
+reaches a real output, and a row gives the same output in any batch. Each
+layer knows its rows' steps from their lengths through the windows before
+it, `floor((length + 2p - dilation x (kernel_size - 1) - 1) / stride) + 1`
+(at least 0; a row with no step left gets none back from a later window's
+padding), and the global pool that ends the section pools each row's own
+steps. Without lengths every step is read, as before.
+
+The PyTorch export writes the same: `masked_fill` before each window, the
+lengths carried through each window with that formula, and the closing pool
+over each row's own steps. TensorFlow, Keras and PyCyxWiz refuse a graph
+with Conv1D or a 1-D pool by name: export PyTorch, or train it in Studio.
 
 A Conv1D graph on table rows and on an Embedding (with Global Avg Pool, and
 the text CNN with Global Max Pool) is checked against torch: given torch's
-parameters, the output and every parameter gradient match.
+parameters, the output and every parameter gradient match. So are Conv1D with
+dilation and groups, the 1-D pools, and a section of both over padded rows
+with masked steps, and two models trained a few steps by the PyTorch export.

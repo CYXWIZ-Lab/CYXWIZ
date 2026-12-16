@@ -24,6 +24,7 @@ add_executable(cyxwiz-tests
     unit/test_c_api.cpp
     unit/test_activations.cpp
     unit/test_arrayfire_fallback_source_scan.cpp
+    unit/test_arrayfire_matmul.cpp
     unit/test_backend_fallback_reason_taxonomy_scan.cpp
     unit/test_gpu_execution_modes.cpp
     unit/test_neural_provider_registry.cpp
@@ -41,7 +42,6 @@ add_executable(cyxwiz-tests
     unit/test_arrayfire_backend_utils.cpp
     unit/test_arrayfire_backend_smoke.cpp
     unit/test_loss.cpp
-    unit/test_audio_fftw_threads.cpp
     unit/test_model_evaluation.cpp
     unit/test_device.cpp
     unit/test_loaded_library.cpp

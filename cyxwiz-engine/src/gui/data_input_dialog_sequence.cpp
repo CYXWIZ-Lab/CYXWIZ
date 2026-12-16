@@ -26,7 +26,7 @@ constexpr const char* kSequenceKeys[] = {
     "pos_column", "pos_sequence_column",
     "tag_column", "tags_column", "tag_sequence_column",
     "sentence_id_column", "sequence_id_column",
-    "max_sequence_length", "create_attention_mask",
+    "max_sequence_length",
 };
 
 std::string Lower(std::string value) {
@@ -57,7 +57,6 @@ void DataInputDialog::LoadSequenceSettings() {
     sequence_tag_column_ = contract.tag_column;
     sequence_sentence_column_ = contract.sentence_id_column;
     sequence_max_length_ = contract.max_sequence_length;
-    sequence_attention_mask_ = contract.is_sequence ? contract.create_attention_mask : true;
 }
 
 void DataInputDialog::RenderSequenceColumns() {
@@ -151,16 +150,14 @@ void DataInputDialog::RenderSequenceColumns() {
             has_changes_ = true;
         }
         ImGui::TextColored(muted, "Longer sentences are cut; 0 = the longest in the data.");
-        ImGui::TableNextColumn();
-        ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing()));
-        if (ImGui::Checkbox("Create attention mask", &sequence_attention_mask_)) has_changes_ = true;
         ImGui::EndTable();
     }
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(muted,
         "Labels: the tag column becomes the per-token labels. The batcher builds the word, "
-        "POS and tag vocabularies from this data.");
+        "POS and tag vocabularies from this data. Each sentence is read up to its length: "
+        "its padding is masked.");
     ImGui::PopTextWrapPos();
 }
 
@@ -178,7 +175,6 @@ void DataInputDialog::RenderSequenceSummary() {
     row("POS:", sequence_pos_column_);
     row("Tags:", sequence_tag_column_);
     row("Max length:", sequence_max_length_ > 0 ? std::to_string(sequence_max_length_) : "longest");
-    row("Attention mask:", sequence_attention_mask_ ? "yes" : "no");
 }
 
 void DataInputDialog::ApplySequenceSettings() {
@@ -198,7 +194,6 @@ void DataInputDialog::ApplySequenceSettings() {
     params["tag_column"] = sequence_tag_column_;
     params["sentence_id_column"] = sequence_sentence_column_;
     params["max_sequence_length"] = std::to_string(sequence_max_length_);
-    params["create_attention_mask"] = sequence_attention_mask_ ? "true" : "false";
     // Per-token labels come from the tag column, not a table label column.
     params["label_column"] = "";
     sequence_loaded_ = true;

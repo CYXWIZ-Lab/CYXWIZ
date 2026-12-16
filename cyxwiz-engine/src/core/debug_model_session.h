@@ -58,6 +58,25 @@ public:
     // layer is not on the path to the output.
     Tensor LayerOutput(const Tensor& input, size_t module_index);
 
+    // Padded token rows (TOFIX242 2.5i): a forward reads each row's length
+    // from its ids, as training reads it. While a hold lives, every forward
+    // reads `item`'s length (one row) for each of its rows instead, so a token
+    // Where it looks sets to the pad id stays inside its sentence rather than
+    // ending it. Nothing is held for a model that reads no lengths.
+    class SequenceLengthsHold {
+    public:
+        explicit SequenceLengthsHold(DebugModelSession* session = nullptr) : session_(session) {}
+        SequenceLengthsHold(SequenceLengthsHold&& other) noexcept : session_(other.session_) { other.session_ = nullptr; }
+        SequenceLengthsHold(const SequenceLengthsHold&) = delete;
+        SequenceLengthsHold& operator=(const SequenceLengthsHold&) = delete;
+        SequenceLengthsHold& operator=(SequenceLengthsHold&&) = delete;
+        ~SequenceLengthsHold();
+
+    private:
+        DebugModelSession* session_;
+    };
+    [[nodiscard]] SequenceLengthsHold HoldSequenceLengths(const Tensor& item);
+
 private:
     DebugModelSession(std::unique_ptr<IExecutableModel> model, bool images_batch_first);
 
@@ -66,8 +85,13 @@ private:
     Tensor ToModel(const Tensor& tensor) const;
     Tensor FromModel(const Tensor& tensor) const;
 
+    // Before a forward of `input` (the model's layout): the held lengths, one
+    // per row, when a hold lives.
+    void GiveHeldLengths(const Tensor& input);
+
     std::unique_ptr<IExecutableModel> model_;
     bool images_batch_first_ = false;
+    std::shared_ptr<const SequenceLengths> held_lengths_;  // one row's, while held
     // Views compute on workers (Where it looks, Top images): one call at a
     // time, since a call sets the model's observers and caches.
     std::recursive_mutex mutex_;

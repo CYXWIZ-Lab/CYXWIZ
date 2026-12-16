@@ -123,7 +123,9 @@ Split they learn from every row. They keep what they learned as fitted
 state, like the scalers. In **Properties > Fitted preprocessing state**:
 
 - **Mode**: *fit_transform* or *transform_only*.
-- **Save fitted state**: write the state to a `.cyxstate.json` artifact.
+- **Save fitted state** writes a `.cyxstate.json` artifact after the step
+  builds its output table. A missing label or a conflicting output column
+  name leaves the previous artifact unchanged, even with overwrite enabled.
 - **State artifact path**: the artifact *transform_only* maps new rows
   with.
 
@@ -132,6 +134,12 @@ but the label). The output is Float32 columns alone, with the label as `y`
 and the split carried, or the input with Float64 columns beside it
 (**keep_columns**, null on rows missing a feature). Each direction is
 signed so its largest weight is positive.
+
+If all complete rows are Train rows, fitting reuses the feature matrix.
+The compact output keeps the label's type and missing values. Rows with
+no split assignment stay unassigned, so a later step cannot train on them
+by mistake. If all rows stay in order, the output shares the original label
+and split buffers.
 
 - **PCA**: centred (and with **scale**, standardised) directions of the
   covariance, `pc_0` ... See
@@ -166,8 +174,8 @@ signed so its largest weight is positive.
   **Matrix** input. The matrix's number columns are the outputs (with
   **prefix**). Its rows weigh the data's columns in order, or as its text
   column names them, for example a matrix exported from this window or
-  another run's loadings. The Matrix table is a parameter, not training
-  rows.
+  another run's loadings. The Matrix table supplies the coefficients.
+  Cancelling a run also stops the read between blocks of coefficients.
 
 The example `examples/cyxgraph/linear_algebra/sensor_calibration.cyxgraph`
 finds a meter's calibration weights from three sensors with Linear Solve

@@ -152,6 +152,18 @@ struct TrainingDefaultsConfig {
     // What a new BatchNorm node does with its running statistics when it is
     // frozen: keep them (true) or keep updating them.
     bool frozen_batchnorm_keeps_statistics = true;
+    // The resume checkpoints a new Data Loader node keeps (its
+    // keep_resume_checkpoints; TOFIX242 2.6h, D6-14): 0 = none.
+    static constexpr int kMinKeepResumeCheckpoints = 0;
+    static constexpr int kMaxKeepResumeCheckpoints = 100;
+    int keep_resume_checkpoints = 1;
+    // How a Data Input reading audio cuts its clips until set on it (its
+    // audio_clip_mode and max_duration; TOFIX251 251.7): "head", "centre",
+    // "random" or "whole", and the length cap in seconds.
+    static constexpr double kMinAudioLengthSeconds = 0.1;
+    static constexpr double kMaxAudioLengthSeconds = 600.0;
+    std::string audio_clip_mode = "head";
+    double audio_length_seconds = 5.0;
     bool operator==(const TrainingDefaultsConfig&) const = default;
 };
 

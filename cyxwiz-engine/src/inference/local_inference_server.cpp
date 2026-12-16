@@ -1,6 +1,7 @@
 // local_inference_server.cpp - Embedded HTTP inference server implementation
 #include "local_inference_server.h"
 #include "metric_learning_inference_input.h"
+#include "numeric_inference_input.h"
 #include "text_inference_input.h"
 #include "../core/bert_encoder_contract.h"
 #include "../core/language_model_generation.h"
@@ -13,6 +14,8 @@
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/tokenizer.h>
 #include <httplib.h>
+#include "../core/execution_device_preferences.h"
+#include <cyxwiz/neural_provider_dispatch.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <filesystem>
@@ -130,81 +133,25 @@ bool ParseIntIdVector(const json& input,
     return true;
 }
 
-void AppendTensorValues(const Tensor& tensor, std::vector<float>& output) {
-    const size_t total_size = tensor.NumElements();
-    output.resize(total_size, 0.0f);
-
-    if (tensor.GetDataType() == DataType::Float32) {
-        const auto* data_ptr = tensor.Data<float>();
-        if (data_ptr) {
-            std::copy(data_ptr, data_ptr + total_size, output.begin());
-        }
-        return;
+// Populate the final response once. The wire format uses Float32 values
+// even for double and integer model outputs.
+json TensorValuesToJson(const Tensor& tensor) {
+    const size_t size = tensor.NumElements();
+    json output = json::array();
+    auto& values = output.get_ref<json::array_t&>();
+    values.reserve(size);
+    const auto append = [&](const auto* data) {
+        for (size_t i = 0; i < size; ++i)
+            values.emplace_back(data ? static_cast<float>(data[i]) : 0.0f);
+    };
+    switch (tensor.GetDataType()) {
+        case DataType::Float32: append(tensor.ReadData<float>()); break;
+        case DataType::Float64: append(tensor.ReadData<double>()); break;
+        case DataType::Int64: append(tensor.ReadData<int64_t>()); break;
+        case DataType::Int32: append(tensor.ReadData<int32_t>()); break;
+        default: throw std::runtime_error("Unsupported tensor type for inference response");
     }
-
-    if (tensor.GetDataType() == DataType::Float64) {
-        const auto* data_ptr = tensor.Data<double>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    if (tensor.GetDataType() == DataType::Int64) {
-        const auto* data_ptr = tensor.Data<int64_t>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    if (tensor.GetDataType() == DataType::Int32) {
-        const auto* data_ptr = tensor.Data<int32_t>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    throw std::runtime_error("Unsupported tensor type for inference response");
-}
-
-json Int64RowsToJson(const std::vector<std::vector<int64_t>>& rows) {
-    json rows_json = json::array();
-    for (const auto& row : rows) {
-        json row_json = json::array();
-        for (const int64_t value : row) {
-            row_json.push_back(value);
-        }
-        rows_json.push_back(std::move(row_json));
-    }
-    return rows_json;
-}
-
-json StringRowsToJson(const std::vector<std::vector<std::string>>& rows) {
-    json rows_json = json::array();
-    for (const auto& row : rows) {
-        json row_json = json::array();
-        for (const auto& value : row) {
-            row_json.push_back(value);
-        }
-        rows_json.push_back(std::move(row_json));
-    }
-    return rows_json;
-}
-
-json SizeRowsToJson(const std::vector<size_t>& values) {
-    json values_json = json::array();
-    for (const size_t value : values) {
-        values_json.push_back(value);
-    }
-    return values_json;
+    return output;
 }
 
 BertEncoderTask BertEncoderTaskFromContract(const std::string& task) {
@@ -217,36 +164,6 @@ BertEncoderTask BertEncoderTaskFromContract(const std::string& task) {
     return BertEncoderTask::None;
 }
 
-Tensor TransposeSequenceLogits(const Tensor& logits) {
-    const auto& shape = logits.Shape();
-    if (shape.size() != 3) {
-        throw std::runtime_error("sequence logits must be 3D");
-    }
-    const size_t time_steps = shape[0];
-    const size_t batch = shape[1];
-    const size_t tags = shape[2];
-    if (time_steps == 0 || batch == 0 || tags == 0) {
-        throw std::runtime_error("sequence logits shape must be non-zero");
-    }
-
-    std::vector<float> transposed_data(logits.NumElements());
-    const float* input_ptr = logits.Data<float>();
-    if (!input_ptr) {
-        throw std::runtime_error("sequence logits must be Float32 for argmax");
-    }
-
-    for (size_t t = 0; t < time_steps; ++t) {
-        for (size_t b = 0; b < batch; ++b) {
-            for (size_t c = 0; c < tags; ++c) {
-                const size_t in_offset = t * batch * tags + b * tags + c;
-                const size_t out_offset = b * time_steps * tags + t * tags + c;
-                transposed_data[out_offset] = input_ptr[in_offset];
-            }
-        }
-    }
-
-    return Tensor({batch, time_steps, tags}, transposed_data.data(), DataType::Float32);
-}
 
 }  // namespace
 
@@ -259,7 +176,21 @@ LocalInferenceServer::~LocalInferenceServer() {
     UnloadModel();
 }
 
+bool LocalInferenceServer::PrepareModelChange() {
+    if (IsRunning()) {
+        last_error_ = "Stop the embedded server before changing the model.";
+        spdlog::warn("{}", last_error_);
+        return false;
+    }
+    // A listener that ended on its own can still own a joinable thread.
+    // Join outside model_mutex_ so a finishing request can release the model.
+    if (server_thread_) Stop();
+    last_error_.clear();
+    return true;
+}
+
 bool LocalInferenceServer::LoadModel(const std::string& model_path) {
+    if (!PrepareModelChange()) return false;
     std::lock_guard<std::mutex> lock(model_mutex_);
 
     if (!fs::exists(model_path)) {
@@ -269,6 +200,22 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
     }
 
     try {
+        const ScopedActiveExecutionDeviceContext active;
+        if (const auto selected = Device::GetProcessDevice()) {
+            const auto activation = Device(selected->type, selected->device_id).ActivateExact(false);
+            if (!activation.success) {
+                last_error_ = "Cannot activate the selected model device: " + activation.message;
+                return false;
+            }
+        }
+        const auto policy = GetSessionExecutionPolicy().value_or(ExecutionPolicy::Compatibility);
+        auto context = std::make_unique<const ExecutionDeviceContext>(
+            CaptureCurrentExecutionDeviceContext(policy));
+        if (!context->valid || context->effective_backend == "arrayfire_unknown") {
+            last_error_ = "Cannot identify the model's ArrayFire device: " + context->error;
+            return false;
+        }
+        const ScopedExecutionDeviceContext binding(*context);
         ModelImporter importer;
         auto new_model = std::make_unique<SequentialModel>();
 
@@ -293,7 +240,6 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         bool new_has_sequence_pos_vocabulary = false;
         bool new_has_sequence_tag_vocabulary = false;
         bool new_sequence_batch_first = true;
-        bool new_sequence_create_attention_mask = true;
         bool new_sequence_create_causal_lm_targets = false;
         size_t new_sequence_max_sequence_length = 0;
         int64_t new_sequence_word_pad_id = 0;
@@ -347,7 +293,6 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         new_tokenizer = std::move(new_tokenizer_package.tokenizer);
         new_has_sequence_model = probe.has_sequence;
         new_sequence_batch_first = probe.sequence_batch_first;
-        new_sequence_create_attention_mask = probe.sequence_create_attention_mask;
         new_sequence_create_causal_lm_targets = probe.sequence_create_causal_lm_targets;
         new_sequence_max_sequence_length = probe.sequence_max_sequence_length;
         new_sequence_word_pad_id = probe.sequence_word_pad_id;
@@ -404,7 +349,19 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
             spdlog::error("{}", last_error_);
             return false;
         }
+        // The lengths contract pairs with the rebuilt model or the package is
+        // refused, before the server holds any of it.
+        ServedSequenceLengths new_served_lengths;
+        try {
+            new_served_lengths =
+                ServedSequenceLengthsOf(*new_model, probe.token_pad_id, probe.sequence_length_readers);
+        } catch (const std::exception& e) {
+            last_error_ = std::string("Model package refused: ") + e.what();
+            spdlog::error("{}", last_error_);
+            return false;
+        }
 
+        model_context_ = std::move(context);
         model_ = std::move(new_model);
         text_tokenizer_ = std::move(new_tokenizer);
         has_text_vocabulary_ = new_has_text_vocabulary;
@@ -415,7 +372,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         has_sequence_pos_vocabulary_ = new_has_sequence_pos_vocabulary;
         has_sequence_tag_vocabulary_ = new_has_sequence_tag_vocabulary;
         sequence_batch_first_ = new_sequence_batch_first;
-        sequence_create_attention_mask_ = new_sequence_create_attention_mask;
+        served_lengths_ = std::move(new_served_lengths);
+        if (served_lengths_.Active())
+            spdlog::info("Loaded model reads each token row's length ({} layer(s), pad id {})",
+                         served_lengths_.reader_modules.size(), *served_lengths_.pad_id);
         sequence_create_causal_lm_targets_ = new_sequence_create_causal_lm_targets;
         sequence_max_sequence_length_ = new_sequence_max_sequence_length;
         sequence_word_pad_id_ = new_sequence_word_pad_id;
@@ -429,7 +389,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         decision_ = new_decision;
         model_path_ = model_path;
 
-        spdlog::info("Loaded model: {} ({} layers)", GetModelName(), model_->Size());
+        spdlog::info("Loaded model: {} ({} layers) on {}", GetModelName(), model_->Size(),
+                     model_context_->route_identity);
         return true;
 
     } catch (const std::exception& e) {
@@ -440,8 +401,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
 }
 
 void LocalInferenceServer::UnloadModel() {
+    if (!PrepareModelChange()) return;
     std::lock_guard<std::mutex> lock(model_mutex_);
     model_.reset();
+    model_context_.reset();
     text_tokenizer_.reset();
     has_text_vocabulary_ = false;
     language_model_contract_ = {};
@@ -451,7 +414,7 @@ void LocalInferenceServer::UnloadModel() {
     has_sequence_pos_vocabulary_ = false;
     has_sequence_tag_vocabulary_ = false;
     sequence_batch_first_ = true;
-    sequence_create_attention_mask_ = true;
+    served_lengths_ = {};
     sequence_create_causal_lm_targets_ = false;
     sequence_max_sequence_length_ = 0;
     sequence_word_pad_id_ = 0;
@@ -487,6 +450,13 @@ bool LocalInferenceServer::Start(int port) {
         return true;
     }
 
+    if (server_thread_ && server_thread_->joinable()) server_thread_->join();
+    server_thread_.reset();
+    if (port < 0 || port > 65535) {
+        last_error_ = "Invalid server port";
+        return false;
+    }
+
     if (!HasModel()) {
         last_error_ = "No model loaded";
         spdlog::error("{}", last_error_);
@@ -494,25 +464,33 @@ bool LocalInferenceServer::Start(int port) {
     }
 
     port_ = port;
+    last_error_.clear();
+    // Clear previous bind failure state and route registrations.
+    server_ = std::make_unique<httplib::Server>();
     RegisterRoutes();
 
-    // Start server in background thread
-    server_thread_ = std::make_unique<std::thread>([this]() {
-        ServerThread();
-    });
-
-    // Wait a bit for server to start
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    if (running_) {
-        spdlog::info("LocalInferenceServer started on port {}", port_);
+    try {
+        server_thread_ = std::make_unique<std::thread>([this]() { ServerThread(); });
+    } catch (const std::exception& error) {
+        last_error_ = std::string("Could not create server listener: ") + error.what();
+        return false;
     }
 
-    return running_;
+    server_->wait_until_ready();
+    const bool started = server_->is_running() && running_.load();
+    if (!started) {
+        server_thread_->join();
+        server_thread_.reset();
+        last_error_ = "Failed to start embedded server on port " + std::to_string(port_);
+        spdlog::error("{}", last_error_);
+    } else {
+        spdlog::info("LocalInferenceServer started on port {}", port_);
+    }
+    return started;
 }
 
 void LocalInferenceServer::Stop() {
-    if (!running_) return;
+    if (!running_ && !server_thread_) return;
 
     spdlog::info("Stopping LocalInferenceServer...");
     running_ = false;
@@ -530,13 +508,23 @@ void LocalInferenceServer::Stop() {
 }
 
 void LocalInferenceServer::ServerThread() {
-    spdlog::info("Starting embedded inference server on port {}", port_);
-    running_ = true;
-
-    if (!server_->listen("0.0.0.0", port_)) {
-        spdlog::error("Failed to start embedded server on port {}", port_);
-        running_ = false;
+    try {
+        // Hold the runtime lease on the listener until its worker pool drains.
+        const ScopedActiveExecutionDeviceContext active;
+        const bool bound = port_ == 0
+            ? (port_ = server_->bind_to_any_port("0.0.0.0")) > 0
+            : server_->bind_to_port("0.0.0.0", port_);
+        if (bound) {
+            running_ = true;
+            if (!server_->listen_after_bind()) {
+                spdlog::error("Embedded inference listener failed on port {}", port_);
+            }
+        }
+    } catch (const std::exception& error) {
+        spdlog::error("Embedded inference listener failed: {}", error.what());
+        server_->decommission();
     }
+    running_ = false;
 }
 
 void LocalInferenceServer::RegisterRoutes() {
@@ -562,25 +550,33 @@ void LocalInferenceServer::RegisterRoutes() {
         HandleModelInfo(req, res);
     });
 
-    // Predict
-    server_->Post("/v1/predict", [this](const httplib::Request& req, httplib::Response& res) {
-        HandlePredict(req, res);
-    });
-
-    // Metric-learning embedding extraction
-    server_->Post("/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
-        HandleEmbeddings(req, res);
-    });
-
-    // Metric-learning pair scoring
-    server_->Post("/v1/pair-score", [this](const httplib::Request& req, httplib::Response& res) {
-        HandlePairScore(req, res);
-    });
-
-    // Greedy text generation
-    server_->Post("/v1/generate", [this](const httplib::Request& req, httplib::Response& res) {
-        HandleGenerate(req, res);
-    });
+    // ArrayFire state belongs to each HTTP worker. Bind before the handlers
+    // parse inputs, since that step can already construct device tensors.
+    const auto model_post = [this](const char* path, auto handler) {
+        server_->Post(path, [this, handler](const httplib::Request& req, httplib::Response& res) {
+            const auto target = NeuralTargetOfExecutionContext(*model_context_);
+            const auto activation = Device(target.platform, target.device_id).ActivateExact(false);
+            if (!activation.success) {
+                const std::string message = "Cannot activate the model device " +
+                    model_context_->route_identity + ": " + activation.message +
+                    ". Stop the server and reload the model on an available device.";
+                const json error = {{"error", {{"message", message}, {"type", "server_error"},
+                                               {"code", "model_device_unavailable"}}}};
+                res.status = 503;
+                res.set_content(error.dump(), "application/json");
+                return;
+            }
+            const ScopedExecutionDeviceContext binding(*model_context_);
+            const ScopedNeuralProviderFailurePolicy failure_policy(
+                IsStrictExecutionPolicy(model_context_->execution_policy)
+                    ? NeuralProviderFailurePolicy::Fail : NeuralProviderFailurePolicy::FallBack);
+            (this->*handler)(req, res);
+        });
+    };
+    model_post("/v1/predict", &LocalInferenceServer::HandlePredict);
+    model_post("/v1/embeddings", &LocalInferenceServer::HandleEmbeddings);
+    model_post("/v1/pair-score", &LocalInferenceServer::HandlePairScore);
+    model_post("/v1/generate", &LocalInferenceServer::HandleGenerate);
 
     spdlog::info("Registered routes: /health, /v1/model, /v1/predict, /v1/embeddings, /v1/pair-score, /v1/generate");
 }
@@ -621,7 +617,8 @@ void LocalInferenceServer::HandleModelInfo(const httplib::Request&, httplib::Res
         {"has_sequence_pos_vocabulary", has_sequence_pos_vocabulary_},
         {"has_sequence_tag_vocabulary", has_sequence_tag_vocabulary_},
         {"sequence_batch_first", sequence_batch_first_},
-        {"sequence_create_attention_mask", sequence_create_attention_mask_},
+        {"reads_token_lengths", served_lengths_.Active()},
+        {"token_pad_id", served_lengths_.pad_id ? json(*served_lengths_.pad_id) : json(nullptr)},
         {"sequence_create_causal_lm_targets", sequence_create_causal_lm_targets_},
         {"sequence_max_sequence_length", sequence_max_sequence_length_},
         {"sequence_word_pad_id", sequence_word_pad_id_},
@@ -740,11 +737,12 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Parse input tensor
     Tensor input_tensor;
-    Tensor sequence_pos_tensor;
-    Tensor sequence_attention_tensor;
+    // A sequence request's ids [batch, seq], row-major: the words, the POS
+    // ids and the client's attention mask when given (0: a padded position).
+    std::vector<int64_t> sequence_word_ids;
+    std::vector<int64_t> sequence_pos_ids;
+    std::vector<int64_t> sequence_attention_mask;
     bool is_sequence_input = false;
-    bool has_sequence_pos_input = false;
-    bool has_sequence_attention_input = false;
     std::vector<int64_t> sequence_lengths;
     size_t sequence_input_batch_size = 0;
     size_t sequence_input_length = 0;
@@ -777,9 +775,7 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                     throw std::runtime_error(
                         "input.pos_ids shape must match input.word_ids");
                 }
-                sequence_pos_tensor =
-                    Tensor(pos_shape, pos_data.data(), DataType::Int64);
-                has_sequence_pos_input = true;
+                sequence_pos_ids = std::move(pos_data);
             }
             if (input_json.contains("attention_mask")) {
                 ParseIntIdRows(input_json["attention_mask"],
@@ -789,24 +785,35 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                     throw std::runtime_error(
                         "input.attention_mask shape must match input.word_ids");
                 }
-                sequence_attention_tensor =
-                    Tensor(shape, optional_data.data(), DataType::Int64);
-                has_sequence_attention_input = true;
+                sequence_attention_mask = std::move(optional_data);
             }
             if (input_json.contains("sequence_lengths")) {
                 ParseIntIdVector(input_json["sequence_lengths"],
                                  "input.sequence_lengths",
                                  sequence_lengths);
-                const size_t expected =
-                    sequence_batch_first_ ? word_shape[0] : word_shape[1];
-                if (sequence_lengths.size() != expected) {
+                // Clients send one length per input row regardless of output layout.
+                if (sequence_lengths.size() != word_shape[0]) {
                     throw std::runtime_error(
                         "input.sequence_lengths length does not match batch dimension");
                 }
             }
-            input_tensor = Tensor(word_shape, word_data.data(), DataType::Int64);
+            sequence_word_ids = std::move(word_data);
             sequence_input_batch_size = word_shape[0];
             sequence_input_length = word_shape[1];
+            {
+                std::lock_guard<std::mutex> lock(model_mutex_);
+                if (served_lengths_.Active()) {
+                    // The model reads each row up to its length: the padding
+                    // comes after the row's tokens, as in training.
+                    const std::string row = FirstRowPaddedInside(
+                        sequence_word_ids, sequence_input_length,
+                        [pad = *served_lengths_.pad_id](int64_t id) { return id == pad; }, sequence_attention_mask);
+                    if (!row.empty())
+                        throw std::runtime_error(
+                            "input " + row + " has a token after its padding; the model reads each row up to its "
+                            "length, so pad each row at the end (attention_mask: the 1s first, then the 0s)");
+                }
+            }
         } else if (input_json.is_string()) {
             std::lock_guard<std::mutex> lock(model_mutex_);
             if (!text_tokenizer_) {
@@ -830,7 +837,6 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 }
 
                 word_shape = {1, word_data.size()};
-                input_tensor = Tensor(word_shape, word_data.data(), DataType::Int64);
                 is_sequence_input = true;
                 sequence_input_batch_size = 1;
                 sequence_input_length = word_data.size();
@@ -840,53 +846,37 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                         word_data,
                         static_cast<int64_t>(
                             text_tokenizer_->GetPadId()));
-                    sequence_attention_tensor =
-                        Tensor(word_shape, optional_data.data(), DataType::Int64);
-                    has_sequence_attention_input = true;
                     sequence_lengths.push_back(static_cast<int64_t>(std::count(
                         optional_data.begin(), optional_data.end(), int64_t{1})));
+                    sequence_attention_mask = std::move(optional_data);
                 } else {
                     sequence_lengths.push_back(
                         static_cast<int64_t>(word_data.size()));
                 }
+                sequence_word_ids = std::move(word_data);
             } else {
                 input_data = EncodeTextForInference(
                     *text_tokenizer_, input_json.get<std::string>());
                 shape = {1, input_data.size()};
             }
-        } else if (!input_json.is_array()) {
-            throw std::runtime_error("input must be an array or string");
-        } else if (input_json.empty()) {
-            throw std::runtime_error("input array cannot be empty");
-        } else if (!input_json[0].is_array()) {
-            // Handle 1D array: [val, val, ...]
-            for (const auto& val : input_json) {
-                input_data.push_back(val.get<float>());
-            }
-            shape = {1, input_data.size()};  // Batch of 1
         } else {
-            // Handle 2D array: [[val, val, ...], ...]
-            size_t batch_size = input_json.size();
-            size_t feature_size = 0;
-
-            for (const auto& row : input_json) {
-                if (!row.is_array()) {
-                    throw std::runtime_error("Each batch element must be an array");
-                }
-                if (feature_size == 0) {
-                    feature_size = row.size();
-                } else if (row.size() != feature_size) {
-                    throw std::runtime_error("Inconsistent feature dimensions");
-                }
-
-                for (const auto& val : row) {
-                    input_data.push_back(val.get<float>());
-                }
-            }
-            shape = {batch_size, feature_size};
+            auto parsed = ParseNumericInferenceRows(input_json);
+            input_data = std::move(parsed.data);
+            shape = std::move(parsed.shape);
         }
 
         if (!is_sequence_input) {
+            std::lock_guard<std::mutex> lock(model_mutex_);
+            if (served_lengths_.Active() && shape.size() == 2) {
+                const std::string row = FirstRowPaddedInside(
+                    input_data, shape[1],
+                    [pad = static_cast<float>(*served_lengths_.pad_id)](float id) { return id == pad; });
+                if (!row.empty())
+                    throw std::runtime_error("input " + row + " has a token after the pad id " +
+                                             std::to_string(*served_lengths_.pad_id) +
+                                             "; the model reads each row up to its length, so pad each row at "
+                                             "the end");
+            }
             input_tensor = Tensor(shape, input_data.data());
         }
 
@@ -911,31 +901,13 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             throw std::runtime_error("Model unloaded during request");
         }
         if (is_sequence_input) {
-            SequenceBatch sequence_batch;
-            sequence_batch.word_ids = input_tensor;
-            if (has_sequence_pos_input) {
-                sequence_batch.pos_ids = sequence_pos_tensor;
-            }
-            if (has_sequence_attention_input) {
-                sequence_batch.attention_mask = sequence_attention_tensor;
-            }
-            sequence_batch.size = input_tensor.Shape()[0];
-            sequence_batch.sequence_length = input_tensor.Shape()[1];
-            sequence_input_batch_size = sequence_batch.size;
-            sequence_input_length = sequence_batch.sequence_length;
-
-            TrainingConfiguration sequence_config;
-            sequence_config.sequence_batch.word_pad_id = sequence_word_pad_id_;
-            sequence_config.sequence_batch.pos_pad_id = sequence_pos_pad_id_;
-            if (ModelUsesSequenceFeatureFusion(*model_)) {
-                CompiledLayer fusion_layer;
-                fusion_layer.type = gui::NodeType::Concatenate;
-                fusion_layer.parameters["sequence_feature_fusion"] = "true";
-                sequence_config.layers.push_back(std::move(fusion_layer));
-            }
-            input_tensor =
-                BuildSequenceModelInput(sequence_batch, sequence_config);
+            const auto word_pad = served_lengths_.Active() ? *served_lengths_.pad_id : sequence_word_pad_id_;
+            input_tensor = SequenceRequestInput(std::move(sequence_word_ids), std::move(sequence_pos_ids),
+                                                sequence_attention_mask, sequence_input_batch_size,
+                                                sequence_input_length, word_pad, sequence_pos_pad_id_,
+                                                ModelUsesSequenceFeatureFusion(*model_));
         }
+        served_lengths_.Give(*model_, input_tensor);
         output_tensor = model_->Forward(input_tensor);
         if (bert_encoder_contract_.supports_bert_encoder) {
             const auto output_contract = ValidateBertEncoderRuntimeOutput(
@@ -968,9 +940,9 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Format response
     const auto& output_shape = output_tensor.Shape();
-    std::vector<float> output_data;
+    json response;
     try {
-        AppendTensorValues(output_tensor, output_data);
+        response["output"] = TensorValuesToJson(output_tensor);
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -984,11 +956,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         return;
     }
 
-    json response = {
-        {"output", output_data},
-        {"shape", output_shape},
-        {"latency_ms", latency_ms}
-    };
+    response["shape"] = output_shape;
+    response["latency_ms"] = latency_ms;
     // A classifier package with a kept decision: each row's probabilities
     // (calibrated) and its predicted class (by the kept threshold).
     if (decision_ && output_shape.size() == 2 && output_tensor.GetDataType() == DataType::Float32) {
@@ -1000,8 +969,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             predicted.push_back(ApplyModelDecision(*decision_, p));
             probabilities.push_back(p);
         }
-        response["probabilities"] = probabilities;
-        response["predicted"] = predicted;
+        response["probabilities"] = std::move(probabilities);
+        response["predicted"] = std::move(predicted);
     }
 
     if (!sequence_lengths.empty()) {
@@ -1013,21 +982,20 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         output_tensor.GetDataType() == DataType::Float32 &&
         output_shape.size() == 3) {
         try {
-            Tensor logits_tensor = output_tensor;
-            if (!sequence_batch_first_) {
-                logits_tensor = TransposeSequenceLogits(output_tensor);
-            }
-            const Tensor predicted_ids = ArgmaxSequenceTagLogits(logits_tensor);
+            const bool batch_first = SequenceLogitsBatchFirst(
+                output_shape, sequence_input_batch_size, sequence_batch_first_);
+            // Argmax reduces the last axis in either layout. Only the small
+            // ID array needs layout-aware indexing on the host.
+            const Tensor predicted_ids = ArgmaxSequenceTagLogits(output_tensor);
             const auto decoded = DecodeSequenceTagIdsForInference(
-                predicted_ids, sequence_tag_vocabulary_, sequence_lengths);
-            response["sequence"] = {
-                {"tag_ids", Int64RowsToJson(decoded.tag_ids)},
-                {"tag_labels", StringRowsToJson(decoded.tag_labels)},
-                {"effective_lengths", SizeRowsToJson(decoded.effective_lengths)},
-                {"tag_vocab", sequence_tag_vocabulary_},
-                {"batch_first", sequence_batch_first_},
-                {"ignore_index", sequence_tag_ignore_index_}
-            };
+                predicted_ids, sequence_tag_vocabulary_, sequence_lengths, batch_first);
+            auto& sequence = response["sequence"];
+            sequence["tag_ids"] = decoded.tag_ids;
+            sequence["tag_labels"] = decoded.tag_labels;
+            sequence["effective_lengths"] = decoded.effective_lengths;
+            sequence["tag_vocab"] = sequence_tag_vocabulary_;
+            sequence["batch_first"] = batch_first;
+            sequence["ignore_index"] = sequence_tag_ignore_index_;
         } catch (const std::exception& e) {
             json error = {
                 {"error", {
@@ -1102,6 +1070,7 @@ void LocalInferenceServer::HandleEmbeddings(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        served_lengths_.Give(*model_, input.input);
         embeddings = model_->Forward(input.input);
         request_count_++;
     } catch (const std::exception& e) {
@@ -1197,7 +1166,9 @@ void LocalInferenceServer::HandlePairScore(const httplib::Request& req,
         if (!model_) {
             throw std::runtime_error("Model unloaded during request");
         }
+        served_lengths_.Give(*model_, input.input_a);
         embedding_a = model_->Forward(input.input_a);
+        served_lengths_.Give(*model_, input.input_b);
         embedding_b = model_->Forward(input.input_b);
         request_count_++;
     } catch (const std::exception& e) {

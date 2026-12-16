@@ -114,11 +114,13 @@ bool ShouldHideGenericParameter(
     }
 
     if (type == NodeType::Normalize) {
-        // One pair for every value, or a row per channel (TOFIX178 1.4).
+        // One pair for every value, or a row per channel (TOFIX178 1.4);
+        // per bin and per clip (TOFIX251 251.7) take no typed values.
         const auto it = node.parameters.find("statistics");
         const bool same = it == node.parameters.end() || it->second.empty() || it->second == "same";
+        const bool channels = !same && (it->second == "per_channel" || it->second == "imagenet");
         if (param.name == "mean" || param.name == "std") return !same;
-        if (param.name == "channel_mean" || param.name == "channel_std") return same;
+        if (param.name == "channel_mean" || param.name == "channel_std") return !channels;
         if (param.name == "statistics_source") return true;  // shown under the channel rows
     }
 

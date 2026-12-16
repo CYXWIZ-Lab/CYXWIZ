@@ -5,6 +5,7 @@
 #include "../graph_compiler.h"
 #include "../graph_document.h"
 #include "../model_builder.h"
+#include "engine_terms.h"
 
 #include <cyxwiz/rl/sac.h>
 #include <cyxwiz/rl/dqn.h>
@@ -799,6 +800,13 @@ std::unique_ptr<TrainedPolicy> LoadTrainedPolicy(const std::filesystem::path& pa
         const PolicyDeviceScope on_its_device(device_type, device_id);
         auto out = std::make_unique<TrainedPolicy>();
         out->config = *compiled.rl;
+        // Which code its Python terms ran is in the policy's record, not in its graph
+        if (const auto terms = out->config.environment_settings.find(kEngineTermsSetting);
+            terms != out->config.environment_settings.end()) {
+            const std::string record =
+                pj.at("environment").value("settings", json::object()).value(kEngineTermsSetting, std::string());
+            if (StampEngineTerms(record) == StampEngineTerms(terms->second)) terms->second = record;
+        }
         out->graph_json = graph_json;
         out->device_type = device_type;
         out->device_id = device_id;

@@ -7,15 +7,29 @@
 
 namespace gui {
 
-void ImagePreviewRenderer::RenderFile(const std::string& filepath, float zoom) {
-    if (filepath != file_texture_path_) {
-        // Load new file
-        auto& tm = cyxwiz::TextureManager::Instance();
-        file_texture_ = tm.LoadTextureFromFile(filepath, &file_tex_w_, &file_tex_h_);
-        file_texture_path_ = filepath;
-    }
+ImagePreviewRenderer::~ImagePreviewRenderer() {
+    ClearFile();
+}
 
-    if (file_texture_ == 0) {
+void ImagePreviewRenderer::ClearFile() {
+    if (file_texture_) cyxwiz::TextureManager::Instance().DeleteTexture(file_texture_);
+    file_texture_ = 0;
+    file_tex_w_ = file_tex_h_ = 0;
+    file_texture_path_.clear();
+}
+
+bool ImagePreviewRenderer::LoadFile(const std::string& filepath) {
+    if (filepath != file_texture_path_) {
+        ClearFile();
+        file_texture_path_ = filepath;
+        file_texture_ = cyxwiz::TextureManager::Instance().LoadTextureFromFile(
+            filepath, &file_tex_w_, &file_tex_h_);
+    }
+    return file_texture_ != 0;
+}
+
+void ImagePreviewRenderer::RenderFile(const std::string& filepath, float zoom) {
+    if (!LoadFile(filepath)) {
         ImGui::TextColored(cyxwiz::ui::CurrentTokens().error, "Failed to load image.");
         return;
     }

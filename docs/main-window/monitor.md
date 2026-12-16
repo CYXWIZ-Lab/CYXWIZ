@@ -86,6 +86,9 @@ Python to collect its garbage, and says what happened, for example:
 > Freed 412 MB of device memory the Engine was holding but not using.
 > Python collected 96 objects.
 
+The Python count comes from the completed collection. A count of zero means
+the collection ran and found no unreachable objects.
+
 Memory in use stays: this does not make a running job smaller. It helps
 when another program needs the device memory the Engine is only keeping.
 

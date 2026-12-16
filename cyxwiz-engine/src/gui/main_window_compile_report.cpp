@@ -389,6 +389,7 @@ void MainWindow::RenderCompileResultPopup() {
         train_after_from_dashboard_ = false;
     }
     if (train && node_editor_) {
+        pending_resume_from_.clear();  // Train starts a new run
         StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
         if (training_plot_panel_) training_plot_panel_->SetVisible(true);
     }
@@ -505,7 +506,7 @@ void MainWindow::RenderMaterializationMemoryConfirmationPopup() {
         if (training_plot_panel_)
             training_plot_panel_->SetPreparationFailed("Training not started: cancelled at the memory-risk question.");
         spdlog::info("StartTrainingFromGraph: materialization memory confirmation cancelled by user");
-        EndMarkedLaunch("Not started: cancelled at the memory question.");
+        EndTrainLaunch("Not started: cancelled at the memory question.");
     } else if (continue_training) {
         auto nodes = std::move(pending_memory_confirmation_nodes_);
         auto links = std::move(pending_memory_confirmation_links_);

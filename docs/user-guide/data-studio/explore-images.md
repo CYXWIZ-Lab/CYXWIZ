@@ -88,6 +88,10 @@ stored, without turning a photo by its EXIF orientation (a phone photo taken
 sideways shows sideways, as the model gets it). 16-bit and float images are
 scaled to 8 bits for the screen; the status bar names the file's own depth.
 
+When an image exceeds the display device's texture limit, the Viewer
+averages the pixels down to fit. Its longer side reaches the limit exactly.
+The cursor readout and histograms still use the full-size decoded image.
+
 ## See what the model sees
 
 **What the model sees**, folded under the grid (click it to open), runs the

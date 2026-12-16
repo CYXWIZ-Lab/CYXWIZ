@@ -78,8 +78,8 @@
     {
       "name": "num_classes",
       "type": "int",
-      "default_value": "3",
-      "description": "Small class count for runtime debug smoke",
+      "default_value": "7",
+      "description": "The label's classes: the status column holds 7 (Normal, Depression, Suicidal, Anxiety, Bipolar, Stress, Personality disorder)",
       "min_value": "2",
       "max_value": "32"
     }

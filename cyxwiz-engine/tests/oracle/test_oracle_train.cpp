@@ -31,6 +31,7 @@
 #include "../../src/core/graph_compiler_dataset_hooks.h"
 #include "../../src/core/graph_node_factory.h"
 #include "../../src/core/sequence_batcher.h"
+#include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/sha256_digest.h"
 #include "../../src/core/training_executor.h"
 #include "../../src/core/weight_match.h"
@@ -90,6 +91,9 @@ struct ZooModel : cyxwiz::test::TrainGraph {
     // the sequence batcher, padded positions carry the ignore index)
     std::string task;
     int classes = 0;                  // classification
+    // Rows are token ids padded at the end with 0, a Text Tokenizer's table:
+    // the Engine reads each row's length, the export packs them (TOFIX242 2.5f).
+    bool token_padding = false;
     int rows = 0;
     int batch_size = 0;
 };
@@ -127,6 +131,31 @@ ZooModel MlpBatchNorm() {
     model.classes = 4;
     model.rows = 40;
     model.batch_size = 8;
+    return With(g, model);
+}
+
+// Dense 8, ReLU, Dense 3 and a Softmax before cross-entropy (TOFIX242 2.7b,
+// G1): Cross Entropy applies softmax itself, so the Engine leaves the last
+// Softmax out of the trained model, and the export leaves it out too. Before,
+// the export trained a double softmax (another model) from the same graph.
+ZooModel MlpSoftmaxHead() {
+    GraphBuilder g;
+    const int data = g.Data({6});
+    const int last = g.Chain(data, {g.Add(NodeType::Dense, "Hidden", {{"units", "8"}}),
+                                    g.Add(NodeType::ReLU, "ReLU"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}}),
+                                    g.Add(NodeType::Softmax, "Softmax")});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.1"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "mlp_softmax_head";
+    model.summary = "Dense 8, ReLU, Dense 3, Softmax (left out: the loss applies it); cross-entropy; SGD momentum";
+    model.input_shape = {6};
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 30;
+    model.batch_size = 6;
     return With(g, model);
 }
 
@@ -281,14 +310,278 @@ ZooModel BiLstmTagger() {
     return With(g, model);
 }
 
+// Token rows padded at the end (lengths 1 to 8, one row of pads only), an
+// embedding, an LSTM whose last real step goes to a 3-class head; the Engine
+// reads each row's length from the Text Tokenizer's pad id, torch packs the
+// rows (pack_padded_sequence); cross-entropy; Adam with clipping.
+ZooModel LstmTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+                                    g.Add(NodeType::LSTM, "Recurrent",
+                                          {{"input_size", "6"}, {"hidden_size", "5"}, {"return_sequences", "false"}}),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = "lstm_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, LSTM 5 (last real "
+                    "step), Dense 3; cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// Padded token rows as above through an embedding and a transformer encoder
+// (d 8, 2 heads, ff 16): the padded keys get no attention (PyTorch's
+// src_key_padding_mask), padded queries are computed as torch's standard
+// path does; Flatten, Dense 3; cross-entropy; SGD with momentum and clipping.
+ZooModel TransformerTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+                                    g.Add(NodeType::TransformerEncoder, "Encoder",
+                                          {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"},
+                                           {"dropout", "0.0"}, {"ffn_dropout", "0.0"}}),
+                                    g.Add(NodeType::Flatten, "Flatten"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    // SGD: the key bias's gradient is 0 in exact arithmetic (a softmax
+    // ignores a constant per query), and Adam would scale its rounding noise
+    // up to full steps.
+    const int sgd = g.Add(NodeType::SGD, "SGD",
+                          {{"learning_rate", "0.1"}, {"momentum", "0.9"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "transformer_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 8, transformer encoder "
+                    "(d 8, 2 heads, ff 16; padded keys hidden), Flatten, Dense 3; cross-entropy; SGD momentum clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// The same rows through a (non-causal) Multi-Head Attention: padded keys
+// hidden (PyTorch's key_padding_mask).
+ZooModel MhaTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+                                    g.Add(NodeType::MultiHeadAttention, "Attention",
+                                          {{"embed_dim", "8"}, {"num_heads", "2"}, {"dropout", "0.0"}}),
+                                    g.Add(NodeType::Flatten, "Flatten"),
+                                    g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    // SGD: the key bias's gradient is 0 in exact arithmetic (a softmax
+    // ignores a constant per query), and Adam would scale its rounding noise
+    // up to full steps.
+    const int sgd = g.Add(NodeType::SGD, "SGD",
+                          {{"learning_rate", "0.1"}, {"momentum", "0.9"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "mha_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 8, multi-head attention "
+                    "(8, 2 heads; padded keys hidden), Flatten, Dense 3; cross-entropy; SGD momentum clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// Padded token rows as above, pooled over each row's own tokens (TOFIX251
+// 251.10a): Global Avg Pool with mean + std (statistics pooling: the means,
+// then the population stds, sqrt(var + 1e-5); the Dense reads 2 x 6) or
+// Global Max Pool (a pad never wins; the gradient to the first maximum, as
+// torch.max(dim)). The export pools the same masked steps.
+ZooModel PooledTextPadded(bool statistics) {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               statistics ? g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean_std"}})
+                          : g.Add(NodeType::GlobalMaxPool, "Pool"),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = statistics ? "stats_pool_text_padded" : "max_pool_text_padded";
+    model.summary = std::string("padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, ") +
+                    (statistics ? "Global Avg Pool mean + std over each row's tokens, Dense 3 (reads 12)"
+                                : "Global Max Pool over each row's tokens, Dense 3") +
+                    "; cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// A Conv1D section on table rows, no lengths (TOFIX251 251.10b): 12 values
+// as one channel, Conv1D 4 (kernel 3, dilation 2, valid: 8 steps), ReLU, Avg
+// Pool 1D 2 (4 steps), Conv1D 4 (kernel 3, groups 2, same), Max Pool 1D 2
+// (2 steps; ReLU's zeros tie, the first step takes the gradient), Flatten
+// (8, channel-major as torch's), Dense 3.
+ZooModel Conv1DRows() {
+    GraphBuilder g;
+    const int data = g.Data({12});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Conv1D, "Dilated", {{"filters", "4"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                   {"padding", "valid"}}),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::AvgPool1D, "Average", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Conv1D, "Grouped", {{"filters", "4"}, {"kernel_size", "3"}, {"groups", "2"},
+                                                   {"padding", "same"}}),
+               g.Add(NodeType::ReLU, "ReLU 2"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Flatten, "Flatten"),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "conv1d_rows";
+    model.summary = "rows as one channel of 12 steps: Conv1D 4 (k3, dilation 2), ReLU, Avg Pool 1D 2, Conv1D 4 (k3, "
+                    "groups 2, same), ReLU, Max Pool 1D 2, Flatten 8, Dense 3; cross-entropy; SGD momentum";
+    model.input_shape = {12};
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// Padded token rows through a Conv1D section (TOFIX251 251.10b): Embedding
+// 20 x 6, Conv1D 8 (kernel 3, dilation 2, groups 2, same), ReLU, Max Pool 1D
+// 3 (stride 2, padding 1), Avg Pool 1D 3 (stride 1, padding 1), Global Avg
+// Pool mean + std over each row's own steps, Dense 3 (reads 16). Each window
+// reads each row's own steps; the export masks the padding before each window
+// and carries the rows' lengths through them.
+ZooModel Conv1DTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               g.Add(NodeType::Conv1D, "Conv", {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                {"groups", "2"}, {"padding", "same"}}),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "3"}, {"stride", "2"}, {"padding", "1"}}),
+               g.Add(NodeType::AvgPool1D, "Average", {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}}),
+               g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean_std"}}),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(NodeType::Adam, "Adam", {{"learning_rate", "0.01"}, {"grad_clip_norm", "1.0"}});
+    g.Finish(data, last, loss, adam);
+    ZooModel model;
+    model.name = "conv1d_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 8 (k3, "
+                    "dilation 2, groups 2, same), ReLU, Max Pool 1D 3 s2 p1, Avg Pool 1D 3 s1 p1, Global Avg Pool "
+                    "mean + std over each row's own steps, Dense 3 (reads 16); cross-entropy; Adam clip";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
+// Padded token rows through a Conv1D section with Batch Norm (TOFIX251
+// 251.10d): Embedding 20 x 6, Conv1D 6 (kernel 3, same), Batch Norm, ReLU,
+// Max Pool 1D 2, Conv1D 6 (kernel 3, same), Batch Norm, ReLU, Global Avg Pool
+// (mean over each row's own steps), Dense 3. Each Batch Norm normalises each
+// channel over the batch's real steps only and keeps torch's running
+// estimates over them; the export gathers the real steps for BatchNorm1d and
+// puts them back. SGD, not Adam: a Batch Norm takes the mean of the Conv1D's
+// bias, so only rounding moves that bias, and Adam scales the rounding up to
+// whole steps, which the running means then follow. PyTorch differs from
+// itself by 9e-3 there (float32 against float64) and by 2e-7 elsewhere.
+ZooModel Conv1DBatchNormTextPadded() {
+    GraphBuilder g;
+    const int data = g.Data({8});
+    const int last = g.Chain(
+        data, {g.Add(NodeType::Embedding, "Tokens", {{"num_embeddings", "20"}, {"embedding_dim", "6"}}),
+               g.Add(NodeType::Conv1D, "Conv", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}}),
+               g.Add(NodeType::BatchNorm, "Norm"),
+               g.Add(NodeType::ReLU, "ReLU"),
+               g.Add(NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+               g.Add(NodeType::Conv1D, "Conv 2", {{"filters", "6"}, {"kernel_size", "3"}, {"padding", "same"}}),
+               g.Add(NodeType::BatchNorm, "Norm 2", {{"momentum", "0.3"}}),
+               g.Add(NodeType::ReLU, "ReLU 2"),
+               g.Add(NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}}),
+               g.Add(NodeType::Dense, "Head", {{"units", "3"}})});
+    const int loss = g.Add(NodeType::CrossEntropyLoss, "Loss");
+    const int sgd = g.Add(NodeType::SGD, "SGD", {{"learning_rate", "0.05"}, {"momentum", "0.9"}});
+    g.Finish(data, last, loss, sgd);
+    ZooModel model;
+    model.name = "conv1d_bn_text_padded";
+    model.summary = "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 6 (k3, same), "
+                    "Batch Norm over the real steps, ReLU, Max Pool 1D 2, Conv1D 6 (k3, same), Batch Norm (momentum "
+                    "0.3), ReLU, Global Avg Pool over each row's own steps, Dense 3; cross-entropy; SGD momentum";
+    model.input_shape = {8};
+    model.token_ids = 20;
+    model.token_padding = true;
+    model.task = "classification";
+    model.classes = 3;
+    model.rows = 40;
+    model.batch_size = 8;
+    return With(g, model);
+}
+
 std::vector<ZooModel> Zoo() {
-    return {MlpBatchNorm(), GruRegressor(), TransformerClassifier(), ResNetBlock(), BiLstmClassifier(),
-            BiLstmTagger()};
+    return {MlpBatchNorm(),          GruRegressor(),          TransformerClassifier(),  ResNetBlock(),
+            BiLstmClassifier(),      BiLstmTagger(),          LstmTextPadded(),         TransformerTextPadded(),
+            MhaTextPadded(),         MlpSoftmaxHead(),        PooledTextPadded(true),   PooledTextPadded(false),
+            Conv1DRows(),            Conv1DTextPadded(),        Conv1DBatchNormTextPadded()};
+}
+
+// The run's token contract, as the Engine's data gives it: a token-tagging
+// dataset trains through the sequence batcher; a padded token table carries
+// the Text Tokenizer's pad id.
+void ApplyTokenContract(const ZooModel& model, cyxwiz::TrainingConfiguration& config) {
+    if (model.task == "token_classification") {
+        config.sequence_batch.enabled = true;
+        config.sequence_batch.ignore_index = -100;
+        config.sequence_batch.max_sequence_length = static_cast<int>(model.input_shape.at(0));
+        config.sequence_batch.word_pad_id = 0;
+        config.loss_params["ignore_index"] = "-100";
+    }
+    if (model.token_padding) config.token_padding = cyxwiz::TokenPadding{0};
 }
 
 // ------------------------------------------------------------- the export --
 
-cyxwiz::GraphCodeExport Export(const ZooModel& model) { return cyxwiz::test::UnstampedPyTorchExport(model); }
+// The export the Studio writes for the run: padded token rows are packed for
+// the layers that read their lengths.
+cyxwiz::GraphCodeExport Export(const ZooModel& model) {
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    cyxwiz::GraphCompiler compiler;
+    cyxwiz::TrainingConfiguration config = compiler.Compile(model.nodes, model.links, true);
+    ApplyTokenContract(model, config);
+    options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    return cyxwiz::ExportGraphCode(model.nodes, model.links, cyxwiz::CodeFramework::PyTorch, options);
+}
 
 json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
     json modules = json::array();
@@ -296,10 +589,12 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
         for (const auto& node : model.nodes)
             if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
     }
-    return {{"model", model.name},     {"summary", model.summary}, {"input_shape", model.input_shape},
+    json spec = {{"model", model.name},     {"summary", model.summary}, {"input_shape", model.input_shape},
             {"image_rows", model.image_rows},  {"token_ids", model.token_ids},
             {"task", model.task},      {"classes", model.classes}, {"rows", model.rows},
             {"batch_size", model.batch_size}, {"modules", modules}};
+    if (model.token_padding) spec["token_padding"] = true;
+    return spec;
 }
 
 int WriteExports(const fs::path& dir) {
@@ -341,7 +636,9 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
     for (size_t f = 0; f < width; ++f) {
         std::vector<float> column(rows);
         for (size_t r = 0; r < rows; ++r) column[r] = x[r * width + f];
-        fields.push_back(arrow::field("x" + std::to_string(f), arrow::float32()));
+        // A padded token table's columns are the Text Tokenizer's
+        const bool tokens = c.value("token_padding", false);
+        fields.push_back(arrow::field((tokens ? "tok_" : "x") + std::to_string(f), arrow::float32()));
         columns.push_back(FloatColumn(column));
     }
     if (c.at("task") == "classification") {
@@ -357,7 +654,7 @@ std::shared_ptr<cyxwiz::ArrowDataset> Rows(const json& c) {
 
 // A token-tagging fixture's rows as the sequence batcher's samples: each row's
 // tokens up to its first padded position (label -100), in order, unshuffled.
-std::unique_ptr<cyxwiz::ISequenceBatcher> TokenRows(const json& c, int batch_size) {
+std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     const auto x = c.at("x").at("values").get<std::vector<float>>();
     const auto y = c.at("y").get<std::vector<std::vector<int64_t>>>();
     const size_t width = x.size() / y.size();
@@ -388,8 +685,8 @@ std::vector<std::string> TagNames(const json& c) {
 std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingConfiguration& config, const json& c,
                                                        int batch_size) {
     if (c.at("task") == "token_classification")
-        return std::make_unique<cyxwiz::TrainingExecutor>(config, TokenRows(c, batch_size), TagNames(c));
-    return std::make_unique<cyxwiz::TrainingExecutor>(config, Rows(c), "label");
+        return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Sequence(TokenRows(c, batch_size), TagNames(c)));
+    return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), "label"));
 }
 
 struct Trajectory {
@@ -489,6 +786,9 @@ Trajectory Train(const cyxwiz::TrainingConfiguration& config, const json& c, int
 //  - Strict, providers turned off: the run completes and its record names the
 //    deviation (with no call counts: a training recurrent layer asks no
 //    provider when none serves its backward, so nothing is dispatched).
+// The model's plain Adam and its Dense head are provider parts on CUDA too
+// (the joint Adam step, shipped; the Dense chain, experimental): the refusal
+// names the Adam step with the layer, and the record names all three.
 // On a device whose expected path is ArrayFire (the CPU) all three complete
 // on it. Where the expected provider is not in this build or on this machine
 // the provider cases are not checked, and say so; CYXWIZ_EXPECT_PATH=registry
@@ -497,8 +797,11 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     using cyxwiz::ExecutionPolicy;
     // The GRU layer as the compiled graph names it
     std::string layer = "GRU";
-    for (const auto& compiled : config.layers)
+    std::string head = "Dense";
+    for (const auto& compiled : config.layers) {
         if (compiled.type == NodeType::GRU) layer = compiled.name;
+        if (compiled.type == NodeType::Dense) head = compiled.name;
+    }
     const cyxwiz::test::RequestedTestDevice device = cyxwiz::test::TrainingTestDevice();
     const cyxwiz::DeclaredComputePath* expected =
         cyxwiz::FindDeclaredComputePath(cyxwiz::GpuOperationFamily::Recurrent, device.type);
@@ -509,6 +812,19 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     const bool registry_required = expect_path && std::string(expect_path) == "registry";
     std::cout << "compute path end to end: " << cyxwiz::ExecutionDeviceSelectionBackendName(device.type) << ", expected "
               << (expected ? cyxwiz::DeclaredComputePathName(*expected) : "arrayfire") << "\n";
+    // The case checks the provider's path. The fixture's GRU (hidden 5) is
+    // under the OpenCL provider's retention floor (hidden 16), where the
+    // provider leaves the layer to ArrayFire by design and the record says
+    // so with the floor's reason; the floor is lifted for the case, as the
+    // provider parity tests do (a build without the OpenCL provider has no
+    // floor).
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    struct RetentionFloorLift {
+        size_t previous = cyxwiz::OpenclProviderRetentionFloorHidden();
+        RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(0); }
+        ~RetentionFloorLift() { cyxwiz::SetOpenclProviderRetentionFloorForTesting(previous); }
+    } floor_lift;
+#endif
 
     // One epoch over the fixture's rows under `policy`; the run's last metrics
     const auto run = [&](ExecutionPolicy policy, bool providers_off) {
@@ -559,7 +875,8 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
         Check(refused.terminal_status == "failed" &&
                   refused.terminal_reason ==
                       "The run was refused before it started (policy Strict + path): The recurrent layer " + layer +
-                          " should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " + off,
+                          " and the Adam step should run on the NVIDIA provider on CUDA, but would run on ArrayFire: " +
+                          off,
               "Strict + path with providers off is refused before it starts, in plain words: " + refused.terminal_reason);
         Check(refused.current_epoch == 0 && refused.loss_history.empty(), "and trains nothing");
     } else {
@@ -573,8 +890,11 @@ void CheckComputePathEndToEnd(const cyxwiz::TrainingConfiguration& config, const
     if (provider_required) {
         Check(strict.compute_path_off_expected &&
                   strict.compute_path ==
-                      "Compute path off the expected path on CUDA (1 of 1 provider parts): " + layer +
-                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off,
+                      "Compute path off the expected path on CUDA (3 of 3 provider parts): " + layer +
+                          ": expected the NVIDIA provider, planned ArrayFire, ran ArrayFire: " + off + " " + head +
+                          ": expected the NVIDIA provider (experimental), planned ArrayFire, ran ArrayFire: " + off +
+                          " Adam: expected the NVIDIA provider, planned ArrayFire, ran ArrayFire (0 provider calls, "
+                          "not served): " + off,
               "and its record names the deviation: " + strict.compute_path);
     } else if (!provider_expected) {
         Check(!strict.compute_path_off_expected, "on its expected ArrayFire path: " + strict.compute_path);
@@ -626,13 +946,7 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     config.log_interval = 1;
     config.checkpoint_dir = (work / "checkpoints").string();
     config.initialize_from_weights_file = (FixtureDir() / c.at("init_weights").get<std::string>()).string();
-    if (model.task == "token_classification") {
-        // A token-tagging dataset trains through the sequence batcher.
-        config.sequence_batch.enabled = true;
-        config.sequence_batch.ignore_index = -100;
-        config.sequence_batch.max_sequence_length = static_cast<int>(model.input_shape.at(0));
-        config.loss_params["ignore_index"] = "-100";
-    }
+    ApplyTokenContract(model, config);
 
     const double atol = tolerance.at("atol").get<double>();
     const double rtol = tolerance.at("rtol").get<double>();

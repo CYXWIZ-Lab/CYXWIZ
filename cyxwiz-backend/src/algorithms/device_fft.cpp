@@ -1,5 +1,7 @@
 #include "device_fft.h"
 
+#include "cyxwiz/audio_dsp.h"
+
 #include <cmath>
 #include <vector>
 
@@ -88,6 +90,16 @@ bool NativeFftLength(dim_t length) {
 af::array DeviceFft(const af::array& signal) {
     if (NativeFftLength(signal.dims(0))) return af::fft(signal);
     return Bluestein(signal);
+}
+
+af::array DeviceRfft(const af::array& signals) {
+    // The real transforms of clFFT, and of cuFFT for an odd length, let the
+    // columns of a batch touch each other: a silent frame came out with 1e-7
+    // to 1e-6 of the frame beside it, which the logarithm of a mel energy turns
+    // into a large value. The complex transform keeps each column apart.
+    if (af::getActiveBackend() != AF_BACKEND_OPENCL && signals.dims(0) % 2 == 0) return af::fftR2C<1>(signals);
+    const double last_bin = static_cast<double>(signals.dims(0) / 2);
+    return DeviceFft(signals)(af::seq(0, last_bin), af::span, af::span, af::span);
 }
 
 af::array DeviceIfftNorm(const af::array& spectrum, double scale) {

@@ -21,6 +21,7 @@
 #include "../../core/python_node_bundle.h"
 
 #include <atomic>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,9 @@ private:
     std::mutex restart_mutex_;
     std::string restart_reason_;
 };
+
+// A path as Python takes it: UTF-8, whatever the PC's code page
+std::string PythonPathText(const std::filesystem::path& path);
 
 // "cyxwiz_node_<id>_<first 16 hash digits>": the private import name.
 std::string PythonBundleModuleName(const std::string& bundle_id, const std::string& content_hash);

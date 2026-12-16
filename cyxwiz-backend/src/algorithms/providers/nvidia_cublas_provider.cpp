@@ -295,7 +295,7 @@ extern "C" __global__ void cyxwiz_device_probe(const float* x, float* y, int n) 
     if (i < n) y[i] = 2.0f * x[i];
 }
 
-// 2D convolution helpers (TOFIX140 A1b). Arrays are first-dimension-fastest:
+// 2D convolution helpers. Arrays are first-dimension-fastest:
 // x[h + H*(w + W*(c + C*n))]; the column matrix of sample b is
 // cols[kk + K*(m + P*b)] with kk = i + k*j + k*k*c (the weight layout
 // [k, k, Cin, Cout]) and m = oh + OH*ow, K = k*k*C, P = OH*OW. Samples
@@ -392,7 +392,9 @@ extern "C" __global__ void cyxwiz_conv_bias_grad(
 // 2022). One thread per query row, ATTN_BR rows per block; K/V stream
 // through shared memory in ATTN_BC-key tiles, so the [Sq, Sk] score matrix
 // never exists. HEAD_DIM is fixed per compiled module. Contract and layouts
-// in neural_provider.h (NeuralOpRequest attention fields).
+// in neural_provider.h (NeuralOpRequest attention fields). `key_lengths`
+// (null: none) bounds each batch row's keys at min(Sk, length[b]): padded
+// keys get no attention and no dK / dV (TOFIX242 2.5h).
 // Threads per attention block (query/key rows per block before splitting);
 // passed to the kernels as ATTN_BR.
 constexpr unsigned kAttentionBlockThreads = 128;
@@ -418,7 +420,8 @@ __device__ __forceinline__ float cyx_keep(unsigned long long seed, unsigned long
 #define ATTN_BC 32
 extern "C" __global__ void cyxwiz_attention_forward(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
-    const float* __restrict__ slopes, float* __restrict__ O, float* __restrict__ LSE,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths,
+    float* __restrict__ O, float* __restrict__ LSE,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -439,14 +442,16 @@ extern "C" __global__ void cyxwiz_attention_forward(
         acc[d] = 0.0f;
     }
     const float slope = slopes ? slopes[h] : 0.0f;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     float m = -CYX_INF;
     float l = 0.0f;
 
     // Keys this block can see: causal stops after the block's last query;
-    // a sliding window starts at the block's first query - window + 1.
+    // a sliding window starts at the block's first query - window + 1; none
+    // at or past the row's length.
     const int first_q = blockIdx.x * ATTN_BR + q_offset;
     const int last_q = min(Sq, (int)(blockIdx.x + 1) * ATTN_BR) - 1 + q_offset;
-    const int k_end = causal ? min(Sk, last_q + 1) : Sk;
+    const int k_end = causal ? min(k_limit, last_q + 1) : k_limit;
     int k_begin = window > 0 ? max(0, first_q - window + 1) : 0;
     k_begin = (k_begin / ATTN_BC) * ATTN_BC;
 
@@ -465,7 +470,7 @@ extern "C" __global__ void cyxwiz_attention_forward(
             float tile_max = -CYX_INF;
             for (int j = 0; j < ATTN_BC; ++j) {
                 const int key = k0 + j;
-                const bool valid = key < Sk && (!causal || key <= qpos) &&
+                const bool valid = key < k_limit && (!causal || key <= qpos) &&
                                    (window <= 0 || qpos - key < window);
                 if (!valid) { s[j] = -CYX_INF; continue; }
                 float dot = 0.0f;
@@ -542,7 +547,7 @@ __device__ __forceinline__ float cyx_pair_sum(float x) {
 extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
-    const float* __restrict__ slopes, float* __restrict__ dQ,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths, float* __restrict__ dQ,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -569,10 +574,11 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float lse = active ? LSE[row_index] : 0.0f;
     const float dl = active ? delta[row_index] : 0.0f;
     const float slope = slopes ? slopes[h] : 0.0f;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool row_ok = active && lse > -CYX_INF;
     const int first_q = blockIdx.x * ATTN_ROWS + q_offset;
     const int last_q = min(Sq, (int)(blockIdx.x + 1) * ATTN_ROWS) - 1 + q_offset;
-    const int k_end = causal ? min(Sk, last_q + 1) : Sk;
+    const int k_end = causal ? min(k_limit, last_q + 1) : k_limit;
     int k_begin = window > 0 ? max(0, first_q - window + 1) : 0;
     k_begin = (k_begin / ATTN_BC) * ATTN_BC;
     const unsigned long long drop_row = (((unsigned long long)b * H + h) * Sq + row) * Sk;
@@ -597,7 +603,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
             }
             dot = cyx_pair_sum(dot);
             dp = cyx_pair_sum(dp);
-            const bool valid = row_ok && key < Sk && (!causal || key <= qpos) && (window <= 0 || qpos - key < window);
+            const bool valid = row_ok && key < k_limit && (!causal || key <= qpos) && (window <= 0 || qpos - key < window);
             if (!valid) continue;
             float t;
             const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
@@ -622,7 +628,8 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
 extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
-    const float* __restrict__ slopes, float* __restrict__ dK, float* __restrict__ dV,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths,
+    float* __restrict__ dK, float* __restrict__ dV,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -635,7 +642,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const int part = threadIdx.x % ATTN_SPLIT;
     const int d0 = part * ATTN_PART;
     const int key = blockIdx.x * ATTN_ROWS + threadIdx.x / ATTN_SPLIT;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool active = key < Sk;
+    const bool real_key = key < k_limit;  // a padded key keeps dK = dV = 0
     const size_t k_base = (((size_t)kvh * B + b) * Sk + key) * HEAD_DIM + d0;
     float k[ATTN_PART], v[ATTN_PART], dk[ATTN_PART], dv[ATTN_PART];
     #pragma unroll
@@ -650,7 +659,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const int last_key = min(Sk, (int)(blockIdx.x + 1) * ATTN_ROWS) - 1;
     int q_begin = causal ? max(0, first_key - q_offset) : 0;
     q_begin = (q_begin / ATTN_BC) * ATTN_BC;
-    const int q_end = window > 0 ? min(Sq, last_key + window - q_offset) : Sq;
+    // A block of padded keys only has nothing to add (the same for the
+    // whole block: one batch row).
+    const int q_end = first_key >= k_limit ? 0 : window > 0 ? min(Sq, last_key + window - q_offset) : Sq;
     for (int g = 0; g < groups; ++g) {
         const int h = kvh * groups + g;
         const float slope = slopes ? slopes[h] : 0.0f;
@@ -681,7 +692,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 }
                 dot = cyx_pair_sum(dot);
                 dp = cyx_pair_sum(dp);
-                const bool valid = active && row < Sq && Ls[i] > -CYX_INF && (!causal || key <= qpos) &&
+                const bool valid = real_key && row < Sq && Ls[i] > -CYX_INF && (!causal || key <= qpos) &&
                                    (window <= 0 || qpos - key < window);
                 if (!valid) continue;
                 float t;
@@ -2576,13 +2587,16 @@ private:
         const bool alibi = r.position_strategy == NeuralPositionStrategy::Alibi;
         const size_t q_elements = r.head_dim * r.seq * r.batch * r.heads;
         const size_t kv_elements = r.head_dim * r.kv_seq * r.batch * r.kv_heads;
-        if (buffers.inputs.size() != (alibi ? 4u : 3u) || buffers.outputs.size() != 2 ||
+        const size_t lengths_at = alibi ? 4u : 3u;
+        if (buffers.inputs.size() != lengths_at + (r.key_lengths ? 1u : 0u) || buffers.outputs.size() != 2 ||
             buffers.inputs[0].elements != q_elements || buffers.inputs[1].elements != kv_elements ||
             buffers.inputs[2].elements != kv_elements || (alibi && buffers.inputs[3].elements != r.heads) ||
+            (r.key_lengths && buffers.inputs[lengths_at].elements != r.batch) ||
             buffers.outputs[0].elements != q_elements ||
             buffers.outputs[1].elements != r.seq * r.batch * r.heads) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "attention_forward buffers do not match the request (Q, K, V[, slopes] -> O, LSE)");
+                        "attention_forward buffers do not match the request (Q, K, V[, slopes][, key lengths] -> O, "
+                        "LSE)");
         }
         std::string failure;
         CUfunction kernel = device_state_.AttentionForward(static_cast<int>(r.head_dim), failure);
@@ -2591,6 +2605,7 @@ private:
         void* k = buffers.inputs[1].handle;
         void* v = buffers.inputs[2].handle;
         void* slopes = alibi ? buffers.inputs[3].handle : nullptr;
+        void* key_lengths = r.key_lengths ? buffers.inputs[lengths_at].handle : nullptr;
         void* o = buffers.outputs[0].handle;
         void* lse = buffers.outputs[1].handle;
         int batch = static_cast<int>(r.batch), heads = static_cast<int>(r.heads);
@@ -2600,7 +2615,7 @@ private:
         float softcap = r.logit_softcap, scale = r.softmax_scale;
         float dropout = r.training ? r.attention_dropout : 0.0f;
         unsigned long long seed = r.dropout_seed;
-        void* args[] = {&q, &k, &v, &slopes, &o, &lse, &batch, &heads, &kv_heads, &sq, &sk,
+        void* args[] = {&q, &k, &v, &slopes, &key_lengths, &o, &lse, &batch, &heads, &kv_heads, &sq, &sk,
                         &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         constexpr unsigned kRows = kAttentionBlockThreads;
         const unsigned blocks_x = static_cast<unsigned>((r.seq + kRows - 1) / kRows);
@@ -2619,14 +2634,16 @@ private:
         const size_t rows = r.seq * r.batch * r.heads;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != (alibi ? 7u : 6u) || out.size() != 4 || in[0].elements != q_elements ||
+        const size_t lengths_at = alibi ? 7u : 6u;
+        if (in.size() != lengths_at + (r.key_lengths ? 1u : 0u) || out.size() != 4 || in[0].elements != q_elements ||
             in[1].elements != kv_elements || in[2].elements != kv_elements || in[3].elements != q_elements ||
             in[4].elements != q_elements || in[5].elements != rows || (alibi && in[6].elements != r.heads) ||
+            (r.key_lengths && in[lengths_at].elements != r.batch) ||
             out[0].elements != q_elements || out[1].elements != kv_elements || out[2].elements != kv_elements ||
             out[3].elements != rows) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
                         "attention_backward buffers do not match the request "
-                        "(Q, K, V, O, dO, LSE[, slopes] -> dQ, dK, dV, delta)");
+                        "(Q, K, V, O, dO, LSE[, slopes][, key lengths] -> dQ, dK, dV, delta)");
         }
         std::string failure;
         const auto* kernels = device_state_.AttentionKernels(static_cast<int>(r.head_dim), failure);
@@ -2635,6 +2652,7 @@ private:
         void* q = in[0].handle; void* k = in[1].handle; void* v = in[2].handle;
         void* o = in[3].handle; void* go = in[4].handle; void* lse = in[5].handle;
         void* slopes = alibi ? in[6].handle : nullptr;
+        void* key_lengths = r.key_lengths ? in[lengths_at].handle : nullptr;
         void* dq = out[0].handle; void* dk = out[1].handle; void* dv = out[2].handle; void* delta = out[3].handle;
         int row_count = static_cast<int>(rows);
         int batch = static_cast<int>(r.batch), heads = static_cast<int>(r.heads);
@@ -2648,9 +2666,10 @@ private:
         // Must match ATTN_SPLIT in the kernel source (rows split over 2 threads).
         const unsigned rows_per_block = (r.head_dim >= 64 && r.head_dim % 2 == 0) ? kRows / 2 : kRows;
         void* delta_args[] = {&o, &go, &delta, &row_count};
-        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &dq, &batch, &heads, &kv_heads, &sq, &sk,
+        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &batch, &heads, &kv_heads, &sq, &sk,
                            &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
-        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &dk, &dv, &batch, &heads, &kv_heads, &sq, &sk,
+        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &batch, &heads, &kv_heads,
+                             &sq, &sk,
                              &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         const bool launched =
             cuLaunchKernel(kernels->delta, static_cast<unsigned>((rows + 255) / 256), 1, 1, 256, 1, 1, 0, stream,

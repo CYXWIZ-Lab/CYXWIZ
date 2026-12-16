@@ -124,7 +124,7 @@ int main() {
         "edit.go_to_line", "view.command_palette", "view.theme_editor", "nodes.python_node_maker", "tools.clear_cache",
         "nodes.freeze_but_last",
         "train.optimizer_settings", "train.compare_test_results", "train.export_test_report",
-        "train.load_checkpoint", "data.import", "data.create_custom", "deploy.connect", "deploy.deploy",
+        "train.load_checkpoint", "train.resume_run", "data.import", "data.create_custom", "deploy.connect", "deploy.deploy",
         "deploy.convert_bin_to_dir", "deploy.convert_dir_to_bin",
         "help.browse_tutorials", "help.shortcuts", "help.report_issue", "help.check_updates", "help.about",
         "account.settings", "account.servers"};
@@ -288,6 +288,15 @@ int main() {
         Check(Find(mw, "train.pause") == nullptr && Find(mw, "train.resume") == nullptr, "waiting for the GPU hides Pause");
         Check(Find(mw, "train.stop")->enabled && !Find(mw, "train.start")->enabled, "waiting for the GPU can be stopped");
         Check(!Find(model, "train.stop")->enabled, "stop disabled when idle");
+        // Resume a run starts a training: not while any trains, a PPO run included.
+        Check(Find(model, "train.resume_run")->enabled, "resume a run enabled when nothing trains");
+        Check(!Find(m, "train.resume_run")->enabled, "resume a run disabled while training runs");
+        MenuInputs ppo = in;
+        ppo.rl_training = true;
+        const auto mr = BuildMenuModel(ppo);
+        Check(!Find(mr, "train.resume_run")->enabled &&
+                  Find(mr, "train.resume_run")->disabled_reason == "A PPO run is training. Stop it first.",
+              "resume a run disabled while a PPO run trains, with the reason");
     }
 
     // Dynamic lists: panels grouped with headers, themes, packs, recent

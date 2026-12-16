@@ -2,20 +2,24 @@
 
 #include "extension_node_registry.h"
 #include "model_builder.h"
+#include "rl/engine_terms.h"
 #include "weight_start.h"
 
 #include <cyxwiz/device.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <charconv>
 #include <exception>
 #include <string>
+#include <string_view>
+#include <tuple>
 
 namespace cyxwiz {
 
 namespace {
 
-void Mix(uint64_t& h, const std::string& text) {
+void Mix(uint64_t& h, std::string_view text) {
     for (unsigned char c : text) {
         h ^= c;
         h *= 0x100000001b3ULL;
@@ -24,7 +28,28 @@ void Mix(uint64_t& h, const std::string& text) {
     h *= 0x100000001b3ULL;
 }
 
-void Mix(uint64_t& h, long long value) { Mix(h, std::to_string(value)); }
+void Mix(uint64_t& h, long long value) {
+    // Preserve the original decimal hash input without constructing a string.
+    char digits[32];
+    const auto end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
+    Mix(h, std::string_view(digits, end - digits));
+}
+
+// Skip the sort buffer for strictly increasing keys. Keep the
+// same canonical order for imported or reordered graphs without moving nodes.
+template <typename T, typename Less, typename Visit>
+void VisitSorted(const std::vector<T>& rows, Less less, Visit visit) {
+    const auto unordered = [&](const T& a, const T& b) { return !less(a, b); };
+    if (std::adjacent_find(rows.begin(), rows.end(), unordered) == rows.end()) {
+        for (const auto& row : rows) visit(row);
+        return;
+    }
+    std::vector<const T*> sorted;
+    sorted.reserve(rows.size());
+    for (const auto& row : rows) sorted.push_back(&row);
+    std::sort(sorted.begin(), sorted.end(), [&](const T* a, const T* b) { return less(*a, *b); });
+    for (const auto* row : sorted) visit(*row);
+}
 
 }  // namespace
 
@@ -37,33 +62,27 @@ LiveGraphCompile::~LiveGraphCompile() {
 uint64_t LiveGraphCompile::HashGraph(const std::vector<gui::MLNode>& nodes,
                                      const std::vector<gui::NodeLink>& links) {
     uint64_t h = 0xcbf29ce484222325ULL;
-    std::vector<const gui::MLNode*> sorted;
-    sorted.reserve(nodes.size());
-    for (const auto& node : nodes) sorted.push_back(&node);
-    std::sort(sorted.begin(), sorted.end(), [](const auto* a, const auto* b) { return a->id < b->id; });
-    for (const auto* node : sorted) {
-        Mix(h, node->id);
-        Mix(h, static_cast<long long>(node->type));
-        Mix(h, node->name);
-        for (const auto& [key, value] : node->parameters) {
+    VisitSorted(nodes, [](const auto& a, const auto& b) { return a.id < b.id; }, [&](const auto& node) {
+        Mix(h, node.id);
+        Mix(h, static_cast<long long>(node.type));
+        Mix(h, node.name);
+        for (const auto& [key, value] : node.parameters) {
             Mix(h, key);
             Mix(h, value);
         }
-        for (const auto& pin : node->inputs) Mix(h, pin.id);
-        for (const auto& pin : node->outputs) Mix(h, pin.id);
-    }
-    std::vector<const gui::NodeLink*> sorted_links;
-    for (const auto& link : links) sorted_links.push_back(&link);
-    std::sort(sorted_links.begin(), sorted_links.end(), [](const auto* a, const auto* b) {
-        return std::tie(a->from_node, a->from_pin, a->to_node, a->to_pin) <
-               std::tie(b->from_node, b->from_pin, b->to_node, b->to_pin);
+        for (const auto& pin : node.inputs) Mix(h, pin.id);
+        for (const auto& pin : node.outputs) Mix(h, pin.id);
     });
-    for (const auto* link : sorted_links) {
-        Mix(h, link->from_node);
-        Mix(h, link->from_pin);
-        Mix(h, link->to_node);
-        Mix(h, link->to_pin);
-    }
+    const auto link_key = [](const auto& link) {
+        return std::tie(link.from_node, link.from_pin, link.to_node, link.to_pin);
+    };
+    VisitSorted(links, [&](const auto& a, const auto& b) { return link_key(a) < link_key(b); },
+                [&](const auto& link) {
+                    Mix(h, link.from_node);
+                    Mix(h, link.from_pin);
+                    Mix(h, link.to_node);
+                    Mix(h, link.to_pin);
+                });
     return h;
 }
 
@@ -87,10 +106,11 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                               Clock::time_point now) {
     Collect();
     canvas_empty_ = nodes.empty();
-    // An extension registered, removed or approved changes what the graph
+    // An extension (or a task's Python term) registered, removed or approved changes what the graph
     // compiles to, without a graph edit.
     const uint64_t revision =
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
+        (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
         (invalidations_ * 0xC2B2AE3D27D4EB4FULL);
     if (!seen_any_ || revision != seen_revision_) {
         seen_any_ = true;
@@ -133,7 +153,7 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                         if (state.count(name)) continue;
                         named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
                     }
-                    result->layer_parameters = CountParametersPerLayer(named);
+                    result->layer_parameters = CountParametersPerLayer(named, CompiledLayerOfModule(built.module_provenance));
                     result->weight_slots = ::cyxwiz::WeightSlots(*built.model, built.module_provenance);
                     result->memory = EstimateTrainingMemory(built, result->config.input_shape,
                                                             result->config.batch_size);

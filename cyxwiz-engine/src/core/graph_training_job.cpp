@@ -10,10 +10,9 @@
 #include "parquet_backed_dataset.h"
 #include "project_data_path.h"
 #include "pipeline_runtime_capabilities.h"
-#include "sequence_arrow_batcher.h"
+#include "run_resolver.h"
 #include "sha256_digest.h"
-#include "training_batcher_setup.h"
-#include "training_resume_checkpoint.h"
+#include "training_checkpoint.h"
 
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
@@ -149,6 +148,8 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         std::string path = Parameter(node, "file_path");
         if (const auto mapped = request.dataset_files.find(name); mapped != request.dataset_files.end()) {
             path = mapped->second;
+        } else if (const std::string digest = Parameter(node, "file_sha256"); !digest.empty()) {
+            prepared.source_sha256[name] = digest;  // a shipped file (BindGraphJobDatasets)
         }
         if (path.empty()) return Fail(TrainingFailureKind::DataError, "Data Input '" + node.name + "' has no file");
         std::error_code ec;
@@ -216,8 +217,16 @@ GraphTrainingJobResult PrepareGraphJob(const GraphTrainingJobRequest& request, P
         if (!is_input(dataset_name)) {
             return Fail(TrainingFailureKind::DataError, "the training dataset '" + dataset_name + "' is not a loaded input");
         }
-        std::string label_column = FindGraphLabelColumn(graph.nodes, dataset_name, config.data_source_node_id);
-        label_column = ResolveRuntimeArrowLabelColumn(dataset_name, label_column);
+        // The compiled label (the Data Split's Label column, else the Data
+        // Input's), as the Engine's launcher takes it; a table that lacks it
+        // refuses the job (no other column stands in).
+        const std::string requested_label = !config.dataset_roles.train.label_column.empty()
+            ? config.dataset_roles.train.label_column
+            : FindGraphLabelColumn(graph.nodes, dataset_name, config.data_source_node_id);
+        const RuntimeLabelColumn runtime_label =
+            ResolveRuntimeLabelColumn(dataset_name, requested_label, config, &graph.nodes);
+        if (!runtime_label.error.empty()) return Fail(TrainingFailureKind::DataError, runtime_label.error);
+        const std::string& label_column = runtime_label.column;
         ReconcileRuntimeDatasetTarget(config, label_column, dataset_name);
         ReconcileRuntimeTabularFeatureWidth(dataset_name, label_column, config);
 
@@ -262,92 +271,31 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
     const int batch_size = std::max(1, config.batch_size);
     const int tokens_per_sample = config.sequence_batch.enabled ? config.sequence_batch.max_sequence_length : 0;
 
-    const auto role = [&datasets](const DatasetSourceRef& source) -> std::shared_ptr<ArrowDataset> {
-        if (!source.IsSupplied()) return nullptr;
-        const auto it = datasets.find(source.dataset_name);
+    // Which batchers the run reads through is the decision the Engine's Train
+    // makes (run_resolver.h), over this job's own tables: in memory, or kept
+    // on disk. A job has no sparse sets and no image, audio or text datasets.
+    RunDatasets data;
+    data.arrow = [&datasets](const std::string& name) -> std::shared_ptr<ArrowDataset> {
+        const auto it = datasets.find(name);
         return it == datasets.end() ? nullptr : it->second;
     };
-    const auto disk = [&disk_datasets](const std::string& name) -> std::shared_ptr<ParquetBackedDataset> {
+    data.parquet = [&disk_datasets](const std::string& name) -> std::shared_ptr<ParquetBackedDataset> {
         const auto it = disk_datasets.find(name);
         return it == disk_datasets.end() ? nullptr : it->second;
     };
-    const auto roles = config.dataset_roles;
-    const bool train_on_disk = disk(config.dataset_name) != nullptr;
-    const bool role_on_disk = (roles.dev.IsSupplied() && disk(roles.dev.dataset_name)) ||
-                              (roles.test.IsSupplied() && disk(roles.test.dataset_name));
-    const auto train_it = datasets.find(config.dataset_name);
-
-    std::unique_ptr<TrainingExecutor> executor;
-    if (config.sequence_batch.enabled && (train_on_disk || role_on_disk)) {
-        if (!train_on_disk) {
-            return Fail(TrainingFailureKind::DataError,
-                        "a supplied role is kept on disk, so the training set must be too: raise the data budget "
-                        "or keep all of them in memory");
-        }
-        // Token windows on disk stream a row group at a time (ParquetSequenceBatcher).
-        const auto source_of = [&](const DatasetSourceRef& source) {
-            SequenceWindowSource window_source;
-            if (!source.IsSupplied()) return window_source;
-            if (auto memory = role(source)) window_source.table = memory->GetArrowTable();
-            else window_source.file = disk(source.dataset_name);
-            return window_source;
-        };
-        SequenceWindowSource train_source;
-        train_source.file = disk(config.dataset_name);
-        auto sequence = BuildSequenceBatcherFromWindowSources(train_source, config, batch_size,
-                                                              source_of(roles.dev), source_of(roles.test));
-        if (!sequence.success()) return Fail(TrainingFailureKind::DataError, "sequence batcher: " + sequence.error_message);
-        ApplySequenceBatcherBuildResultToTrainingConfig(sequence, config);
-        executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(sequence.batcher),
-                                                      std::move(sequence.id_to_label));
-    } else if (config.sequence_batch.enabled) {
-        auto dev = role(config.dataset_roles.dev);
-        auto test = role(config.dataset_roles.test);
-        auto sequence = BuildSequenceBatcherFromArrowDataset(train_it->second, config, batch_size, dev, test);
-        if (!sequence.success()) return Fail(TrainingFailureKind::DataError, "sequence batcher: " + sequence.error_message);
-        ApplySequenceBatcherBuildResultToTrainingConfig(sequence, config);
-        executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(sequence.batcher),
-                                                      std::move(sequence.id_to_label));
-    } else if (roles.dev.IsSupplied() || roles.test.IsSupplied()) {
-        // Supplied roles: one batcher per role, each from memory or from its
-        // file, as the Engine's TabularLoader does. In memory too (TOFIX223
-        // 0.17: with every role in memory the job trained the plain table,
-        // whose split gives a supplied role no rows, and never validated).
-        ResolvedTabularDatasets resolved;
-        const auto pick = [&](const std::string& name, std::shared_ptr<ArrowDataset>& memory,
-                              std::shared_ptr<ParquetBackedDataset>& file) {
-            if (name.empty()) return;
-            if (const auto it = datasets.find(name); it != datasets.end()) memory = it->second;
-            file = disk(name);
-        };
-        pick(config.dataset_name, resolved.train_arrow, resolved.train_parquet);
-        if (roles.dev.IsSupplied()) pick(roles.dev.dataset_name, resolved.dev_arrow, resolved.dev_parquet);
-        if (roles.test.IsSupplied()) pick(roles.test.dataset_name, resolved.test_arrow, resolved.test_parquet);
-        auto built = BuildResolvedTabularTrainingBatchers(config, resolved, batch_size);
-        if (!built.ok()) return Fail(TrainingFailureKind::DataError, "training batchers: " + built.error_message);
-        executor = std::make_unique<TrainingExecutor>(std::move(config),
-                                                      TakeResolvedExternalBatchers(std::move(built.batchers)));
-    } else if (train_on_disk) {
-        const std::string label = config.dataset_roles.train.label_column;
-        auto file = disk(config.dataset_name);
-        executor = std::make_unique<TrainingExecutor>(std::move(config), std::move(file), label);
-    } else {
-        const std::string label = config.dataset_roles.train.label_column;
-        executor = std::make_unique<TrainingExecutor>(std::move(config), train_it->second, label);
-    }
+    const TrainingRecipe recipe = ResolveRun(config, data);
+    if (!recipe) return Fail(TrainingFailureKind::DataError, recipe.error);
+    std::string executor_error;
+    const std::unique_ptr<TrainingExecutor> executor = recipe.make(std::move(config), batch_size, executor_error);
+    if (!executor) return Fail(TrainingFailureKind::DataError, executor_error);
 
     // Resume checkpoints (TOFIX118 P4e): the graph and data files identify the
     // run, so a checkpoint cannot be resumed into a different job.
     if (!request.resume_checkpoint_root.empty() || !request.resume_from.empty()) {
-        TrainingResumeIdentity identity;
+        RunIdentity identity;
         identity.run_id = "graph-job";
         identity.graph_json = request.graph_json;
-        nlohmann::json files = nlohmann::json::object();
-        for (const auto& [name, path] : source_paths) {
-            std::error_code size_error;
-            files[name] = {{"path", path}, {"bytes", std::filesystem::file_size(path, size_error)}};
-        }
-        identity.dataset_manifest_json = files.dump(2);
+        identity.dataset_manifest_json = DataFilesManifestJson(source_paths, prepared.source_sha256);
         std::string hash_error;
         for (const auto& [text, digest] :
              {std::pair{&identity.graph_json, &identity.graph_fingerprint},
@@ -356,8 +304,10 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
             if (!hasher.Update(*text, hash_error) || !hasher.Finish(*digest, hash_error)) digest->clear();
         }
         if (!request.resume_checkpoint_root.empty()) {
-            executor->EnableResumeCheckpoints(request.resume_checkpoint_root, identity, 2,
-                                              request.resume_checkpoint_every_steps);
+            // The job's folder is its run folder: its best and its resume
+            // checkpoints (TOFIX242 2.6d).
+            executor->SetRunFolder(request.resume_checkpoint_root);
+            executor->EnableResumeCheckpoints(identity, 2, request.resume_checkpoint_every_steps);
             if (callbacks.on_checkpoint) {
                 executor->SetResumeCheckpointCallback(
                     [&callbacks](const std::filesystem::path& checkpoint, int epoch, int next_batch) {
@@ -368,7 +318,7 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         if (!request.resume_from.empty()) {
             std::filesystem::path from = request.resume_from;
             if (request.resume_from == "latest") {
-                const auto latest = FindLatestTrainingResumeCheckpoint(request.resume_checkpoint_root);
+                const auto latest = FindRunCheckpoint(request.resume_checkpoint_root, RunCheckpoint::LatestResume);
                 if (!latest) {
                     return Fail(TrainingFailureKind::DataError,
                                 "no resume checkpoint under " + request.resume_checkpoint_root);
@@ -435,14 +385,16 @@ GraphTrainingJobResult RunGraphTrainingJob(const GraphTrainingJobRequest& reques
         failed.timing = result.timing;
         failed.timing.train_seconds = seconds_since(train_start);
         failed.timing.batches_trained = batches.load();
-        failed.timing.samples_trained = batches.load() * batch_size;
+        failed.timing.samples_trained = executor->GetLiveMetrics().samples_trained;
         return failed;
     }
     finished.store(true);
     if (watcher.joinable()) watcher.join();
     result.timing.train_seconds = seconds_since(train_start);
     result.timing.batches_trained = batches.load();
-    result.timing.samples_trained = batches.load() * batch_size;
+    // The batches' sizes summed (TOFIX242 2.2e): batches x batch size
+    // counted an epoch's short last batch as full.
+    result.timing.samples_trained = executor->GetLiveMetrics().samples_trained;
 
     result.metrics = executor->GetMetrics();
     if (result.metrics.terminal_status == "failed") {
@@ -540,7 +492,8 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 }
 
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
-                          const std::vector<std::string>& drop, std::string& bound_json, std::string& error) {
+                          const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
+                          std::string& bound_json, std::string& error) {
     nlohmann::json graph;
     try {
         graph = nlohmann::json::parse(graph_json);
@@ -572,6 +525,8 @@ bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::str
             params["file_path"] = file->second;
             const std::string extension = Lower(std::filesystem::path(file->second).extension().string());
             params["file_type"] = extension == ".parquet" ? "parquet" : "arrow";
+            if (const auto digest = sha256.find(name); digest != sha256.end()) params["file_sha256"] = digest->second;
+            else params.erase("file_sha256");
         }
         nodes.push_back(std::move(node));
     }

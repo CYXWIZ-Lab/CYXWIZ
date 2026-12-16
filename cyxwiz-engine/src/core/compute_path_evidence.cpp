@@ -1,7 +1,10 @@
 #include "core/compute_path_evidence.h"
+#include "core/compute_path_veto.h"
 
+#include "core/fused_work_limit.h"
 #include "algorithms/providers/neural_provider_modules.h"
 
+#include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 
 #include <algorithm>
@@ -56,6 +59,12 @@ std::string CheckWords(const ComputePathEvidence& entry) {
     if (!entry.stage.empty()) words += " at " + entry.stage;
     if (!entry.detail.empty()) words += ": " + entry.detail;
     return words;
+}
+
+// "2026-12-11" of "2026-12-11T01:22:03Z"; empty when it is not a date
+std::string DayOf(const std::string& captured_at) {
+    if (captured_at.size() < 10 || captured_at[4] != '-' || captured_at[7] != '-') return {};
+    return captured_at.substr(0, 10);
 }
 
 }  // namespace
@@ -117,13 +126,14 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
         std::string provider_id;
         NeuralDeviceTarget target;
         std::vector<std::string> failed;
+        std::vector<ComputePathEvidence> failed_entries;  // what NarrowedVetoFamilies reads
         bool verified = false;
     };
     std::vector<Verdict> verdicts;
     const auto verdict_of = [&verdicts](const std::string& provider_id, const NeuralDeviceTarget& target) -> Verdict& {
         for (auto& verdict : verdicts)
             if (verdict.provider_id == provider_id && SameNeuralDeviceTarget(verdict.target, target)) return verdict;
-        verdicts.push_back({provider_id, target, {}, false});
+        verdicts.push_back({provider_id, target, {}, {}, false});
         return verdicts.back();
     };
     // The loaded module, asked once per device family and only when needed
@@ -134,6 +144,7 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
         return found->second;
     };
 
+    std::vector<MeasuredFusedSpeed> measured;
     for (const auto& record : snapshot.routes) {
         if (!IsGpuRoute(record.type) || record.compute_paths.empty()) continue;
         const NeuralDeviceTarget target{record.type, record.device_id};
@@ -169,25 +180,42 @@ ComputePathEvidenceSummary ApplyComputePathEvidence(const RouteQualificationSnap
                 applied.why = std::move(difference);
             } else if (Vetoes(entry.result)) {
                 applied.use = ComputePathEvidenceUse::Vetoed;
-                verdict_of(entry.provider_id, target).failed.push_back(CheckWords(entry));
+                auto& verdict = verdict_of(entry.provider_id, target);
+                verdict.failed.push_back(CheckWords(entry));
+                verdict.failed_entries.push_back(entry);
             } else {
                 applied.use = ComputePathEvidenceUse::Verified;
                 verdict_of(entry.provider_id, target).verified = true;
+                // The fused kernels' speed here, for the planners' size limits
+                if (entry.family == GpuOperationFamilyName(GpuOperationFamily::FusedMlp) &&
+                    entry.fused_speed.Measured())
+                    measured.push_back({target, entry.fused_speed.faster_up_to, record.display_name,
+                                        DayOf(snapshot.captured_at)});
             }
             summary.entries.push_back(std::move(applied));
         }
     }
 
+    SetMeasuredFusedSpeeds(std::move(measured));
+
     auto& registry = NeuralProviderRegistry::Instance();
     for (const auto& verdict : verdicts) {
         if (!verdict.failed.empty()) {
-            // One family's check leaves the provider out on the device for
-            // every operation (the veto is per provider and device): say so
+            // Wrong numbers in some families leave the provider out for those
+            // families only; a timeout, a crash or a failed device probe
+            // leaves it out for every operation (NarrowedVetoFamilies)
+            std::vector<std::string> families = NarrowedVetoFamilies(verdict.failed_entries);
             std::string detail = "Verify found its ";
             for (size_t i = 0; i < verdict.failed.size(); ++i)
                 detail += (i == 0 ? "" : "; ") + verdict.failed[i];
-            detail += ". It is left out on this device for every operation until a Verify passes with this module";
-            registry.MarkFailedVerification(verdict.provider_id, verdict.target, detail);
+            if (families.empty()) {
+                detail += ". It is left out on this device for every operation until a Verify passes with this module";
+            } else {
+                detail += ". It is left out on this device for ";
+                for (size_t i = 0; i < families.size(); ++i) detail += (i == 0 ? "" : ", ") + families[i];
+                detail += " until a Verify passes with this module; its other operations still run on it";
+            }
+            registry.MarkFailedVerification(verdict.provider_id, verdict.target, detail, std::move(families));
             summary.left_out.push_back(ProviderOnDevice(verdict.provider_id, verdict.target));
         } else if (verdict.verified && registry.FailedVerification(verdict.provider_id, verdict.target)) {
             registry.ClearFailedVerification(verdict.provider_id, verdict.target);

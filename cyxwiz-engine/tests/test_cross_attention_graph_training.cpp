@@ -23,6 +23,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -211,6 +212,22 @@ void RunCase(const json& c) {
     if (!config.is_valid) PrintIssues(config);
     Check(config.is_valid, name + ": the Cross Attention graph compiles");
     Check(config.multi_input_layer_node_ids == std::vector<int>{5}, name + ": Cross Attention runs as a multi-input layer");
+
+    // Even with the expected edge count, two links to Key cannot replace
+    // the required Value input. Exercise execution without recompiling.
+    auto broken = config;
+    for (auto& edge : broken.graph_plan.edges) {
+        if (edge.to_node_id == 5 && edge.to_pin_id == 503) edge.to_pin_id = 502;
+    }
+    auto missing = cyxwiz::BuildExecutableFromConfig(broken);
+    Check(missing.ok(), name + ": construct malformed execution fixture");
+    bool rejected = false;
+    try {
+        missing.model->Forward(ReadTensor(c.at("input")));
+    } catch (const std::runtime_error& e) {
+        rejected = std::string(e.what()).find("unconnected input") != std::string::npos;
+    }
+    Check(rejected, name + ": reject a missing Value even with three incoming links");
 
     const size_t attention_index = LayerIndex(config, gui::NodeType::CrossAttention);
     const size_t head_index = LayerIndex(config, gui::NodeType::Dense);

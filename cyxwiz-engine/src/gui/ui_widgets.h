@@ -148,6 +148,12 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& option
 bool NumberField(const char* id, float* value, const NumberFieldOptions& options = {});
 bool NumberField(const char* id, int* value, int min, int max, int step = 0, float width = 60.0f, const char* hint = nullptr);
 
+// A short text the user types (a name, a list of numbers): like NumberField,
+// typing edits a draft that is applied on Enter or when the field is left, so
+// what is checked or made unique is the finished text, not each keystroke.
+// `width` 0 fills the row. True when the text changed.
+bool TextField(const char* id, std::string* value, float width = 0.0f, const char* hint = nullptr);
+
 // A colour the user types: a swatch (a click opens a picker), a hex field
 // (#RRGGBB, or #RRGGBBAA with alpha) applied on Enter or when left, and R, G,
 // B (and A) as typed 0 .. 255 numbers with - / + steps (owner rule

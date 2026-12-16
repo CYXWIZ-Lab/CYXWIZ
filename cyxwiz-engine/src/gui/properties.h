@@ -112,6 +112,8 @@ private:
     void RenderAdvanced(MLNode& node);
     // The cards (properties_compiled_card.cpp, properties_sequence_fusion.cpp).
     void RenderInsideLayer();
+    void RenderWhatItDoes(MLNode& node);
+    void RenderNormalizeStatistics(MLNode& node, std::string& value, bool& changed);
     void RenderCompiledCard(MLNode& node);
     void RenderFusionCard(MLNode& node);
     // Node executor integration (K-Means)
@@ -141,11 +143,17 @@ private:
     bool section_settings_open_ = true;
     bool section_advanced_open_ = false;
     bool section_inside_open_ = true;
+    bool section_what_open_ = true;
+    // The per-bin statistics the model in use keeps for the Normalize shown
+    // (normalize_fitted_node_), read again each second.
+    std::optional<cyxwiz::FittedStep> normalize_fitted_;
+    int normalize_fitted_node_ = -1;
+    double normalize_fitted_at_ = -1.0;
     std::set<int> settings_details_open_;   // node ids with the rows' provenance shown
     std::set<int> fusion_details_open_;     // Concatenate ids with Details shown
     std::set<int> compiled_details_open_;   // node ids with AS COMPILED Details shown
     char name_buffer_[128] = {};
-    int name_buffer_node_ = -1;
+    cyxwiz::properties_view::NameField name_field_;  // what name_buffer_ was copied from
     char preset_name_buffer_[64] = {};
     // Saved presets (core/node_presets), read from the user's file on first use.
     cyxwiz::node_presets::Store presets_;

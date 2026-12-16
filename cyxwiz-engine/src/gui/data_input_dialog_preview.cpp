@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -137,13 +138,6 @@ void DataInputDialog::RenderTabularPreview() {
     }
     ImGui::Spacing();
 
-    std::vector<cyxwiz::DataPreviewColumn> preview_schema;
-    preview_schema.reserve(preview_columns_.size());
-    for (const auto& name : preview_columns_) {
-        cyxwiz::DataPreviewColumn column;
-        column.name = name;
-        preview_schema.push_back(std::move(column));
-    }
     const int64_t total_rows = preview_is_paged_
         ? preview_total_rows_
         : static_cast<int64_t>(preview_data_.size());
@@ -151,7 +145,7 @@ void DataInputDialog::RenderTabularPreview() {
     const int64_t row_count = RenderDataPreviewControls(preview_view_, total_rows);
     const auto table_result = RenderDataPreviewTable(
         "data_input",
-        preview_schema,
+        preview_columns_,
         preview_view_.offset,
         row_count,
         [this](int64_t row_index) -> const DataPreviewRow* {
@@ -296,16 +290,9 @@ void DataInputDialog::RenderTextPreview() {
         RenderTabularPreview();
         return;
     }
-    std::vector<cyxwiz::DataPreviewColumn> columns;
-    columns.reserve(preview_columns_.size());
-    for (const auto& name : preview_columns_) {
-        cyxwiz::DataPreviewColumn column;
-        column.name = name;
-        columns.push_back(std::move(column));
-    }
     ImGui::TextWrapped("Loaded preview sample only. Click a cell to read it; right-click to copy.");
     const int64_t rows = RenderDataPreviewControls(preview_view_, static_cast<int64_t>(preview_data_.size()));
-    RenderDataPreviewTable("TextPreview", columns, preview_view_.offset, rows,
+    RenderDataPreviewTable("TextPreview", preview_columns_, preview_view_.offset, rows,
         [this](int64_t row) -> const DataPreviewRow* {
             return &preview_data_[static_cast<size_t>(row)];
         }, ImVec2(0, std::max(120.0f, ImGui::GetContentRegionAvail().y - 30.0f)),
@@ -313,12 +300,13 @@ void DataInputDialog::RenderTextPreview() {
 }
 
 void DataInputDialog::UpdateTextLabelDistribution() {
-    const auto distribution = data_input::ComputeLabelDistribution(
+    auto distribution = data_input::ComputeLabelDistribution(
         preview_columns_,
         preview_data_,
         text_label_column_);
-    label_distribution_ = distribution.values;
-    label_distribution_column_ = distribution.column;
+    label_distribution_ = std::move(distribution.values);
+    label_distribution_column_ = std::move(distribution.column);
+    label_distribution_error_ = std::move(distribution.error);
     label_distribution_total_ = distribution.total;
 }
 

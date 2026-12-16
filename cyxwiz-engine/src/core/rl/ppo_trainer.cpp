@@ -175,8 +175,10 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
     std::vector<uint8_t> terminated(n), truncated(n);
-    const plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
-                                                   final_obs.data()};
+    EpisodeTermLog term_log(environment_.info, n);
+    const plugin::PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(),              terminated.data(),
+                                                   truncated.data(), final_obs.data(),            term_log.RewardTermsBuffer(),
+                                                   term_log.EndedByBuffer()};
     std::vector<float> obs_buf(rollout * obs_size), act_buf(rollout * act_size), logp_buf(rollout),
         value_buf(rollout), reward_buf(rollout), done_buf(rollout);
     std::vector<double> episode_return(n, 0.0);
@@ -342,6 +344,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 std::copy_n(values, n, value_buf.begin() + row);
 
                 if (!environment_.step(env_actions.data(), out, error)) return false;
+                term_log.Step(terminated.data(), truncated.data());
                 for (size_t i = 0; i < n; ++i) {  // what the environment paid, for the episode's return
                     episode_return[i] += rewards[i];
                     ++episode_length[i];
@@ -572,6 +575,8 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
                 metrics.mean_episode_return = static_cast<float>(r / recent.size());
                 metrics.mean_episode_length = static_cast<float>(l / recent.size());
             }
+            metrics.reward_terms = term_log.RewardTerms();
+            metrics.endings = term_log.Endings();
             if (!discrete) {
                 const auto ls = Host(log_std_);
                 double s = 0.0;

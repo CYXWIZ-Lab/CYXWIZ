@@ -189,6 +189,10 @@ public:
                              int checkpoint_epoch = 0);
     void SetTrainingComplete(float total_time_seconds,
                              const TrainingMetrics& metrics);
+    // A run that continued a resume checkpoint: the epoch it continued after
+    // and whether it replays exactly (the header says so; its time is the
+    // resumed part's).
+    void SetResumedRun(int resumed_after_epoch, bool exact, const std::string& not_exact_reason);
 
     // A run refused for missing values gets the fix under its outcome
     // (TOFIX223 0.3, mockup board 2); the main window adds the steps.
@@ -389,6 +393,9 @@ private:
     float total_training_time_ = 0.0f;
     std::string terminal_status_;
     std::string terminal_reason_;
+    int resumed_after_epoch_ = 0;  // > 0: the run continued a resume checkpoint
+    bool resume_exact_ = false;
+    std::string resume_not_exact_reason_;
     std::vector<MissingColumn> missing_columns_;  // a run refused for missing values
     int64_t missing_values_total_rows_ = -1;
     MissingValuesActions missing_values_actions_;

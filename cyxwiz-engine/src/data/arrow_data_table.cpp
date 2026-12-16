@@ -5,6 +5,7 @@
 #include <arrow/api.h>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace cyxwiz {
@@ -20,7 +21,12 @@ DataTable::CellValue CellOf(const arrow::Array& array, int64_t i) {
         case arrow::Type::UINT8: return static_cast<int64_t>(static_cast<const arrow::UInt8Array&>(array).Value(i));
         case arrow::Type::UINT16: return static_cast<int64_t>(static_cast<const arrow::UInt16Array&>(array).Value(i));
         case arrow::Type::UINT32: return static_cast<int64_t>(static_cast<const arrow::UInt32Array&>(array).Value(i));
-        case arrow::Type::UINT64: return static_cast<int64_t>(static_cast<const arrow::UInt64Array&>(array).Value(i));
+        case arrow::Type::UINT64: {
+            const auto value = static_cast<const arrow::UInt64Array&>(array).Value(i);
+            // DataTable's only integer type is signed. Keep all digits of larger identifiers.
+            if (value > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) return std::to_string(value);
+            return static_cast<int64_t>(value);
+        }
         case arrow::Type::FLOAT: return static_cast<double>(static_cast<const arrow::FloatArray&>(array).Value(i));
         case arrow::Type::DOUBLE: return static_cast<const arrow::DoubleArray&>(array).Value(i);
         // DuckDB gives literals such as 0.1 and SUM of decimals as DECIMAL: numbers, not text.
@@ -96,6 +102,7 @@ std::shared_ptr<arrow::Table> ArrowFromDataTable(const DataTable& table) {
             for (size_t r = 0; r < rows; ++r) {
                 const auto cell = table.GetCell(r, c);
                 st = std::holds_alternative<int64_t>(cell) ? b.Append(std::get<int64_t>(cell)) : b.AppendNull();
+                if (!st.ok()) return nullptr;
             }
             st = b.Finish(&array);
             fields.push_back(arrow::field(name, arrow::int64()));
@@ -106,14 +113,18 @@ std::shared_ptr<arrow::Table> ArrowFromDataTable(const DataTable& table) {
                 if (const auto* d = std::get_if<double>(&cell)) st = b.Append(*d);
                 else if (const auto* n = std::get_if<int64_t>(&cell)) st = b.Append(static_cast<double>(*n));
                 else st = b.AppendNull();
+                if (!st.ok()) return nullptr;
             }
             st = b.Finish(&array);
             fields.push_back(arrow::field(name, arrow::float64()));
         } else {
             arrow::StringBuilder b;
             for (size_t r = 0; r < rows; ++r) {
-                if (std::holds_alternative<std::monostate>(table.GetCell(r, c))) st = b.AppendNull();
+                const auto& row = table.GetRow(r);
+                if (c >= row.size() || std::holds_alternative<std::monostate>(row[c])) st = b.AppendNull();
+                else if (const auto* text = std::get_if<std::string>(&row[c])) st = b.Append(*text);
                 else st = b.Append(table.GetCellAsString(r, c));
+                if (!st.ok()) return nullptr;
             }
             st = b.Finish(&array);
             fields.push_back(arrow::field(name, arrow::utf8()));

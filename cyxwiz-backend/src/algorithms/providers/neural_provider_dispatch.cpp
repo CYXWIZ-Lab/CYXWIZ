@@ -218,6 +218,7 @@ NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& 
     request.logit_softcap = shape.logit_softcap;
     request.softmax_scale = shape.softmax_scale;
     request.position_strategy = shape.alibi ? NeuralPositionStrategy::Alibi : NeuralPositionStrategy::None;
+    request.key_lengths = shape.key_lengths;
     if (request.training && shape.attention_dropout > 0.0f) {
         request.attention_dropout = shape.attention_dropout;
         request.dropout_seed = shape.dropout_seed;
@@ -621,7 +622,7 @@ bool DispatchNeuralProviderOp(const NeuralOpRequest& request, const char* layer,
     auto& registry = NeuralProviderRegistry::Instance();
     const auto provider = registry.FindSupporting(request);
     if (!provider) {
-        const auto serving = registry.ListServing(request.target);
+        const auto serving = registry.ListServing(request.target, request.op);
         if (!serving.empty()) {
             ReportDeclined(request, layer, serving.front());
         } else if (g_dispatch_observer) {
@@ -653,7 +654,7 @@ void ReportNeuralProviderProbe(const NeuralOpRequest& request, const char* layer
     if (!g_dispatch_observer) return;
     auto& registry = NeuralProviderRegistry::Instance();
     if (registry.FindSupporting(request)) return;
-    const auto serving = registry.ListServing(request.target);
+    const auto serving = registry.ListServing(request.target, request.op);
     if (serving.empty()) ReportNotServedOnce(request, layer);
     else ReportDeclined(request, layer, serving.front());
 }

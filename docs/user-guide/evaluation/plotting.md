@@ -42,6 +42,11 @@ options of each plot type are in [Plot types](plot-types.md).
 3. The Plot window opens on that plot. Every other type is one click away
    in it.
 
+For numbers stored as text in the Table Viewer, the Plot window accepts
+spaces and tabs around each number. A whitespace-only cell counts as
+missing. In a scatter plot, a blank Y value skips that point and keeps the
+following X and Y values paired. An explicit zero still appears.
+
 ## Choose the plot type
 
 **Plot type**, on the left, groups the types:

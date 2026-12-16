@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -19,6 +19,11 @@ related:
 what each column is. It runs in the background as soon as a dataset is
 picked, and again when the dataset is loaded again; **Profile again** runs
 it by hand. **Data > Dataset Statistics** opens it.
+
+You can switch datasets while profiling runs. The previous request's
+results and errors are discarded when you change the selection. If you
+start another profile of the same dataset, only the latest request can
+update the figures.
 
 The Table Viewer's **Stats** use the same profile: a dataset profiled in
 either one opens in the other from the saved answers (MNIST: about a minute
@@ -62,7 +67,9 @@ When the table is a Data Input of the graph, the roles you set are also
 written into that node (`column_roles`; Ctrl+Z on the canvas undoes it), and
 training keeps every ID, Group, Weight and Ignore column out of the
 features. The line under the table names them. Group is not used to split,
-and Weight is not used to weigh rows. A table that is not a Data Input says
+and Weight is not used to weigh rows: every row counts the same, and Compile
+warns about each Weight column (*CW-C-0208*, "The Weight column ... is not
+used in training yet"). A table that is not a Data Input says
 its roles guide dashboards and plots only.
 
 Setting a different role on the graph's target shows a warning: training
@@ -120,6 +127,10 @@ the Resize and the transforms done once), measured on the ArrayFire device,
 with what the graph's Normalize makes of them (*Normalize uses mean 0.5, std
 0.5: the model's inputs centre at -0.02 (R), -0.09 (G), -0.17 (B) with
 spread 0.51, 0.50, 0.50*).
+
+Measurement skips unreadable images. When a batch has no unreadable images,
+the Engine uploads its pixels directly from the prepared set. Cancelling
+measurement discards the result even during the last batch.
 
 1. Click **Measure**. When training has not prepared the set yet, it is
    prepared first (17 s for the 25,000 cats vs dogs images); training then

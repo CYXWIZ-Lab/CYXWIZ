@@ -117,8 +117,6 @@ SequenceTaggingContract ReadSequenceTaggingContract(const gui::MLNode& data_inpu
     contract.tag_column = Param(data_input, {"tag_column", "tags_column", "tag_sequence_column"});
     contract.sentence_id_column = Param(data_input, {"sentence_id_column", "sequence_id_column"});
     contract.max_sequence_length = std::max(0, ParseInt(Param(data_input, {"max_sequence_length"}), 0));
-    const std::string mask = Lower(Param(data_input, {"create_attention_mask"}));
-    contract.create_attention_mask = !mask.empty() && mask != "false" && mask != "0" && mask != "off";
     return contract;
 }
 

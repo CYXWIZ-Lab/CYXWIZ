@@ -28,7 +28,7 @@ Negative log-likelihood loss for log-probability inputs.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Log Probabilities** | Tensor | Yes | 1 | Log-probability predictions |
+| **Log Probabilities** | Tensor | Yes | 1 | Log-probabilities: put Softmax then Tensor Log right before the loss. Raw scores, a Sigmoid or a Softmax alone are refused when the graph compiles; Cross Entropy does the same maths on raw scores. At least two outputs |
 | **Labels** | Labels | Yes | 1 | Class labels |
 
 ## Outputs
@@ -42,7 +42,7 @@ Negative log-likelihood loss for log-probability inputs.
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | Reduction. |
-| ignore_index | `ignore_index` | Integer | `-100` |   | The run | Padding label ignore index. |
+| ignore_index | `ignore_index` | Integer | `-100` |   | The run | Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -80,5 +80,5 @@ Target: class indices (not one-hot).
 
 ## Tips
 
-- Requires LogSoftmax activation before.
+- Needs Softmax then Tensor Log right before it; anything else is refused.
 - CrossEntropyLoss is usually more convenient.

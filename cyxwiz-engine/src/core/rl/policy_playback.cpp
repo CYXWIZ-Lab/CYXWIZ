@@ -3,6 +3,7 @@
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../execution_device_context.h"
 #include "../execution_device_preferences.h"
+#include "engine_terms.h"
 #include "rl_common.h"
 
 #include <spdlog/spdlog.h>
@@ -27,10 +28,18 @@ std::optional<std::map<std::string, std::string>> GhostSettings(
     int ghost_observation_size, const std::function<int(const std::map<std::string, std::string>&)>& observation_size,
     std::string& error) {
     std::map<std::string, std::string> mixed = played;
+    // What a Python term observes is the ghost's own, also when both have as many numbers
+    const auto terms_of = [](const std::map<std::string, std::string>& settings) {
+        const auto it = settings.find(kEngineTermsSetting);
+        return it == settings.end() ? std::string() : it->second;
+    };
+    if (auto terms = MixEngineTerms(terms_of(played), terms_of(ghost_own)); terms.empty()) mixed.erase(kEngineTermsSetting);
+    else mixed[kEngineTermsSetting] = std::move(terms);
     int size = observation_size(mixed);
     // Each of the ghost's own values that changes the observation is taken
     for (const auto& [key, value] : ghost_own) {
         if (size == ghost_observation_size) break;
+        if (key == kEngineTermsSetting) continue;
         const auto it = mixed.find(key);
         if (it != mixed.end() && it->second == value) continue;
         auto trial = mixed;
@@ -154,6 +163,11 @@ void PolicyPlayback::Run() {
             p.config.environment_key, has_conditions_ ? settings_ : p.config.environment_settings, 1, error);
         if (!batch) return fail(error);
         const auto& info = batch->Info();
+        if (static_cast<size_t>(info.observation_size) != p.config.observation_size ||
+            info.action_size != p.config.environment.action_size)
+            return fail("The policy was trained on " + std::to_string(p.config.observation_size) +
+                        " observed values; the environment now gives " + std::to_string(info.observation_size) +
+                        ": its plugin, its settings or the code of its Python terms changed since.");
         std::string show_error;
         const bool shown = batch->ShowCopy(0, show_error);
         if (!show_error.empty()) spdlog::warn("Policy playback: {}", show_error);

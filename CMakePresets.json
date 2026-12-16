@@ -45,6 +45,39 @@
       }
     },
     {
+      "name": "windows-ninja",
+      "hidden": true,
+      "inherits": "default",
+      "generator": "Ninja Multi-Config",
+      "description": "Ninja schedules the whole build within the job caps (CYXWIZ_COMPILE_JOBS, CYXWIZ_LINK_JOBS). Run from a Developer PowerShell for Visual Studio (cl.exe and ninja on PATH).",
+      "cacheVariables": {
+        "CMAKE_CONFIGURATION_TYPES": "Release;Debug",
+        "CMAKE_DEFAULT_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    },
+    {
+      "name": "windows-release-ninja",
+      "inherits": "windows-ninja",
+      "displayName": "Windows Release (Ninja)",
+      "description": "Every product (Engine, server node, tests), built with Ninja",
+      "binaryDir": "${sourceDir}/build-ninja"
+    },
+    {
+      "name": "windows-dev-ninja",
+      "inherits": "windows-ninja",
+      "displayName": "Windows Engine development (Ninja)",
+      "description": "The Engine, its plugins and tests, without the server node; built with Ninja",
+      "binaryDir": "${sourceDir}/build-dev",
+      "cacheVariables": {
+        "CYXWIZ_BUILD_SERVER_NODE": "OFF"
+      }
+    },
+    {
       "name": "linux-debug",
       "inherits": "default",
       "generator": "Ninja",
@@ -107,7 +140,7 @@
     {
       "name": "gpu-providers",
       "hidden": true,
-      "description": "Asks for every optional neural provider. A provider whose toolkit is missing warns and is left out; the configure prints the provider table.",
+      "description": "Pins every optional neural provider ON (they are ON by default; this overrides a cache that turned one off). A provider whose toolkit is missing warns and is left out; the configure prints the provider table.",
       "cacheVariables": {
         "CYXWIZ_ENABLE_CUDA": "ON",
         "CYXWIZ_ENABLE_OPENCL": "ON",
@@ -153,6 +186,25 @@
         "lhs": "${hostSystemName}",
         "rhs": "Linux"
       }
+    },
+    {
+      "name": "macos-gpu-dev",
+      "inherits": [
+        "default",
+        "gpu-providers"
+      ],
+      "binaryDir": "${sourceDir}/build-gpu-dev",
+      "generator": "Ninja",
+      "displayName": "GPU developer build (macOS)",
+      "description": "Release build with every neural provider whose toolkit is present. On macOS that is the OpenCL provider (the system framework; Apple's OpenCL 1.2); CUDA and oneAPI are left out.",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
     }
   ],
   "buildPresets": [
@@ -163,6 +215,16 @@
     {
       "name": "windows-release",
       "configurePreset": "windows-release"
+    },
+    {
+      "name": "windows-release-ninja",
+      "configurePreset": "windows-release-ninja",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-dev-ninja",
+      "configurePreset": "windows-dev-ninja",
+      "configuration": "Release"
     },
     {
       "name": "linux-debug",
@@ -188,6 +250,10 @@
     {
       "name": "linux-gpu-dev",
       "configurePreset": "linux-gpu-dev"
+    },
+    {
+      "name": "macos-gpu-dev",
+      "configurePreset": "macos-gpu-dev"
     }
   ],
   "testPresets": [

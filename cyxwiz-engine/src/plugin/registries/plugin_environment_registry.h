@@ -16,10 +16,16 @@
 #include <string>
 #include <vector>
 
+namespace cyxwiz::rl {
+class EngineTermRun;
+}
+
 namespace cyxwiz::plugin {
 
 // The Engine's handle on copies of one plugin environment. Calls into the
-// plugin are crash-isolated: a crash comes back as an error.
+// plugin are crash-isolated: a crash comes back as an error. A task's Python
+// terms (core/rl/engine_terms.h) run here, inside Step: Info names them with
+// the environment's own reward terms, and the plugin does not know of them.
 class EnvironmentBatch {
 public:
     ~EnvironmentBatch();
@@ -38,7 +44,8 @@ public:
     // Shows one copy in the plugin's own view (-1: stop showing). False when
     // the environment has no picture, or the plugin failed (error says why).
     bool ShowCopy(int copy, std::string& error);
-    // The batch's own numbers for the dashboard (none when it has none or fails)
+    // The batch's own numbers for the dashboard (none when it has none or
+    // fails), and what the task's Python terms cost
     std::vector<PluginEnvironmentStat> Stats() const;
     // How the view names the shown copy (a plugin without it ignores it)
     void LabelShownCopy(const PluginShownCopyLabel& label);
@@ -47,14 +54,47 @@ public:
     // says why).
     bool ShowCopyAsGhost(int copy, const std::string& name, std::string& error);
 
+    // Named quantities (PluginEnvironmentInfo::quantities, plugin API 1.7).
+    // Once, before the first Reset: the quantities ReadQuantities gives, in
+    // this order (a task's Python terms select theirs when the batch is made). False with the reason: a name the environment does not
+    // list, one given twice, a second selection, one after a Reset, more
+    // than kMaxQuantityNumbers numbers per copy, or a plugin that refuses or
+    // makes a selection of another width than its description's sizes give.
+    static constexpr int kMaxQuantityNumbers = 1 << 20;
+    bool SelectQuantities(const std::vector<std::string>& names, std::string& error);
+    // Numbers per copy of the selection (0 without one), and each selected
+    // quantity's size, in the order given
+    int QuantityWidth() const { return quantity_width_; }
+    const std::vector<int>& QuantitySizes() const { return quantity_sizes_; }
+    // After a Reset or a Step: each copy's values now [count x width] and,
+    // in `final_values` (may be null), the values each copy that ended in
+    // the last Step ended on (other rows are left). Without a selection it
+    // writes nothing and is true. False before the first Reset.
+    bool ReadQuantities(float* values, float* final_values, std::string& error);
+
+    // PluginEnvironmentInfo::restarts_copies (plugin API 1.7): ends the
+    // episode of each copy with which[i] != 0 after a Step it went on in, and
+    // writes its next one's first observation, in a batch without Python
+    // terms (with them, Step does it for the copies their endings end).
+    // False with the reason.
+    bool RestartCopies(const uint8_t* which, float* observations, std::string& error);
+
 private:
     friend class PluginEnvironmentRegistry;
-    EnvironmentBatch() = default;
+    EnvironmentBatch();
+    bool ResetPlugin(uint64_t seed, float* observations, std::string& error);
+    bool StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
+    bool RestartPlugin(const uint8_t* which, float* observations, std::string& error);
 
     std::string key_;
     std::string plugin_id_;
     PluginEnvironmentInfo info_;
     int count_ = 0;
+    int quantity_width_ = 0;
+    std::vector<int> quantity_sizes_;
+    bool quantities_selected_ = false;
+    bool started_ = false;  // a Reset returned true
+    std::unique_ptr<rl::EngineTermRun> terms_;  // null: the task has no Python terms
     IEnvironmentBatch* batch_ = nullptr;
     std::shared_ptr<void> library_lease_;  // declared last: released after the batch
 };
@@ -78,10 +118,14 @@ public:
                   std::shared_ptr<void> library_lease);
     void RemoveByPlugin(const std::string& plugin_id);
 
+    // As registered, without their quantities (there can be hundreds): Describe
+    // gives them
     std::vector<Environment> Environments() const;
     bool Find(const std::string& key, Environment& out) const;
     // The environment as these settings make it (what it observes may follow
-    // them; IEnvironmentProvider::DescribeEnvironment). False with the reason.
+    // them; IEnvironmentProvider::DescribeEnvironment), the task's Python terms
+    // (rl::kEngineTermsSetting, which the plugin is not handed) included. False
+    // with the reason.
     bool Describe(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
                   std::string& error) const;
     size_t GetCount() const;
@@ -100,9 +144,22 @@ private:
         IEnvironmentProvider* provider = nullptr;  // non-owning
         std::shared_ptr<void> library_lease;
     };
+    // As Describe, without the task's Python terms; `settings` are the plugin's
+    bool DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings, Environment& out,
+                        std::string& error) const;
 
     mutable std::mutex mutex_;
     std::map<std::string, Registered> environments_;
 };
+
+// What one step's named parts get wrong, for `copies` copies of an environment
+// that names `reward_terms` terms and `endings` endings; empty when nothing.
+// A copy's terms add up to its reward (within what float sums of their sizes
+// allow), a copy is ended by an ending the environment names or by none (-1),
+// and only a copy that terminated names one. `terms` is [copies x
+// reward_terms] and `ended_by` [copies]; either may be null when the
+// environment names none. The plugin check tool runs it on every step.
+std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
+                                   const uint8_t* terminated, const float* terms, const int32_t* ended_by);
 
 } // namespace cyxwiz::plugin

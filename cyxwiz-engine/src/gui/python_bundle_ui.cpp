@@ -40,9 +40,9 @@ bool ContainsCI(const std::string& haystack, const std::string& needle) {
 bool Matches(const PythonBundle& bundle, const std::string& filter) {
     if (filter.empty()) return true;
     if (ContainsCI(bundle.folder.filename().string(), filter) || ContainsCI(bundle.id, filter)) return true;
-    return std::any_of(bundle.nodes.begin(), bundle.nodes.end(), [&](const PythonBundleNode& node) {
-        return ContainsCI(node.descriptor.metadata.name, filter);
-    });
+    const auto named = [&](const auto& part) { return ContainsCI(part.descriptor.metadata.name, filter); };
+    return std::any_of(bundle.nodes.begin(), bundle.nodes.end(), named) ||
+           std::any_of(bundle.terms.begin(), bundle.terms.end(), named);
 }
 
 std::string FolderName(const PythonBundle& bundle) {
@@ -221,8 +221,7 @@ std::vector<BundleMenuEntry> MenuEntries() {
     std::vector<BundleMenuEntry> entries;
     if (!g_provider) return entries;
     for (const auto& state : g_provider->Bundles()) {
-        const size_t n = state.bundle.nodes.size();
-        std::string detail = std::to_string(n) + (n == 1 ? " node" : " nodes");
+        std::string detail = PythonBundleCounts(state.bundle);
         if (!state.approved) detail += " \xC2\xB7 not approved";
         entries.push_back({state.bundle.id, FolderName(state.bundle), detail});
     }

@@ -32,10 +32,26 @@ std::string FindGraphLabelColumn(const std::vector<gui::MLNode>& nodes, const st
 // Schema of a catalog dataset (Arrow, Parquet or sparse CSR), or null.
 std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(const std::string& dataset_name);
 
-// Runtime label column for a loaded dataset (requested if present, else the
-// common-label fallback), the target column reconciled to it, and the tabular
-// input width reconciled to the runtime schema.
-std::string ResolveRuntimeArrowLabelColumn(const std::string& dataset_name, const std::string& requested_label);
+// The label column training reads from the loaded dataset `dataset_name`.
+// It is the column the graph names (`requested_label`), or the one a step of
+// the graph declares it writes the target to: a sparse feature set's own
+// label, the column of a target the graph makes (the time-series window's
+// `y`), or `y` when a step that takes the label as its `label_col` (Text
+// Tokenizer, the vectorizers, the projection steps) wrote it out under that
+// name (`nodes`: the graph, null when the caller has none). It is never
+// another column picked by its name. When the table lacks the label:
+// `error` says so, naming the column, if the run's loss needs it; with no
+// loss on it the run reads no label (`column` empty). No requested label is
+// no label.
+struct RuntimeLabelColumn {
+    std::string column;
+    std::string error;
+};
+RuntimeLabelColumn ResolveRuntimeLabelColumn(const std::string& dataset_name, const std::string& requested_label,
+                                             const TrainingConfiguration& config,
+                                             const std::vector<gui::MLNode>* nodes);
+// The target column reconciled to the run-time label, and the tabular input
+// width reconciled to the run-time schema.
 void ReconcileRuntimeDatasetTarget(TrainingConfiguration& config, const std::string& resolved_label,
                                    const std::string& dataset_name);
 void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const std::string& label_column,

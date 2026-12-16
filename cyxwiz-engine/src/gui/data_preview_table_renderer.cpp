@@ -82,7 +82,7 @@ void RenderDataPreviewCellDetails(DataPreviewViewState& state) {
 
 DataPreviewTableRenderResult RenderDataPreviewTable(
     const char* table_id,
-    const std::vector<cyxwiz::DataPreviewColumn>& columns,
+    DataPreviewColumnNames columns,
     int64_t first_row,
     int64_t row_count,
     const DataPreviewRowLookup& lookup,
@@ -111,9 +111,9 @@ DataPreviewTableRenderResult RenderDataPreviewTable(
         }
         for (int index = 0; index < data_column_count; ++index) {
             ImGui::TableSetupColumn(
-                columns[static_cast<size_t>(index)].name.c_str(),
+                columns[static_cast<size_t>(index)].c_str(),
                 ImGuiTableColumnFlags_WidthFixed,
-                wide_column && columns[static_cast<size_t>(index)].name == wide_column
+                wide_column && columns[static_cast<size_t>(index)] == wide_column
                     ? 360.0f : 120.0f);
         }
         ImGui::TableSetupScrollFreeze(show_row_numbers ? 1 : 0, 1);
@@ -157,7 +157,7 @@ DataPreviewTableRenderResult RenderDataPreviewTable(
                         if (ImGui::IsItemHovered()) {
                             if (view_state && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                                 view_state->selected_cell = cell;
-                                view_state->selected_column = columns[static_cast<size_t>(data_column)].name;
+                                view_state->selected_column = columns[static_cast<size_t>(data_column)];
                                 view_state->selected_row = absolute_row;
                                 view_state->inspect_cell = true;
                             }
@@ -186,7 +186,7 @@ DataPreviewTableRenderResult RenderDataPreviewTable(
 
     int64_t sampled_values = 0;
     int64_t sampled_nulls = 0;
-    for (const auto& column : columns) {
+    for (const auto& column : columns.schema()) {
         sampled_values += column.sampled_values;
         sampled_nulls += column.sampled_nulls;
     }

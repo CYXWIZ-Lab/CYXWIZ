@@ -1,5 +1,7 @@
 #include "rl_training_run.h"
 
+#include "engine_terms.h"
+
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../rl_placement_plan.h"
 #include "../rl_playback_presentation.h"
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <utility>
 
 namespace cyxwiz::rl {
 
@@ -46,6 +49,13 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         preview_next_.reset();
         preview_holds_update_ = 0;
         preview_holds_steps_ = 0;
+    }
+    // The trained policy keeps which code its task's Python terms ran
+    if (const auto terms = config->environment_settings.find(kEngineTermsSetting);
+        terms != config->environment_settings.end()) {
+        auto stamped = std::make_shared<RLTrainingConfiguration>(*config);
+        stamped->environment_settings[kEngineTermsSetting] = StampEngineTerms(terms->second);
+        config = std::move(stamped);
     }
     config_ = std::move(config);
     graph_json_ = std::move(graph_json);
@@ -298,7 +308,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
             FollowComputeRecord(m.compute_parts, false);
             history.push_back(m);
             std::lock_guard<std::mutex> lock(mutex_);
-            updates_.push_back(m);
+            updates_.push_back(std::move(m));
         },
         error);
     {
@@ -368,7 +378,7 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
                 FollowComputeRecord(m.compute_parts, false);
                 history.push_back(m);
                 std::lock_guard<std::mutex> lock(mutex_);
-                reports_.push_back(m);
+                reports_.push_back(std::move(m));
             },
             error);
         {
@@ -505,6 +515,11 @@ void RLTrainingRun::Run() {
             return fail(std::string("The run was refused before it started (policy ") + ExecutionPolicyWord(policy) +
                         "): " + blockers);
         }
+
+        // The policy's record says which code its Python terms ran: the code as it was at Start
+        if (const auto terms = c.environment_settings.find(kEngineTermsSetting);
+            terms != c.environment_settings.end() && StampEngineTerms(terms->second) != terms->second)
+            return fail("The Python code of a task term changed after this run was started: start it again.");
 
         std::string error;
         std::shared_ptr<plugin::EnvironmentBatch> batch(

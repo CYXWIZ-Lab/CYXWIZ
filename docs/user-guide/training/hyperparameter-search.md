@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-13
 related:
   - neural-architecture-search.md
   - losses-and-optimizers.md
@@ -68,6 +68,16 @@ Then set **Trials** (Random and Bayesian), **Stop after** (hours; the best so
 far is kept) and **Score by** (validation loss, validation accuracy, or
 validation MAE for numbers).
 
+**Stop after** is a wall-clock budget, including paused time. The active
+trial receives cancellation when the budget expires; it stops at its next
+cooperative cancellation point. The search reports **Time limit reached**
+even when the last trial used up the budget. Work that does not check
+cancellation can take longer to return.
+
+Ranges and time limits must be finite, and whole-number steps must be
+positive integers. A grid whose combination count cannot be represented,
+or exceeds the supported trial count, is refused before training begins.
+
 The DataLoader's own settings that are not varied apply to every trial: its
 epochs, batch size and early stopping. The trials split the data as the
 graph's Data Split does.
@@ -92,6 +102,10 @@ The score per trial shows as bars (the best one light, a failed one short
 and red), with a row per trial: its values, validation loss, accuracy (or
 MAE), time and status. Hover a failed trial for its reason. A failed trial
 does not stop the search; three failures in a row do.
+
+A trial with a NaN or infinite selected score is marked failed and cannot
+become the best trial. If no trial has a valid score, there is no best result
+to apply.
 
 ## Set your defaults
 

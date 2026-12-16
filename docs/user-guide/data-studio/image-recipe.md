@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - prepare.md
   - explore-images.md
@@ -54,6 +54,24 @@ take a moment while its GPU code is built (*Drawing the pictures of ...*).
   Random Grayscale, Gaussian Noise, Advanced Augment, Augmentation Preset)
   and, under **The same for every image**, the device steps that are not
   random. The new node goes after the group's last row.
+
+### Choose an Image Smooth kernel
+
+Use an odd size that fits the shorter side of the image at that step.
+**Box** uses the full size you enter. For example, on a 64 × 64 image,
+a size of 33 averages a 33 × 33 neighbourhood. **Median** accepts up to
+255 pixels. If the graph reports a larger median kernel, lower the size
+before preparing the images again.
+
+When you reopen a recipe that used a box larger than 31, the preview and
+prepared images are regenerated the next time you use them. Older versions
+applied a 31-pixel box to those requests.
+
+## Match predictions to images
+
+Run Test uses the original image row IDs to look up file names. Excluding an
+image leaves the other IDs unchanged. A separate Test dataset uses its own
+file names. The lookup can still resolve them after the image cache closes.
 
 ## Reorder image steps
 

@@ -167,6 +167,9 @@ std::optional<RLReference> FindDqnReference(const std::string& json_text, const 
         const auto& s = task.at("dqn");
         // The recorded runs normalise nothing
         if (task.value("normalize", false) || c.normalize_observations) return false;
+        // DQN decays epsilon over exploration_fraction * total_timesteps.
+        const auto steps = task.find("total_timesteps");
+        if (steps == task.end() || !steps->is_number_integer() || *steps != c.total_timesteps) return false;
         return Same(Setting(s, "learning_rate", 1e-4), c.learning_rate) &&
                Same(Setting(s, "buffer_size", 1e6), static_cast<double>(c.buffer_size)) &&
                Same(Setting(s, "learning_starts", 100), static_cast<double>(c.learning_starts)) &&

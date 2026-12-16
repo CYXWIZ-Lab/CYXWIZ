@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 
@@ -206,6 +207,30 @@ int main() {
           "off the grid lands on it");
     Check(std::fabs(ZoomStep(2.0f, 1) - 2.0f) < 1e-4f && std::fabs(ZoomStep(0.25f, -1) - 0.25f) < 1e-4f,
           "held to the range");
+    // A node's pins: a zoomed row each, centred on the side, never past the box.
+    {
+        const PinColumn one = FitPins(1, 64.0f, 16.0f);
+        Check(std::fabs(one.pitch - 16.0f) < 1e-4f && std::fabs(one.offset - 24.0f) < 1e-4f,
+              "one pin sits at the middle of the side");
+        const PinColumn five = FitPins(5, 64.0f, 16.0f);
+        Check(std::fabs(five.pitch - 12.0f) < 1e-4f && std::fabs(five.offset - 2.0f) < 1e-4f,
+              "five pins share a side that has no room for five full rows, on whole pixels, centred");
+        const PinColumn odd = FitPins(3, 64.0f * 0.9f, 16.0f * 0.9f);
+        Check(std::fabs(odd.pitch - 14.0f) < 1e-4f && std::fabs(odd.offset - 7.0f) < 1e-4f,
+              "a zoom off the pixel grid gives whole rows too");
+        const PinColumn small = FitPins(2, 64.0f * 0.25f, 16.0f * 0.25f);
+        Check(std::fabs(small.pitch - 4.0f) < 1e-4f && std::fabs(small.offset - 4.0f) < 1e-4f,
+              "at 25 % the rows are a quarter as high, as the box is");
+        for (const float zoom : {0.25f, 0.5f, 1.0f, 2.0f}) {
+            for (size_t count = 1; count <= 12; ++count) {
+                const PinColumn column = FitPins(count, 64.0f * zoom, 16.0f * zoom);
+                Check(column.offset >= -1e-4f &&
+                          column.offset + column.pitch * static_cast<float>(count) <= 64.0f * zoom + 1e-3f,
+                      "the pins stay beside the box at every zoom");
+            }
+        }
+        Check(FitPins(0, 64.0f, 16.0f).pitch == 0.0f && FitPins(3, 0.0f, 16.0f).pitch == 0.0f, "nothing to place");
+    }
     Check(!ZoomIn(2.0f).enabled && ZoomIn(2.0f).reason == "The largest zoom (200%)" && ZoomIn(1.9f).enabled,
           "+ is off at 200 %");
     Check(!ZoomOut(0.25f).enabled && ZoomOut(0.25f).reason == "The smallest zoom (25%)" && ZoomOut(0.3f).enabled,

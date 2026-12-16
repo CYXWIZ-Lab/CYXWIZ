@@ -40,6 +40,7 @@ json ToJson(const CheckpointManifestV2& manifest) {
     return {
         {"format", kCheckpointFormat},
         {"schema_version", manifest.schema_version},
+        {"kind", manifest.kind},
         {"checkpoint_id", manifest.checkpoint_id},
         {"run_id", manifest.run_id},
         {"parent_checkpoint_id", manifest.parent_checkpoint_id},
@@ -78,6 +79,9 @@ CheckpointManifestV2 FromJson(const json& value) {
 
     CheckpointManifestV2 manifest;
     manifest.schema_version = value.at("schema_version").get<int>();
+    // A manifest without a kind predates best checkpoints in this format:
+    // only resume checkpoints were written then.
+    manifest.kind = value.value("kind", std::string("resume"));
     manifest.checkpoint_id = value.at("checkpoint_id").get<std::string>();
     manifest.run_id = value.at("run_id").get<std::string>();
     manifest.parent_checkpoint_id =
@@ -137,6 +141,8 @@ std::string ToString(CheckpointPayloadKind kind) {
         case CheckpointPayloadKind::RuntimeState: return "runtime_state";
         case CheckpointPayloadKind::GraphSnapshot: return "graph_snapshot";
         case CheckpointPayloadKind::DatasetManifest: return "dataset_manifest";
+        case CheckpointPayloadKind::PreparationManifest: return "preparation_manifest";
+        case CheckpointPayloadKind::Tokenizer: return "tokenizer";
     }
     return "unknown";
 }
@@ -150,6 +156,8 @@ std::optional<CheckpointPayloadKind> CheckpointPayloadKindFromString(
     if (value == "runtime_state") return CheckpointPayloadKind::RuntimeState;
     if (value == "graph_snapshot") return CheckpointPayloadKind::GraphSnapshot;
     if (value == "dataset_manifest") return CheckpointPayloadKind::DatasetManifest;
+    if (value == "preparation_manifest") return CheckpointPayloadKind::PreparationManifest;
+    if (value == "tokenizer") return CheckpointPayloadKind::Tokenizer;
     return std::nullopt;
 }
 
@@ -171,6 +179,9 @@ CheckpointManifestValidation ValidateCheckpointManifestV2(
     CheckpointManifestValidation result;
     if (manifest.schema_version != 2) {
         result.errors.push_back("checkpoint manifest schema_version must be 2");
+    }
+    if (manifest.kind != "best" && manifest.kind != "resume") {
+        result.errors.push_back("checkpoint kind must be 'best' or 'resume'");
     }
 
     const std::pair<const char*, const std::string*> required_strings[] = {

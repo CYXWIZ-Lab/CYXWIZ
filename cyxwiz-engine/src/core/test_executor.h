@@ -3,8 +3,8 @@
 #include "graph_compiler.h"
 #include "metric_learning_metrics.h"
 #include "dataset_batcher.h"
-#include "data_registry.h"
 #include "test_dataset_selection.h"
+#include "training_recipe.h"
 #include "executable_model.h"
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/device.h>
@@ -35,13 +35,14 @@ class ParquetBackedDataset;
 struct ClassMetrics {
     int class_id = 0;
     std::string class_name;
-    int true_positives = 0;
-    int false_positives = 0;
-    int false_negatives = 0;
+    // 64-bit counts (TOFIX242 2.2e): a test set may pass 2^31 rows
+    int64_t true_positives = 0;
+    int64_t false_positives = 0;
+    int64_t false_negatives = 0;
     float precision = 0.0f;
     float recall = 0.0f;
     float f1_score = 0.0f;
-    int support = 0;  // Number of actual samples in this class
+    int64_t support = 0;  // Number of actual samples in this class
 };
 
 /**
@@ -49,13 +50,13 @@ struct ClassMetrics {
  */
 struct ConfusionMatrix {
     int num_classes = 0;
-    std::vector<std::vector<int>> matrix;  // [actual][predicted]
+    std::vector<std::vector<int64_t>> matrix;  // [actual][predicted]
     std::vector<std::string> class_names;
 
     void Resize(int n);
     void Add(int actual, int predicted);
     float GetAccuracy() const;
-    int GetTotal() const;
+    int64_t GetTotal() const;
 };
 
 /**
@@ -65,10 +66,10 @@ struct TestingMetrics {
     // Progress
     int current_batch = 0;
     int total_batches = 0;
-    int total_samples = 0;
+    int64_t total_samples = 0;
     int batch_limit = 0;      // > 0: a quick test that stops after this many batches
     bool partial = false;     // true when the quick test stopped before the end
-    int correct_predictions = 0;
+    int64_t correct_predictions = 0;
 
     // Overall metrics
     float test_loss = 0.0f;
@@ -131,7 +132,7 @@ struct TestingMetrics {
     // while they fit in kKeptInputBytes. Each is one row as the model reads
     // it (an image model's [H, W, C] row, before the batch wrap).
     struct KeptInput {
-        int sample = 0;  // index into predictions / ground_truth
+        int sample = 0;  // index into predictions / ground_truth (a sample past INT_MAX is not kept)
         std::vector<float> values;
     };
     static constexpr int kKeptFirstSamples = 64;
@@ -200,36 +201,27 @@ bool CurvesForClass(const TestingMetrics& m, int positive, ClassCurves& out, std
 // kept or a target is constant.
 double RegressionRSquared(const TestingMetrics& m);
 
+// running_accuracy: the pass's accuracy so far, read on the report cadence
+// (the first batch, every log interval, the last).
 using TestBatchCallback = std::function<void(int batch, int total, float running_accuracy)>;
 using TestCompleteCallback = std::function<void(const TestingMetrics&)>;
-
-// Test batcher built by the host when the run starts (batch size known), and
-// optional class names to label metrics with.
-struct ExternalTestSource {
-    std::function<std::unique_ptr<IBatcher>(const TrainingConfiguration& config, int batch_size)> make_batcher;
-    std::vector<std::string> class_names;
-    // The table the batches' row ids count rows of (an image dataset's index).
-    std::string source_dataset;
-    // A row id's file, called after make_batcher; unset when rows have none.
-    std::function<std::string(int64_t row)> row_file;
-};
 
 /**
  * TestExecutor - Runs inference on test data and computes metrics
  *
- * This class handles model evaluation:
- * - Forward pass only (no gradients)
- * - Computes loss, accuracy, confusion matrix
- * - Calculates per-class precision, recall, F1
- * - Reports progress via callbacks
+ * The test pass is training's evaluation (TOFIX242 2.3e, training_pass.h):
+ * the same forward, loss weight and device sums, so Run Test's loss, accuracy,
+ * MAE and RMSE mean what the run's validation and test numbers mean. Beside
+ * them it keeps the per-row results (predictions, confusion matrix, curves,
+ * kept inputs), read from each batch's output.
  */
 class TestExecutor {
 public:
-    /**
-     * Create a test executor for a host-built test batcher (e.g. DataRegistry
-     * datasets, see legacy_dataset_batchers.h).
-     */
-    TestExecutor(TrainingConfiguration config, ExternalTestSource source);
+    // The test role a run's recipe builds (Run Test: the recipe ResolveRun
+    // picks for the graph's data, TrainingRecipe::make_test), built on the
+    // testing thread.
+    TestExecutor(TrainingConfiguration config, TestRoleBuilder test_role);
+    // A table's test part, or every row of it (EntireProvidedDataset).
     TestExecutor(TrainingConfiguration config,
                  std::shared_ptr<ArrowDataset> arrow_dataset,
                  std::string label_column,
@@ -283,6 +275,16 @@ public:
     void SetModel(std::shared_ptr<SequentialModel> model,
                   std::optional<ProcessDeviceSelection> model_device = std::nullopt);
 
+    // The run that trained the model (TOFIX242 2.4e, owner Q16): the test is
+    // refused when the graph changed since (TrainedGraphChange: the loss,
+    // its settings, the output width, the target form, Normalize, the
+    // excluded columns), or when the training data's Train rows now give
+    // other classes than the run's; it reads the run's classes and builds
+    // its loss from the run's settings and class weights. Not set (a model
+    // loaded from a file): the label policy is rebuilt from the training
+    // data's Train rows, as training made it, and the log says so (Q17).
+    void SetTrainedRun(TrainedRun trained) { trained_ = std::move(trained); }
+
     /**
      * Get the testing configuration
      */
@@ -290,15 +292,14 @@ public:
 
 private:
     TrainingConfiguration config_;
-    std::shared_ptr<ArrowDataset> arrow_dataset_;
-    std::shared_ptr<ParquetBackedDataset> parquet_dataset_;
-    ExternalTestSource external_source_;
-    bool use_arrow_dataset_ = false;
-    bool use_parquet_dataset_ = false;
-    TestDatasetScope dataset_scope_ =
-        TestDatasetScope::ConfiguredTestSplit;
-    std::string arrow_label_column_;
-    std::string parquet_label_column_;
+    TestRoleBuilder test_role_;
+    // A row id's file (images), from the built test role.
+    std::function<std::string(int64_t row)> row_file_;
+    std::vector<std::string> class_names_;  // the test role's, else the label policy's
+    std::optional<TrainedRun> trained_;     // SetTrainedRun
+    // The label policy the test reads (the trained run's, else the one the
+    // test role rebuilt); null: no class label.
+    std::shared_ptr<const LabelPolicy> labels_;
 
     // Thread safety
     std::atomic<bool> is_testing_{false};
@@ -312,7 +313,6 @@ private:
     std::shared_ptr<IExecutableModel> model_;
     std::optional<ProcessDeviceSelection> model_device_;
     std::unique_ptr<Loss> loss_;
-    RegressionMetricAccumulator regression_metrics_;
 
     // Internal methods
 
@@ -320,21 +320,23 @@ private:
      * Initialize testing components
      */
     bool Initialize(int batch_size);
+    // The label policy of the built test role, checked against the trained
+    // run's (throws when its classes differ).
+    std::shared_ptr<const LabelPolicy> TestLabels(const TestRoleBatcher& role) const;
     void TestImpl(int batch_size, TestBatchCallback batch_cb, TestCompleteCallback complete_cb);
-    void TestCausalSequence(int batch_size, TestBatchCallback batch_cb, TestCompleteCallback complete_cb);
+    void TestCausalSequence(TestRoleBatcher role, int batch_size, TestBatchCallback batch_cb,
+                            TestCompleteCallback complete_cb);
 
     /**
      * Build model from configuration if not already set
      */
     bool BuildModelFromConfig();
 
-    /**
-     * Process a single batch; returns its predictions (the loss reads them:
-     * one forward pass a batch).
-     */
-    Tensor ProcessBatch(const Batch& batch);
-    // Records the Projector's layer features during ProcessBatch's forward
-    // pass (classifiers on a layer stack).
+    // The per-row results of one batch from its output (predictions, the
+    // confusion matrix, curves, kept inputs; a regression's rows while kept).
+    void KeepRowResults(const Batch& batch, const Tensor& predictions);
+    // Records the Projector's layer features during the batch's forward pass
+    // (classifiers on a layer stack).
     void WatchLayerFeatures(bool on);
     std::map<size_t, size_t> feature_layer_of_module_;  // module whose output is recorded -> its weight layer
     std::set<size_t> dropped_feature_layers_;            // layers too large to keep this test
@@ -342,7 +344,6 @@ private:
     // the 1-NN / Pair / Retrieval evaluation of the test rows.
     void TestMetricLearning(IBatcher& rows, int batch_size);
 
-    void ApplyLabelClassNames(const std::vector<std::string>& names);
 
     /**
      * Update metrics (thread-safe)
@@ -353,21 +354,6 @@ private:
      * Check if we should stop (for cooperative cancellation)
      */
     bool ShouldStop() const { return stop_requested_.load(); }
-
-    /**
-     * Forward pass through the model (no gradient tracking)
-     */
-    Tensor Forward(const Tensor& input);
-
-    /**
-     * Compute loss between predictions and targets
-     */
-    float ComputeLoss(const Tensor& predictions, const Tensor& targets);
-
-    /**
-     * Apply preprocessing to batch data
-     */
-    void PreprocessBatch(Batch& batch);
 };
 
 } // namespace cyxwiz

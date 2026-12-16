@@ -22,6 +22,10 @@ optimizer for how the model learns), press **Train** (F5), and follow the
 run in the Training Dashboard. The trained model then goes to testing and
 export.
 
+If prefetch stops because the worker could not activate the training device,
+verify the selected device in **Preferences > Devices** and start a new run.
+The worker checks the device before it reads a batch.
+
 ## The path to a trained model
 
 ```mermaid
@@ -60,6 +64,8 @@ Set up how the model learns:
 
 - [Losses and optimizers](losses-and-optimizers.md): which loss for which
   task, the optimizers and their schedules.
+- [How training reads the label](labels-and-targets.md): the label column,
+  classes and targets for each loss.
 - [Train on unbalanced classes](class-imbalance.md): class weights and
   balanced batches.
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers),
@@ -80,6 +86,8 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Train on audio](audio.md): recordings in class folders or with a labels
+  CSV.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.
 - [Fine-tune language models](fine-tune-language-models.md)
 - [Generation previews](generation-previews.md): prompt a language model

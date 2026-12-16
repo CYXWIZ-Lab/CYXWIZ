@@ -61,7 +61,7 @@ struct DataInputDialog::CloudListTask {
 bool DataInputDialog::CloudSourceChosen() const { return source_kind_ == SourceKind::CyxCloud; }
 
 void DataInputDialog::RefreshCloudDatasets() {
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     if (!client || !client->IsConnected()) return;
     auto task = std::make_shared<CloudListTask>();
     cloud_datasets_task_ = task;
@@ -89,13 +89,14 @@ void DataInputDialog::RefreshCloudDatasets() {
 }
 
 void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     if (!client || !client->IsConnected() || dataset_id.empty()) return;
     auto task = std::make_shared<CloudListTask>();
     task->dataset_id = dataset_id;
     cloud_files_task_ = task;
     cloud_files_.clear();
     cloud_files_of_ = dataset_id;
+    cloud_files_error_.clear();
     std::thread([client, task, dataset_id] {
         network::CloudDatasetInfo info;
         std::vector<network::CloudFileInfo> files;
@@ -118,11 +119,19 @@ void DataInputDialog::RefreshCloudFiles(const std::string& dataset_id) {
 }
 
 void DataInputDialog::PollCloudLists() {
-    if (cloud_datasets_task_) {
-        std::lock_guard<std::mutex> lock(cloud_datasets_task_->mutex);
-        if (cloud_datasets_task_->done) {
-            cloud_datasets_error_ = cloud_datasets_task_->ok ? std::string() : cloud_datasets_task_->error;
-            if (cloud_datasets_task_->ok) cloud_datasets_ = std::move(cloud_datasets_task_->datasets);
+    // A lock guard does not keep its mutex alive. Retain a task owner until
+    // after unlocking, even when this is the worker's last remaining owner.
+    if (auto task = cloud_datasets_task_) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            done = task->done;
+            if (done) {
+                cloud_datasets_error_ = task->ok ? std::string() : task->error;
+                if (task->ok) cloud_datasets_ = std::move(task->datasets);
+            }
+        }
+        if (done) {
             cloud_datasets_task_.reset();
             // A reopened node: highlight what the graph remembers and list its files.
             if (cloud_selected_dataset_.empty() && cloud_remembered_.Any()) {
@@ -133,21 +142,27 @@ void DataInputDialog::PollCloudLists() {
                     }
                 }
             }
-            if (!cloud_selected_dataset_.empty() && cloud_files_of_ != cloud_selected_dataset_) {
+            if (task->ok && !cloud_selected_dataset_.empty() &&
+                (cloud_files_of_ != cloud_selected_dataset_ || !cloud_files_error_.empty())) {
                 RefreshCloudFiles(cloud_selected_dataset_);
             }
         }
     }
-    if (cloud_files_task_) {
-        std::lock_guard<std::mutex> lock(cloud_files_task_->mutex);
-        if (cloud_files_task_->done) {
-            if (cloud_files_task_->ok && cloud_files_task_->dataset_id == cloud_selected_dataset_) {
-                cloud_files_ = std::move(cloud_files_task_->files);
-            } else if (!cloud_files_task_->ok) {
-                cloud_datasets_error_ = cloud_files_task_->error;
+    if (auto task = cloud_files_task_) {
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(task->mutex);
+            done = task->done;
+            if (done && task->dataset_id == cloud_selected_dataset_) {
+                if (task->ok) {
+                    cloud_files_ = std::move(task->files);
+                    cloud_files_error_.clear();
+                } else {
+                    cloud_files_error_ = task->error.empty() ? "File request failed." : task->error;
+                }
             }
-            cloud_files_task_.reset();
         }
+        if (done) cloud_files_task_.reset();
     }
 }
 
@@ -156,7 +171,7 @@ view::Input DataInputDialog::CloudInput() const {
     auto& auth = cyxwiz::auth::AuthClient::Instance();
     in.signed_in = auth.IsAuthenticated();
     if (in.signed_in) in.account = auth.GetUserInfo().email;
-    auto* client = cyxwiz::cloud::Client();
+    auto client = cyxwiz::cloud::Client();
     in.browser_opened = client != nullptr;
     in.connected = client != nullptr && client->IsConnected();
     in.gateway = cyxwiz::core::EngineConfig::Instance().GetCloudGatewayAddress();
@@ -166,7 +181,10 @@ view::Input DataInputDialog::CloudInput() const {
     in.datasets = cloud_datasets_;
     in.selected_dataset_id = cloud_selected_dataset_;
     in.loading_files = cloud_files_task_ != nullptr;
-    in.files = cloud_files_;
+    if (cloud_files_of_ == cloud_selected_dataset_) {
+        in.files = cloud_files_;
+        in.files_error = cloud_files_error_;
+    }
     in.selected_file_id = cloud_selected_file_;
     in.remembered = cloud_remembered_;
     return in;
@@ -196,7 +214,7 @@ void DataInputDialog::RenderCloudSource() {
     if (v.offer_try_again) {
         ImGui::SameLine();
         if (cyxwiz::ui::LinkButton("Try again")) {
-            if (auto* client = cyxwiz::cloud::Client()) {
+            if (auto client = cyxwiz::cloud::Client()) {
                 if (client->Connect(input.gateway)) cyxwiz::cloud::SetLastConnectError({});
                 else cyxwiz::cloud::SetLastConnectError(client->GetLastError());
             }
@@ -343,6 +361,7 @@ void DataInputDialog::ApplyCloudSource() {
     apply_success_ = true;
     apply_in_progress_ = false;
     apply_status_message_ = view::ApplyMessage(chosen);
+    CommitApplied();
     has_changes_ = false;
     spdlog::info("Data Input '{}': CyxCloud file {} ({}) in dataset {} ({}), {} bytes", node_->name, chosen.file_name,
                  chosen.file_id, chosen.dataset_name, chosen.dataset_id, chosen.size_bytes);

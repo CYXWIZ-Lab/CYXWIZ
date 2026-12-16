@@ -40,6 +40,10 @@ again. Each branch has its own layers and its own shapes.
 5. Add a merge node and connect the last layer of each branch to it.
 6. Compile. **Properties** shows each branch layer with its own input shape.
 
+For **Concatenate**, connect the branch whose values should appear first to
+the first input pin. Training uses the same pin order for every batch and
+returns each gradient to its original branch.
+
 Split matches PyTorch's `torch.split(x, [split_size, n - split_size], dim)`.
 For example, rows of 6 features, Split size 2, Dimension 1:
 
@@ -129,6 +133,13 @@ The compiler reports each problem on the node, with the shapes involved:
   `[H, W, C]` and Split cuts rows. Fan-out and **Add** do work on images:
   that is a residual block (see
   [Convolutional layers](../../reference/nodes/categories/ml-layers.md#residual-blocks)).
+- A graph that branches cannot hold a **Conv1D** in this version. Compile
+  refuses it on the first Conv1D, wherever the branch is: before the Conv1D
+  layers, between them (a residual Add, Conv1D layers side by side such as
+  kernels 3, 4 and 5 over the same text) or after the pool that ends them.
+  Keep a graph with a Conv1D one chain.
+- The same holds for an **LSTM**, **GRU** or **RNN** that reads a **Time
+  Series Window**'s rows: in a graph that branches, Compile refuses it.
 
 ## Export a branched graph
 

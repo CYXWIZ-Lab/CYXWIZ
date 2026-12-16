@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -40,7 +41,7 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         }
     }
     size_t taken = 0;
-    const auto batch = GetSourceSampleRange(source, index, count, &taken, stride);
+    auto batch = GetSourceSampleRange(source, index, count, &taken, stride);
     if (!batch) {
         sample.unavailable = "this data's batcher cannot reach an item by number yet";
         return sample;
@@ -52,8 +53,8 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
     std::optional<BatcherPhase> part;
     for (const IBatcher* batcher : parts)
         if (batcher && !part) part = batcher->SourceSamplePart(index);
-    sample.features = batch->data;
-    sample.labels = batch->labels;
+    sample.features = std::move(batch->data);
+    sample.labels = std::move(batch->labels);
     for (size_t i = 0; i < taken; ++i) {
         sample.item_indices.push_back(index + i * stride);
         sample.item_names.push_back(source.SourceSampleName(index + i * stride));
@@ -101,7 +102,12 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
     std::string label = config.dataset_roles.train.label_column;
     if (label.empty() && request.nodes)
         label = FindGraphLabelColumn(*request.nodes, config.dataset_name, config.data_source_node_id);
-    label = ResolveRuntimeArrowLabelColumn(dataset, label);
+    const RuntimeLabelColumn runtime_label = ResolveRuntimeLabelColumn(dataset, label, config, request.nodes);
+    if (!runtime_label.error.empty()) {
+        sample.unavailable = runtime_label.error;
+        return sample;
+    }
+    label = runtime_label.column;
     ReconcileRuntimeDatasetTarget(config, label, dataset);
     ReconcileRuntimeTabularFeatureWidth(dataset, label, config);
     TrainingBatcherSet set;
@@ -125,15 +131,17 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         set = std::move(built.batchers);
     }
     if (set.arrow_val)
-        return Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()},
-                    request, "row", dataset);
-    if (set.parquet_val)
-        return Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
-                    request, "row", dataset);
-    if (set.sparse_val)
-        return Take(*set.sparse_val, {set.sparse_train.get(), set.sparse_val.get(), set.sparse_test.get()},
-                    request, "row", dataset);
-    sample.unavailable = "the table's batchers could not be built";
+        sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
+                      "row", dataset);
+    else if (set.parquet_val)
+        sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
+                      request, "row", dataset);
+    else if (set.sparse_val)
+        sample = Take(*set.sparse_val, {set.sparse_train.get(), set.sparse_val.get(), set.sparse_test.get()},
+                      request, "row", dataset);
+    else
+        sample.unavailable = "the table's batchers could not be built";
+    sample.label_policy = set.label_policy;
     return sample;
 }
 
@@ -143,30 +151,35 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     DebugSample sample;
     try {
         auto& registry = DataRegistry::Instance();
-        if (const auto* found = registry.GetImageDatasetEntry(config.dataset_name)) {
-            const DataRegistry::ImageDatasetEntry entry = *found;  // a copy: the registry may reload
+        if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
+            const auto& entry = *found;
             // The batcher training and Run Test make (MakeImageBatcher), one image per batch.
-            auto batcher = MakeImageBatcher(entry, config, 1, ImageSplitOf(config), request.stop);
+            // Its label policy from the Train part, as the run makes it.
+            std::shared_ptr<const LabelPolicy> labels;
+            auto batcher = MakeImageBatcher(entry, config, 1, ImageSplitOf(config), request.stop, &labels);
             DebugSample taken = Take(*batcher, {batcher.get()}, request, "image",
                                      config.dataset_name);
             taken.class_names = entry.ShownClassNames();  // with the names typed on the Data Input
+            taken.label_policy = labels;
             return taken;
         }
-        if (const auto* found = registry.GetAudioDatasetEntry(config.dataset_name)) {
-            const DataRegistry::AudioDatasetEntry entry = *found;  // a copy: the registry may reload
-            if (!config.audio_preprocessing.has_feature_node) {
-                sample.unavailable = kAudioFeaturesMissingMessage;
-                return sample;
-            }
+        if (const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name)) {
             // The batcher training makes, one clip per batch; the model's
-            // input follows its features, as it does for Train.
-            auto batcher = MakeAudioTrainingBatcher(entry, config, 1, AudioTrainingSplit(config));
+            // input follows its features (or the raw waveform), as it does for Train.
+            std::shared_ptr<const LabelPolicy> labels;
+            auto batcher = MakeAudioTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config), &labels);
             if (batcher->GetNumSamples() == 0) {
                 sample.unavailable = "the audio dataset has no clips";
                 return sample;
             }
-            ApplyAudioInputShape(*batcher, config);
-            return Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
+            ApplyAudioInputShape(batcher->FeatureShape(), config);
+            // The prepared audio set training reads (made once, or opened).
+            batcher->PrepareData(request.stop);
+            // Per-bin statistics as a run fits them on the Train clips.
+            batcher->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty());
+            DebugSample taken = Take(*batcher, {batcher.get()}, request, "clip", config.dataset_name);
+            taken.label_policy = labels;
+            return taken;
         }
         if (config.sequence_batch.enabled) {
             sample.unavailable = "picking a sequence (token tagging) sample comes later";

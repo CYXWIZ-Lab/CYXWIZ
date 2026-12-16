@@ -180,18 +180,22 @@ const char* CrashRunRecorder::StageName(TrainingTraceStage stage) {
     return "Unknown";
 }
 
+std::string CrashRunRecorder::NewTrainingRunId() {
+    const auto now = std::chrono::system_clock::now().time_since_epoch();
+    return "train-" + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+}
+
 void CrashRunRecorder::StartTrainingRun(const TrainingConfiguration& config,
                                         int epochs,
                                         int batch_size,
                                         size_t sample_count) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    const auto now = std::chrono::system_clock::now().time_since_epoch();
-    const auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    run_id_ = "train-" + std::to_string(millis);
+    run_id_ = NewTrainingRunId();
     status_ = "running";
     dataset_name_ = config.dataset_name;
     backend_ = BackendName();
+    marked_stage_ = nullptr;  // superseded
     last_stage_ = StageName(TrainingTraceStage::Start);
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
@@ -238,9 +242,9 @@ void CrashRunRecorder::MarkStage(TrainingTraceStage stage,
         return;
     }
 
-    last_stage_ = StageName(stage);
-    last_event_time_ = TraceUtcSecondStamp();
-    last_thread_id_ = TraceThreadIdText();
+    marked_stage_ = StageName(stage);
+    marked_at_ = std::chrono::system_clock::now();
+    marked_thread_ = std::this_thread::get_id();
     epoch_ = epoch;
     batch_ = batch;
     total_batches_ = total_batches;
@@ -257,6 +261,7 @@ void CrashRunRecorder::MarkPanelEvent(const std::string& action,
         return;
     }
 
+    ApplyStageMarkLocked();
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
     std::string event = last_event_time_ + " [" + last_thread_id_ + "] " + action;
@@ -280,6 +285,7 @@ void CrashRunRecorder::MarkBackendEvent(const std::string& source,
         return;
     }
 
+    ApplyStageMarkLocked();
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
     std::string event = last_event_time_ + " [" + last_thread_id_ + "] " + source;
@@ -318,18 +324,20 @@ void CrashRunRecorder::MarkActiveModelCheckpoint(
     restored_checkpoint_epoch_ = checkpoint_epoch;
     restored_checkpoint_step_ = checkpoint_step;
     active_model_provenance_ = provenance;
+    ApplyStageMarkLocked();
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
     WriteLocked();
 }
 
-void CrashRunRecorder::MarkCompleted() {
+void CrashRunRecorder::MarkCompleted(const std::string& reason) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!active_) {
         return;
     }
     status_ = "completed";
-    terminal_reason_ = "completed_all_epochs";
+    terminal_reason_ = reason;
+    marked_stage_ = nullptr;  // superseded
     last_stage_ = StageName(TrainingTraceStage::Complete);
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
@@ -344,6 +352,7 @@ void CrashRunRecorder::MarkEarlyStopped(const std::string& reason) {
     }
     status_ = "early_stopped";
     terminal_reason_ = reason;
+    marked_stage_ = nullptr;  // superseded
     last_stage_ = StageName(TrainingTraceStage::EarlyStopped);
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
@@ -358,6 +367,7 @@ void CrashRunRecorder::MarkCancelled() {
     }
     status_ = "cancelled";
     terminal_reason_ = "user_cancelled";
+    marked_stage_ = nullptr;  // superseded
     last_stage_ = StageName(TrainingTraceStage::Cancelled);
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
@@ -371,6 +381,7 @@ void CrashRunRecorder::MarkFailed(const std::string& reason) {
         return;
     }
     status_ = "failed";
+    marked_stage_ = nullptr;  // superseded
     last_stage_ = StageName(TrainingTraceStage::Failed);
     last_event_time_ = TraceUtcSecondStamp();
     last_thread_id_ = TraceThreadIdText();
@@ -446,8 +457,17 @@ void CrashRunRecorder::WriteRoutineLocked() {
     WriteLocked();
 }
 
+void CrashRunRecorder::ApplyStageMarkLocked() {
+    if (marked_stage_ == nullptr) return;
+    last_stage_ = marked_stage_;
+    last_event_time_ = TraceUtcSecondStamp(marked_at_);
+    last_thread_id_ = TraceThreadIdText(marked_thread_);
+    marked_stage_ = nullptr;
+}
+
 void CrashRunRecorder::WriteLocked() {
     last_write_ = std::chrono::steady_clock::now();
+    ApplyStageMarkLocked();
     try {
         std::filesystem::create_directories(DebugRunDir());
 

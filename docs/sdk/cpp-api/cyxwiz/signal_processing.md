@@ -205,7 +205,7 @@ pywt.wavedec(x, wavelet, mode="symmetric", level): details[0] is the finest leve
 **Utility**
 
 - `static std::vector<double> ZeroPadToPowerOf2(const std::vector<double>& signal)`: Zero-pad signal to next power of 2.
-- `static std::vector<double> Resample(const std::vector<double>& signal, int target_size)`: Resample signal.
+- `static std::vector<double> Resample(const std::vector<double>& signal, int target_size)`: The signal at target_size evenly spaced positions from its first to its last sample, by linear interpolation (no filter: audio rates go through cyxwiz::audio::Resample). Empty for target_size below 2.
 - `static std::vector<double> Normalize(const std::vector<double>& signal)`: Normalize signal to [-1, 1].
 - `static std::vector<double> RemoveDC(const std::vector<double>& signal)`: Remove DC offset.
 

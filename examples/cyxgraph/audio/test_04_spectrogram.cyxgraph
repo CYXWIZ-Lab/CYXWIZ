@@ -1,9 +1,9 @@
 {
   "id": "audio_test_04_spectrogram",
-  "name": "Audio Test 4 — Raw Spectrogram node override",
-  "description": "Phase 2.1 audio test 4: Graph-driven raw Spectrogram (STFT magnitude, no mel filterbank). Drops a Spectrogram node with n_fft=512 into the pipeline. Feature shape becomes [257 x 313] (257 = n_fft/2 + 1 frequency bins). This is the largest feature map of the three types — input_size=80441, ~2x MelSpectrogram and ~20x MFCC. Use raw spectrograms when you want full frequency resolution without the mel-scale compression, e.g., for detecting tonal signatures that the mel scale smears out (drones, engine noise, alarms). The network needs more capacity to handle the higher-dimensional input, so this example uses a wider first Dense layer (1024 units). Expected logs: 'GraphCompiler: Spectrogram n_fft=512, hop=256, log=true' and 'audio feature extraction driven by graph node (type=1)'.",
+  "name": "Audio features: Spectrogram",
+  "description": "Sound classes from a Spectrogram and a dense network. The node gives every frequency of the FFT its own bin (n_fft / 2 + 1 = 257), in dB, for each of the 63 frames of a 1-second clip (16 kHz): 16,191 values after Flatten. Use it when the mel bands would blur what tells the sounds apart, such as the steady tones of engines and alarms; the first Dense layer is wider for it. Point the Data Input at a folder of recordings with one folder per class (two classes here; change the last Dense and the Output for more), and set the sample rate and length to suit them.",
   "category": "Training Pipeline",
-  "tags": ["audio", "test", "phase2", "spectrogram", "stft", "feature-extraction", "training"],
+  "tags": ["audio", "spectrogram", "stft", "feature-extraction", "training"],
   "parameters": [
     {"name": "batch_size", "type": "int", "default_value": "32", "description": "Training batch size (smaller because features are larger)", "min_value": "1", "max_value": "128"},
     {"name": "learning_rate", "type": "float", "default_value": "0.0003", "description": "Adam learning rate (lower for wider network stability)", "min_value": "0.0001", "max_value": "0.01"},
@@ -16,9 +16,9 @@
       {"id": "data_split", "type": "DataSplit", "name": "Train/Val Split", "pos": [250, 300], "params": {"train_ratio": "0.8", "val_ratio": "0.1", "test_ratio": "0.1"}},
       {"id": "data_loader", "type": "DataLoader", "name": "DataLoader", "pos": [500, 300], "params": {"batch_size": "$batch_size", "epochs": "$epochs", "shuffle": "true", "seed": "42"}},
 
-      {"id": "spec", "type": "Spectrogram", "name": "Spectrogram", "pos": [750, 300], "params": {"n_fft": "$n_fft", "hop_length": "256", "log_scale": "true"}},
+      {"id": "spec", "type": "Spectrogram", "name": "Spectrogram", "pos": [750, 300], "params": {"n_fft": "$n_fft", "hop_length": "256", "power": "2", "scale": "db", "top_db": "80"}},
 
-      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"mean": "0.0", "std": "1.0"}},
+      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"statistics": "per_clip"}},
       {"id": "flatten", "type": "Flatten", "name": "Flatten", "pos": [1250, 300]},
 
       {"id": "fc1", "type": "Dense", "name": "Dense 1024", "pos": [1500, 300], "params": {"units": "1024"}},

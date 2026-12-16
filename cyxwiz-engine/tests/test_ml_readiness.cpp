@@ -4,13 +4,18 @@
 // Measure through a real query engine on small splits with a leaked family,
 // a repeated text and a target.
 
+#include "../src/core/async_task_manager.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/ml_readiness.h"
 #include "../src/core/session_query_engine.h"
+#include "../src/gui/data_studio/readiness_view.h"
 
 #include <arrow/api.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <string>
 
@@ -75,10 +80,72 @@ std::shared_ptr<arrow::Table> Docs(const std::vector<std::string>& ids, const st
                                              arrow::field("text", arrow::utf8()), arrow::field("book", arrow::utf8())}),
                               {x, y, z, w});
 }
+
+void CheckReadinessSelection() {
+    auto& registry = DataRegistry::Instance();
+    const auto table = Docs({"a", "b", "c"}, {"one", "two", "three"}, {"first", "second", "third"}, {"A", "A", "B"});
+    Check(registry.RegisterArrowTable(table, "ready_selection_train") != nullptr, "register readiness fixture");
+    auto& tasks = AsyncTaskManager::Instance();
+    tasks.Initialize(1);
+    // One worker queues the comparison's UI delivery before this lower-priority task.
+    const auto wait_for_comparison = [&] {
+        auto signal = std::make_shared<std::promise<void>>();
+        auto ready = signal->get_future();
+        tasks.Submit(std::make_shared<LambdaTask>("Readiness delivery barrier",
+            [signal](LambdaTask& task) {
+                task.MarkCompleted();
+                signal->set_value();
+            }), TaskPriority::Low);
+        Check(ready.wait_for(std::chrono::seconds(30)) == std::future_status::ready, "readiness worker did not finish");
+    };
+    {
+        ReadinessView view;
+        studio::SplitSet set;
+        set.name = "ready_selection";
+        set.parts.push_back({"train", "ready_selection_train", "Train"});
+        view.SetSplitSets({set}, "");
+        view.Activate();
+        Check(view.IsRunning(), "valid split starts a comparison");
+        wait_for_comparison();
+        bool checked_between_deliveries = false;
+        tasks.PostToMainThread([&] {
+            Check(view.IsRunning() && view.Caption().empty() && view.VerdictTone() == studio::Tone::Plain,
+                  "older completion leaves the repeated comparison pending");
+            checked_between_deliveries = true;
+        });
+        view.Activate();
+        wait_for_comparison();
+        tasks.ProcessCompletedCallbacks();
+        Check(checked_between_deliveries && !view.IsRunning() && view.Caption() == "one split" &&
+                  view.VerdictTone() == studio::Tone::Warn, "latest comparison publishes its verdict");
+
+        view.SetSplitSets({set}, "");
+        Check(view.Caption() == "one split", "unchanged catalog refresh preserves the verdict");
+        view.SetSplitSets({set}, "changed");
+        Check(view.Caption().empty() && view.VerdictTone() == studio::Tone::Plain,
+              "a changed balance setting clears the published verdict");
+        view.Activate();
+        wait_for_comparison();
+        view.SetSplitSets({}, "");
+        tasks.ProcessCompletedCallbacks();
+        Check(!view.IsRunning() && view.Caption().empty() && view.VerdictTone() == studio::Tone::Plain,
+              "removing all sets retires a queued comparison");
+
+        view.SetSplitSets({set}, "");
+        view.Activate();
+        wait_for_comparison();
+        registry.UnregisterTabularDataset("ready_selection_train");
+        tasks.ProcessCompletedCallbacks();
+        Check(!view.IsRunning() && view.Caption().empty(),
+              "delivery rejects a table removed before the next catalog refresh");
+    }
+    tasks.Shutdown();
+}
 }  // namespace
 
 int main() {
     using studio::Tone;
+    CheckReadinessSelection();
 
     // Roles: yours first, then the contract, then inferred.
     {

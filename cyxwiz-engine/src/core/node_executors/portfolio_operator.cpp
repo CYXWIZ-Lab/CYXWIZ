@@ -53,7 +53,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> PortfolioWeightsOperator::Apply(con
     if (assets.size() < 2) return arrow::Status::Invalid("PortfolioWeights: a mix needs at least two asset columns");
     NumberColumns all;
     ARROW_RETURN_NOT_OK(ReadNumberColumns(input, assets, GetName(), all, GetCancellationQuery()));
-    const NumberColumns train = TrainColumns(input, all);
+    const auto subset = TrainSubset(input, all);
+    const auto& train = subset ? *subset : all;
     const size_t n = train.rows.size();
     if (n < 2) return arrow::Status::Invalid("PortfolioWeights: at least two periods (rows) with every return are needed");
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));

@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - index.md
   - first-model-from-a-starter.md
@@ -33,7 +33,8 @@ About 15 minutes.
 2. Double-click the **Data Input**. On **Source**, **File or folder** is the
    `spoken_digits` folder and **Detected** says what it found: class
    folders `0` to `9`. The rows are used as **Audio**, at a sample rate of
-   8,000 per second, each clip cut or padded to 1 second.
+   8,000 per second, each clip cut or padded to 1 second from its start
+   (**Clip length** is **Head**).
 3. Select **OK**. It loads the clips and closes the dialog.
 
 The label of each clip is the name of its folder. To train on your own
@@ -45,9 +46,9 @@ sounds, point the Data Input at a folder of class folders the same way.
 | --- | --- |
 | **Train/Val Split** | 80 / 10 / 10 into training, validation and test clips (the name says Train/Val; it keeps a test part too). |
 | **DataLoader** | Batches of 16, shuffled, up to 60 epochs; it stops early when the validation loss has not improved for 15 checks. |
-| **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures each window's energy in 40 pitch bands spaced as the ear hears them, on a log scale. |
-| **Normalize** | Keeps the values as they are here (mean 0, std 1); set it to your data's mean and spread when you change the data. |
-| **Flatten** | Lines up the spectrogram (bands x windows) into one row. |
+| **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures how strong the sound is in 40 pitch bands spaced as the ear hears them, as logarithms: 32 windows of 40 bands. |
+| **Normalize** | Scales each clip by the mean and spread of its own values (**Per clip**); nothing else scales the features. **Per bin, fitted on Train** is the other choice for audio: one mean and spread per band, measured on the training clips and kept with the model. |
+| **Flatten** | Lines up the spectrogram, window after window, into one row of 1,280 values. |
 | **BatchNorm** | Scales each of those values to a common range from batch to batch. Without it this network learns very slowly. |
 | **Dense 256**, **ReLU**, **Dropout 0.3**, **Dense 128**, **ReLU**, **Dropout 0.2** | Two hidden layers, with dropout against learning the 320 training clips by heart. |
 | **Dense N**, **CrossEntropy**, **Adam**, **Output** | Ten scores, the loss, the optimizer (learning rate 0.001) and the end, as in lesson 2. |
@@ -58,7 +59,7 @@ Mel Spectrogram**, **Add Spectrogram** and **Add MFCC** to add one.
 ## 3. Check the shapes
 
 Press **F7**, then open **Configuration** in the report. The input per
-sample is the size of the flattened spectrogram; the parameters line shows
+sample is the spectrogram, 32 windows of 40 bands; the parameters line shows
 that most of them sit in the first Dense layer.
 
 ## 4. Train and test
@@ -70,9 +71,14 @@ that most of them sit in the first Dense layer.
 2. Press **F8**. In **Results > Test**, open **Confusion matrix**. Digits
    that sound alike are the usual mix-ups.
 
+Most runs score 85% to 95% on the 40 test clips; one clip is 2.5 points,
+so two runs can differ by a few clips. `speech_command_classifier.md` beside
+the graph gives the runs behind these numbers.
+
 With only four speakers, the test clips come from the same voices as the
-training clips. A new voice scores lower: test on a speaker the model never
-heard before you trust it.
+training clips. A new voice scores far lower: trained on three speakers and
+tested on the fourth, the graph gets 26% to 72% of the digits right. Test on
+a speaker the model never heard before you trust it.
 
 ## 5. Try a change
 
@@ -82,7 +88,8 @@ heard before you trust it.
 
 ## Next steps
 
-- Split audio by speaker or by file: [Split images and audio](../user-guide/data-studio/split-images-and-audio.md)
+- Test on a speaker or a set of files of its own, a second Data Input wired
+  to the Data Split's **Test** input: [Split images and audio](../user-guide/data-studio/split-images-and-audio.md)
 - Early stopping and the best checkpoint: [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md)
 - Look at signals in Data Studio: [Signal processing](../user-guide/data-studio/signal-processing.md)
 - Tell positive, neutral and negative speakers apart by their tone: the

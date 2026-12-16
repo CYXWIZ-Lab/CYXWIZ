@@ -415,7 +415,7 @@
   "6": 1.0
  },
  "training": {
-  "export_sha256": "09d80c2b285a9706c507ff61d8f54aa1ade7e543c72f8ec8aca4628308531b3d",
+  "export_sha256": "120fc002f879182b9a3cd0ab660347ddf02c21ac65a5bd418d260164e74ec06b",
   "init_weights": "image_model_init.pth",
   "tolerance": {
    "atol": 2e-05,

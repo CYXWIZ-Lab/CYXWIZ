@@ -47,7 +47,7 @@
    ]
   },
   "AdamOptimizer": {
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; Adam after global-norm clipping (host, device, fused StepTogether) incl. NaN/Inf norms; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -81,6 +81,20 @@
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/adam"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
      ]
     }
    ]
@@ -188,7 +202,6 @@
    "gap": "the copy budget (uploads / copies per batch) is not measured: no upload counter exists"
   },
   "AudioDatasetBatcher": {
-   "gap": "batch level only; the spectrogram (Mel / MFCC not yet against Python)",
    "evidence": [
     {
      "test": "test_oracle_data",
@@ -196,11 +209,15 @@
      "cases": [
       "epochs",
       "values",
-      "labels"
+      "features",
+      "labels",
+      "own_frames",
+      "normalize"
      ]
     }
    ],
-   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio)"
+   "checks": "level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio): the spectrogram, the log mel spectrogram and the MFCCs against torchaudio, [frames, bins], each clip's own frames (0 after them, the lengths carried), nothing scaling them; Normalize per bin (statistics fitted on the Train clips' real frames, float64) and per clip vs torch's masked mean and std; a random crop and whole clips resumed exactly (test_oracle_resume); a Flatten -> Dense and a GRU trained on the spectrogram's batches vs PyTorch",
+   "gap": "the raw waveform batches (an audio graph with no feature node: [samples, 1], whole or cropped clips) are not checked against Python reading the files; only against the Engine reading each clip alone (test_prepared_audio_set) and the resampling against torchaudio (test_oracle_audio_dsp)"
   },
   "AvgPool2DLayer": {
    "checks": "through AvgPool2DModule (which wraps it): forward, input gradient (3 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
@@ -359,7 +376,7 @@
    ]
   },
   "Conv1DLayer": {
-   "checks": "through Conv1DModule (which wraps it): forward, input gradient, parameter gradients (4 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through Conv1DModule (which wraps it): forward, input gradient, parameter gradients (4 cases); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); through Conv1DModule: dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -370,12 +387,29 @@
       "cases/conv1d_text_64",
       "cases/conv1d_dilated_pad_over_k"
      ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/conv_d2",
+      "cases/conv_g2_s2",
+      "cases/conv_depthwise_d2",
+      "cases/conv_depthwise_m2_nobias",
+      "cases/conv_s3_d3",
+      "cases/conv_d2_padded",
+      "cases/conv_g2_s2_padded",
+      "cases/conv_depthwise_padded",
+      "cases/conv_short_row",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
     }
    ],
    "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch"
   },
   "Conv1DModule": {
-   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients)",
+   "checks": "forward, input gradient, parameter gradients vs PyTorch (4 cases, one forward/backward each); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); also 3 Conv1D graph cases (output, parameter gradients); dilation 2 and 3, groups 2, depthwise (groups = channels) and depthwise multiplier 2, strides 1 to 3 vs F.conv1d (float64): output, input gradient, dL/dW, dL/db, 9 cases; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside a whole section (Conv1D d2 -> ReLU -> MaxPool1D -> Conv1D groups 2 s2 -> AvgPool1D -> masked close) against each row alone through torch; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits, lengths all L give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [
     {
      "test": "test_computation_truth_spatial_layers",
@@ -394,6 +428,23 @@
       "cases/rows_flatten",
       "cases/embedding_global_avg_pool",
       "cases/embedding_global_max_pool"
+     ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/conv_d2",
+      "cases/conv_g2_s2",
+      "cases/conv_depthwise_d2",
+      "cases/conv_depthwise_m2_nobias",
+      "cases/conv_s3_d3",
+      "cases/conv_d2_padded",
+      "cases/conv_g2_s2_padded",
+      "cases/conv_depthwise_padded",
+      "cases/conv_short_row",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
      ]
     }
    ],
@@ -555,7 +606,7 @@
    "gap": "checked only inside a graph; no training trajectory"
   },
   "CrossEntropyLoss": {
-   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (12 cases: rank 1-3, index and soft targets, weights, ignore_index, label smoothing); also a Linear+CE+SGD gradient-accumulation trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); class_weight=balanced from the Train part of a table (in memory, on disk), images and audio, against nn.CrossEntropyLoss(weight=w) on the 5:1 fixture; with manual weights and a One-Hot node a table and images serve class indices and the loss divides by the weight sum, nn.CrossEntropyLoss(weight=[1, 4]) on the 5:1 fixture; Run Test reads the trained run's balanced weights (the fixture's) and gives the run's test loss for a table in memory, on disk, a supplied Test table, a sparse set, images and audio; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100 (the run test_oracle_train holds to nn.CrossEntropyLoss(ignore_index=-100) on the bilstm_tagger trajectory), the metrics counting the real tokens only; level 2: a Softmax before cross-entropy is left out of the trained model (the loss applies it) and out of the PyTorch export alike, 5 steps through TrainingExecutor vs PyTorch running that export (mlp_softmax_head)",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -571,11 +622,39 @@
      "cases": [
       "cases/gradient_accumulation_linear_ce_sgd_f32"
      ]
+    },
+    {
+     "test": "test_class_weights",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_run_test_trained_labels",
+     "fixture": "class_weight_balanced_pytorch.json",
+     "cases": [
+      "cases/five_to_one"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/weighted_ce_five_to_one"
+     ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/mlp_softmax_head"
+     ]
     }
    ]
-  },
-  "DatasetBatcherAdapter": {
-   "gap": "legacy adapter; no reference comparison found"
   },
   "DenseLayer": {
    "checks": "forward and backward (3 cases) and 2-batch SGD update vs PyTorch nn.Linear; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
@@ -631,6 +710,23 @@
     }
    ],
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
+  },
+  "DeviceRfft": {
+   "checks": "through the STFT cases: an even n_fft (ArrayFire's real FFT), n_fft 257 (a prime: Bluestein on OpenCL) and 375 (odd) vs torch.stft, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ]
   },
   "DropoutLayer": {
    "gap": "no oracle test: dropout_semantics_f32 is read only by the non-oracle tests/unit/test_dropout_layer.cpp; test_transformer_dropout checks seed replay and finite differences, its PyTorch driver is not run by ctest"
@@ -748,24 +844,7 @@
    "gap": "no oracle test drives the module; the GELUActivation it wraps is checked separately; test_fused_mlp compares it with the fused kernel only (engine vs engine)"
   },
   "GRULayer": {
-   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
-   "evidence": [
-    {
-     "test": "test_computation_truth_recurrent",
-     "fixture": "recurrent_pytorch.json",
-     "cases": [
-      "cases/gru_h8_l1_seq",
-      "cases/gru_h16_l2_last",
-      "cases/gru_bi_h8_l1_seq",
-      "cases/gru_bi_h16_l2_last",
-      "cases/gru_h64_l1_seq"
-     ]
-    }
-   ],
-   "gap": "no multi-step trajectory vs PyTorch"
-  },
-  "GRUModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "through GRUModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -779,10 +858,51 @@
      ]
     },
     {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/gru_bi_l2_zero",
+      "cases/gru_bi_l2_h0",
+      "cases/gru_bi_l1_zero",
+      "cases/gru_bi_l1_h0",
+      "cases/gru_l2_zero",
+      "cases/gru_l2_h0"
+     ]
+    }
+   ],
+   "gap": "no multi-step trajectory vs PyTorch"
+  },
+  "GRUModule": {
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.GRU (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.GRU(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps",
+   "evidence": [
+    {
+     "test": "test_computation_truth_recurrent",
+     "fixture": "recurrent_pytorch.json",
+     "cases": [
+      "cases/gru_h8_l1_seq",
+      "cases/gru_h16_l2_last",
+      "cases/gru_bi_h8_l1_seq",
+      "cases/gru_bi_h16_l2_last",
+      "cases/gru_h64_l1_seq",
+      "cases/gru_padded_l1_seq",
+      "cases/gru_padded_l2_last",
+      "cases/gru_padded_bi_l1_seq",
+      "cases/gru_padded_bi_l2_last"
+     ]
+    },
+    {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
       "models/gru_regressor"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/gru_l2_dropout",
+      "cases/gru_bi_l2_dropout"
      ]
     }
    ],
@@ -1040,24 +1160,7 @@
    "gap": "3 steps with gradients 0.1-1 only (epsilon-blind, ORA-03); not in the 50-step trajectory fixture"
   },
   "LSTMLayer": {
-   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
-   "evidence": [
-    {
-     "test": "test_computation_truth_recurrent",
-     "fixture": "recurrent_pytorch.json",
-     "cases": [
-      "cases/lstm_h8_l1_seq",
-      "cases/lstm_h16_l2_last",
-      "cases/lstm_bi_h8_l1_seq",
-      "cases/lstm_bi_h16_l2_last",
-      "cases/lstm_h64_l1_seq"
-     ]
-    }
-   ],
-   "gap": "no multi-step trajectory vs PyTorch"
-  },
-  "LSTMModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip)",
+   "checks": "through LSTMModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n and c_n in PyTorch's order (index 2 * level + direction) and the initial state it reads (h0, c0), uni / bidirectional, 1-2 layers",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1071,10 +1174,53 @@
      ]
     },
     {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/lstm_bi_l2_zero",
+      "cases/lstm_bi_l2_h0",
+      "cases/lstm_bi_l1_zero",
+      "cases/lstm_bi_l1_h0",
+      "cases/lstm_l2_zero",
+      "cases/lstm_l2_h0"
+     ]
+    }
+   ],
+   "gap": "no multi-step trajectory vs PyTorch"
+  },
+  "LSTMModule": {
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.LSTM (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a bidirectional LSTM after an embedding, 5 steps vs PyTorch running the Engine's export (Adam, clip); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.LSTM(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps; level 2: a bidirectional tagger and an LSTM classifier on padded token rows (the Text Tokenizer's lengths) vs PyTorch packing them",
+   "evidence": [
+    {
+     "test": "test_computation_truth_recurrent",
+     "fixture": "recurrent_pytorch.json",
+     "cases": [
+      "cases/lstm_h8_l1_seq",
+      "cases/lstm_h16_l2_last",
+      "cases/lstm_bi_h8_l1_seq",
+      "cases/lstm_bi_h16_l2_last",
+      "cases/lstm_h64_l1_seq",
+      "cases/lstm_padded_l1_seq",
+      "cases/lstm_padded_l2_last",
+      "cases/lstm_padded_bi_l1_seq",
+      "cases/lstm_padded_bi_l2_last"
+     ]
+    },
+    {
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/bilstm_classifier"
+      "models/bilstm_classifier",
+      "models/bilstm_tagger",
+      "models/lstm_text_padded"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/lstm_l2_dropout",
+      "cases/lstm_bi_l2_dropout"
      ]
     }
    ],
@@ -1111,7 +1257,7 @@
    "gap": "no oracle test found: only the out-of-ctest Python driver (reference/verify_transformer_stacks.py) touches learned positions"
   },
   "LinearAttentionModule": {
-   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "graph -> Linear Attention -> Flatten -> Dense -> MSE: forward, input gradient, parameter gradients vs a PyTorch full-kernel reference (4 cases: elu/relu, causal or not, 1-4 heads); device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded token rows (not causal): the padded keys count 0 in the sums: each row gives what it gives alone, no gradient at the pads, the weight gradients the rows' sums (test_computation_truth_attention_padding, engine vs engine on the fixture-checked module)",
    "evidence": [
     {
      "test": "test_linear_attention_training",
@@ -1214,7 +1360,7 @@
    ]
   },
   "MSELoss": {
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1230,6 +1376,13 @@
      "fixture": "regularization_node_pytorch.json",
      "cases": [
       "cases/none"
+     ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/mse_image_ages"
      ]
     }
    ]
@@ -1275,7 +1428,7 @@
    "gap": "no multi-step training trajectory vs PyTorch; small shapes, float32 only"
   },
   "MetricBatchSampler": {
-   "gap": "picks are checked against a Python mirror of the Engine's own picker in metric_graph_pytorch.json (not a library reference); the losses and trained parameters downstream are checked vs PyTorch"
+   "gap": "picks are checked against a Python mirror of the Engine's own picker in metric_graph_pytorch.json (not a library reference); the losses and trained parameters downstream are checked vs PyTorch; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   "MishActivation": {
    "checks": "forward and backward vs torch (mish) via CreateActivation; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
@@ -1293,15 +1446,45 @@
    "gap": "no oracle test drives the module; the MishActivation it wraps is checked separately; test_fused_mlp compares it with the fused kernel only (engine vs engine)"
   },
   "MultiHeadAttentionLayer": {
-   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "self- and cross-attention forward and backward vs torch multi-head attention, fully blocked rows; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); padded keys: the fused CUDA / OpenCL kernels with each row's key length against the materialized reference (test_neural_device_resident) and against ArrayFire's masked path on the same batch, and both against PyTorch's key_padding_mask (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
+     ]
     }
    ]
   },
   "MultiHeadAttentionModule": {
-   "gap": "no oracle: test_transformer_constructor only compares the module with MultiHeadAttentionLayer (engine vs engine); the layer it wraps is checked in test_computation_truth_transformer_primitives"
+   "checks": "level 2: an embedding, a non-causal multi-head attention over padded token rows (padded keys hidden), Flatten and a head trained 5 steps vs PyTorch running the Engine's export with key_padding_mask (SGD momentum, clip); the padded batch gives each row's tokens what the row gives alone, no gradient at the pads, the weight gradients the rows' sums, and a causal attention is bit for bit unchanged by lengths (test_computation_truth_attention_padding, engine vs engine); layer level: nn.MultiheadAttention(key_padding_mask), standard path, 4 cases (head widths 4, 16, 32, 64; 6-70 steps; a row of one token): the output at every position, the input gradient and every weight / bias gradient, on the device's route (the fused kernels with the keys' lengths on CUDA / OpenCL) and on ArrayFire",
+   "evidence": [
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/mha_text_padded"
+     ]
+    },
+    {
+     "test": "test_computation_truth_attention_padding",
+     "fixture": "attention_padding_pytorch.json",
+     "cases": [
+      "cases/mha_e8_h2_padded",
+      "cases/mha_e64_h4_padded_40",
+      "cases/mha_e64_h2_padded_70",
+      "cases/mha_e64_h1_padded_66"
+     ]
+    }
+   ],
+   "gap": "the module's options beyond padding (RoPE, ALiBi, QK-norm, GQA) have no PyTorch oracle of their own; its layer is checked in test_computation_truth_transformer_primitives"
   },
   "NAdamOptimizer": {
    "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss; 3-step fixture; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
@@ -1326,7 +1509,7 @@
    ]
   },
   "NLLLoss": {
-   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch (5 cases incl. ignore_index, class-last rank 3); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); every kind of data (a table in memory and on disk, images, audio) serves NLL int class indices and gives nn.NLLLoss's value on the 5:1 fixture, and an NLL graph trains on a table; token tagging pads with the loss's ignore_index: an NER Sequence Builder's -1 beside the loss's -100 trains bitwise as -100 / -100, the metrics counting the real tokens only",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1334,11 +1517,30 @@
      "cases": [
       "cases/nll_loss_matrix_f32"
      ]
+    },
+    {
+     "test": "test_role_transform",
+     "fixture": "role_transform_pytorch.json",
+     "cases": [
+      "cases/nll_five_to_one"
+     ]
+    },
+    {
+     "test": "test_sequence_ignore_index"
     }
    ]
   },
   "OneCycleLR": {
-   "gap": "no oracle test: one_cycle_two_phase_cosine_sequence (training_core scheduler_lr_sequences) is read only by the non-oracle tests/unit/test_scheduler.cpp; not a case of scheduler_node_pytorch.json"
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (SGD with momentum, OneCycleLR each optimizer step through TrainingSchedulerController): the scheduler's step and rate at k and every later step's rate and parameters vs torch after load_state_dict; the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
+     ]
+    }
+   ]
   },
   "PReLUActivation": {
    "checks": "forward, input and alpha gradients, shared and per-channel (3 cases); ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); also via PReLUModule",
@@ -1374,10 +1576,10 @@
    ]
   },
   "ParquetArrowBatcher": {
-   "gap": "no PyTorch DataLoader comparison: Arrow vs Parquet and seed determinism are engine vs engine"
+   "gap": "no PyTorch DataLoader comparison: Arrow vs Parquet and seed determinism are engine vs engine; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   "ParquetSequenceBatcher": {
-   "gap": "no reference comparison found (engine contracts only)"
+   "gap": "no reference comparison found (engine contracts only); a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   "PermuteModule": {
    "gap": "no oracle test drives this module; the tensor ops it calls have PyTorch fixtures (training_core tensor_* cases) read only by non-oracle tests"
@@ -1421,7 +1623,7 @@
    ]
   },
   "PrefetchBatcher": {
-   "gap": "wrapper (prefetches another batcher); no reference comparison, the weighted-sampler oracle runs with prefetch off"
+   "gap": "wrapper (prefetches another batcher); no reference comparison, the weighted-sampler oracle runs with prefetch off; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay)"
   },
   "RMSNormLayer": {
    "checks": "inside TransformerDecoderLayer (norm_type RMSNorm, eps 1e-5 / 1e-6) in the LibTorch block oracle: output, input and gamma gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
@@ -1462,7 +1664,7 @@
    ]
   },
   "RNNLayer": {
-   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "through RNNModule (5 cases) and directly for the bidirectional cases (2): output, input gradient, forward and reverse gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); final states h_n in PyTorch's order (index 2 * level + direction), uni / bidirectional, 1-2 layers; dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences)",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1474,12 +1676,29 @@
       "cases/rnn_relu_bi_h16_l1_last",
       "cases/rnn_tanh_h64_l1_seq"
      ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_states",
+     "fixture": "recurrent_states_pytorch.json",
+     "cases": [
+      "cases/rnn_bi_l2_zero",
+      "cases/rnn_bi_l1_zero",
+      "cases/rnn_l2_zero"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
+     ]
     }
    ],
    "gap": "no multi-step trajectory vs PyTorch"
   },
   "RNNModule": {
-   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "output, input gradient, every weight/bias gradient vs torch.nn.RNN (5 cases: uni/bi, 1-2 layers, hidden 8/16/64), provider and ArrayFire paths; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); dropout 0.3 between 2 stacked levels (uni / bidirectional): evaluation equals nn.RNN(dropout=0.3).eval(), training drops between the levels only, with the run's seed, and the backward goes through the forward's masks (central differences); padded rows (lengths 6, 2, 1, 4 of 6 steps, uni / bi, 1-2 levels): outputs, the last real step and every gradient vs pack_padded_sequence, each row alone gives its padded output, a one-direction layer returning every step is bit for bit unchanged at the real steps",
    "evidence": [
     {
      "test": "test_computation_truth_recurrent",
@@ -1489,7 +1708,19 @@
       "cases/rnn_relu_h16_l2_last",
       "cases/rnn_tanh_bi_h8_l2_seq",
       "cases/rnn_relu_bi_h16_l1_last",
-      "cases/rnn_tanh_h64_l1_seq"
+      "cases/rnn_tanh_h64_l1_seq",
+      "cases/rnn_padded_l1_seq",
+      "cases/rnn_padded_l2_last",
+      "cases/rnn_padded_bi_l1_seq",
+      "cases/rnn_padded_bi_l2_last"
+     ]
+    },
+    {
+     "test": "test_computation_truth_recurrent_dropout",
+     "fixture": "recurrent_dropout_pytorch.json",
+     "cases": [
+      "cases/rnn_l2_dropout",
+      "cases/rnn_bi_l2_dropout"
      ]
     }
    ],
@@ -1592,7 +1823,16 @@
    "gap": "only inside graphs; no standalone case for the module (ReLUActivation has one)"
   },
   "ReduceLROnPlateau": {
-   "gap": "no oracle: test_scheduler_node_training replays the run's validation losses through the backend ReduceLROnPlateau (engine vs engine); the torch plateau sequences in training_core scheduler_lr_sequences are read only by the non-oracle tests/unit/test_scheduler.cpp"
+   "checks": "a run resumed from a checkpoint v2 after each epoch k = 1..3 (Adam, ReduceLROnPlateau each epoch on fixed validation losses, absolute threshold): the scheduler's step, rate, best and bad epochs at k and every later step's rate and parameters vs torch after load_state_dict (threshold_mode abs); the resumed run equals the Engine's straight run bit for bit; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl)",
+   "evidence": [
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/adam_plateau"
+     ]
+    }
+   ]
   },
   "ReshapeModule": {
    "gap": "no oracle test drives this module; the tensor ops it calls have PyTorch fixtures (training_core tensor_* cases) read only by non-oracle tests"
@@ -1629,7 +1869,7 @@
    ]
   },
   "SGDOptimizer": {
-   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "50 steps vs torch.optim at steps 1/5/10/25/50, tiny and zero gradients, float32 (the float64 cases are refused: the Engine optimizers take float32 only), state export/import at 25, epsilon x10 must miss (momentum; Nesterov + weight decay); 3-step momentum fixture; Linear/Dense SGD updates; regularization-node SGD runs (weight decay, Nesterov) through TrainingExecutor; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; the restored best checkpoint (weights + optimizer state) continues as torch.optim after load_state_dict, one step, and holds its state at the best step; a run resumed from a checkpoint v2 after each epoch continues as torch.optim after load_state_dict (moments, steps, velocity at the checkpoint)",
    "evidence": [
     {
      "test": "test_computation_truth_optimizer_trajectory",
@@ -1668,11 +1908,25 @@
      "cases": [
       "models/mlp_batchnorm"
      ]
+    },
+    {
+     "test": "test_training_checkpoint",
+     "fixture": "best_restore_pytorch.json",
+     "cases": [
+      "cases/sgd_momentum"
+     ]
+    },
+    {
+     "test": "test_oracle_resume",
+     "fixture": "resume_pytorch.json",
+     "cases": [
+      "cases/sgd_one_cycle"
+     ]
     }
    ]
   },
   "SequenceBatcher": {
-   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts"
+   "gap": "no reference comparison found: drop_last, padding and seed checks are engine contracts; a run resumed at each epoch serves the uninterrupted run's rows and values (engine vs engine, test_oracle_data replay); the one Batch it makes (ids, word + POS packed, tags or next tokens) and the trajectories it trains, unchanged by the batch merge (engine vs engine, test_one_batch_type)"
   },
   "SequenceFeatureFusionModule": {
    "gap": "no oracle fixture or test found"
@@ -1920,7 +2174,7 @@
    "gap": "checked through its Module wrapper only; test_transformer_constructor / test_transformer_dropout are engine vs engine (the dropout PyTorch driver verify_transformer_dropout.py is not run by ctest)"
   },
   "TransformerEncoderModule": {
-   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export",
+   "checks": "one-block forward and two-block stack backward (input and parameter gradients) vs PyTorch, BERT head logits; inline reference: live LibTorch in Release builds with CYXWIZ_HAS_PYTORCH, else torch-derived constants; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: 5 steps of a model through TrainingExecutor vs PyTorch running the Engine's export; padded token rows: padded keys hidden (src_key_padding_mask) at level 2 (transformer_text_padded), and each row as alone, no gradient at the pads (test_computation_truth_attention_padding)",
    "evidence": [
     {
      "test": "test_computation_truth_transformer_primitives"
@@ -1929,7 +2183,8 @@
      "test": "test_oracle_train",
      "fixture": "train_trajectory_pytorch.json",
      "cases": [
-      "models/transformer_classifier"
+      "models/transformer_classifier",
+      "models/transformer_text_padded"
      ]
     }
    ],
@@ -2015,6 +2270,501 @@
   },
   "WarmupDecayLR": {
    "gap": "no PyTorch fixture or oracle test found (lifecycle tests only)"
+  },
+  "audio::DctMatrix": {
+   "checks": "torchaudio.functional.create_dct(norm='ortho') 13 x 40 and 40 x 128, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/dct/ortho_13_40",
+      "cases/dct/ortho_40_128"
+     ]
+    }
+   ]
+  },
+  "audio::FftWindow": {
+   "checks": "through the STFT cases: periodic Hann / Hamming / rectangular windows, win_length < n_fft centred as torch.stft pads it, 1e-5; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ]
+  },
+  "audio::MelFilterbank": {
+   "checks": "torchaudio.functional.melscale_fbanks htk / slaney x none / slaney, 16 and 22.05 kHz, 1e-4; the count of all-zero filters equals torchaudio's; one table per spec and device; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/melscale_fbanks/htk_none_512_128_16k",
+      "cases/melscale_fbanks/htk_none_400_80_16k",
+      "cases/melscale_fbanks/htk_slaney_256_40_16k",
+      "cases/melscale_fbanks/slaney_none_256_40_16k",
+      "cases/melscale_fbanks/slaney_slaney_1024_64_22k"
+     ]
+    }
+   ]
+  },
+  "audio::MelScaleSpectrogram": {
+   "checks": "through MelSpectrogram vs torchaudio, 1e-4, and the SDK wrapper's mel path (its spectrogram projected by the core); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/mel_spectrogram/engine_node_512_128",
+      "cases/mel_spectrogram/slaney_magnitude"
+     ]
+    }
+   ]
+  },
+  "audio::MelSpectrogram": {
+   "checks": "torchaudio.transforms.MelSpectrogram: defaults, the Engine node's 512 / 256 / 128, slaney scale and norm at power 1, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/mel_spectrogram/engine_node_512_128",
+      "cases/mel_spectrogram/slaney_magnitude"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/mel, as dropped",
+      "cases/mel, dB",
+      "cases/mel, natural log",
+      "cases/mel, linear",
+      "cases/mel, dB without a limit",
+      "cases/mel, dB, top dB 30",
+      "cases/mel, natural log, floor 0.001",
+      "cases/mel, window 200 of 256, Hamming",
+      "cases/mel, rectangular window",
+      "cases/mel, frames not centred",
+      "cases/mel, ends padded with zeros",
+      "cases/mel, ends padded with the edge sample",
+      "cases/mel, Slaney scale and norm, 100 to 3000 Hz, magnitude"
+     ]
+    }
+   ]
+  },
+  "audio::Mfcc": {
+   "checks": "torchaudio.transforms.MFCC (defaults; 13 of 40 mels, f_min 20, f_max 7600) one clip at a time, and the DCT of ln mel, 1e-3; refusals (n_mfcc above n_mels, linear mel energies); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mfcc/defaults",
+      "cases/mfcc/small_13_40",
+      "cases/mfcc/log_floor_13_40"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/MFCC, as dropped",
+      "cases/MFCC, 13 of 20 bands",
+      "cases/MFCC, of the natural log"
+     ]
+    }
+   ]
+  },
+  "audio::MfccFromMel": {
+   "checks": "through MFCC vs torchaudio, 1e-3, and the SDK wrapper's MFCC (the core's DCT of its mel); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mfcc/defaults",
+      "cases/mfcc/small_13_40",
+      "cases/mfcc/log_floor_13_40"
+     ]
+    }
+   ]
+  },
+  "audio::Resample": {
+   "checks": "torchaudio.functional.resample (sinc_interp_hann, width 6, rolloff 0.99) 44.1 -> 16, 8 -> 16, 22.05 -> 16, 48 -> 22.05 kHz on a tone, a sweep and noise (3-clip batch), 1e-4, lengths ceil(new x samples / orig); 150 s of 8 kHz noise taken to 16 kHz in two blocks, its ends, every 997th value and the split, 1e-4; the first T outputs from ResampleInputLength(T) inputs alone; a 10 kHz tone 44.1 -> 16 kHz removed (-43.5 dB, torchaudio's RMS within 1e-4) by the core and by AudioProcessing::Resample; refusals (rate 0, a filter above 2^24 values); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_resample_torchaudio.json",
+     "cases": [
+      "cases/44100_to_16000",
+      "cases/8000_to_16000",
+      "cases/22050_to_16000",
+      "cases/48000_to_22050",
+      "long",
+      "alias_10k_44100_to_16000"
+     ]
+    }
+   ]
+  },
+  "audio::ScaleFeatures": {
+   "checks": "AmplitudeToDB (power, top_db 80 per clip; magnitude, no top_db) and ln(max(x, 1e-10)) vs torchaudio / torch, 1e-4; torchaudio's 3-D batch rule shown to differ; dB at power 3 refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); the nodes' scales through a compiled graph (test_audio_training)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/amplitude_to_db/power_top80",
+      "cases/amplitude_to_db/magnitude_no_top",
+      "cases/log/ln_floor_1e-10"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/spectrogram, linear power",
+      "cases/spectrogram, linear magnitude",
+      "cases/spectrogram, dB of the magnitude",
+      "cases/spectrogram, natural log, floor 1e-8",
+      "cases/mel, dB",
+      "cases/mel, natural log",
+      "cases/mel, linear",
+      "cases/mel, dB without a limit",
+      "cases/mel, dB, top dB 30",
+      "cases/mel, natural log, floor 0.001",
+      "cases/MFCC, of the natural log"
+     ]
+    }
+   ]
+  },
+  "audio::Spectrogram": {
+   "checks": "|STFT|^power through MelSpectrogram (power 2 and 1) and AmplitudeToDB vs torchaudio, 1e-4; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND); every option of its node through a compiled graph (test_audio_training)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/mel_spectrogram/defaults",
+      "cases/amplitude_to_db/power_top80"
+     ]
+    },
+    {
+     "test": "test_audio_training",
+     "fixture": "audio_nodes_torchaudio.json",
+     "cases": [
+      "cases/spectrogram, as dropped",
+      "cases/spectrogram, linear power",
+      "cases/spectrogram, linear magnitude",
+      "cases/spectrogram, dB of the magnitude",
+      "cases/spectrogram, natural log, floor 1e-8"
+     ]
+    }
+   ]
+  },
+  "audio::Stft": {
+   "checks": "torch.stft(return_complex) on a 2-clip batch: windows, reflect / constant / replicate padding, center off, win_length < n_fft, n_fft 400 / 257 / 375, the reflect edge frames reported apart, 1e-5; refusals (win_length > n_fft, hop 0, a clip too short for reflect padding, integer samples); ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_dsp_torchaudio.json",
+     "cases": [
+      "cases/stft/hann_reflect_400",
+      "cases/stft/hann_reflect_win_lt_nfft",
+      "cases/stft/hamming_constant",
+      "cases/stft/rectangular_no_center",
+      "cases/stft/hann_reflect_257_prime",
+      "cases/stft/hann_replicate_375_odd"
+     ]
+    }
+   ]
+  },
+  "audio::CounterNormal": {
+   "checks": "Box-Muller of two counter uniforms against numpy (float64, from the same SplitMix64 uniforms, which CounterHash / CounterUniform match bit for bit), 3 keys x 1600 samples, 1e-5; the first values the same whatever the length; 10 minutes at 16 kHz with AddNoise under 4 x the waveform in device memory (made in runs); non-u64 keys refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "hash",
+      "uniforms",
+      "counter_normal"
+     ]
+    }
+   ]
+  },
+  "audio::Gain": {
+   "checks": "torchaudio.functional.gain at -6 and 3.5 dB on two clips, 1e-6; 0 dB returns the clips unchanged (bit for bit); a gain count other than the clips' refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "gain"
+     ]
+    }
+   ]
+  },
+  "audio::AddNoise": {
+   "checks": "torchaudio.functional.add_noise(waveform, noise, snr, lengths) at 10, 0 and 20 dB with a clip shorter than the batch and a silent clip, 1e-5 within each length; padding after a length unchanged; the SNR measured within 0.01 dB of the one asked; an infinite SNR and a silent clip unchanged; AudioProcessing::AddNoise (SDK, Python add_noise) equals the core with CounterNormal from its seed; noise of another shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "add_noise"
+     ]
+    }
+   ]
+  },
+  "audio::MaskAlongAxis": {
+   "checks": "torchaudio.functional.mask_along_axis_iid with its random numbers given: frequency and time masks, two masks one after the other, a mask wider than the axis; MaskSpanOf gives torchaudio's spans and the output is exact; masks along the clips and bounds of the wrong shape refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "masks/cases/frequency",
+      "masks/cases/time",
+      "masks/cases/time_two_masks",
+      "masks/cases/frequency_wider_than_axis"
+     ]
+    }
+   ]
+  },
+  "audio::ComputeDeltas": {
+   "checks": "torchaudio.functional.compute_deltas (replicate padding) and the delta-delta (compute_deltas twice): windows 3, 4 (torchaudio's window 3), 5 and 9 on MFCCs and on random values, one frame, three frames under a window of nine; a batch of clips of 50, 37, 3 and 1 own frames, each clip's deltas torchaudio's on the clip alone and bit for bit the clip's ComputeDeltas alone, 0 after its frames, NaN and infinity after its frames never read; lengths of every frame give the deltas without lengths bit for bit; a length of 0 gives 0; a window of 2, lengths of the wrong count and integer features refused; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_deltas_torchaudio.json",
+     "cases": [
+      "cases/mfcc_win3",
+      "cases/mfcc_win4",
+      "cases/mfcc_win5",
+      "cases/mfcc_win9",
+      "cases/random_win5",
+      "cases/random_win9",
+      "cases/one_frame_win5",
+      "cases/three_frames_win9",
+      "lengths/cases/lengths_win5",
+      "lengths/cases/lengths_win9"
+     ]
+    }
+   ]
+  },
+  "audio::CounterUniforms": {
+   "checks": "4096 (key, index) pairs, high key and index bits included, against the host's CounterUniform (itself numpy's SplitMix64 uniforms) bit for bit; ArrayFire CPU, CUDA and OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND)",
+   "evidence": [
+    {
+     "test": "test_oracle_audio_dsp",
+     "fixture": "audio_augment_torchaudio.json",
+     "cases": [
+      "uniforms"
+     ]
+    }
+   ]
+  },
+  "SequencePoolLayer": {
+   "checks": "masked mean, max and population std (+ 1e-5 inside the root) over each row's own steps vs PyTorch (where / max(dim) / sqrt(var + eps) over the valid steps, float64), output and input gradient, 17 cases: padded rows of 1 to 33 steps whose padding (1000) is larger than every real value, unpadded rows, a row of length 0 (pools to 0, no gradient), tie cases (the gradient to the first step holding the maximum, torch.max(dim), found by the layer itself on every backend: three equal maxima not at step 0, real steps equal to the padding's value); NaN among the real steps (torch's NaN, the max's gradient at the first NaN step; a NaN pad never read); batch-first [N,T,F] and time-first [T,F,N]; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of exactly 0 at the pads, each padded row gives what it gives alone, lengths all T give the bits of no lengths, lengths serve one forward; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_pool",
+     "fixture": "sequence_pool_pytorch.json",
+     "cases": [
+      "cases/mean_padded",
+      "cases/mean_unpadded",
+      "cases/mean_wide_padded",
+      "cases/mean_empty_row",
+      "cases/max_padded",
+      "cases/max_unpadded",
+      "cases/max_wide_padded",
+      "cases/max_empty_row",
+      "cases/mean_std_padded",
+      "cases/mean_std_unpadded",
+      "cases/mean_std_wide_padded",
+      "cases/mean_std_empty_row",
+      "cases/max_ties",
+      "cases/max_ties_late",
+      "cases/max_nan",
+      "cases/mean_nan",
+      "cases/mean_std_nan"
+     ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ]
+  },
+  "SequencePoolModule": {
+   "checks": "the SequencePoolLayer checks through the module (one-shot lengths, SetSequenceLengths); closing the Conv1D section (time-first, the lengths after the section's windows): the section cases against each row alone through torch (mean + std, max; a row with no step left pools to 0, std sqrt(1e-5)); without lengths the max is af::max's bit for bit and the mean's difference from af::mean is measured",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_pool",
+     "fixture": "sequence_pool_pytorch.json",
+     "cases": [
+      "cases/mean_padded",
+      "cases/mean_unpadded",
+      "cases/mean_wide_padded",
+      "cases/mean_empty_row",
+      "cases/max_padded",
+      "cases/max_unpadded",
+      "cases/max_wide_padded",
+      "cases/max_empty_row",
+      "cases/mean_std_padded",
+      "cases/mean_std_unpadded",
+      "cases/mean_std_wide_padded",
+      "cases/mean_std_empty_row",
+      "cases/max_ties",
+      "cases/max_ties_late",
+      "cases/max_nan",
+      "cases/mean_nan",
+      "cases/mean_std_nan"
+     ]
+    },
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ]
+  },
+  "SequenceBatchNormLayer": {
+   "checks": "through SequenceBatchNormModule (which wraps it): vs torch.nn.BatchNorm1d (float64) on [N, C, L], and on the [R, C] real steps of a padded batch (the padding 1000) scattered back with 0 at the padding: 4 training batches in a row (output, input gradient, gamma/beta gradients, running mean/var after each, torch's unbiased running variance with R), then evaluation; eps 1e-3 + momentum 0.3, a row of 0 steps, a variance near eps; inside a section (Conv1D s2 -> Batch Norm -> ReLU -> MaxPool1D -> masked close) with the Batch Norm over every row's real steps together, weights' gradients included; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of 0, lengths all L give the bits of no lengths, in evaluation a row alone gives its bits in the batch, R = 1 (torch raises) gives beta, an input gradient of 0 and the running-variance factor 1, R = 0 gives 0 and keeps the running statistics, lengths serve one forward, frozen keep-statistics runs as evaluation; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_batchnorm",
+     "fixture": "sequence_batchnorm_pytorch.json",
+     "cases": [
+      "cases/unmasked_c3_l9_n4",
+      "cases/unmasked_eps_momentum",
+      "cases/masked_lengths",
+      "cases/masked_row_empty",
+      "cases/masked_near_eps",
+      "sections/section_conv_bn_pool"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory of a whole model vs PyTorch; float32 only"
+  },
+  "SequenceBatchNormModule": {
+   "checks": "vs torch.nn.BatchNorm1d (float64) on [N, C, L], and on the [R, C] real steps of a padded batch (the padding 1000) scattered back with 0 at the padding: 4 training batches in a row (output, input gradient, gamma/beta gradients, running mean/var after each, torch's unbiased running variance with R), then evaluation; eps 1e-3 + momentum 0.3, a row of 0 steps, a variance near eps; inside a section (Conv1D s2 -> Batch Norm -> ReLU -> MaxPool1D -> masked close) with the Batch Norm over every row's real steps together, weights' gradients included; engine vs engine: padding holding 0, NaN, +-Inf or +-1e30 gives the same bits and a gradient of 0, lengths all L give the bits of no lengths, in evaluation a row alone gives its bits in the batch, R = 1 (torch raises) gives beta, an input gradient of 0 and the running-variance factor 1, R = 0 gives 0 and keeps the running statistics, lengths serve one forward, frozen keep-statistics runs as evaluation; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_batchnorm",
+     "fixture": "sequence_batchnorm_pytorch.json",
+     "cases": [
+      "cases/unmasked_c3_l9_n4",
+      "cases/unmasked_eps_momentum",
+      "cases/masked_lengths",
+      "cases/masked_row_empty",
+      "cases/masked_near_eps",
+      "sections/section_conv_bn_pool"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory of a whole model vs PyTorch; small shapes, float32 only"
+  },
+  "MaxPool1DLayer": {
+   "checks": "through MaxPool1DModule (which wraps it): vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/max_k2_s2",
+      "cases/max_k3_s2_p1",
+      "cases/max_k4_s1_p2",
+      "cases/max_ties_k3_s1_p1",
+      "cases/max_nan_k3_s1_p1",
+      "cases/max_k3_s2_p1_padded",
+      "cases/max_k4_s1_p2_padded",
+      "cases/max_ties_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  "MaxPool1DModule": {
+   "checks": "vs F.max_pool1d (float64, ceil_mode off): output and input gradient, 8 cases: overlapping windows, padding 1, a tie case (the first step of the window takes the gradient, by construction on every backend), NaN in a window (the last NaN takes it, torch's CPU rule), real steps equal to the padding's value; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/max_k2_s2",
+      "cases/max_k3_s2_p1",
+      "cases/max_k4_s1_p2",
+      "cases/max_ties_k3_s1_p1",
+      "cases/max_nan_k3_s1_p1",
+      "cases/max_k3_s2_p1_padded",
+      "cases/max_k4_s1_p2_padded",
+      "cases/max_ties_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  "AvgPool1DLayer": {
+   "checks": "through AvgPool1DModule (which wraps it): vs F.avg_pool1d (float64, ceil_mode off, count_include_pad on): output and input gradient, 5 cases, padding counted in the average; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/avg_k3_s2_p1",
+      "cases/avg_k2_s1_p0",
+      "cases/avg_k4_s3_p2",
+      "cases/avg_k3_s2_p1_padded",
+      "cases/avg_k4_s3_p2_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "checked only through its Module wrapper; no multi-step training trajectory vs PyTorch; float32 only"
+  },
+  "AvgPool1DModule": {
+   "checks": "vs F.avg_pool1d (float64, ceil_mode off, count_include_pad on): output and input gradient, 5 cases, padding counted in the average; padded rows (the padding 1000) against each row alone through torch: outputs after a row's own floor((l + 2p - d(k - 1) - 1) / s) + 1 steps 0, no gradient to the padding, a row too short for the window all 0; inside the section; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_sequence_windows",
+     "fixture": "sequence_window_pytorch.json",
+     "cases": [
+      "cases/avg_k3_s2_p1",
+      "cases/avg_k2_s1_p0",
+      "cases/avg_k4_s3_p2",
+      "cases/avg_k3_s2_p1_padded",
+      "cases/avg_k4_s3_p2_padded",
+      "section/cases/section_mean_std",
+      "section/cases/section_max"
+     ]
+    }
+   ],
+   "gap": "no multi-step training trajectory vs PyTorch; float32 only"
   }
  }
 }

@@ -151,8 +151,21 @@ step) and a chip with their last result (click for its menu).
   **Resume**: "Paused at epoch 3 / 10") and **Stop**. A run waiting for the
   GPU says **Waiting for the GPU** and shows no **Pause**: it has not
   started, so there is nothing to pause (a run paused before its wait keeps
-  **Resume**). A reinforcement-learning (PPO) graph
-  shows its update and steps the same way.
+  **Resume**). **Stop** pressed while the run is still starting (its data
+  being read, its model being built) ends it before the first epoch, as
+  cancelled. The arrow beside **Stop** holds **Stop** and **Stop and keep a
+  checkpoint**: the second saves a resume checkpoint at the batch the run is
+  on, then stops (after an epoch's last batch it keeps the whole epoch; the
+  resumed run validates it). It works for every kind of data: tables in
+  memory or on disk, text, series, images, audio and sparse features. A
+  plain **Stop** keeps only the checkpoint of the last finished epoch. The
+  same choice is in the **Train** menu and the Training Dashboard's **More**
+  menu. With the Data Loader's **Keep resume checkpoints** at 0 the run keeps
+  none, and the choice is greyed with that reason. **Train > Resume a run...**
+  continues a stopped run (see [Continue a stopped
+  run](../user-guide/training/checkpoints-and-early-stopping.md#continue-a-stopped-run)).
+  A reinforcement-learning (PPO) graph shows its update and steps the same
+  way.
 
 What Compile checks, what each run mode does, and what Train does with
 your data before it trains:

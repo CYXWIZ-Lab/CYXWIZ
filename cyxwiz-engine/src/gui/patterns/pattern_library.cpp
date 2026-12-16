@@ -2,6 +2,7 @@
 #include "../node_editor.h"
 #include "../node_import_guardrails.h"
 #include "../node_type_import_registry.h"
+#include "../../core/graph_document.h"
 #include "../../core/node_metadata_registry.h"
 #include "../../core/user_folders.h"
 #include "../../core/pattern_browser_presentation.h"
@@ -463,6 +464,14 @@ bool PatternLibrary::InstantiatePatternWithCreator(
         if (detail::IsDenseEncodedSequencePlaceholder(probe, marker))
             return refuse("node \"" + resolved_name + "\" is a Dense node standing in for a sequence step (" + marker +
                           "); the pattern needs that step's own node");
+        // What a saved graph refuses (a node of an earlier Engine whose
+        // settings no longer mean anything), a template refuses too.
+        NodeType loadable = node_type;
+        std::string not_loadable;
+        if (!cyxwiz::ReadLoadableNodeType({{"name", resolved_name}, {"type", static_cast<int>(node_type)},
+                                           {"params", probe.parameters}},
+                                          loadable, not_loadable))
+            return refuse(not_loadable);
         resolved.emplace_back(node_type, resolved_name);
     }
 

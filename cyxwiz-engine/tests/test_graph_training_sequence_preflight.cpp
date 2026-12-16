@@ -7,6 +7,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/async_task_manager.h"
 #include "../src/core/data_registry.h"
+#include "../src/core/user_folders.h"
 
 #include <arrow/api.h>
 
@@ -228,7 +229,6 @@ cyxwiz::TrainingConfiguration MakeSequenceConfig() {
     config.sequence_batch.token_column = "tokens";
     config.sequence_batch.pos_column = "pos_tags";
     config.sequence_batch.tag_column = "ner_tags";
-    config.sequence_batch.create_attention_mask = true;
     config.sequence_batch.max_sequence_length = 8;
     return config;
 }
@@ -258,16 +258,16 @@ void CheckCausalExternalRoleLaunch(cyxwiz::DataRegistry& registry) {
     std::vector<gui::MLNode> nodes={MakeRoleDataInputNode(10,"Train",train),MakeRoleDataInputNode(11,"Dev",dev)};
     for(auto& node:nodes) node.parameters["label_column"]="";
     std::atomic<bool> prepared{false};
-    auto dispatch=[&](cyxwiz::TrainingConfiguration actual,const std::string& name,const std::string&,
+    auto dispatch=[&](cyxwiz::TrainingConfiguration actual,
         int,int batch,std::weak_ptr<cyxwiz::TrainingPlotPanel>,std::function<void(bool)>) {
-        auto built=cyxwiz::BuildSequenceBatcherFromArrowDataset(registry.GetArrowDataset(name),actual,batch,
+        auto built=cyxwiz::BuildSequenceBatcherFromArrowDataset(registry.GetArrowDataset(actual.dataset_name),actual,batch,
             registry.GetArrowDataset(actual.dataset_roles.dev.dataset_name));
         if(!built.success()) throw std::runtime_error(built.error_message);
         Check(built.batcher->GetNumSamples()==2,"two training windows reach the batcher");
         built.batcher->SetPhase(cyxwiz::BatcherPhase::Val);built.batcher->Reset();
         Check(built.batcher->GetNumSamples()==1,"one supplied validation window is preserved");
-        auto payload=built.batcher->GetNextSequenceBatch();
-        const auto* target=static_cast<const cyxwiz::Tensor&>(payload.target_ids).Data<int64_t>();
+        auto payload=built.batcher->GetNextBatch();
+        const auto* target=static_cast<const cyxwiz::Tensor&>(payload.labels).Data<int64_t>();
         Check(target[0]==125 && target[1]==3 && target[2]==-100,"generated targets use the validation token IDs and EOS");
         prepared.store(true);return true;
     };
@@ -417,7 +417,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     bool on_main_thread = false;
     auto result = gui::StartGraphTrainingFromCompiledConfig(
         nodes, {}, std::move(config), registry, {}, [&](bool active) { if (!active) ended.store(true); },
-        [&](cyxwiz::TrainingConfiguration, const std::string&, const std::string&, int, int,
+        [&](cyxwiz::TrainingConfiguration, int, int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
             dispatched.store(true);
             return true;
@@ -460,7 +460,7 @@ void CheckMissingValuesFoundByTheLaunchTask(cyxwiz::DataRegistry& registry) {
     bare_config.dataset_roles.test = {};
     auto bare = gui::StartGraphTrainingFromCompiledConfig(
         nodes, {}, std::move(bare_config), registry, {}, [&](bool active) { if (!active) released.store(true); },
-        [&](cyxwiz::TrainingConfiguration, const std::string&, const std::string&, int, int,
+        [&](cyxwiz::TrainingConfiguration, int, int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
             dispatched.store(true);
             return true;
@@ -486,6 +486,8 @@ int main() {
     Check(cyxwiz::MaterializationCacheEntryDirectory(project_cache, "key") ==
               project_root / "cache" / "materialized" / "key",
           "active-project cache entries should live under cache/materialized");
+    // No project open: the user's no-project folder, never the working folder
+    // (TOFIX237 moved it there; this check still expected .cyxwiz).
     const auto standalone_cache = gui::GraphMaterializationCacheConfig();
     Check(standalone_cache.cache_root == cyxwiz::NoProjectRunDir("prepared"),
           "with no project open the graph cache is the user's no-project prepared folder");
@@ -528,8 +530,6 @@ int main() {
         std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
         [](bool) {},
         [&](cyxwiz::TrainingConfiguration,
-            const std::string&,
-            const std::string&,
             int,
             int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -561,8 +561,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -601,8 +599,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -640,8 +636,6 @@ int main() {
             std::weak_ptr<cyxwiz::TrainingPlotPanel>{},
             [](bool) {},
             [&](cyxwiz::TrainingConfiguration,
-                const std::string&,
-                const std::string&,
                 int,
                 int,
                 std::weak_ptr<cyxwiz::TrainingPlotPanel>,
@@ -683,8 +677,6 @@ int main() {
             }
         },
         [&](cyxwiz::TrainingConfiguration,
-            const std::string&,
-            const std::string&,
             int,
             int,
             std::weak_ptr<cyxwiz::TrainingPlotPanel>,

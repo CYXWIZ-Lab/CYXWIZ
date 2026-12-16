@@ -17,7 +17,7 @@ related:
 
 One trainable transformer encoder block for sequence tensors.
 
-Connect Float32 [batch, sequence, d_model]. This node constructs one self-attention/feed-forward block; stack nodes to create multiple layers.
+Connect Float32 [batch, sequence, d_model]. This node constructs one self-attention/feed-forward block; stack nodes to create multiple layers. On padded token rows the padded keys get no attention, as PyTorch's src_key_padding_mask.
 
 | | |
 | --- | --- |

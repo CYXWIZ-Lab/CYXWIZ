@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph_compiler.h"
+#include "sequence_pool_layers.h"
 #include "spatial_layer_shapes.h"
 
 #include <limits>
@@ -26,10 +27,12 @@ struct SpatialSequentialHead {
 
 // A model whose first layer is spatial takes its rows as [H,W,C,N]
 // (TrainingExecutor / TestExecutor wrap the batch with SpatialBatchFromRows).
+// A global pool first pools an image's [H,W,C], or audio features over their
+// frames (sequence_pool_layers.h: they stay [N, frames, bins]).
 inline bool UsesSpatialSequentialInput(const TrainingConfiguration &config) {
   return !config.layers.empty() &&
          (spatial::IsSpatialLayer(config.layers.front().type) ||
-          spatial::IsGlobalPoolLayer(config.layers.front().type));
+          (spatial::IsGlobalPoolLayer(config.layers.front().type) && !PoolsSequenceSteps(config, 0)));
 }
 
 // Resolves the section. Only an explicit first spatial layer opts in;
@@ -67,6 +70,11 @@ ResolveSpatialSequentialHead(const TrainingConfiguration &config) {
       shape = layer.input_shape;
     if (layer.type == gui::NodeType::Flatten || spatial::IsGlobalPoolLayer(layer.type)) {
       const bool global_pool = spatial::IsGlobalPoolLayer(layer.type);
+      if (global_pool && GivesMeanAndStd(layer.type, layer.parameters))
+        throw std::invalid_argument(
+            "Global Avg Pool's mean + std statistics pool a sequence over time (audio features, token vectors, "
+            "a recurrent or attention layer's steps, a Conv1D's output): on an [H,W,C] feature map choose mean "
+            "(index " + std::to_string(i) + ")");
       if (shape.empty())
         throw std::invalid_argument(
             std::string(global_pool ? "A global pool" : "Spatial Flatten") +

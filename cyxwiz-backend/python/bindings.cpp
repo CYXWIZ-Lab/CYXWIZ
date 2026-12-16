@@ -1,5 +1,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
+#include <pybind11/stl/filesystem.h>
 #include <pybind11/numpy.h>
 #include <pybind11/complex.h>
 #include "cyxwiz/cyxwiz.h"
@@ -630,6 +631,31 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("set_parameters", &cyxwiz::MaxPool2DLayer::SetParameters,
              py::arg("params"));
 
+    // MaxPool1D / AvgPool1D Layers on [L, C, N]
+    py::class_<cyxwiz::MaxPool1DLayer, cyxwiz::Layer>(m, "MaxPool1D")
+        .def(py::init<int, int, int>(),
+             py::arg("pool_size"),
+             py::arg("stride") = -1,
+             py::arg("padding") = 0,
+             "Create a 1D Max Pooling layer on [L, C, N] (torch MaxPool1d; stride defaults to pool_size)")
+        .def("forward", &cyxwiz::MaxPool1DLayer::Forward, py::arg("input"), "Forward pass: apply max pooling")
+        .def("backward", &cyxwiz::MaxPool1DLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::MaxPool1DLayer::GetParameters)
+        .def("set_parameters", &cyxwiz::MaxPool1DLayer::SetParameters, py::arg("params"));
+
+    py::class_<cyxwiz::AvgPool1DLayer, cyxwiz::Layer>(m, "AvgPool1D")
+        .def(py::init<int, int, int>(),
+             py::arg("pool_size"),
+             py::arg("stride") = -1,
+             py::arg("padding") = 0,
+             "Create a 1D Average Pooling layer on [L, C, N] (torch AvgPool1d; stride defaults to pool_size)")
+        .def("forward", &cyxwiz::AvgPool1DLayer::Forward, py::arg("input"), "Forward pass: apply average pooling")
+        .def("backward", &cyxwiz::AvgPool1DLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::AvgPool1DLayer::GetParameters)
+        .def("set_parameters", &cyxwiz::AvgPool1DLayer::SetParameters, py::arg("params"));
+
     // AvgPool2D Layer
     py::class_<cyxwiz::AvgPool2DLayer, cyxwiz::Layer>(m, "AvgPool2D")
         .def(py::init<int, int, int>(),
@@ -660,6 +686,20 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("get_parameters", &cyxwiz::GlobalAvgPool2DLayer::GetParameters)
         .def("set_parameters", &cyxwiz::GlobalAvgPool2DLayer::SetParameters,
              py::arg("params"));
+
+    // SequenceBatchNorm Layer: BatchNorm1d on [L, C, N] over each row's real steps
+    py::class_<cyxwiz::SequenceBatchNormLayer, cyxwiz::Layer>(m, "SequenceBatchNorm")
+        .def(py::init<int, float, float>(),
+             py::arg("num_features"),
+             py::arg("eps") = 1e-5f,
+             py::arg("momentum") = 0.1f,
+             "Create a Batch Norm on [L, C, N] (torch BatchNorm1d on [N, C, L])")
+        .def("forward", &cyxwiz::SequenceBatchNormLayer::Forward, py::arg("input"), "Forward pass: normalize batch")
+        .def("backward", &cyxwiz::SequenceBatchNormLayer::Backward, py::arg("grad_output"),
+             "Backward pass: compute gradients")
+        .def("get_parameters", &cyxwiz::SequenceBatchNormLayer::GetParameters,
+             "Get parameters {'gamma', 'beta', 'running_mean', 'running_var', 'grad_gamma', 'grad_beta'}")
+        .def("set_parameters", &cyxwiz::SequenceBatchNormLayer::SetParameters, py::arg("params"));
 
     // BatchNorm2D Layer
     py::class_<cyxwiz::BatchNorm2DLayer, cyxwiz::Layer>(m, "BatchNorm2D")
@@ -750,7 +790,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Conv1D Layer
     py::class_<cyxwiz::Conv1DLayer, cyxwiz::Layer>(m, "Conv1D")
-        .def(py::init<int, int, int, int, int, int, bool>(),
+        .def(py::init<int, int, int, int, int, int, bool, int>(),
              py::arg("in_channels"),
              py::arg("out_channels"),
              py::arg("kernel_size"),
@@ -758,7 +798,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("padding") = 0,
              py::arg("dilation") = 1,
              py::arg("use_bias") = true,
-             "Create a 1D Convolutional layer")
+             py::arg("groups") = 1,
+             "Create a 1D Convolutional layer on [L, C, N] (torch Conv1d; groups divides both channel counts)")
         .def("forward", &cyxwiz::Conv1DLayer::Forward,
              py::arg("input"),
              "Forward pass: apply 1D convolution")
@@ -775,7 +816,8 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_property_readonly("kernel_size", &cyxwiz::Conv1DLayer::GetKernelSize)
         .def_property_readonly("stride", &cyxwiz::Conv1DLayer::GetStride)
         .def_property_readonly("padding", &cyxwiz::Conv1DLayer::GetPadding)
-        .def_property_readonly("dilation", &cyxwiz::Conv1DLayer::GetDilation);
+        .def_property_readonly("dilation", &cyxwiz::Conv1DLayer::GetDilation)
+        .def_property_readonly("groups", &cyxwiz::Conv1DLayer::GetGroups);
 
     // Embedding Layer
     py::class_<cyxwiz::EmbeddingLayer, cyxwiz::Layer>(m, "Embedding")
@@ -838,14 +880,14 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden and cell states to zeros")
         .def("set_hidden_state", &cyxwiz::LSTMLayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("set_cell_state", &cyxwiz::LSTMLayer::SetCellState,
              py::arg("c0"),
-             "Set initial cell state")
+             "Set the initial cell state c0 for the next forward, in h0's order")
         .def("get_hidden_state", &cyxwiz::LSTMLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_cell_state", &cyxwiz::LSTMLayer::GetCellState,
-             "Get current cell state")
+             "The last forward's final cell state c_n, in h_n's order")
         .def_property_readonly("input_size", &cyxwiz::LSTMLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::LSTMLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::LSTMLayer::GetNumLayers)
@@ -878,9 +920,9 @@ PYBIND11_MODULE(pycyxwiz, m) {
              "Reset hidden state to zeros")
         .def("set_hidden_state", &cyxwiz::GRULayer::SetHiddenState,
              py::arg("h0"),
-             "Set initial hidden state")
+             "Set the initial hidden state h0 for the next forward: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def("get_hidden_state", &cyxwiz::GRULayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::GRULayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::GRULayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::GRULayer::GetNumLayers)
@@ -889,15 +931,16 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Simple RNN Layer (tofix68 phase 3 reference; Studio RNN wiring)
     py::class_<cyxwiz::RNNLayer, cyxwiz::Layer>(m, "RNN")
-        .def(py::init<int, int, int, bool, bool, const std::string&>(),
+        .def(py::init<int, int, int, bool, bool, const std::string&, float>(),
              py::arg("input_size"),
              py::arg("hidden_size"),
              py::arg("num_layers") = 1,
              py::arg("batch_first") = true,
              py::arg("bidirectional") = false,
              py::arg("nonlinearity") = "tanh",
+             py::arg("dropout") = 0.0f,
              "Create a simple (Elman) RNN layer; tanh or relu nonlinearity, "
-             "batch_first=True and bidirectional=False only")
+             "batch_first=True only; dropout between stacked layers while training")
         .def("forward", &cyxwiz::RNNLayer::Forward,
              py::arg("input"),
              "Forward pass: process sequence through the RNN")
@@ -912,7 +955,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def("reset_state", &cyxwiz::RNNLayer::ResetState,
              "Reset hidden state")
         .def("get_hidden_state", &cyxwiz::RNNLayer::GetHiddenState,
-             "Get current hidden state")
+             "The last forward's final hidden state h_n: [num_layers * num_directions, batch, hidden] in PyTorch's order: index 2 * level + direction (0 forward, 1 reverse)")
         .def_property_readonly("input_size", &cyxwiz::RNNLayer::GetInputSize)
         .def_property_readonly("hidden_size", &cyxwiz::RNNLayer::GetHiddenSize)
         .def_property_readonly("num_layers", &cyxwiz::RNNLayer::GetNumLayers);
@@ -1041,12 +1084,12 @@ PYBIND11_MODULE(pycyxwiz, m) {
              py::arg("residual_init_scale") = 1.0f, py::arg("attn_logit_softcap") = 0.0f,
              py::arg("sliding_window") = 0, py::arg("num_kv_heads") = 0,
              py::arg("repeat") = 1, py::arg("step_signal") = "none",
-             "Create a configurable decoder block (tofix112): norm_type layer_norm|rms_norm, "
+             "Create a configurable decoder block: norm_type layer_norm|rms_norm, "
              "ffn_type mlp|gated, ffn_activation (gelu = tanh approximation, gelu_exact = erf), "
              "ffn_bias, position_encoding external|rope|alibi, rope_fraction, attention_bias, qk_norm, "
              "block_layout sequential|parallel, sandwich_norm, residual_init_scale, attn_logit_softcap, "
              "sliding_window, num_kv_heads. repeat (1-64) applies the block that many times with one set "
-             "of weights (the Cyx Transformer Decoder, TOFIX124); step_signal none|step_embedding|"
+             "of weights (the Cyx Transformer Decoder); step_signal none|step_embedding|"
              "input_injection tells the passes apart and needs repeat > 1. forward_with_memory needs repeat 1")
         .def("forward", static_cast<cyxwiz::Tensor (cyxwiz::TransformerDecoderLayer::*)(const cyxwiz::Tensor&)>(&cyxwiz::TransformerDecoderLayer::Forward),
              py::arg("input"),
@@ -1169,6 +1212,7 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     // Base Loss class, subclassable in Python (TOFIX125 P7).
     pycyxwiz_bindings::BindLossBase(m);
+    pycyxwiz_bindings::BindTermBuffers(m);
 
     // MSE Loss (concrete implementation)
     py::class_<cyxwiz::MSELoss, cyxwiz::Loss>(m, "MSELoss")
@@ -2198,8 +2242,15 @@ PYBIND11_MODULE(pycyxwiz, m) {
 
     py::class_<cyxwiz::MFCCConfig, cyxwiz::MelConfig>(m, "MFCCConfig")
         .def(py::init<>())
-        .def_readwrite("n_mfcc", &cyxwiz::MFCCConfig::n_mfcc)
-        .def_readwrite("use_energy", &cyxwiz::MFCCConfig::use_energy);
+        .def_readwrite("n_mfcc", &cyxwiz::MFCCConfig::n_mfcc);
+
+    py::class_<cyxwiz::AudioFileFacts>(m, "AudioFileFacts")
+        .def_readonly("sample_rate", &cyxwiz::AudioFileFacts::sample_rate)
+        .def_readonly("channels", &cyxwiz::AudioFileFacts::channels)
+        .def_readonly("frames", &cyxwiz::AudioFileFacts::frames)
+        .def_readonly("rms", &cyxwiz::AudioFileFacts::rms)
+        .def_readonly("valid", &cyxwiz::AudioFileFacts::valid)
+        .def_readonly("error_message", &cyxwiz::AudioFileFacts::error_message);
 
     py::class_<cyxwiz::AudioFeatures>(m, "AudioFeatures")
         .def_readonly("data", &cyxwiz::AudioFeatures::data)
@@ -2209,6 +2260,10 @@ PYBIND11_MODULE(pycyxwiz, m) {
         .def_readonly("error_message", &cyxwiz::AudioFeatures::error_message);
 
     py::class_<cyxwiz::AudioProcessing>(m, "AudioProcessing")
+        .def_static("read_audio", &cyxwiz::AudioProcessing::ReadAudio,
+                    py::arg("filepath"), py::arg("first_frame") = 0, py::arg("samples") = 0,
+                    py::arg("sample_rate") = 0)
+        .def_static("check_audio", &cyxwiz::AudioProcessing::CheckAudio, py::arg("filepath"))
         .def_static("load_audio", &cyxwiz::AudioProcessing::LoadAudio,
                     py::arg("filepath"), py::arg("target_sr") = 16000)
         .def_static("compute_spectrogram", &cyxwiz::AudioProcessing::ComputeSpectrogram,
@@ -2219,10 +2274,6 @@ PYBIND11_MODULE(pycyxwiz, m) {
                     py::arg("audio"), py::arg("config") = cyxwiz::MFCCConfig{})
         .def_static("add_noise", &cyxwiz::AudioProcessing::AddNoise,
                     py::arg("audio"), py::arg("snr_db") = 20.0f, py::arg("seed") = 42u)
-        .def_static("time_stretch", &cyxwiz::AudioProcessing::TimeStretch,
-                    py::arg("audio"), py::arg("rate") = 1.0f)
-        .def_static("pitch_shift", &cyxwiz::AudioProcessing::PitchShift,
-                    py::arg("audio"), py::arg("semitones") = 0.0f)
         .def_static("resample", &cyxwiz::AudioProcessing::Resample,
                     py::arg("audio"), py::arg("target_sr"))
         .def_static("normalize", &cyxwiz::AudioProcessing::Normalize,
@@ -3162,7 +3213,8 @@ Example queries:
 
     py::enum_<cyxwiz::ByteBPEPiecePolicy>(m, "ByteBPEPiecePolicy")
         .value("WhitespaceV1", cyxwiz::ByteBPEPiecePolicy::WhitespaceV1)
-        .value("LeadingSpaceV2", cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2);
+        .value("LeadingSpaceV2", cyxwiz::ByteBPEPiecePolicy::LeadingSpaceV2)
+        .value("CodeV3", cyxwiz::ByteBPEPiecePolicy::CodeV3);
 
     py::class_<cyxwiz::Vocabulary>(m, "Vocabulary")
         .def(py::init<>())

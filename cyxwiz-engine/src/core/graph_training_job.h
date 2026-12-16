@@ -35,10 +35,10 @@ struct GraphTrainingJobRequest {
     int epochs_override = 0;       // 0 = the graph's Data Loader
     int batch_size_override = 0;   // 0 = the graph's Data Loader
     std::string checkpoint_dir_override;
-    // Resume checkpoints (TOFIX118 P4e): written at every epoch end under
-    // this folder when set; resume_from continues a run from a checkpoint
-    // folder, or from the newest one under resume_checkpoint_root when it is
-    // "latest".
+    // Resume checkpoints (TOFIX118 P4e): when set, this folder is the run's
+    // folder: its best and a resume checkpoint at every epoch end;
+    // resume_from continues a run from a checkpoint folder, or from the
+    // newest one under resume_checkpoint_root when it is "latest".
     std::string resume_checkpoint_root;
     std::string resume_from;
     // > 0: language-model epochs are also checkpointed every that many
@@ -54,8 +54,8 @@ struct GraphTrainingJobCallbacks {
     // Polled between batches; true stops the run (reported as cancelled).
     std::function<bool()> should_cancel;
     // Polled likewise; true stops the run after writing a resume checkpoint
-    // where the run supports one mid-epoch (reported as cancelled; TOFIX118
-    // gap 6).
+    // at the batch it stops on, any kind of data (reported as cancelled;
+    // TOFIX118 gap 6, TOFIX242 2.6e).
     std::function<bool()> should_stop_with_checkpoint;
     // Polled likewise; true holds training between batches until it turns
     // false again (TOFIX118 P4d).
@@ -86,6 +86,10 @@ struct PreparedGraphJob {
     std::map<std::string, std::shared_ptr<ArrowDataset>> datasets;
     std::map<std::string, std::shared_ptr<ParquetBackedDataset>> disk_datasets;
     std::map<std::string, std::string> source_paths;
+    // A shipped file's SHA-256 as its transfer verified it (the Data Input's
+    // file_sha256): its identity for a resume, in place of the file's
+    // modification time (a node fetches it again for a job sent again).
+    std::map<std::string, std::string> source_sha256;
 };
 
 // A failed result (with error and failure kind) when the graph is refused;
@@ -132,10 +136,12 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
 // are left out.
 std::map<std::string, std::string> DataInputFiles(const std::string& graph_json, const std::string& project_root);
 
-// The job's graph with each shipped Data Input reading its local file and the
-// `drop` inputs (with their links) removed. Every remaining Data Input needs
-// a file. The rest of the document is unchanged.
+// The job's graph with each shipped Data Input reading its local file (and
+// carrying the file's verified SHA-256 as file_sha256, when `sha256` has it)
+// and the `drop` inputs (with their links) removed. Every remaining Data
+// Input needs a file. The rest of the document is unchanged.
 bool BindGraphJobDatasets(const std::string& graph_json, const std::map<std::string, std::string>& files,
-                          const std::vector<std::string>& drop, std::string& bound_json, std::string& error);
+                          const std::map<std::string, std::string>& sha256, const std::vector<std::string>& drop,
+                          std::string& bound_json, std::string& error);
 
 }  // namespace cyxwiz

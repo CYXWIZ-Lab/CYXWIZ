@@ -4,7 +4,9 @@ exists (TOFIX228 1.4, ORA-09).
 
 The components are read from the code, not written by hand: the public
 layers, modules, activations, losses, optimizers and schedulers of
-cyxwiz-backend/include/cyxwiz, and the Engine's batchers. The evidence map,
+cyxwiz-backend/include/cyxwiz, the Engine's batchers, and every exported
+function of the audio DSP core (cyxwiz/audio_dsp.h: DeviceRfft and
+audio::<name>). The evidence map,
 cyxwiz-engine/tests/computation_truth/oracle_coverage.json, gives each one
 either the oracle that checks it (an oracle test of CYXWIZ_ORACLE_TESTS, a
 fixture file and a case in it) or a named gap with its reason. This check
@@ -36,7 +38,8 @@ KIND_OF_BASE = {
     "AdamOptimizer": "optimizer",
     "LRScheduler": "scheduler",
 }
-BATCHER_BASES = ("IBatcher", "ISequenceBatcher")
+BATCHER_BASES = ("IBatcher",)
+DSP_HEADERS = ("cyxwiz-backend/include/cyxwiz/audio_dsp.h",)
 MAP = "cyxwiz-engine/tests/computation_truth/oracle_coverage.json"
 INVENTORY = "cyxwiz-engine/tests/computation_truth/coverage_inventory.json"
 FIXTURES = "cyxwiz-engine/tests/computation_truth/fixtures"
@@ -50,6 +53,13 @@ def components(root: Path) -> dict[str, dict[str, str]]:
         for name, base in backend.findall(header.read_text(encoding="utf-8", errors="replace")):
             if base in BACKEND_BASES:
                 found[name] = {"kind": KIND_OF_BASE[base], "header": header.relative_to(root).as_posix()}
+    function = re.compile(r"CYXWIZ_API\s+af::array\s+(\w+)\s*\(")
+    for relative in DSP_HEADERS:
+        text = (root / relative).read_text(encoding="utf-8", errors="replace")
+        opened = text.find("namespace audio {")
+        for match in function.finditer(text):
+            inside = 0 <= opened < match.start()
+            found[f"audio::{match.group(1)}" if inside else match.group(1)] = {"kind": "dsp", "header": relative}
     batcher = re.compile(r"class\s+(\w+)\s+(?:final\s+)?:\s*public\s+(\w+)\b")
     for header in sorted((root / "cyxwiz-engine/src").rglob("*.h")):
         for name, base in batcher.findall(header.read_text(encoding="utf-8", errors="replace")):

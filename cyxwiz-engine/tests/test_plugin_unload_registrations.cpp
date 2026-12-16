@@ -12,6 +12,7 @@
 #include "../src/plugin/engine_plugin_context.h"
 #include "../src/plugin/registries/plugin_simulation_registry.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../src/plugin/registries/plugin_task_registry.h"
 #include "../src/plugin/builtin/classic_control_environments.h"
 #include "../src/core/user_folders.h"
 
@@ -256,8 +257,9 @@ void CheckSimulationRegistry() {
 // three steps. Copy i of seed s starts at 0.1 * ((s + i) % 3).
 class FakeLine final : public cyxwiz::plugin::IEnvironmentBatch {
 public:
-    FakeLine(int count, int observation_size, int* releases)
-        : count_(count), observation_size_(observation_size), releases_(releases), x_(count), steps_(count) {}
+    FakeLine(int count, int observation_size, int* releases, int reward_terms = 2, int endings = 1)
+        : count_(count), observation_size_(observation_size), releases_(releases), reward_terms_(reward_terms),
+          endings_(endings), x_(count), steps_(count) {}
     int Count() const override { return count_; }
     int ObservationSize() const override { return observation_size_; }
     int ActionSize() const override { return 1; }
@@ -277,6 +279,11 @@ public:
             out.rewards[i] = -std::abs(x_[i]);
             out.terminated[i] = std::abs(x_[i]) >= 1.0f ? 1 : 0;
             out.truncated[i] = !out.terminated[i] && steps_[i] >= 3 ? 1 : 0;
+            if (out.reward_terms) {  // "reach" is the whole reward, "effort" costs nothing
+                out.reward_terms[2 * i] = out.rewards[i];
+                out.reward_terms[2 * i + 1] = 0.0f;
+            }
+            if (out.ended_by) out.ended_by[i] = out.terminated[i] ? 0 : -1;
             out.observations[i] = x_[i];
             if (out.terminated[i] || out.truncated[i]) {
                 out.final_observations[i] = x_[i];
@@ -289,6 +296,8 @@ public:
     std::vector<cyxwiz::plugin::PluginEnvironmentStat> Stats() const override {
         return {{"Level", std::to_string(steps_.empty() ? 0 : steps_[0]), "steps of copy 0"}};
     }
+    int RewardTermCount() const override { return reward_terms_; }
+    int EndingCount() const override { return endings_; }
     void Release() override {
         ++*releases_;
         delete this;
@@ -303,6 +312,8 @@ private:
     int count_;
     int observation_size_;
     int* releases_;
+    int reward_terms_;
+    int endings_;
     uint64_t seed_ = 0;
     std::vector<float> x_;
     std::vector<int> steps_;
@@ -337,18 +348,39 @@ public:
         colours.options = {{"red", "Red"}, {"blue", "Blue"}};
         colours.section = "More";
         line.settings.push_back(colours);
+        line.reward_terms = {{"reach", "Target distance x -1"}, {"effort", ""}};
+        line.endings = {"left the line"};
         auto liar = line;  // its copies report another observation size
         liar.id = "Liar-v0";
+        auto short_of = line;  // its copies write fewer reward terms than it names
+        short_of.id = "Short-v0";
+        auto endless = line;  // its copies write no endings, though it names one
+        endless.id = "Endless-v0";
+        auto unnamed = line;  // an ending without a name: not added
+        unnamed.id = "Unnamed-v0";
+        unnamed.endings = {""};
         auto blind = line;  // observes nothing: not added
         blind.id = "Blind-v0";
         blind.observation_size = 0;
+        auto nameless = line;  // a reward term without a name: not added
+        nameless.id = "Nameless-v0";
+        nameless.reward_terms[1].name.clear();
+        auto graph = line;  // its task comes from the graph: listed without sizes, described with the task
+        graph.id = "Graph-v0";
+        graph.observation_size = 0;
+        graph.action_size = 0;
+        graph.action_low.clear();
+        graph.action_high.clear();
+        graph.reward_terms.clear();
+        graph.endings.clear();
+        graph.task_setting = "task";
         cyxwiz::plugin::PluginEnvironmentInfo coin;  // one choice is no choice: not added
         coin.id = "Coin-v0";
         coin.observation_size = 1;
         coin.discrete_actions = true;
         coin.action_size = 1;
         coin.action_count = 1;
-        return {line, liar, blind, coin};
+        return {line, liar, short_of, endless, unnamed, blind, nameless, graph, coin};
     }
     bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings,
                              cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) override {
@@ -361,6 +393,19 @@ public:
                 return false;
             }
             if (wide != settings.end() && wide->second == "1") info.observation_size = 2;
+            const auto forget = settings.find("forget");  // a description that loses a term's name
+            if (forget != settings.end() && forget->second == "1") info.reward_terms[0].name.clear();
+            if (id == "Graph-v0") {  // the task says what is observed: here, its length
+                const auto task = settings.find("task");
+                if (task == settings.end() || task->second.empty()) {
+                    error = "Wire a task into the environment.";
+                    return false;
+                }
+                info.observation_size = static_cast<int>(task->second.size());
+                info.action_size = 1;
+                info.action_low = {-1.0f};
+                info.action_high = {1.0f};
+            }
             return true;
         }
         error = "No " + id;
@@ -373,7 +418,9 @@ public:
         if (speed != settings.end() && speed->second == "fast") return {nullptr, "Speed must be a number."};
         const auto wide = settings.find("wide");
         const bool is_wide = wide != settings.end() && wide->second == "1";
-        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases), {}};
+        return {new FakeLine(count, id == "Liar-v0" || is_wide ? 2 : 1, &releases, id == "Short-v0" ? 1 : 2,
+                             id == "Endless-v0" ? 0 : 1),
+                {}};
     }
 };
 
@@ -385,7 +432,7 @@ void CheckEnvironmentRegistry() {
     std::weak_ptr<int> library_alive = library;
     for (const auto& info : fake.GetEnvironments()) environments.Register("com.example.env", info, &fake, library);
     environments.Register("com.example.env", fake.GetEnvironments()[0], &fake, library);  // a duplicate is skipped
-    Check(environments.GetCount() == 3, "the two usable environments are registered once, beside the built-in one");
+    Check(environments.GetCount() == 6, "the five usable environments are registered once, beside the built-in one");
     cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
     Check(environments.Find("com.example.env:Line-v0", found) && found.info.max_episode_steps == 3 &&
               found.info.settings.size() == 3 && found.info.settings[0].default_value == "0.5",
@@ -393,12 +440,19 @@ void CheckEnvironmentRegistry() {
     Check(found.info.settings[1].kind == cyxwiz::plugin::PluginSettingKind::Flag && found.info.settings[1].section == "More" &&
               found.info.settings[2].options.size() == 2 && found.info.settings[2].options[1].label == "Blue",
           "a setting's kind, section and options are kept");
+    Check(found.info.reward_terms.size() == 2 && found.info.reward_terms[0].name == "reach" &&
+              found.info.reward_terms[0].note == "Target distance x -1" && found.info.reward_terms[1].name == "effort" &&
+              found.info.endings == std::vector<std::string>{"left the line"},
+          "the names of the reward terms and endings are kept");
     {
         cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
         std::string why;
         Check(environments.Describe("com.example.env:Line-v0", {{"wide", "1"}}, described, why) &&
                   described.info.observation_size == 2,
               "the description follows the settings (a wider observation)");
+        Check(described.info.reward_terms.size() == 2 && described.info.reward_terms[1].name == "effort" &&
+                  described.info.endings.size() == 1,
+              "a description keeps the names of the reward terms and endings");
         Check(!environments.Describe("com.example.env:Line-v0", {{"wide", "maybe"}}, described, why) &&
                   why == "Wide is 1 or 0.",
               "settings the plugin cannot describe are refused with its reason");
@@ -409,6 +463,28 @@ void CheckEnvironmentRegistry() {
     }
     Check(!environments.Find("com.example.env:Blind-v0", found) && !environments.Find("com.example.env:Coin-v0", found),
           "an environment that observes nothing or has one choice is not added");
+    Check(!environments.Find("com.example.env:Nameless-v0", found), "an environment with a nameless reward term is not added");
+    Check(!environments.Find("com.example.env:Unnamed-v0", found), "an environment with a nameless ending is not added");
+    {
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment described;
+        std::string why;
+        Check(!environments.Describe("com.example.env:Line-v0", {{"forget", "1"}}, described, why) &&
+                  why.find("wrongly: a reward term has no name") != std::string::npos,
+              "a description that loses a reward term's name is refused: " + why);
+    }
+    {
+        // An environment whose task comes from the graph is listed without sizes and described with its task
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment graph;
+        std::string why;
+        Check(environments.Find("com.example.env:Graph-v0", graph) && graph.info.task_setting == "task" &&
+                  graph.info.observation_size == 0,
+              "an environment that takes its task from the graph is listed before it has one");
+        Check(!environments.Describe("com.example.env:Graph-v0", {}, graph, why) && why == "Wire a task into the environment.",
+              "without a task it cannot be described, with the plugin's reason");
+        Check(environments.Describe("com.example.env:Graph-v0", {{"task", "12345"}}, graph, why) &&
+                  graph.info.observation_size == 5 && graph.info.action_size == 1,
+              "with its task it is described: " + why);
+    }
 
     std::string error;
     Check(!environments.Create("com.example.env:Nope", {}, 2, error) && error.find("not available") != std::string::npos,
@@ -420,20 +496,68 @@ void CheckEnvironmentRegistry() {
     Check(!environments.Create("com.example.env:Liar-v0", {}, 2, error) && fake.releases == 2 &&
               error.find("do not match") != std::string::npos,
           "copies that do not match their description are refused and released");
+    Check(!environments.Create("com.example.env:Short-v0", {}, 2, error) && fake.releases == 3 &&
+              error.find("write 1 reward terms and 1 endings, but it describes 2 and 1") != std::string::npos,
+          "copies that write another number of reward terms than described are refused and released: " + error);
+    Check(!environments.Create("com.example.env:Endless-v0", {}, 2, error) && fake.releases == 4 &&
+              error.find("write 2 reward terms and 0 endings, but it describes 2 and 1") != std::string::npos,
+          "copies that write another number of endings than described are refused and released: " + error);
+    {
+        // What one step's named parts get wrong (the plugin check tool runs this on every step)
+        using cyxwiz::plugin::EnvironmentStepProblem;
+        const float rewards[2] = {1.5f, -2.0f};
+        const uint8_t terminated[2] = {0, 1};
+        const float good_terms[4] = {1.0f, 0.5f, -2.5f, 0.5f};
+        const int32_t good_endings[2] = {-1, 1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, good_endings).empty(),
+              "terms that add up and an ending on the copy that terminated are right");
+        Check(EnvironmentStepProblem(2, 0, 0, rewards, terminated, nullptr, nullptr).empty(),
+              "an environment that names nothing has nothing to get wrong");
+        const int32_t unnamed_end[2] = {-1, -1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, unnamed_end).empty(),
+              "a copy that terminated may name no ending");
+        const float short_terms[4] = {1.0f, 0.5f, -2.5f, 0.0f};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, short_terms, good_endings).find(
+                  "copy 1's reward terms add up to -2.5") == 0,
+              "terms that do not add up to the reward name the copy");
+        const float nan_terms[4] = {1.0f, 0.5f, std::nanf(""), 0.5f};
+        Check(!EnvironmentStepProblem(2, 2, 2, rewards, terminated, nan_terms, good_endings).empty(),
+              "a term that is not a number does not add up");
+        // Large terms that cancel: the float sum is off by more than the reward's size allows for
+        const float big_reward[1] = {1.0019f};
+        const uint8_t running[1] = {0};
+        const float big_terms[2] = {40000.0019f, -39999.0f};
+        Check(EnvironmentStepProblem(1, 2, 0, big_reward, running, big_terms, nullptr).empty(),
+              "large terms that cancel are allowed the rounding of their sizes");
+        const int32_t beyond[2] = {-1, 2};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, beyond) ==
+                  "copy 1 was ended by number 2, but the environment names 2 endings",
+              "an ending the environment does not name");
+        const int32_t below[2] = {-2, 1};
+        Check(!EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, below).empty(), "an ending below -1");
+        const int32_t early[2] = {0, 1};
+        Check(EnvironmentStepProblem(2, 2, 2, rewards, terminated, good_terms, early) ==
+                  "copy 0 names an ending but did not terminate",
+              "an ending on a copy that did not terminate");
+    }
 
     auto batch = environments.Create("com.example.env:Line-v0", {{"speed", "0.5"}}, 3, error);
     Check(batch != nullptr, "three copies are created: " + error);
     Check(fake.last_settings.at("speed") == "0.5", "the settings reach the plugin");
     Check(batch->Count() == 3 && batch->ObservationSize() == 1 && batch->ActionSize() == 1, "the batch's sizes");
-    std::vector<float> obs(3), rewards(3), final_obs(3, -9.0f);
+    std::vector<float> obs(3), rewards(3), final_obs(3, -9.0f), terms(3 * 2, 9.0f);
     std::vector<uint8_t> terminated(3), truncated(3);
-    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
-                                           final_obs.data()};
+    std::vector<int32_t> ended_by(3, 9);
+    const PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(), terminated.data(), truncated.data(),
+                                           final_obs.data(), terms.data(),   ended_by.data()};
     Check(batch->Reset(1, obs.data(), error), "reset: " + error);
     Check(obs[0] == 0.1f && obs[1] == 0.2f && obs[2] == 0.0f, "each copy starts from the seed and its index");
     const float push[3] = {2.0f, 0.0f, -2.0f};
     Check(batch->Step(push, out, error), "step: " + error);
     Check(terminated[0] == 1 && terminated[1] == 0 && terminated[2] == 1, "copies 0 and 2 leave the line");
+    Check(ended_by == std::vector<int32_t>({0, -1, 0}) && terms[0] == rewards[0] && terms[1] == 0.0f &&
+              terms[2] == rewards[1] && terms[4] == rewards[2],
+          "the step's reward by term and the ending's index reach the Engine");
     Check(final_obs[0] == 1.1f && final_obs[2] == -1.0f && final_obs[1] == -9.0f,
           "a copy that ended gives its last observation; the others are left alone");
     Check(obs[0] == 0.1f && obs[2] == 0.0f && obs[1] == 0.2f, "an ended copy starts again in the same step");
@@ -449,7 +573,155 @@ void CheckEnvironmentRegistry() {
     library.reset();
     Check(!library_alive.expired(), "a live batch keeps the plugin's library loaded");
     batch.reset();
-    Check(fake.releases == 3 && library_alive.expired(), "dropping the batch releases it, then the library");
+    Check(fake.releases == 5 && library_alive.expired(), "dropping the batch releases it, then the library");
+}
+
+// A plugin whose tasks are built in the graph
+class FakeTasks final : public cyxwiz::plugin::ITaskProvider {
+public:
+    cyxwiz::plugin::PluginTaskDescription DescribeTasks() override {
+        using namespace cyxwiz::plugin;
+        PluginTaskDescription d;
+        PluginTaskTermKind speed;
+        speed.group = PluginTaskGroup::Rewards;
+        speed.kind = "travel_speed";
+        speed.label = "Travel speed";
+        speed.description = "The speed of a body along an axis.";
+        PluginTaskParameter body;
+        body.key = "body";
+        body.label = "Body";
+        body.kind = PluginTaskParameterKind::Part;
+        body.part_kind = "body";
+        body.required = true;
+        PluginTaskParameter axis;
+        axis.key = "axis";
+        axis.label = "Axis";
+        axis.kind = PluginTaskParameterKind::Choice;
+        axis.options = {{"x", "x"}, {"y", "y"}};
+        axis.default_value = "x";
+        PluginTaskParameter keyless;  // a parameter without a key is left out
+        keyless.label = "Nothing";
+        speed.parameters = {body, axis, keyless};
+        auto twin = speed;  // listed twice in its group: left out
+        auto observed = speed;  // the same kind in another group is another kind
+        observed.group = PluginTaskGroup::Observations;
+        PluginTaskTermKind nameless;  // no kind: left out
+        nameless.label = "Nameless";
+        PluginTaskTermKind unlabelled;  // no label: left out
+        unlabelled.kind = "unlabelled";
+        d.kinds = {speed, twin, observed, nameless, unlabelled};
+        PluginTaskParameter skip;
+        skip.key = "frame_skip";
+        skip.label = "Frame skip";
+        skip.default_value = "1";
+        PluginTaskParameter word;  // a field is a number: left out
+        word.key = "word";
+        word.kind = PluginTaskParameterKind::Text;
+        d.fields = {skip, word};
+        d.file_extension = ".task.json";
+        d.file_label = "Task file";
+        d.models_panel_id = "com.example.tasks.library";
+        return d;
+    }
+    std::vector<cyxwiz::plugin::PluginTaskModel> GetTaskModels() override {
+        return {{"arm.xml", "Arm"}, {"", "No reference"}, {"cart.xml", ""}};
+    }
+    cyxwiz::plugin::PluginTaskCheck CheckTask(const std::string& task) override {
+        if (task == "crash") throw std::runtime_error("the model exploded");
+        if (task == "odd crash") throw 7;
+        cyxwiz::plugin::PluginTaskCheck check;
+        check.fits = task == "good";
+        check.message = check.fits ? "The task fits its model." : "Reward 'forward': the model has no body 'trunk2'.";
+        if (!check.fits) {
+            check.group = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Rewards);
+            check.term = 0;
+            check.key = "body";
+            check.advice = "A term names a body by the name it has in the model file.";
+        }
+        check.terms = {{}, {{"Travel speed", "x 2", "A step gives 0 to 2"}}};
+        check.group_notes = {"46 values"};
+        check.parts = {{"body", {"trunk", "hip"}, "From the model's bodies."}};
+        return check;
+    }
+    bool WriteTaskFile(const std::string& task, const std::string& path, std::string& error) override {
+        if (path.empty()) {
+            error = "No file to write.";
+            return false;
+        }
+        written = path + "=" + task;
+        return true;
+    }
+    bool ReadTaskFile(const std::string& path, std::string& task, std::string& error) override {
+        if (path != "walk.task.json") {
+            error = path + " is not a task file.";
+            return false;
+        }
+        task = "good";
+        return true;
+    }
+    std::string written;
+};
+
+void CheckTaskRegistry() {
+    using namespace cyxwiz::plugin;
+    auto& tasks = PluginTaskRegistry::Instance();
+    FakeTasks fake;
+    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);
+    tasks.Register("com.example.tasks", fake.DescribeTasks(), &fake, nullptr);  // a second time: skipped
+    PluginTaskDescription d;
+    Check(tasks.PluginIds() == std::vector<std::string>{"com.example.tasks"}, "the plugins that offer tasks are listed");
+    Check(tasks.GetCount() == 1 && tasks.Find("com.example.tasks", d) && !tasks.Find("com.example.other", d),
+          "a plugin's tasks are registered once, by its id");
+    Check(d.kinds.size() == 2 && d.kinds[0].group == PluginTaskGroup::Rewards && d.kinds[0].kind == "travel_speed" &&
+              d.kinds[0].label == "Travel speed" && d.kinds[1].group == PluginTaskGroup::Observations,
+          "a kind without a name or a label, or listed twice in its group, is left out");
+    Check(d.kinds[0].parameters.size() == 2 && d.kinds[0].parameters[0].kind == PluginTaskParameterKind::Part &&
+              d.kinds[0].parameters[0].part_kind == "body" && d.kinds[0].parameters[0].required &&
+              d.kinds[0].parameters[1].options.size() == 2 && d.kinds[0].parameters[1].default_value == "x",
+          "a kind's parameters are kept, without the one that has no key");
+    Check(d.fields.size() == 1 && d.fields[0].key == "frame_skip" && d.file_extension == ".task.json" &&
+              d.file_label == "Task file" && d.models_panel_id == "com.example.tasks.library",
+          "the task's own numbers, its file type and its models panel are kept");
+    const auto models = tasks.Models("com.example.tasks");
+    Check(models.size() == 2 && models[0].reference == "arm.xml" && models[0].label == "Arm" && models[1].label == "cart.xml",
+          "the models are listed; one without a reference is left out, one without a label shows its reference");
+    Check(tasks.Models("com.example.other").empty(), "a plugin without tasks lists no models");
+
+    PluginTaskCheck check;
+    std::string error;
+    Check(tasks.Check("com.example.tasks", "good", check, error) && check.fits && check.message == "The task fits its model." &&
+              check.group == -1,
+          "a task that fits: " + error);
+    Check(tasks.Check("com.example.tasks", "bad", check, error) && !check.fits && check.group == 1 && check.term == 0 &&
+              check.key == "body" && check.message.find("trunk2") != std::string::npos,
+          "a task that does not fit names the term and the parameter");
+    Check(check.terms.size() == 2 && check.terms[1].size() == 1 && check.terms[1][0].value == "x 2" &&
+              check.terms[1][0].detail == "A step gives 0 to 2" && check.group_notes == std::vector<std::string>{"46 values"} &&
+              check.parts.size() == 1 && check.parts[0].kind == "body" && check.parts[0].names.size() == 2 &&
+              check.parts[0].note == "From the model's bodies." &&
+              check.advice == "A term names a body by the name it has in the model file.",
+          "the terms' summaries, the groups' notes, the model's parts with their note and the advice reach the Engine");
+    Check(!tasks.Check("com.example.tasks", "crash", check, error) && error.find("the model exploded") != std::string::npos,
+          "a plugin that throws while it checks is an error, not a crash: " + error);
+    Check(!check.fits && check.message.empty() && check.parts.empty() && check.terms.empty() && check.advice.empty(),
+          "nothing of the check before stays when a check fails");
+    Check(!tasks.Check("com.example.tasks", "odd crash", check, error) &&
+              error.find("it threw something that is not a std::exception") != std::string::npos,
+          "a plugin that throws something else is an error too: " + error);
+    Check(!tasks.Check("com.example.other", "good", check, error) && error.find("no longer offers tasks") != std::string::npos,
+          "a plugin without tasks cannot check one");
+
+    Check(tasks.WriteFile("com.example.tasks", "good", "walk.task.json", error) && fake.written == "walk.task.json=good",
+          "a task file is written by the plugin: " + error);
+    Check(!tasks.WriteFile("com.example.tasks", "good", "", error) && error == "No file to write.",
+          "the plugin's refusal to write is the error");
+    std::string task;
+    Check(tasks.ReadFile("com.example.tasks", "walk.task.json", task, error) && task == "good", "a task file is read: " + error);
+    Check(!tasks.ReadFile("com.example.tasks", "notes.txt", task, error) && error == "notes.txt is not a task file.",
+          "the plugin's refusal to read is the error");
+
+    tasks.RemoveByPlugin("com.example.tasks");
+    Check(tasks.GetCount() == 0 && !tasks.Find("com.example.tasks", d), "removing the plugin removes its tasks");
 }
 
 // The Engine's own CartPole-v1 (Gymnasium's classic control), with no plugin
@@ -489,6 +761,204 @@ void CheckBuiltinCartPole() {
           "an action that is neither 0 nor 1 is refused");
 }
 
+// Copies that say they have quantities and give them wrongly, as their environment's id says
+class WrongQuantitiesBatch final : public cyxwiz::plugin::IEnvironmentBatch {
+public:
+    WrongQuantitiesBatch(int count, std::string id) : count_(count), id_(std::move(id)) {}
+    int Count() const override { return count_; }
+    int ObservationSize() const override { return 1; }
+    int ActionSize() const override { return 1; }
+    bool Reset(uint64_t, float* observations) override {
+        for (int i = 0; i < count_; ++i) observations[i] = 0.0f;
+        return true;
+    }
+    bool Step(const float*, const cyxwiz::plugin::PluginEnvironmentStepBuffers&) override { return true; }
+    std::string LastError() const override { return id_ == "Refuses-v0" ? "The thermometer is not plugged in." : ""; }
+    void Release() override { delete this; }
+    bool SelectQuantities(const std::vector<std::string>& names) override {
+        // What an environment that does not implement them answers
+        if (id_ == "Silent-v0") return cyxwiz::plugin::IEnvironmentBatch::SelectQuantities(names);
+        return id_ != "Refuses-v0";
+    }
+    int QuantityWidth() const override { return id_ == "Wide-v0" ? 5 : id_ == "Huge-v0" ? 2 : 4; }
+    bool ReadQuantities(float*, float*) override { return false; }
+
+private:
+    int count_;
+    std::string id_;
+};
+
+class WrongQuantities final : public cyxwiz::plugin::IEnvironmentProvider {
+public:
+    std::vector<cyxwiz::plugin::PluginEnvironmentInfo> GetEnvironments() override {
+        std::vector<cyxwiz::plugin::PluginEnvironmentInfo> all;
+        for (const char* id : {"Silent-v0", "Refuses-v0", "Wide-v0", "Huge-v0", "Unread-v0"}) {
+            cyxwiz::plugin::PluginEnvironmentInfo info;
+            info.id = id;
+            info.name = "Oven";
+            info.observation_size = 1;
+            info.action_size = 1;
+            info.action_low = {-1.0f};
+            info.action_high = {1.0f};
+            info.quantities = {{"oven.heat", "Heat", "Oven", "", 1, ""}, {"oven.walls", "Walls", "Oven", "", 3, ""}};
+            if (info.id == "Huge-v0")  // the sizes add up to 2 in 32 bits
+                info.quantities = {{"a", "", "", "", 2147483647, ""}, {"b", "", "", "", 2147483647, ""}, {"c", "", "", "", 4, ""}};
+            all.push_back(info);
+        }
+        return all;
+    }
+    cyxwiz::plugin::PluginEnvironmentCreateResult CreateEnvironments(const std::string& id,
+                                                                     const std::map<std::string, std::string>&, int count) override {
+        return {new WrongQuantitiesBatch(count, id), {}};
+    }
+};
+
+// What the host says of a plugin that lists quantities and does not give them as it says
+void CheckWrongQuantities() {
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    WrongQuantities provider;
+    for (const auto& info : provider.GetEnvironments()) environments.Register("com.example.oven", info, &provider, nullptr);
+    const auto select = [&environments](const std::string& id, const std::vector<std::string>& names) {
+        std::string error;
+        auto batch = environments.Create("com.example.oven:" + id, {}, 2, error);
+        if (!batch) return "not created: " + error;
+        error.clear();
+        if (batch->SelectQuantities(names, error)) return std::string("selected");
+        return batch->QuantityWidth() == 0 ? error : "refused, but a width is set: " + error;
+    };
+    const std::vector<std::string> both = {"oven.heat", "oven.walls"};
+    Check(select("Silent-v0", both) == "The plugin com.example.oven lists quantities for Oven but does not give them (it does "
+                                       "not implement SelectQuantities).",
+          "a plugin that lists quantities and does not implement them: " + select("Silent-v0", both));
+    Check(select("Refuses-v0", both) == "The thermometer is not plugged in.", "a plugin's own reason is passed on");
+    Check(select("Wide-v0", both) == "The plugin com.example.oven made a selection of 5 numbers per copy of Oven, but the "
+                                     "quantities it describes have 4. The plugin is at fault.",
+          "a selection wider than the description is refused: " + select("Wide-v0", both));
+    Check(select("Huge-v0", {"a", "b", "c"}) == "The quantities asked of Oven have more than 1048576 numbers per copy.",
+          "sizes that overflow are refused: " + select("Huge-v0", {"a", "b", "c"}));
+    std::string error;
+    auto unread = environments.Create("com.example.oven:Unread-v0", {}, 2, error);
+    std::vector<float> obs(2), values(8);
+    Check(unread && unread->SelectQuantities(both, error) && unread->QuantityWidth() == 4 &&
+              unread->QuantitySizes() == std::vector<int>({1, 3}),
+          "a selection of two sizes: " + error);
+    if (unread) {
+        Check(!unread->ReadQuantities(values.data(), nullptr, error) && error == "Reset the environments before their quantities are read.",
+              "reading before the first reset is refused: " + error);
+        Check(unread->Reset(1, obs.data(), error) && !unread->ReadQuantities(values.data(), nullptr, error) &&
+                  error == "The plugin com.example.oven did not give the quantities of Oven.",
+              "a read the plugin fails without a reason still says who failed: " + error);
+    }
+    unread.reset();
+    environments.RemoveByPlugin("com.example.oven");
+}
+
+// Named quantities: the registry's checks, on the Engine's own Cart Pole
+void CheckEnvironmentQuantities() {
+    using cyxwiz::plugin::PluginEnvironmentStepBuffers;
+    auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+    const std::string key = std::string(cyxwiz::plugin::kBuiltinEnvironmentProviderId) + ":CartPole-v1";
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment cartpole;
+    std::string error;
+    Check(environments.Describe(key, {}, cartpole, error) && cartpole.info.quantities.size() == 5 &&
+              cartpole.info.quantities[0].name == "cart.position" && cartpole.info.quantities[0].unit == "m" &&
+              cartpole.info.quantities[0].group == "Cart" && cartpole.info.quantities[0].label == "Cart position" &&
+              cartpole.info.quantities[2].name == "pole.angle" && cartpole.info.quantities[2].unit == "rad" &&
+              cartpole.info.quantities[4].name == "episode.steps" && cartpole.info.quantities[4].size == 1,
+          "Cart Pole lists its quantities by name, with their groups, labels and units: " + error);
+
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment in_listing;
+    Check(environments.Find(key, in_listing) && in_listing.info.quantities.empty(),
+          "the listing leaves the quantities out: they are the description's");
+
+    // A description with a broken quantity list is not added
+    {
+        auto& provider = cyxwiz::plugin::ClassicControlEnvironments();
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment found;
+        auto broken = cartpole.info;
+        broken.id = "TwiceNamed-v0";
+        broken.quantities.push_back(broken.quantities[1]);
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoName-v0";
+        broken.quantities[3].name.clear();
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        broken = cartpole.info;
+        broken.id = "NoNumbers-v0";
+        broken.quantities[0].size = 0;
+        environments.Register("com.example.quantities", broken, &provider, nullptr);
+        Check(!environments.Find("com.example.quantities:TwiceNamed-v0", found) &&
+                  !environments.Find("com.example.quantities:NoName-v0", found) &&
+                  !environments.Find("com.example.quantities:NoNumbers-v0", found),
+              "an environment with a quantity named twice, without a name or of size 0 is not added");
+    }
+
+    auto batch = environments.Create(key, {{"max_episode_steps", "3"}}, 2, error);
+    Check(batch != nullptr, "two Cart Pole copies: " + error);
+    if (!batch) return;
+    Check(batch->QuantityWidth() == 0, "nothing is selected at first");
+    constexpr float kUntouched = 77.0f;
+    std::vector<float> none(4, kUntouched);
+    Check(batch->ReadQuantities(none.data(), none.data(), error) && none == std::vector<float>(4, kUntouched),
+          "reading without a selection writes nothing");
+    Check(!batch->SelectQuantities({"pole.angle", "pole.height"}, error) && error == "Cart Pole has no quantity named 'pole.height'.",
+          "a name the environment does not list is refused: " + error);
+    Check(!batch->SelectQuantities({"pole.angle", "cart.speed", "pole.angle"}, error) &&
+              error == "The quantity 'pole.angle' is asked for twice.",
+          "a name given twice is refused: " + error);
+    Check(batch->QuantityWidth() == 0, "a refused selection selects nothing");
+    Check(batch->SelectQuantities({"episode.steps", "pole.angle", "cart.position"}, error) && batch->QuantityWidth() == 3 &&
+              batch->QuantitySizes() == std::vector<int>({1, 1, 1}),
+          "a selection is taken in the order asked: " + error);
+    Check(!batch->SelectQuantities({"cart.speed"}, error) && error == "The quantities of these Cart Pole copies are already selected.",
+          "a second selection is refused: " + error);
+
+    std::vector<float> obs(8), final_obs(8), rewards(2), values(6, kUntouched), final_values(6, kUntouched);
+    std::vector<uint8_t> terminated(2), truncated(2);
+    const PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(), final_obs.data()};
+    Check(batch->Reset(9, obs.data(), error) && batch->ReadQuantities(values.data(), final_values.data(), error),
+          "reset and read: " + error);
+    // The observation is cart position, cart speed, pole angle, pole speed
+    const auto row_is = [&values](int copy, float steps, const float* seen) {
+        const float* row = values.data() + 3 * copy;
+        return row[0] == steps && row[1] == seen[2] && row[2] == seen[0];
+    };
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "at the reset the values are the observation's, at step 0");
+    Check(final_values == std::vector<float>(6, kUntouched), "a reset writes no final value");
+    const float push[2] = {1.0f, 0.0f};
+    for (int s = 1; s <= 2; ++s) {
+        Check(batch->Step(push, out, error) && batch->ReadQuantities(values.data(), final_values.data(), error), "step and read: " + error);
+        Check(row_is(0, static_cast<float>(s), obs.data()) && row_is(1, static_cast<float>(s), obs.data() + 4),
+              "after a step the values are the observation's, and the steps count");
+        Check(final_values == std::vector<float>(6, kUntouched), "copies that go on get no final value");
+    }
+    // The third step is the limit: both episodes end and start again
+    Check(batch->Step(push, out, error) && truncated[0] == 1 && truncated[1] == 1 &&
+              batch->ReadQuantities(values.data(), final_values.data(), error),
+          "the step that ends both episodes: " + error);
+    Check(row_is(0, 0.0f, obs.data()) && row_is(1, 0.0f, obs.data() + 4), "the values now are the new episodes', at step 0");
+    bool ended_on = true;
+    for (int copy = 0; copy < 2; ++copy) {
+        const float* row = final_values.data() + 3 * copy;
+        const float* last = final_obs.data() + 4 * copy;
+        ended_on = ended_on && row[0] == 3.0f && row[1] == last[2] && row[2] == last[0];
+    }
+    Check(ended_on, "the final values are what each episode ended on: its final observation's, after 3 steps");
+    // Without a final buffer the values now are read all the same
+    std::vector<float> again(6, kUntouched);
+    Check(batch->ReadQuantities(again.data(), nullptr, error) && again == values, "the values are read without a final buffer too");
+
+    // An empty selection is one: nothing is read
+    auto plain = environments.Create(key, {}, 1, error);
+    Check(plain && plain->SelectQuantities({}, error) && plain->QuantityWidth() == 0 &&
+              !plain->SelectQuantities({"cart.speed"}, error),
+          "an empty selection is a selection");
+    auto late = environments.Create(key, {}, 1, error);
+    Check(late && late->Reset(1, obs.data(), error) && !late->SelectQuantities({"cart.speed"}, error) &&
+              error == "Select the quantities before the environments are reset the first time.",
+          "a selection after the first reset is refused: " + error);
+}
+
 }  // namespace
 
 int main() {
@@ -501,7 +971,10 @@ int main() {
     CheckPluginSettings();
     CheckSimulationRegistry();
     CheckEnvironmentRegistry();
+    CheckTaskRegistry();
     CheckBuiltinCartPole();
+    CheckEnvironmentQuantities();
+    CheckWrongQuantities();
     const auto dir = PluginDir();
     Check(!dir.empty(), "plugins/examples/image_nodes not found; run from the repository root");
     auto& manager = cyxwiz::plugin::PluginManager::Instance();

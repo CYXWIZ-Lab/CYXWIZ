@@ -45,7 +45,8 @@ struct Geometry {
     int padding = 0;
     int output_padding = 0;  // ConvTranspose2D only
     bool use_bias = true;    // the convolutions; off when a BatchNorm follows (torch bias=False)
-    int groups = 1;          // GroupNorm only
+    int groups = 1;          // GroupNorm; Conv1D's channel groups (torch Conv1d groups)
+    int dilation = 1;        // Conv1D only: the spacing of the kernel's taps
 };
 
 inline int ParseIntParam(const Params& params, const char* key, int fallback) {
@@ -92,15 +93,15 @@ inline SqueezeExcitationSettings ResolveSqueezeExcitation(size_t channels, const
     return settings;
 }
 
-// "same" keeps the sample size at stride 1 ((k-1)/2 each side, odd kernels);
-// "valid" is no padding; a number is the padding itself.
-inline int ResolvePadding(const Params& params, int kernel) {
+// "same" keeps the sample size at stride 1 (dilation (k-1)/2 each side, odd
+// kernels); "valid" is no padding; a number is the padding itself.
+inline int ResolvePadding(const Params& params, int kernel, int dilation = 1) {
     const auto it = params.find("padding");
     if (it == params.end() || it->second.empty() || it->second == "valid") return 0;
     if (it->second == "same") {
         if (kernel % 2 == 0)
             throw std::invalid_argument("padding 'same' needs an odd kernel size (kernel " + std::to_string(kernel) + ")");
-        return (kernel - 1) / 2;
+        return dilation * (kernel - 1) / 2;
     }
     return ParseIntParam(params, "padding", 0);
 }
@@ -174,13 +175,31 @@ inline Geometry ResolveGeometry(gui::NodeType type, const Params& params, size_t
     Geometry g;
     switch (type) {
         case gui::NodeType::Conv2D:
-        case gui::NodeType::Conv1D:
         case gui::NodeType::Conv3D:
             g.channels_out = ParseIntParam(params, "filters", 32);
             g.kernel = ParseIntParam(params, "kernel_size", 3);
             g.stride = ParseIntParam(params, "stride", 1);
             g.padding = ResolvePadding(params, g.kernel);
             g.use_bias = ResolveUseBias(params);
+            break;
+        // torch Conv1d(C, filters, k, stride, padding, dilation, groups); a
+        // graph saved without dilation or groups has 1 of each.
+        case gui::NodeType::Conv1D:
+            g.channels_out = ParseIntParam(params, "filters", 32);
+            g.kernel = ParseIntParam(params, "kernel_size", 3);
+            g.stride = ParseIntParam(params, "stride", 1);
+            g.dilation = ParseIntParam(params, "dilation", 1);
+            if (g.dilation <= 0) throw std::invalid_argument("dilation must be positive");
+            g.padding = ResolvePadding(params, g.kernel, g.dilation);
+            g.use_bias = ResolveUseBias(params);
+            g.groups = ParseIntParam(params, "groups", 1);
+            if (g.groups <= 0) throw std::invalid_argument("groups must be positive");
+            if (g.channels_out > 0 && g.channels_out % g.groups != 0)
+                throw std::invalid_argument("groups " + std::to_string(g.groups) + " must divide the " +
+                                            std::to_string(g.channels_out) + " filters");
+            if (channels_in > 0 && channels_in % static_cast<size_t>(g.groups) != 0)
+                throw std::invalid_argument("groups " + std::to_string(g.groups) + " must divide the " +
+                                            std::to_string(channels_in) + " input channels");
             break;
         case gui::NodeType::DepthwiseConv2D:
             // torch Conv2d(C, C x M, k, groups=C): C x M output channels
@@ -194,11 +213,14 @@ inline Geometry ResolveGeometry(gui::NodeType type, const Params& params, size_t
             break;
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
             g.kernel = ParseIntParam(params, "pool_size", 2);
             g.stride = ParseIntParam(params, "stride", g.kernel);
             if (g.stride <= 0) g.stride = g.kernel;
             g.padding = ResolvePadding(params, g.kernel);
-            // torch.nn.MaxPool2d / AvgPool2d: pad at most half the window.
+            // torch.nn.MaxPool2d / AvgPool2d / MaxPool1d / AvgPool1d: pad at
+            // most half the window.
             if (g.kernel > 0 && g.padding > g.kernel / 2)
                 throw std::invalid_argument("padding " + std::to_string(g.padding) + " is more than half the pool size " +
                                             std::to_string(g.kernel));
@@ -234,19 +256,32 @@ inline Geometry ResolveGeometry(gui::NodeType type, const Params& params, size_t
     return g;
 }
 
-// Conv1D on an [L, C] sample (TOFIX140): torch Conv1d on [N, C, L] gives
-// L_out = floor((L + 2p - k) / s) + 1 with `filters` channels. The 1-D
-// section (sequence_conv_section.h) and the compiler read this one rule.
-inline std::vector<size_t> Conv1DSampleShapeAfter(const Params& params, const std::vector<size_t>& in) {
-    if (in.size() != 2) throw std::invalid_argument("Conv1D needs an [L, C] input sample");
-    const Geometry g = ResolveGeometry(gui::NodeType::Conv1D, params, in[1]);
-    const long length = static_cast<long>(in[0]);
-    const long out = (length + 2 * g.padding - g.kernel) / g.stride + 1;
-    if (length + 2 * g.padding < g.kernel || out <= 0)
-        throw std::invalid_argument("kernel " + std::to_string(g.kernel) + " does not fit a length-" +
-                                    std::to_string(length) + " sequence");
-    return {static_cast<size_t>(out), static_cast<size_t>(g.channels_out)};
+// The layers of the 1-D (Conv1D) section that slide a window along the
+// steps: Conv1D and the 1-D pools.
+inline bool IsSequenceWindowLayer(gui::NodeType type) {
+    return type == gui::NodeType::Conv1D || type == gui::NodeType::MaxPool1D || type == gui::NodeType::AvgPool1D;
 }
+
+// Conv1D, MaxPool1D or AvgPool1D on an [L, C] sample (TOFIX140; the pools
+// TOFIX251 251.10b): torch Conv1d / MaxPool1d / AvgPool1d on [N, C, L] give
+// L_out = floor((L + 2p - d(k - 1) - 1) / s) + 1 (d = 1 for the pools), with
+// `filters` channels for Conv1D and C for a pool. The 1-D section
+// (sequence_conv_section.h) and the compiler read this one rule.
+inline std::vector<size_t> SequenceSampleShapeAfter(gui::NodeType type, const Params& params,
+                                                    const std::vector<size_t>& in) {
+    if (in.size() != 2) throw std::invalid_argument("a 1-D layer needs an [L, C] input sample");
+    const Geometry g = ResolveGeometry(type, params, in[1]);
+    const long length = static_cast<long>(in[0]);
+    const long span = static_cast<long>(g.dilation) * (g.kernel - 1) + 1;
+    if (length + 2 * g.padding < span)
+        throw std::invalid_argument((type == gui::NodeType::Conv1D ? "kernel " : "pool size ") +
+                                    std::to_string(g.kernel) +
+                                    (g.dilation > 1 ? " at dilation " + std::to_string(g.dilation) : std::string()) +
+                                    " does not fit a length-" + std::to_string(length) + " sequence");
+    const long out = (length + 2 * g.padding - span) / g.stride + 1;
+    return {static_cast<size_t>(out), type == gui::NodeType::Conv1D ? static_cast<size_t>(g.channels_out) : in[1]};
+}
+
 
 // Conv3D on a [D, H, W, C] volume sample (TOFIX140 Group C): torch Conv3d on
 // [N, C, D, H, W] gives each axis X' = floor((X + 2p - k) / s) + 1 with

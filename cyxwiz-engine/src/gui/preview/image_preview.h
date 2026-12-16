@@ -14,6 +14,13 @@ namespace gui {
 class ImagePreviewRenderer {
 public:
     ImagePreviewRenderer() = default;
+    ~ImagePreviewRenderer();
+    ImagePreviewRenderer(const ImagePreviewRenderer&) = delete;
+    ImagePreviewRenderer& operator=(const ImagePreviewRenderer&) = delete;
+
+    // One texture per preview surface, owned until the file changes.
+    bool LoadFile(const std::string& filepath);
+    void ClearFile();
 
     // Render from raw file
     void RenderFile(const std::string& filepath, float zoom = 1.0f);

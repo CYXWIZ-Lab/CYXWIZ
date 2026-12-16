@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -112,7 +113,8 @@ void ImageViewerView::Load(const std::string& path) {
             if (!pixels_.error.empty() || display_.colour.empty()) return;
             colour_ = TextureManager::Instance().CreateTextureFromUint8Data(display_.colour.data(), display_.width,
                                                                             display_.height, 4);
-            display_.colour = {};
+            // Assigning an empty initializer list keeps the pixel allocation.
+            display_.colour = std::vector<uint8_t>{};
         },
         alive_);
 }
@@ -288,11 +290,11 @@ void ImageViewerView::RenderCanvas(const ImVec2& size, const ModelPicture& model
     auto& textures = TextureManager::Instance();
     if (channel_ == 4 && !luminance_ && !display_.luminance.empty()) {
         luminance_ = textures.CreateTextureFromUint8Data(display_.luminance.data(), display_.width, display_.height, 4);
-        display_.luminance = {};
+        display_.luminance = std::vector<uint8_t>{};
     }
     if (channel_ == 5 && !alpha_ && !display_.alpha.empty()) {
         alpha_ = textures.CreateTextureFromUint8Data(display_.alpha.data(), display_.width, display_.height, 4);
-        display_.alpha = {};
+        display_.alpha = std::vector<uint8_t>{};
     }
     uint32_t texture = colour_;
     ImU32 mask = IM_COL32_WHITE;

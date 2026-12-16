@@ -412,7 +412,8 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
         item_values = HostRowMajor(lv::SampleOf(input->tensor, selected_layer_sample_));
         if (*kind == occlusion::InputKind::Tokens) {
             const TrainingConfiguration* clean = live_compile_ ? live_compile_->CleanConfig() : nullptr;
-            const float pad = clean ? static_cast<float>(clean->text_preprocessing.pad_value) : 0.0f;
+            const float pad =
+                clean && clean->token_padding ? static_cast<float>(clean->token_padding->pad_id) : 0.0f;
             plan.fill = {pad};
             fill_source = "the pad id (" + std::to_string(static_cast<long long>(pad)) + ")";
         } else {
@@ -499,6 +500,9 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
                                 worker_plan->fill = HostRowMajor(Tensor::FromRowMajorFlatArray(
                                     af::flat(af::mean(by_row, 1)), {shape[1]}));
                             }
+                            // Tokens set to the pad id stay inside the sentence:
+                            // every occluded copy reads the item's own length.
+                            const auto lengths = state->session->HoldSequenceLengths(one);
                             *result = occlusion::Run(
                                 *state->session, one, *worker_plan, pieces, rule, target, chunk,
                                 [state](size_t done, size_t) { state->done->store(done); },

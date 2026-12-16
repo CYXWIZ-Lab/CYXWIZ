@@ -29,6 +29,11 @@ operator in words and a value.
 | *is more than*, *is less than*, *is at least*, *is at most* | Number comparisons |
 | *is empty*, *is not empty* | A missing value, and for text also an empty string (a CSV's empty cell). These take no value. |
 
+For a number column, both a missing cell and `NaN` count as empty. A
+comparison such as *score is more than 1* or *score is not 3* skips both.
+Add **or** *score is empty* to keep those rows too. Enter numbers in
+decimal or scientific notation, such as `0.125` or `1.25e-1`.
+
 Rows after the first join with **and** or **or**; *and* binds first, so
 `a and b or c` keeps rows matching both a and b, or c. **Add condition**
 adds a row; **Remove** takes one away (a filter keeps at least one).

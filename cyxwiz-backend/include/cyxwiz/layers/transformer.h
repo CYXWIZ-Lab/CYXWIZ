@@ -30,6 +30,11 @@ public:
 
     Tensor Forward(const Tensor& input) override;
     Tensor Forward(const Tensor& input, const Tensor* src_mask);
+    // The keys' lengths for the next Forward's self-attention only (PyTorch's
+    // src_key_padding_mask; TOFIX242 2.5g). Null: every key is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) {
+        self_attn_->SetSequenceLengths(std::move(lengths));
+    }
 
     Tensor Backward(const Tensor& grad_output) override;
     std::map<std::string, Tensor> GetParameters() override;

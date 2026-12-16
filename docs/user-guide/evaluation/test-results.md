@@ -43,6 +43,20 @@ Cross-validation and Learning curve are described in
 A model scored in a script, or an imported CSV of predictions, gets every
 section through **A table...**.
 
+When **True** and **Predicted** are both integer columns, **Classes** keeps
+the full integer labels in numeric order, including adjacent 64-bit IDs.
+For two classes, choose which class the single score represents. A missing
+label or a missing or nonfinite score excludes that row. The remaining
+rows keep their original row numbers.
+
+**Numbers** skips pairs with a missing or nonfinite value. It rounds each
+retained value to Float32 before computing errors, as in a test run.
+Reading a saved prediction table separately uses its stored precision.
+
+Clearing the table, **True** or **Predicted** hides the previous report.
+If a table is replaced under the same name, check the new column guesses
+and reselect any custom mapping.
+
 The header shows the headline figure (accuracy for classification, 1-NN
 accuracy for metric learning, MAE for regression, token accuracy for
 sequence models), how many rows were tested and how long it took, and the
@@ -67,7 +81,11 @@ shown.
 | Comparison | The latest test beside the one before (**Train > Test > Compare Test Results...**). Shown for the latest test only. |
 
 Metric-learning tests have no Errors, Curves or Calibration sections.
-Class names come from the data: a Text Tokenizer's label keeps the names of
+Class names come from the data, for every kind of data Run Test reads: a
+text label column's classes (in memory, on disk, or a supplied Test
+dataset), numbers that were numbered from 0 (`1`, `2`, `3`), a sparse
+feature set's label names, image classes (with the names typed on the Data
+Input) and audio class folders. A Text Tokenizer's label keeps the names of
 its label column, so a sentiment model shows *Anxiety*, *Normal*,
 *Depression* instead of class numbers.
 
@@ -102,6 +120,11 @@ table) and, for an image test, a `file` column after it. Its metadata keeps
 the tested table's name, the class names, the loss and the time, so the
 results join back to the data and a copy read back later gives the whole
 run.
+
+Reading a saved table preserves signed 64-bit row IDs, including values
+above 2⁵³. For regression, Results calculates errors in double precision
+before rounding the displayed values. A missing target or prediction
+excludes that pair from MAE and RMSE.
 
 ## Keep a test as a node
 

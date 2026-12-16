@@ -247,6 +247,7 @@ void MainWindow::TrackMissingValuesSteps() {
         return;
     }
     train_after_from_dashboard_ = false;
+    pending_resume_from_.clear();  // the fixed graph trains as a new run
     StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
     if (training_plot_panel_) training_plot_panel_->SetVisible(true);
 }

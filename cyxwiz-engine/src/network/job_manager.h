@@ -5,6 +5,7 @@
 #include <chrono>
 #include <map>
 #include <atomic>
+#include <functional>
 #include "job.pb.h"
 
 // Forward declare DatasetHandle from data_registry
@@ -17,6 +18,8 @@ namespace network {
 
 class GRPCClient;
 class P2PClient;
+struct TrainingProgress;
+struct TrainingComplete;
 
 struct ActiveJob {
     std::string job_id;
@@ -33,14 +36,19 @@ struct ActiveJob {
     cyxwiz::protocol::JobConfig original_config;
     std::string initial_dataset_bytes;  // For inline dataset transfer
 
-    // Cancel safety flag - prevents callbacks from accessing job after cancel
+    // Cancellation and identity of this stream attempt. Retries install a fresh flag.
     std::shared_ptr<std::atomic<bool>> is_cancelled = std::make_shared<std::atomic<bool>>(false);
 };
 
+// All public methods, returned job views, and destruction belong to the main thread.
+// P2P workers publish owned events; only the main-thread queue changes jobs or UI.
 class JobManager {
 public:
     explicit JobManager(GRPCClient* client);
     ~JobManager();
+
+    JobManager(const JobManager&) = delete;
+    JobManager& operator=(const JobManager&) = delete;
 
     // Update all active jobs (call this in main loop)
     void Update();
@@ -86,6 +94,17 @@ public:
     void CloseAllP2PConnections();
 
 private:
+    friend struct JobManagerTestAccess;
+    struct StreamCallbacks {
+        std::function<void(const TrainingProgress&)> progress;
+        std::function<void(const TrainingComplete&)> complete;
+        std::function<void(const std::string&, bool)> error;
+    };
+    StreamCallbacks MakeStreamCallbacks(ActiveJob& job);
+    static void RetireStreamCallbacks(ActiveJob& job);
+
+    // Owned only here: expiry also rejects callbacks already drained by the main loop.
+    std::shared_ptr<const void> callback_owner_ = std::make_shared<char>();
     GRPCClient* client_;
     std::vector<ActiveJob> active_jobs_;
     std::chrono::seconds status_poll_interval_{30}; // Poll every 30 seconds (P2P stream provides real-time updates)

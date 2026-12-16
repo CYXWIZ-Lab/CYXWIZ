@@ -638,7 +638,7 @@ jobs:
 
       - name: Isolate vcpkg dependency build
         run: |
-          for formula in fmt spdlog jpeg-turbo fftw; do
+          for formula in fmt spdlog jpeg-turbo; do
             if brew list --versions "$formula" >/dev/null 2>&1; then
               brew unlink "$formula"
             fi
@@ -656,10 +656,6 @@ jobs:
               exit 1
             fi
           done
-          if [[ -e "$brew_prefix/include/fftw3.h" ]]; then
-            echo "Homebrew FFTW header remains visible at $brew_prefix/include/fftw3.h" >&2
-            exit 1
-          fi
 
       - name: Restore vcpkg binary cache
         uses: actions/cache/restore@v4
@@ -775,6 +771,11 @@ jobs:
           license_file="$(find -H "$arrayfire_prefix" -maxdepth 3 -type f -iname 'license*' -print -quit)"
           test -n "$license_file"
           cp "$license_file" deps/arrayfire/LICENSES/
+          # Homebrew's ArrayFire runs its CPU FFTs on FFTW, which the package
+          # then carries: FFTW's licence goes with it.
+          fftw_notice="$(find -H "$(brew --prefix fftw)" -maxdepth 1 -type f -name 'COPYING*' -print -quit)"
+          test -n "$fftw_notice"
+          cp "$fftw_notice" deps/arrayfire/LICENSES/FFTW-COPYING.txt
 
       - name: Build deterministic macOS Intel CPU-base artifact
         run: |

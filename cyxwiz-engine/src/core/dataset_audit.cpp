@@ -1,11 +1,11 @@
 #include "dataset_audit.h"
 
 #include "arrow_dataset.h"
+#include "audio_manifest.h"
 #include "image_formats.h"
 #include "image_utils.h"
 #include "parquet_backed_dataset.h"
-
-#include <cyxwiz/audio_processing.h>
+#include "path_text.h"
 
 #include <arrow/api.h>
 
@@ -31,7 +31,6 @@ namespace {
 
 constexpr int64_t kMaxLabelRowsToScan = 100000;
 constexpr size_t kMaxImageAuditSamples = 100;
-constexpr size_t kMaxAudioAuditSamples = 100;
 constexpr size_t kMaxTextAuditSamples = 100;
 constexpr size_t kMaxTextFileBytesToRead = 1024 * 1024;
 constexpr size_t kMaxIssueExamples = 5;
@@ -254,16 +253,6 @@ void AuditClassNameList(DatasetAuditResult& result,
     }
 }
 
-bool IsSupportedAudioExtension(std::string ext) {
-    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    static const std::vector<std::string> kExtensions = {
-        ".wav", ".flac", ".ogg", ".aiff", ".aif", ".mp3"
-    };
-    return std::find(kExtensions.begin(), kExtensions.end(), ext) != kExtensions.end();
-}
-
 bool IsSupportedTextExtension(std::string ext) {
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
         return static_cast<char>(std::tolower(c));
@@ -378,41 +367,19 @@ std::vector<fs::path> CollectTextPaths(const std::string& folder) {
     return paths;
 }
 
-std::vector<fs::path> CollectAudioPaths(const std::string& folder) {
-    std::vector<fs::path> paths;
-    if (folder.empty()) return paths;
-
-    std::error_code ec;
-    if (!fs::exists(folder, ec) || !fs::is_directory(folder, ec)) {
-        return paths;
-    }
-
-    for (const auto& entry : fs::recursive_directory_iterator(folder, ec)) {
-        if (ec) break;
-        if (!entry.is_regular_file(ec)) continue;
-        if (IsSupportedAudioExtension(entry.path().extension().string())) {
-            paths.push_back(entry.path());
-        }
-    }
-
-    std::sort(paths.begin(), paths.end());
-    return paths;
-}
-
 std::string ClassNameFromPath(const fs::path& root, const fs::path& file) {
     std::error_code ec;
     const fs::path rel = fs::relative(file.parent_path(), root, ec);
     if (ec || rel.empty() || rel == ".") {
         return {};
     }
-    return (*rel.begin()).string();
+    return PathText(*rel.begin());
 }
 
 std::string ExamplePath(const fs::path& root, const fs::path& file) {
     std::error_code ec;
     const fs::path rel = fs::relative(file, root, ec);
-    return (ec || rel.empty()) ? file.filename().generic_string()
-                               : rel.generic_string();
+    return GenericPathText((ec || rel.empty()) ? file.filename() : rel);
 }
 
 void AddIssueExample(std::vector<std::string>& examples,
@@ -548,100 +515,44 @@ void AuditImageSampleFiles(DatasetAuditResult& result,
                         "high_bad_image_class_ratio", "images");
 }
 
-void AuditAudioSampleFiles(DatasetAuditResult& result,
-                           const std::string& folder,
-                           int target_sample_rate,
-                           bool class_subdirs) {
-    const auto paths = CollectAudioPaths(folder);
-    if (paths.empty()) {
-        result.Add(DatasetAuditSeverity::Warning,
-                   "no_audio_files_found",
-                   "Audio audit could not find audio file candidates in the source folder.");
-        return;
+// What the manifest found when the recordings were loaded (every one decoded):
+// the ones training leaves out, and silence, which it keeps.
+void AuditAudioManifest(DatasetAuditResult& result, const AudioManifest& manifest) {
+    const size_t total = manifest.rows.size();
+    size_t unusable = 0, silent = 0, near_silent = 0;
+    std::vector<std::string> unusable_examples, quiet_examples;
+    std::vector<size_t> listed(manifest.class_names.size()), usable(manifest.class_names.size());
+    for (const auto& row : manifest.rows) {
+        if (row.label >= 0) ++listed[static_cast<size_t>(row.label)];
+        if (!row.Usable()) {
+            ++unusable;
+            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.unusable + ")");
+            continue;
+        }
+        if (row.label >= 0) ++usable[static_cast<size_t>(row.label)];
+        if (row.rms >= kNearSilentRms) continue;
+        ++(row.rms == 0.0 ? silent : near_silent);
+        if (quiet_examples.size() < kMaxIssueExamples) quiet_examples.push_back(row.path);
     }
-
-    const size_t samples_to_check = std::min(paths.size(), kMaxAudioAuditSamples);
-    size_t zero_byte = 0;
-    size_t decode_failed = 0;
-    size_t all_zero = 0;
-    size_t near_silent = 0;
-    std::map<std::string, size_t> sampled_by_class;
-    std::map<std::string, size_t> bad_by_class;
-    std::vector<std::string> examples;
-    const fs::path root(folder);
-
-    for (size_t i = 0; i < samples_to_check; ++i) {
-        const size_t idx = paths.size() == samples_to_check
-            ? i
-            : (i * paths.size()) / samples_to_check;
-        const auto& path = paths[idx];
-        const std::string class_name = class_subdirs
-            ? ClassNameFromPath(root, path)
-            : std::string();
-        if (!class_name.empty()) {
-            ++sampled_by_class[class_name];
-        }
-        bool suspicious = false;
-
-        std::error_code ec;
-        if (fs::file_size(path, ec) == 0 && !ec) {
-            ++zero_byte;
-            suspicious = true;
-        } else {
-            AudioData audio = AudioProcessing::LoadAudio(path.string(), target_sample_rate);
-            if (!audio.valid || audio.samples.empty()) {
-                ++decode_failed;
-                suspicious = true;
-            } else {
-                double sum_squares = 0.0;
-                bool any_nonzero = false;
-                for (float sample : audio.samples) {
-                    if (sample != 0.0f) any_nonzero = true;
-                    sum_squares += static_cast<double>(sample) * static_cast<double>(sample);
-                }
-
-                if (!any_nonzero) {
-                    ++all_zero;
-                    suspicious = true;
-                } else {
-                    const double rms = std::sqrt(
-                        sum_squares / static_cast<double>(audio.samples.size()));
-                    if (rms < kNearSilentRms) {
-                        ++near_silent;
-                        suspicious = true;
-                    }
-                }
-            }
-        }
-
-        if (suspicious && !class_name.empty()) {
-            ++bad_by_class[class_name];
-        }
-        if (suspicious) {
-            AddIssueExample(examples, root, path);
-        }
+    if (unusable > 0)
+        result.Add(DatasetAuditSeverity::Warning, "unusable_audio_files",
+                   std::to_string(unusable) + " of " + std::to_string(total) +
+                       " recordings cannot be used and are left out of training, validation and test.",
+                   std::move(unusable_examples));
+    if (silent + near_silent > 0)
+        result.Add(DatasetAuditSeverity::Warning, "silent_audio_files",
+                   std::to_string(silent + near_silent) + " of " + std::to_string(total) + " recordings are silent (" +
+                       std::to_string(silent) + " all zeros, " + std::to_string(near_silent) +
+                       " below -60 dBFS RMS). They are used as they are.",
+                   std::move(quiet_examples));
+    for (size_t c = 0; c < manifest.class_names.size(); ++c) {
+        if (usable[c] > 0) continue;
+        result.Add(listed[c] > 0 ? DatasetAuditSeverity::Error : DatasetAuditSeverity::Warning,
+                   "audio_class_without_recordings",
+                   "Class '" + manifest.class_names[c] + "' has " +
+                       (listed[c] > 0 ? "no recording that can be used (" + std::to_string(listed[c]) + " listed)."
+                                      : std::string("no recordings.")));
     }
-
-    const size_t bad = zero_byte + decode_failed + all_zero + near_silent;
-    if (bad == 0) {
-        return;
-    }
-
-    std::string message = "Audio sample audit found " + std::to_string(bad) +
-        "/" + std::to_string(samples_to_check) + " suspicious files";
-    message += " (zero-byte=" + std::to_string(zero_byte);
-    message += ", decode-failed=" + std::to_string(decode_failed);
-    message += ", all-zero=" + std::to_string(all_zero);
-    message += ", below -60 dBFS RMS=" + std::to_string(near_silent) + ").";
-
-    result.Add(DatasetAuditSeverity::Warning,
-               bad * 5 > samples_to_check ? "high_low_energy_audio_sample_ratio"
-                                           : "low_energy_audio_samples",
-               std::move(message),
-               std::move(examples));
-
-    AuditClassBadRatios(result, sampled_by_class, bad_by_class,
-                        "high_low_energy_audio_class_ratio", "audio files");
 }
 
 void AuditTextValues(DatasetAuditResult& result,
@@ -1373,11 +1284,7 @@ DatasetAuditResult DatasetAudit::AuditAudio(
                    "missing_label_csv",
                    "Flat audio layout requires a labels CSV.");
     }
-    if (entry.folder_path.empty()) {
-        return result;
-    }
-    AuditAudioSampleFiles(result, entry.folder_path, entry.target_sr,
-                          entry.labeled_subdirs);
+    if (entry.manifest) AuditAudioManifest(result, *entry.manifest);
     return result;
 }
 

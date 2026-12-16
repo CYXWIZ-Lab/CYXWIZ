@@ -70,6 +70,11 @@ Console, Viewport and Data Studio. The others open from **View > Panels**
 or the sidebar. After the first session, the Engine reopens the panels that
 were open when you closed it.
 
+The **Annotation Editor** saves closed polygons with at least three
+vertices. COCO export keeps their original coordinates in
+`annotations.json`. The pixel mask uses integer positions, so a fractional
+vertex can appear at a different position in the mask.
+
 Some panels have a short name in the menu and a longer window title:
 
 | In **View > Panels** and the sidebar | Window title |

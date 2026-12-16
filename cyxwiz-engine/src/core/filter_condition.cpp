@@ -14,7 +14,9 @@ std::string ToUpperAscii(std::string value) {
 }
 
 bool IsValidNumericLiteral(const std::string& value) {
-    if (value.empty()) return false;
+    // strtod also accepts hexadecimal numbers, which cannot round-trip
+    // through the decimal condition grammar used when the filter runs.
+    if (value.empty() || value.find_first_of("xX") != std::string::npos) return false;
     char* end = nullptr;
     const double parsed = std::strtod(value.c_str(), &end);
     return end == value.c_str() + value.size() && std::isfinite(parsed);
@@ -302,7 +304,7 @@ std::optional<std::vector<FilterRow>> ParseFilterCondition(const std::string& co
         }
         // End closes the list, so a column and an operator have a token after them.
         if (tokens[i].kind != FilterConditionTokenKind::Identifier) return std::nullopt;
-        row.column = tokens[i].value;
+        row.column = std::move(tokens[i].value);
         if (tokens[i + 1].kind == FilterConditionTokenKind::Is) {
             const bool negated = tokens[i + 2].kind == FilterConditionTokenKind::Not;
             const size_t empty = i + (negated ? 3 : 2);
@@ -316,10 +318,10 @@ std::optional<std::vector<FilterRow>> ParseFilterCondition(const std::string& co
         const auto op = OpFromSymbol(tokens[i + 1].value);
         if (!op) return std::nullopt;
         row.op = *op;
-        const auto& literal = tokens[i + 2];
+        auto& literal = tokens[i + 2];
         switch (literal.kind) {
-            case FilterConditionTokenKind::NumericLiteral: row.kind = FilterValueKind::Number; row.value = literal.value; break;
-            case FilterConditionTokenKind::StringLiteral: row.kind = FilterValueKind::Text; row.value = literal.value; break;
+            case FilterConditionTokenKind::NumericLiteral: row.kind = FilterValueKind::Number; row.value = std::move(literal.value); break;
+            case FilterConditionTokenKind::StringLiteral: row.kind = FilterValueKind::Text; row.value = std::move(literal.value); break;
             case FilterConditionTokenKind::BooleanLiteral:
                 row.kind = FilterValueKind::TrueFalse;
                 row.value = literal.value == "TRUE" ? "true" : "false";

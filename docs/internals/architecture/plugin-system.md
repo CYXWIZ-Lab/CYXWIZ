@@ -59,7 +59,7 @@ stateDiagram-v2
 3. **API version.** The plugin's `api_version` must have the Engine's major
    version and a minor version no higher than the Engine's
    (`PluginVersion::IsCompatibleWith`). The Engine provides plugin API
-   **1.5** (`PLUGIN_API_VERSION_*` in `plugin_types.h`).
+   **1.6** (`PLUGIN_API_VERSION_*` in `plugin_types.h`).
 4. **Private copy.** The library and the shared libraries beside it are
    copied to `<temp>/cyxwiz/plugins/<id>/<content key>/` and the copy is
    loaded (`ShadowCopyLibrary`), so the build output is never locked: a
@@ -74,8 +74,10 @@ stateDiagram-v2
    Engine's: SDK and API version, compiler family, standard library, build
    type (debug or release), pointer size and ArrayFire version. The
    library's API minor may be neither newer than the Engine's nor older than
-   `kFingerprintOldestApiMinor` (5: `PluginManifest` changed layout in 1.5,
-   and the loader copies the manifest a library returns). Plugins share
+   `kFingerprintOldestApiMinor` (6: `PluginManifest` changed layout in 1.5,
+   and the loader copies the manifest a library returns; the recurrent and
+   attention layers a plugin derives from or calls gained sequence lengths
+   and RNN dropout, and `NeuralOpRequest` key lengths, in 1.6). Plugins share
    C++ objects with the Engine, so a mismatch would crash; instead the load
    is refused with the differences.
 7. **Instance.** `CreatePlugin` and `DestroyPlugin` (exported by

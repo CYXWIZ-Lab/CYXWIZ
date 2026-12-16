@@ -197,6 +197,11 @@ void AddConfig(Report& r, const ConfigFacts& c) {
                                         (c.has_split ? (c.split_node.empty() ? std::string(" (from the Data Split)")
                                                                              : " (from " + c.split_node + ")")
                                                      : std::string(" (default: the graph has no Data Split)")));
+    data.rows.emplace_back("Split order",
+                           c.split_in_time_order
+                               ? std::string("in time order")
+                               : c.split_shuffled ? "shuffled, seed " + std::to_string(c.split_seed)
+                                                  : std::string("in file order (the Data Split's Shuffle is off)"));
     r.config.push_back(std::move(data));
 
     ConfigGroup loop{c.has_loader ? (c.loader_node.empty() ? std::string("Training loop (from the Data Loader)")
@@ -215,7 +220,7 @@ void AddConfig(Report& r, const ConfigFacts& c) {
     if (c.prefetch_factor > 0)
         loop.rows.emplace_back("Prefetch", std::to_string(c.prefetch_factor) +
                                                " (a bounded queue for Arrow and Parquet batchers)");
-    loop.rows.emplace_back("Seed", std::to_string(c.seed) + " (split and shuffle order)");
+    loop.rows.emplace_back("Seed", std::to_string(c.seed) + " (batch order, class balancing and augmentation each epoch)");
     loop.rows.emplace_back("Gradient accumulation", std::to_string(c.grad_accum_steps) +
                                                         (c.grad_accum_steps == 1 ? " (an optimizer step every backward pass)"
                                                                                  : " backward passes per optimizer step"));

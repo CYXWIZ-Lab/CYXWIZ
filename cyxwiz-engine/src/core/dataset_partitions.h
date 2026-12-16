@@ -84,6 +84,13 @@ struct SplitPolicy {
     float dev_ratio = 0.1f;
     float test_ratio = 0.1f;
     int seed = 42;
+    // The split's own Shuffle: the Data Split's `shuffle` setting, on when the
+    // graph has no Data Split. This is the one place it is kept: every split
+    // builder (tables in memory and on disk, sparse features, images, audio,
+    // sequences) reads it here, a seeded draw when on and a cut in file order
+    // when off. The Data Loader's shuffle (TrainingConfiguration::shuffle)
+    // orders the batches and has no say in it. Off where no row is drawn:
+    // every role supplied, or a time series (cut in time order).
     bool shuffle = true;
     bool stratified = false;
     PartitionSplitMethod method = PartitionSplitMethod::Random;

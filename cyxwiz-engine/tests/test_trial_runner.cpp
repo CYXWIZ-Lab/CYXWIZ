@@ -14,7 +14,6 @@
 #include "../src/core/trial_runner.h"
 #include "../src/gui/engine_graph_training_dispatch.h"
 #include "../src/gui/graph_training_launcher.h"
-#include "../src/gui/loaders/data_loader.h"
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -25,6 +24,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <thread>
@@ -32,14 +32,6 @@
 #ifndef CYXWIZ_SOURCE_ROOT
 #error "CYXWIZ_SOURCE_ROOT must name the repository root"
 #endif
-
-// The dataset is registered as an Arrow table and the graph is a sequence
-// graph, so the loader dispatch is never reached.
-namespace cyxwiz::loaders {
-DataLoader* GetByCategory(FileCategory) { return nullptr; }
-DataLoader* GetByRegisteredDataset(const std::string&) { return nullptr; }
-FileCategory FileCategoryFromString(const std::string&) { return FileCategory::Tabular; }
-}  // namespace cyxwiz::loaders
 
 namespace fs = std::filesystem;
 
@@ -112,6 +104,59 @@ int main() {
     auto& registry = cyxwiz::DataRegistry::Instance();
     auto table = ReadParquet(parquet);
     Check(table != nullptr && registry.RegisterArrowTable(table, dataset) != nullptr, "dataset applied");
+
+    // The Engine's own store (TOFIX242 2.3b): raw text keeps its table under
+    // the same name, yet Train refuses it as raw text instead of training the
+    // table; the same kind of table under a plain name trains as a table.
+    {
+        const std::string text_name = "raw_reviews";
+        Check(table != nullptr && registry.RegisterArrowTable(table, text_name) != nullptr, "the text's table applied");
+        cyxwiz::DataRegistry::TextDatasetEntry text_entry;
+        text_entry.source_path = "reviews.csv";
+        registry.RegisterTextDataset(text_name, text_entry);
+        cyxwiz::TrainingConfiguration probe;
+        probe.dataset_name = text_name;
+        const auto refused = gui::GraphTrainingRecipe(registry, probe);
+        Check(!refused && refused.error.find("cannot train as raw text") != std::string::npos,
+              "a raw text dataset is refused even with a table under its name: " + refused.error);
+        probe.dataset_name = dataset;
+        const auto table_recipe = gui::GraphTrainingRecipe(registry, probe);
+        Check(static_cast<bool>(table_recipe) && table_recipe.task_name == "Training Model (Arrow)",
+              "the same kind of table under a plain name trains as a table: " + table_recipe.task_name +
+                  table_recipe.error);
+        registry.UnregisterTextDataset(text_name);
+        registry.UnregisterTabularDataset(text_name);
+    }
+    // A dataset training cannot place is refused by name, and the Engine's
+    // dispatch throws the reason so the launcher shows it instead of a
+    // generic failure (TOFIX242 2.3d). The older DatasetHandle map's own
+    // refusal cannot be filled in this harness (its loaders are not linked).
+    {
+        cyxwiz::TrainingConfiguration probe;
+        probe.dataset_name = "never_applied_rows";
+        const auto refused = gui::GraphTrainingRecipe(registry, probe);
+        Check(!refused && refused.error.find("never_applied_rows") != std::string::npos &&
+                  refused.error.find("Data Input") != std::string::npos,
+              "a dataset that is not loaded is refused, naming it and the Data Input: " + refused.error);
+        bool thrown = false;
+        try {
+            auto& manager = cyxwiz::TrainingManager::Instance();
+            const gui::GraphTrainingDispatch dispatch = gui::MakeEngineGraphTrainingDispatch(registry, manager);
+            (void)dispatch(probe, 1, 2, std::weak_ptr<cyxwiz::TrainingPlotPanel>{}, nullptr);
+        } catch (const std::exception& e) {
+            thrown = std::string(e.what()) == refused.error;
+        }
+        Check(thrown, "the Engine's dispatch reports the refusal instead of a generic failure");
+        // Run Test reads its data through the same recipe (TOFIX242 2.3e): a
+        // dataset Train refuses gives Run Test no test role and the same
+        // reason; a loaded table's recipe has its test part.
+        Check(!refused.make_test, "Run Test gets no test role for a dataset Train refuses");
+        probe.dataset_name = dataset;
+        const auto loaded = gui::GraphTrainingRecipe(registry, probe);
+        Check(static_cast<bool>(loaded) && static_cast<bool>(loaded.make_test),
+              "Run Test reads a loaded table through the recipe's test role");
+    }
+
     cyxwiz::GraphCompilerDatasetHooks hooks;
     hooks.is_dataset_registered = [&registry](const std::string& name) {
         return registry.GetArrowDataset(name) != nullptr;
@@ -157,9 +202,9 @@ int main() {
     {
         std::atomic<bool> done{false};
         const auto launch = launch_with(
-            [&](cyxwiz::TrainingConfiguration config, const std::string& dataset_name, const std::string& label,
-                int, int, std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
-                setup.recipe = gui::GraphTrainingRecipe(registry, config, dataset_name, label);
+            [&](cyxwiz::TrainingConfiguration config, int, int,
+                std::weak_ptr<cyxwiz::TrainingPlotPanel>, std::function<void(bool)>) {
+                setup.recipe = gui::GraphTrainingRecipe(registry, config);
                 setup.launched = std::move(config);
                 captured = true;
                 return true;

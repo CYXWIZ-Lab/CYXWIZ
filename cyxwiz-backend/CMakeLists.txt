@@ -93,16 +93,6 @@ else()
     set(CYXWIZ_HAS_SNDFILE FALSE)
 endif()
 
-# Find FFTW3 (for FFT in audio/signal processing)
-find_package(FFTW3 CONFIG QUIET)
-if(FFTW3_FOUND)
-    message(STATUS "FFTW3 found - FFT-based features enabled")
-    set(CYXWIZ_HAS_FFTW TRUE)
-else()
-    message(WARNING "FFTW3 not found - FFT-based features disabled")
-    set(CYXWIZ_HAS_FFTW FALSE)
-endif()
-
 # Find DuckDB (optional - for SQL-based data loading)
 find_package(DuckDB CONFIG QUIET)
 if(DuckDB_FOUND)
@@ -117,6 +107,7 @@ endif()
 set(BACKEND_SOURCES
     src/core/engine.cpp
     src/core/tensor.cpp
+    src/core/sequence_lengths.cpp
     src/core/tensor_factory.cpp
     src/core/tensor_utils.cpp
     src/core/tensor_shape.cpp
@@ -168,6 +159,7 @@ set(BACKEND_SOURCES
     src/algorithms/layers/flatten.cpp
     src/algorithms/layers/dropout.cpp
     src/algorithms/layers/pooling.cpp
+    src/algorithms/layers/pooling1d.cpp
     src/algorithms/layers/batch_norm.cpp
     src/algorithms/layers/embedding.cpp
     src/algorithms/layers/normalization.cpp
@@ -281,6 +273,8 @@ set(BACKEND_SOURCES
     src/algorithms/tokenizer/vocabulary_persistence.cpp
     src/algorithms/tokenizer/byte_bpe.cpp
     src/algorithms/audio_processing.cpp
+    src/algorithms/audio_dsp.cpp
+    src/algorithms/audio_resample.cpp
     src/algorithms/utilities.cpp
     src/algorithms/rl_interface.cpp
     src/algorithms/rl/ppo.cpp
@@ -361,6 +355,7 @@ set(BACKEND_HEADERS
     include/cyxwiz/model_interpretability.h
     include/cyxwiz/linear_algebra.h
     include/cyxwiz/signal_processing.h
+    include/cyxwiz/audio_dsp.h
     include/cyxwiz/calculus.h
     include/cyxwiz/calibration.h
     include/cyxwiz/learning_rate_range.h
@@ -475,8 +470,15 @@ endfunction()
 # OpenCL GPU pack: cyxwiz-backend imports no OpenCL library.
 # CYXWIZ_HAS_OPENCL_DNN_PROVIDER says the build made the module (tests and
 # the absence reasons use it).
+# Every neural provider is asked for by default, on every platform: a
+# provider whose toolkit is present is built, one whose toolkit is missing
+# warns and is left out (the configure prints the provider table). So every
+# build, CI's included, compiles whatever it can and a platform-only build
+# error shows at once. Before, the modules were OFF unless the gpu-dev
+# presets (Windows and Linux only) turned them on, which hid a wrong header
+# and a wrong module file name on macOS for as long as the module existed.
 option(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER
-       "Build the optional OpenCL neural-network provider module" OFF)
+       "Build the optional OpenCL neural-network provider module (OpenCL SDK or, on macOS, the system framework)" ON)
 if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
     find_package(OpenCL QUIET)
     if(OpenCL_FOUND)
@@ -518,7 +520,7 @@ if(CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER)
     endif()
 else()
     cyxwiz_record_provider("OpenCL (cyxwiz.opencl-cell)" NOT_BUILT
-        "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+        "CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER was turned OFF (it is ON by default)")
 endif()
 
 # Optional oneAPI (SYCL) neural provider (tofix112 phase 5b, tenant #3):
@@ -528,7 +530,7 @@ endif()
 # building with the host compiler. OFF by default. The toolkit must be
 # the SYCL generation ArrayFire's afoneapi links (sycl8 = oneAPI 2025.x).
 option(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER
-       "Enable the optional oneAPI (SYCL) neural-network provider" OFF)
+       "Enable the optional oneAPI (SYCL) neural-network provider (needs the Intel DPC++ compiler)" ON)
 if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
     # The compiler root: this variable when it is set; when it is empty, the
     # environment's CMPLR_ROOT, then ONEAPI_ROOT/compiler/latest, read at every
@@ -617,7 +619,7 @@ if(CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER)
     endif()
 else()
     cyxwiz_record_provider("oneAPI (cyxwiz.oneapi-sycl-attention)" NOT_BUILT
-        "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+        "CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER was turned OFF (it is ON by default)")
 endif()
 
 if(CYXWIZ_ENABLE_CUDA)
@@ -634,7 +636,7 @@ if(CYXWIZ_ENABLE_CUDA)
     # needs the CUDA libraries. CYXWIZ_HAS_NVIDIA_DNN_PROVIDER says the
     # build made the module (tests use it).
     option(CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER
-           "Build the optional NVIDIA cuBLAS neural-network provider module" OFF)
+           "Build the optional NVIDIA cuBLAS neural-network provider module (needs the CUDA Toolkit)" ON)
     if(CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER)
         find_package(CUDAToolkit QUIET)
         if(CUDAToolkit_FOUND)
@@ -664,7 +666,7 @@ if(CYXWIZ_ENABLE_CUDA)
         endif()
     else()
         cyxwiz_record_provider("NVIDIA (cyxwiz.nvidia-cublas-cell)" NOT_BUILT
-            "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER is OFF; the gpu-dev preset turns it on")
+            "CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER was turned OFF (it is ON by default)")
     endif()
 
     # NCCL for distributed GPU training (optional).
@@ -711,19 +713,10 @@ if(CMAKE_DL_LIBS)
     target_link_libraries(cyxwiz-backend PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
-# Link libsndfile and FFTW3 if available (for audio processing)
+# Link libsndfile if available (for reading audio files)
 if(CYXWIZ_HAS_SNDFILE)
     target_link_libraries(cyxwiz-backend PRIVATE SndFile::sndfile)
     target_compile_definitions(cyxwiz-backend PRIVATE CYXWIZ_HAS_SNDFILE)
-endif()
-
-if(CYXWIZ_HAS_FFTW)
-    if(TARGET FFTW3::fftw3)
-        target_link_libraries(cyxwiz-backend PRIVATE FFTW3::fftw3)
-    else()
-        target_link_libraries(cyxwiz-backend PRIVATE fftw3)
-    endif()
-    target_compile_definitions(cyxwiz-backend PRIVATE CYXWIZ_HAS_FFTW)
 endif()
 
 # Link DuckDB if available
@@ -803,7 +796,7 @@ if(CYXWIZ_HAS_PYTHON AND pybind11_FOUND)
     # against the utilities fixture (D12): run with the Python
     # pycyxwiz is built for; the backend DLLs are in the runtime folder.
     if(Python3_EXECUTABLE)
-        foreach(_pycyxwiz_test python_modules python_nodes python_bundle python_text python_optimize python_model python_utilities python_system)
+        foreach(_pycyxwiz_test python_modules python_nodes python_losses python_terms python_bundle python_text python_optimize python_model python_utilities python_system)
             add_test(NAME pycyxwiz_${_pycyxwiz_test}
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/tests/test_${_pycyxwiz_test}.py
                         $<TARGET_FILE_DIR:pycyxwiz> ${CMAKE_BINARY_DIR}/bin/$<CONFIG>)

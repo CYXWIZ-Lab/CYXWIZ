@@ -1,9 +1,12 @@
 // The prepared-data caches' rule (TOFIX160 P7): files older than the age
 // go, then the oldest until the folder fits; a file in use stays; a day-old
 // temp file goes; only the covered extension counts; Clear spares in-use files.
+// cache/audio's two rules: the sets never push out the manifests, and the most
+// recently used set stays whatever its size.
 #include "../src/core/cache_prune.h"
 
 #include <chrono>
+#include <cwctype>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -79,10 +82,67 @@ int main() {
 
     // The project folders are listed with labels.
     const auto folders = PreparedDataCacheFolders(dir);
-    Check(folders.size() == 3, "temp, ingestion and streamed folders");
+    Check(folders.size() == 4, "temp, ingestion, streamed and audio folders");
+    Check(folders[3].folder.path == dir / "cache" / "audio" && folders[3].folder.extension.empty() &&
+              folders[3].rules.size() == 2,
+          "the audio folder: measured whole, pruned by two rules");
     Check(folders[1].folder.path == dir / "cache" / "ingestion", "the ingestion folder");
     Check(folders[2].folder.path == dir / "cache" / "materialized" / "streamed", "the streamed folder");
     Check(PreparedDataCacheFolders("").size() == 1, "without a project only the temp cache");
+
+    // cache/audio over the size: the manifest stays, the newest set stays,
+    // the older sets go.
+    const fs::path audio = dir / "cache" / "audio";
+    fs::create_directories(audio);
+    Make(audio / "recordings.cyxaudio", 10, 6);
+    Make(audio / "set1.arrow", 400, 5);
+    Make(audio / "set2.arrow", 400, 4);
+    Make(audio / "set3.arrow", 900, 3);
+    const NamedCacheFolder audio_cache = PreparedDataCacheFolders(dir)[3];
+    const auto pruned = PruneNamedCacheFolder(audio_cache, 1000, 30);
+    Check(fs::exists(audio / "recordings.cyxaudio"), "the manifest is never pushed out by the sets");
+    Check(!fs::exists(audio / "set1.arrow") && !fs::exists(audio / "set2.arrow") && fs::exists(audio / "set3.arrow") &&
+              pruned.removed == 2,
+          "the older sets go until the sets fit");
+    Make(audio / "set4.arrow", 2000, 0);
+    PruneNamedCacheFolder(audio_cache, 1000, 30);
+    Check(fs::exists(audio / "set4.arrow") && !fs::exists(audio / "set3.arrow") && fs::exists(audio / "recordings.cyxaudio"),
+          "the newest set stays though it alone is over the size");
+    // A set a run reads, itself over the size, and a newer one: neither goes,
+    // and the manifest stays.
+    Make(audio / "set5.arrow", 1500, 0);
+    std::error_code touched;  // set4 is gone when the rule above is broken: the checks below say so
+    fs::last_write_time(audio / "set4.arrow", fs::file_time_type::clock::now() - std::chrono::hours(2), touched);
+    HoldCacheFile(audio / "set4.arrow");
+    const auto held = PruneNamedCacheFolder(audio_cache, 1000, 30);
+    ReleaseCacheFile(audio / "set4.arrow");
+    Check(held.removed == 0 && held.in_use == 1 && fs::exists(audio / "set4.arrow") && fs::exists(audio / "set5.arrow") &&
+              fs::exists(audio / "recordings.cyxaudio"),
+          "a held set over the size removes nothing else, the manifest included");
+    Check(MeasureCacheFolder(audio_cache.folder).files == 3, "Storage measures every file of the folder");
+
+    // A held file is one file however its path is spelled, in a folder whose
+    // name is outside the Windows code page too.
+    const fs::path named = dir / fs::path(u8"\u97f3\u58f0") / "a.arrow";
+    fs::create_directories(named.parent_path());
+    Make(named, 10, 0);
+    HoldCacheFile(named);
+    Check(CacheFileHeld(named.parent_path() / "." / "a.arrow") &&
+              CacheFileHeld(named.parent_path() / ".." / named.parent_path().filename() / "a.arrow"),
+          "a held file is found by another spelling of its path");
+#ifdef _WIN32
+    {
+        auto upper = named.native();
+        for (auto& c : upper) c = static_cast<wchar_t>(std::towupper(c));
+        Check(CacheFileHeld(fs::path(upper)), "and in other case on Windows");
+    }
+#endif
+    CacheFolder unicode;
+    unicode.path = named.parent_path();
+    unicode.extension.clear();
+    Check(ClearCacheFolder(unicode).in_use == 1 && fs::exists(named), "Clear keeps it in a folder named outside ASCII");
+    ReleaseCacheFile(named.parent_path() / "." / "a.arrow");
+    Check(!CacheFileHeld(named), "released by another spelling");
 
     std::error_code ec;
     fs::remove_all(dir, ec);

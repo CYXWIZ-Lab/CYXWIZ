@@ -217,6 +217,12 @@ void TestHistory() {
 }
 
 void TestReleased() {
+    Check(PythonCollectionCount("0\n") == 0, "collection with no unreachable objects");
+    Check(PythonCollectionCount("96\r\n") == 96, "Windows collection line");
+    Check(PythonCollectionCount("12") == 12, "flushed count");
+    for (const auto* invalid : {"", "\n", "1.2", "8 collected", "-4", "12\n9", "9223372036854775808"}) {
+        Check(PythonCollectionCount(invalid) == kPythonFailed, "reject malformed collection count");
+    }
     Same(ReleasedText(true, 412 * kMB, 96),
          "Freed 412 MB of device memory the Engine was holding but not using. Python collected 96 objects.", "freed");
     Same(ReleasedText(true, 0, 0),

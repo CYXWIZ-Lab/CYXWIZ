@@ -12,10 +12,14 @@
 namespace cyxwiz {
 
 class ArrowDataset;
+struct LabelPolicy;
 
 struct SequenceArrowBatcherBuildResult {
-    std::unique_ptr<ISequenceBatcher> batcher;
+    std::unique_ptr<IBatcher> batcher;
     std::vector<std::string> id_to_label;
+    // The run's label policy (SequenceLabelPolicy): the batcher filled the
+    // padded targets with its ignore_index.
+    std::shared_ptr<const LabelPolicy> labels;
     std::string tokenizer_config_json;
     std::string tokenizer_vocabulary_artifact;
     std::string error_message;
@@ -50,6 +54,10 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
     const std::shared_ptr<ArrowDataset>& validation = nullptr,
     const std::shared_ptr<ArrowDataset>& test = nullptr);
 
+// The run's configuration finished from the build: the input length, the
+// output width (the tag or token vocabulary), the pad ids, the frozen token
+// vocabulary of a causal LM, the layers' vocabulary sizes, and the policy's
+// ignore_index as the sequence contract's (the saved model records it).
 void ApplySequenceBatcherBuildResultToTrainingConfig(
     const SequenceArrowBatcherBuildResult& build,
     TrainingConfiguration& config);

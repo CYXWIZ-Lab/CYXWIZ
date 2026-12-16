@@ -490,8 +490,8 @@ void TestFailedCheckLeavesTheRouteVerified() {
     CheckEq(p.state_text, "failed its check", "status word");
     CheckEq(p.text,
             "Attention gave a wrong result (largest difference 0.31, limit 0.0001). The provider is left out on "
-            "this device for every operation, and ArrayFire runs them instead, which is slower. Update the CUDA "
-            "pack, then Verify again.",
+            "this device for the failed operations only, and ArrayFire runs those; its other operations still run "
+            "on it. Update the CUDA pack, then Verify again.",
             "what failed, left out, ArrayFire runs, the fix");
     CheckEq(DetailOf(p.details, "Result"), "Failed at parity: left out on this device", "result detail");
     CheckEq(p.checks[2].result, "Failed: wrong result", "the check's row");

@@ -2,7 +2,7 @@
 
 #include "parquet_backed_dataset.h"
 #include "dataset_batcher.h"
-#include "label_vocabulary.h"  // for the shared Batch struct
+#include "label_policy.h"
 
 #include <cyxwiz/tensor.h>
 #include <array>
@@ -18,29 +18,35 @@ namespace cyxwiz {
 
 // Which split each row of a table on disk belongs to (0 train, 1 validation,
 // 2 test), one byte per row in file order (TOFIX154), by the in-memory
-// split's rules: unstratified, contiguous slices in file order
-// (ArrowDatasetBatcher); stratified, each class's CountsFor share
-// (split_partitioning.h) in file order, or drawn by `seed` when shuffled.
+// split's rule (split_partitioning.h): each class's share (one class when not
+// stratified), in file order or drawn by `seed` when the split shuffles.
 struct ParquetRowSplit {
     std::vector<uint8_t> bucket;        // per row, file order
     std::vector<int64_t> group_offset;  // first row of each row group
     std::array<size_t, 3> counts{};     // rows per split
 };
 
-// ratios: train, validation, test. With `shared_rule` (a Data Split) the
-// rows split by the shared rule (split_partitioning.h), in file order or a
-// seeded draw when shuffle, one class or, stratified, each class: two passes
-// over the column a row group at a time, one to count each class, one to give
-// each row a split from what its class still needs. Without it (no Data
-// Split) the batchers' two-way slices: Train is the first floor(rows * train)
-// rows, Validation the next floor(rows * validation) (every other row when its
-// ratio is 0), Test the rest. Null with `error` set when the column cannot be
-// read.
+// ratios: train, validation, test. The rows split by the shared rule
+// (split_partitioning.h), in file order or a seeded draw when `shuffle` (the
+// split's own Shuffle, not the Data Loader's), one class or, stratified, each
+// class: two passes over the column a row group at a time, one to count each
+// class, one to give each row a split from what its class still needs.
+// `quantile_bins`: a continuous target, stratified by its quantile bins
+// (split_partitioning.h QuantileBins; one more pass reads the bin edges), as
+// in memory. Null with `error` set when the column cannot be read.
 std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedDataset& dataset,
                                                             const std::string& stratify_column,
                                                             const std::array<double, 3>& ratios,
-                                                            bool shuffle, bool shared_rule, uint32_t seed,
-                                                            std::string& error);
+                                                            bool shuffle, uint32_t seed,
+                                                            std::string& error, bool quantile_bins = false);
+
+// The split of a file the pipeline run marked: each row's partition as its
+// "__partition__" column holds it (split_partitioning.h; the steps before the
+// Data Split learned from those Train rows), read once, a row group at a
+// time. Null with `error` set when the column cannot be read or holds
+// something other than 0, 1 or 2.
+std::shared_ptr<const ParquetRowSplit> ParquetRowSplitFromPartition(const ParquetBackedDataset& dataset,
+                                                                    std::string& error);
 
 /**
  * ParquetArrowBatcher - Training batcher for disk-backed Parquet datasets.
@@ -55,14 +61,13 @@ std::shared_ptr<const ParquetRowSplit> BuildParquetRowSplit(const ParquetBackedD
  *     class when stratified (TOFIX154).
  *   - Without one, row groups are partitioned between train and val splits
  *     by index (first train_split fraction -> train, remainder -> val).
- *   - Shuffling happens at two levels: the *order* of row groups is
- *     permuted at epoch start (Reset()), and when a row group is loaded
- *     its rows are also shuffled into a local order. This keeps memory
- *     access sequential within a loaded group while still giving good
- *     statistical shuffling across an epoch.
- *   - Only one row group is resident at a time. Loading the next one
- *     discards the previous; the OS page cache handles eviction behind
- *     the scenes via the memory-mapped Parquet file.
+ *   - Shuffling (TOFIX242 2.1d, TAB-05): each epoch orders the row groups
+ *     from its seed and keeps a window of them resident (ShuffleWindowParts:
+ *     a quarter of the data budget, at least 4). Every row of a batch is
+ *     drawn at random from all the rows left in the window, and a drained
+ *     group is replaced by the next in the epoch's order, so a file sorted by
+ *     class still gives mixed batches and every row is served once an epoch.
+ *     Without shuffle one group is resident and the rows come in file order.
  *
  * Output matches ArrowDatasetBatcher: float32 feature batches,
  * int-as-float labels (or one-hot if enabled). The per-cell type dispatch
@@ -75,7 +80,7 @@ public:
      * @param dataset         Parquet-backed dataset to iterate over.
      * @param label_column    Name of the label column in the dataset schema.
      * @param batch_size      Samples per batch.
-     * @param shuffle         Shuffle row group order + intra-group rows each epoch.
+     * @param shuffle         Draw each epoch's rows at random from a window of row groups.
      * @param train_split     Fraction (0..1) of row groups assigned to the train split.
      * @param is_training     True for train batcher, false for val batcher.
      *                        Determines which row group range this batcher iterates.
@@ -92,17 +97,14 @@ public:
                         BatcherPhase split_phase = BatcherPhase::Train,
                         float val_split = 0.0f,
                         uint32_t seed = 42,
-                        std::shared_ptr<const LabelVocabulary> label_vocabulary = nullptr);
-
-    // Keeps these columns out of the feature tensor (TOFIX129 D7a G1: the
-    // Data Input's ID, Group, Weight, Ignore ... roles), as ArrowDatasetBatcher does.
-    void ExcludeFeatureColumns(const std::vector<std::string>& names);
+                        std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
-    bool SetEpochShuffleSeed(uint64_t seed) override {
+    bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
+        Reset();
         return true;
     }
     bool IsEpochComplete() const override;
@@ -114,24 +116,19 @@ public:
     size_t SourceSampleCount() const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
 
-    // Preprocessing (IBatcher)
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
+    // The role transform, as ArrowDatasetBatcher takes it: the target form
+    // (a continuous target's ordered columns), the excluded columns and
+    // Normalize. Its label policy must be the one the batcher was made with.
+    void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return role_transform_ ? &*role_transform_ : nullptr; }
+    // The classes in label order, as ArrowDatasetBatcher names them.
+    std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool flatten) override { flatten_ = flatten; }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
-    void SetScalarLabelMode(bool enable) override { scalar_label_mode_ = enable; }
-    void SetClassIndexLabelMode(bool enable) override {
-        class_index_label_mode_ = enable;
-        if (enable) one_hot_ = false;
-    }
-    void SetRegressionMode(bool enable) { SetScalarLabelMode(enable); }
     // Serve only this batcher's split of `split` (its phase); recounts and
     // restarts the epoch.
     void SetRowSplit(std::shared_ptr<const ParquetRowSplit> split);
-    void SetRegressionTargetWidth(
-        size_t width, const std::string& target_base = {});
     // Class balancing of the train split (TOFIX157 A3), by the in-memory
     // batcher's rules: mode oversample, undersample or weighted_sampler;
     // target min, median, a number or (default) the largest class
@@ -175,11 +172,20 @@ private:
     std::vector<int> epoch_group_order_;
 
     // Current position within the epoch
-    size_t current_group_position_ = 0;  // index into epoch_group_order_
-    std::shared_ptr<arrow::Table> current_table_;
-    int64_t current_group_first_row_ = 0;      // the file row of the current table's row 0
-    std::vector<size_t> current_row_indices_;  // row order within the current table
-    size_t current_row_cursor_ = 0;            // next row to emit (index into current_row_indices_)
+    size_t current_group_position_ = 0;  // next group of epoch_group_order_ to load
+    // A row group in the shuffle window: its rows of this split, in a seeded
+    // order, and the next one to serve.
+    struct ResidentGroup {
+        std::shared_ptr<arrow::Table> table;
+        int64_t first_row = 0;     // the file row of the table's row 0
+        std::vector<size_t> rows;  // local rows, in serving order
+        size_t cursor = 0;
+        size_t Left() const { return rows.size() - cursor; }
+    };
+    std::vector<ResidentGroup> window_;
+    size_t window_rows_left_ = 0;
+    size_t window_groups_ = 1;  // groups kept resident (1 without shuffle)
+    bool window_logged_ = false;
 
     // Stats
     size_t num_samples_ = 0;    // total samples in this split
@@ -189,14 +195,18 @@ private:
     bool normalize_ = false;
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool one_hot_ = false;
-    size_t num_classes_ = 10;
+    // The role transform's target form (unset: no transform yet), one-hot
+    // width and target transform.
+    std::optional<TargetForm> target_form_;
+    size_t num_classes_ = 0;
+    std::vector<double> target_offsets_;
+    std::vector<double> target_scales_;
     bool flatten_ = true;
-    bool scalar_label_mode_ = false;
-    bool class_index_label_mode_ = false;
+    // The run's token padding on a Text Tokenizer's table (TOFIX242 2.5d).
+    TokenRowLengths token_lengths_;
 
     std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // see SetEpochShuffleSeed
+    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
 
     // Class balancing (SetClassBalancing). Per class: its rows in this
     // split, and this epoch's draw state.
@@ -210,7 +220,6 @@ private:
     std::string balance_mode_;
     std::string balance_target_;
     uint32_t balance_seed_ = 0;
-    uint32_t balance_epoch_ = 0;
     std::unordered_map<std::string, uint32_t> balance_ids_;  // label value -> class
     std::vector<BalanceClass> balance_classes_;
     std::mt19937_64 balance_rng_;
@@ -221,16 +230,25 @@ private:
                      const std::vector<int>& batch_labels, const std::vector<float>& batch_labels_float) const;
     bool CountBalanceClasses();        // false: fewer than two classes, or the labels cannot be read
     void StartBalancedEpoch();         // this epoch's draw; sets num_samples_
-    void BalanceCurrentGroupRows();    // repeats current_row_indices_ by the draw
+    void BalanceGroupRows(ResidentGroup& group);  // repeats the group's rows by the draw
 
     // Helpers
     void InitializeColumns();
+    // The continuous target's `width` ordered columns (the label,
+    // <label>_1 ...), none a feature; throws when one is missing.
+    void SetTargetColumns(size_t width);
+    void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
     void ShuffleEpochGroupOrder();
-    bool LoadNextRowGroup();  // returns false if no more groups
+    bool LoadNextRowGroup();  // adds the next group with rows to the window; false if none is left
+    void FillWindow();
+    void WarnSingleClassGroups() const;
     size_t CountPartitionRowsInGroup(int row_group_idx) const;
-    // Text class labels map through this (TOFIX145); nullptr for numeric labels.
-    std::shared_ptr<const LabelVocabulary> label_vocabulary_;
+    // The run's label policy (TOFIX242 2.4b): every label cell becomes its
+    // class through it (a text label too, which needs one). Null: a number
+    // label read as a whole class number.
+    std::shared_ptr<const LabelPolicy> label_policy_;
+    std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
 };
 
 } // namespace cyxwiz

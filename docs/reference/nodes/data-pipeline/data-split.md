@@ -45,9 +45,10 @@ Resolves train, validation, and held-out test partition policy.
 | Split | train_ratio | `train_ratio` | Number | `0.8` | `0-1` | The run | Training fraction. |
 | Split | val_ratio | `val_ratio` | Number | `0.1` | `0-1` | The run | Validation fraction. |
 | Split | test_ratio | `test_ratio` | Number | `0.1` | `0-1` | The run | Held-out test fraction. |
-| Split | stratified | `stratified` | On / off | `true` |   | The run | Preserve class proportions when labels allow it. |
+| Split | stratified | `stratified` | On / off | `true` |   | The run | Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. |
+| Split | shuffle | `shuffle` | On / off | `true` |   | The run | Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split. |
 | Split | seed | `seed` | Integer | `42` | `0-2147483647` | The run | Deterministic split seed. |
-| Split | label_column | `label_column` | Column of the incoming data | (empty) |   | The run | Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. |
+| Split | label_column | `label_column` | Column of the incoming data | (empty) |   | The run | Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -78,6 +79,9 @@ New nodes expose Dataset role inputs and one partition output. Older saved graph
 
 ## Tips
 
+- The Data Loader's Shuffle orders the batches; it does not change which rows are in each part.
+- A label is never guessed from a column's name: a graph with a loss needs a Label column here or on the Data Input.
+- Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows.
 - External Dev/Test sources are preserved by role resolution.
 - Do not build separate Val/Test model branches from legacy pins.
 
@@ -90,10 +94,19 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/cats_dogs_classifier_v2.cyxgraph`: Cats vs Dogs Image Classifier v2
 - `examples/cyxgraph/mnist_classifier.cyxgraph`: MNIST Digit Classifier
 - `examples/cyxgraph/Sentiment analysis/sentiment_analysis_tfidf_mlp_classifier.cyxgraph`: text_sentiment_tfidf_mlp
-- `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio Test 5 — MelSpectrogram + AudioAugmentation
-- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio Test 3 — MFCC node override
-- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio Test 4 — Raw Spectrogram node override
+- `examples/cyxgraph/audio/test_05_audio_augmentation.cyxgraph`: Audio features: Mel Spectrogram with Audio Augmentation
+- `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
+- `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
+- `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
+- `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
+- `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
+- `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger
 - `examples/cyxgraph/task50_gpt_generation_controls/causal_lm_decoder_generation_experiment.cyxgraph`: causal_language_generation
 - `examples/cyxgraph/task51_bert_encoder_contracts/bert_sequence_classifier_contract.cyxgraph`: Task 51 BERT Sequence Classifier Contract

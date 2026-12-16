@@ -33,6 +33,46 @@ struct SplitPartitionOptions {
     uint32_t seed = 42;
     bool stratified = false;
     std::string log_context = "SplitPartitioning";
+    // Stratified with a continuous target: by its quantile bins
+    // (QuantileBins), not by its values.
+    bool quantile_bins = false;
+};
+
+// Stratified with a continuous target (owner Q19, TOFIX242 2.4d): the rows
+// are grouped by quantile bins of the target, each bin split on its own, so
+// every part keeps the target's spread. The fixed rule, the same for a table
+// in memory, on disk and a sparse set: 10 bins of about equal rows (one per
+// 10 rows when there are fewer than 100 rows, at least one); the edges are
+// the target's quantiles over the training rows, read from every k-th row
+// (k = rows / 1,000,000 rounded up, so at most 1,000,000 values are sorted).
+// A value equal to an edge goes to the upper bin.
+class QuantileBins {
+public:
+    static constexpr size_t kMaxBins = 10;
+    static constexpr size_t kRowsPerBin = 10;
+    static constexpr size_t kMaxSampledRows = 1000000;
+
+    // Rows r with r % SampleStride(rows) == 0 give the edges.
+    static size_t SampleStride(size_t rows) {
+        return rows <= kMaxSampledRows ? 1 : (rows + kMaxSampledRows - 1) / kMaxSampledRows;
+    }
+    // The bins of `rows` rows from the sampled values (any order).
+    static QuantileBins FromSample(std::vector<double> sample, size_t rows) {
+        QuantileBins bins;
+        bins.count_ = std::clamp<size_t>(rows / kRowsPerBin, 1, kMaxBins);
+        std::sort(sample.begin(), sample.end());
+        for (size_t k = 1; k < bins.count_ && !sample.empty(); ++k)
+            bins.edges_.push_back(sample[k * sample.size() / bins.count_]);
+        return bins;
+    }
+    size_t Count() const { return count_; }
+    uint32_t BinOf(double value) const {
+        return static_cast<uint32_t>(std::upper_bound(edges_.begin(), edges_.end(), value) - edges_.begin());
+    }
+
+private:
+    size_t count_ = 1;
+    std::vector<double> edges_;
 };
 
 namespace split_partition_detail {
@@ -383,6 +423,38 @@ inline arrow::Result<std::vector<uint32_t>> ClassIdsOfColumn(const std::shared_p
     return ids;
 }
 
+// Each row's quantile bin of a continuous label column (QuantileBins). A
+// missing or NaN value is refused: it has no bin.
+inline arrow::Result<std::vector<uint32_t>> QuantileBinIdsOfColumn(const std::shared_ptr<arrow::Table>& table,
+                                                                  const std::string& label_column) {
+    if (label_column.empty()) return arrow::Status::Invalid("stratified split requires an explicit label column");
+    auto column = table->GetColumnByName(label_column);
+    if (!column) return arrow::Status::Invalid("stratified split label column '" + label_column + "' was not found");
+    if (!arrow::is_integer(column->type()->id()) && !arrow::is_floating(column->type()->id()))
+        return arrow::Status::Invalid("stratified split by quantile bins needs a number column; '" + label_column +
+                                      "' holds " + column->type()->ToString());
+    ARROW_ASSIGN_OR_RAISE(auto cast, arrow::compute::Cast(column, arrow::float64()));
+    const auto values = cast.chunked_array();
+    std::vector<double> all;
+    all.reserve(static_cast<size_t>(values->length()));
+    for (const auto& chunk : values->chunks()) {
+        const auto doubles = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+        for (int64_t i = 0; i < doubles->length(); ++i) {
+            if (doubles->IsNull(i) || std::isnan(doubles->Value(i)))
+                return arrow::Status::Invalid("stratified split requires labels that are numbers, not empty or NaN");
+            all.push_back(doubles->Value(i));
+        }
+    }
+    const size_t stride = QuantileBins::SampleStride(all.size());
+    std::vector<double> sample;
+    for (size_t row = 0; row < all.size(); row += stride) sample.push_back(all[row]);
+    const auto bins = QuantileBins::FromSample(std::move(sample), all.size());
+    std::vector<uint32_t> ids;
+    ids.reserve(all.size());
+    for (const double value : all) ids.push_back(bins.BinOf(value));
+    return ids;
+}
+
 inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     const std::shared_ptr<arrow::Table>& table,
     const SplitPartitionOptions& options) {
@@ -394,7 +466,9 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
 
     const size_t total = static_cast<size_t>(table->num_rows());
     std::vector<uint32_t> class_of_row;
-    if (options.stratified) {
+    if (options.stratified && options.quantile_bins) {
+        ARROW_ASSIGN_OR_RAISE(class_of_row, QuantileBinIdsOfColumn(table, options.label_column));
+    } else if (options.stratified) {
         ARROW_ASSIGN_OR_RAISE(class_of_row, ClassIdsOfColumn(table, options.label_column));
         if (class_of_row.size() != total) {
             return arrow::Status::Invalid(
@@ -406,7 +480,8 @@ inline arrow::Result<std::shared_ptr<arrow::Table>> AddSplitPartitionColumn(
     size_t counts[3] = {0, 0, 0};
     for (const int8_t partition : partitions) ++counts[static_cast<size_t>(partition)];
     spdlog::info("{}: {}split assigned {} train / {} val / {} test rows", options.log_context,
-                 options.stratified ? "stratified " : "", counts[0], counts[1], counts[2]);
+                 !options.stratified ? "" : options.quantile_bins ? "stratified (target quantile bins) " : "stratified ",
+                 counts[0], counts[1], counts[2]);
     return split_partition_detail::AppendPartitionColumn(table, partitions);
 }
 

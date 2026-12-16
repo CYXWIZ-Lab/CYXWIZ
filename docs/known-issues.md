@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-15
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -26,6 +26,25 @@ An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
 
 ## GPU runtimes
+
+### OpenCL on macOS (Intel GPU): the provider's fused small networks give wrong results
+
+- **Affects:** the OpenCL compute route on macOS with an Intel GPU (Apple's
+  OpenCL 1.2 runtime; seen on an Intel Iris Pro, driver dated 2022). CPU
+  training on the same Mac is not affected. Not seen on Windows or Linux.
+- **What happens:** Verify's check of the OpenCL provider's **RL networks
+  (fused MLP)** operation returns values that differ from ArrayFire's by
+  about the size of the values themselves (largest difference 1.03, limit
+  0.0001). The provider's other operations (attention, convolution,
+  recurrent layers, the joint Adam step, the PPO kernels) pass.
+- **Effect in CyxWiz:** none on results. Verify sees the failure and leaves
+  the provider out on that device for the fused small networks only; the RL
+  trainers' networks run on ArrayFire instead, which is slower. The
+  operations that passed still run on the provider. Preferences > Devices
+  shows the failed check under the route's **GPU provider** line.
+- **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
+  for training on this hardware. Apple no longer develops OpenCL.
+- **Workaround in CyxWiz:** the per-operation veto described above.
 
 ### ArrayFire oneAPI: indexed min and max along rows return wrong results
 
@@ -150,30 +169,6 @@ limits of a feature are described on the feature's page.
   CUDA or OpenCL, or the CPU route). See
   [Numerical accuracy](concepts/numerical-accuracy.md).
 
-## Training
-
-### A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL
-
-- **Affects:** the OpenCL route on NVIDIA GPUs, a dense graph with a
-  **BatchNorm** after **Flatten** (seen with the example
-  `call_center_sentiment.cyxgraph`) on a GeForce GTX 1050 Ti. The CPU route
-  trains the same graph to the end, with the same numbers epoch for epoch.
-- **What happens:** training stops at a validation pass with
-  "BatchNormModule::Forward failed on the ArrayFire device" and a `ptxas`
-  message "Kernel parameter size larger than 4352 bytes requires .target
-  sm_70 or higher". The longer the epochs, the sooner it stops: at epoch 5
-  with 82 batches per epoch, at epoch 15 with 12.
-- **Cause and status:** the BatchNorm kept its running mean and variance as
-  a calculation that grew with every training batch instead of as values, so
-  the GPU program built from it grew until the driver refused it. This
-  version keeps them as values (the same numbers); on the CPU route that
-  ended the slowdown it also caused, where each validation pass took longer
-  than the one before. Whether it also ends the stop on NVIDIA OpenCL is not
-  yet confirmed on that GPU.
-- **What to do:** until it is, train on the CPU route: in **File >
-  Preferences... > Devices**, select the circle in front of the CPU, then
-  **Use this device**.
-
 ## Text
 
 ### Right-to-left text is joined only in the dashboard and plots
@@ -232,8 +227,11 @@ limits of a feature are described on the feature's page.
     Conv1D, Average Pool 2D, Reshape) are left out of the model.
   - Keras: the **Output** node becomes an extra Dense layer of 10 units with
     softmax.
-  - TensorFlow, Keras and PyCyxWiz: the example training uses Adam and
-    cross-entropy whatever loss and optimizer nodes the graph has.
+  - TensorFlow, Keras and PyCyxWiz: the example training always uses Adam
+    and a cross-entropy on raw scores (TensorFlow and Keras with an input
+    shape of 784), whatever loss and optimizer nodes the graph has, so a
+    regression or BCE graph is exported with the wrong loss. Set the loss and
+    the optimizer by hand in the exported file, or export PyTorch.
   - PyTorch: in a graph with an extra Data Input (for example a separate
     validation or test set), the merges are written as a straight chain.
   - PyTorch: **Tensor Dot** and **Tensor Batch MatMul** are left out of the

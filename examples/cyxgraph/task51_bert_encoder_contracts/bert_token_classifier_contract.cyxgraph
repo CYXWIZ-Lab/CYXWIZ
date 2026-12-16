@@ -14,7 +14,7 @@
   ],
   "template": {
     "nodes": [
-      {"id": "tokens", "type": "DataInput", "name": "BERT Token IDs", "pos": [0, 260], "params": {"model_family": "bert_encoder", "bert_style": "true", "shape": "[$max_sequence_length]", "input_kind": "token_ids", "token_column": "token_ids", "label_column": "tag_ids", "create_attention_mask": "true", "max_sequence_length": "$max_sequence_length"}},
+      {"id": "tokens", "type": "DataInput", "name": "BERT Token IDs", "pos": [0, 260], "params": {"model_family": "bert_encoder", "bert_style": "true", "shape": "[$max_sequence_length]", "input_kind": "token_ids", "token_column": "token_ids", "label_column": "tag_ids", "attention_mask": "true", "max_sequence_length": "$max_sequence_length"}},
       {"id": "data_split", "type": "DataSplit", "name": "Train/Val/Test Split", "pos": [240, 260], "params": {"train_ratio": "0.8", "val_ratio": "0.1", "test_ratio": "0.1", "seed": "42", "stratified": "true"}},
       {"id": "data_loader", "type": "DataLoader", "name": "Data Loader", "pos": [480, 260], "params": {"batch_size": "32", "epochs": "10", "shuffle": "true", "drop_last": "false"}},
       {"id": "embed", "type": "Embedding", "name": "Token Embedding", "pos": [720, 260], "params": {"num_embeddings": "$vocab_size", "vocab_size": "$vocab_size", "embedding_dim": "$d_model", "padding_idx": "0"}},

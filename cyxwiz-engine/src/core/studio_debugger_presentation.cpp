@@ -311,7 +311,27 @@ bool IsTrainingTraceLive(const TrainingTraceSummary& trace, bool training_active
     const std::string status = Lower(trace.status);
     return status != "completed" && status != "complete" && status != "cancelled" &&
            status != "canceled" && status != "failed" && status != "stopped" &&
-           status != "crashed" && status != "error";
+           status != "crashed" && status != "error" && status != "early_stopped";
+}
+
+bool UpdateStudioDebuggerTrainingTrace(
+    StudioDebuggerSnapshot& snapshot, const std::string& current_run_id,
+    const TrainingTraceSummary& trace, bool training_active) {
+    if ((!snapshot.run_id.empty() && snapshot.run_id != current_run_id) ||
+        !trace.available || trace.run_id.empty()) {
+        return false;
+    }
+    const bool live = IsTrainingTraceLive(trace, training_active);
+    const bool same_training_run = snapshot.training_trace.available &&
+        snapshot.training_trace.run_id == trace.run_id;
+    if (!live && !same_training_run) return false;
+
+    const bool explicitly_selected = snapshot.mode == StudioDebuggerRunMode::RuntimeTrace ||
+        (snapshot.execution.correlated && snapshot.execution.training_run_id == trace.run_id);
+    snapshot.training_trace = trace;
+    snapshot.training_trace_historical = !live;
+    snapshot.execution = MakeDebugRunExecutionSummary(trace, explicitly_selected);
+    return true;
 }
 
 DebuggerTone TraceStatusTone(const std::string& raw) {

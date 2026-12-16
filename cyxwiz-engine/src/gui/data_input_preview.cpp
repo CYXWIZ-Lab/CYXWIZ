@@ -1,6 +1,7 @@
 #include "data_input_preview.h"
 #include "data_input_capabilities.h"
 #include "../core/data_input_parameters.h"
+#include "../core/data_preview_labels.h"
 #include "../core/project_data_path.h"
 #include "../core/data_input_formats.h"
 #include "../core/csv_ingestion_options.h"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <utility>
 
 namespace gui::data_input {
 
@@ -133,14 +135,15 @@ PreviewTable LoadDelimitedPreview(
         }
 
         if (line_count == 0 && has_header) {
-            table.columns = cells;
+            table.columns = std::move(cells);
         } else {
-            table.rows.push_back(cells);
             if (!has_header && line_count == 0) {
+                table.columns.reserve(cells.size());
                 for (std::size_t i = 0; i < cells.size(); ++i) {
                     table.columns.push_back("Column" + std::to_string(i + 1));
                 }
             }
+            table.rows.push_back(std::move(cells));
         }
         ++line_count;
     }
@@ -153,43 +156,42 @@ LabelDistribution ComputeLabelDistribution(
     const std::vector<std::vector<std::string>>& rows,
     const std::string& label_column) {
     LabelDistribution distribution;
-    if (label_column.empty() || columns.empty() || rows.empty()) {
+    if (label_column.empty() || columns.empty()) {
         return distribution;
     }
 
+    distribution.column = label_column;
     int label_idx = -1;
     for (int i = 0; i < static_cast<int>(columns.size()); ++i) {
         if (columns[i] == label_column) {
+            if (label_idx >= 0) {
+                distribution.error = "Label column is ambiguous. Give each column a unique name.";
+                return distribution;
+            }
             label_idx = i;
-            break;
         }
     }
     if (label_idx < 0) {
+        distribution.error = "Label column is missing";
         return distribution;
     }
 
     std::map<std::string, std::size_t> counts;
+    std::size_t empty_count = 0;
     for (const auto& row : rows) {
         if (label_idx >= static_cast<int>(row.size())) {
             continue;
         }
-        std::string value = row[label_idx];
+        const auto& value = row[label_idx];
         if (value.empty()) {
-            value = "(empty)";
+            ++empty_count;
+        } else {
+            ++counts[value];
         }
-        counts[value]++;
         distribution.total++;
     }
 
-    distribution.values.assign(counts.begin(), counts.end());
-    std::sort(distribution.values.begin(), distribution.values.end(),
-              [](const auto& a, const auto& b) {
-                  if (a.second != b.second) {
-                      return a.second > b.second;
-                  }
-                  return a.first < b.first;
-              });
-    distribution.column = label_column;
+    distribution.values = cyxwiz::SortedPreviewLabelCounts(std::move(counts), empty_count, "(empty)");
     return distribution;
 }
 

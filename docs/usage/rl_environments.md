@@ -10,6 +10,11 @@ Training a policy from the graph: see [Training a policy](rl_training.md)
 (Environment, Policy Head, Value Head and PPO nodes). This page covers the
 environments themselves and how to use them from Python.
 
+A plugin can also offer an environment whose task is put together in the
+graph, from Observations, Rewards, Ends, Start and Actions nodes: see
+[Build a task from nodes](rl_task_nodes.md). Plugin authors: `ITaskProvider`
+in the plugin API reference.
+
 ## Built in: CartPole-v1
 
 The Engine itself offers Gymnasium's classic-control **CartPole-v1**, with no
@@ -78,6 +83,15 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
 - `rl.VectorEnv` resets an ended copy in the same step (Gymnasium's
   same-step autoreset): its last observation is in `info["final_obs"]`,
   marked in `info["_final_obs"]`.
+- A step says where the reward came from: `info["reward_terms"]` has each
+  named part of it (a number for `Env`, one per copy for `VectorEnv`). When an
+  ending of the task ended the episode, `info["ended_by"]` is its name; for
+  `VectorEnv` a name for each copy, marked in `info["_ended_by"]`.
+- `env.environment_info` describes the environment with its settings:
+  `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
+  each size and unit) beside the sizes and the settings.
+- Terms written in Python for a task are the Engine's: this module runs the
+  plugin's own.
 - A plugin permission the Engine would ask you about is refused in this
   process, which cannot ask.
 
@@ -145,8 +159,9 @@ Name a site your model has (turn on **Labels > sites** in the MuJoCo Viewport
 to see them) and a target it can reach. Every actuator needs a `ctrlrange`: one
 without gets the range 0 to 0 and never moves. This runs in Python, outside the Engine's
 own learners: no RL Training Dashboard, viewport playback or `.cyxmodel`
-policy. Tasks built from nodes, for the Engine's learners and any model, are
-planned.
+policy. For the Engine's learners, a plugin that offers an environment which
+takes its task from the graph lets you build the task from nodes: see
+[Build a task from nodes](rl_task_nodes.md).
 
 ## Checks
 

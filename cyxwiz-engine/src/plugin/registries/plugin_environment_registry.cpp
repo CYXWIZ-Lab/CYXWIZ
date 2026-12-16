@@ -1,10 +1,13 @@
 #include "plugin_environment_registry.h"
 
 #include "../../core/extension_node_contract.h"
+#include "../../core/rl/engine_terms.h"
 #include "../builtin/classic_control_environments.h"
 #include "../security/safe_execute.h"
 
 #include <spdlog/spdlog.h>
+
+#include <cmath>
 
 namespace cyxwiz::plugin {
 
@@ -41,12 +44,33 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
         copy.unit = std::string(setting.unit.c_str());
         out.settings.push_back(std::move(copy));
     }
+    for (const auto& term : in.reward_terms)
+        out.reward_terms.push_back({std::string(term.name.c_str()), std::string(term.note.c_str())});
+    for (const auto& ending : in.endings) out.endings.push_back(std::string(ending.c_str()));
+    out.task_setting = std::string(in.task_setting.c_str());
+    for (const auto& q : in.quantities)
+        out.quantities.push_back({std::string(q.name.c_str()), std::string(q.label.c_str()), std::string(q.group.c_str()),
+                                  std::string(q.description.c_str()), q.size, std::string(q.unit.c_str())});
+    out.restarts_copies = in.restarts_copies;
     return out;
 }
 
-// What makes an environment usable at all; empty when it is.
-std::string InfoProblem(const PluginEnvironmentInfo& info) {
+// What makes an environment usable at all; empty when it is. `listed`: as the plugin lists it, where
+// an environment whose task comes from the graph has no task yet, and so no sizes.
+std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
     if (info.id.empty()) return "it has no id";
+    for (const auto& term : info.reward_terms)
+        if (term.name.empty()) return "a reward term has no name";
+    for (const auto& ending : info.endings)
+        if (ending.empty()) return "an ending has no name";
+    for (size_t i = 0; i < info.quantities.size(); ++i) {
+        const auto& q = info.quantities[i];
+        if (q.name.empty()) return "a quantity has no name";
+        if (q.size < 1) return "the quantity '" + q.name + "' has no numbers (its size must be 1 or more)";
+        for (size_t j = 0; j < i; ++j)
+            if (info.quantities[j].name == q.name) return "two quantities are named '" + q.name + "'";
+    }
+    if (listed && !info.task_setting.empty()) return {};
     if (info.observation_size <= 0) return "it observes nothing";
     if (info.discrete_actions) {
         if (info.action_size != 1 || info.action_count < 2) return "a discrete action space needs one action of 2 or more choices";
@@ -59,7 +83,44 @@ std::string InfoProblem(const PluginEnvironmentInfo& info) {
     return {};
 }
 
+// The plugin's settings, and the Engine's own one taken out of them
+std::map<std::string, std::string> PluginSettings(std::map<std::string, std::string> settings, std::string& engine_terms) {
+    engine_terms.clear();
+    if (auto own = settings.extract(rl::kEngineTermsSetting); !own.empty()) engine_terms = std::move(own.mapped());
+    return settings;
+}
+
 }  // namespace
+
+std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, const float* rewards,
+                                   const uint8_t* terminated, const float* terms, const int32_t* ended_by) {
+    for (int i = 0; i < copies; ++i) {
+        const std::string copy = "copy " + std::to_string(i);
+        if (reward_terms > 0 && terms) {
+            // The terms are floats: what their sum may be off by grows with their sizes, not with the reward's
+            double sum = 0.0, sizes = 0.0;
+            for (int t = 0; t < reward_terms; ++t) {
+                const double term = terms[static_cast<size_t>(i) * static_cast<size_t>(reward_terms) + static_cast<size_t>(t)];
+                sum += term;
+                sizes += std::abs(term);
+            }
+            const double reward = rewards[i];
+            if (!(std::abs(sum - reward) <= 1e-3 + 1e-5 * (std::abs(reward) + sizes)))
+                return copy + "'s reward terms add up to " + std::to_string(sum) + ", its reward is " +
+                       std::to_string(reward);
+        }
+        if (endings > 0 && ended_by) {
+            const int32_t by = ended_by[i];
+            if (by < -1 || by >= endings)
+                return copy + " was ended by number " + std::to_string(by) + ", but the environment names " +
+                       std::to_string(endings) + (endings == 1 ? " ending" : " endings");
+            if (by >= 0 && !terminated[i]) return copy + " names an ending but did not terminate";
+        }
+    }
+    return {};
+}
+
+EnvironmentBatch::EnvironmentBatch() = default;
 
 EnvironmentBatch::~EnvironmentBatch() {
     if (!batch_) return;
@@ -69,6 +130,14 @@ EnvironmentBatch::~EnvironmentBatch() {
 }
 
 bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& error) {
+    if (!terms_) return ResetPlugin(seed, observations, error);
+    return terms_->RunReset(
+        observations, [this, seed](float* plugin_out, std::string& why) { return ResetPlugin(seed, plugin_out, why); },
+        [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        error);
+}
+
+bool EnvironmentBatch::ResetPlugin(uint64_t seed, float* observations, std::string& error) {
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "ResetEnvironments",
@@ -77,11 +146,57 @@ bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& er
         error = "The plugin " + plugin_id_ + " failed to reset " + info_.name + ": " + result.error_message;
         return false;
     }
-    if (!ok) error = std::string(batch_->LastError().c_str());
+    if (ok) started_ = true;
+    else error = std::string(batch_->LastError().c_str());
     return ok;
 }
 
 bool EnvironmentBatch::Step(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {
+    if (!terms_) return StepPlugin(actions, out, error);
+    return terms_->RunStep(
+        actions, out,
+        [this, actions](const PluginEnvironmentStepBuffers& plugin_out, std::string& why) {
+            return StepPlugin(actions, plugin_out, why);
+        },
+        [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        [this](const uint8_t* which, float* observations, std::string& why) {
+            return RestartPlugin(which, observations, why);
+        },
+        error);
+}
+
+bool EnvironmentBatch::RestartCopies(const uint8_t* which, float* observations, std::string& error) {
+    if (terms_) {
+        error = "The Python terms of " + info_.name + " end its copies' episodes in Step.";
+        return false;
+    }
+    return RestartPlugin(which, observations, error);
+}
+
+bool EnvironmentBatch::RestartPlugin(const uint8_t* which, float* observations, std::string& error) {
+    if (!started_) {
+        error = "Reset the environments before a copy is started again.";
+        return false;
+    }
+    bool ok = false;
+    auto* batch = batch_;
+    const auto result = security::SafeExecute(plugin_id_, "RestartEnvironmentCopies", [&ok, batch, which, observations]() {
+        ok = batch->RestartCopies(which, observations);
+    });
+    if (!result.success) {
+        error = "The plugin " + plugin_id_ + " failed to restart copies of " + info_.name + ": " + result.error_message;
+        return false;
+    }
+    if (!ok) {
+        const std::string why(batch_->LastError().c_str());
+        error = why.empty() ? "The plugin " + plugin_id_ + " did not start the ended copies of " + info_.name +
+                                  " again."
+                            : why;
+    }
+    return ok;
+}
+
+bool EnvironmentBatch::StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "StepEnvironments",
@@ -113,7 +228,9 @@ std::vector<PluginEnvironmentStat> EnvironmentBatch::Stats() const {
         for (const auto& s : batch->Stats())
             stats.push_back({std::string(s.label.c_str()), std::string(s.value.c_str()), std::string(s.note.c_str())});
     });
-    if (!result.success) return {};
+    if (!result.success) stats.clear();
+    if (terms_)
+        if (auto cost = terms_->Cost(); !cost.label.empty()) stats.push_back(std::move(cost));
     return stats;
 }
 
@@ -135,6 +252,94 @@ bool EnvironmentBatch::ShowCopyAsGhost(int copy, const std::string& name, std::s
     return shown;
 }
 
+bool EnvironmentBatch::SelectQuantities(const std::vector<std::string>& names, std::string& error) {
+    if (quantities_selected_) {
+        error = "The quantities of these " + info_.name + " copies are already selected.";
+        return false;
+    }
+    if (started_) {
+        error = "Select the quantities before the environments are reset the first time.";
+        return false;
+    }
+    std::vector<int> sizes;
+    int64_t width = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const PluginEnvironmentQuantity* listed = nullptr;
+        for (const auto& q : info_.quantities)
+            if (q.name == names[i]) listed = &q;
+        if (!listed) {
+            error = info_.name + " has no quantity named '" + names[i] + "'.";
+            return false;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            if (names[j] != names[i]) continue;
+            error = "The quantity '" + names[i] + "' is asked for twice.";
+            return false;
+        }
+        sizes.push_back(listed->size);
+        width += listed->size;
+        if (width > kMaxQuantityNumbers) {
+            error = "The quantities asked of " + info_.name + " have more than " + std::to_string(kMaxQuantityNumbers) +
+                    " numbers per copy.";
+            return false;
+        }
+    }
+    if (!names.empty()) {
+        bool ok = false;
+        int made = -1;
+        auto* batch = batch_;
+        const auto result = security::SafeExecute(plugin_id_, "SelectEnvironmentQuantities", [&ok, &made, batch, &names]() {
+            ok = batch->SelectQuantities(names);
+            if (ok) made = batch->QuantityWidth();
+        });
+        if (!result.success) {
+            error = "The plugin " + plugin_id_ + " failed to select the quantities of " + info_.name + ": " +
+                    result.error_message;
+            return false;
+        }
+        if (!ok) {
+            const std::string why(batch_->LastError().c_str());
+            error = why.empty() ? "The plugin " + plugin_id_ + " lists quantities for " + info_.name +
+                                      " but does not give them (it does not implement SelectQuantities)."
+                                : why;
+            return false;
+        }
+        // ReadQuantities writes this many numbers per copy into buffers sized from the description
+        if (made != width) {
+            error = "The plugin " + plugin_id_ + " made a selection of " + std::to_string(made) + " numbers per copy of " +
+                    info_.name + ", but the quantities it describes have " + std::to_string(width) +
+                    ". The plugin is at fault.";
+            return false;
+        }
+    }
+    quantity_sizes_ = std::move(sizes);
+    quantity_width_ = static_cast<int>(width);
+    quantities_selected_ = true;
+    return true;
+}
+
+bool EnvironmentBatch::ReadQuantities(float* values, float* final_values, std::string& error) {
+    if (quantity_width_ == 0) return true;
+    if (!started_) {
+        error = "Reset the environments before their quantities are read.";
+        return false;
+    }
+    bool ok = false;
+    auto* batch = batch_;
+    const auto result = security::SafeExecute(plugin_id_, "ReadEnvironmentQuantities", [&ok, batch, values, final_values]() {
+        ok = batch->ReadQuantities(values, final_values);
+    });
+    if (!result.success) {
+        error = "The plugin " + plugin_id_ + " failed to read the quantities of " + info_.name + ": " + result.error_message;
+        return false;
+    }
+    if (!ok) {
+        const std::string why(batch_->LastError().c_str());
+        error = why.empty() ? "The plugin " + plugin_id_ + " did not give the quantities of " + info_.name + "." : why;
+    }
+    return ok;
+}
+
 PluginEnvironmentRegistry::PluginEnvironmentRegistry() {
     auto& builtin = ClassicControlEnvironments();
     for (const auto& info : builtin.GetEnvironments()) Register(kBuiltinEnvironmentProviderId, info, &builtin, nullptr);
@@ -150,11 +355,14 @@ void PluginEnvironmentRegistry::Register(const std::string& plugin_id, const Plu
     if (!provider) return;
     Registered entry;
     entry.environment.info = CopyInfo(info);
-    if (const std::string problem = InfoProblem(entry.environment.info); !problem.empty()) {
+    if (const std::string problem = InfoProblem(entry.environment.info, true); !problem.empty()) {
         spdlog::warn("PluginEnvironmentRegistry: {} environment '{}' not added: {}", plugin_id,
                      entry.environment.info.id, problem);
         return;
     }
+    // The listing is copied often (the Environment node's picker, every frame) and needs none of the
+    // quantities, which can be hundreds: Describe gives them
+    entry.environment.info.quantities.clear();
     entry.environment.plugin_id = plugin_id;
     entry.environment.key = MakeExtensionTypeId(plugin_id, entry.environment.info.id);
     entry.provider = provider;
@@ -193,6 +401,14 @@ bool PluginEnvironmentRegistry::Find(const std::string& key, Environment& out) c
 
 bool PluginEnvironmentRegistry::Describe(const std::string& key, const std::map<std::string, std::string>& settings,
                                          Environment& out, std::string& error) const {
+    std::string engine_terms;
+    if (!DescribePlugin(key, PluginSettings(settings, engine_terms), out, error)) return false;
+    std::vector<rl::EngineTerm> terms;
+    return rl::ReadEngineTerms(engine_terms, terms, error) && rl::EngineTermRun::Describe(terms, out.info, error);
+}
+
+bool PluginEnvironmentRegistry::DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings,
+                                               Environment& out, std::string& error) const {
     IEnvironmentProvider* provider = nullptr;
     std::shared_ptr<void> lease;
     {
@@ -222,7 +438,7 @@ bool PluginEnvironmentRegistry::Describe(const std::string& key, const std::map<
         return false;
     }
     described = CopyInfo(described);
-    if (const std::string problem = InfoProblem(described); !problem.empty() || described.id != id) {
+    if (const std::string problem = InfoProblem(described, false); !problem.empty() || described.id != id) {
         error = "The plugin " + out.plugin_id + " described " + out.info.name + " wrongly: " +
                 (problem.empty() ? std::string("another id") : problem);
         return false;
@@ -237,16 +453,18 @@ size_t PluginEnvironmentRegistry::GetCount() const {
 }
 
 std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::string& key,
-                                                                    const std::map<std::string, std::string>& settings,
+                                                                    const std::map<std::string, std::string>& all_settings,
                                                                     int count, std::string& error) {
     if (count < 1) {
         error = "Ask for at least one copy of the environment.";
         return nullptr;
     }
     std::unique_ptr<EnvironmentBatch> batch(new EnvironmentBatch());
+    std::string engine_terms;
+    const auto settings = PluginSettings(all_settings, engine_terms);
     // What these settings make of it: the batch is checked against this
     Environment described;
-    if (!Describe(key, settings, described, error)) return nullptr;
+    if (!DescribePlugin(key, settings, described, error)) return nullptr;
     IEnvironmentProvider* provider = nullptr;
     {
         std::lock_guard lock(mutex_);
@@ -279,18 +497,39 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
         return nullptr;
     }
     batch->batch_ = created.batch;  // released by the handle from here on
-    int made[3] = {0, 0, 0};
+    int made[5] = {0, 0, 0, 0, 0};
     auto* made_batch = created.batch;
     const auto sizes = security::SafeExecute(batch->plugin_id_, "DescribeEnvironments", [&made, made_batch]() {
         made[0] = made_batch->Count();
         made[1] = made_batch->ObservationSize();
         made[2] = made_batch->ActionSize();
+        made[3] = made_batch->RewardTermCount();
+        made[4] = made_batch->EndingCount();
     });
     if (!sizes.success || made[0] != count || made[1] != batch->info_.observation_size ||
         made[2] != batch->info_.action_size) {
         error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name +
                 " copies that do not match the environment it describes (count, observation or action size).";
         return nullptr;
+    }
+    // A Step writes this many reward terms per copy into a buffer sized from the description
+    if (made[3] != static_cast<int>(batch->info_.reward_terms.size()) ||
+        made[4] != static_cast<int>(batch->info_.endings.size())) {
+        error = "The plugin " + batch->plugin_id_ + " made " + batch->info_.name + " copies that write " +
+                std::to_string(made[3]) + " reward terms and " + std::to_string(made[4]) +
+                " endings, but it describes " + std::to_string(batch->info_.reward_terms.size()) + " and " +
+                std::to_string(batch->info_.endings.size()) + ". Try again; if it stays, the plugin is at fault.";
+        return nullptr;
+    }
+    std::vector<rl::EngineTerm> terms;
+    if (!rl::ReadEngineTerms(engine_terms, terms, error)) return nullptr;
+    if (!terms.empty()) {
+        const PluginEnvironmentInfo plugins = batch->info_;
+        if (!rl::EngineTermRun::Describe(terms, batch->info_, error)) return nullptr;
+        batch->terms_ = rl::EngineTermRun::Create(std::move(terms), batch->info_, plugins, count, error);
+        if (!batch->terms_) return nullptr;
+        const auto& quantities = batch->terms_->Quantities();
+        if (!quantities.empty() && !batch->SelectQuantities(quantities, error)) return nullptr;
     }
     return batch;
 }

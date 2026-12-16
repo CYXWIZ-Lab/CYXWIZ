@@ -6,6 +6,7 @@
 #include "../src/gui/data_input_capabilities.h"
 #include "../src/gui/data_input_preview.h"
 #include "../src/gui/data_preview_page_cache.h"
+#include "../src/gui/data_preview_table_renderer.h"
 
 #include <arrow/api.h>
 
@@ -194,6 +195,16 @@ void TestPreviewSourceContract() {
 
 int main() {
     TestPreviewSourceContract();
+    const std::vector<std::string> headers = {"", "duplicate", "duplicate"};
+    const std::vector<cyxwiz::DataPreviewColumn> descriptors = {{"id"}, {"an unusually long column name"}};
+    const gui::DataPreviewColumnNames plain(headers), detailed(descriptors);
+    Check(plain.size() == 3 && plain[0].empty() && &plain[2] == &headers[2],
+          "borrow Data Input headers without collapsing duplicates or copying strings");
+    Check(plain.schema().empty() && detailed.schema().data() == descriptors.data(),
+          "retain the original HDF5 sample statistics without creating any for plain headers");
+    Check(detailed.size() == 2 && &detailed[1] == &descriptors[1].name,
+          "borrow full schema names in their original order");
+
     gui::data_input::PreviewPageCache page_cache(2, 2);
     page_cache.PutPage(0, {{"r0"}, {"r1"}});
     page_cache.PutPage(2, {{"r2"}, {"r3"}});
@@ -343,6 +354,23 @@ int main() {
     Check(labels.total == 2 && labels.values.size() == 2 &&
           labels.values[0].first == "negative" && labels.values[1].first == "positive",
           "sentiment distribution must count labels, not sentence fragments");
+    const auto sample_labels = gui::data_input::ComputeLabelDistribution(
+        {"status"}, {{""}, {"(empty)"}, {"(empty) (2)"}, {""}}, "status");
+    Check(sample_labels.error.empty() && sample_labels.total == 4 &&
+          sample_labels.values == std::vector<std::pair<std::string, size_t>>(
+              {{"(empty) (3)", 2}, {"(empty)", 1}, {"(empty) (2)", 1}}),
+          "empty cells must stay separate from literal labels even when the first suffix is taken");
+    const auto duplicate_label = gui::data_input::ComputeLabelDistribution(
+        {"status", "status"}, {{"positive", "negative"}}, "status");
+    Check(duplicate_label.column == "status" && duplicate_label.total == 0 &&
+          duplicate_label.values.empty() && duplicate_label.error.find("ambiguous") != std::string::npos,
+          "duplicate headers must not silently summarize the first label column");
+    const auto headerless = gui::data_input::LoadDelimitedPreview(
+        quoted_csv_path.string(), false, ',', 1, 1, 1);
+    Check(headerless.error.empty() &&
+          headerless.columns == std::vector<std::string>({"Column1", "Column2", "Column3"}) &&
+          headerless.rows.size() == 1 && headerless.rows.front() == quoted.rows.front(),
+          "first headerless record must provide both generated column names and the first data row");
     const auto bounded = gui::data_input::LoadDelimitedPreview(
         quoted_csv_path.string(), true, ',', 1, 0, 2);
     Check(bounded.rows.size() == 1, "preview must honor its logical-record limit");
@@ -405,6 +433,37 @@ int main() {
               page.schema[1].sampled_nulls == 1,
           "preview schema should report page-local null counts");
 
+    // Hold the original object alive to prove the cache compares registrations,
+    // not just lifetime, row counts or schema. The replacement has the same headers.
+    {
+        gui::data_input::PreviewPageCache cached(2, 2);
+        auto first = registry.GetArrowDataset(request.dataset_name);
+        const auto source = [&] {
+            return cyxwiz::DataPreviewService::RegisteredSource(registry, request.dataset_name);
+        };
+        Check(cached.CheckSource(source(), 1, &page.source), "accept the active Arrow page");
+        cached.PutPage(0, {{"old"}});
+        Check(!cached.NeedsSourceCheck(1) && cached.NeedsSourceCheck(2),
+              "an idle catalog change requests a registration check");
+        Check(cached.CheckSource(source(), 2) && cached.FindRow(0) != nullptr,
+              "a catalog refresh for the same owner keeps cached rows");
+        auto replacement = registry.RegisterArrowTable(table, request.dataset_name);
+        Check(replacement && first != replacement, "replace table without changing schema or row count");
+        auto fresh = cyxwiz::DataPreviewService::PreviewRegisteredTabular(registry, request);
+        Check(fresh.ok && !cached.CheckSource(source(), 2, &fresh.source) && cached.RowCount() == 0,
+              "a fresh page cannot mix with cached old rows before the catalog pump");
+        Check(!cached.CheckSource(source(), 2, &page.source),
+              "reject a late old page even when the preview is empty");
+        Check(cached.CheckSource(source(), 3, &fresh.source), "accept replacement after invalidation");
+        cached.PutPage(0, {{"fresh"}});
+        first.reset();
+        Check(page.source.expired(), "finished pages do not retain old Arrow datasets");
+        registry.UnregisterTabularDataset(request.dataset_name);
+        Check(!cached.CheckSource(source(), 4) && cached.PageCount() == 0,
+              "removal retires cached rows while another reader holds the table");
+        registry.RegisterArrowTable(table, request.dataset_name);
+    }
+
     cyxwiz::DataPreviewRequest cancelled_request;
     cancelled_request.dataset_name = "preview_arrow";
     cancelled_request.row_limit = 2;
@@ -456,6 +515,7 @@ int main() {
     auto parquet_page = cyxwiz::DataPreviewService::PreviewRegisteredTabular(
         registry, parquet_request);
     Check(parquet_page.ok, parquet_page.reason);
+    Check(parquet_page.source.lock() == parquet_dataset, "Parquet page reports its actual registration");
     Check(parquet_page.backend == "Parquet", "Parquet page should report backend");
     Check(parquet_page.rows_returned == 2,
           "Parquet preview should cap at available rows");
@@ -505,6 +565,42 @@ int main() {
     Check(cancelled_labels.status == cyxwiz::DataPreviewStatus::Cancelled,
           "cancelled text summary must not be published as complete");
     registry.UnregisterTabularDataset("generic_text_preview");
+
+    arrow::StringBuilder nullable_labels;
+    Check(nullable_labels.AppendNull().ok() && nullable_labels.Append("<null>").ok() &&
+          nullable_labels.Append("").ok() && nullable_labels.AppendNull().ok(),
+          "append null, literal null marker and empty string labels");
+    std::shared_ptr<arrow::Array> nullable_classes;
+    Check(nullable_labels.Finish(&nullable_classes).ok(), "finish nullable labels");
+    auto nullable_table = arrow::Table::Make(
+        arrow::schema({arrow::field("category", arrow::utf8())}), {nullable_classes});
+    Check(registry.RegisterArrowTable(nullable_table, "nullable_labels") != nullptr,
+          "register nullable label fixture");
+    cyxwiz::DataPreviewRequest nullable_request;
+    nullable_request.dataset_name = "nullable_labels";
+    nullable_request.row_limit = 1;
+    nullable_request.summarize_label_column = "category";
+    const auto nullable_page = cyxwiz::DataPreviewService::PreviewRegisteredTabular(registry, nullable_request);
+    Check(nullable_page.ok && nullable_page.label_summary_complete &&
+          nullable_page.label_counts == std::vector<std::pair<std::string, size_t>>(
+              {{"<null> (2)", 2}, {"", 1}, {"<null>", 1}}),
+          "full label summary must distinguish nulls, literal null markers and empty strings");
+    registry.UnregisterTabularDataset("nullable_labels");
+
+    Check(nullable_labels.AppendNull().ok(), "append null at class budget boundary");
+    for (int label = 0; label < 1000; ++label) {
+        Check(nullable_labels.Append(std::to_string(label)).ok(), "append unique label");
+    }
+    Check(nullable_labels.Finish(&nullable_classes).ok(), "finish over-budget labels");
+    auto large_table = arrow::Table::Make(nullable_table->schema(), {nullable_classes});
+    Check(registry.RegisterArrowTable(large_table, "large_labels") != nullptr,
+          "register over-budget label fixture");
+    nullable_request.dataset_name = "large_labels";
+    const auto large_page = cyxwiz::DataPreviewService::PreviewRegisteredTabular(registry, nullable_request);
+    Check(large_page.ok && !large_page.label_summary_complete && large_page.label_counts.empty() &&
+          large_page.label_summary_error.find("1000 classes") != std::string::npos,
+          "null labels count toward the class budget without blocking the row preview");
+    registry.UnregisterTabularDataset("large_labels");
 
     cyxwiz::DataPreviewRequest unknown_request;
     unknown_request.dataset_name = "not_registered";

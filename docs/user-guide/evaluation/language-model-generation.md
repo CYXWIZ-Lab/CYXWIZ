@@ -33,7 +33,7 @@ With no model loaded, the panel offers three sources. The same three are in
 | Source | What it loads |
 | --- | --- |
 | **This session's model** | The model trained in this session, or the one opened with **Train > Test > Load Checkpoint for Testing...**. Off while training runs. Loading it, and a reply, wait while a test, **Model > Explain** or Feature Importance runs on it. |
-| **A training checkpoint** | A saved run of a graph in the project. Pick the **graph** it was trained from and a **run** (newest first, with its weights, epoch, validation loss and date). **Choose a folder...** lists the runs of another checkpoint folder. The dialog opens on the newest graph with a saved run. |
+| **A training checkpoint** | A saved run of a graph in the project. Pick the **graph** it was trained from and a **run** (newest first, with its weights, epoch, validation loss and date): each run lists its best checkpoint and its newest resume checkpoint. **Choose a folder...** lists the runs of another checkpoint folder. The dialog opens on the newest graph with a saved run. |
 | **A model package (.cyxmodel)** | An exported model. It carries its tokenizer. |
 
 A checkpoint is built from its graph: the model from the graph's layers
@@ -138,6 +138,18 @@ model are not saved; use **Export (JSONL)**.
 
 Under **Details**, **Raw token IDs** generates from token IDs you type and
 shows what they decode to: a way to check a tokenizer or the model itself.
+
+## Generating token IDs in C++
+
+For a sequential model, use `GenerateTokenIdsWithConfig` when you need
+the token IDs alone. During greedy or sampled decoding, an `on_step`
+callback can inspect the current candidates. Copy any details you need
+after the callback returns. Use `GenerateTokenIdsWithReport` to keep
+the full step history, including candidate probabilities.
+
+Cancelling before the model reads the prompt clears the reusable KV
+cache. The next call processes the full prompt, even if the cancelled
+request shared a prefix with the preceding turn.
 
 ## Related
 

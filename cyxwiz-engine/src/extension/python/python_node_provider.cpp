@@ -1,7 +1,9 @@
 #include "python_node_provider.h"
 
 #include "python_node_factory.h"
+#include "python_task_terms.h"
 #include "../../core/extension_node_registry.h"
+#include "../../core/rl_graph_task.h"
 
 #include <cyxwiz/losses/loss_base.h>
 #include <cyxwiz/sequential.h>
@@ -54,6 +56,17 @@ void AppendFileStamp(std::ostringstream& out, const fs::path& path) {
 
 bool PythonNodeProvider::UsesApprovedNode(const std::vector<gui::MLNode>& nodes) const {
     for (const auto& node : nodes) {
+        if (gui::TaskNodeGroup(node.type) >= 0) {
+            std::vector<rl::TaskTerm> terms;
+            std::string error;
+            const auto text = node.parameters.find(rl_graph::kTaskTermsParam);
+            if (text == node.parameters.end() || !rl::ReadTaskTerms(text->second, terms, error)) continue;
+            for (const auto& term : terms) {
+                rl::EngineTermKind kind;
+                if (rl::EngineTermRegistry::Instance().Find(term.kind, kind) && kind.approved) return true;
+            }
+            continue;
+        }
         if (node.type != gui::NodeType::PluginCustom) continue;
         std::string provider_id;
         std::string type_name;
@@ -105,6 +118,11 @@ void PythonNodeProvider::Rescan() {
 }
 
 void PythonNodeProvider::Clear() {
+    ClearNodes();
+    rl::EngineTermRegistry::Instance().Set({}, nullptr);
+}
+
+void PythonNodeProvider::ClearNodes() {
     auto& registry = ExtensionNodeRegistry::Instance();
     for (const auto& id : registered_providers_) registry.RemoveByProvider(id);
     registered_providers_.clear();
@@ -113,9 +131,10 @@ void PythonNodeProvider::Clear() {
 }
 
 void PythonNodeProvider::Register() {
-    Clear();
+    ClearNodes();
     auto& registry = ExtensionNodeRegistry::Instance();
     std::set<std::string> seen_ids;
+    std::vector<rl::EngineTermKind> terms;
     for (const auto& folder : FindPythonBundles(roots_)) {
         PythonBundleState state;
         std::string error;
@@ -161,11 +180,19 @@ void PythonNodeProvider::Register() {
                 issues_.push_back({folder, error});
             }
         }
+        const auto approved = approvals_.All();
+        const bool changed = !state.approved && std::any_of(approved.begin(), approved.end(), [&state](const auto& a) {
+            return a.bundle_id == state.bundle.id;
+        });
+        for (const auto& term : state.bundle.terms)
+            terms.push_back(PythonTermKind(state.bundle, term, state.approved, changed));
         if (registered > 0) registered_providers_.insert(state.bundle.id);
-        spdlog::info("Python node bundle {} ({}): {} node(s), {}", state.bundle.id, folder.string(), registered,
-                     state.approved ? "approved" : "not approved yet");
+        spdlog::info("Python node bundle {} ({}): {} node(s), {} task term(s), {}", state.bundle.id, folder.string(),
+                     registered, state.bundle.terms.size(), state.approved ? "approved" : "not approved yet");
         bundles_.push_back(std::move(state));
     }
+    // In one go: a run that starts meanwhile finds the old list or the new one
+    rl::EngineTermRegistry::Instance().Set(std::move(terms), &MakePythonTerms);
 }
 
 }  // namespace cyxwiz

@@ -21,6 +21,12 @@ defaults checked against PyTorch and SB3; see
   replay buffer, with one Q network and no Policy Head; it explores by
   choosing at random a share of the time. See [DQN](#dqn).
 
+With observation normalization enabled, DQN, SAC and TD3 store raw
+observations in replay. The learner uses the latest statistics for both
+observations in each transition. All gradient steps after one environment
+step share those statistics on the device. The next update uses fresh
+statistics.
+
 ## The graph
 
 ```
@@ -40,6 +46,12 @@ graph (choose the hidden width and the activation when you insert it).
 | **Policy Head** | Ends the policy layers. Adds the output layer sized from the environment: one logit per choice (categorical) for discrete actions, one mean per action (Gaussian, with one learned log standard deviation per action, **Log std at start**) for continuous ones. Properties shows what it adds. Do not put a Softmax before it. |
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
 | **PPO** | The training settings (below). **Tuned for <environment>** loads tuned values for CartPole-v1, InvertedPendulum-v5 and HalfCheetah-v5 (RL Zoo's, or the Engine's tested ones; hover for the source). |
+
+The Environment node also has five task pins (Observations, Rewards, Ends,
+Start, Actions). They are for an environment that takes its task from the
+graph, which a plugin can offer: the task is then five nodes of terms wired
+into those pins. See [Build a task from nodes](rl_task_nodes.md). Every other
+environment has its own task and ignores the pins.
 
 The networks start as SB3's do: orthogonal weights with gain sqrt 2, the
 policy's output layer 0.01, the value's 1, biases zero.
@@ -252,7 +264,8 @@ Before its first step a run plans where each of its parts computes (its
 placement plan, as a model graph's run has one) and compares the plan with
 the path expected on the device. **Run details > Expected path** on the RL
 Training Dashboard shows the result in one line, and follows the run: what
-was expected, what was planned and what ran. See
+was expected, what was planned and what ran (or, when the run moved off
+the device you chose, why it moved and what to do). See
 [The expected compute path and Strict + path](../concepts/expected-compute-path.md).
 
 The policy also decides what happens when a GPU provider's kernel fails
@@ -290,9 +303,11 @@ calls must also be at most 5,000,000 rows x weights, where the provider was
 measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
 and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
 [Sizes a provider leaves to ArrayFire](../concepts/gpu-providers.md#sizes-a-provider-leaves-to-arrayfire)).
-On CUDA each network's calls must be at most 20,000,000 rows x weights
-(the rows times the inputs x units of its layers); up to there the fused
-kernels were measured at least as fast as ArrayFire over a whole update.
+On CUDA each network's calls must be at most the size the fused kernels
+are faster for on your GPU (the rows times the inputs x units of its
+layers). Verify measures it; until it has, the figure is 20,000,000, where
+on a GTX 1050 Ti the fused kernels were measured at least as fast as
+ArrayFire over a whole update.
 Standard SAC and TD3 sizes (256-wide networks at a batch of 256, about
 18,700,000) stay fused; TD3's 400-300 networks at a batch of 256 (33,152,000
 for each critic) run on ArrayFire by design, where an update took 3.8-4.0 ms in
@@ -358,7 +373,8 @@ and **Save policy...** after it; **More** has **Export updates (CSV)...**
 KL, clip fraction, explained variance, action spread and speed; it asks where
 to save and says where it saved; a SAC, TD3 or DQN run's reports have its
 gradient steps, critic and actor loss, mean Q, entropy weight or exploration
-rate and replay buffer instead) and **Clear all...**, which asks first: the
+rate and replay buffer instead; an environment that names its reward terms
+adds a column per term, `reward_<name>`) and **Clear all...**, which asks first: the
 run's Play and Save buttons go with it, so save the policy before.
 
 **Cards.**
@@ -383,8 +399,19 @@ run's Play and Save buttons go with it, so save the policy before.
   how it falls), **Mean Q** of the chosen actions and the replay buffer.
 - An environment's own figures (a curriculum's Difficulty) on a row of their own.
 
+**Where the return comes from.** For an environment that names the parts of
+its reward (a plugin's choice; the built-in CartPole names none), a card under
+the tiles lists each reward term: its name, the environment's note beside it,
+a bar, its part of an episode's return and its share among the parts. Gains
+grow to the right of the zero line and costs to its left. The parts are means
+over the same last 100 episodes as the mean return, so the row under them,
+**Mean return**, is their sum; reward that no term names appears as a row
+called *other*. **How episodes ended** gives the share of those episodes cut
+at the step limit (*time limit*) and the share each of the environment's own
+endings stopped. The card appears once the first episode has finished.
+
 **Charts.** **Episodes** and **Policy diagnostics**, side by side when the
-window is wide. Every update is drawn; each chart has Fit, Log Y, Legend,
+window is wide, and **Reward terms** for an environment that names them. Every update is drawn; each chart has Fit, Log Y, Legend,
 Export and its own window. The mouse wheel scrolls the dashboard; **Ctrl +
 wheel** zooms a chart (in a chart's own window the wheel zooms).
 - **Episodes**: mean return and episode length by environment step. The
@@ -397,8 +424,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   `generate_td3_sb3_curves.py`: InvertedPendulum at the defaults and
   HalfCheetah at its tuned settings; DQN's `dqn_sb3_curves.json` from
   `generate_dqn_sb3_curves.py`: CartPole at its tuned settings with Q layers
-  of 256 and 256). With other settings, other layer widths or other copies
-  there is no reference: a curve of other settings would mislead. The
+  of 256 and 256). The dashboard hides the reference when settings, layer
+  widths or copy counts differ. For DQN on CartPole, keep the planned run
+  at 50,000 steps to match the recording. At 16% exploration, epsilon reaches
+  4% after 8,000 steps. Doubling the run moves that point to 16,000 steps. The
   chart's "exact · all N values" counts the run's own updates.
 - **Policy diagnostics**: the learner's main loss first (PPO's policy loss,
   SAC's and TD3's critic loss, DQN's loss), then policy loss, value loss,
@@ -406,6 +435,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   (continuous actions). SAC: critic loss, actor loss, entropy weight and
   mean Q. TD3: critic loss, actor loss and mean Q. DQN: loss, exploration
   rate and mean Q.
+- **Reward terms**: **Return by term**, one line per reward term by
+  environment step in the card's colours, beside the mean return they add up
+  to. A term that falls while the return rises shows what the policy trades
+  away.
 
 A script can report to the same window with `pycyxwiz.rl_update_metric`
 (see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads
@@ -577,7 +610,10 @@ return over the second half of the run, as described above.
   humanoids, ...) load and run in the [MuJoCo Viewport](mujoco_viewport.md),
   but have no task: nothing says what the policy observes, what earns reward
   and when an episode ends.
-- Building a task from the MuJoCo Plant, Observation Filter and Reward
-  Function nodes, or writing one in Python, for these learners. Meanwhile you
+- Building a task for the Simulation (MuJoCo) add-on's models from nodes
+  (the add-on does not offer an environment that takes its task from the
+  graph; see [Build a task from nodes](rl_task_nodes.md) for plugins that
+  do), from the MuJoCo Plant, Observation Filter and Reward Function nodes,
+  or writing one in Python, for these learners. Meanwhile you
   can train such a model from a script: see
   [Your own task in Python](rl_environments.md#your-own-task-in-python).

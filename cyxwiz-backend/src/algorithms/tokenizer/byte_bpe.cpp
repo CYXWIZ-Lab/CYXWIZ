@@ -57,8 +57,61 @@ std::vector<int> InitialIds(std::string_view text, const Vocabulary& vocab, BPEI
     return ids;
 }
 
+bool IsKnownPolicy(ByteBPEPiecePolicy policy) {
+    return policy == ByteBPEPiecePolicy::WhitespaceV1 || policy == ByteBPEPiecePolicy::LeadingSpaceV2 ||
+           policy == ByteBPEPiecePolicy::CodeV3;
+}
+
+// CodeV3's character classes, by the first byte of a unit: a byte of a
+// multi-byte UTF-8 sequence counts as a letter, so words in any script hold.
+enum class PieceClass { Space, Letter, Digit, Punct };
+PieceClass ClassOf(unsigned char c) {
+    if (IsSpace(c)) return PieceClass::Space;
+    if (c >= 0x80 || c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return PieceClass::Letter;
+    if (c >= '0' && c <= '9') return PieceClass::Digit;
+    return PieceClass::Punct;
+}
+
+// CodeV3: GPT-2's pre-tokenization, in bytes. Whitespace: the run is one
+// piece, except that its last byte, when it is a space and a word follows,
+// opens the word's piece (" def"). Otherwise: an optional single space, then
+// a run of one class (letters, digits or punctuation), up to 256 bytes.
+template<class Visitor>
+void VisitCodePieces(const std::string& text, BPEInitialUnit unit, Visitor visit) {
+    const size_t size = text.size();
+    for (size_t start = 0; start < size;) {
+        size_t end = start;
+        if (IsSpace(static_cast<unsigned char>(text[start]))) {
+            while (end < size && IsSpace(static_cast<unsigned char>(text[end]))) ++end;
+            const bool word_follows = end < size;
+            if (word_follows && text[end - 1] == ' ') --end;  // that space joins the word
+            if (end > start) {
+                visit(std::string_view(text).substr(start, end - start));
+                start = end;
+                continue;
+            }
+        }
+        // A word piece: optional leading space, then one class
+        end = start;
+        if (text[end] == ' ') ++end;
+        const PieceClass cls = ClassOf(static_cast<unsigned char>(text[end]));
+        end += UnitSize(text, end, unit);
+        while (end < size && ClassOf(static_cast<unsigned char>(text[end])) == cls) {
+            const auto next = UnitSize(text, end, unit);
+            if (end - start + next > 256) break;
+            end += next;
+        }
+        visit(std::string_view(text).substr(start, end - start));
+        start = end;
+    }
+}
+
 template<class Visitor>
 void VisitPieces(const std::string& text, ByteBPEPiecePolicy policy, BPEInitialUnit unit, Visitor visit) {
+    if (policy == ByteBPEPiecePolicy::CodeV3) {
+        VisitCodePieces(text, unit, visit);
+        return;
+    }
     for (size_t start = 0; start < text.size();) {
         size_t end = start + UnitSize(text, start, unit);
         const bool leading_space = policy == ByteBPEPiecePolicy::LeadingSpaceV2 &&
@@ -108,8 +161,7 @@ bool Vocabulary::SetBPE(const std::vector<std::string>& words,
     if (words.size() < 4 || alphabet_size > words.size() - 4 ||
         words.size() > static_cast<size_t>(std::numeric_limits<int>::max()) ||
         merges.size() > static_cast<size_t>(std::numeric_limits<int>::max())) return false;
-    if (policy != ByteBPEPiecePolicy::WhitespaceV1 &&
-        policy != ByteBPEPiecePolicy::LeadingSpaceV2) return false;
+    if (!IsKnownPolicy(policy)) return false;
     Vocabulary candidate;
     for (int i = 0; i < 4; ++i) {
         if (words[i] != candidate.idx_to_word_[i]) return false;
@@ -152,8 +204,7 @@ bool Vocabulary::SetBPE(const std::vector<std::string>& words,
 }
 
 void Tokenizer::SetBPEFitPiecePolicy(ByteBPEPiecePolicy policy) {
-    if (type_ != TokenizerType::ByteBPE ||
-        (policy != ByteBPEPiecePolicy::WhitespaceV1 && policy != ByteBPEPiecePolicy::LeadingSpaceV2))
+    if (type_ != TokenizerType::ByteBPE || !IsKnownPolicy(policy))
         throw std::invalid_argument("ByteBPE fit piece policy requires ByteBPE and a supported policy");
     bpe_fit_piece_policy_ = policy;
 }

@@ -65,8 +65,14 @@ bool PCAOperator::Configure(
 
     auto p = params.find("n_components");
     if (p != params.end() && !p->second.empty()) {
-        try { n_components_ = std::stoi(p->second); }
-        catch (...) {
+        size_t parsed = 0;
+        try {
+            n_components_ = std::stoi(p->second, &parsed);
+        } catch (const std::exception&) {
+            error = std::string("PCA: 'n_components' is not a valid integer: ") + p->second;
+            return false;
+        }
+        if (p->second.find_first_not_of(" \t\r\n\f\v", parsed) != std::string::npos) {
             error = std::string("PCA: 'n_components' is not a valid integer: ") + p->second;
             return false;
         }
@@ -177,7 +183,7 @@ PCAOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
     const uint64_t estimated_input_matrix_bytes = preflight_estimate.estimated_peak_bytes;
     const uint64_t estimated_output_matrix_bytes =
         EstimateDenseMaterializationMemory(static_cast<uint64_t>(n_samples),
-                                           static_cast<uint64_t>(n_components_ + (label_col_.empty() ? 0 : 1)),
+                                           planned_components + (label_col_.empty() ? 0ULL : 1ULL),
                                            static_cast<uint64_t>(sizeof(float)))
             .estimated_peak_bytes;
     const std::map<std::string, std::string> settings = {
@@ -196,7 +202,8 @@ PCAOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
         fit_rows = state.fit_rows;
     } else {
         // Fitted on the Train rows (all rows when the run marks none), as the scalers are.
-        const NumberColumns train = TrainColumns(input, fit);
+        const auto subset = TrainSubset(input, fit);
+        const auto& train = subset ? *subset : fit;
         if (static_cast<int64_t>(train.rows.size()) < std::max(2, n_components_))
             return arrow::Status::Invalid("PCA: Train rows with every feature (" + std::to_string(train.rows.size()) +
                                           ") < n_components (" + std::to_string(n_components_) + ")");
@@ -238,15 +245,17 @@ PCAOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
     std::vector<double> projected;
     std::string error;
     if (!ApplyLinearMap(map, fit, projected, error)) return arrow::Status::ExecutionError("PCA: " + error);
+    // A missing label or colliding output name can still fail the projection.
+    // Publish fitted values only after the requested table exists.
+    report_progress("Building Arrow columns", "Writing the PCA columns", 0.85, 0, static_cast<uint64_t>(n_samples),
+                    estimated_output_matrix_bytes);
+    ARROW_ASSIGN_OR_RAISE(auto out_table, LinearMapTable(input, map, fit, projected, keep_columns_, label_col_, "PCA"));
     if (!options_.IsTransformOnly() && options_.save_state) {
         std::string state_error;
         if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, GetName(), fit_rows, input->schema(), settings),
                                           options_.state_overwrite, state_error))
             return arrow::Status::IOError("PCA: failed to save the fitted values: " + state_error);
     }
-    report_progress("Building Arrow columns", "Writing the PCA columns", 0.85, 0, static_cast<uint64_t>(n_samples),
-                    estimated_output_matrix_bytes);
-    ARROW_ASSIGN_OR_RAISE(auto out_table, LinearMapTable(input, map, fit, projected, keep_columns_, label_col_, "PCA"));
     report_progress("Complete", "PCA materialization complete", 1.0, static_cast<uint64_t>(n_samples),
                     static_cast<uint64_t>(n_samples), estimated_output_matrix_bytes);
     return out_table;

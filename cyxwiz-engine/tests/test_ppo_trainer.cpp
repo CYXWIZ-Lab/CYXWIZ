@@ -387,17 +387,18 @@ void CheckSizeLimitPlans() {
     const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
     const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
     const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
-    rl::SetFusedNetworkLimitForTesting(1140000);
+    SetFusedWorkLimitForTesting(FusedWorkConsumer::RlNetworks, 1140000);
     const auto outcome = Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
     const rl_device::NetworkForecast forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
     const ExecutionPlacementPlan plan = BuildRLExecutionPlacementPlan(graph, context);
-    rl::ResetFusedNetworkLimitForTesting();
+    ResetFusedWorkLimitsForTesting();
     Check(outcome.ok && outcome.updates.size() == 2, "a run above the size limit trains: " + outcome.error);
     if (outcome.updates.empty()) return;
     const auto& last = outcome.updates.back();
     std::printf("size limit 1,140,000: %s\n", last.compute_path.c_str());
-    const std::string words = "policy network: 1,146,880 rows x weights per call, above the limit of 1,140,000 under "
-                              "which the fused small-network kernels are faster than ArrayFire";
+    const std::string words = "policy network: 1,146,880 rows x weights per call. The fused small-network kernels are "
+                              "faster up to 1,140,000 rows x weights (a reference figure from a GTX 1050 Ti; Verify "
+                              "measures your GPU)";
     Check(outcome.updates.front().compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0 &&
               last.compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0,
           "from the first update on, the networks are on ArrayFire in the limit's words: " + last.compute_path);
@@ -562,6 +563,90 @@ void CheckNonFiniteGradientStops() {
     Check(optimizers_same, "the optimizers' moments stay as they were after update 2");
 }
 
+// An environment that names its reward terms and endings. Every step pays 1 as "alive" and
+// -0.25 x the copy's index as "cost". Copy 0 falls after 3 steps; the others are cut at 5.
+rl::TrainingEnvironment NamedTermsEnvironment(int copies) {
+    auto steps = std::make_shared<std::vector<int>>(static_cast<size_t>(copies), 0);
+    rl::TrainingEnvironment env;
+    env.info.id = "NamedTerms";
+    env.info.name = "Named terms";
+    env.info.observation_size = 1;
+    env.info.discrete_actions = true;
+    env.info.action_size = 1;
+    env.info.action_count = 2;
+    env.info.max_episode_steps = 5;
+    env.info.reward_terms = {{"alive", "every step"}, {"cost", ""}};
+    env.info.endings = {"fell", "never"};
+    env.count = copies;
+    env.reset = [steps](uint64_t, float* obs, std::string&) {
+        for (size_t i = 0; i < steps->size(); ++i) {
+            (*steps)[i] = 0;
+            obs[i] = 0.0f;
+        }
+        return true;
+    };
+    env.step = [steps](const float*, const cyxwiz::plugin::PluginEnvironmentStepBuffers& out, std::string&) {
+        for (size_t i = 0; i < steps->size(); ++i) {
+            int& step = (*steps)[i];
+            ++step;
+            const float cost = -0.25f * static_cast<float>(i);
+            out.rewards[i] = 1.0f + cost;
+            if (out.reward_terms) {
+                out.reward_terms[2 * i] = 1.0f;
+                out.reward_terms[2 * i + 1] = cost;
+            }
+            const bool fell = i == 0 && step == 3;
+            const bool cut = !fell && step == 5;
+            out.terminated[i] = fell ? 1 : 0;
+            out.truncated[i] = cut ? 1 : 0;
+            if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
+            if (fell || cut) {
+                out.final_observations[i] = 0.1f * static_cast<float>(step);
+                step = 0;
+            }
+            out.observations[i] = 0.1f * static_cast<float>(step);
+        }
+        return true;
+    };
+    return env;
+}
+
+// Where the return comes from: the trainer sums an environment's named reward terms per episode over the
+// same last episodes as the mean return, and counts how they ended
+void CheckRewardTerms() {
+    rl::PpoConfig config;
+    config.total_timesteps = 60;  // one rollout of 15 steps on 4 copies
+    config.n_steps = 15;
+    config.batch_size = 60;
+    config.n_epochs = 1;
+    config.seed = 3;
+    SeedCurrentArrayFireRandomEngine(3);
+    rl::PpoTrainer trainer(NamedTermsEnvironment(4), Mlp(1, 2, 0.01f), Mlp(1, 1, 1.0f), config);
+    std::vector<rl::PpoUpdateMetrics> updates;
+    std::string error;
+    const bool ok = trainer.Train([&](const rl::PpoUpdateMetrics& m) { updates.push_back(m); }, error);
+    Check(ok && updates.size() == 1, "PPO runs one update on the environment with named terms: " + error);
+    if (updates.empty()) return;
+    const auto& m = updates.back();
+    // In 15 steps copy 0 ends 5 episodes of 3 steps, each other copy 3 episodes of 5 steps: 14 episodes
+    const double alive = (5.0 * 3.0 + 9.0 * 5.0) / 14.0, cost = 3.0 * 5.0 * (-0.25 - 0.5 - 0.75) / 14.0;
+    Check(m.episodes == 14 && m.reward_terms.size() == 2 && m.reward_terms[0].name == "alive" &&
+              m.reward_terms[0].note == "every step" && m.reward_terms[1].name == "cost" && std::abs(m.reward_terms[0].per_episode - alive) < 1e-5 &&
+              std::abs(m.reward_terms[1].per_episode - cost) < 1e-5,
+          "an update carries each reward term's part of an episode: alive " +
+              (m.reward_terms.size() == 2 ? std::to_string(m.reward_terms[0].per_episode) + ", cost " +
+                                                std::to_string(m.reward_terms[1].per_episode)
+                                          : std::string("(missing)")));
+    Check(m.reward_terms.size() == 2 &&
+              std::abs(m.reward_terms[0].per_episode + m.reward_terms[1].per_episode - m.mean_episode_return) < 1e-4f,
+          "the parts add up to the mean return");
+    Check(m.endings.size() == 3 && m.endings[0].name == rl::kEndingTimeLimit &&
+              std::abs(m.endings[0].share - 9.0f / 14.0f) < 1e-6f && m.endings[1].name == "fell" &&
+              std::abs(m.endings[1].share - 5.0f / 14.0f) < 1e-6f && m.endings[2].name == "never" &&
+              m.endings[2].share == 0.0f,
+          "an update says how the last episodes ended");
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -613,6 +698,7 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     g_expected = cyxwiz::test::ReadExpectedComputePath();
     CheckRefusals();
+    CheckRewardTerms();
     CheckNonFiniteGradientStops();
     CheckCartPole();
     CheckFallbackMidRun();
