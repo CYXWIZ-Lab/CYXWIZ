@@ -156,6 +156,13 @@ void TestGenerationPreviewPresentation() {
     const auto reports=LoadGenerationPreviewReports(directory,&skipped);
     Require(reports.size()==1&&skipped.size()==1&&skipped[0].find("older Engine")!=std::string::npos,
             "older reports are skipped and named");
+    std::ofstream(directory/"bad_schema.json")<<R"({"schema":"2","samples":[]})";
+    std::ofstream(directory/"bad_samples.json")<<R"({"schema":2,"samples":{}})";
+    std::ofstream(directory/"cancelled.json")<<R"({"schema":2,"cancelled":true,"samples":[]})";
+    skipped.clear();
+    const auto mixed=LoadGenerationPreviewReports(directory,&skipped);
+    Require(mixed.size()==2&&skipped.size()==3&&mixed.front().cancelled&&mixed.front().samples.empty(),
+            "bad schema and samples are skipped alongside a valid cancelled pass");
     const auto& loaded=reports[0];
     Require(loaded.samples[0].repeated_phrase=="a burden to your mouth"&&
             loaded.samples[0].check_result==GenerationPreviewCheckResult::Failed&&loaded.samples[1].new_tokens==114,
@@ -231,8 +238,30 @@ void TestGenerationPreviewPresentation() {
     const auto before=GenerationPreviewFolderStamp(run_folder);
     std::ofstream(run_folder/"baseline.json")<<report.dump();
     Require(GenerationPreviewFolderStamp(run_folder)!=before,"stamp changes with a new report");
+    const auto older=run_folder/"baseline.json";
+    const auto latest=run_folder/"epoch_4.json";
+    const auto now=std::filesystem::last_write_time(latest);
+    std::filesystem::last_write_time(older,now-std::chrono::hours(2));
+    const auto two=GenerationPreviewFolderStamp(run_folder);
+    report["run_id"]="train-2";
+    std::ofstream(older)<<report.dump();
+    std::filesystem::last_write_time(older,now-std::chrono::hours(1));
+    const auto rewritten=GenerationPreviewFolderStamp(run_folder);
+    Require(std::filesystem::file_size(older)==std::filesystem::file_size(latest)&&rewritten!=two,
+            "same-size change to an older pass invalidates the stamp");
+    std::filesystem::rename(older,run_folder/"epoch_4_2.json");
+    const auto renamed=GenerationPreviewFolderStamp(run_folder);
+    Require(renamed!=rewritten,"renaming a report invalidates the stamp");
+    std::filesystem::create_directory(run_folder/"ignore.json");
+    Require(GenerationPreviewFolderStamp(run_folder)==renamed&&LoadGenerationPreviewReports(run_folder).size()==2,
+            "directories with a JSON suffix are ignored");
     const auto runs=FindGenerationPreviewRuns(root);
     Require(runs.size()==1&&runs[0].run_id=="train-7"&&runs[0].graph=="sft_v2_768"&&runs[0].files==2,"run found");
+    Require(runs[0].time==now,"newest report time is retained on every file clock");
+    std::filesystem::copy_file(latest,run_folder/"epoch_4_10.json");
+    const auto repeated=LoadGenerationPreviewReports(run_folder);
+    Require(repeated.size()==3&&repeated[1].file.filename()=="epoch_4_2.json"&&
+            repeated.back().file.filename()=="epoch_4_10.json","order retry suffixes numerically");
     Require(FindGenerationPreviewRuns(root/"missing").empty(),"no folder, no runs");
     std::string export_error;
     Require(ExportGenerationPreviewSamples(reports,run_folder/"samples.jsonl",export_error),"export");
