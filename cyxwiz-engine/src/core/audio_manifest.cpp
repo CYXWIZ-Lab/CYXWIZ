@@ -46,6 +46,7 @@ AudioManifestRow RowOf(const AudioClip& clip) {
     row.text = clip.text;
     row.speaker = clip.speaker;
     row.durations = clip.durations;
+    row.line = clip.line;
     return row;
 }
 

@@ -25,6 +25,7 @@ struct AudioClip {
     std::string text;
     std::string speaker;
     std::vector<int32_t> durations;
+    size_t line = 0;  // paired speech: the row's line in the file, for messages
 };
 
 struct AudioClipList {

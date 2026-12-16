@@ -11,6 +11,14 @@
 // paired one by name: Compile, the training recipe and Run Test, the batcher,
 // a wired Validation / Test set, Local Debug, remote job planning; the audit,
 // the catalog and the run identity read it as what it is.
+//
+// Fitted on the Train rows only (paired_speech_text.h): the character
+// vocabulary (count, then character; the four special tokens first), ids that
+// read back as the normalised text, characters it lacks read as [UNK] and
+// counted; the speaker map by name, the same whatever the rows' order; a
+// lower case that maps each character to one; durations within 2 frames
+// fitted on the last token and the ones before it, never below 0; further
+// off refused naming the line, both numbers and the hop.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -31,6 +39,8 @@
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sha256_digest.h"
+
+#include <cyxwiz/audio_dsp.h>
 
 #include <nlohmann/json.hpp>
 
@@ -377,6 +387,128 @@ void TestRefusals(const fs::path& root) {
     registry.UnregisterAudioDataset("paired_refusals");
 }
 
+cyxwiz::AudioManifest Texts(const std::vector<std::pair<std::string, std::string>>& rows) {
+    cyxwiz::AudioManifest manifest;
+    manifest.paired = true;
+    for (const auto& [text, speaker] : rows) {
+        cyxwiz::AudioManifestRow row;
+        row.path = "wavs/" + std::to_string(manifest.rows.size()) + ".wav";
+        row.text = text;
+        row.speaker = speaker;
+        row.line = manifest.rows.size() + 2;
+        manifest.rows.push_back(std::move(row));
+    }
+    return manifest;
+}
+
+std::string Decoded(const cyxwiz::SpeechTokenIds& ids, size_t row, const std::vector<std::string>& tokens) {
+    std::string text;
+    for (int32_t i = ids.offsets.at(row); i < ids.offsets.at(row + 1); ++i) text += tokens.at(static_cast<size_t>(ids.ids[i]));
+    return text;
+}
+
+void TestVocabulary() {
+    std::cout << "the character vocabulary, fitted on the Train rows\n";
+    // Rows 0-2 are Train; row 3 (Test) has characters Train does not.
+    const auto manifest = Texts({{"Abba", "theo"}, {"bad", "george"}, {"  Cab ", "lucas"}, {"D\xC3\xA9\xE2\x82\xAC", "jackson"}});
+    const std::vector<size_t> train = {0, 1, 2}, test = {3};
+    const cyxwiz::FittedStep step = cyxwiz::FitCharacterVocabulary(manifest, train, true, "Speech");
+    const std::vector<std::string> want = {"[PAD]", "[UNK]", "[BOS]", "[EOS]", "a", "b", "c", "d"};
+    Check(step.kind == cyxwiz::kTextCharacters && step.node == "Speech" && step.fitted_on == 3 &&
+              step.text.at("tokens") == want && step.state.at("version") == std::vector<double>{1.0} &&
+              step.state.at("lowercase") == std::vector<double>{1.0},
+          "the Train rows' characters by count, then by character, after the four special tokens");
+    const cyxwiz::CharacterVocabulary vocabulary = cyxwiz::CharacterVocabularyOf(step);
+    const auto train_ids = cyxwiz::EncodeSpeechText(manifest, train, vocabulary, nullptr);
+    Check(train_ids.offsets == std::vector<int32_t>{0, 4, 7, 10} &&
+              std::vector<int32_t>(train_ids.ids.begin(), train_ids.ids.begin() + 4) == std::vector<int32_t>{4, 5, 5, 4} &&
+              Decoded(train_ids, 0, vocabulary.tokens) == "abba" && Decoded(train_ids, 1, vocabulary.tokens) == "bad" &&
+              Decoded(train_ids, 2, vocabulary.tokens) == "cab",
+          "ids in one buffer with offsets; they read back as the normalised Train texts");
+    cyxwiz::SpeechUnknownCharacters unknown;
+    const auto test_ids = cyxwiz::EncodeSpeechText(manifest, test, vocabulary, &unknown);
+    Check(test_ids.ids == std::vector<int32_t>{7, 1, 1} &&
+              unknown == cyxwiz::SpeechUnknownCharacters{{"\xC3\xA9", 1}, {"\xE2\x82\xAC", 1}},
+          "a character the Train rows do not have is [UNK] (1), counted");
+    const std::string said = cyxwiz::SpeechUnknownCharactersText("Test", unknown);
+    Check(said == "Test: 2 characters the Train rows do not have ('\xC3\xA9' x1, '\xE2\x82\xAC' x1), read as unknown" &&
+              cyxwiz::SpeechUnknownCharactersText("Validation", {}).empty(),
+          "and said by part: " + said);
+
+    // Case kept: another vocabulary; a changed setting is refused by name.
+    const auto kept = cyxwiz::CharacterVocabularyOf(cyxwiz::FitCharacterVocabulary(manifest, train, false, "Speech"));
+    Check(!kept.lowercase && std::find(kept.tokens.begin(), kept.tokens.end(), "A") != kept.tokens.end() &&
+              Has(cyxwiz::SpeechLowercaseChange(vocabulary, false), "turn Lower case back on") &&
+              Has(cyxwiz::SpeechLowercaseChange(kept, true), "turn Lower case off") &&
+              cyxwiz::SpeechLowercaseChange(vocabulary, true).empty(),
+          "the case kept is another vocabulary; reading with the other setting is refused");
+
+    // One character to one: the counts the durations follow do not change.
+    const std::string dotted = cyxwiz::NormalizeSpeechText("\xC4\xB0", true), sharp = cyxwiz::NormalizeSpeechText("\xC3\x9F", true);
+    Check(dotted == "\xC4\xB1" && sharp == "\xC3\x9F" && cyxwiz::SpeechCharacterCount(dotted) == 1 &&
+              cyxwiz::NormalizeSpeechText(" \xC3\x80\xC3\x89x\t", true) == "\xC3\xA0\xC3\xA9x",
+          "lower case: dotted capital I to dotless i, sharp s kept, one character each");
+
+    // Another version, or a vocabulary without its setting, is refused by name.
+    auto later = step;
+    later.state["version"] = {2.0};
+    Check(Has(ThrownBy([&] { (void)cyxwiz::CharacterVocabularyOf(later); }), "another version of the Engine"),
+          "a later Engine's vocabulary is refused");
+    auto unsaid = step;
+    unsaid.state.erase("lowercase");
+    Check(Has(ThrownBy([&] { (void)cyxwiz::CharacterVocabularyOf(unsaid); }), "whether the case was lowered"),
+          "a vocabulary that does not say its case is refused");
+}
+
+void TestSpeakers() {
+    std::cout << "the speaker map, fitted on the Train rows\n";
+    const auto manifest = Texts({{"a", "theo"}, {"b", "george"}, {"c", "lucas"}, {"d", "theo"}, {"e", "jackson"}});
+    const cyxwiz::FittedStep step = cyxwiz::FitSpeakerMap(manifest, {0, 1, 2, 3}, "Speech");
+    const auto speakers = cyxwiz::SpeakerMapOf(step);
+    Check(speakers == std::vector<std::string>{"george", "lucas", "theo"} && step.fitted_on == 4,
+          "the Train speakers by name: george, lucas, theo");
+    Check(cyxwiz::SpeakerMapOf(cyxwiz::FitSpeakerMap(manifest, {3, 2, 1, 0}, "Speech")) == speakers,
+          "the rows in another order: the same map");
+    Check(cyxwiz::SpeakerIds(manifest, {0, 1, 4}, speakers) == std::vector<int32_t>{2, 0, -1},
+          "ids by the map; a speaker only in another part is -1");
+    auto later = step;
+    later.state["version"] = {2.0};
+    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeakerMapOf(later); }), "another version of the Engine"),
+          "a later Engine's speaker map is refused");
+}
+
+void TestDurationsSum() {
+    std::cout << "durations against the Mel frames\n";
+    using V = std::vector<int32_t>;
+    Check(cyxwiz::FitSpeechDurations({3, 4, 1}, 6) == V{3, 3, 0},
+          "2 too many, the last token 1: it goes to 0 and the one before gives the rest");
+    Check(cyxwiz::FitSpeechDurations({1, 0, 0}, 0) == V{0, 0, 0}, "past tokens of 0 to the first; never below 0");
+    Check(cyxwiz::FitSpeechDurations({3, 4, 5}, 14) == V{3, 4, 7}, "2 too few: the last token takes them");
+    Check(cyxwiz::FitSpeechDurations({3, 4, 5}, 11) == V{3, 4, 4}, "1 too many: from the last token");
+    Check(cyxwiz::FitSpeechDurations({3, 4, 5}, 12) == V{3, 4, 5}, "the same sum: unchanged");
+    Check(!cyxwiz::FitSpeechDurations({3, 4, 5}, 15) && !cyxwiz::FitSpeechDurations({3, 4, 5}, 9),
+          "3 frames off either way: not fitted");
+
+    cyxwiz::audio::AudioFeatureSpec spec;
+    spec.sample_rate = 8000;
+    spec.n_fft = 256;
+    spec.hop_length = 64;
+    auto manifest = Texts({{"ab", "a"}, {"cd", "a"}, {"ef", "a"}});
+    for (auto& row : manifest.rows) {
+        row.sample_rate = 16000;  // resampled to 8 kHz: 8000 samples
+        row.frames = 16000;
+    }
+    const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);
+    manifest.rows[0].durations = {60, static_cast<int32_t>(frames - 61)};  // 1 frame short: fitted
+    manifest.rows[1].durations = {60, static_cast<int32_t>(frames - 57)};  // 3 too many
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, spec, 8000).empty(),
+          "1 frame off and a row without durations: read");
+    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, spec, 8000);
+    Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
+              Has(refused, "line 3 ('wavs/1.wav'): 129 frames of durations for 126"),
+          "3 off: refused naming the line, both numbers and the hop: " + refused);
+}
+
 }  // namespace
 
 int main() {
@@ -391,6 +523,9 @@ int main() {
         TestDurations(root);
         TestFileShapes(root);
         TestRefusals(root);
+        TestVocabulary();
+        TestSpeakers();
+        TestDurationsSum();
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

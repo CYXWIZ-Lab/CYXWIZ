@@ -486,6 +486,7 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         clip.speaker = speaker;
         clip.group = group;
         clip.durations = std::move(durations);
+        clip.line = line_number;
     };
     if (!first_data.empty()) read_row(first_data);
     while (std::getline(file, line)) {

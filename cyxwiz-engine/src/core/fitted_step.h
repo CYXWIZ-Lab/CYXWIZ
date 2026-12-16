@@ -6,8 +6,9 @@
 // Test, a warm start and a resume use the model's, never fit again. Fit on the
 // Train view, keep the state, Apply on every batch.
 //
-// The one kind so far: Normalize's statistics per feature bin over the real
-// frames of the Train clips (kAudioBinStatistics).
+// Kinds: Normalize's statistics per feature bin over the real frames of the
+// Train clips (kAudioBinStatistics); a paired speech source's character
+// vocabulary and speaker map (paired_speech_text.h, TOFIX251 251.11).
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -23,6 +24,9 @@ struct FittedStep {
     std::string node;      // the graph node it belongs to, by name (for messages)
     size_t fitted_on = 0;  // the Train rows it was fitted on
     std::map<std::string, std::vector<double>> state;  // the kind's numbers, by name
+    // The kind's lists of text, by name (a vocabulary's tokens); written only
+    // when there are any, so a step without them is the file it always was.
+    std::map<std::string, std::vector<std::string>> text;
 };
 
 inline constexpr const char* kAudioBinStatistics = "audio_bin_statistics";
@@ -37,7 +41,8 @@ struct AudioBinStatistics {
 };
 
 nlohmann::json FittedStepsToJson(const std::vector<FittedStep>& steps);
-// Throws when a step misses a field.
+// Throws when a step misses a field ("text" may be absent: none). Kinds this
+// Engine does not know are kept; their readers are a later Engine's.
 std::vector<FittedStep> FittedStepsFromJson(const nlohmann::json& j);
 
 // The step of `kind`, or null.

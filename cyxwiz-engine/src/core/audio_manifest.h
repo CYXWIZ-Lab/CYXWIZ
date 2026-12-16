@@ -32,6 +32,7 @@ struct AudioManifestRow {
     std::string text;
     std::string speaker;
     std::vector<int32_t> durations;
+    size_t line = 0;  // paired speech: its line in the file (messages; not in the fingerprint)
 
     bool Usable() const { return unusable.empty(); }
     double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
