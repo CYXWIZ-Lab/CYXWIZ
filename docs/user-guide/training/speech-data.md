@@ -233,7 +233,6 @@ Compile refuses, each by name:
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
-| A second loss | Keep one loss |
 | A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |
 | Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
 
@@ -296,6 +295,27 @@ so its figures are the uninterrupted run's. **Run Test** reports the test
 loss, MAE and RMSE over the test rows' real characters. They are in log(1 +
 frames) units when **Targets** is log(1 + target).
 
+### Train two heads
+
+One encoder can learn the durations and the speaker at once, each head with
+its own loss (see
+[Several losses](losses-and-optimizers.md#several-losses)):
+
+1. Wire the durations model above.
+2. From the **Transformer Encoder**, add a **Global Avg Pool** (it averages
+   each row's real characters only) and a **Dense** with one unit per
+   speaker, into a **Cross Entropy** loss; the **speaker** pin into its
+   **Targets**.
+3. Link both losses' **Loss** outputs to the optimizer's **Loss** input. Set
+   the durations loss's **Weight** to 0.1 so the two losses count alike.
+
+The run trains on 0.1 x the durations loss plus the speaker loss: the
+durations loss over the real characters, the speaker loss over every row.
+The Training Dashboard shows the total and each loss, with what each
+averages over ("over real tokens only", "over every row"). The accuracy is
+the first loss's (the loss node added first). A resume keeps both losses'
+sums and their histories.
+
 ## Export the graph's code
 
 **Code** with **PyTorch** writes a model whose `forward` takes one argument
@@ -322,6 +342,13 @@ durations, durations_lengths) in enumerate(train_loader):`. With **Targets**
 log(1 + target) it takes `durations = torch.log1p(durations.float())`, then
 `loss = masked_loss(criterion, output, durations, durations_lengths,
 'mean')`: the loss over each row's real steps, as the Engine trains it.
+
+With [two heads](#train-two-heads), the export writes a criterion for each
+loss, named after its part (`criterion_durations`, `criterion_speaker`), a
+`forward` that returns `durations_pred, speaker_pred` in the losses' order,
+and the loss as each loss times its weight: `loss = 0.1 *
+masked_loss(criterion_durations, durations_pred, durations,
+durations_lengths, 'mean') + 1 * criterion_speaker(speaker_pred, speaker)`.
 
 ## Where else it shows
 

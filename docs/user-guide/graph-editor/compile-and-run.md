@@ -127,6 +127,10 @@ one `forward` argument per pin the model reads (`forward(self, text,
 speaker)`); see [Load recordings with their text](../training/speech-data.md#export-the-graphs-code).
 TensorFlow, Keras and PyCyxWiz refuse it by name.
 
+A graph with several losses exports for PyTorch only: a criterion for each
+loss and the loss as each times its weight, summed; see
+[Several losses](../training/losses-and-optimizers.md#several-losses).
+
 ## Pick a run mode
 
 The Studio bar has three modes. A new graph starts in **Code Gen**.

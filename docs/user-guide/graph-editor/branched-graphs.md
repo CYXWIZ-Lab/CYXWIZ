@@ -205,6 +205,17 @@ splits a shared Dense layer's 16 outputs into 6 and 10 for two heads, then
 concatenates them before the classifier: 356 parameters, the same in the
 Engine and in its PyTorch export.
 
+## Heads with a loss each
+
+Two heads need not be merged: each can end in a loss of its own, both
+linked to the optimizer, which trains on their weighted sum (see
+[Several losses](../training/losses-and-optimizers.md#several-losses)).
+`examples/cyxgraph/branching/blobs_auxiliary_loss_classifier.cyxgraph`
+adds an auxiliary head straight from the shared layer, with its own Cross
+Entropy at **Weight** 0.3, beside the main head. The PyTorch export writes
+both losses; TensorFlow, Keras and PyCyxWiz refuse a graph with several
+losses by name.
+
 ## Changes
 
 - Changed in 1.0.8: **Add**, **Multiply** and **Average** broadcast a size-1
