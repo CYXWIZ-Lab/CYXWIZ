@@ -1134,6 +1134,13 @@ std::string ModuleOf(const cyxwiz::GraphCodeExport& out, int node) {
 // it by name. Fail-first: the export wrote forward(self, x) and gave the
 // Data Input's one tensor to every pin.
 void CheckNamedInputs() {
+    // The exported model alone: every export's helper classes before it
+    // (PositionalEncoding and others) have a forward(self, x) of their own.
+    const auto model_part = [](const std::string& code) {
+        const size_t at = code.find("\nclass GeneratedModel(");
+        Check(at != std::string::npos, "named pins: the export has its model class");
+        return at == std::string::npos ? code : code.substr(at);
+    };
     NamedGraph two = NamedPinsGraph(false);
     const auto pair = cyxwiz::ExportGraphCode(two.g.nodes, two.g.links, cyxwiz::CodeFramework::PyTorch,
                                               NamedOptions(two, false));
@@ -1145,7 +1152,8 @@ void CheckNamedInputs() {
     Check(Contains(pair.code, "        x = text\n        x = " + ModuleOf(pair, two.text_embedding) + "(x)\n") &&
               Contains(pair.code, "        x = speaker\n        x = " + ModuleOf(pair, two.speaker_embedding) + "(x)\n"),
           "named pins: the text's Embedding reads text, the speaker's reads speaker");
-    Check(!Contains(pair.code, "(self, x") && !Contains(pair.code, "model(data)"),
+    const std::string pair_model = model_part(pair.code);
+    Check(!Contains(pair_model, "(self, x") && !Contains(pair_model, "model(data)"),
           "named pins: no one-input forward or loop is left");
     Check(!Contains(pair.code, "v" + std::to_string(two.g.speech) + " = x") &&
               !Contains(pair.code, "v" + std::to_string(two.g.split) + " = x") &&
@@ -1195,7 +1203,7 @@ void CheckNamedInputs() {
     cyxwiz::CodeExportOptions plain;
     plain.timestamp = false;
     const std::string derived = cyxwiz::ExportGraphCode(n.g.nodes, n.g.links, cyxwiz::CodeFramework::PyTorch, plain).code;
-    Check(!derived.empty() && !Contains(derived, "def forward(self, x"),
+    Check(!derived.empty() && !Contains(model_part(derived), "def forward(self, x"),
           "named pins without the caller's parts: not exported as one input");
     cyxwiz::test::paired_graph::Graph unwired = cyxwiz::test::paired_graph::PairedBase();
     const int lone = unwired.Add(gui::NodeType::Dense, "Lone", {{"units", "3"}});
