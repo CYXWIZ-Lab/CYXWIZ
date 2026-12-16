@@ -20,6 +20,7 @@
 #include "graph_model.h"
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -82,6 +83,7 @@ struct GraphInputs {
     const TrainingConfiguration* config = nullptr;
     const RLTrainingConfiguration* rl = nullptr;
     std::set<int> learning_extensions;
+    std::map<int, int64_t> input_rows;  // each loaded Data Input's rows, by node id
 };
 
 FlowGraph BuildFlowGraph(const GraphInputs& in);

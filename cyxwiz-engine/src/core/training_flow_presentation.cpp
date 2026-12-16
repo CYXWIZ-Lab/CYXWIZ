@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <deque>
 #include <map>
 #include <unordered_map>
@@ -94,15 +93,6 @@ std::string ShapeWords(const std::string& compiled) {
         words += c;
     }
     return words;
-}
-
-// The rows a Data Input holds, as its loading recorded them (no read)
-long long LoadedRows(const MLNode& node) {
-    const auto rows = node.parameters.find("loaded_rows");
-    if (rows == node.parameters.end()) return 0;
-    char* end = nullptr;
-    const long long value = std::strtoll(rows->second.c_str(), &end, 10);
-    return end != rows->second.c_str() && *end == '\0' ? value : 0;
 }
 
 }  // namespace
@@ -317,14 +307,15 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
 
         if (graph.kind == RunKind::Model) {
             flow.loss = losses.size() == 1 && link.from_node == losses.front();
-            // The data's way in: the Data Input's rows (as its loading
-            // recorded them), and the part of the Data Split the Loader reads
+            // The data's way in: the Data Input's rows, and the part of the
+            // Data Split the Loader reads
             const auto from = by_id.find(link.from_node);
             const auto to = by_id.find(link.to_node);
             if (from != by_id.end() && pin_is(link.from_pin, PinType::Dataset)) {
                 if (from->second->type == NodeType::DataInput) {
-                    if (const long long rows = LoadedRows(*from->second); rows > 0)
-                        flow.tag = data_input_view::FormatCount(rows) + " rows";
+                    const auto rows = in.input_rows.find(link.from_node);
+                    if (rows != in.input_rows.end() && rows->second > 0)
+                        flow.tag = data_input_view::FormatCount(rows->second) + " rows";
                 } else if (from->second->type == NodeType::DataSplit && to != by_id.end() &&
                            to->second->type == NodeType::DataLoader) {
                     flow.split_part = true;

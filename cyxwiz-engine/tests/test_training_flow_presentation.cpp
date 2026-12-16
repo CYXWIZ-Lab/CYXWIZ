@@ -167,9 +167,13 @@ void TestTags() {
     const auto config = MnistCompile();
     FlowGraph graph = Build(nodes, links, &config);
     Check(FlowOf(graph, 101).tag.empty(), "a Data Input not loaded yet: its rows are not known, no tag");
-    nodes[0].parameters["loaded_rows"] = "56000";
-    graph = Build(nodes, links, &config);
-    Check(FlowOf(graph, 101).tag == "56,000 rows", "the Data Input's rows, as its loading recorded them");
+    GraphInputs loaded;
+    loaded.nodes = &nodes;
+    loaded.shown_links = &links;
+    loaded.config = &config;
+    loaded.input_rows[nodes[0].id] = 56000;
+    graph = BuildFlowGraph(loaded);
+    Check(FlowOf(graph, 101).tag == "56,000 rows", "the rows of the dataset the Data Input loaded");
     Check(FlowOf(graph, 102).split_part && FlowOf(graph, 102).tag.empty(), "the Data Split to the Loader: a part");
     Check(FlowOf(graph, 103).tag == "64 x 784",
           "before the first layer: the batch the compile feeds the model, the first layer taking it as it is");

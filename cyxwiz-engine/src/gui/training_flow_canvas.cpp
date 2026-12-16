@@ -3,6 +3,7 @@
 #include "node_editor.h"
 #include "subgraph_presentation.h"
 #include "ui_tokens.h"
+#include "../core/dataset_catalog.h"
 #include "../core/engine_config.h"
 #include "../core/extension_node_registry.h"
 #include "../core/live_graph_compile.h"
@@ -419,7 +420,16 @@ void NodeEditor::UpdateTrainingFlow() {
                     descriptor->role == cyxwiz::ExtensionLayerRole::Layer)
                     in.learning_extensions.insert(node.id);
             };
-            for (const auto& node : nodes_) note_extension(node);
+            for (const auto& node : nodes_) {
+                note_extension(node);
+                // Asked of the catalog, not of the node: a dialog closed
+                // before its load ended leaves the node without the count.
+                if (node.type != NodeType::DataInput) continue;
+                const auto name = node.parameters.find("dataset_name");
+                if (name == node.parameters.end() || name->second.empty()) continue;
+                if (const auto entry = cyxwiz::DatasetCatalog::Instance().Resolve(name->second))
+                    in.input_rows[node.id] = static_cast<int64_t>(entry->rows);
+            }
             for (const auto& data : subgraphs_)
                 for (const auto& node : data.internal_nodes) note_extension(node);
             training_flow_->SetGraph(key, tf::BuildFlowGraph(in));
