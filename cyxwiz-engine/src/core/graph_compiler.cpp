@@ -313,6 +313,7 @@ DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     if (category->second == "audio") return DatasetModality::Audio;
     if (category->second == "text") return DatasetModality::Text;
     if (category->second == "timeseries") return DatasetModality::TimeSeries;
+    if (category->second == "paired_speech") return DatasetModality::PairedSpeech;
     if (category->second == "tabular") return DatasetModality::Tabular;
     return DatasetModality::Unknown;
 }
@@ -6592,6 +6593,14 @@ TrainingConfiguration GraphCompiler::Compile(
 
         if (const auto domain = GraphCategoryPreprocessingDomain(cat)) {
             config.preprocessing_domain = *domain;
+        }
+        // Until its batcher and pins exist (TOFIX251 251.12 / 251.13): read as
+        // clips it would train as one class with no labels.
+        if (DatasetModalityFromNode(*dataset_node) == DatasetModality::PairedSpeech) {
+            AddIssue(config, IssueLevel::Error,
+                     "A paired speech Data Input gives text, speaker and audio together; this build cannot train a "
+                     "graph on it yet",
+                     dataset_node->id, dataset_node->name, errors::Compiler::UnsupportedTrainingNode);
         }
 
         for (const auto& node : nodes) {

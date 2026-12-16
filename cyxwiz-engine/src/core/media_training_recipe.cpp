@@ -6,6 +6,7 @@
 #include "audio_shortest_clip.h"
 #include "image_batchers.h"
 #include "image_dataset_batcher.h"
+#include "path_text.h"
 #include "prepared_image_set.h"
 #include "training_batcher_setup.h"
 
@@ -39,6 +40,10 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
     const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(role.dataset_name);
     if (!entry) {
         error = "'" + role.dataset_name + "' is wired as " + part + " but is not a loaded audio dataset";
+        return std::nullopt;
+    }
+    if (const std::string refusal = AudioPairedSpeechRefusal(role.dataset_name, *entry); !refusal.empty()) {
+        error = refusal + " (wired as " + part + ")";
         return std::nullopt;
     }
     if (!entry->class_names.empty() && !training.class_names.empty() && entry->class_names != training.class_names) {
@@ -162,6 +167,10 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
 }
 
 TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
+    // Training and Run Test: a paired speech set is refused before either starts.
+    if (std::string refusal = AudioPairedSpeechRefusal(PathText(audio_entry.csv_path.filename()), audio_entry);
+        !refusal.empty())
+        return FailedTrainingRecipe(std::move(refusal));
     return MakeTrainingRecipe(
         "Training Model (Audio)", "Training from Audio Dataset",
         [audio_entry](TrainingConfiguration config, int batch_size,

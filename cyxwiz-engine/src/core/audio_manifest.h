@@ -27,6 +27,11 @@ struct AudioManifestRow {
     double rms = 0.0;       // of the channels' average; 0: only silence
     std::string unusable;   // why training cannot use the row; empty: it can
     int group = -1;         // index in group_names; -1: none (no group column, or a row listed without one)
+    // Paired speech (TOFIX251 251.11): the transcript as the file has it
+    // (trimmed; the case is lowered at the fit), the speaker, the durations.
+    std::string text;
+    std::string speaker;
+    std::vector<int32_t> durations;
 
     bool Usable() const { return unusable.empty(); }
     double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
@@ -39,8 +44,10 @@ struct AudioManifest {
     // SortClassNames order: the rows of a value stay in one part of the split.
     std::string group_column;  // empty: none
     std::vector<std::string> group_names;
+    bool paired = false;       // a paired speech file: rows have text, no classes
     // SHA-256 over the classes and every row's path, label, size and write
-    // time; with a group column, also its name and every row's group.
+    // time; with a group column, also its name and every row's group; paired,
+    // every row's text, speaker and durations.
     std::string fingerprint;
 
     std::vector<size_t> UsableRows() const;  // ascending

@@ -348,8 +348,8 @@ The Console says once where the augmentation ran ("Train clips augmented on
 
 The columns are found by name (`filename`, `file`, `path`, `id` and the like;
 `label`, `class`, `category`, `target` and the like), or type them in **File
-name column** and **Label column**. The separator is a comma, a semicolon or
-a tab.
+name column** and **Label column**. The separator is a comma, a semicolon, a
+tab or a pipe (`|`), whichever the header line holds most of.
 
 A row names its file in one of these ways, tried in this order:
 

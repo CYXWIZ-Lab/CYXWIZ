@@ -228,6 +228,11 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
 // made with those of `now` (its test part would hold clips it trained on, or
 // lack some); empty when they are the same.
 std::string AudioSplitGroupChange(const std::string& kept, const std::string& now);
+// Why a paired speech entry (recordings with their text, TOFIX251 251.11)
+// cannot be read as labelled clips: every place that takes an audio entry
+// refuses it with this until its batcher exists (251.12). Empty for any other
+// entry.
+std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry);
 // The audio batcher training reads for `entry` (TrainingManager, Local
 // Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and
 // the run's role transform (ItemRoleTransform: the target form, Normalize).
@@ -236,7 +241,8 @@ std::string AudioSplitGroupChange(const std::string& kept, const std::string& no
 // Train part (ItemLabelPolicy) and stored there; pointing at a policy: that
 // policy (a wired Validation / Test set reads the Train part's). Throws when
 // the run's loss cannot read the clips' labels (a continuous loss on class
-// names, owner Q18) or the policy cannot be made.
+// names, owner Q18) or the policy cannot be made, and for a paired speech
+// entry (AudioPairedSpeechRefusal).
 std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(
     const DataRegistry::AudioDatasetEntry& entry, const TrainingConfiguration& config, int batch_size,
     const SampleSplitSettings& split, std::shared_ptr<const LabelPolicy>* run_labels = nullptr);

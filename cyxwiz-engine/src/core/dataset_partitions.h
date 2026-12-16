@@ -25,6 +25,7 @@ enum class DatasetModality {
     Audio,
     Text,
     TimeSeries,
+    PairedSpeech,  // recordings with their text (TOFIX251 251.11): audio entries, not classes
 };
 
 enum class PartitionOrigin {

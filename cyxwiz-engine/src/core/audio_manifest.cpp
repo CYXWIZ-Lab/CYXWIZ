@@ -2,6 +2,7 @@
 
 #include "audio_clip_list.h"
 #include "datasets/class_order.h"
+#include "paired_speech_text.h"
 #include "path_text.h"
 #include "prepared_audio_set.h"
 #include "project_cache_dir.h"
@@ -42,6 +43,9 @@ AudioManifestRow RowOf(const AudioClip& clip) {
     row.bytes = clip.bytes;
     row.modified = clip.modified;
     row.unusable = clip.unusable;
+    row.text = clip.text;
+    row.speaker = clip.speaker;
+    row.durations = clip.durations;
     return row;
 }
 
@@ -56,6 +60,15 @@ std::string Fingerprint(const AudioClipList& list) {
     if (!list.group_column.empty()) {
         text += "group_column|" + list.group_column + '\n';
         for (const auto& clip : list.clips) text += "group|" + clip.name + '|' + clip.group + '\n';
+    }
+    // Paired speech: each row's cells, each with its length (a transcript can
+    // hold the separator). Other sets never have these lines.
+    if (list.paired) {
+        text += "paired\n";
+        const auto cell = [](const std::string& value) { return std::to_string(value.size()) + ':' + value; };
+        for (const auto& clip : list.clips)
+            text += "pair|" + cell(clip.name) + '|' + cell(clip.text) + '|' + cell(clip.speaker) + '|' +
+                    SpeechDurationsText(clip.durations) + '\n';
     }
     Sha256Hasher hasher;
     std::string digest, error;
@@ -186,6 +199,7 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
         Keep(manifest->fingerprint, manifest->rows);
     }
     manifest->class_names = std::move(list.class_names);
+    manifest->paired = list.paired;
     if (!list.group_column.empty()) {
         // Numbered by name, not by row: the same CSV in another row order
         // splits alike (AssignGroupedSplitPartitions).
@@ -239,11 +253,12 @@ std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry) {
     for (const auto& name : was.class_names)
         if (std::find(now.class_names.begin(), now.class_names.end(), name) == now.class_names.end())
             return "the class '" + name + "' was removed";
+    // Each file's first row: a later one is "listed again" and holds no facts.
     std::map<std::string, const AudioManifestRow*> before;
-    for (const auto& row : was.rows) before[row.path] = &row;
+    for (const auto& row : was.rows) before.emplace(row.path, &row);
     std::map<std::string, const AudioClip*> after;
     for (const auto& clip : now.clips) {
-        after[clip.name] = &clip;
+        if (!after.emplace(clip.name, &clip).second) continue;
         const auto it = before.find(clip.name);
         if (it == before.end()) return "'" + clip.name + "' was added";
         if (it->second->bytes != clip.bytes || it->second->modified != clip.modified)
@@ -254,10 +269,13 @@ std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry) {
             group >= 0 && static_cast<size_t>(group) < was.group_names.size() ? was.group_names[group] : std::string();
         if (was_group != clip.group)
             return "'" + clip.name + "' has another " + (now.group_column.empty() ? "group" : now.group_column);
+        if (it->second->text != clip.text) return "'" + clip.name + "' has another text";
+        if (it->second->speaker != clip.speaker) return "'" + clip.name + "' has another speaker";
+        if (it->second->durations != clip.durations) return "'" + clip.name + "' has other durations";
     }
     for (const auto& row : was.rows)
         if (!after.count(row.path)) return "'" + row.path + "' was removed";
-    return "the rows of the labels CSV changed";
+    return was.paired ? "the rows of the paired speech file changed" : "the rows of the labels CSV changed";
 }
 
 }  // namespace cyxwiz

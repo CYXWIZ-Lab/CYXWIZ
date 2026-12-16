@@ -631,6 +631,12 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
     return entry.manifest ? entry.manifest->group_column : std::string();
 }
 
+std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry) {
+    if (!entry.paired) return {};
+    return "'" + dataset_name +
+           "' is paired speech (recordings with their text); this build cannot train or test a graph on it yet";
+}
+
 std::string AudioSplitGroupChange(const std::string& kept, const std::string& now) {
     if (kept == now) return {};
     const std::string was = kept.empty() ? "kept no column's rows together" : "kept each '" + kept + "' in one part";
@@ -644,6 +650,9 @@ std::shared_ptr<AudioDatasetBatcher> MakeAudioTrainingBatcher(const DataRegistry
                                                               const TrainingConfiguration& config, int batch_size,
                                                               const SampleSplitSettings& split,
                                                               std::shared_ptr<const LabelPolicy>* run_labels) {
+    // Its rows have no labels: read as clips they would train as one class.
+    if (const std::string refusal = AudioPairedSpeechRefusal(PathText(entry.csv_path.filename()), entry); !refusal.empty())
+        throw std::runtime_error(refusal);
     auto batcher = std::make_shared<AudioDatasetBatcher>(entry, config.audio_preprocessing, batch_size, split,
                                                          config.shuffle, static_cast<uint32_t>(config.dataloader_seed));
     batcher->SetDropLast(config.drop_last);
