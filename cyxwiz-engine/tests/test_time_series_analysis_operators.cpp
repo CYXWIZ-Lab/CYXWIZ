@@ -1,12 +1,17 @@
+#include "../src/core/formats/timeseries_dataset.h"
 #include "../src/core/node_executors/time_series_analysis_operators.h"
+#include "../src/core/user_folders.h"
 
 #include <arrow/api.h>
 
 #include <cstdlib>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -17,6 +22,52 @@ void Check(bool condition, const std::string& message) {
         std::cerr << "FAIL: " << message << "\n";
         std::exit(1);
     }
+}
+
+void TestTimeSeriesCsvRows() {
+    const auto dir = cyxwiz::UserCacheDir();
+    Check(!dir.empty(), "time-series CSV fixture needs a scratch directory");
+    std::filesystem::create_directories(dir);
+    const auto path = dir / "time_series_rows.csv";
+    const auto write = [&](const char* text) {
+        std::ofstream file(path);
+        file << text;
+        file.close();
+        Check(file.good(), "write time-series CSV fixture");
+    };
+    cyxwiz::TimeSeriesDatasetConfig config;
+    config.window_size = 2;
+    write("value,feature\n"
+          " 1 , 1e1 \n"
+          "2,bad\n"
+          "3units,30\n"
+          "4,40units\n"
+          "5\n"
+          "6,60\n"
+          "7,70\n");
+    const cyxwiz::TimeSeriesDataset single(path.string(), config);
+    Check(single.GetAllTargets() == std::vector<float>({4, 5, 6, 7}),
+          "single series skips a numeric prefix but ignores unselected features");
+
+    config.feature_columns = {"feature"};
+    const cyxwiz::TimeSeriesDataset multi(path.string(), config);
+    Check(multi.GetAllTargets() == std::vector<float>({6, 7}) &&
+              multi.GetItem(0).first == std::vector<float>({1, 10, 5, 0}) &&
+              multi.GetItem(1).first == std::vector<float>({5, 0, 6, 60}),
+          "invalid features drop the whole row and short rows keep zero-filled trailing features");
+
+    const auto reject = [&](const char* text, const char* reason) {
+        write(text);
+        try {
+            const cyxwiz::TimeSeriesDataset invalid(path.string(), config);
+        } catch (const std::runtime_error& e) {
+            Check(std::string(e.what()).find(reason) != std::string::npos, e.what());
+            return;
+        }
+        Check(false, std::string("expected time-series CSV failure: ") + reason);
+    };
+    reject("value,feature\n1,bad\n2,3units\n", "no valid numeric data");
+    reject("", "missing CSV header");
 }
 
 std::shared_ptr<arrow::Array> FinishDoubleArray(const std::vector<double>& values) {
@@ -487,6 +538,7 @@ void TestSeasonalNaiveLongFormForecast() {
 } // namespace
 
 int main() {
+    TestTimeSeriesCsvRows();
     TestDecomposition();
     TestArima();
     TestExponentialSmoothing();

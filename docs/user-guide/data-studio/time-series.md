@@ -139,6 +139,17 @@ fill the parameters from what the tab showed.
 The forecasting nodes (ARIMA, Exp. Smoothing) are in
 [Forecast a time series](forecast.md#the-nodes).
 
+## Loading CSV windows directly in C++
+
+When calling the Engine's `TimeSeriesDataset` directly, set
+`value_column` to the target header and `feature_columns` to any extra
+inputs. Use plain comma-separated rows in time order. The loader skips
+a row if the target or a selected feature contains text such as `12kg`.
+It fills trailing features missing from short rows with zero. Skipped
+rows close gaps in the sequence, so check the logged data point count
+before using the windows. Data Studio's graph nodes follow the missing
+value rules above.
+
 ## Related
 
 - [Forecast a time series](forecast.md)

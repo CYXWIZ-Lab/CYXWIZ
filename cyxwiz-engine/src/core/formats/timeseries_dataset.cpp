@@ -1,4 +1,5 @@
 #include "timeseries_dataset.h"
+#include "../csv_records.h"
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -35,6 +36,9 @@ void TimeSeriesDataset::LoadCSV(const std::string& filepath) {
             headers.push_back(col);
         }
     }
+    if (headers.empty()) {
+        throw std::runtime_error("TimeSeriesDataset: missing CSV header");
+    }
     column_names_ = headers;
 
     // Find value column index
@@ -67,7 +71,7 @@ void TimeSeriesDataset::LoadCSV(const std::string& filepath) {
     // Read all data rows
     std::vector<double> values;
     std::vector<std::vector<double>> multivariate_data;
-    bool is_multivariate = !feature_indices.empty();
+    const bool is_multivariate = !feature_indices.empty();
 
     std::string line;
     while (std::getline(file, line)) {
@@ -84,31 +88,32 @@ void TimeSeriesDataset::LoadCSV(const std::string& filepath) {
 
         if (value_idx >= static_cast<int>(cells.size())) continue;
 
-        try {
-            double val = std::stod(cells[value_idx]);
-            values.push_back(val);
-
-            if (is_multivariate) {
-                std::vector<double> row;
-                row.push_back(val);  // Target column first
-                for (int fi : feature_indices) {
-                    if (fi < static_cast<int>(cells.size())) {
-                        row.push_back(std::stod(cells[fi]));
-                    } else {
-                        row.push_back(0.0);
-                    }
-                }
-                multivariate_data.push_back(std::move(row));
-            }
-        } catch (...) {
-            continue;  // Skip non-numeric rows
+        double target;
+        if (!csv::ParseDouble(cells[value_idx], target)) continue;
+        if (!is_multivariate) {
+            values.push_back(target);
+            continue;
         }
+
+        // Commit only complete rows. Short records keep their zero-filled
+        // trailing features, but a present non-numeric feature drops the row.
+        std::vector<double> row(1 + feature_indices.size(), 0.0);
+        row[0] = target;
+        bool valid = true;
+        for (size_t i = 0; i < feature_indices.size(); ++i) {
+            const size_t column = feature_indices[i];
+            if (column < cells.size() && !csv::ParseDouble(cells[column], row[i + 1])) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) multivariate_data.push_back(std::move(row));
     }
 
-    raw_data_points_ = values.size();
+    raw_data_points_ = is_multivariate ? multivariate_data.size() : values.size();
     spdlog::info("TimeSeriesDataset: loaded {} data points from '{}'", raw_data_points_, filepath);
 
-    if (values.empty()) {
+    if (raw_data_points_ == 0) {
         throw std::runtime_error("TimeSeriesDataset: no valid numeric data found");
     }
 
