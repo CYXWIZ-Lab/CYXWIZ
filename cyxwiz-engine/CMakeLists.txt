@@ -145,6 +145,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp
+    src/core/child_process.cpp
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
 target_include_directories(cyxwiz-plugin-host PUBLIC
@@ -175,7 +176,6 @@ set(ENGINE_SOURCES
     src/core/engine_config.cpp
     src/core/user_folders.cpp
     src/core/python_detector.cpp
-    src/core/child_process.cpp
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
     src/core/installer_catalog_arguments.cpp
@@ -1519,7 +1519,7 @@ set_target_properties(test_python_requirements PROPERTIES
 add_executable(test_child_process
     tests/test_child_process.cpp
 )
-target_link_libraries(test_child_process PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_child_process PRIVATE cyxwiz-plugin-host)
 
 set_target_properties(test_child_process PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
