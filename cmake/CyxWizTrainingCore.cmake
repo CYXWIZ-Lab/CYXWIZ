@@ -100,6 +100,7 @@ endif()
 add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/training_executor.cpp
     ${_cyxwiz_engine_src}/core/training_pass.cpp
+    ${_cyxwiz_engine_src}/core/preference_step.cpp
     ${_cyxwiz_engine_src}/core/metric_accumulator.cpp
     ${_cyxwiz_engine_src}/core/run_execution_device.cpp
     ${_cyxwiz_engine_src}/core/optimizer_step.cpp
