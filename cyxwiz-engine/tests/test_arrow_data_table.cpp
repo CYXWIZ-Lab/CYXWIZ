@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 using namespace cyxwiz;
@@ -48,6 +49,29 @@ int main() {
     Check(std::get<std::string>(back->GetCell(2, 4)).empty() && a->column(4)->null_count() == 1,
           "back: an empty text stays a value, not a null");
     Check(DataTableFromArrow(*a, "first", 2)->GetRowCount() == 2, "back: the first rows only");
+
+    // The grid has no unsigned cell type. Keep the signed range numeric
+    // and preserve identifiers above it as exact decimal text.
+    {
+        arrow::UInt64Builder b;
+        constexpr auto limit = (std::numeric_limits<int64_t>::max)();
+        Check(b.Append(limit).ok() && b.Append(static_cast<uint64_t>(limit) + 1).ok() &&
+                  b.Append((std::numeric_limits<uint64_t>::max)()).ok() && b.AppendNull().ok(),
+              "unsigned identifier builder");
+        std::shared_ptr<arrow::Array> array;
+        Check(b.Finish(&array).ok(), "unsigned identifier array");
+        const auto source = arrow::Table::Make(arrow::schema({arrow::field("id", arrow::uint64())}), {array});
+        const auto grid = DataTableFromArrow(*source, "identifiers");
+        Check(std::get<int64_t>(grid->GetCell(0, 0)) == limit, "signed maximum stays numeric");
+        Check(std::get<std::string>(grid->GetCell(1, 0)) == "9223372036854775808" &&
+                  std::get<std::string>(grid->GetCell(2, 0)) == "18446744073709551615",
+              "large unsigned values retain every digit");
+        const auto exported = ArrowFromDataTable(*grid);
+        Check(exported && exported->column(0)->type()->id() == arrow::Type::STRING, "mixed identifiers export as text");
+        const auto ids = std::static_pointer_cast<arrow::StringArray>(exported->column(0)->chunk(0));
+        Check(ids->GetString(0) == "9223372036854775807" && ids->GetString(1) == "9223372036854775808" &&
+                  ids->GetString(2) == "18446744073709551615" && ids->IsNull(3), "exact identifiers and null on export");
+    }
 
     // DECIMAL (DuckDB's type for 0.1 or 1234567.5) opens as numbers.
     {

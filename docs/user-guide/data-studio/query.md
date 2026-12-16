@@ -72,7 +72,10 @@ their rows) and the time.
 The rows are in the table grid: sort by a header, select and copy cells,
 `null` for empty cells, a long value whole on hover (see
 [Table Viewer](../../main-window/table-viewer.md)). Decimals are numbers and
-dates stay dates.
+dates stay dates. When you open results in Table Viewer, unsigned integers
+above 9,223,372,036,854,775,807 appear as decimal text so every digit is
+preserved. A Parquet export from the viewer stores a column containing
+these text values as strings.
 
 Errors show under the buttons in plain words (for example *Only reading is
 allowed here*, or DuckDB's message for a typo). A long DuckDB message shows
