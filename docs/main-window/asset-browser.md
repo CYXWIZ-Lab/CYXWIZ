@@ -49,6 +49,10 @@ The Script Editor opens `.py`, `.pyw`, `.cyx`, `.ipynb`, `.csv`, `.tsv`,
 
 ## The preview pane
 
+The preview pane and **Quick Preview** can show different images at the same
+time. Each keeps its own image on the GPU and releases it when you switch
+that preview to a different image.
+
 Under a file's preview, buttons take it further:
 
 - a dataset a Data Input has loaded: **Open in Data Studio** and **Create

@@ -5,10 +5,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace cyxwiz {
 
 namespace {
+
+bool HasPixels(const ImagePixels& pixels) {
+    return pixels.width > 0 && pixels.height > 0 &&
+           static_cast<uint64_t>(pixels.width) * pixels.height <= pixels.rgba.size() / 4;
+}
 
 uint8_t Luminance(const uint8_t* p) {
     const float y = 0.2989f * p[0] + 0.587f * p[1] + 0.114f * p[2];
@@ -43,21 +49,20 @@ ImagePixels DecodeImagePixels(const std::string& path) {
         if (image.depth() == CV_16U) image.convertTo(image, CV_8U, 1.0 / 257.0);
         else if (image.depth() == CV_32F || image.depth() == CV_64F) image.convertTo(image, CV_8U, 255.0);
         else if (image.depth() != CV_8U) image.convertTo(image, CV_8U);
-        cv::Mat rgba;
+        out.width = image.cols;
+        out.height = image.rows;
+        out.rgba.resize(image.total() * 4);
+        cv::Mat rgba(image.rows, image.cols, CV_8UC4, out.rgba.data());
         switch (image.channels()) {
             case 1: cv::cvtColor(image, rgba, cv::COLOR_GRAY2RGBA); break;
             case 2: {  // grey + alpha
-                std::vector<cv::Mat> planes;
-                cv::split(image, planes);
-                cv::merge(std::vector<cv::Mat>{planes[0], planes[0], planes[0], planes[1]}, rgba);
+                const int pairs[] = {0, 0, 0, 1, 0, 2, 1, 3};
+                cv::mixChannels(&image, 1, &rgba, 1, pairs, 4);
                 break;
             }
             case 4: cv::cvtColor(image, rgba, cv::COLOR_BGRA2RGBA); break;
             default: cv::cvtColor(image, rgba, cv::COLOR_BGR2RGBA); break;
         }
-        out.width = rgba.cols;
-        out.height = rgba.rows;
-        out.rgba.assign(rgba.datastart, rgba.dataend);
     } catch (const cv::Exception& e) {
         out = {};
         out.error = std::string("This file cannot be read as an image: ") + e.what();
@@ -67,32 +72,38 @@ ImagePixels DecodeImagePixels(const std::string& path) {
 
 ImageDisplay MakeImageDisplay(const ImagePixels& pixels, int max_side) {
     ImageDisplay out;
-    if (pixels.rgba.empty() || pixels.width <= 0 || pixels.height <= 0) return out;
+    if (!HasPixels(pixels)) return out;
     const int side = std::max(pixels.width, pixels.height);
-    const double scale = max_side > 0 && side > max_side ? static_cast<double>(max_side) / side : 1.0;
-    out.width = std::max(1, static_cast<int>(pixels.width * scale));
-    out.height = std::max(1, static_cast<int>(pixels.height * scale));
+    const bool shrink = max_side > 0 && side > max_side;
+    // Integer scaling avoids dropping a pixel when the long side rounds
+    // just below the exact texture limit.
+    const auto scaled = [&](int length) {
+        return shrink ? std::max(1, static_cast<int>(static_cast<int64_t>(length) * max_side / side)) : length;
+    };
+    out.width = scaled(pixels.width);
+    out.height = scaled(pixels.height);
     ImagePixels shown;
-    if (scale < 1.0) {
+    if (shrink) {
         const cv::Mat full(pixels.height, pixels.width, CV_8UC4, const_cast<uint8_t*>(pixels.rgba.data()));
-        cv::Mat small;
-        cv::resize(full, small, cv::Size(out.width, out.height), 0, 0, cv::INTER_AREA);
         shown.width = out.width;
         shown.height = out.height;
         shown.channels = pixels.channels;
-        shown.rgba.assign(small.datastart, small.dataend);
+        shown.rgba.resize(static_cast<size_t>(out.width) * out.height * 4);
+        cv::Mat small(out.height, out.width, CV_8UC4, shown.rgba.data());
+        cv::resize(full, small, small.size(), 0, 0, cv::INTER_AREA);
     }
-    const ImagePixels& source = scale < 1.0 ? shown : pixels;
-    out.colour = source.rgba;
+    const ImagePixels& source = shrink ? shown : pixels;
     out.luminance = PlaneRgba(source, ImagePlane::Luminance);
     if (pixels.HasAlpha()) out.alpha = PlaneRgba(source, ImagePlane::Alpha);
+    if (shrink) out.colour = std::move(shown.rgba);
+    else out.colour = pixels.rgba;
     return out;
 }
 
 ImageHistograms ComputeHistograms(const ImagePixels& pixels) {
     ImageHistograms h;
+    if (!HasPixels(pixels)) return h;
     const uint64_t n = static_cast<uint64_t>(pixels.width) * static_cast<uint64_t>(pixels.height);
-    if (pixels.rgba.size() < n * 4) return h;
     ChannelHistogram* channel[5] = {&h.red, &h.green, &h.blue, &h.luminance, &h.alpha};
     double sum[5] = {}, sum_sq[5] = {};
     const int count = pixels.HasAlpha() ? 5 : 4;
@@ -110,9 +121,9 @@ ImageHistograms ComputeHistograms(const ImagePixels& pixels) {
 }
 
 std::vector<uint8_t> PlaneRgba(const ImagePixels& pixels, ImagePlane plane) {
+    if (!HasPixels(pixels)) return {};
     const size_t n = static_cast<size_t>(pixels.width) * static_cast<size_t>(pixels.height);
     std::vector<uint8_t> out(n * 4, 255);
-    if (pixels.rgba.size() < n * 4) return {};
     for (size_t i = 0; i < n; ++i) {
         const uint8_t* p = pixels.rgba.data() + i * 4;
         const uint8_t v = plane == ImagePlane::Luminance ? Luminance(p) : p[3];
