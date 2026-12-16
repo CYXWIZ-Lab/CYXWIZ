@@ -125,21 +125,25 @@ source, checks it and creates its bundle. You write only the arithmetic.
      and say how many numbers it gives per copy, and pick the term on an
      **Observations** node
      ([Write an observation term in Python](../sdk/guides/observation-terms.md)).
+   - **Ending term**: no pins. You write `ended(self, step)`, 1 for each copy
+     whose episode is over and 0 for the others, and pick the term on an
+     **Ends** node
+     ([Write an ending term in Python](../sdk/guides/ending-terms.md)).
 2. **Details.** The name in the Nodes panel, the class name (made from the
    name until you type your own), the version, the group it is listed in
    under **Plugins** in the Nodes panel, and a description.
-3. **Settings** (Layer, Loss and Reward term): each has a name, a type
-   (number, whole number, on / off, text or choice; for a reward term also a
-   quantity), a default, and lowest / highest for numbers. They show in the node's Properties; the code reads them as
-   `self.<name>`.
+3. **Settings** (every kind but Activation): each has a name, a type
+   (number, whole number, on / off, text or choice; for a term also a
+   quantity), a default, and lowest / highest for numbers. They show in the
+   node's or the term's Properties; the code reads them as `self.<name>`.
 4. **Code.** The decorator and the settings are written from the form and
    shown above the method boxes; type the bodies of the methods. Each kind
    starts from one that works (Soft Clip, Swish with a `beta` setting,
-   Log-cosh, Target height), so **Check** passes before you change anything.
+   Log-cosh, Target height, Way to target, Too low), so **Check** passes before you change anything.
 5. **Check** runs the gradient check with the default settings and says
    whether `backward` matches `forward` (largest relative error, limit
-   0.02), or the Python error. A reward term is run on a made-up step
-   instead: one finite number per copy, the same when asked twice.
+   0.02), or the Python error. A term is run on a made-up step instead: the
+   finite numbers it says for each copy, the same when asked twice.
 6. **Create node** writes the source to `<project>/nodes_src/<file>.py` and
    the bundle to `<project>/nodes/<file>.cyxnode`, approved for you; the
    node is in the Nodes panel at once, under **Plugins**, in its group. A node whose check

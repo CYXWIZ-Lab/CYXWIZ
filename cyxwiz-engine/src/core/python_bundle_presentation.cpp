@@ -313,8 +313,8 @@ CreateNodeView BuildCreateNodeView(const CreateNodeInputs& in) {
     view.title = "Create nodes from " + in.script_name;
     const size_t count = in.nodes.size();
     const std::string found = "Found " + std::to_string(count) + (count == 1 ? " node" : " nodes") +
-                              " (classes marked with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or "
-                              "@nodes.observation_term).";
+                              " (classes marked with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term, "
+                              "@nodes.observation_term or @nodes.ending_term).";
     const auto terms = static_cast<size_t>(std::count_if(in.nodes.begin(), in.nodes.end(), [](const auto& n) { return n.term; }));
     const bool only_terms = count > 0 && terms == count;
     const std::string check = only_terms ? "Check terms" : "Check gradients";
@@ -332,8 +332,8 @@ CreateNodeView BuildCreateNodeView(const CreateNodeInputs& in) {
             break;
         case CreateNodeStage::NoNodes:
             view.lead = "No node in " + in.script_name +
-                        ": mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or "
-                        "@nodes.observation_term (see "
+                        ": mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term, "
+                        "@nodes.observation_term or @nodes.ending_term (see "
                         "docs/sdk/guides/python-nodes.md).";
             view.primary_label = "Close";
             view.primary_enabled = true;

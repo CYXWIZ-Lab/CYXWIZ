@@ -1250,10 +1250,11 @@ MainWindow::MainWindow()
     });
     node_editor_->SetMakePythonTermCallback([this](int group) {
         using cyxwiz::node_maker::Kind;
+        using cyxwiz::plugin::PluginTaskGroup;
         if (python_node_maker_)
-            python_node_maker_->Open(group == static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Observations)
-                                         ? Kind::ObservationTerm
-                                         : Kind::RewardTerm);
+            python_node_maker_->Open(group == static_cast<int>(PluginTaskGroup::Observations) ? Kind::ObservationTerm
+                                     : group == static_cast<int>(PluginTaskGroup::Ends)       ? Kind::EndingTerm
+                                                                                              : Kind::RewardTerm);
     });
 
     // Set up callbacks in the toolbar

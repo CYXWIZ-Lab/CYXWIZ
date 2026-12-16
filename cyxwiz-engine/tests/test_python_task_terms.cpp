@@ -68,10 +68,12 @@ TaskTerm Term(const std::string& entry, const std::string& name, rl::TaskValues 
     return term;
 }
 
-std::map<std::string, std::string> Settings(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {}) {
+std::map<std::string, std::string> Settings(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {},
+                                            const std::vector<TaskTerm>& ends = {}) {
     rl::TaskDocument document;
     document.groups[0] = observations;
     document.groups[1] = rewards;
+    document.groups[2] = ends;
     return {{rl::kEngineTermsSetting, rl::SplitTaskDocument(document).engine_terms}};
 }
 
@@ -86,6 +88,9 @@ public:
                 if (term.kind.entry == "Lean") {
                     *rewards++ = step.quantities.at(0).values[c] * 57.29578f;
                     *rewards++ = step.actions[c];
+                } else if (term.kind.entry == "Leaning") {
+                    *rewards++ = std::fabs(step.quantities.at(0).values[c]) >
+                                         std::strtof(term.settings.at("limit").c_str(), nullptr) ? 1.0f : 0.0f;
                 } else if (term.kind.entry == "Upright") {
                     const float scale = std::strtof(term.settings.at("scale").c_str(), nullptr);
                     *rewards++ = 1.0f - std::fabs(step.quantities.at(0).values[c]) * scale;
@@ -141,11 +146,13 @@ void CheckSameAsCpp(PythonNodeProvider& provider) {
                                                                 {"scale", TaskValue::Number(2.0)},
                                                                 {"weight", TaskValue::Number(0.5)}}),
                                     Term("Calm", "calm")},
-                                   {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})});
+                                   {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})},
+                                   {Term("Leaning", "leaning", {{"angle", TaskValue::Text("pole.angle")},
+                                                                {"limit", TaskValue::Number(0.12)}})});
     std::string error;
     std::string cost;
     const auto python = Run(settings, 120, error, &cost);
-    Check(!python.empty(), "Cart Pole steps with three Python terms: " + error);
+    Check(!python.empty(), "Cart Pole steps with four Python terms: " + error);
     Check(Has(cost, "Python terms: ") && Has(cost, "ms a step"), "their cost is measured: " + cost);
 
     auto kinds = rl::EngineTermRegistry::Instance().Kinds();
@@ -180,6 +187,9 @@ void CheckMistakes() {
     Check(Has(error, "Reward 'broken' failed: Fails (Python bundle com.example.terms), node.py line ") &&
               Has(error, ": division by zero\n") && Has(error, "Traceback") && Has(error, "in value"),
           "a Python error, with where it was raised: " + error);
+    error.clear();
+    Check(Run(Settings({}, {}, {Term("Half", "half")}), 3, error).empty() && Has(error, "Ending 'half' failed: it gave 0.5 for copy 0"),
+          "an ending that is neither 0 nor 1: " + error);
     error = said("Upright", "upright", {{"angle", TaskValue::Text("cart.height")}});
     Check(Has(error, "does not measure 'cart.height'"), "a quantity that is not there: " + error);
 }
@@ -218,12 +228,13 @@ void CheckTrainedPolicy(const std::shared_ptr<rl::TrainedPolicy>& trained, const
 }
 
 void CheckTraining(const fs::path& work, PythonNodeProvider& provider) {
-    std::printf("PPO trains on a Python reward and a Python observation\n");
+    std::printf("PPO trains on a Python reward, a Python observation and a Python ending\n");
     rl_graph_test::Ids ids;
     auto graph = rl_graph_test::Pattern(ids);
     graph.At(ids.env).parameters[std::string(rl_graph::kSettingPrefix) + rl::kEngineTermsSetting] =
         Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}, {"weight", TaskValue::Number(2.0)}})},
-                 {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})})
+                 {Term("Lean", "lean", {{"angle", TaskValue::Text("pole.angle")}})},
+                 {Term("Leaning", "leaning", {{"angle", TaskValue::Text("pole.angle")}})})
             .at(rl::kEngineTermsSetting);
     SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
                               plugin::PluginEnvironmentInfo& info, std::string& why) {
@@ -264,6 +275,9 @@ void CheckTraining(const fs::path& work, PythonNodeProvider& provider) {
     Check(last.reward_terms.size() == 2 && last.reward_terms[1].name == "upright" &&
               last.reward_terms[1].per_episode > last.reward_terms[0].per_episode,
           "an episode's return is split into the environment's own and the term's (twice the weight)");
+    Check(last.endings.size() >= 2 && std::any_of(last.endings.begin(), last.endings.end(), [](const auto& e) {
+              return e.name == "leaning" && e.share > 0.5;
+          }), "most episodes end by the term, and the dashboard is told");
     const bool cost = std::any_of(last.environment_stats.begin(), last.environment_stats.end(),
                                   [](const auto& stat) { return stat.label == "Python terms"; });
     Check(cost, "the dashboard is given what the term costs");
@@ -290,7 +304,7 @@ int main() {
     PythonNodeProvider provider(approvals);
     provider.Refresh({work / "nodes"});
     const auto kinds = rl::EngineTermRegistry::Instance().Kinds();
-    Check(provider.Issues().empty() && kinds.size() == 7, "the bundle's seven terms are kinds of task terms");
+    Check(provider.Issues().empty() && kinds.size() == 9, "the bundle's nine terms are kinds of task terms");
     const auto settings = Settings({Term("Upright", "upright", {{"angle", TaskValue::Text("pole.angle")}})});
     std::string error;
     Check(Run(settings, 1, error).empty() && Has(error, "com.example.terms is not approved yet"), "not approved: " + error);

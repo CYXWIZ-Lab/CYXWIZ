@@ -33,6 +33,7 @@ rl::EngineTermKind PythonTermKind(const PythonBundle& bundle, const PythonBundle
     const ExtensionNodeDescriptor& d = term.descriptor;
     rl::EngineTermKind kind;
     kind.group = static_cast<int>(term.role == "observation" ? plugin::PluginTaskGroup::Observations
+                                  : term.role == "ending"     ? plugin::PluginTaskGroup::Ends
                                                               : plugin::PluginTaskGroup::Rewards);
     kind.size = term.size;
     kind.id = rl::kPythonTermPrefix + bundle.id + "/" + d.type_name;

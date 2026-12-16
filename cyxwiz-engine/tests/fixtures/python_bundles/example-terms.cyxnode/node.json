@@ -135,11 +135,59 @@
         "status": "passed",
         "where": ""
       }
+    },
+    {
+      "name": "Leaning",
+      "version": "1.0.0",
+      "entry": "node.py:Leaning",
+      "tier": "term",
+      "display_name": "Leaning",
+      "role": "ending",
+      "description": "Ends the episode when the pole leans further than a limit",
+      "parameters": [
+        {
+          "name": "angle",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "The pole's angle",
+          "choices": [],
+          "size": 1
+        },
+        {
+          "name": "limit",
+          "type": "float",
+          "default": "0.1",
+          "validation": "0.0-",
+          "description": "The furthest it may lean (rad)",
+          "choices": []
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "Half",
+      "version": "1.0.0",
+      "entry": "node.py:Half",
+      "tier": "term",
+      "display_name": "Half",
+      "role": "ending",
+      "description": "Wrong: neither 0 nor 1",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "failed",
+        "where": "ended gave 0.5 for copy 0; it must give 1 for a copy it ends and 0 for one that goes on, as a comparison does"
+      }
     }
   ],
   "requires": {
     "pycyxwiz": ">=0.2.0",
     "python_packages": []
   },
-  "content_hash": "sha256:86732a3a417713d57cc3421469387456cba05761b44aad6ac16d808e208ee668"
+  "content_hash": "sha256:357d11e8a351917dc804edb76ee133e3ab445043fb5e5cc36f820523c290045a"
 }

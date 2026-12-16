@@ -10,6 +10,7 @@ owner: sdk
 last_reviewed: 2026-12-15
 related:
   - observation-terms.md
+  - ending-terms.md
   - python-nodes.md
   - ../../usage/rl_task_nodes.md
   - ../../usage/extension_nodes.md

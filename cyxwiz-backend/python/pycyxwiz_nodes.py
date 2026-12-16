@@ -15,6 +15,8 @@ A part of a reinforcement-learning task is a term:
   the environment, from the quantities and buffers of one step (Step).
 - @nodes.observation_term on a class with observe(self, step): `size` numbers
   per copy, which the policy observes after the environment's own.
+- @nodes.ending_term on a class with ended(self, step): which copies' episodes
+  end in the step.
 
 Settings are declared with nodes.Param as class attributes, and what a term
 measures with nodes.Quantity. A graph stores settings as text; create()
@@ -32,8 +34,8 @@ try:
 except NameError:
     import pycyxwiz as _cyx
 
-__all__ = ["Param", "Quantity", "Step", "activation", "node", "loss", "reward_term", "observation_term", "create", "output_shape",
-           "describe", "gradcheck", "check_term", "bundle", "is_node", "is_loss", "is_term"]
+__all__ = ["Param", "Quantity", "Step", "activation", "node", "loss", "reward_term", "observation_term", "ending_term",
+           "create", "output_shape", "describe", "gradcheck", "check_term", "bundle", "is_node", "is_loss", "is_term"]
 
 BUNDLE_FORMAT = 1
 
@@ -360,6 +362,24 @@ def observation_term(id, name, version, size, description="", display_name=None)
     return wrap
 
 
+def ending_term(id, name, version, description="", display_name=None):
+    """An ending term of a reinforcement-learning task: a class with ended(self, step).
+
+    ended returns one number per copy, a Tensor [copies] or [copies, 1]: 1
+    ends the copy's episode there, 0 lets it go on. A comparison gives such
+    numbers (height < 0.7), and & and | join two. The episode counts as
+    failed, not as cut at the step limit: no reward follows it. The answer
+    may depend only on the step and the term's settings, as a reward term's.
+    """
+    def wrap(cls):
+        if not isinstance(cls, type) or issubclass(cls, (_cyx.Module, _cyx.Loss)):
+            raise TypeError("@nodes.ending_term goes on a plain class, not on a Module or a Loss")
+        if not callable(getattr(cls, "ended", None)):
+            raise TypeError("@nodes.ending_term needs ended(self, step) on %s" % cls.__name__)
+        return _attach(cls, "term", id, name, version, "", "ending", description, display_name, roles=("ending",))
+    return wrap
+
+
 def is_node(cls):
     """True for a class marked with a decorator of this module (a node, a loss or a term)."""
     return isinstance(getattr(cls, "__cyxwiz_node__", None), dict)
@@ -371,14 +391,14 @@ def is_loss(cls):
 
 
 def is_term(cls):
-    """True for a class marked with @nodes.reward_term or @nodes.observation_term."""
+    """True for a class marked with @nodes.reward_term, @nodes.observation_term or @nodes.ending_term."""
     return is_node(cls) and cls.__cyxwiz_node__["tier"] == "term"
 
 
 def _require_node(cls):
     if not is_node(cls):
         raise TypeError("%r is not a node; decorate it with @nodes.node, @nodes.activation, @nodes.loss, "
-                        "@nodes.reward_term or @nodes.observation_term" % (cls,))
+                        "@nodes.reward_term, @nodes.observation_term or @nodes.ending_term" % (cls,))
 
 
 def _same_as_input(cls):
@@ -479,7 +499,7 @@ class _WrongAnswer(ValueError):
 
 def _method(term):
     """The method a term answers with."""
-    return "value" if term.__cyxwiz_node__["role"] == "reward" else "observe"
+    return {"reward": "value", "observation": "observe", "ending": "ended"}[term.__cyxwiz_node__["role"]]
 
 
 def _answer(term, step):
@@ -516,7 +536,7 @@ def _made_up_step(quantities, copies, action_size, observation_size):
 
 
 def check_term(cls, settings=None, copies=3, action_size=1, observation_size=1):
-    """Tries a term on a made-up step: finite numbers in the right shape, and the same answer when asked twice.
+    """Tries a term on a made-up step: finite numbers in the right shape (an ending's: 0 or 1), the same when asked twice.
 
     A Quantity that is not picked gets made-up numbers of its size (1 when it
     takes any). Give the sizes of your environment when the term reads its
@@ -544,6 +564,9 @@ def check_term(cls, settings=None, copies=3, action_size=1, observation_size=1):
     for at, number in enumerate(first):
         if number != number or number in (float("inf"), float("-inf")):
             return TermCheck(problem="%s gave %s for copy %d" % (method, number, at // (len(first) // copies)))
+        if method == "ended" and number not in (0.0, 1.0):
+            return TermCheck(problem="ended gave %g for copy %d; it must give 1 for a copy it ends and 0 for one that "
+                                     "goes on, as a comparison does" % (number, at))
     if first != second:
         return TermCheck(problem=method + " gave two answers for the same step: a term must not use random numbers "
                                  "or remember earlier steps")

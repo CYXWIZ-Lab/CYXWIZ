@@ -150,6 +150,12 @@ struct PluginEnvironmentInfo {
     // Empty: nothing can be read by name (the observation and the reward
     // still can).
     std::vector<PluginEnvironmentQuantity> quantities{};
+
+    // Optional (plugin API 1.7): the batch implements
+    // IEnvironmentBatch::RestartCopies, so the Engine can end a copy's
+    // episode itself: a task can then have endings written in Python. False:
+    // the Engine refuses a task with one.
+    bool restarts_copies = false;
 };
 
 // Where Step writes. final_observations holds, for each copy that ended in
@@ -258,6 +264,19 @@ public:
     // last Step, the values that episode ended on; the rows of the other
     // copies are left as they were (the rule of final_observations).
     virtual bool ReadQuantities(float* /*values*/, float* /*final_values*/) { return false; }
+
+    // Plugin API 1.7 (PluginEnvironmentInfo::restarts_copies): ends the
+    // episode of each copy with which[i] != 0 and starts its next one, as
+    // Step does for an episode that reached a terminal state: your counts
+    // and your view see an episode that ended, and the copy's randomness
+    // stays its own. Called at most once after a Step that returned true, by
+    // the thread that steps, only for copies whose episode went on in that
+    // Step. `which` is [count]; `observations` is [count x
+    // observation_size]: write the marked copies' first observations and
+    // leave the other rows. ReadQuantities then gives the marked copies' new
+    // start and, as final values, what they ended on. False: LastError says
+    // why. Declared last, like ReadQuantities.
+    virtual bool RestartCopies(const uint8_t* /*which*/, float* /*observations*/) { return false; }
 
 protected:
     ~IEnvironmentBatch() = default;

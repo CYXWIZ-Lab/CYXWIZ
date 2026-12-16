@@ -228,7 +228,7 @@ bool ReadPythonBundle(const fs::path& folder, PythonBundle& out, std::string& er
         const std::string role = Text(node, "role");
         if (term) {
             PythonBundleTerm read;
-            if (role != "reward" && role != "observation") {
+            if (role != "reward" && role != "observation" && role != "ending") {
                 error = where + "this CyxWiz knows no term with the role '" + role + "'; update CyxWiz";
                 return false;
             }

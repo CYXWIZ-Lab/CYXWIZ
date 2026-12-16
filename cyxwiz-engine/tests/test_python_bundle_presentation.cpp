@@ -83,14 +83,15 @@ int main() {
         return EXIT_FAILURE;
     }
     const auto of_terms = cyxwiz::BuildPythonBundleCard(terms, false, nullptr, roots);
-    Check(of_terms.adds == "Adds: 7 task terms" && of_terms.nodes.size() == 7 &&
+    Check(of_terms.adds == "Adds: 9 task terms" && of_terms.nodes.size() == 9 &&
               of_terms.nodes[6].name == "Lean 1.0.0 (observation term)" &&
+              of_terms.nodes[7].name == "Leaning 1.0.0 (ending term)" &&
               of_terms.nodes[6].check == "Check passed: 2 numbers per copy" && of_terms.nodes[0].name == "Upright 1.0.0 (reward term)" &&
               of_terms.nodes[0].check == "Check passed: one number per copy",
           "its card: " + of_terms.adds + " / " + (of_terms.nodes.empty() ? "" : of_terms.nodes[0].name + " / " + of_terms.nodes[0].check));
     Check(of_terms.status_note.find("Its terms can be picked on the task nodes") == 0, "its card before the approval");
     const auto ask = cyxwiz::BuildPythonBundleApproval(terms);
-    Check(ask.intro.find("The bundle example-terms adds 7 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
+    Check(ask.intro.find("The bundle example-terms adds 9 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
     Check(Find(ask.rows, "Nodes") == "(none)" && Find(ask.rows, "Gradient check") == "(none)" &&
               Find(ask.rows, "Task terms").find("Upright 1.0.0 (reward), ") == 0 &&
               Find(ask.rows, "Task terms").find(", Lean 1.0.0 (observation)") != std::string::npos &&
@@ -141,7 +142,7 @@ int main() {
     Check(view.busy && !view.primary_enabled && view.title == "Create nodes from my_acts.py", "inspecting");
     in.stage = cyxwiz::CreateNodeStage::NoNodes;
     view = cyxwiz::BuildCreateNodeView(in);
-    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term or @nodes.observation_term") != std::string::npos &&
+    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term, @nodes.observation_term or @nodes.ending_term") != std::string::npos &&
               view.primary_label == "Close",
           "no nodes found");
     in.stage = cyxwiz::CreateNodeStage::Found;

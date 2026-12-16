@@ -131,7 +131,7 @@ int main() {
         const fs::path terms = FixtureBundle().parent_path() / "example-terms.cyxnode";
         cyxwiz::PythonBundle read;
         Check(cyxwiz::ReadPythonBundle(terms, read, error), "a bundle of terms reads: " + error);
-        Check(read.nodes.empty() && read.terms.size() == 7 && read.id == "com.example.terms", "seven terms and no node");
+        Check(read.nodes.empty() && read.terms.size() == 9 && read.id == "com.example.terms", "nine terms and no node");
         const auto& upright = read.terms[0];
         Check(upright.entry_class == "Upright" && upright.role == "reward" &&
                   upright.descriptor.content_hash == read.content_hash &&
@@ -144,6 +144,8 @@ int main() {
         Check(read.terms[1].descriptor.metadata.name == "Calm cart", "a term's own name to show");
         Check(upright.size == 1 && read.terms[6].role == "observation" && read.terms[6].size == 2,
               "an observation term says how many numbers it gives per copy");
+        Check(read.terms[7].role == "ending" && read.terms[7].size == 1 && read.terms[7].descriptor.metadata.parameters.size() == 2,
+              "an ending term gives one");
 
         const auto broken = [&](const std::string& name, const std::function<void(json&)>& change) {
             const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_python_node_bundle" / (name + ".cyxnode");

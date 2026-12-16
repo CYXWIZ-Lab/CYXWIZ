@@ -253,7 +253,9 @@ bool StartsWith(const std::string& text, const std::string& prefix) {
 
 }  // namespace
 
-bool IsTerm(Kind kind) { return kind == Kind::RewardTerm || kind == Kind::ObservationTerm; }
+bool IsTerm(Kind kind) {
+    return kind == Kind::RewardTerm || kind == Kind::ObservationTerm || kind == Kind::EndingTerm;
+}
 
 const char* KindLabel(Kind kind) {
     switch (kind) {
@@ -262,6 +264,7 @@ const char* KindLabel(Kind kind) {
         case Kind::Loss: return "Loss";
         case Kind::RewardTerm: return "Reward term";
         case Kind::ObservationTerm: return "Observation term";
+        case Kind::EndingTerm: return "Ending term";
     }
     return "Layer";
 }
@@ -280,6 +283,8 @@ const char* KindNote(Kind kind) {
         case Kind::ObservationTerm:
             return "Numbers the policy sees of each copy, after the environment's own. It is picked as a kind on an "
                    "Observations node.";
+        case Kind::EndingTerm:
+            return "Says each step which copies' episodes end there. It is picked as a kind on an Ends node.";
     }
     return "";
 }
@@ -324,6 +329,7 @@ std::vector<std::string> MethodNames(const NodeForm& form) {
         case Kind::Loss: return {"forward", "backward"};
         case Kind::RewardTerm: return {"value"};
         case Kind::ObservationTerm: return {"observe"};
+        case Kind::EndingTerm: return {"ended"};
     }
     return {};
 }
@@ -414,6 +420,27 @@ NodeForm Starter(Kind kind) {
             target.description = "Position to go to";
             form.settings = {body, target};
             form.bodies["observe"] = "return step[self.target] - step[self.body]  # x, y and z, one row per copy";
+            break;
+        }
+        case Kind::EndingTerm: {
+            form.display_name = "Too low";
+            form.class_name = "TooLow";
+            form.description = "Ends the episode when the body is lower than a height";
+            Setting body;
+            body.name = "body";
+            body.type = SettingType::Quantity;
+            body.size = 3;
+            body.description = "Position of the body whose height counts";
+            Setting lowest;
+            lowest.name = "lowest";
+            lowest.type = SettingType::Number;
+            lowest.default_value = "0.7";
+            lowest.lowest = "0.0";
+            lowest.description = "The episode ends below this height (m)";
+            form.settings = {body, lowest};
+            form.bodies["ended"] =
+                "height = step[self.body].slice(1, 2, 3)  # the z column, one row per copy\n"
+                "return height < self.lowest  # 1 for a copy that ends, 0 for one that goes on";
             break;
         }
     }
@@ -594,6 +621,7 @@ std::string Generate(const NodeForm& form, const std::string& bundle_id) {
     const char* decorator = form.kind == Kind::Activation ? "activation" : form.kind == Kind::Loss ? "loss"
                             : form.kind == Kind::RewardTerm      ? "reward_term"
                             : form.kind == Kind::ObservationTerm ? "observation_term"
+                            : form.kind == Kind::EndingTerm      ? "ending_term"
                                                                  : "node";
     out += std::string("@nodes.") + decorator + "(\n";
     out += "    id=" + Quote(bundle_id) + ",\n";
@@ -654,6 +682,8 @@ bool Read(const std::string& source, NodeForm& form, std::string* error) {
         read.kind = Kind::RewardTerm;
     } else if (StartsWith(head, "@nodes.observation_term(")) {
         read.kind = Kind::ObservationTerm;
+    } else if (StartsWith(head, "@nodes.ending_term(")) {
+        read.kind = Kind::EndingTerm;
     } else if (StartsWith(head, "@nodes.node(")) {
         read.kind = Kind::Layer;
     } else {

@@ -19,11 +19,13 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kObservations = static_cast<int>(plugin::PluginTaskGroup::Observations);
 constexpr int kRewards = static_cast<int>(plugin::PluginTaskGroup::Rewards);
+constexpr int kEnds = static_cast<int>(plugin::PluginTaskGroup::Ends);
+constexpr int kGroups[] = {kObservations, kRewards, kEnds};  // the ones that can have terms in Python
 constexpr int kMostObserved = 1 << 20;  // numbers per copy
-constexpr const char* kOwnReward = "Environment";  // the column of a reward its environment does not split
+constexpr const char* kOwn = "Environment";  // the name of a reward its environment does not split, or of endings it does not name
 
 std::string Who(int group, const std::string& name) {
-    return (group == kObservations ? "Observation '" : "Reward '") + name + "'";
+    return (group == kObservations ? "Observation '" : group == kEnds ? "Ending '" : "Reward '") + name + "'";
 }
 std::string Who(const EngineTerm& term) { return Who(term.kind.group, term.name); }
 
@@ -106,7 +108,12 @@ bool Resolve(int group, const TaskTerm& term, const std::vector<TaskSetting>& se
 }
 
 // What an environment cannot give a term; `key`: the setting it is about. Empty: nothing.
-std::string QuantityProblem(const EngineTerm& term, const plugin::PluginEnvironmentInfo& environment, std::string& key) {
+std::string EnvironmentProblem(const EngineTerm& term, const plugin::PluginEnvironmentInfo& environment, std::string& key) {
+    if (term.kind.group == kEnds && !environment.restarts_copies) {
+        key = "kind";
+        return Who(term) + ": " + environment.name +
+               " takes no ending in Python: its plugin cannot start one copy again by itself.";
+    }
     for (const auto& p : term.kind.parameters) {
         if (p.kind != EngineTermParameter::Kind::Quantity) continue;
         key = p.name;
@@ -123,7 +130,9 @@ std::string QuantityProblem(const EngineTerm& term, const plugin::PluginEnvironm
     return {};
 }
 
-const char* GroupKey(int group) { return group == kObservations ? "observations" : "rewards"; }
+const char* GroupKey(int group) { return group == kObservations ? "observations" : group == kEnds ? "ends" : "rewards"; }
+// The method a term answers with
+const char* Method(int group) { return group == kObservations ? "observe" : group == kEnds ? "ended" : "value"; }
 
 using GroupTerms = std::array<std::vector<TaskTerm>, kTaskGroupCount>;
 
@@ -138,7 +147,7 @@ bool ReadText(const std::string& text, GroupTerms& groups, Json& code, std::stri
         return false;
     }
     if (json.contains("code") && json["code"].is_object()) code = json["code"];
-    for (const int g : {kObservations, kRewards})
+    for (const int g : kGroups)
         if (const auto terms = json.find(GroupKey(g)); terms != json.end())
             if (!ReadTaskTerms(terms->dump(), groups[static_cast<size_t>(g)], error)) return false;
     return true;
@@ -146,7 +155,7 @@ bool ReadText(const std::string& text, GroupTerms& groups, Json& code, std::stri
 
 std::string WriteText(const GroupTerms& groups, const Json& code) {
     Json json = Json::object();
-    for (const int g : {kObservations, kRewards})
+    for (const int g : kGroups)
         if (const auto& terms = groups[static_cast<size_t>(g)]; !terms.empty())
             json[GroupKey(g)] = Json::parse(WriteTaskTerms(terms));
     if (!code.empty()) json["code"] = code;
@@ -256,7 +265,7 @@ TaskProblem FindEngineTermProblem(const TaskDocument& document, const plugin::Pl
                 problem.message = "The task observes only Python terms: add one of the plugin's own to Observations.";
                 return problem;
             }
-            if (environment) problem.message = QuantityProblem(made, *environment, problem.key);
+            if (environment) problem.message = EnvironmentProblem(made, *environment, problem.key);
             if (!problem.message.empty()) return problem;
         }
     }
@@ -268,7 +277,7 @@ bool ReadEngineTerms(const std::string& text, std::vector<EngineTerm>& terms, st
     GroupTerms read;
     Json code;
     if (!ReadText(text, read, code, error)) return false;
-    for (const int g : {kObservations, kRewards}) {
+    for (const int g : kGroups) {
         for (const auto& term : read[static_cast<size_t>(g)]) {
             EngineTerm made;
             std::string key;
@@ -299,20 +308,21 @@ std::string StampEngineTerms(const std::string& text) {
     return WriteText(groups, code);
 }
 
-std::string MixEngineTerms(const std::string& rewards_of, const std::string& observations_of) {
+std::string MixEngineTerms(const std::string& task_of, const std::string& observations_of) {
     GroupTerms mixed, observing;
     Json code, observing_code;
     std::string error;
-    if (!ReadText(rewards_of, mixed, code, error) || !ReadText(observations_of, observing, observing_code, error))
-        return rewards_of;
+    if (!ReadText(task_of, mixed, code, error) || !ReadText(observations_of, observing, observing_code, error))
+        return task_of;
     mixed[kObservations] = std::move(observing[kObservations]);
     Json stamps = Json::object();
-    for (const int g : {kObservations, kRewards}) {
+    for (const int g : kGroups) {
         const Json& from = g == kObservations ? observing_code : code;
         for (const auto& term : mixed[static_cast<size_t>(g)])
             if (const auto stamp = from.find(term.kind); stamp != from.end()) stamps[term.kind] = *stamp;
     }
-    return mixed[kObservations].empty() && mixed[kRewards].empty() ? std::string() : WriteText(mixed, stamps);
+    const bool none = std::all_of(mixed.begin(), mixed.end(), [](const auto& terms) { return terms.empty(); });
+    return none ? std::string() : WriteText(mixed, stamps);
 }
 
 std::string EngineTermsCodeChange(const std::string& text) {
@@ -341,7 +351,7 @@ FailedTerm FindFailedTerm(const std::string& message) {
     const std::string line = message.substr(0, message.find('\n'));  // "PPO training failed: Reward 'upright' failed: ..."
     FailedTerm found;
     size_t first = std::string::npos;
-    for (const int g : {kObservations, kRewards}) {
+    for (const int g : kGroups) {
         // A term's name can hold a quote: to the words after it, on the first line
         const std::string words = Who(g, "") + " failed: ";  // "Reward '' failed: "
         const size_t split = words.find('\'') + 1;
@@ -360,28 +370,34 @@ bool EngineTermRun::Describe(const std::vector<EngineTerm>& terms, plugin::Plugi
     if (terms.empty()) return true;
     std::string key;
     for (const auto& term : terms) {
-        const std::string problem = QuantityProblem(term, info, key);
+        const std::string problem = EnvironmentProblem(term, info, key);
         if (problem.empty()) continue;
         error = problem;
         return false;
     }
     int64_t observed = info.observation_size;
     bool rewards = false;
+    bool ends = false;
     for (const auto& term : terms) {
         if (term.kind.group == kObservations) observed += term.kind.size;
-        else rewards = true;
+        rewards = rewards || term.kind.group == kRewards;
+        ends = ends || term.kind.group == kEnds;
     }
     if (observed > kMostObserved) {
         error = "The task observes more than " + std::to_string(kMostObserved) + " numbers per copy.";
         return false;
     }
     info.observation_size = static_cast<int>(observed);
-    // An environment that takes its task from the graph has no reward beside the task's terms
+    // An environment that takes its task from the graph has no reward and no ending beside the task's terms
     if (rewards && info.reward_terms.empty() && info.task_setting.empty())
-        info.reward_terms.push_back({kOwnReward, "The environment's own reward"});
-    for (const auto& term : terms)
+        info.reward_terms.push_back({kOwn, "The environment's own reward"});
+    if (ends && info.endings.empty() && info.task_setting.empty()) info.endings.push_back(kOwn);
+    for (const auto& term : terms) {
         if (term.kind.group == kRewards)
             info.reward_terms.push_back({term.name, term.kind.label + " (Python) \xC3\x97 " + NumberText(term.weight)});
+        else if (term.kind.group == kEnds)
+            info.endings.push_back(term.name);
+    }
     return true;
 }
 
@@ -392,6 +408,7 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     std::unique_ptr<EngineTermRun> run(new EngineTermRun());
     run->copies_ = copies;
     run->plugin_terms_ = static_cast<int>(plugin.reward_terms.size());
+    run->plugin_endings_ = static_cast<int>(plugin.endings.size());
     run->columns_ = static_cast<int>(described.reward_terms.size());
     run->observation_size_ = plugin.observation_size;
     run->action_size_ = described.action_size;
@@ -423,15 +440,18 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     run->shown_quantities_.resize(run->quantities_.size());
     run->terminated_.resize(n);
     run->truncated_.resize(n);
+    run->restarted_.resize(n);
     for (auto& term : terms) {
-        Group& group = term.kind.group == kObservations ? run->observing_ : run->rewarding_;
+        Group& group = run->Of(term.kind.group);
         group.width += term.kind.size;
         group.terms.push_back(std::move(term));
     }
-    for (Group* group : {&run->observing_, &run->rewarding_}) {
-        group->answers.resize(n * static_cast<size_t>(group->width));
-        group->again.resize(group->answers.size());
+    for (const int g : kGroups) {
+        Group& group = run->Of(g);
+        group.answers.resize(n * static_cast<size_t>(group.width));
+        group.again.resize(group.answers.size());
     }
+    run->endings_before_ = static_cast<int>(described.endings.size() - run->ending_.terms.size());
     run->observing_.ask_twice = 2;  // at a reset the actions are zeros: not yet what a step asks
     EngineTermStep& shown = run->shown_;
     shown.copies = copies;
@@ -450,18 +470,28 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     return run;
 }
 
+EngineTermRun::Group& EngineTermRun::Of(int group) {
+    return group == kObservations ? observing_ : group == kEnds ? ending_ : rewarding_;
+}
+
 bool EngineTermRun::AskOnce(int group, std::vector<float>& answers, std::string& error) {
     if (!code_->Answer(shown_, group, answers.data(), error)) return false;
     const auto n = static_cast<size_t>(copies_);
     const float* answer = answers.data();
-    for (const auto& term : (group == kObservations ? observing_ : rewarding_).terms) {
+    for (const auto& term : Of(group).terms) {
         const auto size = static_cast<size_t>(term.kind.size);
         for (size_t i = 0; i < n * size; ++i) {
-            if (std::isfinite(static_cast<float>(term.weight * static_cast<double>(answer[i])))) continue;
+            const bool number = std::isfinite(static_cast<float>(term.weight * static_cast<double>(answer[i])));
+            // A number that is neither would end episodes the code did not mean to end
+            if (number && (group != kEnds || answer[i] == 0.0f || answer[i] == 1.0f)) continue;
             error = TermFailedWords(term) + "it gave " +
-                    (std::isnan(answer[i]) ? "nan" : std::isinf(answer[i]) ? "inf" : "too large a number") + " for copy " +
-                    std::to_string(i / size) + " (" + term.kind.entry + (group == kObservations ? ".observe in " : ".value in ") +
-                    term.kind.code_path + ").";
+                    (std::isnan(answer[i]) ? "nan"
+                     : std::isinf(answer[i]) ? "inf"
+                     : number ? NumberText(answer[i])
+                              : "too large a number") +
+                    " for copy " + std::to_string(i / size) + " (" + term.kind.entry + "." + Method(group) + " in " +
+                    term.kind.code_path + ")." +
+                    (group == kEnds ? " An ending gives 1 for a copy it ends and 0 for one that goes on, as a comparison does." : "");
             return false;
         }
         answer += n * size;
@@ -469,10 +499,12 @@ bool EngineTermRun::AskOnce(int group, std::vector<float>& answers, std::string&
     return true;
 }
 
-bool EngineTermRun::Ask(int group, std::string& error) {
-    Group& asked = group == kObservations ? observing_ : rewarding_;
+bool EngineTermRun::Ask(int group, std::string& error, double* seconds) {
+    Group& asked = Of(group);
     if (asked.terms.empty()) return true;
+    const auto started = Clock::now();
     if (!AskOnce(group, asked.answers, error)) return false;
+    if (seconds) *seconds += Seconds(Clock::now() - started);
     if (asked.ask_twice == 0) return true;
     if (!AskOnce(group, asked.again, error)) return false;
     const float* first = asked.answers.data();
@@ -516,6 +548,40 @@ void EngineTermRun::WriteObservation(const float* plugin_row, size_t copy, float
     }
 }
 
+bool EngineTermRun::EndCopies(const plugin::PluginEnvironmentStepBuffers& out,
+                              const plugin::PluginEnvironmentStepBuffers& plugin_out, const Restart& restart,
+                              double& seconds, std::string& error) {
+    if (ending_.terms.empty()) return true;
+    if (!Ask(kEnds, error, &seconds)) return false;
+    const auto n = static_cast<size_t>(copies_);
+    const auto obs = static_cast<size_t>(observation_size_);
+    const auto width = static_cast<size_t>(quantity_width_);
+    const size_t count = ending_.terms.size();
+    bool any = false;
+    for (size_t c = 0; c < n; ++c) {
+        restarted_[c] = 0;
+        const bool terminated = out.terminated[c] != 0;
+        // An environment that names no ending: its own are "Environment", or (a task's) there are none
+        if (out.ended_by && plugin_endings_ == 0) out.ended_by[c] = terminated ? endings_before_ - 1 : -1;
+        if (terminated) continue;
+        size_t by = 0;
+        while (by < count && ending_.answers[by * n + c] == 0.0f) ++by;
+        if (by == count) continue;
+        if (out.truncated[c] == 0) {  // its episode went on: the state it is in is the one it ends on
+            std::copy_n(plugin_out.observations + c * obs, obs, plugin_out.final_observations + c * obs);
+            std::copy_n(quantities_.data() + c * width, width, final_quantities_.data() + c * width);
+            restarted_[c] = 1;
+            any = true;
+        }
+        out.terminated[c] = 1;
+        out.truncated[c] = 0;
+        terminated_[c] = 1.0f;
+        truncated_[c] = 0.0f;
+        if (out.ended_by) out.ended_by[c] = endings_before_ + static_cast<int32_t>(by);
+    }
+    return !any || restart(restarted_.data(), plugin_out.observations, error);
+}
+
 bool EngineTermRun::RunReset(float* observations, const Reset& reset, const ReadQuantities& read, std::string& error) {
     if (observing_.terms.empty()) return reset(observations, error);
     const auto n = static_cast<size_t>(copies_);
@@ -535,7 +601,7 @@ bool EngineTermRun::RunReset(float* observations, const Reset& reset, const Read
 }
 
 bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, const Step& step,
-                            const ReadQuantities& read, std::string& error) {
+                            const ReadQuantities& read, const Restart& restart, std::string& error) {
     const auto started = Clock::now();
     const auto n = static_cast<size_t>(copies_);
     const auto obs = static_cast<size_t>(observation_size_);
@@ -548,14 +614,13 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
     if (observing) plugin_out.observations = plugin_observations_.data();
     if (observing || !out.final_observations) plugin_out.final_observations = final_observations_.data();
     if (rewarding) plugin_out.reward_terms = out.reward_terms && own > 0 ? plugin_columns_.data() : nullptr;
+    if (plugin_endings_ == 0) plugin_out.ended_by = nullptr;
     if (!step(plugin_out, error)) return false;
     if (quantity_width_ > 0 && !read(quantities_.data(), final_quantities_.data(), error)) return false;
     const auto ended = [&out](size_t c) { return out.terminated[c] != 0 || out.truncated[c] != 0; };
 
     // What the terms are shown: a copy that ended is in the state it ended on
-    bool any_ended = false;
     for (size_t c = 0; c < n; ++c) {
-        any_ended = any_ended || ended(c);
         std::copy_n((ended(c) ? plugin_out.final_observations : plugin_out.observations) + c * obs, obs,
                     observations_.data() + c * obs);
         terminated_[c] = out.terminated[c] != 0 ? 1.0f : 0.0f;
@@ -564,16 +629,22 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
     ShowQuantities(out.terminated, out.truncated);
     shown_.actions = actions;
 
-    const auto asked_at = Clock::now();
-    if (!Ask(kRewards, error) || !Ask(kObservations, error)) return false;
+    double asked = 0.0;  // seconds in the terms' code
+    if (!EndCopies(out, plugin_out, restart, asked, error)) return false;
+    if (!Ask(kRewards, error, &asked) || !Ask(kObservations, error, &asked)) return false;
     if (observing) {
+        bool any_ended = false;
         const size_t wide = obs + static_cast<size_t>(observing_.width);
         for (size_t c = 0; c < n; ++c) {
+            any_ended = any_ended || ended(c);
             if (!ended(c)) WriteObservation(plugin_observations_.data() + c * obs, c, out.observations + c * wide);
             else if (out.final_observations)
                 WriteObservation(final_observations_.data() + c * obs, c, out.final_observations + c * wide);
         }
         if (any_ended) {  // the first observation of those copies' next episodes
+            // A copy a term ended started again after its quantities were read
+            const bool again = !ending_.terms.empty() && std::count(restarted_.begin(), restarted_.end(), uint8_t{1}) > 0;
+            if (again && quantity_width_ > 0 && !read(quantities_.data(), nullptr, error)) return false;
             ShowQuantities(nullptr, nullptr);
             const auto act = static_cast<size_t>(action_size_);
             for (size_t c = 0; c < n; ++c) {
@@ -583,12 +654,11 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
                 terminated_[c] = truncated_[c] = 0.0f;
             }
             shown_.actions = actions_.data();
-            if (!Ask(kObservations, error)) return false;
+            if (!Ask(kObservations, error, &asked)) return false;
             for (size_t c = 0; c < n; ++c)
                 if (ended(c)) WriteObservation(plugin_observations_.data() + c * obs, c, out.observations + c * wide);
         }
     }
-    const auto answered_at = Clock::now();
 
     // Each copy's reward, and each term's part of it
     if (rewarding) {
@@ -609,7 +679,7 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
     }
     // The first step loads and asks twice: it is not what a step costs
     if (steps_++ > 0) {
-        terms_seconds_ += Seconds(answered_at - asked_at);
+        terms_seconds_ += asked;
         step_seconds_ += Seconds(Clock::now() - started);
     }
     return true;
@@ -617,7 +687,7 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
 
 plugin::PluginEnvironmentStat EngineTermRun::Cost() const {
     if (steps_ < 2) return {};
-    const size_t count = observing_.terms.size() + rewarding_.terms.size();
+    const size_t count = observing_.terms.size() + rewarding_.terms.size() + ending_.terms.size();
     const double milliseconds = 1000.0 * terms_seconds_ / static_cast<double>(steps_ - 1);
     char value[64];
     char note[64];

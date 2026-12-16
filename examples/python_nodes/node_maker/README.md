@@ -1,7 +1,7 @@
-# Make a Python node: the five starters
+# Make a Python node: the six starters
 
 The Engine's **Nodes > Make a Python node...** starts each kind of node from
-one that works. These are those five, as the window writes them into a
+one that works. These are those six, as the window writes them into a
 project's `nodes_src/` folder:
 
 | File | Kind | Node | What it computes |
@@ -11,6 +11,7 @@ project's `nodes_src/` folder:
 | `nodes_src/log_cosh.py` | Loss on values | Log-cosh | mean(log(cosh(prediction - target))) |
 | `nodes_src/target_height.py` | Reward term, one quantity and one setting | Target height | 1 - \|height - target\| for each copy |
 | `nodes_src/way_to_target.py` | Observation term of 3 numbers, two quantities | Way to target | target - body for each copy |
+| `nodes_src/too_low.py` | Ending term, one quantity and one setting | Too low | 1 when height < lowest, else 0, for each copy |
 | `check_node_maker.py` | Runs the gradient check the window's **Check** runs | | |
 
 Licensed under the Apache License 2.0 (the SDK's `LICENSE` and `NOTICE`).
@@ -24,11 +25,13 @@ Licensed under the Apache License 2.0 (the SDK's `LICENSE` and `NOTICE`).
 3. **Check**, then **Create node**. The bundle is written to the project's
    `nodes/` folder with the project's own id (`project.<project>.<file>`) and
    approved for you; the node is in the Nodes panel under **Plugins**, in its
-   group (Activation, or Training for the loss). The two terms are not
+   group (Activation, or Training for the loss). The three terms are not
    nodes: pick the reward on a **Rewards** node
-   ([Write a reward term in Python](../../../docs/sdk/guides/reward-terms.md))
-   and the observation on an **Observations** node
-   ([Write an observation term in Python](../../../docs/sdk/guides/observation-terms.md)).
+   ([Write a reward term in Python](../../../docs/sdk/guides/reward-terms.md)),
+   the observation on an **Observations** node
+   ([Write an observation term in Python](../../../docs/sdk/guides/observation-terms.md))
+   and the ending on an **Ends** node
+   ([Write an ending term in Python](../../../docs/sdk/guides/ending-terms.md)).
 
 The files begin with the line `# Made with Make a Python node in CyxWiz.`:
 that line is how **Open** knows the window can read the file back. A file

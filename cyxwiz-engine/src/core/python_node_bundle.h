@@ -31,7 +31,7 @@ struct PythonBundleNode {
 struct PythonBundleTerm {
     ExtensionNodeDescriptor descriptor;  // source PythonBundle; kind and role say nothing about a term
     std::string entry_class;
-    std::string role;                          // "reward" or "observation"
+    std::string role;                          // "reward", "observation" or "ending"
     int size = 1;                              // numbers it gives per copy
     std::map<std::string, int> quantity_sizes; // its settings of type "quantity": numbers per copy (0: any)
 };

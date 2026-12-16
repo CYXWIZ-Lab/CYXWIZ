@@ -52,6 +52,7 @@ GUIDES = [
     "sdk/guides/python-nodes.md",
     "sdk/guides/reward-terms.md",
     "sdk/guides/observation-terms.md",
+    "sdk/guides/ending-terms.md",
     "sdk/guides/trainable-nodes.md",
     "sdk/guides/troubleshooting.md",
     "sdk/plugin-api-reference.md",

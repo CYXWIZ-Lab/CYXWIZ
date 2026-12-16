@@ -41,6 +41,7 @@ constexpr const char* kUpright = "py:com.example.terms/Upright";
 constexpr const char* kTravel = "py:com.example.terms/Travel";
 constexpr const char* kWatch = "py:com.example.terms/Watch";
 constexpr const char* kLean = "py:com.example.terms/Lean";
+constexpr const char* kFell = "py:com.example.terms/Fell";
 
 // What the scripted code answers, by the term's entry class
 using Answer = std::function<bool(const EngineTerm& term, const EngineTermStep& step, float* out, std::string& error)>;
@@ -106,6 +107,12 @@ EngineTermKind Seen(const std::string& id, const std::string& entry, int size) {
     return kind;
 }
 
+EngineTermKind Ends(const std::string& id, const std::string& entry) {
+    EngineTermKind kind = Kind(id, entry);
+    kind.group = 2;
+    return kind;
+}
+
 void Install(std::vector<EngineTermKind> kinds) {
     rl::EngineTermRegistry::Instance().Set(std::move(kinds),
                                            [](const std::vector<EngineTerm>& terms, std::string&) {
@@ -122,10 +129,12 @@ TaskTerm Term(const std::string& kind, const std::string& name, rl::TaskValues p
     return term;
 }
 
-std::string Terms(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {}) {
+std::string Terms(const std::vector<TaskTerm>& rewards, const std::vector<TaskTerm>& observations = {},
+                  const std::vector<TaskTerm>& ends = {}) {
     rl::TaskDocument document;
     document.groups[0] = observations;
     document.groups[1] = rewards;
+    document.groups[2] = ends;
     return rl::SplitTaskDocument(document).engine_terms;
 }
 
@@ -232,6 +241,7 @@ void CheckProblems() {
 struct Rows {
     std::vector<float> observations, rewards, finals, terms;
     std::vector<uint8_t> terminated, truncated;
+    std::vector<int32_t> ended_by;
 };
 
 constexpr int kCopies = 6;
@@ -253,9 +263,11 @@ bool MakeSteps(plugin::EnvironmentBatch& batch, int steps, bool want_terms, std:
         rows.terminated.resize(kCopies);
         rows.truncated.resize(kCopies);
         rows.terms.resize(kCopies * width);
+        rows.ended_by.assign(kCopies, -2);
         plugin::PluginEnvironmentStepBuffers buffers{rows.observations.data(), rows.rewards.data(), rows.terminated.data(),
                                                      rows.truncated.data(), rows.finals.data()};
         buffers.reward_terms = want_terms && width > 0 ? rows.terms.data() : nullptr;
+        buffers.ended_by = batch.Info().endings.empty() ? nullptr : rows.ended_by.data();
         if (!batch.Step(actions.data(), buffers, error)) return false;
         if (after && !after(rows)) return false;
         out.push_back(std::move(rows));
@@ -390,6 +402,7 @@ void CheckOnlyEngineRewards() {
             std::fill_n(values, copies, 0.0f);
             return true;
         },
+        [](const uint8_t*, float*, std::string&) { return false; },  // no ending of the Engine's
         error);
     Check(ok && info.reward_terms.size() == 2 &&
               columns == std::vector<float>({1, 10, 2, 11, 3, 12, -7, -7, -7}) && rewards == std::vector<float>({11, 13, 15}),
@@ -538,7 +551,9 @@ void CheckEndsAndBounds() {
             std::fill_n(plugin_out.rewards, copies, 1.0f);
             return true;
         },
-        read, error);
+        read,
+        [](const uint8_t*, float*, std::string&) { return false; },  // no ending of the Engine's
+        error);
     Check(ok && observations == std::vector<float>({4, 40.5f, 0, 5, 50, 0, 6, 60, 0, -7, -7}),
           "a copy that was cut or ended starts again, with no action and no flag: " + error);
     Check(finals == std::vector<float>({-7, -7, -7, 8, 80.5f, 2, 9, 90.5f, 1, -7, -7}),
@@ -580,6 +595,131 @@ void CheckShown() {
     Check(asked == 2 * (kSteps + 1), "each term is asked once a step, and twice in the first");
     Check(sizes, "the sizes and the step's length are the environment's");
     Check(rows_agree && flags_agree && over >= 3, "a copy that ended shows the state it ended on");
+}
+
+// Endings: the pole past 0.1 rad, sooner than Cart Pole's own 0.21. `settings` beside the terms.
+void CheckEndings() {
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2), Ends(kFell, "Fell")});
+    int flagged = 0, sees_flag = 0;
+    g_answer = [&](const EngineTerm& term, const EngineTermStep& step, float* out, std::string&) {
+        const float* angle = Quantity(step, term.settings.at("angle"));
+        for (int c = 0; c < step.copies; ++c) {
+            if (term.kind.entry == "Lean") {
+                *out++ = angle[c];
+                *out++ = step.terminated[c];
+            } else if (term.kind.entry == "Fell") {
+                *out++ = std::fabs(angle[c]) > std::strtof(term.settings.at("target").c_str(), nullptr) ? 1.0f : 0.0f;
+            } else {
+                *out++ = step.terminated[c];
+                if (std::fabs(angle[c]) > 0.1f) ++flagged, sees_flag += step.terminated[c] == 1.0f;
+            }
+        }
+        return true;
+    };
+    const rl::TaskValues angle = {{"angle", TaskValue::Text("pole.angle")}};
+    const auto fell = [&angle](const std::string& name, double limit) {
+        rl::TaskValues params = angle;
+        params.emplace_back("target", TaskValue::Number(limit));
+        return Term(kFell, name, params);
+    };
+    auto& registry = plugin::PluginEnvironmentRegistry::Instance();
+    std::string error;
+    std::vector<Rows> plain;
+    auto batch = registry.Create(kCartPole, {}, kCopies, error);
+    if (!batch || !MakeSteps(*batch, kSteps, false, plain, error)) return Check(false, "Cart Pole: " + error);
+    const auto own_fall = [](const float* row) { return std::fabs(row[0]) > 2.4f || std::fabs(row[2]) > 0.2094f; };
+
+    // Alone, with two endings of which the second is never the first to be true, and with the other groups
+    for (const bool others : {false, true}) {
+        const std::string what = others ? "with a reward and an observation: " : "alone: ";
+        const std::map<std::string, std::string> settings = {
+            {rl::kEngineTermsSetting,
+             Terms(others ? std::vector<TaskTerm>{Term(kUpright, "upright", angle)} : std::vector<TaskTerm>{},
+                   others ? std::vector<TaskTerm>{Term(kLean, "lean", angle)} : std::vector<TaskTerm>{},
+                   {fell("leaning", 0.1), fell("far", 0.15)})}};
+        batch = registry.Create(kCartPole, settings, kCopies, error);
+        if (!batch) return Check(false, what + error);
+        Check(batch->Info().endings == std::vector<std::string>({"Environment", "leaning", "far"}),
+              what + "the endings are named after the environment's own");
+        std::vector<Rows> rows;
+        if (!MakeSteps(*batch, kSteps, true, rows, error)) return Check(false, what + error);
+        const size_t wide = others ? 6 : 4;
+        int by_term = 0;
+        bool right = true, starts = true, seen = true, same_until_first = true;
+        std::vector<bool> ended(kCopies, false);
+        for (size_t s = 0; s < rows.size(); ++s) {
+            for (size_t c = 0; c < kCopies; ++c) {
+                const float* now = rows[s].observations.data() + c * wide;
+                const float* last = rows[s].finals.data() + c * wide;
+                const bool over = rows[s].terminated[c] != 0;
+                const float* state = over ? last : now;  // the state the step led to
+                const bool term = std::fabs(state[2]) > 0.1f;
+                right = right && over == (term || own_fall(state)) && rows[s].truncated[c] == 0 &&
+                        rows[s].ended_by[c] == (own_fall(state) ? 0 : term ? 1 : -1);
+                by_term += rows[s].ended_by[c] == 1;
+                for (size_t k = 0; k < 4 && over; ++k) starts = starts && std::fabs(now[k]) <= 0.05f;
+                if (others) {
+                    seen = seen && now[4] == now[2] && now[5] == 0.0f;
+                    if (over) seen = seen && last[4] == last[2] && last[5] == 1.0f;
+                }
+                if (!ended[c])
+                    for (size_t k = 0; k < 4; ++k)
+                        same_until_first = same_until_first && state[k] == (plain[s].terminated[c] ? plain[s].finals : plain[s].observations)[c * 4 + k];
+                ended[c] = ended[c] || over;
+            }
+        }
+        Check(by_term >= 3, what + "episodes end by the term (" + std::to_string(by_term) + ")");
+        Check(right, what + "a copy ends when its own ending or a term says so, and the step says which");
+        Check(starts, what + "it starts its next episode in the same step");
+        Check(same_until_first, what + "until then it is the run without the endings");
+        if (others) Check(seen, what + "the ended-on and the next first observation are asked of the right states");
+    }
+    Check(flagged > 0 && sees_flag == flagged, "a reward sees the copies a term ended as terminated");
+
+    // Cut at the step limit in the step a term ends it: it terminated, and it restarted once
+    const std::map<std::string, std::string> limited = {{"max_episode_steps", "4"}};
+    plain.clear();
+    batch = registry.Create(kCartPole, limited, kCopies, error);
+    if (!batch || !MakeSteps(*batch, 12, false, plain, error)) return Check(false, "four steps: " + error);
+    auto both = limited;
+    rl::TaskValues steps = {{"angle", TaskValue::Text("episode.steps")}, {"target", TaskValue::Number(3.5)}};
+    both[rl::kEngineTermsSetting] = Terms({}, {}, {Term(kFell, "late", steps)});
+    batch = registry.Create(kCartPole, both, kCopies, error);
+    std::vector<Rows> rows;
+    if (!batch || !MakeSteps(*batch, 12, false, rows, error)) return Check(false, "four steps and a term: " + error);
+    bool once = true;
+    for (size_t s = 0; s < rows.size(); ++s) {
+        once = once && rows[s].observations == plain[s].observations;
+        for (size_t c = 0; c < kCopies; ++c)
+            once = once && rows[s].terminated[c] == plain[s].truncated[c] && rows[s].truncated[c] == 0 &&
+                   rows[s].ended_by[c] == (plain[s].truncated[c] ? 1 : -1);
+    }
+    Check(once, "a copy cut at the limit in the step a term ends it terminated, and started once");
+
+    // The task document, and a policy's record
+    rl::TaskDocument document;
+    document.groups[0] = {Term("joints", "joints")};
+    document.groups[2] = {Term("tipped", "tipped"), fell("leaning", 0.1)};
+    const auto split = rl::SplitTaskDocument(document);
+    Check(split.plugin.groups[2].size() == 1 && Has(rl::WriteTaskDocument(split.plugin), "\"engine_terms\":{\"ends\":1}"),
+          "the plugin is told of an ending it does not see: " + rl::WriteTaskDocument(split.plugin));
+    plugin::PluginEnvironmentInfo environment;
+    environment.name = "Robot";
+    environment.quantities = {{"pole.angle", "", "", "", 1, ""}};
+    auto found = rl::FindEngineTermProblem(document, &environment);
+    Check(found.group == 2 && found.term == 1 && found.key == "kind" &&
+              found.message == "Ending 'leaning': Robot takes no ending in Python: its plugin cannot start one copy again by itself.",
+          "an environment that restarts no copy: " + found.message);
+    environment.restarts_copies = true;
+    environment.task_setting = "task";
+    found = rl::FindEngineTermProblem(document, &environment);
+    Check(found.message.empty(), "one that does: " + found.message);
+    std::vector<EngineTerm> terms;
+    Check(rl::ReadEngineTerms(split.engine_terms, terms, error) && rl::EngineTermRun::Describe(terms, environment, error) &&
+              environment.endings == std::vector<std::string>({"leaning"}),
+          "a task of terms has no ending of its own to list: " + error);
+    const std::string mixed = rl::MixEngineTerms(Terms({}, {}, {fell("leaning", 0.1)}), Terms({}, {}, {fell("other", 0.1)}));
+    Check(Has(mixed, "leaning") && !Has(mixed, "other"), "a ghost ends where the played policy does: " + mixed);
 }
 
 std::string StepError(const Answer& answer, const std::string& terms) {
@@ -631,6 +771,19 @@ void CheckRefusals() {
         seen);
     Check(error == "Observation 'lean' failed: it gave inf for copy 3 (Lean.observe in terms.cyxnode/node.py).",
           "an observation that is not finite, by its copy: " + error);
+    Install({Ends(kFell, "Fell")});
+    error = StepError(
+        [](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+            for (int c = 0; c < step.copies; ++c) out[c] = c == 2 ? 0.5f : 0.0f;
+            return true;
+        },
+        Terms({}, {}, {Term(kFell, "fell", {{"angle", TaskValue::Text("pole.angle")}})}));
+    Check(error == "Ending 'fell' failed: it gave 0.5 for copy 2 (Fell.ended in terms.cyxnode/node.py). An ending gives 1 for a "
+                   "copy it ends and 0 for one that goes on, as a comparison does.",
+          "an ending that is neither 0 nor 1: " + error);
+    const auto ended = rl::FindFailedTerm("PPO training failed: " + error);
+    Check(ended.group == 2 && ended.name == "fell", "the dashboard finds it in the message");
+    Install({Kind(kUpright, "Upright"), Seen(kLean, "Lean", 2)});
     int asks = 0;
     error = StepError(
         [&asks](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
@@ -706,6 +859,7 @@ int main() {
     CheckOnlyEngineRewards();
     CheckObservations();
     CheckEndsAndBounds();
+    CheckEndings();
     CheckShown();
     CheckRefusals();
     CheckStamp();

@@ -14,10 +14,10 @@ namespace cyxwiz::node_maker {
 
 // The kind decides the pins and the methods: an Activation is f and its
 // derivative df (no settings); a Layer is forward and backward on one input;
-// a Loss takes predictions and targets; a RewardTerm and an ObservationTerm
-// are no nodes: they have no pins and one method, and are picked as a kind on
-// a Rewards or an Observations node.
-enum class Kind { Activation, Layer, Loss, RewardTerm, ObservationTerm };
+// a Loss takes predictions and targets; a RewardTerm, an ObservationTerm and an
+// EndingTerm are no nodes: they have no pins and one method, and are picked as
+// a kind on a Rewards, an Observations or an Ends node.
+enum class Kind { Activation, Layer, Loss, RewardTerm, ObservationTerm, EndingTerm };
 bool IsTerm(Kind kind);  // a part of a reinforcement-learning task
 
 // Quantity (a task term's only): the name of something the environment

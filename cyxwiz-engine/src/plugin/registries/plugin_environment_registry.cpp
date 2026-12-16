@@ -51,6 +51,7 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
     for (const auto& q : in.quantities)
         out.quantities.push_back({std::string(q.name.c_str()), std::string(q.label.c_str()), std::string(q.group.c_str()),
                                   std::string(q.description.c_str()), q.size, std::string(q.unit.c_str())});
+    out.restarts_copies = in.restarts_copies;
     return out;
 }
 
@@ -158,7 +159,41 @@ bool EnvironmentBatch::Step(const float* actions, const PluginEnvironmentStepBuf
             return StepPlugin(actions, plugin_out, why);
         },
         [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        [this](const uint8_t* which, float* observations, std::string& why) {
+            return RestartPlugin(which, observations, why);
+        },
         error);
+}
+
+bool EnvironmentBatch::RestartCopies(const uint8_t* which, float* observations, std::string& error) {
+    if (terms_) {
+        error = "The Python terms of " + info_.name + " end its copies' episodes in Step.";
+        return false;
+    }
+    return RestartPlugin(which, observations, error);
+}
+
+bool EnvironmentBatch::RestartPlugin(const uint8_t* which, float* observations, std::string& error) {
+    if (!started_) {
+        error = "Reset the environments before a copy is started again.";
+        return false;
+    }
+    bool ok = false;
+    auto* batch = batch_;
+    const auto result = security::SafeExecute(plugin_id_, "RestartEnvironmentCopies", [&ok, batch, which, observations]() {
+        ok = batch->RestartCopies(which, observations);
+    });
+    if (!result.success) {
+        error = "The plugin " + plugin_id_ + " failed to restart copies of " + info_.name + ": " + result.error_message;
+        return false;
+    }
+    if (!ok) {
+        const std::string why(batch_->LastError().c_str());
+        error = why.empty() ? "The plugin " + plugin_id_ + " did not start the ended copies of " + info_.name +
+                                  " again."
+                            : why;
+    }
+    return ok;
 }
 
 bool EnvironmentBatch::StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {

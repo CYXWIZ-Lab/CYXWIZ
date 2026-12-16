@@ -28,8 +28,8 @@ A task has five parts, one node each:
 | **Actions** | How the policy's action reaches the motors. Optional: without terms the motors get the action as it is. |
 
 The kinds of term, their values and the models come from the plugin behind the
-Environment node, so the lists you see are that plugin's. **Rewards** also
-takes terms you write in Python: see [Add your own reward](#add-your-own-reward).
+Environment node, so the lists you see are that plugin's. **Observations**,
+**Rewards** and **Ends** also take terms you write in Python: see [Add your own terms](#add-your-own-terms).
 
 ## Before you start
 
@@ -84,10 +84,11 @@ limit).
 - **Remove a setting** lists the settings. One that a value still takes is
   greyed out: give that value a number or another setting first.
 
-## Add your own reward
+## Add your own terms
 
-When the plugin has no kind for what you want to reward, write it in Python.
-The list that **+ Add a term** opens on a **Rewards** node has two parts,
+When the plugin has no kind for what you want to reward, show the policy or
+end an episode on, write it in Python. The list that **+ Add a term** opens on
+an **Observations**, **Rewards** or **Ends** node has two parts,
 **From the environment's plugin** and **From Python bundles**, and
 **Make a Python term...** at its end opens the form that writes one.
 
@@ -97,13 +98,17 @@ The list that **+ Add a term** opens on a **Rewards** node has two parts,
   setting. An observation term has none: its numbers follow the plugin's own
   observation, and the Observations node keeps at least one of the plugin's
   terms.
+- An ending term says which copies' episodes are over in a step. The
+  environment's plugin must be able to start one copy again by itself;
+  Properties says so when it cannot.
 - Its code runs only after you approve it. Properties says whether it is
   approved on this PC; **Approve code...** shows the code first, and
   **View code** opens it.
 
-[Write a reward term in Python](../sdk/guides/reward-terms.md) and
-[Write an observation term in Python](../sdk/guides/observation-terms.md) have
-the rules and examples.
+[Write a reward term in Python](../sdk/guides/reward-terms.md),
+[Write an observation term in Python](../sdk/guides/observation-terms.md) and
+[Write an ending term in Python](../sdk/guides/ending-terms.md) have the rules
+and examples.
 
 ## Keep the task as a file
 
@@ -152,6 +157,7 @@ no model is picked yet. Wire it in and pick the **Model**.
 
 - [Write a reward term in Python](../sdk/guides/reward-terms.md)
 - [Write an observation term in Python](../sdk/guides/observation-terms.md)
+- [Write an ending term in Python](../sdk/guides/ending-terms.md)
 - [Training a policy](rl_training.md)
 - [Environments for reinforcement learning](rl_environments.md)
 - Plugin authors: `ITaskProvider` in the

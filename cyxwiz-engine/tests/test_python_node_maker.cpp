@@ -60,7 +60,8 @@ void CheckRoundTrip(const nm::NodeForm& form, const std::string& label) {
 
 int main() {
     // Every starter is valid and writes the decorator pycyxwiz expects.
-    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss, nm::Kind::RewardTerm, nm::Kind::ObservationTerm}) {
+    for (auto kind : {nm::Kind::Activation, nm::Kind::Layer, nm::Kind::Loss, nm::Kind::RewardTerm, nm::Kind::ObservationTerm,
+                      nm::Kind::EndingTerm}) {
         const nm::NodeForm form = nm::Starter(kind);
         const auto issues = nm::Validate(form);
         Check(issues.empty(), std::string("the ") + nm::KindLabel(kind) + " starter is valid" +
@@ -140,6 +141,15 @@ int main() {
     seen = nm::Starter(nm::Kind::ObservationTerm);
     seen.term_size = 0;
     Check(HasIssue(seen, "1 number per copy or more"), "an observation of no numbers is refused");
+
+    // An ending says which copies' episodes end
+    nm::NodeForm end = nm::Starter(nm::Kind::EndingTerm);
+    const std::string ending = nm::Generate(end, "project.catdog.too_low");
+    Check(Contains(ending, "@nodes.ending_term(") && Contains(ending, "    def ended(self, step):\n") &&
+              !Contains(ending, "    size=3,\n"),
+          "an ending uses @nodes.ending_term and has no size of its own");
+    end.settings[1].name = "ended";
+    Check(HasIssue(end, "has the name of a method"), "a setting cannot have its method's name");
 
     // Every setting type, quotes and a computed shape survive the round trip.
     nm::NodeForm rich = nm::Starter(nm::Kind::Layer);

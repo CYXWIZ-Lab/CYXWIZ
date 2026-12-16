@@ -502,6 +502,27 @@ void CheckEngineTerms() {
         Check(line == "8 values", "the node counts the values of every term, the Python one's too: " + line);
     }
 
+    // An ending: no weight, no number beside it, and its row says what it does
+    rl::EngineTermKind low = height;
+    low.id = "py:project.hopper.terms/TooLow";
+    low.label = "Too low";
+    low.group = 2;
+    low.parameters = {body, target};
+    rl_task::AddEngineKinds(description, {low});
+    const PluginTaskTermKind* ends = rl_task::FindKind(description, 2, low.id);
+    Check(ends && ends->parameters.size() == 2 && ends->parameters[1].key == "target_height", "an ending's kind has no weight");
+    if (ends) {
+        rl::TaskDocument ending = whole;
+        ending.groups[2] = {rl_task::NewTerm(*ends, {})};
+        const rl::SplitTask parts = rl::SplitTaskDocument(ending);
+        Check(parts.plugin.engine_terms[2] == 1 && parts.plugin.groups[2].empty(), "the plugin is told of one ending it does not run");
+        const PluginTaskCheck all = rl_task::WholeTaskCheck(ending, parts, of_plugin, {height, low}, nullptr);
+        Check(all.terms[2].size() == 1 && all.terms[2][0].note == "Too low \xC2\xB7 Python" && all.terms[2][0].value.empty() &&
+                  all.terms[2][0].detail == "Ends the episode of a copy for which Too low gives 1",
+              "its row says when it ends an episode: " + all.terms[2][0].detail);
+        Check(rl_task::BuildNodeBody(2, ending.groups[2], &description, &all).line == "1 term", "the Ends node counts it");
+    }
+
     // The plugin's fault is at the term's place in the whole task
     of_plugin.fits = false;
     of_plugin.group = 1;

@@ -50,7 +50,11 @@
 // reward term of yours still rewards something: accept it. The observations'
 // numbers follow your own in what the policy sees: your rows and the
 // observation size you give stay yours alone, and the Engine refuses a task
-// with no observation of yours.
+// with no observation of yours. The "ends" end a copy's episode after your
+// step, so a task with no ending of yours can still end early: accept it. The
+// Engine then starts the copy again through IEnvironmentBatch::RestartCopies,
+// and refuses such a task for an environment that does not set
+// PluginEnvironmentInfo::restarts_copies.
 //
 // Text is UTF-8 everywhere in this interface: the document, a model's
 // reference and label, a part's name, a message, and the path of a task file

@@ -99,6 +99,46 @@ def observed():
     check(nodes.check_term(weighted).passed, "an observation has no weight of its own, so one may be a setting")
 
 
+@nodes.ending_term(id=TERMS_ID, name="Fallen", version="1.0.0", description="Ends a copy that lies low or went too far")
+class Fallen:
+    place = nodes.Quantity(size=3)
+    lowest = nodes.Param(float, default=0.7, min=0.0)
+
+    def ended(self, step):
+        place = step[self.place]
+        return (place.slice(1, 2, 3) < self.lowest) | (place.slice(1, 0, 1) > 5.0)
+
+
+def ends(ended, **settings):
+    """A fresh ending term class with this ended method."""
+    cls = type("Trial", (), dict(settings, ended=ended))
+    return nodes.ending_term(TERMS_ID, "Trial", "1.0.0")(cls)
+
+
+def ended():
+    info = nodes.describe(Fallen)
+    check(nodes.is_term(Fallen) and info["tier"] == "term" and info["role"] == "ending" and "size" not in info,
+          "an ending is a term of its own kind")
+    check("ended(self, step)" in raised(TypeError, lambda: nodes.ending_term(TERMS_ID, "X", "1.0.0")(
+        type("X", (), {"value": lambda self, step: None}))), "a class without ended is refused")
+    place = cyx.Tensor.zeros([3, 3])
+    place.set(0, 2, 1.0)                 # stands
+    place.set(1, 2, 0.5)                 # lies
+    place.set(2, 2, 1.0)
+    place.set(2, 0, 6.0)                 # stands, too far
+    over = nodes.create(Fallen, {"place": "p"}).ended(nodes.Step(3, quantities={"p": place}))
+    check([float(over.at(c, 0)) for c in range(3)] == [0.0, 1.0, 1.0], "a comparison says which copies end")
+    check(nodes.check_term(Fallen).passed, "the check passes a good one: %s" % nodes.check_term(Fallen))
+    check(nodes.check_term(ends(lambda self, step: step.terminated)).passed, "0 and 1 as numbers will do")
+    half = nodes.check_term(ends(lambda self, step: step.terminated + 0.5))
+    check(half.problem.startswith("ended gave ") and "it must give 1 for a copy it ends" in half.problem,
+          "a number that is neither 0 nor 1 fails: %s" % half.problem)
+    wide = nodes.check_term(ends(lambda self, step: step[self.body] < 1.0, body=nodes.Quantity(size=3)))
+    check("ended gave a Tensor of shape [3, 3]" in wide.problem, "three answers per copy fail: %s" % wide.problem)
+    late = ends(lambda self, step: step.terminated, weight=nodes.Param(float, 1.0))
+    check(nodes.check_term(late).passed, "an ending has no weight of its own, so one may be a setting")
+
+
 def term_of(value, **settings):
     """A fresh term class with this value method and these settings."""
     cls = type("Trial", (), dict(settings, value=value))
@@ -288,6 +328,7 @@ declared()
 answered()
 checked()
 observed()
+ended()
 bundled()
 called_by_the_engine()
 check.finish("test_python_terms")

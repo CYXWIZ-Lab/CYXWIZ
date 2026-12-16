@@ -17,7 +17,7 @@ related:
 
 What the policy observes, term by term.
 
-A list of observation terms (joint positions, a body's velocity, sensor readings ...). The policy's input is their values, one after the other, in the order of the list. Add and change terms in Properties; each row ends with how many numbers the term gives on the picked model. The kinds of term and their settings come from the plugin behind the Environment node this feeds; the node works with an environment that takes its task from the graph.
+A list of observation terms (joint positions, a body's velocity, sensor readings ...). The policy's input is their values, one after the other, in the order of the list. Add and change terms in Properties; each row ends with how many numbers the term gives on the picked model. The kinds of term and their settings come from the plugin behind the Environment node this feeds, and from the Python bundles in the project (More > Make a Python node writes one); the node works with an environment that takes its task from the graph.
 
 | | |
 | --- | --- |

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Part of the CyxWiz plugin SDK examples (see cmake/sdk/NOTICE).
-"""Check of the four Make a Python node starters in nodes_src/.
+"""Check of the six Make a Python node starters in nodes_src/.
 
     python check_node_maker.py <folder holding pycyxwiz> [<folder of its DLLs>]
 
@@ -23,7 +23,8 @@ import pycyxwiz  # noqa: E402,F401
 from pycyxwiz import nodes  # noqa: E402
 
 failures = 0
-for name in ("soft_clip.py", "swish.py", "log_cosh.py", "target_height.py", "way_to_target.py"):
+for name in ("soft_clip.py", "swish.py", "log_cosh.py", "target_height.py", "way_to_target.py",
+             "too_low.py"):
     for result in json.loads(nodes._engine_check(os.path.join(HERE, "nodes_src", name))):
         ok = result["status"] == "passed"
         failures += 0 if ok else 1

@@ -118,8 +118,10 @@ void PythonNodeMakerPanel::Open(nm::Kind kind) {
     if (form_.kind == kind || call_ != Call::None) return;
     ConfirmIfEdited(std::string("Your changes to this node are not created yet. Start a ") +
                         (kind == nm::Kind::RewardTerm        ? "reward term"
-                     : kind == nm::Kind::ObservationTerm ? "observation term"
-                                                         : "new node") + " instead?",
+                         : kind == nm::Kind::ObservationTerm ? "observation term"
+                         : kind == nm::Kind::EndingTerm      ? "ending term"
+                                                             : "new node") +
+                        " instead?",
                     "Start new", [this, kind]() { Reset(nm::Starter(kind), {}); });
 }
 
@@ -356,6 +358,8 @@ void PythonNodeMakerPanel::Collect() {
                           ? std::string("Pick it as the Kind of a term on a Rewards node.")
                       : form_.kind == nm::Kind::ObservationTerm
                           ? std::string("Pick it as the Kind of a term on an Observations node.")
+                      : form_.kind == nm::Kind::EndingTerm
+                          ? std::string("Pick it as the Kind of a term on an Ends node.")
                           : "It is in the Nodes panel under Plugins > " + created_group_ + ".") +
                      " Approved as yours, written to " + text + " (source " + file_.string() + ").";
     spdlog::info("Make a Python node: created {} in {}", form_.display_name, text);
@@ -477,12 +481,14 @@ void PythonNodeMakerPanel::RenderConfirm() {
 void PythonNodeMakerPanel::RenderKind() {
     const ui::Tokens& t = ui::CurrentTokens();
     Section("Kind");
-    const char* kinds[] = {"Activation", "Layer", "Loss", "Reward term", "Observation term"};
+    const char* kinds[] = {"Activation", "Layer", "Loss", "Reward term", "Observation term", "Ending term"};
     int selected = static_cast<int>(form_.kind);
-    if (ui::SegmentedControl("##kind", kinds, 5, &selected)) {
+    if (ui::SegmentedControl("##kind", kinds, 6, &selected)) {
         const auto kind = static_cast<nm::Kind>(selected);
-        ConfirmIfEdited(std::string(kind == nm::Kind::Activation || kind == nm::Kind::ObservationTerm ? "An " : "A ") + nm::KindLabel(kind) + " starts its code over: the method bodies you wrote "
-                                                                  "go. Switch?",
+        const std::string label = nm::KindLabel(kind);
+        const bool vowel = std::string("AEIOU").find(label.front()) != std::string::npos;
+        ConfirmIfEdited((vowel ? "An " : "A ") + label +
+                            " starts its code over: the method bodies you wrote go. Switch?",
                         "Switch", [this, kind]() {
                             form_ = nm::WithKind(form_, kind);
                             class_follows_name_ = nm::ClassNameFrom(form_.display_name) == form_.class_name;

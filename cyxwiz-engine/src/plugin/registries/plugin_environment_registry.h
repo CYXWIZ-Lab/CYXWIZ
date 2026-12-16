@@ -72,11 +72,19 @@ public:
     // writes nothing and is true. False before the first Reset.
     bool ReadQuantities(float* values, float* final_values, std::string& error);
 
+    // PluginEnvironmentInfo::restarts_copies (plugin API 1.7): ends the
+    // episode of each copy with which[i] != 0 after a Step it went on in, and
+    // writes its next one's first observation, in a batch without Python
+    // terms (with them, Step does it for the copies their endings end).
+    // False with the reason.
+    bool RestartCopies(const uint8_t* which, float* observations, std::string& error);
+
 private:
     friend class PluginEnvironmentRegistry;
     EnvironmentBatch();
     bool ResetPlugin(uint64_t seed, float* observations, std::string& error);
     bool StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error);
+    bool RestartPlugin(const uint8_t* which, float* observations, std::string& error);
 
     std::string key_;
     std::string plugin_id_;

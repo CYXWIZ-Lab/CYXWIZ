@@ -61,6 +61,7 @@ before it trains. Both follow one [node contract](../reference/graph-spec/node-c
 | [python-modules.md](guides/python-modules.md) | Write a trainable module in Python and train it with pycyxwiz |
 | [reward-terms.md](guides/reward-terms.md) | Reward a policy with your own Python: a term the Engine runs inside every step of the environment |
 | [observation-terms.md](guides/observation-terms.md) | Give a policy more to see with your own Python: numbers that follow the environment's own observation |
+| [ending-terms.md](guides/ending-terms.md) | Say when an episode is over with your own Python, asked in every step |
 | [python-nodes.md](guides/python-nodes.md) | Describe a Python module or loss as a node, bundle it, approve and use it in the Engine; ten built-in layers and four losses as Python example nodes |
 | [Your first C++ plugin](get-started/first-cpp-plugin.md) | Build the template plugin against the SDK, check it, load it and train with its node |
 | [Trainable nodes in C++](guides/trainable-nodes.md) | Write your own C++ plugin with trainable nodes |

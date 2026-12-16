@@ -58,3 +58,18 @@ class Lean:
 
     def observe(self, step):
         return cyx.Tensor.cat([step[self.angle] * 57.29578, step.action], 1)
+
+
+@nodes.ending_term(ID, "Leaning", "1.0.0", description="Ends the episode when the pole leans further than a limit")
+class Leaning:
+    angle = nodes.Quantity(size=1, description="The pole's angle")
+    limit = nodes.Param(float, default=0.1, min=0.0, description="The furthest it may lean (rad)")
+
+    def ended(self, step):
+        return step[self.angle].abs() > self.limit
+
+
+@nodes.ending_term(ID, "Half", "1.0.0", description="Wrong: neither 0 nor 1")
+class Half:
+    def ended(self, step):
+        return step.terminated + 0.5

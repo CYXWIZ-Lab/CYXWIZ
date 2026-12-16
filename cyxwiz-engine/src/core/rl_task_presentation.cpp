@@ -217,7 +217,11 @@ PluginTaskCheck WholeTaskCheck(const rl::TaskDocument& whole, const rl::SplitTas
             const rl::EngineTermKind* kind = FindEngineKind(kinds, terms[t].kind);
             const std::string label = kind ? kind->label : terms[t].kind.substr(terms[t].kind.rfind('/') + 1);
             rows[t].note = label + " \xC2\xB7 Python";
-            if (g != static_cast<int>(plugin::PluginTaskGroup::Rewards)) {
+            if (g == static_cast<int>(plugin::PluginTaskGroup::Ends)) {
+                rows[t].detail = "Ends the episode of a copy for which " + label + " gives 1";
+                continue;
+            }
+            if (g == static_cast<int>(plugin::PluginTaskGroup::Observations)) {
                 if (kind) rows[t].value = std::to_string(kind->size);
                 if (kind) rows[t].detail = Count(static_cast<size_t>(kind->size), "number", "numbers") + " per copy, after the plugin's own observation";
                 continue;

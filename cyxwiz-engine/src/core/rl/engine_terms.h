@@ -1,7 +1,7 @@
 #pragma once
 
-// Task terms the Engine runs itself (TOFIX258): a reward or an observation
-// whose code is in a Python bundle, beside the term kinds of the environment's plugin. The
+// Task terms the Engine runs itself (TOFIX258): a reward, an observation or an
+// ending whose code is in a Python bundle, beside the term kinds of the environment's plugin. The
 // plugin never sees one: its task document has them taken out, they travel
 // in the environment's settings under kEngineTermsSetting, and the registry's
 // environment batch (plugin/registries/plugin_environment_registry) is the
@@ -46,8 +46,8 @@ struct EngineTermParameter {
 // One kind of term that can be picked
 struct EngineTermKind {
     std::string id;     // "py:project.hopper.terms/Upright"
-    int group = 1;      // the task document's group (0: observations, 1: rewards)
-    int size = 1;       // numbers it gives per copy (a reward: 1)
+    int group = 1;      // the task document's group (0: observations, 1: rewards, 2: ends)
+    int size = 1;       // numbers it gives per copy (a reward or an ending: 1)
     std::string label;  // "Upright"
     std::string description{};
     std::string provider{};      // the bundle's id ("project.hopper.terms")
@@ -73,7 +73,10 @@ struct EngineTerm {
 // One step of every copy, as a term reads it. For a copy whose episode ended
 // in the step, every row is the one it ended on. A copy at the start of an
 // episode (an observation is asked for then too) has taken no action: zeros,
-// and neither flag. The memory is the caller's and good only during the call.
+// and neither flag. An ending is asked first, with the flags the environment's
+// own endings and step limit set; the rewards and the observations after it see
+// the copies it ended as terminated. The memory is the caller's and good only
+// during the call.
 struct EngineTermStep {
     struct Quantity {
         std::string name;
@@ -97,7 +100,8 @@ public:
     virtual ~IEngineTerms() = default;
     // What each term of the group answers for the step, the terms one after
     // another in the task's order, each [copies x its size]; a reward before
-    // its weight. False with the reason, which names the term.
+    // its weight; an ending 1 for a copy it ends and 0 for one that goes on.
+    // False with the reason, which names the term.
     virtual bool Answer(const EngineTermStep& step, int group, float* answers, std::string& error) = 0;
 };
 using EngineTermsMaker =
@@ -156,8 +160,8 @@ std::string StampEngineTerms(const std::string& text);
 // One line when the code of a stamped term is no longer the code it was
 // stamped with; empty when it is (or the text was never stamped).
 std::string EngineTermsCodeChange(const std::string& text);
-// The rewards of one setting's text with the observations of another's; empty: neither has any
-std::string MixEngineTerms(const std::string& rewards_of, const std::string& observations_of);
+// The rewards and endings of one setting's text with the observations of another's; empty: neither has any
+std::string MixEngineTerms(const std::string& task_of, const std::string& observations_of);
 
 // What a run says when a term's code fails: "Reward '<name>' failed: ", then
 // where and why; lines after the first are the code's own words.
@@ -174,11 +178,12 @@ FailedTerm FindFailedTerm(const std::string& message);
 class EngineTermRun {
 public:
     // What the terms add to an environment as its plugin describes it: the
-    // observation terms' numbers after its observation, the reward terms'
-    // names after its own (an environment that names none gets one
-    // for its own reward). False with the reason, which names the term: a
-    // quantity this environment does not measure, or measures in another size
-    // than the term needs.
+    // observation terms' numbers after its observation, the reward terms' and
+    // the endings' names after its own (an environment that names none gets
+    // one for its own reward, or its own endings). False with the reason,
+    // which names the term: a quantity this environment does not measure, or
+    // measures in another size than the term needs, or an ending where the
+    // plugin restarts no copy by itself.
     static bool Describe(const std::vector<EngineTerm>& terms, plugin::PluginEnvironmentInfo& info, std::string& error);
 
     // `described`: the environment after Describe; `plugin`: before it. Makes the terms' code ready. Null
@@ -194,17 +199,21 @@ public:
     using Reset = std::function<bool(float* observations, std::string& error)>;
     using Step = std::function<bool(const plugin::PluginEnvironmentStepBuffers& out, std::string& error)>;
     using ReadQuantities = std::function<bool(float* values, float* final_values, std::string& error)>;
+    using Restart = std::function<bool(const uint8_t* which, float* observations, std::string& error)>;
     // The first observation of every copy: the plugin's, then the observation terms'
     bool RunReset(float* observations, const Reset& reset, const ReadQuantities& read, std::string& error);
-    // One step: the plugin's, its quantities, then each term once in the
-    // task's order; weight x answer is added to the copy's reward and is the
-    // term's column, after the plugin's. An observation term's numbers follow
+    // One step: the plugin's, its quantities, then each term once, group by
+    // group in the task's order. The endings first: a copy that none of the
+    // plugin's own terminated terminates by the first that answers 1, and the
+    // plugin restarts it (one cut at the step limit in this step restarted
+    // already). Then weight x answer of a reward is added to the copy's reward
+    // and is the term's column, after the plugin's. An observation term's numbers follow
     // the plugin's observation; when copies ended it is asked once more, for
     // the first observation of their next episodes. Two answers to one
-    // question stop the run: a reward is asked twice in the first step, an
-    // observation at the first reset and in the first step.
+    // question stop the run: a reward or an ending is asked twice in the first
+    // step, an observation at the first reset and in the first step.
     bool RunStep(const float* actions, const plugin::PluginEnvironmentStepBuffers& out, const Step& step,
-                 const ReadQuantities& read, std::string& error);
+                 const ReadQuantities& read, const Restart& restart, std::string& error);
 
     // What the terms cost, for the dashboard (no label before the second step)
     plugin::PluginEnvironmentStat Cost() const;
@@ -219,7 +228,9 @@ private:
         std::vector<float> again;
         int ask_twice = 1;
     };
-    bool Ask(int group, std::string& error);
+    Group& Of(int group);
+    // Asks a group's terms, adding the time it took to `seconds`
+    bool Ask(int group, std::string& error, double* seconds = nullptr);
     bool AskOnce(int group, std::vector<float>& answers, std::string& error);
     // Each copy's quantities as the terms are shown them: the values now, or
     // (the flags given) for a copy that ended the values it ended on
@@ -227,10 +238,16 @@ private:
     // A copy's plugin observation, then the terms' numbers, into a wide row
     void WriteObservation(const float* plugin_row, size_t copy, float* row) const;
 
-    Group observing_, rewarding_;
+    // The endings' part of a step: which copies they end, and their restart
+    bool EndCopies(const plugin::PluginEnvironmentStepBuffers& out, const plugin::PluginEnvironmentStepBuffers& plugin_out,
+                   const Restart& restart, double& seconds, std::string& error);
+
+    Group observing_, rewarding_, ending_;
     std::unique_ptr<IEngineTerms> code_;
     int copies_ = 0;
     int plugin_terms_ = 0;
+    int plugin_endings_ = 0;
+    int endings_before_ = 0;  // the ones named before these: the plugin's, or the environment's own
     int columns_ = 0;  // reward terms a copy as described: the plugin's (or its own reward), then these
     int observation_size_ = 0;  // the plugin's
     int action_size_ = 0;
@@ -248,6 +265,7 @@ private:
     std::vector<float> final_quantities_;
     std::vector<float> shown_quantities_;     // quantity after quantity, each [copies x its size]
     std::vector<float> terminated_, truncated_;
+    std::vector<uint8_t> restarted_;          // the copies a term ended in this step
     EngineTermStep shown_{};                  // the view of these buffers; its actions are each step's
     double terms_seconds_ = 0.0;
     double step_seconds_ = 0.0;
