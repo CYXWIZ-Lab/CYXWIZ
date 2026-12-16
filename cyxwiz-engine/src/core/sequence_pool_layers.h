@@ -183,8 +183,13 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 // all: an input of 1 step where the merge has more (a speaker's [1, D] added
 // to every token) passes nothing on. A graph with branches and no plan:
 // nothing reaches any layer.
+// `start_pin` -1: the model's one input, `at_input` at every node without
+// inputs. A pin of a source with named parts (TrainingConfiguration::fields,
+// TOFIX251 251.13, always a graph): `at_input` only on the edges leaving that
+// pin; the source node itself and its other pins carry nothing.
 template <class After>
-std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after) {
+std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after,
+                                  int start_pin = -1) {
     std::vector<bool> reaching(config.layers.size(), false);
     if (!config.RunsOnGraphRuntime()) {
         bool carried = at_input;
@@ -232,6 +237,10 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
                 const std::vector<size_t>* shape = edge_shape(edge);
                 if (shape && !shape->empty() && shape->front() == 1) continue;  // broadcast over the steps
             }
+            if (start_pin >= 0 && edge.from_pin_id == start_pin) {
+                carried = carried || at_input;
+                continue;
+            }
             const auto from = carries.find(edge.from_node_id);
             carried = carried || (from != carries.end() && from->second);
         }
@@ -242,7 +251,7 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
         } else if (is_graph_op(node.node_id)) {
             carries[node.node_id] = carried && sequence_pool_detail::GraphOperationKeepsSequenceAxis(node);
         } else {
-            carries[node.node_id] = has_input ? carried : at_input;
+            carries[node.node_id] = has_input ? carried : start_pin < 0 && at_input;
         }
     }
     return reaching;

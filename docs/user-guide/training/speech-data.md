@@ -196,14 +196,29 @@ Compile refuses, each by name:
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
 | No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
+| A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A second loss | Keep one loss |
 | Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
+
+### Each pin's lengths
+
+The text, audio and durations pins carry each row's length; the speaker has
+none. A pin's lengths reach the layers its pin feeds, and only those: an LSTM,
+GRU or RNN, an attention or Transformer Encoder, or a Global Avg / Max Pool
+after the text's Embedding reads each row up to its text length, and one
+after the Mel Spectrogram each row up to its audio length. The
+speaker added to every token (a size-1 step broadcast) passes none on, and a
+Cross Attention stops them, as in any graph. The Data Input's **Properties**
+names, per padded pin, the layers that read its lengths (*text lengths: Read
+by 'Text LSTM' and 'Text pool'*), and a layer's **Sequence lengths** row names
+the pin (*each row up to its text length*).
 
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
 - **Properties** lists the columns, the durations, **Lower case**, and
-  *Training: not yet*.
+  *Training: not yet*; after Compile, which layers read each padded pin's
+  lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
   speech file*.
 

@@ -21,6 +21,12 @@
 // the speaker count; a second loss (today's words); no feature node on the
 // audio, and an Audio Augmentation (the speech batcher's own words).
 //
+// Each padded part's lengths reach the layers its pin feeds, and only those
+// (commit 3): the text's an LSTM and a pool after its Embedding, the audio's
+// a pool after its Mel Spectrogram; the speaker (no padding) starts no walk,
+// and a branch of one step broadcast over another's steps passes none on; a
+// layer that reads lengths and that two parts reach is refused, naming both.
+//
 // The set's facts (longest text, speakers, the Train rows' fits, unseen
 // counts) are kept between compiles by the manifest's fingerprint, the split
 // and lowercase: a second compile does not work them out again, a changed
@@ -37,6 +43,7 @@
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/run_resolver.h"
+#include "../src/core/sequence_length_readers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -493,6 +500,213 @@ void CheckSetFactsKept() {
           "a manifest without a fingerprint is worked out on each compile");
 }
 
+// The part whose lengths each layer reads, by layer name ("none" where it
+// reads none).
+std::string LengthsOf(const cyxwiz::TrainingConfiguration& config, const std::string& layer_name) {
+    const auto input = cyxwiz::LayersSequenceLengthsInput(config);
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (config.layers[i].name == layer_name)
+            return input[i] && *input[i] < config.fields.size() ? config.fields[*input[i]].name : "none";
+    return "no such layer";
+}
+
+// The acceptance graph with an LSTM (return sequences) between the text's
+// Embedding and its pool: the LSTM and the text's pool read the text's
+// lengths, the audio's pool the audio's; the Embeddings and the Dense none.
+void CheckLengthsPerPart() {
+    std::cout << "each part's lengths reach the layers its pin feeds\n";
+    Install(Manifest());
+    Acceptance a = AcceptanceGraph();
+    int text_pool = -1;
+    for (const auto& node : a.g.nodes)
+        if (node.name == "Text pool") text_pool = node.id;
+    a.g.links.erase(std::remove_if(a.g.links.begin(), a.g.links.end(), [&](const gui::NodeLink& link) {
+                        return link.from_node == a.text_embedding && link.to_node == text_pool;
+                    }),
+                    a.g.links.end());
+    const int lstm = a.g.Add(T::LSTM, "Text LSTM", {{"hidden_size", "8"}, {"num_layers", "1"}, {"return_sequences", "true"}});
+    a.g.Link(a.text_embedding, lstm);
+    a.g.Link(lstm, text_pool);
+    const auto config = Compile(a.g);
+    Check(!Has(ErrorsOf(config), "lengths: a layer masks by one"), "no layer is reached by two parts: " + ErrorsOf(config));
+    Check(cyxwiz::RunHasSequenceLengths(config), "the run has lengths: the text and the audio are padded inputs");
+    Check(LengthsOf(config, "Text LSTM") == "text", "the LSTM reads the text's lengths: " + LengthsOf(config, "Text LSTM"));
+    Check(LengthsOf(config, "Text pool") == "text", "the text's pool reads the text's: " + LengthsOf(config, "Text pool"));
+    Check(LengthsOf(config, "Audio pool") == "audio",
+          "the audio's pool, after the Mel Spectrogram, reads the audio's: " + LengthsOf(config, "Audio pool"));
+    Check(LengthsOf(config, "Text embedding") == "none" && LengthsOf(config, "Scores") == "none",
+          "an Embedding and a Dense read none");
+}
+
+// The text and the audio added frame by frame into one LSTM: both parts'
+// padded rows reach it, and a layer masks by one: refused on the LSTM in these
+// words (the Mel's hop gives the 11 characters' 11 frames, so the shapes meet).
+void CheckLayerReachedByTwoParts() {
+    std::cout << "a layer reached by two parts' lengths\n";
+    Install(Manifest());
+    Graph g = PairedBase();
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "195"}, {"n_mels", "8"}});
+    const int mix = g.Add(T::Add, "Mix");
+    const int lstm = g.Add(T::LSTM, "Mixed LSTM", {{"hidden_size", "8"}, {"num_layers", "1"}, {"return_sequences", "true"}});
+    const int pool = g.Add(T::GlobalAvgPool, "Pool");
+    const int scores = g.Add(T::Dense, "Scores", {{"units", "3"}});
+    g.Field("text", embedding);
+    g.Field("audio", mel);
+    g.Link(embedding, mix, 0, 0);
+    g.Link(mel, mix, 0, 1);
+    g.Link(mix, lstm);
+    g.Link(lstm, pool);
+    g.Link(pool, scores);
+    g.Link(scores, g.loss, 0, 0);
+    g.Field("speaker", g.loss, 1);
+    const auto config = Compile(g);
+    Check(ErrorNode(config, "'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") ==
+              "Mixed LSTM",
+          "refused on the LSTM, naming both pins: " + ErrorsOf(config));
+}
+
+// The walk on a compiled form written out (no compile): the plan, the
+// layers' output shapes and the parts. The Data Input (1) gives text (pin
+// 12), speaker (13), audio (14), durations (15, unwired). text -> Text
+// embedding [11, 8]; speaker -> Speaker embedding [1, 8]; Join speaker (Add,
+// [11, 8]) -> Text LSTM; audio -> Mel (a data step) -> Audio pool, and ->
+// Audio frame (a Layer Norm giving [1, 8]); Audio into text (Add of the text
+// embedding and the audio frame) -> Text and frame LSTM; Mix (Add of the
+// text embedding and the Mel) -> Mixed LSTM.
+cyxwiz::TrainingConfiguration WalkConfig() {
+    cyxwiz::TrainingConfiguration config;
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.input_shape = {11, 8};
+    const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
+        cyxwiz::CompiledFieldPin field;
+        field.name = name;
+        field.pin_id = pin;
+        field.role = role;
+        field.lengths_padded = padded;
+        return field;
+    };
+    config.fields = {part("text", 12, cyxwiz::FieldRole::Input, true),
+                     part("speaker", 13, cyxwiz::FieldRole::Input, false),
+                     part("audio", 14, cyxwiz::FieldRole::Input, true),
+                     part("durations", 15, cyxwiz::FieldRole::Unwired, true)};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.field_pins = config.fields;
+    // Node n: inputs n*10+1, n*10+2, output n*10+5 (the Data Input's are 11-15).
+    const auto node = [&](int id, T type, const char* name, int inputs) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.name = name;
+        for (int k = 0; k < inputs; ++k) compiled.input_pin_ids.push_back(id * 10 + 1 + k);
+        compiled.output_pin_ids = id == 1 ? std::vector<int>{11, 12, 13, 14, 15} : std::vector<int>{id * 10 + 5};
+        plan.nodes.push_back(std::move(compiled));
+    };
+    const auto layer = [&](int id, T type, const char* name, std::vector<size_t> output, Params parameters = {}) {
+        node(id, type, name, 1);
+        plan.nodes.back().parameters = parameters;
+        cyxwiz::CompiledLayer compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.name = name;
+        compiled.output_shape = std::move(output);
+        compiled.parameters = std::move(parameters);
+        config.layers.push_back(std::move(compiled));
+    };
+    const auto merge = [&](int id, const char* name) {
+        node(id, T::Add, name, 2);
+        config.graph_op_node_ids.push_back(id);
+        config.graph_op_output_shapes[id] = {{11, 8}};
+    };
+    const auto edge = [&](int from, int from_pin, int to, int input) {
+        plan.edges.push_back({from, from_pin, to, to * 10 + 1 + input});
+    };
+    const Params steps = {{"return_sequences", "true"}};
+    node(1, T::DataInput, "Speech", 0);
+    layer(2, T::Embedding, "Text embedding", {11, 8});
+    layer(3, T::Embedding, "Speaker embedding", {1, 8});
+    merge(4, "Join speaker");
+    layer(5, T::LSTM, "Text LSTM", {11, 8}, steps);
+    node(6, T::MelSpectrogram, "Mel", 1);
+    layer(7, T::GlobalAvgPool, "Audio pool", {8});
+    layer(8, T::LayerNorm, "Audio frame", {1, 8});
+    merge(9, "Audio into text");
+    layer(10, T::LSTM, "Text and frame LSTM", {11, 8}, steps);
+    merge(11, "Mix");
+    layer(12, T::LSTM, "Mixed LSTM", {11, 8}, steps);
+    edge(1, 12, 2, 0);
+    edge(1, 13, 3, 0);
+    edge(2, 25, 4, 0);
+    edge(3, 35, 4, 1);
+    edge(4, 45, 5, 0);
+    edge(1, 14, 6, 0);
+    edge(6, 65, 7, 0);
+    edge(6, 65, 8, 0);
+    edge(2, 25, 9, 0);
+    edge(8, 85, 9, 1);
+    edge(9, 95, 10, 0);
+    edge(2, 25, 11, 0);
+    edge(6, 65, 11, 1);
+    edge(11, 115, 12, 0);
+    return config;
+}
+
+// Each padded part's walk starts on its own pin only: the speaker starts
+// none, a branch of one step (the speaker's, the audio frame's) broadcast
+// over the text's steps passes none of its lengths on, each reader module
+// gets its part's index, and the one layer both the text and the audio
+// reach is the one refused.
+void CheckLengthsWalkPerPart() {
+    std::cout << "the lengths walk, one per padded part\n";
+    auto config = WalkConfig();
+    const auto reaching = cyxwiz::FieldsReachingLayers(config);
+    const auto at = [&](const std::string& name) {
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (config.layers[i].name == name) return i;
+        return config.layers.size();
+    };
+    const auto parts = [&](const std::string& name) {
+        std::string text;
+        for (const size_t f : reaching.at(at(name))) text += (text.empty() ? "" : ", ") + config.fields[f].name;
+        return text.empty() ? std::string("none") : text;
+    };
+    Check(parts("Speaker embedding") == "none", "the speaker (no padding) starts no walk: " + parts("Speaker embedding"));
+    Check(parts("Text embedding") == "text", "the text's walk starts on its pin: " + parts("Text embedding"));
+    Check(parts("Audio pool") == "audio" && LengthsOf(config, "Audio pool") == "audio",
+          "the audio's pool is reached by the audio only, not by the other pins of the Data Input: " +
+              parts("Audio pool"));
+    Check(LengthsOf(config, "Text LSTM") == "text" && parts("Text LSTM") == "text",
+          "the speaker added to every token carries no lengths: " + parts("Text LSTM"));
+    Check(parts("Text and frame LSTM") == "text",
+          "an audio frame of one step broadcast over the text's steps passes none of the audio's lengths on: " +
+              parts("Text and frame LSTM"));
+    Check(parts("Mixed LSTM") == "text, audio", "the text and the Mel added reach one LSTM with both: " +
+                                                   parts("Mixed LSTM"));
+    const auto clashes = cyxwiz::SequenceLengthsClashes(config);
+    Check(clashes.size() == 1 && clashes[0].layer == at("Mixed LSTM") && clashes[0].first == 0 &&
+              clashes[0].second == 2,
+          "that LSTM, and it alone, is the clash, with the text and the audio: " + std::to_string(clashes.size()));
+    const auto inputs = cyxwiz::SequenceLengthReaderInputs(config);
+    std::string routed;
+    for (const auto& input : inputs) routed += (routed.empty() ? "" : ", ") + (input ? config.fields[*input].name : "none");
+    Check(routed == "text, audio, text, text",
+          "each reader module gets its part, in layer order (Text LSTM, Audio pool, Text and frame LSTM, Mixed "
+          "LSTM): " + routed);
+    Check(cyxwiz::SequenceLengthReaderFlags(config) == std::vector<bool>(4, true), "the saved flags: all four read");
+    config.token_padding = cyxwiz::TokenPadding{0};
+    Check(!cyxwiz::SequenceLengthsPadId(config),
+          "no pad id, even beside a token padding: each part's lengths come with the batch");
+    config.token_padding.reset();
+    Check(cyxwiz::RunHasSequenceLengths(config), "padded input parts: the run has lengths");
+    config.fields[0].role = cyxwiz::FieldRole::Unwired;
+    config.fields[2].role = cyxwiz::FieldRole::Target;
+    Check(!cyxwiz::RunHasSequenceLengths(config) && cyxwiz::SequenceLengthsClashes(config).empty() &&
+              LengthsOf(config, "Text LSTM") == "none",
+          "with the speaker the only input the run has no lengths");
+}
+
 // A second loss: today's words.
 void CheckSecondLoss() {
     std::cout << "a second loss\n";
@@ -520,6 +734,9 @@ int main() {
     CheckSecondLoss();
     CheckFeaturesAsTheBatcherReads();
     CheckSetFactsKept();
+    CheckLengthsPerPart();
+    CheckLayerReachedByTwoParts();
+    CheckLengthsWalkPerPart();
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " (" << failures << " failures)\n";
     return failures == 0 ? 0 : 1;
 }

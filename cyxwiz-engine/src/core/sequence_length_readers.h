@@ -25,6 +25,13 @@
 // (TOFIX242 2.5 gap: branched graphs read the lengths too). The model builder
 // routes the lengths to these layers' modules, the placement declares their
 // route, the PyTorch export packs them.
+//
+// A source with named parts (a paired speech Data Input, TOFIX251 251.13)
+// gives each padded part its own lengths: the walk runs once per padded part
+// bound as an input, from that part's pin only, and each layer reads the
+// lengths of the part that reaches it. A part without padding (the speaker)
+// starts no walk. A layer that reads lengths and that two parts reach is
+// refused at Compile (SequenceLengthsClashes): a layer masks by one.
 
 #include "audio_features.h"
 #include "code_export.h"
@@ -84,38 +91,118 @@ inline bool KeepsSequenceAxis(const TrainingConfiguration& config, size_t index)
     return (rule.starts || rule.keeps) && rule.rows_apart;
 }
 
+// A part of a source with named parts whose rows are padded at the end and
+// that feeds the model (TOFIX251 251.13): its lengths start a walk.
+inline bool IsPaddedInputField(const CompiledFieldPin& field) {
+    return field.role == FieldRole::Input && field.lengths_padded && field.pin_id >= 0;
+}
+
 // Padded token rows, or whole audio clips (TOFIX251 251.7): a batch of whole
 // clips is as long as its longest, and each clip's own frames come with it.
 // With a length cap every clip has the cap's frames, a shorter recording
 // padded with silence as the Data Input says, and the layers read them all
-// (the batch still carries the clips' own frames, for the statistics).
+// (the batch still carries the clips' own frames, for the statistics). A
+// source with named parts: a padded part bound as an input (each part
+// carries its own lengths; the speaker none).
 inline bool RunHasSequenceLengths(const TrainingConfiguration& config) {
+    if (config.HasFields())
+        return std::any_of(config.fields.begin(), config.fields.end(), IsPaddedInputField);
     return config.token_padding.has_value() || config.sequence_batch.enabled ||
            (ReadsFrameSequences(config) && config.audio_preprocessing.clip_mode == AudioClipMode::Whole);
+}
+
+// Whether one input's padded rows reach each layer: along the layers that
+// keep them apart, and the edges of a graph with branches in the plan's run
+// order (WalkLayerInputs). `start_pin` -1: the model's one input; otherwise
+// a part's pin (TOFIX251 251.13).
+inline std::vector<bool> PaddedRowsReaching(const TrainingConfiguration& config, int start_pin = -1) {
+    return WalkLayerInputs(
+        config, true, [&](size_t i, bool reaching) { return reaching && KeepsSequenceAxis(config, i); }, start_pin);
+}
+
+// Per layer, the padded input parts whose rows reach it (their indices in
+// config.fields, in pin order): one walk per part (TOFIX251 251.13). Every
+// list is empty for a run without named parts.
+inline std::vector<std::vector<size_t>> FieldsReachingLayers(const TrainingConfiguration& config) {
+    std::vector<std::vector<size_t>> reaching(config.layers.size());
+    for (size_t f = 0; f < config.fields.size(); ++f) {
+        if (!IsPaddedInputField(config.fields[f])) continue;
+        const auto padded = PaddedRowsReaching(config, config.fields[f].pin_id);
+        for (size_t i = 0; i < padded.size(); ++i)
+            if (padded[i]) reaching[i].push_back(f);
+    }
+    return reaching;
 }
 
 inline std::vector<bool> LayersReadingSequenceLengths(const TrainingConfiguration& config) {
     std::vector<bool> reads(config.layers.size(), false);
     if (!RunHasSequenceLengths(config)) return reads;
-    // The padded rows reach the model's input; along the edges of a graph
-    // with branches, in the plan's run order (WalkLayerInputs).
-    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
-        return reaching && KeepsSequenceAxis(config, i);
-    });
+    if (config.HasFields()) {
+        const auto reaching = FieldsReachingLayers(config);
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            reads[i] = !reaching[i].empty() && ReadsSequenceLengths(config, i);
+        return reads;
+    }
+    // The padded rows reach the model's input.
+    const auto padded = PaddedRowsReaching(config);
     for (size_t i = 0; i < config.layers.size(); ++i) reads[i] = padded[i] && ReadsSequenceLengths(config, i);
     return reads;
+}
+
+// The input whose lengths each layer reads, per layer (TOFIX251 251.13): 0
+// for the one input of a run, a part's index in config.fields for a source
+// with named parts; empty where the layer reads none. A layer two parts
+// reach is given the first's (Compile refuses it: SequenceLengthsClashes).
+inline std::vector<std::optional<size_t>> LayersSequenceLengthsInput(const TrainingConfiguration& config) {
+    std::vector<std::optional<size_t>> input(config.layers.size());
+    if (!config.HasFields()) {
+        const auto reads = LayersReadingSequenceLengths(config);
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (reads[i]) input[i] = 0;
+        return input;
+    }
+    if (!RunHasSequenceLengths(config)) return input;
+    const auto reaching = FieldsReachingLayers(config);
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (!reaching[i].empty() && ReadsSequenceLengths(config, i)) input[i] = reaching[i].front();
+    return input;
+}
+
+// A layer that reads lengths and that the padded rows of two parts reach
+// (TOFIX251 251.13): it masks by one part's lengths, so Compile refuses it,
+// naming the layer (its index) and the first two parts (their indices in
+// config.fields).
+struct SequenceLengthsClash {
+    size_t layer = 0;
+    size_t first = 0;
+    size_t second = 0;
+};
+
+inline std::vector<SequenceLengthsClash> SequenceLengthsClashes(const TrainingConfiguration& config) {
+    std::vector<SequenceLengthsClash> clashes;
+    if (!config.HasFields() || !RunHasSequenceLengths(config)) return clashes;
+    const auto reaching = FieldsReachingLayers(config);
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (reaching[i].size() >= 2 && ReadsSequenceLengths(config, i))
+            clashes.push_back({i, reaching[i][0], reaching[i][1]});
+    return clashes;
 }
 
 // A Global Avg / Max Pool over a sequence's steps, in a run whose batches
 // carry each row's length, that the lengths do not reach: the layer where they
 // stopped (the nearest one before it that they reached and could not pass),
 // or the pool itself when none did. Empty when the pool reads them, or the run
-// has none, or the pool does not pool steps. The compiler warns with it.
+// has none, or the pool does not pool steps. The compiler warns with it. A
+// source with named parts: the lengths of any padded input part.
 inline std::optional<size_t> SequencePoolLengthsStop(const TrainingConfiguration& config, size_t index) {
     if (!RunHasSequenceLengths(config) || !PoolsSequenceSteps(config, index)) return std::nullopt;
-    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
-        return reaching && KeepsSequenceAxis(config, i);
-    });
+    std::vector<bool> padded;
+    if (config.HasFields()) {
+        const auto reaching = FieldsReachingLayers(config);
+        for (const auto& fields : reaching) padded.push_back(!fields.empty());
+    } else {
+        padded = PaddedRowsReaching(config);
+    }
     if (padded[index]) return std::nullopt;
     for (size_t j = index; j-- > 0;)
         if (padded[j] && !KeepsSequenceAxis(config, j)) return j;
@@ -135,12 +222,23 @@ inline std::vector<bool> SequenceLengthReaderFlags(const TrainingConfiguration& 
     return flags;
 }
 
+// The input each of those modules reads, in the same order
+// (LayersSequenceLengthsInput): empty where it reads none (TOFIX251 251.13).
+inline std::vector<std::optional<size_t>> SequenceLengthReaderInputs(const TrainingConfiguration& config) {
+    const auto input = LayersSequenceLengthsInput(config);
+    std::vector<std::optional<size_t>> inputs;
+    for (size_t i = 0; i < config.layers.size(); ++i)
+        if (TakesSequenceLengths(config, i)) inputs.push_back(input[i]);
+    return inputs;
+}
+
 // The pad id the run's lengths are read from when a layer reads them: the
 // Text Tokenizer's pad value, or the token sequences' word pad id. Audio
 // frames have none: their lengths come only with the batch, and a forward
-// without them reads every frame.
+// without them reads every frame. Nor has a source with named parts: each
+// part's lengths come with the batch (TOFIX251 251.13).
 inline std::optional<int64_t> SequenceLengthsPadId(const TrainingConfiguration& config) {
-    if (!config.token_padding && !config.sequence_batch.enabled) return std::nullopt;
+    if (config.HasFields() || (!config.token_padding && !config.sequence_batch.enabled)) return std::nullopt;
     const auto reads = LayersReadingSequenceLengths(config);
     if (std::find(reads.begin(), reads.end(), true) == reads.end()) return std::nullopt;
     return config.token_padding ? config.token_padding->pad_id : config.sequence_batch.word_pad_id;
@@ -156,31 +254,34 @@ std::vector<size_t> SequenceLengthReaderModules(size_t module_count, ModuleAt mo
     return reader_modules;
 }
 
-// The module indices `flags` route to among `module_count` modules
-// (`module_at(m)`): the k-th SequenceLengthReader module reads when the k-th
-// flag says so. None when the two do not pair up (a model built otherwise),
-// with a warning naming `who`.
+// The routes `inputs` (one per reader layer, SequenceLengthReaderInputs) give
+// among `module_count` modules (`module_at(m)`): the k-th
+// SequenceLengthReader module reads the k-th entry's input when it has one.
+// None when the two do not pair up (a model built otherwise), with a warning
+// naming `who`.
 template <class ModuleAt>
-std::vector<size_t> LengthReaderModules(const std::vector<bool>& flags, size_t module_count, ModuleAt module_at,
-                                        const char* who) {
+std::vector<SequenceLengthsRoute> LengthReaderModules(const std::vector<std::optional<size_t>>& inputs,
+                                                      size_t module_count, ModuleAt module_at, const char* who) {
     const std::vector<size_t> reader_modules = SequenceLengthReaderModules(module_count, module_at);
-    std::vector<size_t> routed;
-    if (reader_modules.size() == flags.size()) {
+    std::vector<SequenceLengthsRoute> routed;
+    const auto reads = [](const std::optional<size_t>& input) { return input.has_value(); };
+    if (reader_modules.size() == inputs.size()) {
         for (size_t k = 0; k < reader_modules.size(); ++k)
-            if (flags[k]) routed.push_back(reader_modules[k]);
-    } else if (std::find(flags.begin(), flags.end(), true) != flags.end()) {
+            if (inputs[k]) routed.push_back({reader_modules[k], *inputs[k]});
+    } else if (std::any_of(inputs.begin(), inputs.end(), reads)) {
         spdlog::warn("{}: {} layers read sequence lengths but the model has {} modules that take them; "
                      "the padded rows are read whole",
-                     who, flags.size(), reader_modules.size());
+                     who, inputs.size(), reader_modules.size());
     }
     return routed;
 }
 
-// Routes the run's lengths to the modules of the layers that read them
-// (IExecutableModel::RouteSequenceLengths), and the pad id a forward without
-// a batch's lengths reads them with (IExecutableModel::SetTokenPadId).
+// Routes the run's lengths to the modules of the layers that read them, each
+// with the input its lengths come from (IExecutableModel::RouteSequenceLengths),
+// and the pad id a forward without a batch's lengths reads them with
+// (IExecutableModel::SetTokenPadId).
 inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfiguration& config) {
-    auto routed = LengthReaderModules(SequenceLengthReaderFlags(config), model.LayerCount(),
+    auto routed = LengthReaderModules(SequenceLengthReaderInputs(config), model.LayerCount(),
                                       [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));

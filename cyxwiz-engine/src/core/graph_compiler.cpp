@@ -6832,6 +6832,15 @@ TrainingConfiguration GraphCompiler::Compile(
                                             : errors::Compiler::InvalidConnectivity);
         }
     }
+    // Each padded part's lengths reach the layers its pin feeds (TOFIX251
+    // 251.13): a layer that reads lengths masks by one part's.
+    for (const SequenceLengthsClash& clash : SequenceLengthsClashes(config)) {
+        const CompiledLayer& layer = config.layers[clash.layer];
+        AddIssue(config, IssueLevel::Error,
+                 "'" + layer.name + "' is reached by the " + config.fields[clash.first].name + " and the " +
+                     config.fields[clash.second].name + " lengths: a layer masks by one.",
+                 layer.node_id, layer.name, errors::Compiler::InvalidConnectivity);
+    }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);

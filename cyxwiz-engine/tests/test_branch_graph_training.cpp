@@ -20,6 +20,7 @@
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_pass.h"
 #include "../src/core/training_checkpoint.h"
 #include <cyxwiz/optimizers/sgd.h>
 #include "../src/gui/node_import_guardrails.h"
@@ -1163,6 +1164,144 @@ void CheckBroadcastMergeLengths() {
     std::cout << "  a broadcasting merge takes the lengths of its inputs with every step\n";
 }
 
+// Per-part lengths at run time (TOFIX251 251.13): a model whose reader
+// modules are routed to two parts of a batch with named parts. The step gives
+// each module its own part's lengths, found by name (the batch's parts in the
+// speech batcher's order, text, speaker, durations, audio; the compiled
+// parts in pin order, text, speaker, audio, durations); a module routed to
+// the audio never gets the text's; a part the batch gives no lengths gives
+// none; the one-input form reaches the modules of input 0 only.
+class LengthsSeen final : public cyxwiz::Module, public cyxwiz::SequenceLengthReader {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    std::string GetName() const override { return "LengthsSeen"; }
+    void SetSequenceLengths(std::shared_ptr<const cyxwiz::SequenceLengths> lengths) override {
+        seen = std::move(lengths);
+        ++given;
+    }
+    std::shared_ptr<const cyxwiz::SequenceLengths> seen;
+    int given = 0;
+};
+
+class PlainModule final : public cyxwiz::Module {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    std::string GetName() const override { return "Plain"; }
+};
+
+class ModulesOnly final : public cyxwiz::IExecutableModel {
+public:
+    std::vector<std::unique_ptr<cyxwiz::Module>> modules;
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    void SetTraining(bool) override {}
+    std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
+    void SetParameters(const std::map<std::string, cyxwiz::Tensor>&) override {}
+    std::map<std::string, cyxwiz::Tensor> GetGradients() override { return {}; }
+    void UpdateParameters(cyxwiz::Optimizer*) override {}
+    size_t LayerCount() const override { return modules.size(); }
+    cyxwiz::Module* LayerModule(size_t index) override { return modules.at(index).get(); }
+};
+
+void CheckLengthsPerPartAtRunTime() {
+    // The Data Input (1): text pin 12, speaker 13, audio 14, durations 15
+    // (unwired); text -> Text LSTM (2), audio -> Mel (3, a data step) ->
+    // Audio LSTM (4).
+    cyxwiz::TrainingConfiguration config;
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.input_shape = {7, 4};
+    const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
+        cyxwiz::CompiledFieldPin field;
+        field.name = name;
+        field.pin_id = pin;
+        field.role = role;
+        field.lengths_padded = padded;
+        return field;
+    };
+    config.fields = {part("text", 12, cyxwiz::FieldRole::Input, true),
+                     part("speaker", 13, cyxwiz::FieldRole::Unwired, false),
+                     part("audio", 14, cyxwiz::FieldRole::Input, true),
+                     part("durations", 15, cyxwiz::FieldRole::Unwired, true)};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.field_pins = config.fields;
+    const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        compiled.parameters = {{"return_sequences", "true"}};
+        return compiled;
+    };
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13, 14, 15}),
+                  plan_node(2, gui::NodeType::LSTM, {21}, {25}), plan_node(3, gui::NodeType::MelSpectrogram, {31}, {35}),
+                  plan_node(4, gui::NodeType::LSTM, {41}, {45})};
+    plan.edges = {{1, 12, 2, 21}, {1, 14, 3, 31}, {3, 35, 4, 41}};
+    for (const auto& [id, name] : {std::pair{2, "Text LSTM"}, std::pair{4, "Audio LSTM"}}) {
+        cyxwiz::CompiledLayer layer;
+        layer.node_id = id;
+        layer.type = gui::NodeType::LSTM;
+        layer.name = name;
+        layer.parameters = {{"return_sequences", "true"}};
+        layer.output_shape = {7, 4};
+        config.layers.push_back(layer);
+    }
+
+    // Module 0 takes no lengths; modules 1 and 2 are the two LSTMs' readers.
+    ModulesOnly model;
+    model.modules.push_back(std::make_unique<PlainModule>());
+    model.modules.push_back(std::make_unique<LengthsSeen>());
+    model.modules.push_back(std::make_unique<LengthsSeen>());
+    auto& text_reader = static_cast<LengthsSeen&>(*model.modules[1]);
+    auto& audio_reader = static_cast<LengthsSeen&>(*model.modules[2]);
+    cyxwiz::RouteSequenceLengths(model, config);
+    Check(model.ReadsSequenceLengths() && !model.TokenPadId(),
+          "the model routes the lengths, with no pad id (each part's come with the batch)");
+
+    const auto ints = [](std::vector<int32_t> values) {
+        return cyxwiz::Tensor({values.size()}, values.data(), cyxwiz::DataType::Int32);
+    };
+    const auto read = [](const cyxwiz::SequenceLengths& lengths) {
+        const cyxwiz::Tensor host = lengths.Lengths();
+        const int32_t* values = host.ReadData<int32_t>();
+        return std::vector<int32_t>(values, values + lengths.Batch());
+    };
+    const std::vector<float> text_ids(2 * 5, 1.0f), audio(2 * 7 * 4, 0.5f), durations(2 * 5, 2.0f);
+    const std::vector<float> speakers = {0.0f, 1.0f};
+    cyxwiz::Batch batch;
+    batch.size = 2;
+    batch.fields = {{"text", cyxwiz::Tensor({2, 5}, text_ids.data()), ints({5, 3})},
+                    {"speaker", cyxwiz::Tensor({2}, speakers.data()), cyxwiz::Tensor()},
+                    {"durations", cyxwiz::Tensor({2, 5}, durations.data()), ints({5, 3})},
+                    {"audio", cyxwiz::Tensor({2, 7, 4}, audio.data()), ints({7, 2})}};
+    cyxwiz::TrainingStepInput step;
+    step.batch = &batch;
+    step.size = 2;
+    cyxwiz::ForwardStep(model, config, step);
+    Check(text_reader.seen && text_reader.seen->MaxLength() == 5 && read(*text_reader.seen) == std::vector<int32_t>{5, 3},
+          "the text's LSTM gets the text's lengths (5 steps; 5 and 3)");
+    Check(audio_reader.seen && audio_reader.seen->MaxLength() == 7 &&
+              read(*audio_reader.seen) == std::vector<int32_t>{7, 2},
+          "the audio's LSTM gets the audio's (7 frames; 7 and 2), found by name, not the text's or the durations'");
+    Check(text_reader.given == 1 && audio_reader.given == 1, "each module is given its part's lengths once a step");
+
+    // The audio given without lengths: its module gets none.
+    batch.fields[3].lengths = cyxwiz::Tensor();
+    cyxwiz::ForwardStep(model, config, step);
+    Check(!audio_reader.seen && text_reader.seen && text_reader.seen->MaxLength() == 5,
+          "a part the batch gives no lengths gives its modules none");
+
+    // The one-input form gives input 0's lengths: the audio's module keeps none.
+    model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(ints({4, 4}), 4));
+    Check(text_reader.seen && text_reader.seen->MaxLength() == 4 && !audio_reader.seen,
+          "the one-input form reaches the modules of input 0 only");
+    std::cout << "  each part's lengths reach the modules routed to it\n";
+}
+
 void CheckLengthsReachEveryPool() {
     std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
     const std::vector<std::map<std::string, std::string>> settings = {
@@ -1353,6 +1492,11 @@ int main(int, char** argv) {
         CheckBroadcastMergeLengths();
     } catch (const std::exception& e) {
         Check(false, std::string("lengths through a broadcasting merge threw: ") + e.what());
+    }
+    try {
+        CheckLengthsPerPartAtRunTime();
+    } catch (const std::exception& e) {
+        Check(false, std::string("per-part lengths at run time threw: ") + e.what());
     }
     try {
         CheckPooledTokenRows();

@@ -99,7 +99,9 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
 // or Global Max Pool (what it pools and whether it reads each row's length),
 // the Conv1D section's layers, a Batch Norm inside that section (none
-// elsewhere); empty for any other node. `compiled`: the graph's configuration when it
+// elsewhere), a paired speech Data Input (per padded pin, the layers that
+// read its lengths: "text lengths", "audio lengths", "durations lengths");
+// empty for any other node. `compiled`: the graph's configuration when it
 // compiles (frames at the clips' length, the rate).
 struct Row {
     std::string label;

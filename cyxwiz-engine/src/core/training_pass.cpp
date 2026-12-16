@@ -107,10 +107,26 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     // A padded batch's lengths to the layers that read them, for this forward
     // only (TOFIX242 2.5f): one device tensor; the masks are made on the device.
     // A batch without lengths gives none (not counted from its ids, 2.5i).
-    if (model.ReadsSequenceLengths())
-        model.SetSequenceLengths(step.batch->HasLengths() ? std::make_shared<const SequenceLengths>(
-                                                                 step.batch->lengths, step.batch->data.Shape().at(1))
-                                                           : nullptr);
+    // A batch with named parts (TOFIX251 251.13): each padded input part's own
+    // lengths to the modules routed to it, the part found by its compiled
+    // name; a part the batch gives no lengths gives none.
+    if (model.ReadsSequenceLengths()) {
+        if (step.batch->HasFields()) {
+            for (size_t f = 0; f < config.fields.size(); ++f) {
+                if (!IsPaddedInputField(config.fields[f])) continue;
+                const BatchField* field = step.batch->FindField(config.fields[f].name);
+                model.SetSequenceLengths(f, field && field->HasLengths()
+                                                ? std::make_shared<const SequenceLengths>(
+                                                      field->lengths, field->values.Shape().at(1))
+                                                : nullptr);
+            }
+        } else {
+            model.SetSequenceLengths(step.batch->HasLengths()
+                                         ? std::make_shared<const SequenceLengths>(step.batch->lengths,
+                                                                                   step.batch->data.Shape().at(1))
+                                         : nullptr);
+        }
+    }
     if (step.Rows()) return ForwardRows(model, config, *step.batch);
     return model.Forward(step.batch->data);
 }

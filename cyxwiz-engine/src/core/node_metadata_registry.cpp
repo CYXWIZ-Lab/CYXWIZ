@@ -1276,6 +1276,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Spectrogram or MFCC, with no Audio Augmentation), and leave the Data Loader's Data and Labels "
         "unwired. Compile binds each pin to what it reaches and names what a run cannot read; a graph on the "
         "pins compiles, and this build cannot train or test it yet. "
+        "The text, audio and durations pins carry each row's length: the layers each pin feeds read its own "
+        "(Properties names them per pin), and a layer two padded pins reach is refused (a layer masks by one). "
         "Switching the node to another kind removes the pins and their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
