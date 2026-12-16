@@ -2,9 +2,9 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 72,
+  "covered": 71,
   "gap": 27,
-  "partial": 68
+  "partial": 69
  },
  "components": [
   {
@@ -242,8 +242,8 @@
    "component": "AudioDatasetBatcher",
    "kind": "batcher",
    "header": "cyxwiz-engine/src/core/audio_dataset_batcher.h",
-   "status": "covered",
-   "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio): the spectrogram, the log mel spectrogram and the MFCCs against torchaudio, [frames, bins], each clip's own frames (0 after them, the lengths carried), nothing scaling them; Normalize per bin (statistics fitted on the Train clips' real frames, float64) and per clip vs torch's masked mean and std; a random crop and whole clips resumed exactly (test_oracle_resume); a Flatten -> Dense and a GRU trained on the spectrogram's batches vs PyTorch",
+   "status": "partial",
+   "checks": "level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (audio): the spectrogram, the log mel spectrogram and the MFCCs against torchaudio, [frames, bins], each clip's own frames (0 after them, the lengths carried), nothing scaling them; Normalize per bin (statistics fitted on the Train clips' real frames, float64) and per clip vs torch's masked mean and std; a random crop and whole clips resumed exactly (test_oracle_resume); a Flatten -> Dense and a GRU trained on the spectrogram's batches vs PyTorch",
    "evidence": [
     {
      "test": "test_oracle_data",
@@ -258,7 +258,7 @@
      ]
     }
    ],
-   "gap": ""
+   "gap": "the raw waveform batches (an audio graph with no feature node: [samples, 1], whole or cropped clips) are not checked against Python reading the files; only against the Engine reading each clip alone (test_prepared_audio_set) and the resampling against torchaudio (test_oracle_audio_dsp)"
   },
   {
    "component": "AvgPool1DLayer",
