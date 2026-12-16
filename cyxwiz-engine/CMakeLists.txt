@@ -4893,6 +4893,18 @@ if(Python3_EXECUTABLE)
     add_test(NAME icon_headers_check
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_icon_headers.py" "${CMAKE_SOURCE_DIR}")
     set_tests_properties(icon_headers_check PROPERTIES SKIP_RETURN_CODE 77)
+    # The backend and the Engine do not link FFTW (GPL): the Fourier transforms
+    # run on ArrayFire. Reads what each binary loads and imports (dumpbin beside
+    # the MSVC linker, objdump/nm or otool/nm elsewhere); skipped without them.
+    set(_cyxwiz_dumpbin_arg "")
+    if(MSVC AND CMAKE_LINKER)
+        get_filename_component(_cyxwiz_linker_dir "${CMAKE_LINKER}" DIRECTORY)
+        set(_cyxwiz_dumpbin_arg --dumpbin "${_cyxwiz_linker_dir}/dumpbin.exe")
+    endif()
+    add_test(NAME no_fftw_link_check
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/checks/check_no_fftw.py"
+                "$<TARGET_FILE:cyxwiz-backend>" "$<TARGET_FILE:cyxwiz-engine>" ${_cyxwiz_dumpbin_arg})
+    set_tests_properties(no_fftw_link_check PROPERTIES SKIP_RETURN_CODE 77)
     # docs/internals/test-index.md lists every test and whether ctest runs it,
     # read from the test sources and these CMake files; it fails when a test is
     # added, renamed, registered or re-described without regenerating the page.
