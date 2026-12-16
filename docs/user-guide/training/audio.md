@@ -234,8 +234,9 @@ after the feature node and choose its **Statistics**:
 
 After any of them, the frames after a clip's own stay 0. **Per channel** and
 **ImageNet** are for images and are refused here. Properties shows, under the
-choices, whether the per-bin statistics are fitted yet, and **What it does**
-says what the node computes.
+choices, whether the active model has fitted per-bin statistics for this
+node name. Renaming the node or changing the active model refreshes the
+display immediately. **What it does** says what the node computes.
 
 ## Set the feature node
 

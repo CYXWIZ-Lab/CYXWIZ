@@ -1468,16 +1468,16 @@ MainWindow::MainWindow()
         // Results > Test's Keep: merges a threshold or a calibration into the
         // model's kept decision; an empty part with neither forgets it.
         test->kept_decision = []() -> std::optional<cyxwiz::ModelDecision> {
-            const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelInfo();
-            if (!info.evaluation_config) return std::nullopt;
-            return info.evaluation_config->decision;
+            const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
+            if (!info->evaluation_config) return std::nullopt;
+            return info->evaluation_config->decision;
         };
         test->keep_decision = [](const cyxwiz::ModelDecision& part, bool threshold, bool calibration) -> std::string {
             auto& training = cyxwiz::TrainingManager::Instance();
-            const auto info = training.GetActiveModelInfo();
-            if (!info.evaluation_config) return "There is no trained model in use.";
-            cyxwiz::ModelDecision decision = info.evaluation_config->decision;
-            decision.scores = cyxwiz::DecisionScoresForLoss(info.evaluation_config->loss_type);
+            const auto info = training.GetActiveModelSnapshot().info;
+            if (!info->evaluation_config) return "There is no trained model in use.";
+            cyxwiz::ModelDecision decision = info->evaluation_config->decision;
+            decision.scores = cyxwiz::DecisionScoresForLoss(info->evaluation_config->loss_type);
             if (!threshold && !calibration) decision = cyxwiz::ModelDecision{};
             if (threshold) {
                 // Platt and isotonic calibrate one class's score: a threshold
@@ -6004,7 +6004,8 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         return;
     }
 
-    const auto active_model_info = tm.GetActiveModelInfo();
+    const auto snapshot = tm.GetActiveModelSnapshot();
+    const auto& active_model_info = *snapshot.info;
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
@@ -6064,10 +6065,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
                      : std::string("the rows the run left out"));
 
-    auto model = tm.GetActiveModel();
-    if (!model) {
+    const auto& model = snapshot.model;
+    if (!model || tm.GetActiveModel() != model) {
         spdlog::error(
-            "StartTestingFromGraph: active model became unavailable before testing.");
+            "StartTestingFromGraph: active model changed before testing. Start Run Test again.");
         return;
     }
 
@@ -6724,40 +6725,20 @@ void MainWindow::LoadCheckpointForTesting() {
 
 void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
     if (export_dialog_) {
-        // Get trained model from TrainingManager
-        auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.HasTrainedModel()) {
-            auto model = tm.GetActiveModel();
-            auto* optimizer = tm.GetLastOptimizer();
-            auto& metrics = tm.GetLastMetrics();
-
-            // Get current graph JSON from node editor
-            std::string graph_json;
-            if (node_editor_) {
-                graph_json = node_editor_->GetGraphJson();
-            }
-
-            const auto trained_info = tm.GetActiveModelInfo();
-            const auto nodes = node_editor_
-                ? node_editor_->GetNodes()
-                : std::vector<MLNode>{};
-            const auto links = node_editor_
-                ? node_editor_->GetLinks()
-                : std::vector<NodeLink>{};
+        const auto active = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
+        if (active.model) {
+            const auto& trained = *active.info;
             export_dialog_->SetModelData(
-                model,
-                optimizer,
-                &metrics,
-                graph_json,
-                node_editor_
-                    ? HashGraphStructure(nodes, links)
-                    : 0,
-                trained_info.evaluation_config
-                    ? cyxwiz::TrainingExportMetadata(*trained_info.evaluation_config)
+                active.model, active.optimizer, active.metrics,
+                node_editor_ ? node_editor_->GetGraphJson() : std::string{},
+                node_editor_ ? HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()) : 0,
+                trained.evaluation_config
+                    ? cyxwiz::TrainingExportMetadata(*trained.evaluation_config)
                     : cyxwiz::ExportOptions{},
-                trained_info.model_device);
+                trained.model_device);
             spdlog::info("Loaded trained model into Export dialog");
         } else {
+            export_dialog_->SetModelData(nullptr, nullptr, nullptr, {}, 0);
             spdlog::warn("No trained model available for export");
         }
 

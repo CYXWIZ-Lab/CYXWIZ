@@ -41,9 +41,9 @@ public:
     // dialog shares its ownership while it may export it).
     void SetModelData(
         std::shared_ptr<IExecutableModel> model,
-        const Optimizer* optimizer,
-        const TrainingMetrics* metrics,
-        const std::string& graph_json,
+        std::shared_ptr<const Optimizer> optimizer,
+        std::shared_ptr<const TrainingMetrics> metrics,
+        std::string graph_json,
         uint64_t graph_hash,
         const ExportOptions& trained_metadata = {},
         std::optional<ProcessDeviceSelection> model_device = std::nullopt
@@ -78,7 +78,7 @@ private:
     // State
     bool is_open_ = false;
 
-    // Model data (the optimizer and metrics are not owned)
+    // Preserve the model and its run data together through asynchronous export.
     std::shared_ptr<IExecutableModel> model_;
     bool LayerStack() const;
     // A layer is an extension node (TOFIX125 P6).
@@ -86,8 +86,8 @@ private:
     // ONNX can describe the model: built-in layers only.
     bool OnnxWritable() const;
     std::optional<ProcessDeviceSelection> model_device_;
-    const Optimizer* optimizer_ = nullptr;
-    const TrainingMetrics* metrics_ = nullptr;
+    std::shared_ptr<const Optimizer> optimizer_;
+    std::shared_ptr<const TrainingMetrics> metrics_;
     std::string graph_json_;
     uint64_t graph_hash_ = 0;
     std::string graph_path_;
