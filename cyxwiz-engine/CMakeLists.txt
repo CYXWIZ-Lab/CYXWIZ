@@ -9318,6 +9318,15 @@ if(MSVC)
 endif()
 add_test(NAME graph_compiler_paired COMMAND test_graph_compiler_paired)
 
+# ===== Test: the Length Regulator at Compile: the frames it makes, its shape, each refusal by its words (TOFIX251 251.16) =====
+add_executable(test_length_regulator_compile tests/test_length_regulator_compile.cpp)
+target_link_libraries(test_length_regulator_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_length_regulator_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
+
 # ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
 add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
 target_link_libraries(test_graph_compiler_multi_loss PRIVATE cyxwiz-training-core)

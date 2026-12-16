@@ -1286,6 +1286,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled as a trainable CPU-backed transformer normalization layer"},
         {gui::NodeType::CrossAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable two-input attention layer (Query over Key / Value) in the graph runtime"},
+        {gui::NodeType::LengthRegulator, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a three-input layer without weights (Encodings, Durations, Predicted durations) in the graph "
+         "runtime"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,

@@ -97,6 +97,11 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
             const bool steps = sequence_pool_detail::BoolParameter(parameters, "return_sequences");
             return {steps, steps, steps};
         }
+        // Gives frames, not the characters it reads: the token lengths stop
+        // there (after it they no longer say which frames are real), and the
+        // frames it makes carry lengths of their own (it makes them).
+        case gui::NodeType::LengthRegulator:
+            return {true, false, false};
         case gui::NodeType::Concatenate: {
             // The word + POS fusion joins the two embeddings per token
             const bool fusion = sequence_pool_detail::BoolParameter(parameters, "sequence_feature_fusion");

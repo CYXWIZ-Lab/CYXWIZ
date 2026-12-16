@@ -141,6 +141,50 @@ inline Graph DurationsGraph(const std::vector<std::pair<T, std::string>>& featur
     return g;
 }
 
+// A Length Regulator graph (TOFIX251 251.16), the durations From a column:
+// text -> Embedding (64 rows of `width`, 'Text embedding') -> Length
+// Regulator ('Regulator', Durations from the durations pin) -> Time
+// Distributed `bins` ('Frames head') -> the base's loss ('Loss', L1 Loss) on
+// the audio through a Mel Spectrogram ('Mel', `bins` bands; n_fft 256, hop
+// 128); with `duration_head`, Embedding -> Time Distributed 1 ('Duration
+// head') -> Predicted durations, and into an MSE Loss ('Duration loss',
+// targets log1p) on the durations. Both losses step Adam.
+struct SpeechFrames {
+    Graph g;
+    int embedding = -1, regulator = -1, frames_head = -1, mel = -1, duration_head = -1, duration_loss = -1;
+    int adam = -1;
+};
+
+inline SpeechFrames SpeechFramesGraph(size_t width = 8, size_t bins = 12, bool duration_head = true) {
+    SpeechFrames s{PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss)};
+    Graph& g = s.g;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) s.adam = node.id;
+    s.embedding =
+        g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", std::to_string(width)}});
+    s.mel = g.Add(T::MelSpectrogram, "Mel",
+                  {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", std::to_string(bins)}});
+    s.regulator = g.Add(T::LengthRegulator, "Regulator");
+    s.frames_head = g.Add(T::TimeDistributed, "Frames head", {{"units", std::to_string(bins)}});
+    g.Field("text", s.embedding);
+    g.Field("audio", s.mel);
+    g.Link(s.embedding, s.regulator, 0, 0);
+    g.Field("durations", s.regulator, 1);
+    g.Link(s.regulator, s.frames_head);
+    g.Link(s.frames_head, g.loss, 0, 0);
+    g.Link(s.mel, g.loss, 0, 1);
+    if (duration_head) {
+        s.duration_head = g.Add(T::TimeDistributed, "Duration head", {{"units", "1"}});
+        s.duration_loss = g.Add(T::MSELoss, "Duration loss", {{"targets", "log1p"}});
+        g.Link(s.embedding, s.duration_head);
+        g.Link(s.duration_head, s.regulator, 0, 2);
+        g.Link(s.duration_head, s.duration_loss, 0, 0);
+        g.Field("durations", s.duration_loss, 1);
+        g.Link(s.duration_loss, s.adam);
+    }
+    return s;
+}
+
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
     return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
 }

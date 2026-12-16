@@ -257,7 +257,8 @@ MLNode CreateGraphNode(NodeType type,
         }
 
         case NodeType::CrossAttention:
-        case NodeType::LinearAttention: {
+        case NodeType::LinearAttention:
+        case NodeType::LengthRegulator: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

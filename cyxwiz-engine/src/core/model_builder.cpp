@@ -685,6 +685,7 @@ bool BuildSequential(
                         nt == gui::NodeType::MultiHeadAttention ||
                         nt == gui::NodeType::CrossAttention ||
                         nt == gui::NodeType::LinearAttention ||
+                        nt == gui::NodeType::LengthRegulator ||
                         nt == gui::NodeType::TransformerEncoder ||
                         gui::IsDecoderBlockNode(nt) ||
                         nt == gui::NodeType::TimeDistributed) {
@@ -924,6 +925,25 @@ bool BuildSequential(
                 CYXWIZ_BUILDER_INFO("  [{}] CrossAttention(embed_dim={}, heads={}, dropout={})", i, embed_dim,
                                     heads, dropout);
                 current_input_size = embed_dim;
+                break;
+            }
+
+            case gui::NodeType::LengthRegulator: {
+                // Token vectors repeated by their frames (TOFIX251 251.16); the
+                // graph runtime feeds its three inputs
+                // (LengthRegulatorModule::ForwardInputs). No weights; the width
+                // stays the Encodings'.
+                const auto param = [&](const char* key, const char* fallback) {
+                    const auto it = layer_cfg.parameters.find(key);
+                    return it == layer_cfg.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
+                };
+                const auto form = param("predicted_form", "log1p") == "frames"
+                                      ? LengthRegulatorModule::PredictedForm::Frames
+                                      : LengthRegulatorModule::PredictedForm::Log1p;
+                const float scale = std::stof(param("duration_scale", "1.0"));
+                model.Add<LengthRegulatorModule>(form, scale);
+                CYXWIZ_BUILDER_INFO("  [{}] LengthRegulator(predicted={}, duration_scale={})", i,
+                                    param("predicted_form", "log1p"), scale);
                 break;
             }
 

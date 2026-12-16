@@ -707,6 +707,9 @@ enum class NodeType {
     // ===== Appended preference loss =====
     PreferencePairLoss, // DPO on chosen/rejected token windows against a frozen reference model
 
+    // ===== Appended speech layer (TOFIX251 251.16) =====
+    LengthRegulator,    // token vectors repeated by their durations in frames (FastSpeech)
+
     // Special sentinel value
     Unknown
 };
