@@ -196,6 +196,7 @@ Compile refuses, each by name:
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
 | No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
+| A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A second loss | Keep one loss |
 | Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |

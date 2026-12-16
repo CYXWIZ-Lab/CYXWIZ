@@ -456,6 +456,39 @@ void CheckFeaturesAsTheBatcherReads() {
           "an Audio Augmentation refused on its node, in the batcher's words: " + ErrorsOf(with));
 }
 
+// A paired speech batch is as long as its longest recording, and a paired
+// set has no clip mode: a Flatten on the Mel frames is refused, and a Global
+// Avg Pool that does not read the lengths warned about, in words that name no
+// clip mode to choose.
+void CheckWholeRecordingWords() {
+    std::cout << "a layer that needs one number of frames\n";
+    Install(Manifest());
+    Acceptance a = AcceptanceGraph();
+    int audio_pool = -1;
+    for (const auto& node : a.g.nodes)
+        if (node.name == "Audio pool") audio_pool = node.id;
+    // Mel -> Flatten -> Join, in place of the audio's pool.
+    const int flatten = a.g.Add(T::Flatten, "Audio flatten");
+    for (auto& link : a.g.links) {
+        if (link.to_node == audio_pool) {
+            link.to_node = flatten;
+            link.to_pin = a.g.Node(flatten).inputs.at(0).id;
+        } else if (link.from_node == audio_pool) {
+            link.from_node = flatten;
+            link.from_pin = a.g.Node(flatten).outputs.at(0).id;
+        }
+    }
+    const auto config = Compile(a.g);
+    Check(ErrorNode(config, "'Audio flatten' needs every recording to have the same number of frames, and a paired "
+                            "speech batch is as long as its longest recording: end the frames first with an LSTM, "
+                            "GRU or RNN (return sequences off) or a Global Avg / Max Pool") == "Audio flatten",
+          "a Flatten on the frames refused, naming no clip mode: " + ErrorsOf(config));
+    std::string all;
+    for (const auto& issue : config.issues) all += issue.message + "; ";
+    Check(!Has(all, "Head, Centre or Random") && !Has(all, "Whole clip"),
+          "no message tells a paired set to choose a clip mode: " + all);
+}
+
 // The set's facts are kept between compiles: the graph compiles after each
 // edit, and a set's split and fits are not worked out again until the
 // manifest, the split or lowercase changes.
@@ -746,6 +779,7 @@ int main() {
     CheckSecondLoss();
     CheckFeaturesAsTheBatcherReads();
     CheckSetFactsKept();
+    CheckWholeRecordingWords();
     CheckLengthsPerPart();
     CheckLayerReachedByTwoParts();
     CheckLengthsWalkPerPart();

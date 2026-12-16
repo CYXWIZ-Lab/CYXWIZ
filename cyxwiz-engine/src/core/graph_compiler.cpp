@@ -2158,8 +2158,13 @@ const char* AudioStepsWord(const TrainingConfiguration& config) {
 // Adaptive Avg Pool reads the padding as silence (a warning); a layer whose
 // size follows the number of frames (Flatten, Reshape, Conv2D ...) cannot
 // take batches of different lengths (an error).
-void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
+// A paired speech set has no clip mode to choose (TOFIX251 251.13): its
+// batches are always as long as their longest recording, so its words name
+// no clip mode.
+void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched,
+                          bool paired) {
     const std::string steps = AudioStepsWord(config);
+    const std::string clip = paired ? "recording" : "clip";
     // A branched graph: the layers that read the features themselves.
     for (size_t index = 0; index < config.layers.size(); ++index) {
         const auto& layer = config.layers[index];
@@ -2176,17 +2181,19 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                 [[fallthrough]];
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
-                         "'" + layer.name + "' reads the padding after each shorter clip as " + steps +
-                             " of silence (zeros): with Whole clip on the Data Input, only " + kWholeClipLengthReaders +
-                             " on the " + steps + " skip it",
+                         "'" + layer.name + "' reads the padding after each shorter " + clip + " as " + steps +
+                             " of silence (zeros): " +
+                             (paired ? "in a paired speech batch" : "with Whole clip on the Data Input") + ", only " +
+                             kWholeClipLengthReaders + " on the " + steps + " skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:
                 AddIssue(config, IssueLevel::Error,
-                         "'" + layer.name + "' needs every clip to have the same number of " + steps +
-                             ", and Whole clip on the Data Input gives each batch the length of its longest clip: "
-                             "choose Head, Centre or Random there, or end the " + steps +
-                             " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
+                         "'" + layer.name + "' needs every " + clip + " to have the same number of " + steps + ", and " +
+                             (paired ? std::string("a paired speech batch is as long as its longest recording: end the ")
+                                     : "Whole clip on the Data Input gives each batch the length of its longest clip: "
+                                       "choose Head, Centre or Random there, or end the ") +
+                             steps + " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
         }
@@ -2254,7 +2261,8 @@ void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dat
         }
     }
     if (config.audio_preprocessing.clip_mode == AudioClipMode::Whole && !features.empty())
-        CheckWholeClipLayers(config, features, branched);
+        CheckWholeClipLayers(config, features, branched,
+                             dataset_node && gui::IsPairedSpeechDataInput(*dataset_node));
 }
 
 void ApplyTextInputShape(TrainingConfiguration& config) {
