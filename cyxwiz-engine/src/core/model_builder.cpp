@@ -2543,9 +2543,11 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
 
     const bool has_graph_ops = !config.graph_op_node_ids.empty();
 
-    // Multi-input layers (Cross Attention) and a source with named parts run
-    // in the graph runtime even when the graph has no merge / split ops.
-    if (!has_graph_ops && config.multi_input_layer_node_ids.empty() && !config.HasFields()) {
+    // Multi-input layers (Cross Attention), a source with named parts and
+    // several losses run in the graph runtime even when the graph has no
+    // merge / split ops.
+    if (!has_graph_ops && config.multi_input_layer_node_ids.empty() && !config.HasFields() &&
+        config.losses.size() <= 1) {
         std::string reason;
         if (!GraphExecutableModel::CanRunLinearPlan(config.graph_plan,
                                                    layer_node_ids,
