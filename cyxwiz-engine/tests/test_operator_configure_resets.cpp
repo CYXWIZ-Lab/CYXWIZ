@@ -1,6 +1,7 @@
 #include "../src/core/node_executors/clustering_operators.h"
 #include "../src/core/node_executors/count_vectorizer_operator.h"
 #include "../src/core/node_executors/pca_operator.h"
+#include "../src/core/preprocessing_state.h"
 #include "../src/core/node_executors/text_vectorizer_contract.h"
 #include "../src/core/node_executors/time_series_features_operator.h"
 #include "../src/core/node_executors/time_series_segment_operator.h"
@@ -10,7 +11,9 @@
 #include <arrow/api.h>
 #include <cyxwiz/text_processing.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -375,6 +378,48 @@ void TestKMeansEmitsMemoryPreflight() {
           "KMeans should append cluster_id");
 }
 
+void TestPcaRejectsInvalidCountsAndPreservesSavedState() {
+    cyxwiz::PCAOperator op;
+    std::string error;
+    for (const char* count : {"1.5", "2components", "3e2", "0", "-1", "99999999999999999999"}) {
+        Check(!op.Configure({{"n_components", count}}, error) && error.find("n_components") != std::string::npos,
+              std::string("PCA should reject invalid n_components: ") + count);
+    }
+
+    namespace fs = std::filesystem;
+    const auto path = fs::temp_directory_path() /
+        ("cyxwiz_pca_output_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
+    const auto input = MakeTimeSeriesTable();
+    std::map<std::string, std::string> params = {
+        {"feature_cols", "value,extra"}, {"n_components", " 1 "}, {"label_col", "absent"},
+        {"save_state", "true"}, {"state_path", path.string()}};
+    Check(op.Configure(params, error), error);
+    const auto missing = op.Apply(input);
+    Check(!missing.ok() && missing.status().ToString().find("label column 'absent'") != std::string::npos,
+          "PCA should report an absent output label");
+    Check(!fs::exists(path), "a failed PCA output must not create fitted state");
+
+    params["label_col"] = "time";
+    Check(op.Configure(params, error), error);
+    const auto valid = op.Apply(input);
+    Check(valid.ok() && fs::exists(path), "a valid PCA output should save fitted state");
+
+    params["keep_columns"] = "true";
+    params["state_overwrite"] = "true";
+    params["n_components"] = "2";
+    Check(op.Configure(params, error), error);
+    const auto occupied = input->RenameColumns({"value", "extra", "pc_0"});
+    Check(occupied.ok(), occupied.status().ToString());
+    const auto collision = op.Apply(*occupied);
+    Check(!collision.ok() && collision.status().ToString().find("already has a column 'pc_0'") != std::string::npos,
+          "PCA should report a conflicting output name");
+    cyxwiz::FittedPreprocessingState saved;
+    Check(cyxwiz::LoadFittedPreprocessingState(path.string(), "PCA", saved, error), error);
+    Check(saved.configuration.at("n_components") == "1" && saved.configuration.at("outputs") == "pc_0",
+          "PCA output failure must preserve the previous fitted map even when overwrite is enabled");
+    fs::remove(path);
+}
+
 void TestPcaEmitsMemoryPreflight() {
     cyxwiz::PCAOperator op;
     const auto input = MakeTimeSeriesTable();
@@ -698,6 +743,7 @@ int main() {
     TestCountVectorizerBlocksBeforeAllocationHeavyWork();
     TestKMeansEmitsMemoryPreflight();
     TestPcaEmitsMemoryPreflight();
+    TestPcaRejectsInvalidCountsAndPreservesSavedState();
     TestTimeSeriesFeaturesClearsStaleFeatureLists();
     TestTimeSeriesWindowClearsOptionalFeatureAndTimeColumns();
     TestTimeSeriesWindowEmitsOrderedMultiStepTargets();

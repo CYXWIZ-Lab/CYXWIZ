@@ -57,6 +57,27 @@ int main() {
     Check(p.series.size() == 1 && p.series[0].x == std::vector<double>({1, 3}) &&
               p.series[0].y == std::vector<double>({2.5, 1.5}),
           "pairs stay row-aligned");
+    // A separator padded with whitespace has no numeric value. Only an
+    // actual zero belongs in the scatter, and a short row still has a gap.
+    DataTable padded_rows;
+    padded_rows.SetHeaders({"x", "blank", "mixed", "y"});
+    padded_rows.AddRow({int64_t{1}, std::string("  "), std::string("1"), std::string(" 0 ")});
+    padded_rows.AddRow({int64_t{2}, std::string("\t"), std::string("2x"), std::string("   ")});
+    padded_rows.AddRow({int64_t{3}, std::string(" "), std::string("3"), std::string("\t4.5\r\n")});
+    padded_rows.AddRow({int64_t{4}, std::string(""), std::string("4")});
+    const auto kinds = NumericColumns(padded_rows);
+    Check(kinds == std::vector<bool>({true, false, false, true}), "blank and mixed columns stay nonnumeric");
+    const Source points = SourceFromTable(padded_rows, {"x", "y"}, kinds);
+    const auto* y = points.Find("y");
+    Check(y && y->numbers.size() == 4 && y->numbers[0] == 0.0 && std::isnan(y->numbers[1]) &&
+              y->numbers[2] == 4.5 && std::isnan(y->numbers[3]),
+          "a real zero, whitespace, a padded number and a missing cell stay aligned");
+    s.x_column = "x";
+    s.y_columns = {"y"};
+    const Prepared selected = Prepare(s, points);
+    Check(selected.series.size() == 1 && selected.series[0].x == std::vector<double>({1, 3}) &&
+              selected.series[0].y == std::vector<double>({0, 4.5}),
+          "scatter omits blanks without introducing zeros");
     std::cout << "plot table source: numeric detection, aligned rows. OK\n";
     return 0;
 }

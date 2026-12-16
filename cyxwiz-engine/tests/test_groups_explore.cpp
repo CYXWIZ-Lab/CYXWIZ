@@ -123,6 +123,28 @@ void CheckChunkedFeatures() {
     int polls = 0;
     Check(ReadFeatureRows(wide, {"x"}, "groups", false, fit, [&] { return ++polls == 2; }).IsCancelled(),
           "a single large chunk polls cancellation between blocks");
+
+    // Retain the checked Int64 cast while smaller numeric types widen directly.
+    arrow::Int64Builder ints;
+    for (int i = 0; i < 4100; ++i) Check(ints.Append(2 * i).ok(), "build checked feature");
+    auto values = ints.Finish().ValueOrDie();
+    arrow::ArrayVector pieces;
+    auto other = wide->column(0)->chunk(0);
+    for (int i = 0; i < 4100; i += 31) pieces.push_back(other->Slice(i, 31));
+    auto staggered = arrow::Table::Make(
+        arrow::schema({arrow::field("a", arrow::int64()), arrow::field("b", arrow::int32())}),
+        arrow::ChunkedArrayVector{std::make_shared<arrow::ChunkedArray>(values),
+                                  std::make_shared<arrow::ChunkedArray>(pieces)});
+    Check(ReadFeatureRows(staggered, {"a", "b"}, "groups", false, fit).ok() && fit.rows.size() == 4100,
+          "independently chunked coefficients");
+    for (int i = 0; i < 4100; ++i)
+        Check(fit.rows[i] == i && fit.data[i][0] == 2 * i && fit.data[i][1] == i,
+              "checked casts and direct reads stay aligned across chunks");
+
+    Check(ints.Append(9007199254740993LL).ok(), "build inexact integer");
+    auto inexact = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::int64())}),
+                                      arrow::ArrayVector{ints.Finish().ValueOrDie()});
+    Check(!ReadFeatureRows(inexact, {"x"}, "groups", false, fit).ok(), "reject a lossy integer conversion");
 }
 
 std::vector<int> Ints(const json& j) { return j.get<std::vector<int>>(); }

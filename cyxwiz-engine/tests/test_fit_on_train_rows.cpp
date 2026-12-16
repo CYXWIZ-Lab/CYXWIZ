@@ -211,12 +211,21 @@ void CheckOperators() {
         // D9): the same components as on the dense tfidf_* columns.
         TruncatedSVDOperator on_dense, on_sparse;
         const auto from_dense = Run(on_dense, {{"feature_cols", "tfidf_0,tfidf_1,tfidf_2,tfidf_3"}, {"n_components", "2"}}, out);
-        Check(on_sparse.Configure({{"n_components", "2"}}, error), "sparse Truncated SVD configure: " + error);
+        const fs::path sparse_state = file.string() + ".cyxstate.json";
+        Check(on_sparse.Configure({{"n_components", "2"}, {"save_state", "true"}, {"state_path", sparse_state.string()},
+                                   {"state_overwrite", "true"}}, error), "sparse Truncated SVD configure: " + error);
         const auto from_sparse = on_sparse.ApplySparseInput(**sparse);
         Check(from_sparse.ok(), "Truncated SVD on sparse TF-IDF: " + from_sparse.status().ToString());
         Expect(Column(*from_sparse, "svd_0"), Column(from_dense, "svd_0"), "Truncated SVD: sparse = dense, component 1");
         Expect(Column(*from_sparse, "svd_1"), Column(from_dense, "svd_1"), "Truncated SVD: sparse = dense, component 2");
         CheckPartitionCarried(*from_sparse, "Truncated SVD on sparse features");
+        TruncatedSVDOperator sparse_reuse;
+        Check(sparse_reuse.Configure({{"n_components", "2"}, {"operation_mode", "transform_only"},
+                                      {"state_path", sparse_state.string()}}, error), "configure sparse SVD reuse");
+        const auto restored = sparse_reuse.ApplySparseInput(**sparse);
+        Check(restored.ok(), "load sparse SVD state: " + restored.status().ToString());
+        Expect(Column(*restored, "svd_1"), Column(*from_sparse, "svd_1"), "sparse SVD saved map projects the same rows");
+        fs::remove(sparse_state);
         std::error_code ec;
         fs::remove(file, ec);
         for (const auto& [phase, rows] : std::vector<std::pair<BatcherPhase, size_t>>{
@@ -655,6 +664,26 @@ void CheckLinearSteps() {
     fs::remove(state);
     TruncatedSVDOperator fit;
     Run(fit, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"save_state", "true"}, {"state_path", state.string()}}, Table());
+    // A failed output must neither report completion nor replace the good
+    // one-component map. Reload it below to verify it still projects.
+    TruncatedSVDOperator bad_label;
+    bool completed = false;
+    bad_label.SetProgressCallback([&](const PipelineOperatorProgress& event) {
+        if (event.stage == "Complete") completed = true;
+    });
+    Check(bad_label.Configure({{"feature_cols", "a,y"}, {"n_components", "2"}, {"label_col", "absent"},
+                               {"save_state", "true"}, {"state_path", state.string()}, {"state_overwrite", "true"}}, error),
+          "configure SVD with a missing output label");
+    const auto absent = bad_label.Apply(Table());
+    Check(!absent.ok() && absent.status().message().find("label column 'absent'") != std::string::npos && !completed,
+          "SVD reports a missing label before declaring success");
+    WhiteningOperator collision;
+    Check(collision.Configure({{"feature_cols", "a,y"}, {"method", "zca"}, {"keep_columns", "true"},
+                               {"save_state", "true"}, {"state_path", state.string()}, {"state_overwrite", "true"}}, error),
+          "configure ZCA with a conflicting output name");
+    const auto conflict = collision.Apply(z);
+    Check(!conflict.ok() && conflict.status().message().find("already has a column 'a_white'") != std::string::npos,
+          "whitening refuses to replace an existing feature column");
     TruncatedSVDOperator reuse;
     Expect(Column(Run(reuse, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"operation_mode", "transform_only"}, {"state_path", state.string()}},
                       Table(false)),
