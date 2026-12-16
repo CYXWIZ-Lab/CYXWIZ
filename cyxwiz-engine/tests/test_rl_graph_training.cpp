@@ -329,6 +329,10 @@ void CheckCartPole() {
     if (!trained) return;
     Check(!updates.empty() && trained->steps == updates.back().timesteps && trained->updates.size() == updates.size(),
           "the kept policy knows its steps and updates");
+    Check(!updates.empty() && !trained->updates.empty() && !updates.back().compute_parts.empty() &&
+              updates.back().compute_parts.size() == trained->updates.back().compute_parts.size() &&
+              updates.back().compute_path == trained->updates.back().compute_path,
+          "the dashboard and the policy both retain the PPO compute path");
     // CartPole-v1 counts as solved by an average of 475, the rule training
     // stopped on: a policy that just reached it may play one episode below
     // 475 (500, 459, 500 on one CI runner's CPU), so the played episodes are
@@ -924,6 +928,10 @@ void CheckDqn() {
     Check(trained->reports.size() == reports.size() && trained->steps == 3000 && trained->optimizers.size() == 1 &&
               trained->optimizers.count("q"),
           "with its reports, steps and its one optimizer");
+    Check(!reports.empty() && !trained->reports.empty() && !reports.back().compute_parts.empty() &&
+              reports.back().compute_parts.size() == trained->reports.back().compute_parts.size() &&
+              reports.back().compute_path == trained->reports.back().compute_path,
+          "the dashboard and the policy both retain the DQN compute path");
     const auto obs = SampleObservations(16, 4);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool choices = best.size() == 16;

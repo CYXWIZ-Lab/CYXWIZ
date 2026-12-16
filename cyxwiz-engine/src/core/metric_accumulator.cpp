@@ -4,9 +4,9 @@
 #include "algorithms/arrayfire_host_values.h"  // DeviceHasDouble, HostValuesToDevice, DeviceError
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace cyxwiz {
 
@@ -97,8 +97,7 @@ void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& t
         af::array error = as_rows(predictions, "predictions") - as_rows(targets, "targets");
         // In the target's original units when a scaler was resolved for it
         if (transform.enabled && transform.resolved && transform.scales.size() == width) {
-            const std::vector<double> scales(transform.scales.begin(), transform.scales.end());
-            const af::array scale_row = af::moddims(HostValuesToDevice(scales), 1, static_cast<dim_t>(width));
+            const af::array scale_row = af::moddims(HostValuesToDevice(transform.scales), 1, static_cast<dim_t>(width));
             error = error * af::tile(scale_row, static_cast<unsigned>(rows), 1U);
         }
         const af::array zero = af::constant(0.0, 1, ComputeType());
@@ -114,12 +113,17 @@ void MetricAccumulator::Restore(const Totals& totals) {
     // them add in the order the uninterrupted pass added them, so its sums
     // come out bit for bit (kept apart, (a + b) + (c + d) is not
     // ((a + b) + c) + d). They were read from the device in its own
-    // precision, so they go back exactly. The weights all go to the device's
-    // slot; a pass weighs by host weights only when they are whole counts
-    // (rows, tokens, 1), which add exactly in any order.
+    // precision. A host count can exceed the exact integer range of
+    // Float32. Keep a weight that cannot round-trip on the host. A pure
+    // device sum from this precision always fits and keeps its add order.
     try {
+        const double weight = totals.weight_sum;
+        const bool keep_host = !DeviceHasDouble() &&
+            (std::abs(weight) > (std::numeric_limits<float>::max)() ||
+             static_cast<double>(static_cast<float>(weight)) != weight);
         AddSums(HostValuesToDevice(
-            {totals.loss_sum, totals.weight_sum, totals.absolute_error_sum, totals.squared_error_sum}));
+            {totals.loss_sum, keep_host ? 0.0 : weight, totals.absolute_error_sum, totals.squared_error_sum}));
+        if (keep_host) host_weight_sum_ += weight;
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Restore", e));
     }
