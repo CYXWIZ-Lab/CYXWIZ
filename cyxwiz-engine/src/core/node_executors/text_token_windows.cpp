@@ -14,7 +14,8 @@ namespace cyxwiz {
 arrow::Status TextTokenizerOperator::ValidateWindowInput(const std::shared_ptr<arrow::Table>& input) const {
     if (input->schema()->HasDistinctFieldNames() == false)
         return arrow::Status::Invalid("Token windows require distinct column names");
-    for (const auto* name : {"token_ids", "__window_index", "__token_start", "__token_end", "__valid_targets", "__target_mask"})
+    for (const auto* name : {"token_ids", "__window_index", "__token_start", "__token_end", "__valid_targets", "__target_mask",
+                             "rejected_token_ids", "__rejected_target_mask", "__rejected_valid_targets"})
         if (input->GetColumnByName(name)) return arrow::Status::Invalid("Token window output name collision: ", name);
     auto documents = input->GetColumnByName(document_id_col_);
     auto splits = input->GetColumnByName(split_col_);
@@ -55,12 +56,18 @@ arrow::Status TextTokenizerOperator::ValidateWindowInput(const std::shared_ptr<a
 CYXWIZ_GCC_IGNORE_BEGIN("-Warray-bounds")
 arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWindows(
     const std::shared_ptr<arrow::Table>& input, const std::vector<std::string>& texts, Tokenizer& tokenizer,
-    const std::vector<std::string>* targets) {
+    const std::vector<std::string>* targets, const std::vector<std::string>* rejected) {
     // targets: supervised mode. Each row is one window, prompt (texts) then response
     // (targets) plus EOS; only response positions are prediction targets.
+    // rejected: preference pairs. The same row also carries a second window,
+    // prompt then the rejected answer plus EOS, in its own columns, so a pair
+    // is one row and no shuffle or split can part its halves.
     const bool supervised = targets != nullptr;
+    const bool paired = rejected != nullptr;
     if (supervised && targets->size() != texts.size())
         return arrow::Status::Invalid("Supervised token windows: prompt and response row counts differ");
+    if (paired && (!supervised || rejected->size() != texts.size()))
+        return arrow::Status::Invalid("Preference token windows: rejected answers need a response column and the same row count");
     tokenizer.SetPadding(false);
     tokenizer.SetTruncation(false);
     tokenizer.SetAddBos(false);
@@ -71,7 +78,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
     uint64_t row_bound=0, metadata_bytes=0;
     std::vector<int> retained;
     for (int col=0;col<input->num_columns();++col)
-        if (input->field(col)->name()!=text_col_ && (!supervised || input->field(col)->name()!=target_text_col_)) retained.push_back(col);
+        if (input->field(col)->name()!=text_col_ && (!supervised || input->field(col)->name()!=target_text_col_) &&
+            (!paired || input->field(col)->name()!=rejected_text_col_)) retained.push_back(col);
     for (int64_t r=0;r<input->num_rows();++r) {
         ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
         const uint64_t bytes=texts[static_cast<size_t>(r)].size();
@@ -105,20 +113,32 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
     arrow::Int64Builder indices,starts,ends,valid;
     auto mask_values=std::make_shared<arrow::Int8Builder>();
     arrow::ListBuilder masks(arrow::default_memory_pool(),mask_values,arrow::list(arrow::field("element",arrow::int8())));
-    int64_t emitted=0, total_ids=0;
+    auto rejected_values=std::make_shared<arrow::Int64Builder>();
+    arrow::ListBuilder rejected_ids(arrow::default_memory_pool(),rejected_values,arrow::list(arrow::field("element",arrow::int64())));
+    auto rejected_mask_values=std::make_shared<arrow::Int8Builder>();
+    arrow::ListBuilder rejected_masks(arrow::default_memory_pool(),rejected_mask_values,arrow::list(arrow::field("element",arrow::int8())));
+    arrow::Int64Builder rejected_valid;
+    int64_t emitted=0, total_ids=0, total_rejected_ids=0;
     for (size_t r=0;r<texts.size();++r) {
         ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
-        std::vector<int> tokens;
+        std::vector<int> tokens, rejected_tokens;
         size_t prompt_tokens=0;
         if (supervised) {
             if ((*targets)[r].empty())
                 return arrow::Status::Invalid("Supervised token windows: empty response in row ", r);
+            if (paired && (*rejected)[r].empty())
+                return arrow::Status::Invalid("Preference token windows: empty rejected answer in row ", r);
             try {
                 tokenizer.SetAddEos(false);
                 tokens=texts[r].empty() ? std::vector<int>{} : tokenizer.Encode(texts[r]);
                 tokenizer.SetAddEos(true);
                 const auto response=tokenizer.Encode((*targets)[r]);
                 prompt_tokens=tokens.size();
+                if (paired) {
+                    rejected_tokens=tokens;
+                    const auto other=tokenizer.Encode((*rejected)[r]);
+                    rejected_tokens.insert(rejected_tokens.end(),other.begin(),other.end());
+                }
                 tokens.insert(tokens.end(),response.begin(),response.end());
             } catch (const std::exception& e) {
                 tokenizer.SetAddEos(true);
@@ -131,6 +151,18 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
                 return arrow::Status::Invalid("Supervised token windows: document '", id->ToString(), "' needs ",
                     tokens.size(), " ids but one window holds ", context+1, " (context ", context,
                     "); records are never split. Raise max_length or shorten the record");
+            }
+            if (paired) {
+                if (rejected_tokens.size()<prompt_tokens+1 || rejected_tokens.size()<2)
+                    return arrow::Status::Invalid("Preference token windows: rejected answer in row ", r, " encodes to no tokens");
+                if (rejected_tokens.size()>static_cast<size_t>(context)+1) {
+                    ARROW_ASSIGN_OR_RAISE(auto id,input->GetColumnByName(document_id_col_)->GetScalar(static_cast<int64_t>(r)));
+                    return arrow::Status::Invalid("Preference token windows: the rejected answer of '", id->ToString(), "' needs ",
+                        rejected_tokens.size(), " ids but one window holds ", context+1, " (context ", context,
+                        "); records are never split. Raise max_length or shorten the record");
+                }
+                if (total_rejected_ids>std::numeric_limits<int32_t>::max()-static_cast<int64_t>(rejected_tokens.size()))
+                    return arrow::Status::CapacityError("Rejected token list offsets exceed int32; partition the input");
             }
         } else {
             if (texts[r].empty()) continue;
@@ -163,6 +195,18 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
                 ARROW_RETURN_NOT_OK(masks.Append());
                 for(size_t i=start;i+1<end;++i) ARROW_RETURN_NOT_OK(mask_values->Append(i+1>=prompt_tokens ? 1 : 0));
                 ARROW_RETURN_NOT_OK(valid.Append(static_cast<int64_t>(end-std::max(start+1,prompt_tokens))));
+                if (paired) {
+                    // The rejected half: the same prompt, its own answer, one window (checked above).
+                    ARROW_RETURN_NOT_OK(rejected_ids.Append());
+                    for (int id : rejected_tokens) {
+                        if (id==tokenizer.GetVocabulary().PadIndex()) return arrow::Status::Invalid("Unpadded token windows cannot contain PAD control tokens");
+                        ARROW_RETURN_NOT_OK(rejected_values->Append(id));
+                    }
+                    total_rejected_ids+=static_cast<int64_t>(rejected_tokens.size());
+                    ARROW_RETURN_NOT_OK(rejected_masks.Append());
+                    for(size_t i=0;i+1<rejected_tokens.size();++i) ARROW_RETURN_NOT_OK(rejected_mask_values->Append(i+1>=prompt_tokens ? 1 : 0));
+                    ARROW_RETURN_NOT_OK(rejected_valid.Append(static_cast<int64_t>(rejected_tokens.size()-std::max<size_t>(1,prompt_tokens))));
+                }
             } else {
                 ARROW_RETURN_NOT_OK(valid.Append(static_cast<int64_t>(end-start-1)));
             }
@@ -188,6 +232,11 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
     ARROW_RETURN_NOT_OK(finish("__token_end",ends));
     ARROW_RETURN_NOT_OK(finish("__valid_targets",valid));
     if (supervised) ARROW_RETURN_NOT_OK(finish("__target_mask",masks));
+    if (paired) {
+        ARROW_RETURN_NOT_OK(finish("rejected_token_ids",rejected_ids));
+        ARROW_RETURN_NOT_OK(finish("__rejected_target_mask",rejected_masks));
+        ARROW_RETURN_NOT_OK(finish("__rejected_valid_targets",rejected_valid));
+    }
     std::ostringstream artifact;
     if(!tokenizer.GetVocabulary().SaveToStream(artifact)) return arrow::Status::IOError("Cannot serialize token window vocabulary");
     auto metadata=input->schema()->metadata()?input->schema()->metadata()->Copy():std::make_shared<arrow::KeyValueMetadata>();
@@ -196,7 +245,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
     ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.vocabulary",artifact.str()));
     ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.tokenizer_type",std::to_string(tokenizer_type_)));
     ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.lowercase",tokenizer.GetLowercase()?"true":"false"));
-    if (supervised) ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.supervision","response_only"));
+    if (paired) ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.supervision","preference_pairs"));
+    else if (supervised) ARROW_RETURN_NOT_OK(metadata->Set("cyxwiz.token_windows.supervision","response_only"));
     else if (metadata->FindKey("cyxwiz.token_windows.supervision")>=0)
         ARROW_RETURN_NOT_OK(metadata->Delete("cyxwiz.token_windows.supervision"));
     last_vocab_size_=tokenizer.GetVocabulary().Size();
