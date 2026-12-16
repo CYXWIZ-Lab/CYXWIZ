@@ -147,6 +147,8 @@ The dashboard shows DQN's cards: the **Loss** (Huber), **Exploration** (the
 share of random choices now, falling from 100 % to 4 % over the first 8,000
 steps), **Mean Q** of the chosen actions and the **Replay buffer**. **Play
 policy** plays the highest-Q choice in the Policy Playback panel.
+If you pause training, the next speed report excludes the time spent
+waiting for Resume. SAC and TD3 use the same timing rule.
 
 ## 4. Training for rough ground, pushes and obstacles (MuJoCo)
 

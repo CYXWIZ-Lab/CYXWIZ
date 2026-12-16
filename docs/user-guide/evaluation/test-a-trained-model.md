@@ -70,6 +70,13 @@ batch counts for its rows, not as a whole batch), so Run Test on the rows the
 run left out shows the test loss and accuracy the Training Dashboard showed
 for them.
 
+When you resume a pass, the Engine preserves the saved loss weight even
+when the device cannot represent that count exactly in Float32.
+
+For regression with scaled targets, Run Test applies each target's scale
+to its prediction errors before computing MAE and RMSE. Each target value
+counts once, including those in a short final batch.
+
 A graph with branches (Split, Add, Concatenate) is tested like any other:
 the model it trained in this session is the one tested.
 

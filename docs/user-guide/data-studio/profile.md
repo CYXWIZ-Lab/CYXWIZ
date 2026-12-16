@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - explore.md
   - missing-values-and-outliers.md
@@ -19,6 +19,11 @@ related:
 what each column is. It runs in the background as soon as a dataset is
 picked, and again when the dataset is loaded again; **Profile again** runs
 it by hand. **Data > Dataset Statistics** opens it.
+
+You can switch datasets while profiling runs. The previous request's
+results and errors are discarded when you change the selection. If you
+start another profile of the same dataset, only the latest request can
+update the figures.
 
 The Table Viewer's **Stats** use the same profile: a dataset profiled in
 either one opens in the other from the saved answers (MNIST: about a minute

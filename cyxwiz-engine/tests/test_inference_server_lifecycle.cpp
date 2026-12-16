@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <future>
 #include <iostream>
 #include <map>
@@ -104,7 +105,7 @@ void CheckHealth(int port) {
 struct ModelFixture {
     std::filesystem::path root;
     std::filesystem::path path;
-    ModelFixture() {
+    explicit ModelFixture(bool tagger = false, bool batch_first = true) {
         root = std::filesystem::temp_directory_path() /
             ("cyxwiz-serving-lifecycle-" + cyxwiz::Utilities::GenerateUUIDs(1).front());
         std::filesystem::create_directory(root);
@@ -114,7 +115,7 @@ struct ModelFixture {
             return json{{"id", id}, {"name", "Fixture " + std::to_string(id)},
                         {"type", static_cast<int>(type)}, {"parameters", parameters}};
         };
-        const json graph = {
+        json graph = {
             {"nodes", json::array({
                 node(1, gui::NodeType::DataInput, {{"shape", "[2]"}, {"dataset_name", "lifecycle_fixture"}}),
                 node(2, gui::NodeType::Dense, {{"units", "2"}}),
@@ -127,11 +128,25 @@ struct ModelFixture {
                 json{{"id", 3}, {"from_node", 2}, {"to_node", 4}},
                 json{{"id", 4}, {"from_node", 5}, {"to_node", 4}}})}};
         cyxwiz::SequentialModel model;
-        model.Add<cyxwiz::LinearModule>(2, 2, true);
+        if (tagger) {
+            graph["nodes"][0]["parameters"]["shape"] = "[5]";
+            graph["nodes"][1] = node(2, gui::NodeType::Embedding,
+                                    {{"num_embeddings", "6"}, {"embedding_dim", "3"}});
+            graph["nodes"][2]["parameters"]["num_classes"] = "3";
+            model.Add<cyxwiz::EmbeddingModule>(6, 3, -1);
+        } else {
+            model.Add<cyxwiz::LinearModule>(2, 2, true);
+        }
         auto parameters = model.GetModule(0)->GetParameters();
         for (auto& [name, parameter] : parameters) {
-            std::fill_n(parameter.MutableData<float>(), parameter.NumElements(),
-                        name == "weight" ? 1.0f : 0.0f);
+            float* values = parameter.MutableData<float>();
+            if (tagger) {
+                Check(parameter.NumElements() == 18, "tagger embedding shape");
+                for (size_t i = 0; i < 18; ++i)
+                    values[i] = i / 3 % 3 == i % 3 ? static_cast<float>(i / 3 + 1) : -1.0f;
+            } else {
+                std::fill_n(values, parameter.NumElements(), name == "weight" ? 1.0f : 0.0f);
+            }
         }
         model.GetModule(0)->SetParameters(parameters);
         cyxwiz::ExportOptions options;
@@ -139,6 +154,12 @@ struct ModelFixture {
         options.include_graph = true;
         options.include_training_history = false;
         options.include_optimizer_state = false;
+        if (tagger) {
+            const auto tags = root / "tags.txt";
+            std::ofstream(tags) << "O\nB\nI\n";
+            options.sequence_tag_vocabulary_path = tags.string();
+            options.sequence_batch_first = batch_first;
+        }
         cyxwiz::ModelExporter exporter;
         const auto exported = exporter.ExportCyxModel(
             model, nullptr, nullptr, graph.dump(), path.string(), options);
@@ -147,9 +168,52 @@ struct ModelFixture {
     ~ModelFixture() {
         std::error_code error;
         std::filesystem::remove(path, error);
+        std::filesystem::remove(root / "tags.txt", error);
         std::filesystem::remove(root, error);
     }
 };
+
+void TestSequenceRequests(bool batch_first) {
+    using json = nlohmann::json;
+    ModelFixture tagger(true, batch_first);
+    cyxwiz::LocalInferenceServer server;
+    const bool loaded = server.LoadModel(tagger.path.string());
+    Check(loaded, "load exported tagger: " + server.GetLastError());
+    Check(server.Start(0), "start tagger");
+    httplib::Client client("127.0.0.1", server.GetPort());
+    client.set_read_timeout(30);
+    const json words = {{1, 2, 3, 4, 5}, {5, 4, 3, 2, 1}};
+    json input = {{"word_ids", words}, {"sequence_lengths", {2, 5}}};
+    auto predict = [&] { return client.Post("/v1/predict", json{{"input", input}}.dump(), "application/json"); };
+    const auto response = predict();
+    Check(response && response->status == 200,
+          "one length per request row: " + (response ? response->body : "no response"));
+    const auto result = json::parse(response->body);
+    Check(result.at("shape") == json::array({2, 5, 3}), "preserve actual batch-first output shape");
+    const auto& decoded = result.at("sequence");
+    Check(decoded.at("batch_first") == true && decoded.at("effective_lengths") == json::array({2, 5}),
+          "report actual output axes and clip by request row");
+    Check(decoded.at("tag_ids") == json::array({{1, 2}, {2, 1, 0, 2, 1}}) &&
+              decoded.at("tag_labels") == json::array({{"B", "I"}, {"I", "B", "O", "I", "B"}}),
+          "tag winners and labels stay with the original request row");
+    size_t index = 0;
+    for (const auto& row : words)
+        for (const auto& token : row)
+            for (int tag = 0; tag < 3; ++tag) {
+                const int id = token.get<int>();
+                Check(result.at("output").at(index++) == (id % 3 == tag ? id + 1 : -1),
+                      "raw embedding scores stay in original order");
+            }
+    input.erase("sequence_lengths");
+    const auto full = predict();
+    Check(full && full->status == 200 &&
+              json::parse(full->body).at("sequence").at("effective_lengths") == json::array({5, 5}),
+          "without lengths each row has five tags");
+    input["sequence_lengths"] = {1, 2, 3, 4, 5};
+    const auto wrong = predict();
+    Check(wrong && wrong->status == 400, "one length per timestep is rejected");
+    server.Stop();
+}
 
 void TestLegacy(int occupied_port) {
     cyxwiz::InferenceServer server;
@@ -488,6 +552,8 @@ int main() {
         TestLocal(occupied.port, model.path);
         TestServingModel(model.path);
         TestLengthsContract();
+        TestSequenceRequests(true);
+        TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& error) {

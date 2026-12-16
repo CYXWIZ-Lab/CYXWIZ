@@ -5,12 +5,14 @@
 // the row_id column and source metadata, and the regression table;
 // (TOFIX178 1.5) each image's file after row_id.
 #include "../src/core/test_predictions_table.h"
+#include "../src/core/test_predictions_metrics.h"
 
 #include <arrow/api.h>
 #include <arrow/util/key_value_metadata.h>
 
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -135,6 +137,56 @@ int main() {
           "two targets");
     if (two) Check(two->num_rows() == 2 && std::abs(DoubleAt(two, "error_1", 1) - 1.0) < 1e-6, "second target per row");
     Check(cyxwiz::BuildRegressionPredictionsTable({1, 2, 3}, {1, 2, 3}, 2) == nullptr, "values not a whole number of rows");
+
+    // Preserve row identity even when adjacent IDs would round to the same double.
+    const std::vector<int64_t> ids = {9007199254740992LL, 9007199254740993LL, (std::numeric_limits<int64_t>::max)()};
+    const auto saved = cyxwiz::BuildRegressionPredictionsTable({1, 2, 3}, {2, 4, 5}, 1, {ids, "source"});
+    cyxwiz::TestingMetrics read;
+    std::string why;
+    Check(saved && cyxwiz::MetricsFromPredictionsTable(*saved, read, why) && read.row_ids == ids,
+          "prediction row IDs round-trip without a double conversion");
+
+    auto values = [](std::initializer_list<double> numbers) {
+        arrow::DoubleBuilder builder;
+        for (double n : numbers)
+            Check((std::isnan(n) ? builder.AppendNull() : builder.Append(n)).ok(), "append target");
+        return builder.Finish().ValueOrDie();
+    };
+    auto chunks = [](arrow::ArrayVector arrays) { return std::make_shared<arrow::ChunkedArray>(std::move(arrays)); };
+    const auto schema = arrow::schema({arrow::field("true_0", arrow::float64()),
+                                       arrow::field("predicted_0", arrow::float64()),
+                                       arrow::field("true_1", arrow::float64()),
+                                       arrow::field("predicted_1", arrow::float64())});
+    const auto varied = arrow::Table::Make(schema, {
+        chunks({values({}), values({16777216}), values({3, 5})}),
+        chunks({values({16777217, 5}), values({}), values({8})}),
+        chunks({values({2, std::nan(""), 6})}),
+        chunks({values({1}), values({0, 10})})});
+    const bool loaded = cyxwiz::MetricsFromPredictionsTable(*varied, read, why);
+    Check(loaded && read.regression_predictions == std::vector<float>({16777216, 1, 5, 0, 8, 10}) &&
+              read.regression_truth.size() == 6 && std::isnan(read.regression_truth[3]) &&
+              read.regression_truth[4] == 5 && read.total_target_values == 6,
+          "mixed chunk boundaries, empty chunks, nulls and row-major target order");
+    Check(loaded && std::abs(read.test_mae - 2.2f) < 1e-6f &&
+              std::abs(read.test_rmse - std::sqrt(31.0 / 5.0)) < 1e-6,
+          "accumulate errors before float conversion and omit missing pairs");
+
+    arrow::UInt64Builder wide;
+    Check(wide.AppendValues({0, 1, uint64_t{1} << 63}).ok(), "build unsigned source IDs");
+    const auto with_ids = varied->AddColumn(0, arrow::field("row_id", arrow::uint64()),
+                                          chunks({wide.Finish().ValueOrDie()}));
+    Check(with_ids.ok() && cyxwiz::MetricsFromPredictionsTable(**with_ids, read, why) && read.row_ids.empty(),
+          "unrepresentable optional row IDs are discarded as a group");
+
+    arrow::DoubleBuilder labels;
+    for (int i = 0; i < 21; ++i) Check(labels.Append(i).ok(), "build numeric labels");
+    const auto distinct = labels.Finish().ValueOrDie();
+    const auto guesses = arrow::Table::Make(
+        arrow::schema({arrow::field("actual", arrow::float64()), arrow::field("prediction", arrow::float64())}),
+        arrow::ArrayVector{distinct, distinct});
+    Check(!cyxwiz::GuessPredictionColumns(*guesses->Slice(0, 20)).numbers &&
+              cyxwiz::GuessPredictionColumns(*guesses).numbers,
+          "infer regression only above twenty distinct whole labels");
 
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 
 namespace fs = std::filesystem;
 
@@ -313,12 +314,13 @@ void DataInputDialog::RenderTextPreview() {
 }
 
 void DataInputDialog::UpdateTextLabelDistribution() {
-    const auto distribution = data_input::ComputeLabelDistribution(
+    auto distribution = data_input::ComputeLabelDistribution(
         preview_columns_,
         preview_data_,
         text_label_column_);
-    label_distribution_ = distribution.values;
-    label_distribution_column_ = distribution.column;
+    label_distribution_ = std::move(distribution.values);
+    label_distribution_column_ = std::move(distribution.column);
+    label_distribution_error_ = std::move(distribution.error);
     label_distribution_total_ = distribution.total;
 }
 

@@ -263,7 +263,12 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             if (on_report) on_report(metrics);
         };
         while (metrics.timesteps < s.total_timesteps && !stop_) {
-            while (paused_ && !stop_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (paused_) {
+                const auto paused_at = std::chrono::steady_clock::now();
+                while (paused_ && !stop_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                // Only active training time contributes to this report's speed.
+                report_start += std::chrono::steady_clock::now() - paused_at;
+            }
             if (stop_) break;
             // ---- Act: uniform random until learning starts (a random choice for
             // each copy when the actions are choices), then the learner's

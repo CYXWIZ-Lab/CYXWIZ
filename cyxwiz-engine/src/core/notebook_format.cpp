@@ -1,6 +1,7 @@
 #include "notebook_format.h"
 
 #include <nlohmann/json.hpp>
+#include <utility>
 
 namespace cyxwiz::nb {
 
@@ -84,7 +85,7 @@ ordered WriteOutput(const Output& out) {
             if (!out.png_base64.empty()) data["image/png"] = out.png_base64;
             if (!out.html.empty()) data["text/html"] = SplitText(out.html);
             data["text/plain"] = SplitText(out.text);
-            o["data"] = data;
+            o["data"] = std::move(data);
             if (out.kind == Output::Kind::Result) o["execution_count"] = out.execution_count > 0 ? ordered(out.execution_count) : ordered();
             o["metadata"] = ordered::object();
             o["output_type"] = out.kind == Output::Kind::Result ? "execute_result" : "display_data";
@@ -147,14 +148,14 @@ std::string SerializeIpynb(const Notebook& notebook) {
         if (cell.kind == CellKind::Code) {
             ordered outs = ordered::array();
             for (const auto& o : cell.outputs) outs.push_back(WriteOutput(o));
-            c["outputs"] = outs;
+            c["outputs"] = std::move(outs);
         }
         c["source"] = SplitText(cell.source);
         for (auto it = extra.begin(); it != extra.end(); ++it)
             if (!c.contains(it.key())) c[it.key()] = it.value();
-        cells.push_back(c);
+        cells.push_back(std::move(c));
     }
-    doc["cells"] = cells;
+    doc["cells"] = std::move(cells);
     doc["metadata"] = notebook.metadata.empty() ? ordered::object() : ordered::parse(notebook.metadata);
     doc["nbformat"] = notebook.nbformat;
     doc["nbformat_minor"] = notebook.nbformat_minor;

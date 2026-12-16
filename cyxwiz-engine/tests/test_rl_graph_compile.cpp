@@ -457,7 +457,7 @@ void CheckDqnReference() {
     const std::string text = R"({"versions": {"stable_baselines3": "2.7.1"},
         "columns": ["time/total_timesteps", "rollout/ep_rew_mean", "train/loss", "rollout/exploration_rate"],
         "tasks": [
-          {"id": "CartPole-v1", "copies": 1,
+          {"id": "CartPole-v1", "copies": 1, "total_timesteps": 50000,
            "dqn": {"learning_rate": 0.0023, "batch_size": 64, "buffer_size": 100000, "learning_starts": 1000,
                    "gamma": 0.99, "target_update_interval": 10, "train_freq": 256, "gradient_steps": 128,
                    "exploration_fraction": 0.16, "exploration_final_eps": 0.04, "net_arch": [256, 256]},
@@ -475,6 +475,10 @@ void CheckDqnReference() {
     const auto found = cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, tuned);
     Check(found && found->seeds.size() == 2 && found->At(2000.0) == 32.0,
           "DQN: CartPole's reference at the Tuned for settings, the seeds' mean");
+    auto missing_steps = nlohmann::json::parse(text);
+    missing_steps["tasks"][0].erase("total_timesteps");
+    Check(!cyxwiz::rl::FindDqnReference(missing_steps.dump(), "CartPole-v1", 1, tuned).has_value(),
+          "DQN: a recording without the planned step count cannot establish the exploration schedule");
     Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, cyxwiz::rl::DqnConfig{}).has_value() &&
               !cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 2, tuned).has_value(),
           "DQN: SB3's defaults or two copies have no reference");
@@ -491,6 +495,10 @@ void CheckDqnReference() {
     Check(!recorded.empty(), "DQN: the recorded SB3 curves are readable");
     const auto cartpole = cyxwiz::rl::FindDqnReference(recorded, "CartPole-v1", 1, tuned);
     Check(cartpole && cartpole->seeds.size() == 3, "DQN: CartPole's recorded reference, 3 seeds");
+    auto longer = tuned;
+    longer.total_timesteps *= 2;
+    Check(!cyxwiz::rl::FindDqnReference(recorded, "CartPole-v1", 1, longer).has_value(),
+          "DQN: doubling total steps changes the exploration schedule and removes the reference");
     if (cartpole) {
         const auto at = cartpole->At(40000.0);
         Check(at && *at > 100.0 && *at < 500.0, "DQN: the seeds' mean at 40,000 steps is between 100 and 500");

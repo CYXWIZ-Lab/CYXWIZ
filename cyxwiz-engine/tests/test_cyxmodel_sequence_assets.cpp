@@ -1,6 +1,7 @@
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/sequence_inference_response.h"
 #include "../src/core/sequence_model_input.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -39,6 +40,7 @@ std::vector<int64_t> TensorToInt64Vector(const cyxwiz::Tensor& tensor) {
 } // namespace
 
 int main() {
+    Check(cyxwiz::test::SelectTestDeviceFromEnvironment(), "requested test device");
     namespace fs = std::filesystem;
 
     const fs::path root =
@@ -170,6 +172,31 @@ int main() {
     Check(decoded.tag_labels[1] ==
               std::vector<std::string>({"B-geo", "O", "O"}),
           "decode should map second row IDs to labels");
+
+    // A real time-major tensor. Class scores stay in their original order.
+    std::vector<float> scores(4 * 2 * 4, -1.0f);
+    for (size_t t = 0; t < 4; ++t)
+        for (size_t b = 0; b < 2; ++b)
+            scores[(t * 2 + b) * 4 + predicted_data[b * 4 + t]] = 1.0f;
+    const cyxwiz::Tensor time_logits({4, 2, 4}, scores.data(), cyxwiz::DataType::Float32);
+    const bool layout = cyxwiz::SequenceLogitsBatchFirst(time_logits.Shape(), 2, true);
+    const auto time_ids = cyxwiz::ArgmaxSequenceTagLogits(time_logits);
+    const auto time_decoded = cyxwiz::DecodeSequenceTagIdsForInference(time_ids, labels, {2, 3}, layout);
+    Check(!layout && time_decoded.tag_ids == decoded.tag_ids && time_decoded.tag_labels == decoded.tag_labels &&
+              time_decoded.effective_lengths == decoded.effective_lengths,
+          "time-major reduction preserves row IDs, labels and lengths");
+    Check(!cyxwiz::SequenceLogitsBatchFirst({2, 2, 4}, 2, false) &&
+              cyxwiz::SequenceLogitsBatchFirst({2, 2, 4}, 2, true),
+          "equal axes respect package metadata");
+    for (const auto& bad : std::vector<std::vector<size_t>>{{3, 4, 5}, {2, 0, 4}, {2, 3, 0}}) {
+        bool refused = false;
+        try {
+            (void)cyxwiz::SequenceLogitsBatchFirst(bad, 2, true);
+        } catch (const std::runtime_error&) {
+            refused = true;
+        }
+        Check(refused, "reject empty or unmatched tag axes");
+    }
 
     bool mismatched_lengths_failed = false;
     try {

@@ -94,16 +94,24 @@ std::string ProfileView::SourceKey() const {
 void ProfileView::SetActiveDataset(const std::string& dataset_name) {
     if (dataset_name == dataset_ && profile_) return;
     dataset_ = dataset_name;
+    shown_.clear();
+    source_path_.clear();
+    target_column_.clear();
     profile_.reset();
     contract_ = {};
     selected_ = -1;
     error_.clear();
     generation_ = 0;
     images_ = false;
-    if (!dataset_.empty()) Reprofile();
+    Reprofile();
 }
 
 void ProfileView::Reprofile() {
+    // A retired worker may already have queued its completion. Invalidate
+    // that delivery even when this selection needs no replacement task.
+    const uint64_t ticket = ++profile_ticket_;
+    if (task_id_) AsyncTaskManager::Instance().Cancel(task_id_);
+    task_id_ = 0;
     if (dataset_.empty()) return;
     const auto entry = DatasetCatalog::Instance().Resolve(dataset_);
     if (!entry) {
@@ -122,7 +130,6 @@ void ProfileView::Reprofile() {
         error_ = std::string("This dataset is ") + StorageText(entry->storage) + ": it has no columns to profile.";
         return;
     }
-    if (task_id_) AsyncTaskManager::Instance().Cancel(task_id_);
     shown_ = entry->Shown();
     source_path_ = entry->source_path;
     target_column_ = entry->target_column;
@@ -143,8 +150,8 @@ void ProfileView::Reprofile() {
             if (!result->ok()) task.MarkFailed(result->error);
         },
         nullptr,
-        [this, alive, result](bool /*success*/, const std::string& /*message*/) {
-            if (alive.expired()) return;
+        [this, alive, result, ticket](bool /*success*/, const std::string& /*message*/) {
+            if (alive.expired() || ticket != profile_ticket_) return;
             task_id_ = 0;
             if (!result->ok()) {
                 error_ = result->error == "Cancelled." ? std::string() : result->error;

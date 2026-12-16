@@ -126,6 +126,11 @@ int main() {
         totals = original.Read("test", "test");
         Check(Near(totals.Mae(), 30.0 / 4.0) && Near(totals.Rmse(), std::sqrt(500.0 / 4.0)),
               "regression errors in the target's original units");
+        original.AddRegression(Values({2, 3}, {1, 2}), Values({1, 1}, {1, 2}), 1, 2, scaled);  // 10, 2
+        totals = original.Read("test", "test");
+        Check(totals.regression_values == 6 && Near(totals.Mae(), 42.0 / 6.0) &&
+                  Near(totals.Rmse(), std::sqrt(604.0 / 6.0)),
+              "a shorter last batch reuses both target scales");
     }
     // A pass resumed from saved totals continues them
     {
@@ -160,6 +165,20 @@ int main() {
         Check(continued.loss_sum == whole.loss_sum && continued.weight_sum == whole.weight_sum &&
                   continued.batches == whole.batches,
               "a restored pass's sums are the uninterrupted pass's, bit for bit");
+    }
+    // An odd host count just above 2^24 must survive a Float32-only restore.
+    {
+        cyxwiz::MetricAccumulator straight, resumed;
+        straight.AddLoss(Scalar(1.0f), nullptr, 16777216.0f);
+        straight.AddLoss(Scalar(1.0f), nullptr, 1.0f);
+        const auto saved = straight.Read("test", "test");
+        resumed.Restore(saved);
+        Check(saved.weight_sum == 16777217.0 && resumed.Read("test", "test").weight_sum == saved.weight_sum,
+              "resume preserves a host count between adjacent floats");
+        straight.AddLoss(Scalar(2.0f), nullptr, 2.0f);
+        resumed.AddLoss(Scalar(2.0f), nullptr, 2.0f);
+        Check(resumed.Read("test", "test").weight_sum == straight.Read("test", "test").weight_sum,
+              "resumed host weights still accumulate exactly");
     }
     // Nothing added: zeros, finite
     {

@@ -106,6 +106,15 @@ notebook bar says which Python, and what it is doing:
 | `Python · ... · Starts on first run` | Python starts when the first cell runs. |
 | `... · Restart the Engine` | The project needs a Python that the running one cannot become in place; the tooltip names both interpreters, and the status bar says *Restart to use this project's Python* with a **Restart** link. |
 
+**Open in Table Viewer** can read the complete Python value for a successful
+run in this session. For an imported output or one retained after a restart,
+it opens the displayed rows only. Run the cell again to restore the link to
+the full value. Another cell may now have the same output number.
+
+**Clear outputs** removes the displayed results and keeps the current Python
+session. Its execution numbers continue to increase so an open viewer cannot
+silently switch to a new result with a reused number.
+
 **Restart** clears this notebook's variables and starts the `[n]` count
 again; the outputs stay. It waits until no cell, script or Console command
 is running, and it does not change the Python the Engine runs. It is safe
@@ -127,10 +136,11 @@ zoom and pan). See
 
 ## Save
 
-**Save** (Ctrl+S) writes a `.ipynb` file as Jupyter notebook format 4 with
-its outputs; what the Engine does not draw (metadata, attachments, other
-outputs) is written back unchanged. A `.cyx` notebook keeps the cells'
-text only, not their outputs.
+**Save** (Ctrl+S) writes an `.ipynb` file in Jupyter notebook format 4.
+The editor reuses saved outputs for cells you haven't rerun or cleared,
+so it skips re-encoding their figures. It preserves metadata, attachments
+and output formats it can't display. When you rerun a cell, its new
+outputs replace the old ones. A `.cyx` notebook keeps only the cell text.
 
 Unsaved notebooks (and an unsaved graph on the canvas) are listed when you
 close the Engine, under **Unsaved work**, with **Save and close**, **Close

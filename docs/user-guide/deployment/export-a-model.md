@@ -69,6 +69,12 @@ mask `[1, 1, 1]`. Mask `[1, 0, 0]` leaves only `7` visible. A package
 written before this has no such entry and is served as it trained, without
 lengths.
 
+For `/v1/predict`, send `word_ids` as rows of tokens and one optional
+`sequence_lengths` entry per row. Raw scores retain their model shape.
+For taggers, `sequence.batch_first` reports which axis holds the batch.
+If both axes match the row count, the saved layout decides. Decoded tag
+IDs and labels always follow request row order.
+
 ## Serve a package in the Engine
 
 1. Sign in and choose **Deploy > Deploy to Server Node... > Embedded**.

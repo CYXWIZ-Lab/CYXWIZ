@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-16
 related:
   - node-dialogs.md
   - data-input-formats.md
@@ -38,6 +38,19 @@ text, images and audio) is in [Data Input formats](data-input-formats.md).
 | **Rows and columns** | Which columns load, the rows to skip and the row limit. Not shown for an image or audio folder, which has no rows to read. |
 | **Memory** | How the data is held, and unloading it |
 | **Audit** | A check of the loaded dataset |
+
+### Check a text dataset's class counts
+
+Choose a label column with a unique header, then open **Preview > Class
+distribution**. Before **Apply**, the CSV or TSV preview counts only the
+first rows of the file. After **Apply**, the loaded text preview counts
+the full label column, including rows beyond the current page.
+
+The source sample shows empty cells as `(empty)`. The loaded dataset shows
+nulls as `<null>`. If a label already uses that name, the preview adds
+` (2)` to the missing group, then ` (3)` and so on until the name is free.
+The original labels keep their names and counts. If two headers match
+the selected label column, rename one before reading the distribution.
 
 ## Source: the file or folder, then how its rows are used
 

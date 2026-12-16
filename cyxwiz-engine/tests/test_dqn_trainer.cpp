@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -422,6 +424,33 @@ float Epsilon(const rl::DqnConfig& c, int64_t timesteps) {
                                   1.0 - static_cast<double>(timesteps) / static_cast<double>(c.total_timesteps));
 }
 
+void CheckPauseAccounting() {
+    using Clock = std::chrono::steady_clock;
+    auto config = PickConfig();
+    config.total_timesteps = 4;
+    config.report_every = 2;
+    rl::DqnTrainer trainer(Pick(1), Networks(1, 2, 32, 2), config);
+    Clock::time_point first;
+    std::jthread resume;
+    double excluded = 0;
+    std::string error;
+    const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& metrics) {
+        if (metrics.report == 1) {
+            trainer.Pause();
+            first = Clock::now();
+            resume = std::jthread([&trainer] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                trainer.Resume();
+            });
+        } else if (metrics.report == 2 && metrics.steps_per_second > 0) {
+            // Subtract the reported active time, independent of how fast the device is.
+            const double elapsed = std::chrono::duration<double>(Clock::now() - first).count();
+            excluded = elapsed - config.report_every / static_cast<double>(metrics.steps_per_second);
+        }
+    }, error);
+    Check(ok && excluded > 0.15, "DQN report speed excludes time waiting for Resume: " + error);
+}
+
 void CheckPick() {
     rl::DqnTrainedState trained;
     const rl::DqnConfig config = PickConfig();
@@ -570,6 +599,7 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     try {
         CheckReplayNormalization();
+        CheckPauseAccounting();
         CheckSb3Steps(argv[0]);
         CheckPick();
         CheckRefusals();

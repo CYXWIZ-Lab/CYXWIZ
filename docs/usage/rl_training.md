@@ -424,8 +424,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   `generate_td3_sb3_curves.py`: InvertedPendulum at the defaults and
   HalfCheetah at its tuned settings; DQN's `dqn_sb3_curves.json` from
   `generate_dqn_sb3_curves.py`: CartPole at its tuned settings with Q layers
-  of 256 and 256). With other settings, other layer widths or other copies
-  there is no reference: a curve of other settings would mislead. The
+  of 256 and 256). The dashboard hides the reference when settings, layer
+  widths or copy counts differ. For DQN on CartPole, keep the planned run
+  at 50,000 steps to match the recording. At 16% exploration, epsilon reaches
+  4% after 8,000 steps. Doubling the run moves that point to 16,000 steps. The
   chart's "exact · all N values" counts the run's own updates.
 - **Policy diagnostics**: the learner's main loss first (PPO's policy loss,
   SAC's and TD3's critic loss, DQN's loss), then policy loss, value loss,

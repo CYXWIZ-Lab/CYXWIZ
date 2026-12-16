@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <utility>
 
 namespace cyxwiz::rl {
 
@@ -307,7 +308,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
             FollowComputeRecord(m.compute_parts, false);
             history.push_back(m);
             std::lock_guard<std::mutex> lock(mutex_);
-            updates_.push_back(m);
+            updates_.push_back(std::move(m));
         },
         error);
     {
@@ -377,7 +378,7 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
                 FollowComputeRecord(m.compute_parts, false);
                 history.push_back(m);
                 std::lock_guard<std::mutex> lock(mutex_);
-                reports_.push_back(m);
+                reports_.push_back(std::move(m));
             },
             error);
         {
