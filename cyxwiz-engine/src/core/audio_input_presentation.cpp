@@ -385,51 +385,6 @@ std::string OwnSteps(const TrainingConfiguration& compiled, size_t index) {
     return compiled.audio_preprocessing.has_feature_node ? "each clip's own frames" : "each clip's own samples";
 }
 
-// A paired speech Data Input's padded pins (TOFIX251 251.13): for each, the
-// layers that read its lengths in the compiled graph (each layer the pin's
-// padded rows reach and that masks by them), or why none does. The speaker
-// has no lengths.
-std::vector<Row> PairedLengthsRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
-    std::vector<Row> rows;
-    const bool known = compiled && compiled->HasFields() && compiled->data_source_node_id == node.id;
-    const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
-    for (const char* name : ::gui::kPairedSpeechFieldPins) {
-        const std::string part = name;
-        if (part == "speaker") continue;
-        std::string value = "Known when the graph compiles.";
-        const CompiledFieldPin* field = nullptr;
-        size_t index = 0;
-        if (known)
-            for (size_t f = 0; f < compiled->fields.size(); ++f)
-                if (compiled->fields[f].name == part) {
-                    field = &compiled->fields[f];
-                    index = f;
-                }
-        if (field && field->role == FieldRole::Unwired) {
-            value = "Not read: the pin is not wired.";
-        } else if (field && field->role == FieldRole::Target) {
-            value = "Not read by the model: the pin feeds the loss's targets.";
-        } else if (field) {
-            std::vector<std::string> readers;
-            for (size_t i = 0; i < reaching.size(); ++i)
-                if (std::find(reaching[i].begin(), reaching[i].end(), index) != reaching[i].end() &&
-                    ReadsSequenceLengths(*compiled, i))
-                    readers.push_back("'" + compiled->layers[i].name + "'");
-            if (readers.empty()) {
-                value = "Not read: no layer the pin feeds masks by them, so the padding after each row's " +
-                        std::string(part == "audio" ? "frames" : "text") + " is read as values.";
-            } else {
-                value = "Read by ";
-                for (size_t r = 0; r < readers.size(); ++r)
-                    value += (r == 0 ? "" : r + 1 == readers.size() ? " and " : ", ") + readers[r];
-                value += ": each reads each row up to its " + part + " length.";
-            }
-        }
-        rows.push_back({part + " lengths", value});
-    }
-    return rows;
-}
-
 // Why a layer over steps reads no lengths. A recording set that is not loaded
 // has no shape yet, so nothing is claimed about it.
 std::string NoLengths(const TrainingConfiguration& compiled, const char* not_needed) {
@@ -595,10 +550,11 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
 
 }  // namespace
 
-std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                            const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
     if (node.type == ::gui::NodeType::DataInput && IsPairedSpeech(node.parameters))
-        return PairedLengthsRows(node, compiled);
+        return PairedPinRows(node, compiled, nodes, links);
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
@@ -989,6 +945,120 @@ std::string PairedDurationsText(const PairedSpeechSettings& settings) {
            ".";
 }
 
+PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings) {
+    PairedOutputPinsView view;
+    const bool align = settings.durations == AudioDurationsMode::Align;
+    // The pins' order is the node's (gui::kPairedSpeechFieldPins); the words are M2's card.
+    for (const char* name : ::gui::kPairedSpeechFieldPins) {
+        PairedPin pin;
+        pin.name = name;
+        pin.lengths = pin.name != kSpeechSpeakerField;
+        if (pin.name == kSpeechTextField) {
+            pin.contract = "Int64 [batch, tokens] + lengths";
+        } else if (pin.name == kSpeechSpeakerField) {
+            pin.contract = "Int64 [batch]";
+        } else if (pin.name == kSpeechAudioField) {
+            pin.contract = "Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node";
+        } else {
+            pin.contract = std::string("Int32 [batch, tokens]") + kDot +
+                           (align ? "from the aligner while training" : "from the column");
+            if (align) {
+                pin.tone = PinLabelTone::Disabled;
+                pin.hover_note = "Align: from the aligner while training; Compile refuses it wired until the aligner "
+                                 "exists.";
+            } else {
+                pin.hover_note = "From the column " +
+                                 Quoted(settings.durations_column.empty() ? "durations" : settings.durations_column) +
+                                 ".";
+            }
+        }
+        pin.line = pin.name + kDot + pin.contract;
+        view.pins.push_back(std::move(pin));
+    }
+    view.where = "On the Data Input's right edge, after Dataset, in this order.";
+    return view;
+}
+
+std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node) {
+    std::vector<CanvasPinLabel> labels;
+    if (!::gui::IsPairedSpeechDataInput(node)) return labels;
+    const PairedOutputPinsView view = PairedOutputPins(ReadPairedSpeechSettings(node.parameters));
+    for (const auto& output : node.outputs) {
+        CanvasPinLabel label;
+        label.text = output.name;
+        for (const PairedPin& pin : view.pins) {
+            if (pin.name != output.name) continue;
+            label.tone = pin.tone;
+            label.hover_note = pin.hover_note;
+        }
+        labels.push_back(std::move(label));
+    }
+    return labels;
+}
+
+std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                               const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
+    std::vector<Row> rows;
+    // What the compiled graph says holds for this Data Input only.
+    const bool known = compiled && compiled->HasFields() && compiled->data_source_node_id == node.id;
+    const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
+    const auto named = [&](int id) {
+        if (nodes)
+            for (const auto& n : *nodes)
+                if (n.id == id) return n.name + " (#" + std::to_string(id) + ")";
+        return "#" + std::to_string(id);
+    };
+    const auto joined = [](const std::vector<std::string>& names) {
+        std::string text;
+        for (size_t i = 0; i < names.size(); ++i)
+            text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return text;
+    };
+    for (const PairedPin& pin : PairedOutputPins(ReadPairedSpeechSettings(node.parameters)).pins) {
+        std::string value = pin.contract;
+        int pin_id = -1;
+        for (const auto& output : node.outputs)
+            if (output.name == pin.name) pin_id = output.id;
+        // What the pin is wired to, from the canvas (not said without it).
+        std::vector<std::string> wired_to;
+        if (links)
+            for (const auto& link : *links)
+                if (pin_id >= 0 && link.from_pin == pin_id) wired_to.push_back(named(link.to_node));
+        if (links) value += kDot + (wired_to.empty() ? std::string("not wired") : "wired to " + joined(wired_to));
+        const bool may_be_read = !links || !wired_to.empty();
+
+        const CompiledFieldPin* field = nullptr;
+        size_t index = 0;
+        if (known)
+            for (size_t f = 0; f < compiled->fields.size(); ++f)
+                if (compiled->fields[f].name == pin.name) {
+                    field = &compiled->fields[f];
+                    index = f;
+                }
+        if (!field) {
+            if (pin.lengths && may_be_read) value += kDot + std::string("its lengths: known when the graph compiles");
+        } else if (field->role == FieldRole::Target) {
+            value += kDot + std::string("feeds the loss's targets");
+        } else if (field->role == FieldRole::Unwired) {
+            if (!wired_to.empty()) value += kDot + std::string("not read by the model");
+        } else if (pin.lengths) {
+            // Each layer the pin's padded rows reach and that masks by them.
+            std::vector<std::string> readers;
+            for (size_t i = 0; i < reaching.size(); ++i)
+                if (std::find(reaching[i].begin(), reaching[i].end(), index) != reaching[i].end() &&
+                    ReadsSequenceLengths(*compiled, i))
+                    readers.push_back(compiled->layers[i].name + " (#" + std::to_string(compiled->layers[i].node_id) +
+                                      ")");
+            value += kDot + (readers.empty() ? "its lengths read by no layer: the padding after each row's " +
+                                                   std::string(pin.name == kSpeechAudioField ? "frames" : "text") +
+                                                   " is read as values"
+                                             : "its lengths read by " + joined(readers));
+        }
+        rows.push_back({pin.name, value});
+    }
+    return rows;
+}
+
 PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {
     PairedLoadedSet loaded;
     loaded.file = PathText(entry.csv_path);
@@ -1270,6 +1340,9 @@ const char* PairedHover(PairedField field) {
                    "under Audit with its line.";
         case PairedField::Speakers:
             return "The speakers of the usable rows, each with its rows and seconds of audio.";
+        case PairedField::OutputPins:
+            return "The parts this node gives on its own pins, each with its type and shape: wire each into the model "
+                   "or to the loss's Targets; Dataset still goes to the Data Split.";
         case PairedField::Parts:
             return "The rows each part of the linked Data Split gets, by its rule and seed; a group column keeps each "
                    "group in one part.";

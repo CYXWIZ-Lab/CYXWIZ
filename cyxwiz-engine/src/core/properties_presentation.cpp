@@ -1,5 +1,6 @@
 #include "properties_presentation.h"
 
+#include "graph_node_factory.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
 
@@ -358,6 +359,11 @@ View Build(const Inputs& in) {
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
     }
+    // A Data Loader whose source is paired speech gives the run its batch
+    // settings only: the batch leaves by the Data Input's pins (TOFIX251 251.13).
+    if (node.type == gui::NodeType::DataLoader && in.nodes && in.links &&
+        gui::PairedSpeechSourceOf(node, *in.nodes, *in.links))
+        v.settings_note = kPairedSpeechLoaderNote;
 
     // Cards
     if (in.compiled && in.nodes && in.links) {

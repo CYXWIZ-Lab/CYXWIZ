@@ -102,6 +102,15 @@ classes than the label's is marked **Conflicting** (training refuses it);
 more trains, and the row notes that an output no row has is never chosen.
 The count is read once per loaded table, not on every look.
 
+A paired speech Data Input lists its columns, durations and **Lower case**
+(the Durations row in Align mode is marked unsupported only while its
+**durations** pin is wired), and under **What it does** a row per pin:
+its type, what it is wired to (*not wired* when nothing is) and, after
+Compile, the layers that read its lengths. The Data Loader after it says
+the set leaves by the Data Input's pins and that the Loader gives the batch
+size, epochs, shuffle and drop-last. See [Load recordings with their
+text](../user-guide/training/speech-data.md).
+
 A node with no settings says **No editable settings for this node type**.
 Plot and Dashboard nodes show the settings saved by their window, in words;
 change them in the window.

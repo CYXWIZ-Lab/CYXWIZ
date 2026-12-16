@@ -2,7 +2,8 @@
 // summary, clip mode text and frames; Normalize's statistics and their state;
 // the "What it does" rows of the feature nodes and Normalize; the paired speech
 // use (mockup M2): saved settings, column pickers, checks, speakers, parts, and
-// the lengths each pin gives (which layers read them).
+// its named pins (the Output pins card, the canvas labels, a Properties row
+// per pin with what it is wired to and which layers read its lengths).
 // Pure strings, no device.
 
 #include "../src/core/audio_input_presentation.h"
@@ -802,14 +803,16 @@ void TestPairedLoadedSet() {
           "the loaded set's durations row says none were read");
 }
 
-// A paired speech graph's lengths per pin (TOFIX251 251.13): the Data Input's
-// rows name, per padded pin, the layers that read its lengths, and a layer's
-// "Sequence lengths" row names the pin they come from. The compiled form is
-// written out: the Data Input (1) gives text (pin 12), speaker (13), audio
-// (14), durations (15, unwired); text -> Embedding (2) -> Text LSTM (3) ->
-// Text pool (4); audio -> Mel (5, a data step) -> Audio pool (6).
-void TestPairedLengthsPerPin() {
-    std::cout << "paired speech: the lengths of each pin\n";
+// A paired speech graph's pins (TOFIX251 251.13): the Data Input's rows, one
+// per pin, give its contract, what it is wired to and the layers that read
+// its lengths (commit 7, mockup M2), and a layer's "Sequence lengths" row
+// names the pin they come from. The compiled form is written out: the Data
+// Input (1) gives Dataset (pin 11), text (12), speaker (13, the loss's
+// target), audio (14), durations (15, unwired); text -> Embedding (2) -> Text
+// LSTM (3) -> Text pool (4); audio -> Mel (5, a data step) -> Audio pool (6);
+// speaker -> Loss (7).
+void TestPairedPinRows() {
+    std::cout << "paired speech: a row per pin\n";
     cyxwiz::TrainingConfiguration compiled;
     compiled.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
     compiled.audio_preprocessing = Mel();
@@ -881,38 +884,141 @@ void TestPairedLengthsPerPin() {
     gui::MLNode speech;
     speech.id = 1;
     speech.type = gui::NodeType::DataInput;
+    speech.name = "Speech";
     speech.parameters = {{"file_category", "paired_speech"}};
-    const auto rows = view::WhatItDoes(speech, &compiled);
-    Check(value(rows, "text lengths") == "Read by 'Text LSTM' and 'Text pool': each reads each row up to its text "
-                                         "length.",
-          "the text pin names the layers that read its lengths, and only those: " + value(rows, "text lengths"));
-    Check(value(rows, "audio lengths") == "Read by 'Audio pool': each reads each row up to its audio length.",
-          "the audio pin names its pool: " + value(rows, "audio lengths"));
-    Check(value(rows, "durations lengths") == "Not read: the pin is not wired.",
-          "an unwired pin says so: " + value(rows, "durations lengths"));
-    Check(value(rows, "speaker lengths") == "(no row)" && rows.size() == 3,
-          "the speaker has no lengths, so no row: " + std::to_string(rows.size()) + " rows");
+    int pin_id = 11;
+    for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+        gui::NodePin pin;
+        pin.id = pin_id++;
+        pin.name = name;
+        speech.outputs.push_back(pin);
+    }
+    const auto canvas_node = [](int id, gui::NodeType type, const char* name) {
+        gui::MLNode node;
+        node.id = id;
+        node.type = type;
+        node.name = name;
+        return node;
+    };
+    const std::vector<gui::MLNode> nodes = {speech,
+                                            canvas_node(2, gui::NodeType::Embedding, "Text embedding"),
+                                            canvas_node(3, gui::NodeType::LSTM, "Text LSTM"),
+                                            canvas_node(4, gui::NodeType::GlobalAvgPool, "Text pool"),
+                                            canvas_node(5, gui::NodeType::MelSpectrogram, "Mel"),
+                                            canvas_node(6, gui::NodeType::GlobalAvgPool, "Audio pool"),
+                                            canvas_node(7, gui::NodeType::CrossEntropyLoss, "Loss")};
+    const std::vector<gui::NodeLink> links = {{1, 1, 12, 2, 21}, {2, 1, 14, 5, 51}, {3, 1, 13, 7, 72}};
+    const auto rows = view::WhatItDoes(speech, &compiled, &nodes, &links);
+    Check(rows.size() == 4 && rows[0].label == "text" && rows[1].label == "speaker" && rows[2].label == "audio" &&
+              rows[3].label == "durations",
+          "one row per named pin, in pin order, labelled by the pin: " + std::to_string(rows.size()) + " rows");
+    Check(value(rows, "text") == "Int64 [batch, tokens] + lengths \xC2\xB7 wired to Text embedding (#2) \xC2\xB7 its "
+                                  "lengths read by Text LSTM (#3) and Text pool (#4)",
+          "the text: its contract, where it is wired, the layers that read its lengths and only those: " +
+              value(rows, "text"));
+    Check(value(rows, "speaker") == "Int64 [batch] \xC2\xB7 wired to Loss (#7) \xC2\xB7 feeds the loss's targets",
+          "the speaker: no lengths, and it feeds the loss's targets: " + value(rows, "speaker"));
+    Check(value(rows, "audio") == "Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node \xC2\xB7 wired to Mel (#5) "
+                                   "\xC2\xB7 its lengths read by Audio pool (#6)",
+          "the audio names its pool: " + value(rows, "audio"));
+    Check(value(rows, "durations") ==
+              "Int32 [batch, tokens] \xC2\xB7 from the aligner while training \xC2\xB7 not wired",
+          "an unwired pin says so, and nothing about its lengths: " + value(rows, "durations"));
     compiled.fields[2].role = cyxwiz::FieldRole::Target;
-    Check(value(view::WhatItDoes(speech, &compiled), "audio lengths") ==
-              "Not read by the model: the pin feeds the loss's targets.",
+    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "audio"), "Mel (#5) \xC2\xB7 feeds the loss's "
+                                                                                    "targets"),
           "a pin bound to the loss's targets says so");
     compiled.fields[2].role = cyxwiz::FieldRole::Input;
     compiled.layers[1].parameters["return_sequences"] = "false";
-    Check(Has(value(view::WhatItDoes(speech, &compiled), "text lengths"), "Read by 'Text LSTM': ") &&
-              Has(value(view::WhatItDoes(speech, &compiled), "text lengths"), "up to its text length"),
+    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"), "its lengths read by Text LSTM (#3)") &&
+              !Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"), "Text pool"),
           "an LSTM giving its last step reads the lengths and passes none on: the pool is not listed");
     compiled.layers[1].type = gui::NodeType::Dense;
-    Check(Has(value(view::WhatItDoes(speech, &compiled), "text lengths"),
-              "Not read: no layer the pin feeds masks by them, so the padding after each row's text is read as "
-              "values."),
+    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"),
+              "its lengths read by no layer: the padding after each row's text is read as values"),
           "no layer reads the text's lengths: the row says the padding is read: " +
-              value(view::WhatItDoes(speech, &compiled), "text lengths"));
-    Check(value(view::WhatItDoes(speech, nullptr), "text lengths") == "Known when the graph compiles.",
-          "before the graph compiles the rows say when they are known");
+              value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"));
+    const auto unknown = view::WhatItDoes(speech, nullptr, &nodes, &links);
+    Check(value(unknown, "text") == "Int64 [batch, tokens] + lengths \xC2\xB7 wired to Text embedding (#2) \xC2\xB7 its "
+                                    "lengths: known when the graph compiles" &&
+              !Has(value(unknown, "durations"), "known when"),
+          "before the graph compiles a wired pin's readers are known later; an unwired one claims nothing: " +
+              value(unknown, "text"));
     gui::MLNode other = speech;
     other.id = 9;
-    Check(value(view::WhatItDoes(other, &compiled), "audio lengths") == "Known when the graph compiles.",
+    Check(Has(value(view::WhatItDoes(other, &compiled, &nodes, &links), "audio"), "known when the graph compiles"),
           "another paired Data Input than the compiled one claims nothing");
+    Check(value(view::WhatItDoes(speech, nullptr), "speaker") == "Int64 [batch]",
+          "without the canvas nothing is said of the wiring: " + value(view::WhatItDoes(speech, nullptr), "speaker"));
+}
+
+// The dialog's Output pins card (mockup M2): the four lines as M2 has them,
+// the durations' source by the chosen way, where the pins are.
+void TestPairedOutputPins() {
+    std::cout << "paired speech: the Output pins card\n";
+    view::PairedSpeechSettings s;
+    const auto align = view::PairedOutputPins(s);
+    std::vector<std::string> lines;
+    for (const auto& pin : align.pins) lines.push_back(pin.line);
+    Check(lines == std::vector<std::string>{"text \xC2\xB7 Int64 [batch, tokens] + lengths",
+                                            "speaker \xC2\xB7 Int64 [batch]",
+                                            "audio \xC2\xB7 Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node",
+                                            "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 from the aligner while "
+                                            "training"},
+          "Align: M2's four lines, in pin order");
+    Check(align.pins.size() == 4 && align.pins[3].tone == view::PinLabelTone::Disabled &&
+              align.pins[0].tone == view::PinLabelTone::Text && align.pins[1].tone == view::PinLabelTone::Text &&
+              align.pins[2].tone == view::PinLabelTone::Text,
+          "Align: only the durations in the disabled text colour");
+    Check(align.pins[3].hover_note == "Align: from the aligner while training; Compile refuses it wired until the "
+                                      "aligner exists.",
+          "Align: the durations' hover says Compile refuses it wired: " + align.pins[3].hover_note);
+    Check(align.where == "On the Data Input's right edge, after Dataset, in this order.", "where the pins are");
+    Check(!align.pins[1].lengths && align.pins[0].lengths && align.pins[2].lengths && align.pins[3].lengths,
+          "every pin but the speaker carries lengths");
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    s.durations_column = "frames";
+    const auto column = view::PairedOutputPins(s);
+    Check(column.pins[3].line == "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 from the column" &&
+              column.pins[3].tone == view::PinLabelTone::Text && column.pins[3].hover_note == "From the column 'frames'.",
+          "From a column: M2's line, the theme's text colour, the column in the hover: " + column.pins[3].line);
+    Check(column.pins[0].line == lines[0] && column.pins[2].line == lines[2], "the other lines do not change with it");
+}
+
+// The canvas labels a paired Data Input's output pins, Dataset first, the
+// durations disabled in Align mode; any other node none.
+void TestCanvasPinLabels() {
+    std::cout << "paired speech: the canvas pin labels\n";
+    gui::MLNode speech;
+    speech.id = 1;
+    speech.type = gui::NodeType::DataInput;
+    speech.parameters = {{"file_category", "paired_speech"}};
+    int pin_id = 11;
+    for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+        gui::NodePin pin;
+        pin.id = pin_id++;
+        pin.name = name;
+        speech.outputs.push_back(pin);
+    }
+    const auto labels = view::CanvasPinLabels(speech);
+    std::string texts;
+    for (const auto& label : labels) texts += (texts.empty() ? "" : ", ") + label.text;
+    Check(texts == "Dataset, text, speaker, audio, durations", "each output pin labelled, in pin order: " + texts);
+    Check(labels.size() == 5 && labels[4].tone == view::PinLabelTone::Disabled &&
+              labels[0].tone == view::PinLabelTone::Text && labels[1].tone == view::PinLabelTone::Text &&
+              Has(labels[4].hover_note, "Compile refuses it wired until the aligner exists") &&
+              labels[0].hover_note.empty() && labels[1].hover_note.empty(),
+          "Align: the durations label in the disabled colour with its hover note; the others in the text colour");
+    speech.parameters["audio_durations"] = "column";
+    const auto column = view::CanvasPinLabels(speech);
+    Check(column.size() == 5 && column[4].tone == view::PinLabelTone::Text, "From a column: the durations as the rest");
+    gui::MLNode table = speech;
+    table.parameters["file_category"] = "table";
+    Check(view::CanvasPinLabels(table).empty(), "another Data Input: no labels");
+    gui::MLNode dense;
+    dense.type = gui::NodeType::Dense;
+    dense.outputs.push_back({});
+    Check(view::CanvasPinLabels(dense).empty(), "another node: no labels");
 }
 
 void TestPairedHovers() {
@@ -941,7 +1047,9 @@ int main() {
         TestPairedFacts();
         TestPairedMelAndRows();
         TestPairedHovers();
-        TestPairedLengthsPerPin();
+        TestPairedPinRows();
+        TestPairedOutputPins();
+        TestCanvasPinLabels();
         TestPairedLoadedSet();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';

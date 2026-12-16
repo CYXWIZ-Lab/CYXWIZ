@@ -99,15 +99,18 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
 // or Global Max Pool (what it pools and whether it reads each row's length),
 // the Conv1D section's layers, a Batch Norm inside that section (none
-// elsewhere), a paired speech Data Input (per padded pin, the layers that
-// read its lengths: "text lengths", "audio lengths", "durations lengths");
-// empty for any other node. `compiled`: the graph's configuration when it
-// compiles (frames at the clips' length, the rate).
+// elsewhere), a paired speech Data Input (one row per named pin, labelled by
+// the pin: PairedPinRows); empty for any other node. `compiled`: the graph's
+// configuration when it compiles (frames at the clips' length, the rate).
+// `nodes` and `links`: the canvas, for what a pin is wired to (null: not
+// said).
 struct Row {
     std::string label;
     std::string value;
 };
-std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled);
+std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                            const std::vector<::gui::MLNode>* nodes = nullptr,
+                            const std::vector<::gui::NodeLink>* links = nullptr);
 
 // --- Paired speech: a table file of recordings with their text ----------
 
@@ -253,10 +256,53 @@ struct FirstRows {
 FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings, const AudioManifest* manifest,
                           size_t count);
 
+// --- The paired Data Input's named pins (TOFIX251 251.13, mockup M2) ----
+// One table for the canvas, the dialog's Output pins card and Properties.
+
+// How the canvas draws a pin's label: in the theme's text colour, or in its
+// disabled text colour (the durations while Align is chosen: nothing gives
+// them in this build).
+enum class PinLabelTone { Text, Disabled };
+
+struct PairedPin {
+    std::string name;       // the pin's name: "text"
+    std::string contract;   // "Int64 [batch, tokens] + lengths", M2's words after the name
+    std::string line;       // M2's card line: "text \xC2\xB7 Int64 [batch, tokens] + lengths"
+    PinLabelTone tone = PinLabelTone::Text;
+    std::string hover_note; // what the pin's hover adds to its contract ("" when nothing)
+    bool lengths = false;   // the part carries each row's length (all but the speaker)
+};
+struct PairedOutputPinsView {
+    std::vector<PairedPin> pins;  // text, speaker, audio, durations: the pins after Dataset, in pin order
+    std::string where;            // where the pins are: "On the Data Input's right edge, ..."
+};
+// The four pins as M2's card has them; the durations' source follows the
+// chosen way (Align: from the aligner while training, its label disabled).
+PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings);
+
+// The labels a node's output pins carry inside its box on the canvas, in pin
+// order: a paired speech Data Input labels each (Dataset and its four
+// parts), with the tone and hover note of PairedOutputPins; any other node
+// none (empty).
+struct CanvasPinLabel {
+    std::string text;
+    PinLabelTone tone = PinLabelTone::Text;
+    std::string hover_note;
+};
+std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node);
+
+// The paired Data Input's Properties rows, one per named pin, labelled by
+// the pin: its contract, what it is wired to ("wired to Embedding (#12)",
+// "not wired"), and, once the graph compiles, the layers that read its
+// lengths ("its lengths read by Transformer Encoder (#14)") or that it
+// feeds the loss's targets.
+std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                               const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links);
+
 // One docs sentence for the hover of each field.
 enum class PairedField {
     Use, Delimiter, Header, Quote, Audio, Text, Speaker, Group, Durations, Tokenizer, LowerCase, Vocabulary,
-    MelTargets, Checks, Speakers, Parts, FirstRows
+    MelTargets, Checks, Speakers, OutputPins, Parts, FirstRows
 };
 const char* PairedHover(PairedField field);
 

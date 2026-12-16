@@ -109,6 +109,24 @@ bool ColumnCombo(const char* id, const view::PairedColumnRow& row, std::string& 
     return changed;
 }
 
+// The Output pins card (mockup M2): the four pins as the canvas has them,
+// each on its line (a pin nothing gives in this build in the disabled text
+// colour), and where they are.
+void OutputPinsCard(const view::PairedSpeechSettings& settings) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    const view::PairedOutputPinsView pins = view::PairedOutputPins(settings);
+    Section("Output pins", view::PairedField::OutputPins);
+    cyxwiz::ui::BeginCard("##paired_output_pins");
+    for (const auto& pin : pins.pins) {
+        ImGui::TextColored(pin.tone == view::PinLabelTone::Disabled ? t.text_dim : t.text, "%s", pin.line.c_str());
+        if (!pin.hover_note.empty()) cyxwiz::ui::Tooltip(pin.hover_note.c_str());
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_dim, "%s", pins.where.c_str());
+    ImGui::PopTextWrapPos();
+    cyxwiz::ui::EndCard();
+}
+
 // The first Data Split after the input, through any steps.
 const MLNode* SplitAfter(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links, int input_id) {
     std::set<int> seen{input_id};
@@ -444,12 +462,18 @@ void DataInputDialog::RenderPairedSpeech() {
         ImGui::TextColored(t.text_dim, "%s", shown->speakers_note.c_str());
         ImGui::PopTextWrapPos();
 
+        // Under Speakers, as M2 has it.
+        OutputPinsCard(paired_);
+
         if (graph.split) {
             Section("Parts", view::PairedField::Parts);
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(shown->parts.c_str());
             ImGui::PopTextWrapPos();
         }
+    } else {
+        // Before Apply the pins are there all the same.
+        OutputPinsCard(paired_);
     }
 
     Section("First rows", view::PairedField::FirstRows);

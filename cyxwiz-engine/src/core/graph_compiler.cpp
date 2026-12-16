@@ -955,15 +955,6 @@ std::unordered_set<int> PairedSpeechFieldPinIds(const std::vector<gui::MLNode>& 
     return ids;
 }
 
-// The paired speech Data Input upstream of `node`; null when none is.
-const gui::MLNode* PairedSpeechSourceOf(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
-                                        const std::vector<gui::NodeLink>& links) {
-    const auto ancestors = CollectAncestorNodeIds(node.id, links);
-    for (const auto& candidate : nodes)
-        if (ancestors.count(candidate.id) > 0 && gui::IsPairedSpeechDataInput(candidate)) return &candidate;
-    return nullptr;
-}
-
 bool IsTrueParameter(const gui::MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
     if (it == node.parameters.end()) return false;
@@ -9120,7 +9111,7 @@ void GraphCompiler::ValidateRequiredOutputsConnected(
         // A paired speech set leaves by its Data Input's pins (TOFIX251
         // 251.13): the Data Loader after it gives only the batch settings, and
         // its Data and Labels stay unwired (CompileFieldBinding).
-        if (node.type == gui::NodeType::DataLoader && PairedSpeechSourceOf(node, nodes, links)) continue;
+        if (node.type == gui::NodeType::DataLoader && gui::PairedSpeechSourceOf(node, nodes, links)) continue;
         for (const auto& pin : node.outputs) {
             if (!pin.is_required) continue;
             if (connected_output_pins.count(pin.id) > 0) continue;
@@ -9556,7 +9547,8 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     // The batch leaves by the pins: a Data Loader's Data or Labels would be
     // given nothing a run reads.
     for (const auto& loader : nodes) {
-        if (loader.type != gui::NodeType::DataLoader || PairedSpeechSourceOf(loader, nodes, links) != &source) continue;
+        if (loader.type != gui::NodeType::DataLoader || gui::PairedSpeechSourceOf(loader, nodes, links) != &source)
+            continue;
         bool wired = false;
         for (const auto& pin : loader.outputs) {
             if (pin.type != gui::PinType::Tensor && pin.type != gui::PinType::Labels) continue;

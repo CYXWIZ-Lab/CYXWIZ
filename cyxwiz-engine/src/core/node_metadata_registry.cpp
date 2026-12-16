@@ -1271,7 +1271,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
         "(recordings with the text spoken in them, checked row by row). "
-        "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations; "
+        "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations, each "
+        "labelled inside the node (the durations label greyed while Align is chosen); "
         "wire each part into the model or to the loss's Targets (the audio through a Mel Spectrogram, "
         "Spectrogram or MFCC, with no Audio Augmentation), and leave the Data Loader's Data and Labels "
         "unwired. Compile binds each pin to what it reaches and names what a run cannot read. Train reads each "
@@ -1279,8 +1280,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
         "The durations pin cannot be wired in Align mode: durations in Align mode come from the aligner, which "
         "this build does not have. "
-        "The text, audio and durations pins carry each row's length: the layers each pin feeds read its own "
-        "(Properties names them per pin), and a layer two padded pins reach is refused (a layer masks by one). "
+        "The text, audio and durations pins carry each row's length: the layers each pin feeds read its own, "
+        "and a layer two padded pins reach is refused (a layer masks by one). Properties has a row per pin: its "
+        "type and shape, what it is wired to, and the layers that read its lengths. "
         "Switching the node to another kind removes the pins and their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,

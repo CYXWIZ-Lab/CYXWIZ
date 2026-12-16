@@ -1,0 +1,5 @@
+kind: added
+area: graph-editor
+page: user-guide/training/speech-data.md
+
+A paired speech Data Input now writes each pin's name inside the node beside it (Dataset, text, speaker, audio, durations), and the node widens to fit them; the pins keep the node's colour. While Align in the Engine is chosen, the durations label is greyed and its hover says the durations come from the aligner while training and that Compile refuses the pin wired until the aligner exists. The Data Input dialog has an Output pins card under Speakers listing the four pins with their types. Properties gives the Data Input a row per pin: its type, what it is wired to (or not wired) and, after Compile, the layers that read its lengths. The Durations row in Align mode is marked unsupported only while the durations pin is wired. A Data Loader under a paired speech set says the set leaves by the Data Input's pins and that it gives the batch size, epochs, shuffle and drop-last. A Global Avg / Max Pool after the speaker's Embedding no longer counts as pooling steps.

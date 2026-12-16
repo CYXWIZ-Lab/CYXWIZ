@@ -106,8 +106,10 @@ Durations say how many Mel frames each character of the text lasts.
   frames, within 2.
 
 Durations in Align mode come from the aligner, which this build does not
-have: the dialog and **Properties** say so, and Compile refuses the
-**durations** pin wired in Align mode.
+have: the dialog says so, the **durations** pin's label on the node is
+greyed, and Compile refuses the pin wired in Align mode. **Properties**
+marks the Durations row unsupported only while the pin is wired; unwired,
+it says what the pin will give.
 
 ## Read LJSpeech
 
@@ -152,15 +154,22 @@ length, or why it is left out. The **Preview** tab shows more of them.
 
 ## The node's pins
 
-A paired speech Data Input has four pins after **Dataset**, in this order;
-hover a pin for what it carries:
+A paired speech Data Input has four pins after **Dataset**, in this order.
+Each pin's name is written inside the node beside it, and the node is as
+wide as its longest name; the pins keep the node's colour. Hover a pin for
+what it carries:
 
 | Pin | Carries |
 | --- | --- |
 | **text** | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
 | **speaker** | The speaker's number in the Train rows' map |
 | **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
-| **durations** | Mel frames per character, from the durations column |
+| **durations** | Mel frames per character, from the durations column or, in Align mode, the aligner |
+
+While **Align in the Engine** is chosen, the **durations** label is greyed
+and its hover says *from the aligner while training; Compile refuses it
+wired until the aligner exists*. The dialog's **Output pins** card, under
+**Speakers**, lists the four pins in the same order with their types.
 
 The four pins are there whatever the column settings: a setting never
 removes a pin, so it never removes a link. **Dataset** still goes to the
@@ -169,7 +178,9 @@ shuffling. Switching the node to another kind of data removes the four pins
 and their links. Each removed link is named under the data strip and in the
 log ("Removed the link 'Speech' text -> 'Embed' Input (link #12): 'Speech'
 no longer gives paired speech"), and **Undo** (Ctrl+Z) puts back the setting,
-the pins and the links.
+the pins and the links. The Data Loader's **Properties** says so: *A paired
+speech set leaves by the Data Input's named pins; this Data Loader gives
+the batch size, epochs, shuffle and drop-last.*
 
 ## Compile a graph on the pins
 
@@ -211,10 +222,14 @@ GRU or RNN, an attention or Transformer Encoder, or a Global Avg / Max Pool
 after the text's Embedding reads each row up to its text length, and one
 after the Mel Spectrogram each row up to its audio length. The
 speaker added to every token (a size-1 step broadcast) passes none on, and a
-Cross Attention stops them, as in any graph. The Data Input's **Properties**
-names, per padded pin, the layers that read its lengths (*text lengths: Read
-by 'Text LSTM' and 'Text pool'*), and a layer's **Sequence lengths** row names
-the pin (*each row up to its text length*).
+Cross Attention stops them, as in any graph. A Global Avg / Max Pool on the
+speaker's branch (speaker -> Embedding -> pool) pools no steps: the
+Embedding of one id per row gives one vector, not steps. The Data Input's
+**Properties** has a row per pin: its type, what it is wired to and, after
+Compile, the layers that read its lengths (*text: Int64 [batch, tokens] +
+lengths · wired to Embedding (#12) · its lengths read by Transformer Encoder
+(#14)*); an unwired pin says *not wired*. A layer's **Sequence lengths** row
+names the pin (*each row up to its text length*).
 
 ## Train and test
 
@@ -255,8 +270,9 @@ PyTorch when none of the pins reaches a model layer.
 
 - The data strip above the tabs counts *recordings with text*, no classes.
 - **Properties** lists the columns, the durations and **Lower case**
-  (in Align mode, that this build has no aligner); after Compile, which
-  layers read each padded pin's lengths.
+  (in Align mode with the durations pin wired, that this build has no
+  aligner), and a row per pin: its type, what it is wired to and, after
+  Compile, which layers read its lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
   speech file*.
 

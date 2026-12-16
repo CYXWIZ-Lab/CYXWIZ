@@ -161,6 +161,12 @@ struct Inputs {
 
 View Build(const Inputs& inputs);
 
+// The settings note of a Data Loader whose source is a paired speech Data
+// Input (design 2.1: the batch leaves by the Data Input's pins).
+inline constexpr const char* kPairedSpeechLoaderNote =
+    "A paired speech set leaves by the Data Input's named pins; this Data Loader gives the batch size, epochs, "
+    "shuffle and drop-last.";
+
 // Nothing selected: the graph in one line.
 struct EmptyView {
     std::string graph_name;     // "Untitled graph" or the file's stem

@@ -17,6 +17,7 @@
 #include "properties_parameter_rules.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "icons.h"
+#include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
 #include "../core/training_input_preparation.h"
 #include "../core/training_manager.h"
@@ -618,10 +619,19 @@ void NodeEditor::Render() {
                 } else {
                     ImGui::TextDisabled("Not connected");
                 }
-                if (!hovered_pin->description.empty()) {
+                // What the pin's hover adds for its node's settings (a paired
+                // speech Data Input's durations: where they come from).
+                std::string note;
+                if (!hovered_is_input) {
+                    const auto labels = cyxwiz::audio_input_view::CanvasPinLabels(*hovered_node);
+                    for (size_t i = 0; i < labels.size() && i < hovered_node->outputs.size(); ++i)
+                        if (hovered_node->outputs[i].id == hovered_pin->id) note = labels[i].hover_note;
+                }
+                if (!hovered_pin->description.empty() || !note.empty()) {
                     ImGui::Separator();
                     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-                    ImGui::TextUnformatted(hovered_pin->description.c_str());
+                    if (!hovered_pin->description.empty()) ImGui::TextUnformatted(hovered_pin->description.c_str());
+                    if (!note.empty()) ImGui::TextUnformatted(note.c_str());
                     ImGui::PopTextWrapPos();
                 }
                 ImGui::EndTooltip();
@@ -1833,7 +1843,23 @@ void NodeEditor::RenderNodes() {
             // (approved mockup); every other node keeps the square icon box.
             std::optional<task_node_canvas::Body> task_body;
             if (TaskNodeGroup(node.type) >= 0) task_body = task_node_canvas::Measure(nodes_, links_, node, zoom_);
-            const ImVec2 box = task_body ? task_body->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
+            ImVec2 box = task_body ? task_body->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
+            // A node with named field pins (a paired speech Data Input, mockup
+            // M2) labels each output pin inside its box, right-aligned beside
+            // the pin in a small font, and the box widens by the longest label;
+            // the icon keeps the square on the left.
+            const auto pin_labels = task_body ? std::vector<cyxwiz::audio_input_view::CanvasPinLabel>{}
+                                              : cyxwiz::audio_input_view::CanvasPinLabels(node);
+            const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), box.y, kOutputPinPitch * zoom_);
+            const float label_size = (std::min)(label_rows.pitch, ImGui::GetFontSize() * 0.8f * zoom_);
+            const float label_pad = 4.0f * zoom_;
+            if (!pin_labels.empty()) {
+                float widest = 0.0f;
+                for (const auto& label : pin_labels)
+                    widest = (std::max)(widest, ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f,
+                                                                                 label.text.c_str()).x);
+                box.x += widest + 2.0f * label_pad;
+            }
 
             bool show_name = true;
             auto show_name_it = node.parameters.find("show_name");
@@ -2049,7 +2075,7 @@ void NodeEditor::RenderNodes() {
             // Draw node name ABOVE the icon (a task node has it in its header)
             if (show_name && !task_body) {
                 ImVec2 name_size = ImGui::CalcTextSize(node.name.c_str());
-                float name_x = icon_pos.x + (ICON_BOX_SIZE - name_size.x) * 0.5f;
+                float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
                 float name_y = icon_pos.y - name_size.y - 4.0f;
                 draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), node.name.c_str());
             }
@@ -2067,6 +2093,19 @@ void NodeEditor::RenderNodes() {
                 );
                 draw_list->AddText(font, scaled_icon_size, icon_text_pos,
                                    ui::ToU32(ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color))), icon);
+            }
+
+            // The output pins' labels: against the box's right edge, each on
+            // its pin's row, in the theme's text colour (disabled for a pin
+            // nothing gives in this build). The dots keep the node's colour.
+            for (size_t i = 0; i < pin_labels.size() && i < node.outputs.size(); ++i) {
+                const auto& label = pin_labels[i];
+                const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label.text.c_str());
+                const float row_top = icon_pos.y + label_rows.offset + label_rows.pitch * static_cast<float>(i);
+                const bool disabled = label.tone == cyxwiz::audio_input_view::PinLabelTone::Disabled;
+                draw_list->AddText(ImGui::GetFont(), label_size,
+                                   ImVec2(icon_max.x - label_pad - size.x, row_top + (label_rows.pitch - size.y) * 0.5f),
+                                   ui::ToU32(disabled ? t.text_dim : t.text), label.text.c_str());
             }
 
             // A frozen layer: the box is dimmed and carries a snowflake mark.

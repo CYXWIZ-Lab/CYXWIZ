@@ -680,6 +680,70 @@ void CheckLengthsWalkPerPart() {
           "with the speaker the only input the run has no lengths");
 }
 
+// Which pools pool steps, one walk per part (commit 7): the speaker's one id
+// through an Embedding is one vector per row ([8]), not steps, so a Global
+// Avg Pool on that branch pools no steps and gets no "pools every step"
+// warning (SequencePoolLengthsStop is what Compile warns with; a graph
+// reading the speaker as an input has no accepted target until a padded
+// target is read, so the form is written out); the text's branch keeps its
+// pool over the text's steps; and only the audio's features are steps from
+// their pin (a pool straight on the speaker's ids pools none). The Data
+// Input (1) gives text (pin 12) and speaker (13): text -> Text embedding (2,
+// [11, 8]) -> Text pool (3); speaker -> Speaker embedding (4, [8]) ->
+// Speaker pool (5); speaker -> Speaker id pool (6).
+void CheckSpeakerBranchPoolsNoSteps() {
+    std::cout << "a pool on the speaker's branch pools no steps\n";
+    cyxwiz::TrainingConfiguration config;
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.input_shape = {11, 8};
+    const auto part = [](const char* name, int pin, bool padded) {
+        cyxwiz::CompiledFieldPin field;
+        field.name = name;
+        field.pin_id = pin;
+        field.role = cyxwiz::FieldRole::Input;
+        field.lengths_padded = padded;
+        return field;
+    };
+    config.fields = {part("text", 12, true), part("speaker", 13, false)};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.field_pins = config.fields;
+    const auto node = [&](int id, T type, const char* name, std::vector<size_t> output) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.name = name;
+        compiled.input_pin_ids = {id * 10 + 1};
+        compiled.output_pin_ids = {id * 10 + 5};
+        plan.nodes.push_back(std::move(compiled));
+        cyxwiz::CompiledLayer layer;
+        layer.node_id = id;
+        layer.type = type;
+        layer.name = name;
+        layer.output_shape = std::move(output);
+        config.layers.push_back(std::move(layer));
+    };
+    cyxwiz::CompiledGraphNode source;
+    source.node_id = 1;
+    source.type = T::DataInput;
+    source.output_pin_ids = {11, 12, 13};
+    plan.nodes.push_back(source);
+    node(2, T::Embedding, "Text embedding", {11, 8});
+    node(3, T::GlobalAvgPool, "Text pool", {8});
+    node(4, T::Embedding, "Speaker embedding", {8});
+    node(5, T::GlobalAvgPool, "Speaker pool", {8});
+    node(6, T::GlobalAvgPool, "Speaker id pool", {1});
+    plan.edges = {{1, 12, 2, 21}, {2, 25, 3, 31}, {1, 13, 4, 41}, {4, 45, 5, 51}, {1, 13, 6, 61}};
+    Check(cyxwiz::PoolsSequenceSteps(config, 1) && LengthsOf(config, "Text pool") == "text",
+          "the text's pool pools the text's steps and reads its lengths: " + LengthsOf(config, "Text pool"));
+    Check(!cyxwiz::PoolsSequenceSteps(config, 3), "the speaker's pool pools no steps");
+    Check(!cyxwiz::SequencePoolLengthsStop(config, 3), "so no warning that it pools every step, the padding included");
+    Check(!cyxwiz::PoolsSequenceSteps(config, 4), "a pool straight on the speaker's ids pools no steps either");
+    Check(cyxwiz::SequenceLengthReaderFlags(config) == std::vector<bool>{true},
+          "one module takes lengths, the text's pool; the speaker's is no sequence pool");
+}
+
 // Metric learning: a Triplet Dataset Builder between the text pin and its
 // Embedding. The sampler stacks one input's rows by their class, which a set
 // of named parts has not: refused on the builder, in these words, not the
@@ -736,6 +800,7 @@ int main() {
     CheckLengthsPerPart();
     CheckLayerReachedByTwoParts();
     CheckLengthsWalkPerPart();
+    CheckSpeakerBranchPoolsNoSteps();
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " (" << failures << " failures)\n";
     return failures == 0 ? 0 : 1;
 }

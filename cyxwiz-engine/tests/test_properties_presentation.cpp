@@ -169,6 +169,33 @@ int main() {
               "the dialog-owned truth sits on its row as a dialog chip");
         Check(v.loose_truths.size() == 1 && v.loose_truths[0]->label == "Label column",
               "a truth without a row is listed loose");
+        Check(v.settings_note.empty(), "a Data Loader of no paired speech set has no note: " + v.settings_note);
+    }
+
+    // ---- Data Loader under a paired speech Data Input: what it still gives ----
+    {
+        NodeMetadata meta(gui::NodeType::DataLoader, gui::NodeCategory::DataPipeline, "Data Loader", "D");
+        meta.parameters = {Param("batch_size", "int", "32", "Batch Size", "Training")};
+        auto speech = MakeNode(1, gui::NodeType::DataInput, "Speech");
+        speech.parameters["file_category"] = "paired_speech";
+        std::vector<gui::MLNode> nodes{speech, MakeNode(2, gui::NodeType::DataSplit, "Split"),
+                                       MakeNode(3, gui::NodeType::DataLoader, "Loader")};
+        std::vector<gui::NodeLink> links{{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
+        Inputs in;
+        in.node = &nodes[2];
+        in.metadata = &meta;
+        in.nodes = &nodes;
+        in.links = &links;
+        in.has_dialog = true;
+        Check(Build(in).settings_note ==
+                  "A paired speech set leaves by the Data Input's named pins; this Data Loader gives the batch size, "
+                  "epochs, shuffle and drop-last.",
+              "a Data Loader whose source is paired speech says the set leaves by the pins: " + Build(in).settings_note);
+        nodes[0].parameters["file_category"] = "table";
+        Check(Build(in).settings_note.empty(), "the same Data Loader under a table: no note");
+        nodes[0].parameters["file_category"] = "paired_speech";
+        links.clear();
+        Check(Build(in).settings_note.empty(), "a Data Loader with no paired speech source upstream: no note");
     }
 
     // ---- Data Input: dialog-only, data fact ---------------------------------

@@ -679,15 +679,41 @@ int main() {
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
               "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
+        // Align mode: Unsupported only while the durations pin is wired (until
+        // the aligner exists); unwired, a plain value saying what it will give.
         auto align_input = input;
         align_input.parameters["audio_durations"] = "align";
-        const auto align = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
+        for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+            gui::NodePin pin;
+            pin.id = 10 + static_cast<int>(align_input.outputs.size());
+            pin.name = name;
+            align_input.outputs.push_back(pin);
+        }
+        const std::vector<gui::MLNode> canvas = {align_input, MakeNode(2, gui::NodeType::Dense, "Dense")};
+        const std::vector<gui::NodeLink> text_only = {{1, 1, 11, 2, 21}};
+        const auto align = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
         Check(aligned && aligned->effective_value == "align in the Engine" &&
-                  HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
-                  aligned->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
-                  aligned->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
-              "paired speech in Align mode: the durations name the missing aligner, in Compile's words");
+                  !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
+                  aligned->message.find("from the aligner while training") != std::string::npos &&
+                  aligned->message.find("It is not wired") != std::string::npos,
+              "paired speech in Align mode, durations pin unwired: a plain value saying what it will give: " +
+                  (aligned ? aligned->message : std::string("(no row)")));
+        const auto no_links = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
+        Check(FindProperty(no_links, "audio_durations") &&
+                  !HasStatus(*FindProperty(no_links, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
+              "paired speech in Align mode with no links known: not Unsupported");
+        const std::vector<gui::NodeLink> durations_wired = {{1, 1, 11, 2, 21}, {2, 1, 14, 2, 21}};
+        const auto wired = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
+        const auto* refused = FindProperty(wired, "audio_durations");
+        Check(refused && refused->effective_value == "align in the Engine" &&
+                  HasStatus(*refused, gui::properties_truth::TruthStatus::Unsupported) &&
+                  refused->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
+                  refused->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
+              "paired speech in Align mode, durations pin wired: Unsupported, naming the missing aligner in Compile's "
+              "words");
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";
