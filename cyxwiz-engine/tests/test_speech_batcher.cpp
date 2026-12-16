@@ -536,7 +536,7 @@ void TestRefusals(const fs::path& root) {
     head.clip_mode = cyxwiz::AudioClipMode::Head;
     Check(Has(refusal(head, Mel()), "read as whole recordings, and this entry's clip mode is head"), "a clip mode other than Whole");
     cyxwiz::AudioPreprocessingConfig waveform;
-    Check(Has(refusal(entry, waveform), "put a Mel Spectrogram (or another feature node) after the Data Input"),
+    Check(Has(refusal(entry, waveform), "link the Data Input's audio pin to a Mel Spectrogram (or another feature node)"),
           "no feature node");
     cyxwiz::AudioPreprocessingConfig augmented = Mel();
     augmented.has_augmentation = true;

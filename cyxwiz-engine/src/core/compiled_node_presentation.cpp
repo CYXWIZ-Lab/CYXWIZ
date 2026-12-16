@@ -525,7 +525,14 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
     } else {
         const bool on_path = std::any_of(config->graph_plan.nodes.begin(), config->graph_plan.nodes.end(),
                                          [&](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        card.role = on_path ? "On the training path; not a model layer" : "Not on the training path";
+        // A paired speech feature node the model does not read (TOFIX251
+        // 251.14): Compile reads its settings for the frames all the same.
+        const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
+                                  config->audio_preprocessing.feature_node_id == node_id;
+        card.role = on_path        ? "On the training path; not a model layer"
+                    : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
+                                     "not read them"
+                                   : "Not on the training path";
     }
 
     if (errors > 0) {

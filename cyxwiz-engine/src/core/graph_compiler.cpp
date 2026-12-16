@@ -2248,6 +2248,12 @@ void CheckShortestClipSteps(TrainingConfiguration& config, const SequenceConvSec
 // needs a Flatten before it; on the raw waveform the first is refused on the
 // Data Input with CW-C-0205, whose quick fix adds a feature node after it.
 void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dataset_node) {
+    // A paired speech model that does not read the audio has no layer that
+    // reads its features (its feature node gives only the frames).
+    if (config.HasFields() && std::none_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& f) {
+            return f.name == "audio" && f.role != FieldRole::Unwired;
+        }))
+        return;
     const bool waveform = !config.audio_preprocessing.has_feature_node;
     const bool branched = config.RunsOnGraphRuntime();
     const std::vector<size_t> features = ReadsFrameSequences(config) ? config.input_shape : std::vector<size_t>{};
@@ -3360,6 +3366,26 @@ void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gu
     config.audio_preprocessing.clip_mode = clips->clip_mode;
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) ApplyAudioInputShape(shape, config);
+}
+
+// The Spectrogram, Mel Spectrogram and MFCC nodes linked straight from a
+// paired speech Data Input's audio pin, in link order (TOFIX251 251.14, Q15
+// R1). One the model does not read gives the frames a run counts the
+// durations in; its output can stay unlinked.
+std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source, const std::vector<gui::MLNode>& nodes,
+                                                       const std::vector<gui::NodeLink>& links) {
+    std::vector<const gui::MLNode*> found;
+    if (!gui::IsPairedSpeechDataInput(source)) return found;
+    for (const auto& pin : source.outputs) {
+        if (pin.name != "audio") continue;
+        for (const auto& link : links) {
+            if (link.from_pin != pin.id) continue;
+            const gui::MLNode* node = FindNodeById(nodes, link.to_node);
+            if (node && IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end())
+                found.push_back(node);
+        }
+    }
+    return found;
 }
 
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
@@ -5607,6 +5633,48 @@ TrainingConfiguration GraphCompiler::Compile(
     ApplyImageInputShape(config);
     ApplyAudioWaveformShape(config, nodes, training_path_ids);
 
+    // A paired speech model need not read the audio: a durations model reads
+    // the text (TOFIX251 251.14, Q15 R1). With no feature node on the training
+    // path, the one linked straight from the Data Input's audio pin gives the
+    // frames a run counts the durations in, read as a path node's below. It
+    // joins neither the path nor the model, and a node after it is not read.
+    // Two such nodes are refused: which one counts the frames is not clear.
+    bool unread_features_refused = false;
+    if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
+        const std::vector<const gui::MLNode*> on_pin = FeatureNodesOnAudioPin(*dataset_node, nodes, links);
+        const auto on_path = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id);
+        });
+        std::vector<const gui::MLNode*> unread;
+        for (const gui::MLNode* node : on_pin)
+            if (!ContainsWhenFiltered(training_path_ids, node->id)) unread.push_back(node);
+        if (on_path != nodes.end()) {
+            for (const gui::MLNode* node : unread)
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + node->name + "' is not read: the frames come from '" + on_path->name +
+                             "', which the model reads. Remove it",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+        } else if (unread.size() == 1) {
+            const gui::MLNode& feature = *unread.front();
+            ExtractPreprocessing(feature, config);
+            ApplyAudioFeatureShape(feature, config);
+            AddIssue(config, IssueLevel::Info,
+                     "The model does not read '" + feature.name + "': its settings give each recording's frames, "
+                     "which durations are counted in. Its output can stay unlinked",
+                     feature.id, feature.name);
+        } else if (unread.size() > 1) {
+            std::string names;
+            for (size_t i = 0; i < unread.size(); ++i)
+                names += (i == 0 ? "" : i + 1 == unread.size() ? " and " : ", ") + ("'" + unread[i]->name + "'");
+            AddIssue(config, IssueLevel::Error,
+                     names + " are linked from the audio pin of '" + dataset_node->name + "', and the model reads " +
+                         (unread.size() == 2 ? "neither" : "none of them") +
+                         ": which one gives the frames durations are counted in is not clear. Keep one",
+                     dataset_node->id, dataset_node->name, errors::Compiler::InvalidConnectivity);
+            unread_features_refused = true;
+        }
+    }
+
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
     ReportLegacyTextConfigNodes(config, nodes, links);
@@ -6904,8 +6972,10 @@ TrainingConfiguration GraphCompiler::Compile(
                      normalize->id, normalize->name, errors::Compiler::InvalidParameter);
     }
     // Paired speech is read as features, unaugmented: what the speech
-    // batcher refuses at run time is refused here, in its words.
-    if (const auto& sound = config.audio_preprocessing; dataset_node && gui::IsPairedSpeechDataInput(*dataset_node)) {
+    // batcher refuses at run time is refused here, in its words. Two unread
+    // feature nodes are refused above, by name.
+    if (const auto& sound = config.audio_preprocessing;
+        dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && !unread_features_refused) {
         if (const std::string refusal = PairedSpeechFeaturesRefusal(sound.has_feature_node, sound.has_augmentation);
             !refusal.empty()) {
             const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
@@ -9183,8 +9253,15 @@ void GraphCompiler::ValidateRequiredOutputsConnected(
     for (const auto& link : links) {
         connected_output_pins.insert(link.from_pin);
     }
+    // A feature node linked from a paired speech audio pin may leave its
+    // output unlinked (TOFIX251 251.14): it gives the frames a run counts the
+    // durations in. Compile reads one and names the others.
+    std::unordered_set<int> frames_only;
+    for (const auto& node : nodes)
+        for (const gui::MLNode* feature : FeatureNodesOnAudioPin(node, nodes, links)) frames_only.insert(feature->id);
 
     for (const auto& node : nodes) {
+        if (frames_only.count(node.id)) continue;
         // A paired speech set leaves by its Data Input's pins (TOFIX251
         // 251.13): the Data Loader after it gives only the batch settings, and
         // its Data and Labels stay unwired (CompileFieldBinding).

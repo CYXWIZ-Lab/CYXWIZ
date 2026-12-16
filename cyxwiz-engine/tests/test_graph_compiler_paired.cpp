@@ -36,6 +36,12 @@
 // refused by name: a prediction with other values a step than the target, a
 // none reduction, log(1 + target) of the audio, the text as numbers.
 //
+// A model that does not read the audio (TOFIX251 251.14, Q15 R1): the
+// feature node linked straight from the audio pin, its output unlinked, gives
+// the frames and joins neither the plan nor the layers, with an Info issue
+// on it; two such nodes are refused by name; none keeps the refusal; one the
+// model reads is used, and an unread one beside it named as not read.
+//
 // The set's facts (longest text, speakers, the Train rows' fits, unseen
 // counts) are kept between compiles by the manifest's fingerprint, its
 // usable rows, the split and lowercase: a second compile does not work them
@@ -75,6 +81,7 @@ namespace {
 using cyxwiz::test::paired_graph::Acceptance;
 using cyxwiz::test::paired_graph::AcceptanceGraph;
 using cyxwiz::test::paired_graph::Compile;
+using cyxwiz::test::paired_graph::DurationsGraph;
 using cyxwiz::test::paired_graph::ErrorsOf;
 using cyxwiz::test::paired_graph::Graph;
 using cyxwiz::test::paired_graph::PairedBase;
@@ -480,8 +487,10 @@ void CheckFeaturesAsTheBatcherReads() {
     const auto without = Compile(raw.g);
     Check(ErrorNode(without, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
           "no feature node refused on the Data Input, in the batcher's words: " + ErrorsOf(without));
-    Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false), "put a Mel Spectrogram"),
-          "the words name the feature node to add");
+    Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false),
+              "link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count "
+              "the durations. When the model does not read the audio, its output can stay unlinked"),
+          "the words name the feature node to link, and that its output can stay unlinked");
 
     Acceptance augmented = AcceptanceGraph();
     for (const auto& node : augmented.g.nodes)
@@ -495,6 +504,92 @@ void CheckFeaturesAsTheBatcherReads() {
     const auto with = Compile(augmented.g);
     Check(ErrorNode(with, "'Augment': " + cyxwiz::PairedSpeechFeaturesRefusal(true, true)) == "Augment",
           "an Audio Augmentation refused on its node, in the batcher's words: " + ErrorsOf(with));
+}
+
+// The node an issue of `level` with these words is on ("" when there is none).
+std::string IssueNode(const cyxwiz::TrainingConfiguration& config, cyxwiz::IssueLevel level, const std::string& words) {
+    for (const auto& issue : config.issues)
+        if (issue.level == level && Has(issue.message, words)) return issue.node_name;
+    return {};
+}
+
+// A model that does not read the audio (TOFIX251 251.14, Q15 R1): the
+// feature node linked straight from the audio pin, its output unlinked, gives
+// the frames the durations are counted in. It is read as a path node's, joins
+// neither the path nor the model, and is named in an Info issue. Two such
+// nodes are refused by name; none keeps the refusal, in words that say what
+// to link; a feature node the model reads is used, and an unread one beside
+// it named as not read. A Normalize after the unread node is not applied.
+void CheckUnreadFeatureNode() {
+    std::cout << "a feature node the model does not read\n";
+    Install(Manifest());
+    Graph one = DurationsGraph({{T::MelSpectrogram, "Mel"}});
+    const int mel = one.nodes.back().id;
+    const auto config = Compile(one);
+    Check(!config.HasErrors(), "a durations model with an unread Mel compiles: " + ErrorsOf(config));
+    const auto& sound = config.audio_preprocessing;
+    Check(sound.has_feature_node && sound.feature_node_id == mel &&
+              sound.feature_type == cyxwiz::AudioFeatureType::MelSpectrogram && sound.spec.n_mels == 12,
+          "the Mel's settings give the frames");
+    Check(config.input_shape.size() == 2 && config.input_shape[1] == 12,
+          "the run's features are the Mel's 12 bins a frame");
+    const bool in_plan = std::any_of(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                     [&](const cyxwiz::CompiledGraphNode& n) { return n.node_id == mel; });
+    const bool in_layers = std::any_of(config.layers.begin(), config.layers.end(),
+                                       [&](const cyxwiz::CompiledLayer& l) { return l.node_id == mel; });
+    Check(!in_plan && !in_layers, "the Mel joins neither the plan nor the layers");
+    Check(Roles(config.fields) == "text input, speaker unwired, audio unwired, durations target",
+          "the audio stays unwired: " + Roles(config.fields));
+    Check(IssueNode(config, cyxwiz::IssueLevel::Info,
+                    "The model does not read 'Mel': its settings give each recording's frames, which durations are "
+                    "counted in. Its output can stay unlinked") == "Mel",
+          "an Info issue on the Mel says so");
+
+    const auto two = Compile(DurationsGraph({{T::MelSpectrogram, "Mel"}, {T::Spectrogram, "Spectrogram"}}));
+    Check(ErrorNode(two, "'Mel' and 'Spectrogram' are linked from the audio pin of 'Speech', and the model reads "
+                         "neither: which one gives the frames durations are counted in is not clear. Keep one") ==
+              "Speech",
+          "two unread feature nodes refused on the Data Input, by name: " + ErrorsOf(two));
+    Check(!Has(ErrorsOf(two), cyxwiz::PairedSpeechFeaturesRefusal(false, false)),
+          "and not also as a graph without a feature node");
+
+    const auto none = Compile(DurationsGraph({}));
+    Check(ErrorNode(none, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
+          "no feature node at all is still refused, in words that say what to link: " + ErrorsOf(none));
+
+    Acceptance read = AcceptanceGraph();
+    read.g.Field("audio", read.g.Add(T::MelSpectrogram, "Spare mel",
+                                     {{"n_fft", "512"}, {"hop_length", "256"}, {"n_mels", "20"}}));
+    int path_mel = -1;
+    for (const auto& node : read.g.nodes)
+        if (node.name == "Mel") path_mel = node.id;
+    const auto beside = Compile(read.g);
+    Check(!beside.HasErrors() && beside.audio_preprocessing.feature_node_id == path_mel &&
+              beside.audio_preprocessing.spec.n_mels == 12,
+          "the Mel the model reads gives the frames: " + ErrorsOf(beside));
+    Check(IssueNode(beside, cyxwiz::IssueLevel::Warning,
+                    "'Spare mel' is not read: the frames come from 'Mel', which the model reads. Remove it") ==
+              "Spare mel",
+          "the unread one beside it is named as not read");
+
+    // The model's first layer reads the text, not the features: a Dense on
+    // the text ids is not told to put a Flatten before it.
+    Graph dense = PairedBase();
+    const int scores = dense.Add(T::Dense, "Scores", {{"units", "3"}});
+    dense.Field("text", scores);
+    dense.Link(scores, dense.loss, 0, 0);
+    dense.Field("speaker", dense.loss, 1);
+    dense.Field("audio", dense.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
+    const auto text_first = Compile(dense);
+    Check(text_first.audio_preprocessing.has_feature_node && !Has(ErrorsOf(text_first), "reads one row of values per"),
+          "a layer on the text is not checked as one on the features: " + ErrorsOf(text_first));
+
+    Graph normalized = DurationsGraph({{T::MelSpectrogram, "Mel"}});
+    const int unread = normalized.nodes.back().id;
+    normalized.Link(unread, normalized.Add(T::Normalize, "Scale"));
+    const auto after = Compile(normalized);
+    Check(after.audio_preprocessing.has_feature_node && !after.preprocessing.has_normalization,
+          "a Normalize after the unread Mel is not applied");
 }
 
 // A paired speech batch is as long as its longest recording, and a paired
@@ -909,6 +1004,7 @@ int main() {
     CheckSecondLoss();
     CheckMetricLearningRefused();
     CheckFeaturesAsTheBatcherReads();
+    CheckUnreadFeatureNode();
     CheckSetFactsKept();
     CheckWholeRecordingWords();
     CheckLengthsPerPart();

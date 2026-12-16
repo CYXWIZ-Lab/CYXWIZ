@@ -199,6 +199,30 @@ void CheckPaddedTargetLossCard() {
     Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");
 }
 
+// A paired speech feature node the model does not read (TOFIX251 251.14):
+// its card says it gives the frames, not that it is off the training path.
+void CheckUnreadFeatureNodeCard() {
+    gui::MLNode mel;
+    mel.id = 7;
+    mel.name = "Mel";
+    mel.type = gui::NodeType::MelSpectrogram;
+    gui::MLNode other = mel;
+    other.id = 8;
+    other.name = "Other";
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.audio_preprocessing.has_feature_node = true;
+    config.audio_preprocessing.feature_node_id = 7;
+    cyxwiz::CompiledNodeInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    const auto card = cyxwiz::BuildCompiledNodeCard({mel, other}, {}, 7, inputs);
+    Check(card.role == "Gives each recording's frames, which durations are counted in; the model does not read them",
+          "the unread feature node's card says what it gives: " + card.role);
+    const auto off = cyxwiz::BuildCompiledNodeCard({mel, other}, {}, 8, inputs);
+    Check(off.role == "Not on the training path", "another node off the path keeps its words: " + off.role);
+}
+
 void CheckNer() {
     const auto ner = CompileAndCount(RepoRoot() / "examples" / "cyxgraph" / "NER" / "ner_bilstm_sequence_tagger.cyxgraph");
     Check(ner.config.is_valid, "NER compiles offline");
@@ -450,6 +474,7 @@ int main() {
     CheckFormatting();
     CheckUnknownShape();
     CheckPaddedTargetLossCard();
+    CheckUnreadFeatureNodeCard();
     CheckNer();
     CheckBerean();
     CheckDataOnlyGraph();

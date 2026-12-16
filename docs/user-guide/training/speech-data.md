@@ -103,7 +103,9 @@ Durations say how many Mel frames each character of the text lasts.
   character's frames are to be found by alignment while training.
 - **From a column**: the column holds one whole number per character,
   separated by spaces. A row's numbers must add up to its recording's Mel
-  frames, within 2.
+  frames, within 2: the frames of the feature node on the audio pin, whether
+  the model reads it or not (see
+  [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
 
 Durations in Align mode come from the aligner, which this build does not
 have: the dialog says so, the **durations** pin's label on the node is
@@ -196,6 +198,20 @@ joining the branches). Local Debug (F6) refuses it before it builds the model:
 part reaches only its own pin: the text's branch reads the text and the
 audio's branch the audio, never one tensor on every pin.
 
+### A model that does not read the audio
+
+A durations model reads the text only, and still needs the frames its
+durations are counted in. Link the audio pin to a Mel Spectrogram (or a
+Spectrogram or MFCC) and leave its output unlinked. Compile reads its
+settings for the frames, and says so in an Info line on the node: *The model
+does not read 'Mel': its settings give each recording's frames, which
+durations are counted in. Its output can stay unlinked*. The node's card in
+Properties says it gives the frames. The node joins neither the model nor
+its code export, and a Normalize after it is not applied. Two such nodes are
+refused by name; beside a feature node the model reads, an unread one is
+named in a warning as not read. The run still computes the unread node's
+features with the set.
+
 Compile refuses, each by name:
 
 | What | What to do |
@@ -212,7 +228,8 @@ Compile refuses, each by name:
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
 | The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
-| No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
+| No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
+| Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |

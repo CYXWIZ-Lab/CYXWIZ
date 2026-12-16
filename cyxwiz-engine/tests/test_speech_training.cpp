@@ -20,6 +20,11 @@
 // 4 test rows' loss and accuracy, keeps no per-row results
 // (kTestRowsNotKept), and reads the model's vocabulary, never fitting one
 // again (a trained run without it is refused in the batcher's words).
+//
+// A durations model on a set with a durations column (TOFIX251 251.14): the
+// model reads the text, and a Mel Spectrogram linked from the audio pin, its
+// output unlinked, gives the frames the durations are counted in. Durations
+// made with its settings fit; with its hop changed, the batcher refuses them.
 // Prints "test_speech_training: N ms". Runs on the device
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
@@ -27,13 +32,16 @@
 #include "oracle/training_oracle_test.h"
 #include "paired_speech_graph_test_util.h"
 
+#include "../src/core/audio_features.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/fitted_step.h"
+#include "../src/core/loss_node_types.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/core/speech_batcher.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
@@ -87,19 +95,31 @@ const std::vector<std::string> kTexts = {"the cat",  "a dog",   "hello",   "ok t
                                          "low tide", "an owl",  "rain",    "quiet"};
 const std::vector<std::string> kSpeakers = {"ann", "bob", "cid"};
 
-// Row r: speaker r % 3, a tone at that speaker's pitch, 0.25 to 0.44 s.
-Entry WriteSet(const fs::path& folder) {
+size_t Samples(size_t row) { return 2000 + 500 * (row % 4); }
+
+// Row r: speaker r % 3, a tone at that speaker's pitch, 0.25 to 0.44 s. With
+// `durations`, a durations column made with that spec: each character the
+// row's frames over its characters, the remainder on the last.
+Entry WriteSet(const fs::path& folder, const cyxwiz::audio::AudioFeatureSpec* durations = nullptr) {
     fs::create_directories(folder / "wavs");
     std::ofstream out(folder / "metadata.csv", std::ios::binary);
-    out << "file|text|speaker\n";
+    out << "file|text|speaker" << (durations ? "|durations" : "") << "\n";
     for (size_t r = 0; r < kTexts.size(); ++r) {
         const size_t speaker = r % kSpeakers.size();
         const std::string name = "wavs/r" + std::to_string(r) + ".wav";
         cyxwiz::test::WriteAudio(folder / name, cyxwiz::test::kWav, kRate,
-                                 cyxwiz::test::Tone(2000 + 500 * (r % 4), 250.0 + 450.0 * static_cast<double>(speaker) +
-                                                                              5.0 * static_cast<double>(r),
+                                 cyxwiz::test::Tone(Samples(r), 250.0 + 450.0 * static_cast<double>(speaker) +
+                                                                    5.0 * static_cast<double>(r),
                                                     kRate, 0.3));
-        out << name << '|' << kTexts[r] << '|' << kSpeakers[speaker] << "\n";
+        out << name << '|' << kTexts[r] << '|' << kSpeakers[speaker];
+        if (durations) {
+            const int64_t frames = cyxwiz::audio::FrameCount(*durations, static_cast<int64_t>(Samples(r)));
+            const int64_t characters = static_cast<int64_t>(kTexts[r].size());
+            std::vector<int32_t> d(kTexts[r].size(), static_cast<int32_t>(frames / characters));
+            d.back() += static_cast<int32_t>(frames % characters);
+            out << '|' << cyxwiz::SpeechDurationsText(d);
+        }
+        out << "\n";
     }
     out.close();
     Entry entry;
@@ -109,7 +129,7 @@ Entry WriteSet(const fs::path& folder) {
     entry.folder_path = folder;
     entry.target_sr = kRate;
     entry.clip_mode = cyxwiz::AudioClipMode::Whole;
-    entry.durations_mode = cyxwiz::AudioDurationsMode::Align;
+    entry.durations_mode = durations ? cyxwiz::AudioDurationsMode::Column : cyxwiz::AudioDurationsMode::Align;
     cyxwiz::LoadAudioManifest(entry);
     return entry;
 }
@@ -272,6 +292,47 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
           "Run Test reads the model's vocabulary, never fitting one on the test rows: " + why);
 }
 
+// The graph's unread Mel Spectrogram (n_fft 256, hop 128) on the durations
+// set `name`, batches of 2 for 5 epochs, shuffled: a durations model, the
+// durations as log(1 + target) into a masked MSE Loss.
+paired::Graph TimedGraph(const std::string& name) {
+    paired::Graph g = paired::DurationsGraph(
+        {{gui::NodeType::MelSpectrogram, "Mel"}},
+        paired::PairedBase({{"audio_durations", "column"}}, name, {},
+                           {{"batch_size", std::to_string(kBatch)}, {"epochs", std::to_string(kEpochs)}, {"shuffle", "true"}},
+                           gui::NodeType::MSELoss));
+    g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    return g;
+}
+
+// The durations are counted in the frames of a feature node the model does
+// not read (TOFIX251 251.14, Q15 R1): made with the unread Mel's settings,
+// the set's durations fit its frames; with that Mel's hop at 64, the batcher
+// refuses them in its words, naming hop 64.
+void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
+    std::cout << "the durations fit the frames of a Mel the model does not read\n";
+    const paired::Graph g = TimedGraph("timed");
+    const cyxwiz::TrainingConfiguration config = paired::Compile(g);
+    Check(!config.HasErrors() && config.audio_preprocessing.has_feature_node && config.TargetField() &&
+              config.TargetField()->name == "durations",
+          "a durations model with an unread Mel compiles on the set: " + paired::ErrorsOf(config));
+    if (config.HasErrors()) return;
+    const std::string fitted = ThrownBy([&] {
+        cyxwiz::MakeSpeechTrainingBatcher(entry, config, kBatch, cyxwiz::AudioTrainingSplit(config))->PrepareData({});
+    });
+    Check(fitted.empty(), "the durations fit the unread Mel's frames: " + fitted);
+
+    paired::Graph other = TimedGraph("timed");
+    for (auto& node : other.nodes)
+        if (node.type == gui::NodeType::MelSpectrogram) node.parameters["hop_length"] = "64";
+    const cyxwiz::TrainingConfiguration hop64 = paired::Compile(other);
+    const std::string refused = ThrownBy([&] {
+        cyxwiz::MakeSpeechTrainingBatcher(entry, hop64, kBatch, cyxwiz::AudioTrainingSplit(hop64))->PrepareData({});
+    });
+    Check(Has(refused, "frames from their Mel frames (hop 64 samples at 8000 Hz)"),
+          "with its hop at 64 they do not, and the batcher says so: " + refused);
+}
+
 }  // namespace
 
 int main() {
@@ -287,6 +348,16 @@ int main() {
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset("speech", entry);
         TestTrainResumeAndRunTest(entry, root / "runs");
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("speech");
+
+        // The durations made with the graph's unread Mel's own settings.
+        cyxwiz::AudioPreprocessingConfig mel;
+        for (const auto& node : TimedGraph("timed").nodes)
+            if (node.type == gui::NodeType::MelSpectrogram) cyxwiz::ReadAudioFeatureNode(node, mel);
+        const cyxwiz::audio::AudioFeatureSpec spec = cyxwiz::AudioFeatureSpecOf(mel, kRate);
+        const Entry timed = WriteSet(root / "timed", &spec);
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("timed", timed);
+        TestDurationsFitUnreadFeatureNode(timed);
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("timed");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());
     }

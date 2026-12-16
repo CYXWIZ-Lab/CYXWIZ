@@ -1377,6 +1377,24 @@ void CheckMaskedTarget() {
     Check(from_run.padded_target.empty(), "a loss that reads every position names no padded target");
 }
 
+// A feature node the model does not read (TOFIX251 251.14): linked from the
+// audio pin with its output unlinked, it gives a run's frames only, and the
+// export is the same as without it: not in the forward, not in the loop.
+void CheckUnreadFeatureNode() {
+    using T = gui::NodeType;
+    const auto code_of = [](const cyxwiz::test::paired_graph::Graph& g) {
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        options.output_activation_left_out_node_id = -1;
+        options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+        options.padded_target = "durations";
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    };
+    const std::string with = code_of(cyxwiz::test::paired_graph::DurationsGraph({{T::MelSpectrogram, "Mel"}}));
+    const std::string without = code_of(cyxwiz::test::paired_graph::DurationsGraph({}));
+    Check(!with.empty() && with == without, "an unread Mel leaves the PyTorch export as it is without it");
+}
+
 }  // namespace
 
 int main() {
@@ -1399,6 +1417,7 @@ int main() {
         CheckNamedInputs();
         CheckNamedInputsFromRun();
         CheckMaskedTarget();
+    CheckUnreadFeatureNode();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;
