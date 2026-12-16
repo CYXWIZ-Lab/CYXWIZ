@@ -487,6 +487,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_save_pattern.cpp
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
+    src/gui/training_flow_canvas.cpp  # the node canvas during a run
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp

@@ -183,9 +183,9 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
     for (const auto& link : links)
         if (In(path, link.from_node) && In(path, link.to_node)) next_on_path[link.from_node].push_back(link.to_node);
     const IdSet after_learning = Reach(learning, next_on_path);
-    for (int id : learning)
-        if (In(gradient_region, id)) graph.learning_nodes.push_back(id);
-    std::sort(graph.learning_nodes.begin(), graph.learning_nodes.end());
+    for (int id : after_learning)
+        if (In(gradient_region, id)) graph.backward_nodes.push_back(id);
+    std::sort(graph.backward_nodes.begin(), graph.backward_nodes.end());
 
     const auto pin_is = [&](int pin, PinType type) {
         const auto it = pin_types.find(pin);

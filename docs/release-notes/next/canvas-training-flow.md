@@ -1,0 +1,5 @@
+kind: changed
+area: graph-editor
+page: user-guide/graph-editor/canvas-while-training.md
+
+**The canvas shows where a training run's data goes.** While a model or an RL policy trains, small lights run along the links of the training path: the data forward, then the gradients back in amber on the links where layers learn, with the nodes they pass through glowing. Links off the path stay still. The links carry the batch shapes the compile knows, the labels and the run's loss (for RL, the copies and observation size, the actions and the values), and a readout under the loss or the learner gives the accuracy, the mean absolute error or the mean return. Frozen layers, an off-policy run before its first gradient step and a paused or waiting run show nothing that is not happening. Hovering a link says what moves on it. This replaces every link pulsing and the "training" badge on every node; the node the run works in keeps its stage, now under the node. The lights follow a steady cycle, not the run's own speed.

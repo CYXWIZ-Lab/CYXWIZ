@@ -60,8 +60,9 @@ const LinkFlow& FlowOf(const FlowGraph& graph, int link_id) {
     std::exit(1);
 }
 
-bool Learning(const FlowGraph& graph, int node_id) {
-    for (int id : graph.learning_nodes)
+// The node glows while the gradients come back.
+bool Glows(const FlowGraph& graph, int node_id) {
+    for (int id : graph.backward_nodes)
         if (id == node_id) return true;
     return false;
 }
@@ -154,9 +155,9 @@ void TestModelPath() {
     Check(FlowOf(graph, 110).motion == Motion::Still, "a wire off the training path stays still");
     Check(FlowOf(graph, 111).motion == Motion::Still, "a scheduler on the optimizer is not on the path");
     Check(graph.any_gradients, "the graph has gradient wires");
-    Check(Learning(graph, 5) && Learning(graph, 7) && !Learning(graph, 4) && !Learning(graph, 6) &&
-              graph.learning_nodes.size() == 2,
-          "the Dense layers learn; Normalize and ReLU do not");
+    Check(Glows(graph, 5) && Glows(graph, 6) && Glows(graph, 7) && Glows(graph, 8) && !Glows(graph, 4) &&
+              !Glows(graph, 3) && !Glows(graph, 9) && graph.backward_nodes.size() == 4,
+          "the gradients pass back through Dense, ReLU, Dense and the loss; not Normalize, not the optimizer");
     Check(graph.readout_node == 8 && graph.readout == Readout::Accuracy, "the readout sits under the loss: accuracy");
 }
 
@@ -214,11 +215,12 @@ void TestFrozen() {
     Check(FlowOf(graph, 105).motion == Motion::Forward && FlowOf(graph, 106).motion == Motion::Forward,
           "after a frozen layer, no gradients until a layer that learns");
     Check(FlowOf(graph, 107).motion == Motion::ForwardAndBack, "the head still learns");
-    Check(!Learning(graph, 5) && Learning(graph, 7), "a frozen layer does not glow");
+    Check(!Glows(graph, 5) && !Glows(graph, 6) && Glows(graph, 7) && Glows(graph, 8),
+          "a frozen layer and what lies between it and the next layer that learns do not glow");
 
     nodes[6].parameters["frozen"] = "true";  // the second Dense too
     graph = Build(nodes, links, nullptr);
-    Check(!graph.any_gradients && graph.learning_nodes.empty(), "a frozen model has no gradient wires");
+    Check(!graph.any_gradients && graph.backward_nodes.empty(), "a frozen model has no gradient wires");
     const auto frame = cyxwiz::training_flow::Present(graph, ModelRun());
     Check(frame.active && !frame.gradients, "nothing learns: no backward part");
     Check(cyxwiz::training_flow::MomentAt(RunKind::Model, 3.5, frame.gradients).forward,
@@ -335,9 +337,8 @@ void TestPpo() {
     Check(FlowOf(graph, 204).tag == "12 actions" && FlowOf(graph, 207).tag == "state value", "the heads' tags");
     Check(FlowOf(graph, 208).tag == "rewards, episode ends", "the Environment's wire to PPO");
     Check(FlowOf(graph, 202).tag.empty(), "the hidden layers' wires have no tag");
-    Check(Learning(graph, 2) && Learning(graph, 4) && Learning(graph, 6) && Learning(graph, 7) && !Learning(graph, 3) &&
-              !Learning(graph, 1),
-          "the Dense layers and the heads learn");
+    for (int id : {2, 3, 4, 5, 6, 7}) Check(Glows(graph, id), "the networks, their heads and PPO glow");
+    Check(!Glows(graph, 1), "the Environment does not");
     Check(graph.readout_node == 5 && graph.readout == Readout::MeanReturn, "the mean return under PPO");
 
     RunSnapshot run;
@@ -432,11 +433,11 @@ void TestCollapsedSubgraph() {
     FlowGraph graph = Build(nodes, shown, nullptr, &subgraphs);
     Check(FlowOf(graph, 301).motion == Motion::Forward, "into the collapsed subgraph: data forward");
     Check(FlowOf(graph, 302).motion == Motion::ForwardAndBack, "out of it: a layer inside learns, so gradients come back");
-    Check(Learning(graph, 20), "the collapsed subgraph's node glows for the layers inside");
+    Check(Glows(graph, 20), "the collapsed subgraph's node glows for the layers inside");
 
     subgraphs[0].internal_nodes = {Node(21, NodeType::Normalize, {P::Tensor}, {P::Tensor})};
     graph = Build(nodes, shown, nullptr, &subgraphs);
-    Check(FlowOf(graph, 302).motion == Motion::Forward && !Learning(graph, 20),
+    Check(FlowOf(graph, 302).motion == Motion::Forward && !Glows(graph, 20),
           "a subgraph with nothing that learns: data forward only");
 
     // Expanded: its steps are on the canvas and the wires end on them; the
@@ -447,7 +448,7 @@ void TestCollapsedSubgraph() {
     std::vector<NodeLink> expanded_links = {Wire(301, 3, 0, 21, 0), Wire(302, 21, 0, 7, 0), Wire(303, 7, 0, 8, 0),
                                             Wire(304, 3, 1, 8, 1)};
     graph = Build(expanded, expanded_links, nullptr, &subgraphs);
-    Check(FlowOf(graph, 302).motion == Motion::ForwardAndBack && Learning(graph, 21) && !Learning(graph, 20),
+    Check(FlowOf(graph, 302).motion == Motion::ForwardAndBack && Glows(graph, 21) && !Glows(graph, 20),
           "expanded: the step inside learns and glows itself");
 }
 
@@ -466,14 +467,18 @@ void TestLearningNodes() {
     in.nodes = &nodes;
     in.shown_links = &links;
     FlowGraph graph = BuildFlowGraph(in);
-    Check(FlowOf(graph, 402).motion == Motion::ForwardAndBack && Learning(graph, 4) && !Learning(graph, 5),
-          "an Embedding learns; an extension node the caller does not name does not");
+    Check(FlowOf(graph, 401).motion == Motion::Forward && FlowOf(graph, 402).motion == Motion::ForwardAndBack &&
+              Glows(graph, 4),
+          "an Embedding learns");
     nodes[1].parameters["freeze"] = "true";
+    graph = BuildFlowGraph(in);
+    Check(!graph.any_gradients && graph.backward_nodes.empty(),
+          "a frozen Embedding does not learn, nor an extension node the caller does not name");
     in.learning_extensions = {5};
     graph = BuildFlowGraph(in);
     Check(FlowOf(graph, 402).motion == Motion::Forward && FlowOf(graph, 403).motion == Motion::ForwardAndBack &&
-              Learning(graph, 5) && !Learning(graph, 4),
-          "a frozen Embedding does not learn; a named extension layer does");
+              Glows(graph, 5) && !Glows(graph, 4),
+          "a named extension layer learns");
 }
 
 }  // namespace

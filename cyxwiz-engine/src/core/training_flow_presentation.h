@@ -59,7 +59,10 @@ struct FlowGraph {
     bool off_policy = false;       // RL: SAC, TD3 or DQN
     std::string learner;           // RL: "PPO", "SAC", "TD3", "DQN"
     std::vector<LinkFlow> links;   // every shown wire, in the order given
-    std::vector<int> learning_nodes;  // layers that learn, on the path, before the loss or learner
+    // The nodes the gradients pass back through, from the first layer that
+    // learns to the loss or learner: they glow while the gradients come back
+    // (the mockup: Dense, ReLU, Dense, Cross Entropy; never Normalize).
+    std::vector<int> backward_nodes;
     bool any_gradients = false;    // a wire carries gradients back
     int readout_node = -1;
     Readout readout = Readout::None;
