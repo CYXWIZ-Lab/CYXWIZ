@@ -734,13 +734,22 @@ void DataInputDialog::RenderAudioLoading() {
     // No feature node: the model reads the raw waveform, and the card says so;
     // a feature node whose settings are wrong gives no frame line.
     cyxwiz::AudioPreprocessingConfig feature;
+    int feature_id = -1;
     const audio_view::FeatureAfterInput after =
         node_editor_ && node_ ? audio_view::FindFeatureAfterInput(node_editor_->GetNodes(), node_editor_->GetLinks(),
-                                                                  node_->id, feature)
+                                                                  node_->id, feature, &feature_id)
                               : audio_view::FeatureAfterInput::Invalid;
-    const audio_view::ClipView clip = audio_view::MakeClipView(
-        clip_mode_, duration_sec_, sample_rate_, facts,
-        after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+    const std::string clip_key =
+        audio_facts_for_ + (facts ? "|set|" : "|none|") + std::to_string(static_cast<int>(clip_mode_)) + '|' +
+        std::to_string(duration_sec_) + '|' + std::to_string(sample_rate_) + '|' +
+        (node_editor_ ? audio_view::FeatureNodeKey(node_editor_->GetNodes(), after, feature_id)
+                      : std::to_string(static_cast<int>(after)));
+    if (clip_key != audio_clip_view_for_) {
+        audio_clip_view_for_ = clip_key;
+        audio_clip_view_ = audio_view::MakeClipView(clip_mode_, duration_sec_, sample_rate_, facts,
+                                                    after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+    }
+    const audio_view::ClipView& clip = audio_clip_view_;
     if (clip.shows_length) {
         ImGui::SetCursorPosX(kLabelWidth);
         ImGui::AlignTextToFramePadding();

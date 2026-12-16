@@ -493,9 +493,17 @@ private:
     // name may have loaded another folder, CSV or rate.
     static constexpr const char* kFactsNotWorkedOut = "\x01";  // never a dataset name
     std::string audio_facts_for_ = kFactsNotWorkedOut;  // worked out on the first frame
-    void ForgetLoadedSetFacts() { audio_facts_for_ = kFactsNotWorkedOut; }
+    void ForgetLoadedSetFacts() {
+        audio_facts_for_ = kFactsNotWorkedOut;
+        audio_clip_view_for_ = kFactsNotWorkedOut;
+    }
     std::optional<cyxwiz::audio_input_view::SetFacts> audio_facts_;
     std::vector<cyxwiz::audio_input_view::FormatChip> audio_format_chips_;
+    // The clip card for the loaded clips' lengths, worked out again only when
+    // the set, the mode, the length, the rate or the feature node change (it
+    // counts every clip: not at the screen's rate).
+    std::string audio_clip_view_for_ = kFactsNotWorkedOut;
+    cyxwiz::audio_input_view::ClipView audio_clip_view_;
 
     // STATE: Text options (Phase 3). Populated by RenderTextColumns
     // and consumed by the text branch of Apply(). The dialog's text
