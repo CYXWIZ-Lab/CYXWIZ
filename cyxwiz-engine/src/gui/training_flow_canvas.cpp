@@ -142,7 +142,9 @@ bool TrainingFlowCanvas::Update(const tf::RunSnapshot& run, const Settings& sett
     }
     frame_ = tf::Present(graph_, run);
     const bool moving = frame_.active && frame_.moving && settings_.animate;
-    if (moving) clock_ += std::min(static_cast<double>(delta_seconds), 0.05);
+    // In real time, also at a few frames a second (a run that takes the whole
+    // CPU); a longer stall moves the lights on by a quarter second only.
+    if (moving) clock_ += std::min(static_cast<double>(delta_seconds), 0.25);
     // The run's own parts where it says and they last long enough to see
     if (!run.learning) follower_.Reset();
     else if (frame_.active && frame_.moving) follower_.Observe(*run.learning, clock_);

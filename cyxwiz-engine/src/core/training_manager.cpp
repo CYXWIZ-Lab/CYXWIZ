@@ -118,8 +118,26 @@ TrainingMetrics TrainingManager::GetCurrentMetrics() const {
 }
 
 TrainingRunLive TrainingManager::GetLiveMetrics() const {
-    std::lock_guard<std::mutex> lock(metrics_mutex_);
-    return static_cast<const TrainingRunLive&>(cached_metrics_);
+    TrainingRunLive live;
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        live = static_cast<const TrainingRunLive&>(cached_metrics_);
+    }
+    // While a run trains, what only the executor knows between its callbacks:
+    // the pass it is in, the rows it has trained and the latest Dashboard
+    // point. The canvas shows them; this record had none until the run ended.
+    if (is_training_.load()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_executor_) {
+            const TrainingRunLive run = current_executor_->GetLiveMetrics();
+            live.pass = run.pass;
+            live.samples_trained = run.samples_trained;
+            live.report_loss = run.report_loss;
+            live.report_accuracy = run.report_accuracy;
+            live.train_mae = run.train_mae;
+        }
+    }
+    return live;
 }
 
 std::vector<EpochHealth> TrainingManager::HealthEpochsSince(size_t from) const {
