@@ -3,6 +3,7 @@
 #include "training_report_window.h"
 #include "metric_accumulator.h"
 #include "training_pass.h"
+#include "preference_step.h"
 #include <set>
 #include <cyxwiz/optimizers/adam.h>
 #include "optimizer_step.h"
@@ -1047,16 +1048,23 @@ void TrainingExecutor::Train(
             train_role_transform_ = *transform;
         }
     }
-    // The preference (DPO) step is not in this build: a run with the node
-    // stops here instead of training plain cross-entropy on the chosen window.
+    // The preference (DPO) step trains on chosen / rejected token windows:
+    // any other run is refused here. Its reference model is made after the
+    // warm start below (a copy of the weights the run starts from).
+    preference_reference_.reset();
     if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
-        const std::string reason =
-            "The Preference Loss (DPO) node's training step is not in this build: the run would train plain "
-            "cross-entropy on the chosen answers. Use Cross Entropy for supervised fine-tuning until the "
-            "preference step ships.";
-        spdlog::error("TrainingExecutor: {}", reason);
-        fail_run("preference_step_unavailable: " + reason);
-        return;
+        const std::string refusal = PreferenceRunRefusal(config_, batchers_.sequences != nullptr);
+        if (!refusal.empty()) {
+            spdlog::error("TrainingExecutor: {}", refusal);
+            fail_run("preference_setup_failed: " + refusal);
+            return;
+        }
+        try {
+            preference_beta_ = ResolveLossConfiguration(config_, label_policy_.get()).beta.value_or(0.1f);
+        } catch (const std::exception& e) {
+            fail_run(std::string("preference_setup_failed: ") + e.what());
+            return;
+        }
     }
     try {
         if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
@@ -1411,6 +1419,34 @@ void TrainingExecutor::Train(
             if (!row.loaded) spdlog::debug("TrainingExecutor: {} ({}) starts fresh: {}", row.node_name, row.type_label, row.reason);
         }
         TrainingTraceCollector::Instance().RecordRuntimeEvent("WeightsFile", initialized_from + ": " + summary);
+    }
+    // Preference Loss (DPO): the frozen reference, from the loss's Reference
+    // checkpoint or a copy of the weights this run starts from. A resumed run
+    // has no start weights of its own here, so it needs the checkpoint.
+    if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+        if (!resume_from_.empty() && PreferenceReferenceCheckpoint(config_).empty()) {
+            fail_run("preference_setup_failed: a resumed Preference Loss (DPO) run needs the loss's Reference "
+                     "checkpoint (the model the run started from)");
+            return;
+        }
+        std::string reference_error;
+        try {
+            preference_reference_ = BuildPreferenceReference(config_, *model_, !initialized_from.empty(),
+                                                             tokenizer_sha256, reference_error);
+        } catch (const std::exception& e) {
+            reference_error = e.what();
+        }
+        if (!preference_reference_) {
+            spdlog::error("TrainingExecutor: {}", reference_error);
+            fail_run("preference_setup_failed: " + reference_error);
+            return;
+        }
+        const std::string folder = PreferenceReferenceCheckpoint(config_);
+        spdlog::info("TrainingExecutor: Preference Loss (DPO) beta={} against the reference {}; three policy "
+                     "forwards per batch", preference_beta_,
+                     folder.empty() ? std::string("copied from the run's start weights") : folder);
+        TrainingTraceCollector::Instance().RecordRuntimeEvent(
+            "PreferenceReference", folder.empty() ? std::string("start weights") : folder);
     }
     generation_preview_.reset();
     last_generation_preview_step_ = -1;
@@ -2397,7 +2433,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     float gradient_weight,
     const Tensor* device_gradient_weight,
     bool force_step,
-    bool report) {
+    bool report,
+    std::map<std::string, Tensor>* gradients) {
     if (!model_ || !optimizer_) {
         return false;
     }
@@ -2410,7 +2447,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
             std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - accumulation_start).count());
     };
-    auto grads = model_->GetGradients();
+    auto grads = gradients ? std::move(*gradients) : model_->GetGradients();
     if (grads.empty()) {
         return false;
     }
@@ -3325,6 +3362,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         // The step, its error named once with the batch (TOFIX251 251.13,
         // the named error): "Batch 3 of epoch 1 (<its parts' shapes>): ...".
+        // Preference Loss (DPO): the pair step runs its three policy forwards
+        // and both backwards at once (its timing is the Forward stage's); the
+        // loss is the pairs' mean and the token metrics read the chosen window.
+        std::optional<PreferenceStepResult> pair_step;
         std::optional<float> own_loss;
         LossAggregationWeightValue loss_weight;
         float metrics_ms = 0.0f;
@@ -3332,7 +3373,23 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         try {
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
             const auto forward_start = std::chrono::steady_clock::now();
-            Tensor predictions = StepForward(step);
+            Tensor predictions;
+            if (preference_reference_) {
+                const auto reseed_chosen = [&] {
+                    SeedCurrentArrayFireRandomEngine(
+                        TrainingStepSeed(static_cast<std::uint64_t>(run_model_seed), epoch, batch_num));
+                };
+                pair_step = RunPreferenceBatch(*model_, *preference_reference_, *step.batch, preference_beta_,
+                                               static_cast<int>(step.ignore_index), true,
+                                               run_model_seed >= 0 ? std::function<void()>(reseed_chosen)
+                                                                   : std::function<void()>());
+                // The node's Weight, as a loss's own backward takes it.
+                if (const float weight = objective_->At(0).weight; weight != 1.0f)
+                    for (auto& [name, gradient] : pair_step->gradients) gradient = gradient * weight;
+                predictions = last_predictions_ = pair_step->chosen_logits;
+            } else {
+                predictions = StepForward(step);
+            }
             TrainingProfileStageFence();
             const auto forward_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
@@ -3346,7 +3403,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             const auto loss_start = std::chrono::steady_clock::now();
             // Every loss's prediction (the model's heads) and loss on the device.
             const std::vector<Tensor> heads = objective_->Predictions(*model_, std::move(predictions));
-            const std::vector<Tensor> batch_losses = pass.Forward(heads, step);
+            const std::vector<Tensor> batch_losses =
+                pair_step ? std::vector<Tensor>{pair_step->loss} : pass.Forward(heads, step);
             // The batch's own loss (the total): the range test reads every
             // batch's (the run is short); a plugin's OnBatchEnd gets it (the
             // plugin API's promise), read only while a plugin listens.
@@ -3365,7 +3423,14 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
             // The batch's loss and metric sums, and below the report interval's
             // reads: the batch's metric work (timing only).
-            loss_weight = pass.Add(batch_losses, heads, step, should_report);
+            if (pair_step) {
+                // A pair batch weighs its pairs (the loss is their mean).
+                loss_weight = LossAggregationWeightValue{static_cast<float>(pair_step->pairs), nullptr};
+                metrics.AddLoss(pair_step->loss, loss_weight);
+                metrics.Add(step, heads.front(), should_report);
+            } else {
+                loss_weight = pass.Add(batch_losses, heads, step, should_report);
+            }
             // A step of several losses goes to the optimizer as it is: their
             // gradient accumulation is refused at Compile (ruling Q7).
             if (pass.Count() > 1) loss_weight = LossAggregationWeightValue{};
@@ -3375,7 +3440,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
             const auto backward_start = std::chrono::steady_clock::now();
-            StepBackward(heads, step);
+            if (!pair_step) StepBackward(heads, step);
             TrainingProfileStageFence();
             const auto backward_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
@@ -3419,7 +3484,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         TrainingTraceCollector::Instance().RecordStageTiming(TrainingTraceStage::Metrics, metrics_ms);
 
         AccumulateGradientsAndMaybeStep(epoch, batch_num, total, current_loss, current_acc, loss_weight.host,
-                                        loss_weight.device, step.last, should_report);
+                                        loss_weight.device, step.last, should_report,
+                                        pair_step ? &pair_step->gradients : nullptr);
 
         UpdateMetrics([&](TrainingMetrics& m) {
             m.current_batch = batch_num;
@@ -3437,8 +3503,17 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (metrics.Sequences()) {
                 const auto snapshot = GetLiveMetrics();
                 // Entity F1 is a token-tagging metric; a language model has no entities.
-                const std::string entity_f1 =
+                std::string entity_f1 =
                     metrics.Tagging() ? fmt::format(" entity_f1={:.2f}%", metrics.EntityF1() * 100.0f) : std::string();
+                // A pair batch: this batch's mean margin and the share of its
+                // pairs the policy prefers the chosen answer in (log only).
+                if (pair_step) {
+                    const ScopedArrayFireHostSyncAttribution margin_attribution(
+                        ArrayFireHostSyncCategory::MetricScalarReadback, "TrainingExecutor::PreferenceMargins");
+                    const PreferenceMarginSummary pairs = SummarizePreferenceMargins(pair_step->margins);
+                    entity_f1 += fmt::format(" margin={:.4f} reward_acc={:.2f}%", pairs.mean_margin,
+                                             pairs.reward_accuracy * 100.0f);
+                }
                 spdlog::info("Epoch {} [{}/{}] seq_loss={:.4f} token_acc={:.2f}%{} ({:.1f}s, {:.1f} batches/s) lr={:.3g}{}",
                              epoch, batch_num, total_batches, current_loss, current_acc * 100.0f, entity_f1,
                              elapsed_s, rate,
@@ -3547,7 +3622,18 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
         // (TOFIX242 2.3e). Its error named once with the batch (TOFIX251
         // 251.13), after the epoch whose model it evaluates.
         try {
-            last_predictions_ = EvaluateStep(*model_, config_, step, pass);
+            if (preference_reference_) {
+                // A pair batch's loss is the DPO loss over its pairs (no
+                // gradients); its token metrics read the chosen window.
+                PreferenceStepResult pairs = RunPreferenceBatch(*model_, *preference_reference_, *step.batch,
+                                                                preference_beta_, static_cast<int>(step.ignore_index),
+                                                                false);
+                metrics.AddLoss(pairs.loss, LossAggregationWeightValue{static_cast<float>(pairs.pairs), nullptr});
+                metrics.Add(step, pairs.chosen_logits, true);
+                last_predictions_ = std::move(pairs.chosen_logits);
+            } else {
+                last_predictions_ = EvaluateStep(*model_, config_, step, pass);
+            }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +
                                    std::to_string(GetLiveMetrics().current_epoch),

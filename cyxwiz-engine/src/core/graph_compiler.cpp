@@ -3432,8 +3432,8 @@ void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConf
 }
 
 // What a graph with several losses cannot train (TOFIX251 251.15), each by
-// name: an extension loss (no weight) or a metric-learning loss beside
-// another; two losses on one prediction; a loss that does not reach the
+// name: an extension loss (no weight), a metric-learning loss or a Preference
+// Loss beside another; two losses on one prediction; a loss that does not reach the
 // optimizer; gradient accumulation (ruling Q7); token batches; losses on the
 // labels that would read them two ways, or at two widths. A
 // last op a loss applies itself is not left out of a model with several
@@ -3456,6 +3456,10 @@ void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vec
             AddIssue(config, IssueLevel::Error,
                      quoted(loss->name) + " trains on stacked pairs or triplets: it trains alone", loss->id,
                      loss->name, errors::Compiler::UnsupportedTrainingNode);
+        } else if (loss->type == gui::NodeType::PreferencePairLoss) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " trains on pairs of a chosen and a rejected answer: it trains alone",
+                     loss->id, loss->name, errors::Compiler::UnsupportedTrainingNode);
         }
     }
 

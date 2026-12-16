@@ -11,11 +11,20 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace cyxwiz::logs {
+
+class ProblemBadge {
+public:
+    uint32_t Update(uint64_t accepted, bool visible);
+
+private:
+    std::optional<uint64_t> seen_;
+};
 
 // ---- Severity ---------------------------------------------------------------
 

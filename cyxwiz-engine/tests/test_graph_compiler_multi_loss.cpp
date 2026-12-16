@@ -425,6 +425,10 @@ void CheckMetricLearningLoss() {
     const auto config = CompileTable(TwoHeads(T::TripletLoss));
     Check(ErrorNode(config, "'Loss B' trains on stacked pairs or triplets: it trains alone") == "Loss B",
           "refused: " + ErrorsOf(config));
+    const auto preference = CompileTable(TwoHeads(T::PreferencePairLoss));
+    Check(ErrorNode(preference, "'Loss B' trains on pairs of a chosen and a rejected answer: it trains alone") ==
+              "Loss B",
+          "a Preference Loss beside another is refused: " + ErrorsOf(preference));
 }
 
 // (8) A loss that does not reach the optimizer, and one the Data Input does

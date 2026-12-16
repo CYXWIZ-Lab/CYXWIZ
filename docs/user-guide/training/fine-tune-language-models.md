@@ -1,6 +1,6 @@
 ---
 title: Fine-tune a language model
-description: Fine-tune a trained language model on prompt and answer examples with graphs only, training on the answer tokens and starting from earlier weights.
+description: Fine-tune a trained language model on prompt and answer examples, or on preference pairs, with graphs only, starting from earlier weights.
 type: how-to
 area: training
 audience: user
@@ -182,6 +182,53 @@ Dashboard's Generations tab after each pass. See
 - At the start of training the log shows the warm-start line, and the first
   loss is far below ln(vocabulary size), where an untrained model starts.
 - Validation loss and accuracy are measured on answer tokens only.
+
+## Preference tuning (DPO)
+
+After supervised fine-tuning you can tune the model on preference pairs: for
+each prompt, an answer you prefer (chosen) and one you do not (rejected). The
+model learns to favour the chosen answer over the rejected one, measured
+against a frozen copy of where it started (the reference model).
+
+1. In the **Text Tokenizer** of Step 3, keep the **Response column** for the
+   chosen answer and set the **Rejected column** (`rejected_text_col`) to the
+   rejected answer. Each row becomes one pair: two windows with the same
+   prompt, kept together in one row so no shuffle or split can part them.
+2. In the training graph, replace the CrossEntropy loss with **Preference
+   Loss (DPO)**. Keep `ignore_index` at `-100`.
+3. Optional: set **beta** (default `0.1`). A larger beta keeps the model
+   closer to the reference; a smaller one lets it move further.
+4. Choose the reference model. Leave **Reference checkpoint** empty to use
+   the weights the run starts from (the Data Loader's **Start from**), or set
+   it to a checkpoint folder, usually the supervised fine-tuning run's best.
+   A resumed run needs the Reference checkpoint set.
+5. Set a small learning rate (preference tuning usually runs below the
+   supervised fine-tuning rate) and start training.
+
+For each pair the margin is how much more the model favours the chosen
+answer over the rejected one than the reference does, with each answer's
+log-probability summed over its tokens. The loss is the mean of
+-log sigmoid(beta x margin) over the batch's pairs:
+
+- At the first batch the model is the reference, so every margin is 0 and
+  the loss is ln 2 (0.693). The loss falls below it as the model learns.
+- The log line of a reported batch adds `margin=` (the batch's mean margin)
+  and `reward_acc=` (the share of its pairs with a margin above 0).
+- Validation reports the same loss; token accuracy is measured on the
+  chosen answers.
+
+Each batch runs the model forward three times (the chosen window, the
+rejected window, then the chosen window again for its gradient) and the
+reference model twice, so a step takes about three times as long as
+supervised fine-tuning, and the reference doubles the memory the weights
+take. The reference is never trained and never saved in checkpoints.
+
+The run stops at start when it does not train on token windows, or when it
+has neither a Reference checkpoint nor a **Start from** weight source:
+*Preference tuning needs a reference model: set the loss's Reference
+checkpoint or the Data Loader's Initialize from checkpoint*. Windows built
+without a Rejected column stop the run at its first batch: *Preference Loss
+(DPO) needs token-window pairs: set the Tokenizer's Rejected column*.
 
 ## Train at a longer context
 

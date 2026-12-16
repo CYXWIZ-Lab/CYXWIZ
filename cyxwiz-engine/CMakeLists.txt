@@ -969,6 +969,7 @@ set(ENGINE_HEADERS
     src/core/synthetic_batch.h
     src/core/training_executor.h
     src/core/training_pass.h
+    src/core/preference_step.h
     src/core/training_manager.h
     src/core/test_executor.h
     src/core/node_executors/pipeline_operator.h
@@ -5746,6 +5747,11 @@ add_executable(test_checkpoint_tokenizer
 configure_training_executor_harness(test_checkpoint_tokenizer)
 add_test(NAME CheckpointTokenizer COMMAND test_checkpoint_tokenizer)
 
+# ===== Test: Preference tuning step (DPO, next to test_sequence_logprob's math) =====
+add_executable(test_preference_step tests/test_preference_step.cpp)
+configure_training_executor_harness(test_preference_step)
+add_test(NAME PreferenceStep COMMAND test_preference_step)
+
 add_executable(test_training_executor_arrow_parquet
     tests/test_training_executor_arrow_parquet.cpp
 )
@@ -9619,6 +9625,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job
+    test_masked_regression_training
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last

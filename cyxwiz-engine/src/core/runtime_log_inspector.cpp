@@ -111,17 +111,10 @@ RuntimeLogInspectorResult QueryRuntimeLogInspector(
     query_request.filter = filter ? &*filter : nullptr;
     query_request.after_sequence = request.after_sequence;
     query_request.through_sequence = request.through_sequence;
-    query_request.limit = store.GetStats().capacity;
+    query_request.limit = std::max<size_t>(1, request.display_limit);
+    query_request.keep_newest = true;
     query_request.collect_facets = true;
     result.query = RuntimeLogQueryService(store).Query(query_request);
-
-    const size_t display_limit = std::max<size_t>(1, request.display_limit);
-    if (result.query.events.size() > display_limit) {
-        const size_t omitted = result.query.events.size() - display_limit;
-        result.query.events.erase(result.query.events.begin(),
-                                  result.query.events.begin() + omitted);
-        result.query.truncated = true;
-    }
     return result;
 }
 

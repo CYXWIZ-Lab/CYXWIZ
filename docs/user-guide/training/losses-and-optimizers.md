@@ -125,7 +125,7 @@ optimizer's **Loss** input, which takes any number of links.
 - A loss that becomes NaN or infinite stops the run, and the message names
   that loss.
 - Compile refuses, naming the losses: gradient accumulation above 1, an
-  extension loss beside another loss, a metric-learning loss beside another,
+  extension loss beside another loss, a metric-learning loss or a **Preference Loss** beside another,
   token tagging and language models, two losses on one prediction, and two
   losses that read the labels in different ways.
 - The PyTorch code export writes every loss: a criterion for each, named

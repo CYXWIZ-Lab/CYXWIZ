@@ -237,9 +237,10 @@ void Console::AppendScriptOutput(const std::string &source,
 }
 
 void Console::Render() {
-  UpdateLogsProblemBadge();
-  if (!show_window_)
+  if (!show_window_) {
+    UpdateLogsProblemBadge(false);
     return;
+  }
 
   ::gui::NextWindowMayLeave("Console");
   const bool expanded = ImGui::Begin("Console", &show_window_);
@@ -254,6 +255,7 @@ void Console::Render() {
     RenderActiveSession(request_focus);
     scroll_to_bottom_.store(false, std::memory_order_relaxed);
   }
+  UpdateLogsProblemBadge(expanded);
   ImGui::End();
 }
 

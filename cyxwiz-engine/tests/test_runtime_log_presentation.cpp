@@ -52,6 +52,17 @@ cyxwiz::RuntimeLogEvent ExportFailure() {
     return e;
 }
 
+void TestProblemBadge() {
+    cyxwiz::logs::ProblemBadge badge;
+    Check(badge.Update(0, false) == 0, "empty baseline");
+    Check(badge.Update(1, false) == 1, "first error after empty startup");
+    Check(badge.Update(1, false) == 1, "polling twice must not duplicate an error");
+    Check(badge.Update(4, false) == 4, "errors accumulate while hidden");
+    Check(badge.Update(4, true) == 0, "showing Logs acknowledges earlier errors");
+    Check(badge.Update(5, false) == 1, "one more error since last visible");
+    Check(badge.Update(UINT64_MAX, false) == UINT32_MAX, "badge saturates");
+}
+
 void TestFormatting() {
     using namespace cyxwiz::logs;
     Check(FormatCount(0) == "0", "zero");
@@ -277,6 +288,7 @@ void TestShownSource() {
 }
 
 int main() {
+    TestProblemBadge();
     TestFormatting();
     TestLevelsAndDevice();
     TestMessages();
