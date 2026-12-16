@@ -1,4 +1,5 @@
 #include "engine_plugin_context.h"
+#include "plugin_programs.h"
 #include "security/permission_store.h"
 #include "../core/extension_node_registry.h"
 #include "registries/plugin_panel_registry.h"
@@ -125,6 +126,33 @@ void EnginePluginContext::SetSetting(const std::string& key, const std::string& 
     }
     std::lock_guard lock(settings_mutex_);
     session_settings_[key] = value;
+}
+
+IProgramService* EnginePluginContext::GetPrograms() {
+    // Asked every frame by a plugin that shows a program's state: no log here.
+    const auto requested = plugin_ ? plugin_->GetRequiredPermissions() : PluginPermissionFlags{0};
+    const auto granted =
+        security::PermissionStore::Instance().GetGrantedPermissions(plugin_id_, plugin_version_, requested);
+    return HasPermission(granted, PluginPermission::SystemCommands) ? &programs_ : nullptr;
+}
+
+PluginProgramStatus EnginePluginContext::Programs::Status(const std::string& program) {
+    return PluginPrograms::Instance().Status(plugin_id_, program);
+}
+bool EnginePluginContext::Programs::Start(const PluginProgramStart& start, std::string& error) {
+    return PluginPrograms::Instance().Start(plugin_id_, start, error);
+}
+bool EnginePluginContext::Programs::Show(const std::string& program) {
+    return PluginPrograms::Instance().Show(plugin_id_, program);
+}
+void EnginePluginContext::Programs::Stop(const std::string& program) {
+    PluginPrograms::Instance().Stop(plugin_id_, program);
+}
+std::filesystem::path EnginePluginContext::Programs::ProgramDir(const std::string& program) const {
+    return PluginPrograms::Instance().ProgramDir(plugin_id_, program);
+}
+std::filesystem::path EnginePluginContext::Programs::DataDir(const std::string& program) const {
+    return PluginPrograms::Instance().DataDir(plugin_id_, program);
 }
 
 void EnginePluginContext::KeepFullFrameRate() {

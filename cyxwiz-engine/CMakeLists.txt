@@ -107,6 +107,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
+    plugin/interfaces/i_program_service.h
     plugin/interfaces/i_tensor_node_provider.h
     plugin/interfaces/i_training_hook.h
     core/extension_node_contract.h
@@ -145,6 +146,7 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp
+    src/plugin/plugin_programs.cpp
     src/core/child_process.cpp
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
@@ -1525,6 +1527,19 @@ set_target_properties(test_child_process PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_child_process COMMAND test_child_process)
+
+# ===== Test: programs a plugin brings =====
+add_executable(plugin_program_child tests/plugin_program_child.cpp)
+set_target_properties(plugin_program_child PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/program_child")
+add_executable(test_plugin_programs tests/test_plugin_programs.cpp)
+target_link_libraries(test_plugin_programs PRIVATE cyxwiz-plugin-host)
+target_compile_definitions(test_plugin_programs PRIVATE PROGRAM_CHILD="$<TARGET_FILE:plugin_program_child>")
+add_dependencies(test_plugin_programs plugin_program_child)
+set_target_properties(test_plugin_programs PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_plugin_programs COMMAND test_plugin_programs)
 
 # ===== Test: Sandbox Timeout =====
 # Starts its own interpreter on the Python the build uses.

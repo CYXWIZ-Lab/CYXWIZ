@@ -15,6 +15,7 @@ class IDataProvider;
 class ITrainingHook;
 class IAnalyticsProvider;
 class PluginUi;
+class IProgramService;
 
 struct AssistantContextSnapshot {
     std::string engine_version;
@@ -102,6 +103,13 @@ public:
     // numbers and switches as text ("1.5", "on") and read them back.
     virtual std::string GetSetting(const std::string& key, const std::string& fallback = {}) const = 0;
     virtual void SetSetting(const std::string& key, const std::string& value) = 0;
+
+    // === Programs (plugin API 1.8) ===
+    // Starts the programs plugin.json lists (interfaces/i_program_service.h).
+    // Null when the plugin does not declare the SystemCommands permission or
+    // the user has not allowed it: ask again each time, the user can change
+    // the answer. Declare api_version 1.8.0 or newer in plugin.json to call it.
+    virtual IProgramService* GetPrograms() = 0;
 
 protected:
     PluginContext() = default;

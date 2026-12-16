@@ -35,7 +35,9 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // the kinds of term its tasks are made of (ITaskProvider,
 // PluginEnvironmentInfo::task_setting) (TOFIX257). Plugins
 // built before 1.7 are refused (kFingerprintOldestApiMinor) and are rebuilt.
-constexpr uint16_t PLUGIN_API_VERSION_MINOR = 7;
+// 1.8: a plugin brings programs of its own and starts them (plugin.json
+// "programs", PluginContext::GetPrograms) (TOFIX264).
+constexpr uint16_t PLUGIN_API_VERSION_MINOR = 8;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;
 static_assert(kFingerprintApiMajor == PLUGIN_API_VERSION_MAJOR && kFingerprintApiMinor == PLUGIN_API_VERSION_MINOR,
               "plugin_fingerprint.h must carry the plugin API version");

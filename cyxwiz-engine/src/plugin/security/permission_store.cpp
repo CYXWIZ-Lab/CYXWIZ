@@ -187,7 +187,7 @@ const char* PermissionStore::PermissionDisplayName(PluginPermission perm) {
     switch (perm) {
         case PluginPermission::FileSystem:      return "File System";
         case PluginPermission::Network:         return "Network Access";
-        case PluginPermission::SystemCommands:  return "System Commands";
+        case PluginPermission::SystemCommands:  return "Start Programs";
         case PluginPermission::Python:          return "Python Execution";
         case PluginPermission::GPU:             return "GPU Compute";
         case PluginPermission::DataRegistry:    return "Dataset Access";
@@ -204,7 +204,7 @@ const char* PermissionStore::PermissionDescription(PluginPermission perm) {
         case PluginPermission::Network:
             return "Make network connections to remote servers";
         case PluginPermission::SystemCommands:
-            return "Execute system commands and processes";
+            return "Start other programs on your computer, such as the ones it brings";
         case PluginPermission::Python:
             return "Run arbitrary Python code in the embedded interpreter";
         case PluginPermission::GPU:

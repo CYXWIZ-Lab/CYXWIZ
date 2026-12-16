@@ -677,7 +677,8 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     }
 
     // 1. Parse manifest
-    if (!ParseManifest(plugin_dir, loaded->manifest, error_out)) {
+    if (!ParseManifest(plugin_dir, loaded->manifest, error_out) ||
+        !ReadPluginPrograms(plugin_dir, loaded->programs, error_out)) {
         loaded->state = PluginState::Failed;
         loaded->error_message = error_out;
         return nullptr;

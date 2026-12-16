@@ -3,6 +3,7 @@
 // The Engine's PluginContext (TOFIX125 P5 step 5.2): one per loaded plugin,
 // owned by the PluginManager. Plugins see only the PluginContext interface.
 
+#include "interfaces/i_program_service.h"
 #include "plugin_context.h"
 
 #include <atomic>
@@ -20,7 +21,7 @@ public:
     EnginePluginContext(const std::string& plugin_id, std::string plugin_version, PluginVersion plugin_api,
                         IPlugin* plugin, std::filesystem::path plugin_dir = {})
         : plugin_id_(plugin_id), plugin_version_(std::move(plugin_version)), plugin_api_(plugin_api),
-          plugin_(plugin), plugin_dir_(std::move(plugin_dir)) {}
+          plugin_(plugin), plugin_dir_(std::move(plugin_dir)), programs_(plugin_id_) {}
 
     const std::string& GetPluginId() const override { return plugin_id_; }
     const std::filesystem::path& GetPluginDir() const override { return plugin_dir_; }
@@ -55,6 +56,7 @@ public:
     std::filesystem::path GetProjectDir() const override;
     std::string GetSetting(const std::string& key, const std::string& fallback = {}) const override;
     void SetSetting(const std::string& key, const std::string& value) override;
+    IProgramService* GetPrograms() override;
     // Engine side: where the project folder and the saved settings come from.
     // Hosts that set nothing (tools, tests) have no project and keep settings
     // in memory for the session. Set before plugins load.
@@ -76,12 +78,27 @@ public:
     bool CheckDataInterfaces(const char* interface_name) const;
 
 private:
+    // The plugin's view of PluginPrograms: every call is made in its name.
+    class Programs final : public IProgramService {
+    public:
+        explicit Programs(const std::string& plugin_id) : plugin_id_(plugin_id) {}
+        PluginProgramStatus Status(const std::string& program) override;
+        bool Start(const PluginProgramStart& start, std::string& error) override;
+        bool Show(const std::string& program) override;
+        void Stop(const std::string& program) override;
+        std::filesystem::path ProgramDir(const std::string& program) const override;
+        std::filesystem::path DataDir(const std::string& program) const override;
+
+    private:
+        std::string plugin_id_;
+    };
 
     std::string plugin_id_;
     std::string plugin_version_;
     PluginVersion plugin_api_;
     IPlugin* plugin_;  // Non-owning
     std::filesystem::path plugin_dir_;
+    Programs programs_;
     AssistantContextSnapshot assistant_context_;
     mutable std::mutex assistant_context_mutex_;
     static inline PluginUi* ui_ = nullptr;
