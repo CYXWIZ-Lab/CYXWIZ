@@ -1270,7 +1270,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "The dialog owns source discovery, parsing options, schema inspection, "
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
-        "(recordings with the text spoken in them, checked row by row; no graph trains on it yet).",
+        "(recordings with the text spoken in them, checked row by row; no graph trains on it yet). "
+        "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations; "
+        "switching the node to another kind removes them and their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},

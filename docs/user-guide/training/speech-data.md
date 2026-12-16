@@ -150,6 +150,27 @@ commas.
 **First rows** shows the file's first rows; after Apply, each recording's
 length, or why it is left out. The **Preview** tab shows more of them.
 
+## The node's pins
+
+A paired speech Data Input has four pins after **Dataset**, in this order;
+hover a pin for what it carries:
+
+| Pin | Carries |
+| --- | --- |
+| **text** | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
+| **speaker** | The speaker's number in the Train rows' map |
+| **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
+| **durations** | Mel frames per character, from the durations column |
+
+The four pins are there whatever the column settings: a setting never
+removes a pin, so it never removes a link. **Dataset** still goes to the
+Data Split, and the Data Loader still gives the batch size, epochs and
+shuffling. Switching the node to another kind of data removes the four pins
+and their links. Each removed link is named under the data strip and in the
+log ("Removed the link 'Speech' text -> 'Embed' Input (link #12): 'Speech'
+no longer gives paired speech"), and **Undo** (Ctrl+Z) puts back the setting,
+the pins and the links. A graph cannot train from these pins yet.
+
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.

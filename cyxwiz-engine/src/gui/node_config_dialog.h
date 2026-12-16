@@ -641,6 +641,11 @@ private:
     bool apply_in_progress_ = false;
     bool apply_success_ = false;
     std::string apply_status_message_;
+    // The links the last Apply removed with the node's paired speech pins,
+    // one line each, shown under the strip.
+    std::vector<std::string> removed_links_;
+    // Apply's work on the node and its load; Apply wraps it with the pins.
+    void ApplyToNode();
     std::chrono::steady_clock::time_point apply_started_at_{};
     float last_load_elapsed_ms_ = -1.0f;
     int64_t loaded_rows_ = 0;

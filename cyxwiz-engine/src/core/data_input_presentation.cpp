@@ -77,6 +77,7 @@ std::string Holding(const StripInput& in) {
 
 Strip BuildStrip(const StripInput& in) {
     Strip s;
+    s.removed_links = in.removed_links;
     s.title = in.source.empty() ? "No file or folder chosen"
                                 : std::filesystem::path(in.source).filename().string();
     if (s.title.empty()) s.title = in.source;  // a path ending in a separator

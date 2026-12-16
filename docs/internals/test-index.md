@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 466 | 326 |
+| Engine tests | 467 | 327 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -401,6 +401,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_convert_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_data_convert_task` | Checks `core/data_convert_task.h` *(no description in the source yet)* | no |
 | `test_data_explore` | Data Studio Explore queries: incomplete rows, missing patterns, missing rows, outliers by three rules, correlation matrix. | yes |
+| `test_data_input_field_pins` | A paired speech Data Input's field pins. | yes |
 | `test_data_input_presentation` | The Data Input dialog's data strip, on the sentiment project's real numbers. | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |

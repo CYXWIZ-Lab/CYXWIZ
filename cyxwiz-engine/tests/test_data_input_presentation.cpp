@@ -166,8 +166,23 @@ void CheckCloudSource() {
     Check(s.note.find("without a copy here") != std::string::npos, "cloud note: " + s.note);
 }
 
+// The links an Apply removed with the node's paired speech pins are shown in
+// every state, in order, under the note.
+void CheckRemovedLinks() {
+    const std::vector<std::string> removed = {
+        "Removed the link 'Speech' text -> 'Embed' Input 1 (link #12): 'Speech' no longer gives paired speech",
+        "Removed the link 'Speech' speaker -> 'Speaker' Input 1 (link #13): 'Speech' no longer gives paired speech"};
+    StripInput in = SentimentCsv();
+    in.removed_links = removed;
+    Check(BuildStrip(in).removed_links == removed, "not loaded: the removed links, in order");
+    in.loading = true;
+    Check(BuildStrip(in).removed_links == removed, "loading: the removed links stay shown");
+    Check(BuildStrip(SentimentCsv()).removed_links.empty(), "no Apply removed a link: no line");
+}
+
 int main() {
     CheckFormatting();
+    CheckRemovedLinks();
     CheckNotLoaded();
     CheckLoadingAndFailed();
     CheckLoaded();

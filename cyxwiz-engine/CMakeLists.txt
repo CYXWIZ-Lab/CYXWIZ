@@ -9219,6 +9219,11 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
+# ===== Test: a paired speech Data Input's field pins, on load and when its category changes; removed links named (TOFIX251 251.13) =====
+add_executable(test_data_input_field_pins tests/test_data_input_field_pins.cpp)
+target_link_libraries(test_data_input_field_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_input_field_pins COMMAND test_data_input_field_pins)
+
 # ===== Test: the compiler reports extension nodes, never skips them (TOFIX125) =====
 add_executable(test_extension_graph_compile tests/test_extension_graph_compile.cpp)
 target_link_libraries(test_extension_graph_compile PRIVATE cyxwiz-training-core)
