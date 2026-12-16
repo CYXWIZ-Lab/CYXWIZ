@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -34,9 +35,28 @@ struct DataPreviewViewState {
 int64_t RenderDataPreviewControls(DataPreviewViewState& state, int64_t total_rows);
 void RenderDataPreviewCellDetails(DataPreviewViewState& state);
 
+// Borrow names only for the duration of a draw call. Data Input already
+// owns plain headers, while HDF5 keeps full schema descriptors.
+class DataPreviewColumnNames {
+public:
+    DataPreviewColumnNames(const std::vector<std::string>& names) : names_(names) {}
+    DataPreviewColumnNames(const std::vector<cyxwiz::DataPreviewColumn>& schema) : schema_(schema) {}
+
+    std::size_t size() const { return names_.empty() ? schema_.size() : names_.size(); }
+    bool empty() const { return size() == 0; }
+    std::span<const cyxwiz::DataPreviewColumn> schema() const { return schema_; }
+    const std::string& operator[](std::size_t i) const {
+        return names_.empty() ? schema_[i].name : names_[i];
+    }
+
+private:
+    std::span<const std::string> names_;
+    std::span<const cyxwiz::DataPreviewColumn> schema_;
+};
+
 DataPreviewTableRenderResult RenderDataPreviewTable(
     const char* table_id,
-    const std::vector<cyxwiz::DataPreviewColumn>& columns,
+    DataPreviewColumnNames columns,
     int64_t first_row,
     int64_t row_count,
     const DataPreviewRowLookup& lookup,
