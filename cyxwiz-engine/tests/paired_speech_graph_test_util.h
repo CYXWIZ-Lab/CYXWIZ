@@ -56,10 +56,12 @@ struct Graph {
 
 // The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
 // order) -> Data Loader (batches of 4, 2 epochs), its Data and Labels
-// unwired; a Cross Entropy and Adam. `speech_params` and `split_params` add to
-// or replace the nodes' parameters.
+// unwired; a loss named "Loss" (Cross Entropy unless `loss_type` says) and
+// Adam. `speech_params` and `split_params` add to or replace the nodes'
+// parameters.
 inline Graph PairedBase(const Params& speech_params = {}, const std::string& dataset = "speech",
-                        const Params& split_params = {}, const Params& loader_params = {}) {
+                        const Params& split_params = {}, const Params& loader_params = {},
+                        T loss_type = T::CrossEntropyLoss) {
     Graph g;
     Params params = {{"file_category", "paired_speech"}, {"dataset_name", dataset},
                      {"data_loaded", "true"},            {"configured", "true"}};
@@ -74,7 +76,7 @@ inline Graph PairedBase(const Params& speech_params = {}, const std::string& dat
     g.loader = g.Add(T::DataLoader, "Loader", loader);
     g.Link(g.speech, g.split);
     g.Link(g.split, g.loader);
-    g.loss = g.Add(T::CrossEntropyLoss, "Loss");
+    g.loss = g.Add(loss_type, "Loss");
     const int adam = g.Add(T::Adam, "Adam");
     g.Link(g.loss, adam);
     return g;

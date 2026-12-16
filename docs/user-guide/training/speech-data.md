@@ -202,7 +202,11 @@ Compile refuses, each by name:
 | --- | --- |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
 | The **durations** pin wired in Align mode | Choose **From a column**, or unwire the pin |
-| A padded part (text, audio, durations) as the loss's target | Use the speaker as the target: the loss would average over the padding too |
+| The audio or durations as the target of a loss other than MSE, L1, Smooth L1 or Huber Loss (an extension loss too) | Use one of those four: they read each row's length and average over its real frames or tokens only; other losses would read the padding too |
+| The text as the loss's target | Use another part: the text's token ids are classes, and a class loss that reads each row's length is not in this version |
+| A prediction with other values a step than its padded target ("'Mel out' gives 80 values a step, and the audio target has 40 bins") | Give the prediction the target's values a step (one more axis of size 1 is accepted) |
+| Reduction none on a padded target | Choose mean or sum: training needs one number |
+| **Targets** log(1 + target) on a target other than the durations | Set **Targets** to as they are |
 | One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
 | The Data Loader's **Data** or **Labels** wired | Unwire them: the set leaves by the pins |
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |

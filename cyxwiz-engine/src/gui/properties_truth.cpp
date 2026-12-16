@@ -7,6 +7,7 @@
 #include "../core/transformer_configuration_policy.h"
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
+#include "../core/loss_node_types.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
 
@@ -1189,6 +1190,22 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
         reduction.message = "Loss reduction must be one of mean, sum, none.";
     }
     report.properties.push_back(std::move(reduction));
+
+    // What a regression loss compares with (TOFIX251 251.14, ruling Q4).
+    if (cyxwiz::LossReadsTargetLengths(node.type)) {
+        auto targets = ResolveStringProperty(node, "Targets", cyxwiz::kLossTargetsParameter, "as_is",
+                                             TruthOwner::Runtime, true, false, false);
+        if (targets.effective_value == cyxwiz::kLossTargetsLog1p) {
+            targets.message =
+                "log(1 + target), taken on the device as each batch is read: for a paired speech set's durations "
+                "only, and Compile refuses any other target. MAE and RMSE are then in log units.";
+        } else if (targets.effective_value != "as_is") {
+            targets.statuses.clear();
+            AddStatus(targets, TruthStatus::Unsupported);
+            targets.message = "Targets must be as_is (as they are) or log1p (log(1 + target)).";
+        }
+        report.properties.push_back(std::move(targets));
+    }
 
     if (node.type == NodeType::CrossEntropyLoss) {
         auto label_smoothing = ResolveFloatProperty(

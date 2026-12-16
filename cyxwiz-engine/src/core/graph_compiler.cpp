@@ -85,6 +85,35 @@ std::string ShapeListText(const std::vector<size_t>& shape) {
     }
     return out;
 }
+
+// A padded target against what the loss's prediction gives (TOFIX251
+// 251.14). Their steps vary per batch, so the loss checks those at run time;
+// here the values of a step must be the target's, in its layout, or the
+// prediction has exactly one more axis of size 1 (a Dense 1 head on the
+// durations, ruling Q5). "" when they meet.
+std::string PaddedTargetShapeRefusal(const std::string& head, std::vector<size_t> prediction, const std::string& part,
+                                     const std::vector<size_t>& target) {
+    if (prediction.empty() || target.empty()) return {};
+    if (prediction.size() == target.size() + 1 && prediction.back() == 1) prediction.pop_back();
+    const std::vector<size_t> predicted_step(prediction.begin() + 1, prediction.end());
+    const std::vector<size_t> target_step(target.begin() + 1, target.end());
+    if (predicted_step == target_step) return {};
+    const auto values = [](const std::vector<size_t>& step) {
+        size_t count = 1;
+        for (const size_t size : step) count *= size;
+        return count;
+    };
+    const size_t given = values(predicted_step);
+    const size_t wanted = values(target_step);
+    if (given != wanted) {
+        const std::string unit = part == "audio" ? (wanted == 1 ? " bin" : " bins")
+                                                 : (wanted == 1 ? " value a step" : " values a step");
+        return "'" + head + "' gives " + std::to_string(given) + (given == 1 ? " value" : " values") +
+               " a step, and the " + part + " target has " + std::to_string(wanted) + unit;
+    }
+    return "'" + head + "' gives each step as [" + ShapeListText(predicted_step) + "], and the " + part +
+           " target as [" + ShapeListText(target_step) + "]: the loss compares them value by value";
+}
 }  // namespace
 
 cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config) {
@@ -6274,6 +6303,32 @@ TrainingConfiguration GraphCompiler::Compile(
             }
         }
     }
+    // A padded target into a loss that reads each row's length (TOFIX251
+    // 251.14): the prediction gives the target's values a step.
+    const CompiledFieldPin* padded_target = config.TargetField();
+    if (branched && loss_node && padded_target && padded_target->lengths_padded &&
+        LossReadsTargetLengths(loss_node->type)) {
+        const std::vector<size_t>* predicted = nullptr;
+        const std::vector<size_t>* wanted = nullptr;
+        const gui::MLNode* head = nullptr;
+        for (const auto& edge : config.graph_plan.edges) {
+            if (edge.to_node_id != config.graph_plan.loss_node_id) continue;
+            const auto found = pin_shapes.find(edge.from_pin_id);
+            if (found == pin_shapes.end()) continue;
+            if (edge.to_pin_id == config.graph_plan.prediction_pin_id) {
+                predicted = &found->second;
+                head = FindNodeById(edge.from_node_id, nodes);
+            } else if (edge.to_pin_id == config.graph_plan.label_target_pin_id) {
+                wanted = &found->second;
+            }
+        }
+        if (predicted && wanted && head) {
+            if (std::string refusal = PaddedTargetShapeRefusal(head->name, *predicted, padded_target->name, *wanted);
+                !refusal.empty())
+                AddIssue(config, IssueLevel::Error, std::move(refusal), loss_node->id, loss_node->name,
+                         errors::Compiler::LabelOutputShapeMismatch);
+        }
+    }
 
     if (config.is_time_series && config.output_size > 0 &&
         config.output_size != config.time_series_target_width) {
@@ -6358,6 +6413,28 @@ TrainingConfiguration GraphCompiler::Compile(
                         JoinNames(class_weight_params) + ".",
                     loss_node->id,
                     loss_node->name);
+            }
+        }
+        // Targets log(1 + target) (TOFIX251 251.14, ruling Q4): the durations
+        // only, which inference inverts. The audio after Normalize has values
+        // below -1, where it is not a number; a table's labels would need the
+        // inverse in Run Test and in inference.
+        if (const auto targets = loss_node->parameters.find(kLossTargetsParameter);
+            LossReadsTargetLengths(loss_node->type) && targets != loss_node->parameters.end() &&
+            !targets->second.empty() && targets->second != "as_is") {
+            const CompiledFieldPin* part = config.TargetField();
+            if (targets->second != kLossTargetsLog1p) {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + loss_node->name + "' has Targets '" + targets->second +
+                             "': choose as_is (as they are) or log1p (log(1 + target))",
+                         loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
+            } else if (!part || part->name != "durations") {
+                AddIssue(config, IssueLevel::Error,
+                         "'" + loss_node->name + "' takes log(1 + target) of a paired speech set's durations only, "
+                         "and its target is " +
+                             (part ? "the " + part->name + " part" : std::string("the dataset's labels")) +
+                             ": set Targets to as they are",
+                         loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
             }
         }
         if (loss_node->type != gui::NodeType::BCEWithLogits) {
@@ -9534,14 +9611,32 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         config.fields.push_back(std::move(field));
     }
 
-    // Every loss reads each position of its target, the padding too (a loss
-    // that reads each row's length comes with TOFIX251 251.14).
+    // A padded target (TOFIX251 251.14): the audio and the durations train
+    // into a loss that reads each row's length (LossReadsTargetLengths: MSE,
+    // L1, Smooth L1 and Huber), which averages over the real steps only. Every
+    // other loss, extension losses too, reads each position of its targets,
+    // the padding too. The text holds token ids, classes: a class loss that
+    // reads each row's length is not in this version.
     if (const CompiledFieldPin* target = config.TargetField(); target && target->lengths_padded && loss_node) {
-        AddIssue(config, IssueLevel::Error,
-                 "The " + target->name + " target is padded after each row's " +
-                     (target->name == "audio" ? "frames" : "text") + ", and '" + loss_node->name +
-                     "' averages over the padding too: use a part without padding (the speaker) as the target",
-                 loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        const std::string after = target->name == "audio" ? "frames" : "text";
+        const auto reduction = loss_node->parameters.find("reduction");
+        if (!LossReadsTargetLengths(loss_node->type)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node->name + "' reads every position of its targets, and the " + target->name +
+                         " target is padded after each row's " + after +
+                         ". Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        } else if (target->name == "text") {
+            AddIssue(config, IssueLevel::Error,
+                     "The text target holds token ids, which are classes, and '" + loss_node->name +
+                         "' would learn them as numbers: a class loss that reads each row's length is not in this "
+                         "version",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        } else if (reduction != loss_node->parameters.end() && reduction->second == "none") {
+            AddIssue(config, IssueLevel::Error,
+                     "Reduction none gives a value per step; training needs one number: choose mean or sum",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
+        }
     }
 
     // The batch leaves by the pins: a Data Loader's Data or Labels would be
