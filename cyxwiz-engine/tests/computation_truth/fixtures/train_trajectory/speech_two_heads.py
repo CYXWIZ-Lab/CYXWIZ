@@ -185,7 +185,6 @@ class GeneratedModel(nn.Module):
         text_key_padding = torch.arange(text.size(1), device=text.device)[None, :] >= text_lengths.to(text.device)[:, None]  # True: a pad key, no attention
         x = text
         x = self.layer0(x)
-        v6 = x
         x = self.layer1(x, src_key_padding_mask=text_key_padding)
         v7 = x
         x = self.layer2(x)

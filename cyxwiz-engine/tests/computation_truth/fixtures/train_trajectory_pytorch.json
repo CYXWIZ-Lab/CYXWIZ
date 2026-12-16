@@ -41438,7 +41438,7 @@
   {
    "name": "speech_two_heads",
    "summary": "a paired speech Data Loader's named pins, two losses on one encoder: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); a per-token head (1 unit), MSE on the padded durations (1-5, log(1 + target)), the mean over the real tokens, weight 0.1; the mean over the real tokens -> Dense 3, Cross Entropy on the speaker, weight 1; Adam clip",
-   "export_sha256": "e47d2dc53c4d63acd27b26a990d66b88ebdca7d460816fa53743ca43bef3bea9",
+   "export_sha256": "4177631bd43727a3014c3c40c4d8e52541f0bbec77fcfd13f94c6993b0eee687",
    "task": "several_losses",
    "rows": 40,
    "batch_size": 8,
