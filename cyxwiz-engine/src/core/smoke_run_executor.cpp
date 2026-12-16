@@ -117,6 +117,16 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     };
     result.requested_samples = max_samples;
 
+    // A graph with several losses (TOFIX251 251.15) steps in training.
+    if (std::string refusal = OneLossFeatureRefusal(config, "Smoke Run"); !refusal.empty()) {
+        result.summary = std::move(refusal);
+        result.issues.push_back({
+            IssueLevel::Error, -1, "SmokeRun", result.summary,
+            errors::Runtime::UnsupportedNode
+        });
+        return result;
+    }
+
     if (config.preprocessing_domain != PreprocessingDomain::Text) {
         result.summary = "Smoke Run currently supports text graphs in this slice.";
         result.issues.push_back({

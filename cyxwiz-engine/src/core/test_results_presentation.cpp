@@ -141,6 +141,14 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
     }
     // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
     if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
+    // A graph with several losses (TOFIX251 251.15): the loss chip is their
+    // total; each loss with its weight, and what the single figures are.
+    for (const TestLossPart& part : m.loss_parts) {
+        char weight[32] = "";
+        if (part.weight != 1.0f) std::snprintf(weight, sizeof(weight), " x %g", static_cast<double>(part.weight));
+        v.facts.emplace_back("Loss '" + part.label + "'" + weight, Fixed(part.loss, 4));
+    }
+    if (!m.loss_parts_note.empty()) v.note = v.note.empty() ? m.loss_parts_note : m.loss_parts_note + " " + v.note;
     if (m.samples_per_second > 0.0f)
         v.chips.push_back({Count(static_cast<long long>(m.samples_per_second + 0.5f)) + " samples/s", Tone::Neutral});
 

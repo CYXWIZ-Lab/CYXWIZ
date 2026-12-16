@@ -24,6 +24,9 @@
 #include "../src/core/training_executor.h"
 #include "../src/core/training_pass.h"
 #include "../src/core/training_checkpoint.h"
+#include "../src/core/code_export.h"
+#include "../src/core/debug_executor.h"
+#include "../src/core/smoke_run_executor.h"
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/losses/regression.h>
 #include "../src/gui/node_import_guardrails.h"
@@ -1101,19 +1104,17 @@ void RunCase(const json& c) {
 // its weight and runs the trunk once with their sum. The losses, the total
 // and every gradient match fixtures/branch_graph_pytorch.json's
 // multi_head_cases; one head given alone is today's backward, bit for bit.
-void RunMultiHeadCase(const json& c) {
-    const std::string name = c.at("name").get<std::string>();
-    const json& tolerance = c.at("tolerance");
-    const auto units = [&](const char* layer) {
-        return std::to_string(c.at("layers").at(layer).at("bias").at("shape")[0].get<size_t>());
-    };
-    const auto input_shape = c.at("input").at("shape").get<std::vector<size_t>>();
+// Rows -> Trunk Dense -> ReLU -> Head A Dense -> MSE (weight 1) and -> Head
+// B Dense -> L1 (weight `weight_b`), both on the labels, into one SGD: the
+// graph with two losses (TOFIX251 251.15).
+Graph TwoHeadGraph(const std::string& dataset, size_t features, const std::string& trunk_units,
+                   const std::string& head_units, const std::string& weight_b) {
     gui::MLNode data;
     data.id = 1;
     data.type = gui::NodeType::DataInput;
     data.name = "Rows";
     data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
-    data.parameters = {{"dataset_name", "branch_rows"}, {"shape", "[" + std::to_string(input_shape[1]) + "]"}};
+    data.parameters = {{"dataset_name", dataset}, {"shape", "[" + std::to_string(features) + "]"}};
     const auto loss_node = [](int id, gui::NodeType type, const std::string& loss_name, const std::string& weight) {
         gui::MLNode loss = Node(id, type, loss_name, 0, 0, {{"loss_weight", weight}});
         loss.inputs = {Pin(id * 100 + 1, gui::PinType::Tensor, "Predictions", true),
@@ -1121,22 +1122,266 @@ void RunMultiHeadCase(const json& c) {
         loss.outputs = {Pin(id * 100 + 11, gui::PinType::Loss, "Loss", false)};
         return loss;
     };
-    const json& losses = c.at("losses");
     Graph g;
     g.nodes = {data,
-               Node(3, gui::NodeType::Dense, "Trunk", 1, 1, {{"units", units("Trunk")}}),
+               Node(3, gui::NodeType::Dense, "Trunk", 1, 1, {{"units", trunk_units}}),
                Node(4, gui::NodeType::ReLU, "ReLU", 1, 1),
-               Node(5, gui::NodeType::Dense, "Head A", 1, 1, {{"units", units("Head A")}}),
-               Node(6, gui::NodeType::Dense, "Head B", 1, 1, {{"units", units("Head B")}}),
+               Node(5, gui::NodeType::Dense, "Head A", 1, 1, {{"units", head_units}}),
+               Node(6, gui::NodeType::Dense, "Head B", 1, 1, {{"units", head_units}}),
                loss_node(9, gui::NodeType::MSELoss, "MSE", "1"),
-               loss_node(12, gui::NodeType::L1Loss, "L1", std::to_string(losses.at(1).at("weight").get<float>())),
+               loss_node(12, gui::NodeType::L1Loss, "L1", weight_b),
                Node(10, gui::NodeType::SGD, "SGD", 0, 0)};
     g.nodes.back().inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
-    gui::NodeLink rows = Link(1, 0, 3, 0);
-    gui::NodeLink labels_a = Link(1, 1, 9, 1);
-    gui::NodeLink labels_b = Link(1, 1, 12, 1);
-    g.links = {rows, Link(3, 0, 4, 0), Link(4, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 9, 0), Link(6, 0, 12, 0),
-               labels_a, labels_b, Link(9, 0, 10, 0), Link(12, 0, 10, 0)};
+    g.links = {Link(1, 0, 3, 0), Link(3, 0, 4, 0), Link(4, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 9, 0),
+               Link(6, 0, 12, 0), Link(1, 1, 9, 1), Link(1, 1, 12, 1), Link(9, 0, 10, 0), Link(12, 0, 10, 0)};
+    return g;
+}
+
+// The run's objective on the graph with two heads (TOFIX251 251.15, design
+// sections 16-17): training, its evaluation and Run Test go through
+// RunObjective. Each loss's sum and the total (each loss times its weight)
+// match PyTorch; one backward gives the total's gradients; a NaN in one
+// loss names that loss; Run Test reports the total and each loss. One loss of
+// weight 2 doubles its loss and every gradient, bit for bit.
+void CheckRunObjective(const std::string& name, const json& c, const cyxwiz::TrainingConfiguration& config,
+                       cyxwiz::GraphExecutableModel& model, const cyxwiz::Tensor& input,
+                       const cyxwiz::Tensor& target) {
+    const json& tolerance = c.at("tolerance");
+    const json& losses = c.at("losses");
+    const auto close = [&](float actual, float expected) {
+        return std::fabs(actual - expected) <=
+               tolerance.at("absolute").get<float>() + tolerance.at("relative").get<float>() * std::fabs(expected);
+    };
+    const auto same_bits = [](const cyxwiz::Tensor& a, const cyxwiz::Tensor& b) {
+        return a.Shape() == b.Shape() &&
+               std::memcmp(a.ReadData<float>(), b.ReadData<float>(), a.NumElements() * sizeof(float)) == 0;
+    };
+    const auto first = cyxwiz::BuildLossFromConfig(config);
+    cyxwiz::RunObjective objective(config, *first, nullptr);
+    Check(objective.Count() == 2 && objective.At(1).weight == losses.at(1).at("weight").get<float>(),
+          name + ": the objective has both losses with their weights");
+
+    // A step as training takes it: each loss's targets (both the labels here).
+    OneBatch rows(input, target);
+    cyxwiz::TrainingPassBatches batches(rows, config);
+    batches.Reset();
+    cyxwiz::TrainingStepInput step;
+    Check(batches.Next(step) && step.more_targets.size() == 1 && step.more_targets[0].targets,
+          name + ": the step carries the second loss's targets");
+
+    model.SetTraining(true);
+    cyxwiz::ObjectivePass pass(objective, {}, false);
+    const std::vector<cyxwiz::Tensor> heads = objective.Predictions(model, model.Forward(input));
+    const std::vector<cyxwiz::Tensor> batch_losses = pass.AddStep(heads, step, true);
+    pass.Read("test::ReadObjectiveLoss", "test::ReadObjectiveCounts");
+    Check(close(pass.Loss(0), losses.at(0).at("value").get<float>()) &&
+              close(pass.Loss(1), losses.at(1).at("value").get<float>()),
+          name + ": each loss's sum matches PyTorch");
+    Check(close(pass.Total(), c.at("total").get<float>()),
+          name + ": the pass's total, each loss times its weight, matches PyTorch (" + std::to_string(pass.Total()) +
+              ")");
+    Check(close(pass.BatchTotal(batch_losses).ReadData<float>()[0], c.at("total").get<float>()),
+          name + ": the batch's total on the device matches PyTorch");
+    Check(pass.NonFiniteWords("the training loss").empty(), name + ": a finite pass has no non-finite words");
+
+    // One backward of the objective: the total's gradients.
+    objective.Backward(model, heads, step);
+    const auto gradients = model.GetGradients();
+    for (const auto& [layer_name, layer] : c.at("layers").items()) {
+        size_t index = 0;
+        LayerNamed(config, layer_name, &index);
+        const std::string prefix = "layer" + std::to_string(index) + ".";
+        CheckClose(gradients.at(prefix + "weight"), layer.at("grad_weight"), tolerance,
+                   name + " " + layer_name + " weight gradient of the objective");
+        CheckClose(gradients.at(prefix + "bias"), layer.at("grad_bias"), tolerance,
+                   name + " " + layer_name + " bias gradient of the objective");
+    }
+
+    // A NaN in the second loss only: the words name it.
+    {
+        cyxwiz::ObjectivePass bad(objective, {}, false);
+        std::vector<float> nan_values(heads[1].NumElements(), std::nanf(""));
+        const cyxwiz::Tensor nan_head(heads[1].Shape(), nan_values.data());
+        bad.AddStep({heads[0], nan_head}, step, true);
+        bad.Read("test::ReadObjectiveLoss", "test::ReadObjectiveCounts");
+        const std::string words = bad.NonFiniteWords("the training loss");
+        Check(words == "the '" + objective.At(1).label + "' loss became NaN",
+              name + ": a NaN in the second loss names it (" + words + ")");
+    }
+
+    // Run Test: the total and each loss.
+    {
+        model.SetTraining(false);
+        const cyxwiz::Tensor kept_input = input;
+        const cyxwiz::Tensor kept_target = target;
+        cyxwiz::TestRoleBuilder source = [kept_input, kept_target](cyxwiz::TrainingConfiguration&, int,
+                                                                   const cyxwiz::TrainedRun*,
+                                                                   const std::function<bool()>&) {
+            cyxwiz::TestRoleBatcher role;
+            role.rows = std::make_shared<OneBatch>(kept_input, kept_target);
+            return role;
+        };
+        cyxwiz::TestExecutor test(config, source);
+        test.SetModel(std::shared_ptr<cyxwiz::IExecutableModel>(&model, [](cyxwiz::IExecutableModel*) {}));
+        test.Test(static_cast<int>(input.Shape().front()));
+        const auto m = test.GetMetrics();
+        Check(m.is_complete, name + ": Run Test runs the graph with two losses (" + m.status_message + ")");
+        Check(close(m.test_loss, c.at("total").get<float>()),
+              name + ": Run Test's loss is the total (" + std::to_string(m.test_loss) + ")");
+        Check(m.loss_parts.size() == 2 && close(m.loss_parts[0].loss, losses.at(0).at("value").get<float>()) &&
+                  close(m.loss_parts[1].loss, losses.at(1).at("value").get<float>()) &&
+                  m.loss_parts[1].label == objective.At(1).label &&
+                  m.loss_parts[1].weight == objective.At(1).weight,
+              name + ": Run Test reports each loss with its label and weight");
+        Check(m.loss_parts_note.find("first loss") != std::string::npos,
+              name + ": Run Test says the single figures are the first loss's (" + m.loss_parts_note + ")");
+        model.SetTraining(true);
+    }
+
+    // One loss of weight 2: its loss and every gradient doubled, bit for bit
+    // (2 x is exact); the step as BackwardStep takes it.
+    {
+        cyxwiz::TrainingConfiguration one = config;
+        one.losses = {config.losses.front()};
+        one.losses.front().weight = 2.0f;
+        cyxwiz::RunObjective doubled(one, *first, nullptr);
+        model.Forward(input);
+        cyxwiz::BackwardStep(model, *first, model.Prediction(0), step);
+        const auto alone = model.GetGradients();
+        cyxwiz::ObjectivePass single(doubled, {}, false);
+        const std::vector<cyxwiz::Tensor> head = doubled.Predictions(model, model.Forward(input));
+        single.AddStep(head, step, true);
+        single.Read("test::ReadObjectiveLoss", "test::ReadObjectiveCounts");
+        Check(head.size() == 1 && single.Total() == 2.0f * single.Loss(0),
+              name + ": one loss of weight 2 counts twice in the total");
+        doubled.Backward(model, head, step);
+        for (const auto& [key, value] : model.GetGradients()) {
+            Check(alone.count(key) && same_bits(value, alone.at(key) * 2.0f),
+                  name + ": one loss of weight 2 doubles the gradient of " + key + ", bit for bit");
+        }
+    }
+}
+
+// Training a graph with two losses (TOFIX251 251.15, design section 17).
+// Every row is the same and the learning rate 0, so the model stays as built
+// and every part's loss is one row's: each epoch's training and validation
+// loss, and the best checkpoint's, is that row's total (MSE + 0.5 x L1), which
+// the test works out from the released model. Local Debug, Smoke Run and the
+// code export refuse the graph, naming its losses.
+void CheckTwoLossTraining() {
+    constexpr const char* kDataset = "two_loss_rows";
+    constexpr size_t kRows = 16;
+    constexpr size_t kFeatures = 6;
+    const float row[kFeatures] = {0.5f, -1.0f, 0.25f, 2.0f, -0.75f, 1.5f};
+    const float target[2] = {0.3f, -0.6f};
+    std::vector<std::shared_ptr<arrow::Array>> columns;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    const auto add_column = [&](const std::string& name, float value) {
+        arrow::FloatBuilder builder;
+        for (size_t r = 0; r < kRows; ++r) (void)builder.Append(value);
+        std::shared_ptr<arrow::Array> column;
+        (void)builder.Finish(&column);
+        columns.push_back(column);
+        fields.push_back(arrow::field(name, arrow::float32()));
+    };
+    for (size_t f = 0; f < kFeatures; ++f) add_column("x" + std::to_string(f), row[f]);
+    add_column("label", target[0]);
+    add_column("label_1", target[1]);
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), columns),
+                                                          kDataset);
+
+    const Graph g = TwoHeadGraph(kDataset, kFeatures, "5", "2", "0.5");
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile(g.nodes, g.links, true);
+    if (!config.is_valid) PrintIssues(config);
+    Check(config.is_valid && config.losses.size() == 2, "the graph with two losses compiles for training");
+
+    // The readers that run one loss refuse it by name.
+    const std::string names = "this graph has 2 ('" + config.losses[0].label + "', '" + config.losses[1].label + "')";
+    cyxwiz::DebugExecutor debug(config);
+    const cyxwiz::DebugResult debugged = debug.Run();
+    Check(debugged.failure_summary.rfind("Local Debug runs one loss; " + names, 0) == 0,
+          "Local Debug refuses a graph with two losses by name (" + debugged.failure_summary + ")");
+    const cyxwiz::SmokeRunResult smoked = cyxwiz::SmokeRunExecutor{}.RunTextSmoke(config, g.nodes, g.links, "two_loss");
+    Check(smoked.summary.rfind("Smoke Run runs one loss; " + names, 0) == 0,
+          "Smoke Run refuses a graph with two losses by name (" + smoked.summary + ")");
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(code.find("code export writes a graph with one loss, and this graph has 2 ('MSE', 'L1')") !=
+              std::string::npos,
+          "the code export refuses a graph with two losses by name");
+
+    const auto dir = std::filesystem::temp_directory_path() / "cyxwiz_two_loss_best";
+    std::filesystem::remove_all(dir);
+    config.dataset_name = kDataset;
+    config.epochs = 3;
+    config.batch_size = 4;
+    config.learning_rate = 0.0f;  // the model stays as built: the validation loss stays put, the run stops at epoch 2
+    config.validation_freq = 1;
+    config.early_stopping_patience = 1;
+    config.save_best_checkpoint = true;
+    config.checkpoint_dir = dir.string();
+    config.train_ratio = 0.5f;
+    config.val_ratio = 0.5f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
+    config.shuffle = false;
+    config.num_workers = 0;
+    config.log_interval = 0;
+
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    cyxwiz::TrainingMetrics final_metrics;
+    executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
+                   [&](const cyxwiz::TrainingMetrics& metrics) { final_metrics = metrics; });
+    Check(final_metrics.is_complete, "the graph with two losses trains: " + final_metrics.status_message);
+    std::unique_ptr<cyxwiz::IExecutableModel> model = executor.ReleaseModel();
+    Check(model && model->HeadCount() == 2, "the trained model has both heads");
+    if (!model || model->HeadCount() != 2) return;
+
+    // One row's total, from the model: MSE over Head A + 0.5 x L1 over Head B.
+    model->SetTraining(false);
+    const cyxwiz::Tensor one_row({1, kFeatures}, row);
+    const cyxwiz::Tensor head_a = model->Forward(one_row);
+    const cyxwiz::Tensor head_b = model->Prediction(1);
+    double mse = 0.0, l1 = 0.0;
+    for (size_t i = 0; i < 2; ++i) {
+        const double a = head_a.ReadData<float>()[i] - target[i];
+        const double b = head_b.ReadData<float>()[i] - target[i];
+        mse += a * a / 2.0;
+        l1 += std::fabs(b) / 2.0;
+    }
+    const float expected = static_cast<float>(mse + 0.5 * l1);
+    const auto close = [expected](float actual) { return std::fabs(actual - expected) <= 1e-6f + 1e-5f * expected; };
+    Check(l1 > 1e-4, "the second loss counts in the total");
+    Check(!final_metrics.loss_history.empty() && close(final_metrics.loss_history.front()),
+          "the training loss is the total, each loss times its weight (" +
+              (final_metrics.loss_history.empty() ? std::string("none") : std::to_string(final_metrics.loss_history.front())) +
+              ", expected " + std::to_string(expected) + ")");
+    Check(!final_metrics.val_loss_history.empty() && close(final_metrics.val_loss_history.front()),
+          "the validation loss is the total (" +
+              (final_metrics.val_loss_history.empty() ? std::string("none")
+                                                      : std::to_string(final_metrics.val_loss_history.front())) +
+              ", expected " + std::to_string(expected) + ")");
+    Check(final_metrics.val_loss_history.size() == 2 && final_metrics.restored_checkpoint_epoch == 1 &&
+              close(final_metrics.restored_checkpoint_val_loss),
+          "early stopping and the best checkpoint follow the total (stopped after " +
+              std::to_string(final_metrics.val_loss_history.size()) + " epochs, best epoch " +
+              std::to_string(final_metrics.restored_checkpoint_epoch) + ")");
+    std::filesystem::remove_all(dir);
+    std::cout << "  two losses: training, validation and the best checkpoint read the total; Local Debug, Smoke "
+                 "Run and the code export refuse by name\n";
+}
+
+void RunMultiHeadCase(const json& c) {
+    const std::string name = c.at("name").get<std::string>();
+    const json& tolerance = c.at("tolerance");
+    const auto units = [&](const char* layer) {
+        return std::to_string(c.at("layers").at(layer).at("bias").at("shape")[0].get<size_t>());
+    };
+    const auto input_shape = c.at("input").at("shape").get<std::vector<size_t>>();
+    const json& losses = c.at("losses");
+    const Graph g = TwoHeadGraph("branch_rows", input_shape[1], units("Trunk"), units("Head A"),
+                                 std::to_string(losses.at(1).at("weight").get<float>()));
     cyxwiz::GraphCompiler compiler;
     const auto config = compiler.Compile(g.nodes, g.links, true);
     if (!config.is_valid) PrintIssues(config);
@@ -1212,6 +1457,7 @@ void RunMultiHeadCase(const json& c) {
                   name + ": one head's gradient of " + key + ", bit for bit");
         }
     }
+    CheckRunObjective(name, c, config, *model, input, target);
     std::cout << "  " << name << ": both predictions, the losses, the total and its gradients match PyTorch\n";
 }
 
@@ -1746,6 +1992,11 @@ int main(int, char** argv) {
         CheckLengthsReachEveryPool();
     } catch (const std::exception& e) {
         Check(false, std::string("global pools over padded token rows threw: ") + e.what());
+    }
+    try {
+        CheckTwoLossTraining();
+    } catch (const std::exception& e) {
+        Check(false, std::string("the graph training with two losses threw: ") + e.what());
     }
     try {
         CheckGraphTrainingKeepsBestCheckpoint();

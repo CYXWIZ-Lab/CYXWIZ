@@ -509,6 +509,9 @@ private:
     // Why `framework` does not write this graph on named pins; empty when it
     // does (PyTorch, given the parts the model reads).
     std::optional<std::string> FindNamedPinsRefusal(CodeFramework framework) const;
+    // A graph with several losses (TOFIX251 251.15): code export writes one
+    // loss yet; empty with one.
+    std::optional<std::string> FindSeveralLossesRefusal() const;
 };
 
 }  // namespace
@@ -616,6 +619,18 @@ std::optional<std::string> GraphCodeExporter::FindNamedPinsRefusal(CodeFramework
         return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
                ") that the model reads; wire a part to a model layer, and compile the graph to see why";
     return std::nullopt;
+}
+
+std::optional<std::string> GraphCodeExporter::FindSeveralLossesRefusal() const {
+    std::vector<std::string> names;
+    for (const auto& node : nodes_)
+        // An extension loss trains alone (Compile refuses it beside another).
+        if (IsBuiltInLossNodeType(node.type)) names.push_back("'" + EffectiveNodeName(node) + "'");
+    if (names.size() < 2) return std::nullopt;
+    std::string listed;
+    for (const auto& name : names) listed += (listed.empty() ? "" : ", ") + name;
+    return "code export writes a graph with one loss, and this graph has " + std::to_string(names.size()) + " (" +
+           listed + "): train it in Studio";
 }
 
 // An RL graph: Environment, Policy Head, Value Head, PPO (TOFIX195 S4.3)
@@ -1138,6 +1153,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
     if (const auto error = FindNamedPinsRefusal(CodeFramework::PyTorch))
         return BlockedCodegenConfiguration("PyTorch", *error);
+    if (const auto error = FindSeveralLossesRefusal()) return BlockedCodegenConfiguration("PyTorch", *error);
 
     std::string code;
 
@@ -2235,6 +2251,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     if (const auto error = FindNamedPinsRefusal(CodeFramework::TensorFlow)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
+    if (const auto error = FindSeveralLossesRefusal()) return BlockedCodegenConfiguration("TensorFlow", *error);
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
@@ -2390,6 +2407,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     if (const auto error = FindNamedPinsRefusal(CodeFramework::Keras)) {
         return BlockedCodegenConfiguration("Keras", *error);
     }
+    if (const auto error = FindSeveralLossesRefusal()) return BlockedCodegenConfiguration("Keras", *error);
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("Keras", *error);
     }
@@ -2496,6 +2514,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     if (const auto error = FindNamedPinsRefusal(CodeFramework::PyCyxWiz)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }
+    if (const auto error = FindSeveralLossesRefusal()) return BlockedCodegenConfiguration("PyCyxWiz", *error);
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }

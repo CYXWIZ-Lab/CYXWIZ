@@ -258,9 +258,14 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
-    if (config.loss_type != gui::NodeType::CrossEntropyLoss) return false;
-    const auto it = config.loss_params.find("class_weight");
-    return it != config.loss_params.end() && LowerAscii(TrimAscii(it->second)) == "balanced";
+    // Any loss of the run (TOFIX251 251.15): the label policy's balanced
+    // weights serve every Cross Entropy that asks for them.
+    for (const CompiledLoss& loss : RunLosses(config)) {
+        if (loss.type != gui::NodeType::CrossEntropyLoss) continue;
+        const auto it = loss.params.find("class_weight");
+        if (it != loss.params.end() && LowerAscii(TrimAscii(it->second)) == "balanced") return true;
+    }
+    return false;
 }
 
 size_t RunClassOutputs(const TrainingConfiguration& config) {

@@ -98,6 +98,29 @@ too, and Compile refuses a padded target into it by name. How to wire a
 durations model is in
 [Train a durations model](speech-data.md#train-a-durations-model).
 
+## Several losses
+
+A graph can train on several losses at once, such as two heads on a shared
+trunk, each with its own loss. Link the **Loss** output of every loss to the
+optimizer's **Loss** input, which takes any number of links.
+
+- Each built-in loss has a **Weight** (default 1, a number above 0). The
+  graph trains on the sum of each loss times its weight: one backward pass
+  and one optimizer step a batch. Each loss keeps its own **Reduction**.
+- The training, validation and test loss is that total, and early stopping
+  and the best checkpoint follow it. Accuracy, MAE and RMSE are those of
+  the first loss, the loss node added first.
+- **Run Test** shows the total and each loss with its weight.
+- A loss that becomes NaN or infinite stops the run, and the message names
+  that loss.
+- Compile refuses, naming the losses: gradient accumulation above 1, an
+  extension loss beside another loss, a metric-learning loss beside another,
+  token tagging and language models, two losses on one prediction, and two
+  losses that read the labels in different ways.
+- Local Debug, Smoke Run, Explain and the code export run one loss: they
+  refuse a graph with several and name its losses. It trains and tests in
+  training and **Run Test**.
+
 ## The loss and the last activation
 
 What a loss takes depends on the loss, and compiling the graph checks it
@@ -178,6 +201,8 @@ To find a good learning rate or other values automatically, see
 - One scheduler per optimizer and one regularization node per loss.
 - Sample weights (a weight per row) are not supported; Compile warns that
   such settings are ignored.
+- A graph with several losses resumed inside an epoch counts the losses
+  after the first from the batch it resumes at; the run log says so.
 
 ## Changes
 

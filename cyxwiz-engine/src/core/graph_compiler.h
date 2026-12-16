@@ -30,7 +30,9 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <cstdio>
 #include <string>
+#include <string_view>
 #include <optional>
 
 namespace cyxwiz {
@@ -836,7 +838,10 @@ struct TrainingConfiguration {
         }
     }
 
-    std::string GetLossName() const {
+    std::string GetLossName() const { return LossNameOf(loss_type, loss_extension_name); }
+    // A loss type's name (an extension loss: its extension's name); every
+    // loss of a graph with several (TOFIX251 251.15) is named by it.
+    static std::string LossNameOf(gui::NodeType loss_type, const std::string& loss_extension_name = {}) {
         switch (loss_type) {
             case gui::NodeType::MSELoss: return "MSE";
             case gui::NodeType::CrossEntropyLoss: return "CrossEntropy";
@@ -905,6 +910,39 @@ inline std::vector<CompiledLoss> RunLosses(const TrainingConfiguration& config) 
     }
     loss.label = config.GetLossName();
     return {loss};
+}
+
+// The run's loss by name: one loss's name as GetLossName gives it; a graph
+// with several (TOFIX251 251.15) their names joined, each weight other than 1
+// before its loss ("MSE + 0.5 x L1"). The record a run, a saved model and an
+// export keep.
+inline std::string RunLossName(const TrainingConfiguration& config) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return config.GetLossName();
+    std::string name;
+    for (size_t i = 0; i < losses.size(); ++i) {
+        if (i > 0) name += " + ";
+        if (losses[i].weight != 1.0f) {
+            char weight[32];
+            std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(losses[i].weight));
+            name += std::string(weight) + " x ";
+        }
+        name += TrainingConfiguration::LossNameOf(losses[i].type, losses[i].extension_name);
+    }
+    return name;
+}
+
+// A feature that runs one loss (Local Debug, Smoke Run, the loss explainer,
+// Explain), on a graph with several (TOFIX251 251.15, design section 21):
+// its refusal, which names the feature and the graph's losses; empty when the
+// graph has one loss.
+inline std::string OneLossFeatureRefusal(const TrainingConfiguration& config, std::string_view feature) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return {};
+    std::string names;
+    for (size_t i = 0; i < losses.size(); ++i) names += (i == 0 ? "'" : ", '") + losses[i].label + "'";
+    return std::string(feature) + " runs one loss; this graph has " + std::to_string(losses.size()) + " (" + names +
+           "). It trains and tests in training and Run Test";
 }
 
 // How many target columns a continuous target has (0 for a class target):

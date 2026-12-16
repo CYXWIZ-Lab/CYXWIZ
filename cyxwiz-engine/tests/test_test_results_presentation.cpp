@@ -179,6 +179,36 @@ void CheckRegressionRows() {
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
 }
 
+// Run Test on a graph with two losses (TOFIX251 251.15): the loss chip is the
+// total, each loss is a fact with its weight, and the note says what the
+// single figures are.
+void CheckSeveralLosses() {
+    TestingMetrics m;
+    m.is_complete = true;
+    m.regression_mode = true;
+    m.total_samples = 3;
+    m.test_mae = 1.0f;
+    m.test_loss = 0.2f;
+    m.loss_parts = {{"MSE", 1.0f, 0.1f}, {"L1", 0.5f, 0.2f}};
+    m.loss_parts_note = "The loss is the total of the graph's 2 losses.";
+    const View v = BuildView(m, nullptr);
+    const auto has_fact = [&v](const std::string& label, const std::string& value) {
+        return std::find(v.facts.begin(), v.facts.end(), std::make_pair(label, value)) != v.facts.end();
+    };
+    Check(has_fact("Loss 'MSE'", "0.1000") && has_fact("Loss 'L1' x 0.5", "0.2000"),
+          "each loss is a fact, with its weight when not 1");
+    Check(v.note.find(m.loss_parts_note) != std::string::npos, "the note says what the single figures are");
+    Check(std::any_of(v.chips.begin(), v.chips.end(), [](const auto& chip) { return chip.text == "loss 0.2000"; }),
+          "the loss chip is the total");
+    m.loss_parts.clear();
+    m.loss_parts_note.clear();
+    const View one = BuildView(m, nullptr);
+    Check(std::none_of(one.facts.begin(), one.facts.end(),
+                       [](const auto& fact) { return fact.first.rfind("Loss '", 0) == 0; }) &&
+              one.note.empty(),
+          "one loss adds no loss facts and no note");
+}
+
 // A test set past 2^31 rows: its counts are 64-bit, as training's are
 // (TOFIX242 2.2e, TRN-23); an int wrapped them negative.
 void CheckLargeCounts() {
@@ -709,6 +739,7 @@ int main() {
     CheckOverview();
     CheckSorting();
     CheckRegressionRows();
+    CheckSeveralLosses();
     CheckLargeCounts();
     CheckThresholds();
     CheckEstablishedThresholdCases();
