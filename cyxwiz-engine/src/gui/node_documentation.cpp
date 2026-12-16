@@ -150,6 +150,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
     switch (type) {
         // Core Layers
         case NodeType::Dense:
+        case NodeType::LengthRegulator:
             return "Core Layers";
 
         // Convolutional
@@ -269,6 +270,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::SmoothL1Loss:
         case NodeType::HuberLoss:
         case NodeType::NLLLoss:
+        case NodeType::PreferencePairLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -835,6 +837,31 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Code export does not support Cross Attention yet"
         },
         "Attention"
+    };
+
+    docs_[NodeType::LengthRegulator] = {
+        "Length Regulator",
+        "Repeats each character's vector by its duration in frames (FastSpeech).",
+        "Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by "
+        "its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read "
+        "Durations (the Data Loader's durations pin, durations From a column), so the frames match the "
+        "recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration "
+        "scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it "
+        "(a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the "
+        "gradient reaches the Encodings only.",
+        {
+            {"predicted_form", "What Predicted durations carry: log1p = log(1 + frames), frames = as they are; "
+                               "must match the targets of the loss that trains the duration head"},
+            {"duration_scale", "Speak only: multiplies each character's frames before rounding (0.25 to 4)"}
+        },
+        {
+            "Lead its output through the layers after it into a loss on the Data Loader's audio pin: that loss "
+            "decides the frames",
+            "Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the "
+            "durations with targets log1p, so the model can speak",
+            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins)"
+        },
+        "Core Layers"
     };
 
     docs_[NodeType::LinearAttention] = {
@@ -1448,6 +1475,28 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Needs Softmax then Tensor Log right before it; anything else is refused",
             "CrossEntropyLoss is usually more convenient"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::PreferencePairLoss] = {
+        "Preference Loss (DPO)",
+        "Preference tuning (DPO) for language models. Trains on token-window pairs from the Tokenizer's "
+        "Rejected column: the chosen answer is scored against the rejected one, each relative to a frozen "
+        "reference model.",
+        "Computes -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - "
+        "(log p_policy(rejected) - log p_reference(rejected)), each log p summed over the answer's tokens.",
+        {
+            {"beta", "How strongly the policy may move from the reference model (0.1 is usual)"},
+            {"reference_checkpoint", "Checkpoint folder of the frozen reference model (the SFT model). Empty: "
+                                     "the Data Loader's Initialize from checkpoint"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded targets and prompt positions "
+                             "hold it, so only the answer's tokens count"}
+        },
+        {
+            "Use after supervised fine-tuning, on prompts with a chosen and a rejected answer",
+            "Takes raw token scores [N,T,C], as Cross Entropy does",
+            "Start the run from the SFT checkpoint: by default it is also the reference model"
         },
         "Loss Functions"
     };

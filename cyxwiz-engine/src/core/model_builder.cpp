@@ -685,6 +685,7 @@ bool BuildSequential(
                         nt == gui::NodeType::MultiHeadAttention ||
                         nt == gui::NodeType::CrossAttention ||
                         nt == gui::NodeType::LinearAttention ||
+                        nt == gui::NodeType::LengthRegulator ||
                         nt == gui::NodeType::TransformerEncoder ||
                         gui::IsDecoderBlockNode(nt) ||
                         nt == gui::NodeType::TimeDistributed) {
@@ -924,6 +925,25 @@ bool BuildSequential(
                 CYXWIZ_BUILDER_INFO("  [{}] CrossAttention(embed_dim={}, heads={}, dropout={})", i, embed_dim,
                                     heads, dropout);
                 current_input_size = embed_dim;
+                break;
+            }
+
+            case gui::NodeType::LengthRegulator: {
+                // Token vectors repeated by their frames (TOFIX251 251.16); the
+                // graph runtime feeds its three inputs
+                // (LengthRegulatorModule::ForwardInputs). No weights; the width
+                // stays the Encodings'.
+                const auto param = [&](const char* key, const char* fallback) {
+                    const auto it = layer_cfg.parameters.find(key);
+                    return it == layer_cfg.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
+                };
+                const auto form = param("predicted_form", "log1p") == "frames"
+                                      ? LengthRegulatorModule::PredictedForm::Frames
+                                      : LengthRegulatorModule::PredictedForm::Log1p;
+                const float scale = std::stof(param("duration_scale", "1.0"));
+                model.Add<LengthRegulatorModule>(form, scale);
+                CYXWIZ_BUILDER_INFO("  [{}] LengthRegulator(predicted={}, duration_scale={})", i,
+                                    param("predicted_form", "log1p"), scale);
                 break;
             }
 
@@ -1795,6 +1815,7 @@ bool BuildSequential(
             case gui::NodeType::SoftDiceLoss:
             case gui::NodeType::TverskyLoss:
             case gui::NodeType::JaccardLoss:
+            case gui::NodeType::PreferencePairLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -2072,6 +2093,14 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.ignore_index_applicable = true;
             out.ignore_index = LossIgnoreIndex(config, labels);
             break;
+        // One mean over the pairs; beta scales the margin inside the sigmoid.
+        case gui::NodeType::PreferencePairLoss:
+            out.reduction = Reduction::Mean;
+            out.ignore_index_applicable = true;
+            out.ignore_index = LossIgnoreIndex(config, labels);
+            out.beta = ResolveLossFloatParam(
+                config, "beta", 0.1f, 0.0f, "PreferencePairLoss beta");
+            break;
         case gui::NodeType::SoftDiceLoss:
             out.smooth = ResolveLossFloatParam(
                 config, "smooth", 1.0f, 0.0f, "SoftDice smooth");
@@ -2174,6 +2203,17 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
                          ReductionName(reduction), resolved.ignore_index);
             return std::make_unique<NLLLoss>(
                 reduction, resolved.ignore_index);
+        }
+        case gui::NodeType::PreferencePairLoss: {
+            // The preference step uses the token cross-entropy loss object for
+            // its per-token terms and metrics; the executor tells the step
+            // apart by config.loss_type.
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Preference (DPO) loss "
+                         "(beta={}, ignore_index={}); per-token terms and metrics "
+                         "from the token cross-entropy loss",
+                         resolved.beta.value(), resolved.ignore_index);
+            return std::make_unique<CrossEntropyLoss>(
+                Reduction::Mean, resolved.ignore_index);
         }
         case gui::NodeType::SoftDiceLoss: {
             const float smooth = resolved.smooth.value();

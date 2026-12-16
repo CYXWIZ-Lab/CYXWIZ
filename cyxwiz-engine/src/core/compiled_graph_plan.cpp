@@ -61,6 +61,7 @@ CompiledGraphNode CopyNode(const gui::MLNode& node) {
     for (const auto& pin : node.inputs) {
         if (pin.is_input) {
             out.input_pin_ids.push_back(pin.id);
+            if (!pin.is_required) out.optional_input_pin_ids.push_back(pin.id);
         }
     }
     for (const auto& pin : node.outputs) {

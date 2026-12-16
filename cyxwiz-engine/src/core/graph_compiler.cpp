@@ -5771,14 +5771,15 @@ TrainingConfiguration GraphCompiler::Compile(
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
     // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
-    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
-    // the batcher fills the padded tags and the positions without a next token
-    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL,
+    // Preference Loss), so the batcher fills the padded tags and the positions
+    // without a next token with that id, and the metrics leave it out. The NER Sequence Builder's
     // or the Data Loader's own value gives way to the loss's: two values left
     // the padding a target of the loss (-1 against -100 was refused at the
     // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss ||
+         loss_node->type == gui::NodeType::PreferencePairLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
@@ -5990,7 +5991,8 @@ TrainingConfiguration GraphCompiler::Compile(
         config);
     for (const int id : sorted_ids) {
         const gui::MLNode* node = FindNodeById(id, nodes);
-        if (node && node->type == gui::NodeType::CrossAttention && ContainsWhenFiltered(training_path_ids, id)) {
+        if (node && (node->type == gui::NodeType::CrossAttention || node->type == gui::NodeType::LengthRegulator) &&
+            ContainsWhenFiltered(training_path_ids, id)) {
             config.multi_input_layer_node_ids.push_back(id);
         }
     }
@@ -6411,7 +6413,9 @@ TrainingConfiguration GraphCompiler::Compile(
             }
             CompiledLayer layer = ExtractLayerConfig(*node);
             layer.input_shape = current_shape;
-            if (node->type == gui::NodeType::LinearAttention) {
+            if (node->type == gui::NodeType::LengthRegulator) {
+                layer.output_shape = CompileLengthRegulator(*node, nodes, links, pin_shapes, config, layer);
+            } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
                 const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
                 const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
@@ -6813,8 +6817,8 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // The class-index losses (Cross Entropy, Focal, NLL): at least two
-    // outputs, and the Output node's class count is the output width.
+    // The class-index losses (Cross Entropy, Focal, NLL, Preference): at
+    // least two outputs, and the Output node's class count is the output width.
     if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
@@ -7952,6 +7956,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LinearAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
@@ -10247,6 +10252,196 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
     absolute(config.initialize_from_checkpoint);
     absolute(config.initialize_from_weights_file);
     absolute(config.checkpoint_dir);  // a DataLoader's typed checkpoint folder
+}
+
+// A Length Regulator (TOFIX251 251.16; design tofix251_s16 sections 3, 5, 7
+// and 17): its inputs, the part whose frames it makes, its output shape.
+std::vector<size_t> GraphCompiler::CompileLengthRegulator(
+    const gui::MLNode& node, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+    const std::unordered_map<int, std::vector<size_t>>& pin_shapes, TrainingConfiguration& config,
+    CompiledLayer& layer) const {
+    const std::string name = "Length Regulator '" + node.name + "'";
+    const auto refuse = [&](const std::string& words, const std::string& code) {
+        AddIssue(config, IssueLevel::Error, words, node.id, node.name, code);
+    };
+    const auto link_into = [&](size_t input) -> const gui::NodeLink* {
+        if (node.inputs.size() <= input) return nullptr;
+        for (const auto& link : links)
+            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+        return nullptr;
+    };
+    const auto shape_from = [&](const gui::NodeLink* link) -> const std::vector<size_t>* {
+        if (!link) return nullptr;
+        const auto found = pin_shapes.find(link->from_pin);
+        return found == pin_shapes.end() ? nullptr : &found->second;
+    };
+    // Whether `pin` (a part's pin) leads to `link`'s source, upstream through
+    // any nodes.
+    const auto comes_from = [&](const gui::NodeLink* link, int pin) {
+        if (!link || pin < 0) return false;
+        if (link->from_pin == pin) return true;
+        std::queue<int> queue;
+        std::unordered_set<int> seen;
+        queue.push(link->from_node);
+        while (!queue.empty()) {
+            const int at = queue.front();
+            queue.pop();
+            if (!seen.insert(at).second) continue;
+            for (const auto& in : links) {
+                if (in.to_node != at) continue;
+                if (in.from_pin == pin) return true;
+                queue.push(in.from_node);
+            }
+        }
+        return false;
+    };
+    const gui::NodeLink* encodings = link_into(0);
+    const gui::NodeLink* durations = link_into(1);
+    const gui::NodeLink* predicted = link_into(2);
+
+    // Encodings: one vector per character (R4).
+    const std::vector<size_t>* encoded = shape_from(encodings);
+    size_t characters = 1, features = 1;
+    if (encoded && encoded->size() == 2) {
+        characters = (*encoded)[0];
+        features = (*encoded)[1];
+    } else if (encodings && encoded) {
+        refuse(name + " needs Encodings of one vector per character, [batch, characters, features]; it gets [" +
+                   ShapeListText(*encoded) + "]: wire it after a layer that keeps the characters, such as a "
+                   "Transformer Encoder.",
+               errors::Compiler::TensorShapeMismatch);
+    } else if (!encodings) {
+        refuse(name + " needs Encodings of one vector per character, [batch, characters, features]; it gets "
+                   "nothing: wire it after a layer that keeps the characters, such as a Transformer Encoder.",
+               errors::Compiler::InvalidConnectivity);
+    }
+
+    // Durations (R1), both from the text's rows (R5).
+    const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
+    const CompiledFieldPin* durations_part = config.FieldNamed(kSpeechDurationsField);
+    if (!durations) {
+        refuse(name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
+                   "column), or a Monotonic Alignment node's Durations output.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (encodings && (!comes_from(encodings, text ? text->pin_id : -1) ||
+                             !comes_from(durations, durations_part ? durations_part->pin_id : -1))) {
+        refuse(name + ": its Durations and its Encodings come from different texts: both must come from the Data "
+                   "Loader's text pin.",
+               errors::Compiler::InvalidConnectivity);
+    }
+
+    // Predicted durations: one value per character (R6), in the form the
+    // head's loss trains (R7); unwired, Speak cannot run the model (W1).
+    const std::string form = [&] {
+        const auto it = node.parameters.find("predicted_form");
+        return it == node.parameters.end() || it->second.empty() ? std::string("log1p") : it->second;
+    }();
+    if (form != "log1p" && form != "frames") {
+        refuse(name + ": Predicted Form must be log1p or frames, got '" + form + "'.",
+               errors::Compiler::InvalidParameter);
+    }
+    if (const auto scale = node.parameters.find("duration_scale");
+        scale != node.parameters.end() && !scale->second.empty()) {
+        float value = 0.0f;
+        try {
+            value = std::stof(scale->second);
+        } catch (const std::exception&) {
+            value = 0.0f;
+        }
+        if (!(value >= 0.25f && value <= 4.0f)) {
+            refuse(name + ": Duration Scale must be a number from 0.25 to 4, got '" + scale->second + "'.",
+                   errors::Compiler::InvalidParameter);
+        }
+    }
+    if (!predicted) {
+        AddIssue(config, IssueLevel::Warning,
+                 name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a duration "
+                        "head to Predicted durations to make it speak.",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+    } else {
+        const std::vector<size_t>* head = shape_from(predicted);
+        const bool characters_known = encoded && encoded->size() == 2;
+        const bool one_each = head && !head->empty() && (!characters_known || (*head)[0] == characters) &&
+                              (head->size() == 1 || (head->size() == 2 && (*head)[1] == 1));
+        if (head && !one_each) {
+            refuse(name + " needs Predicted durations of one value per character, [batch, characters] or [batch, "
+                       "characters, 1]; it gets [" +
+                       ShapeListText(*head) + "]: use a Time Distributed head with 1 unit.",
+                   errors::Compiler::TensorShapeMismatch);
+        }
+        for (const CompiledLoss& loss : config.losses) {
+            if (loss.target_part != kSpeechDurationsField) continue;
+            const bool trains_head = std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                return link.to_node == loss.node_id && link.to_pin == loss.prediction_pin_id &&
+                       link.from_pin == predicted->from_pin;
+            });
+            if (!trains_head) continue;
+            const bool loss_log1p = LossTargetsLog1p(loss.params);
+            if (loss_log1p == (form == "log1p")) continue;
+            const std::string loss_name = [&] {
+                const gui::MLNode* found = FindNodeById(loss.node_id, nodes);
+                return found ? found->name : loss.label;
+            }();
+            refuse(name + " reads Predicted durations as " + (form == "log1p" ? "log(1 + frames)" : "frames") +
+                       ", and '" + loss_name + "' trains that head on " +
+                       (loss_log1p ? "log(1 + frames)" : "frames as they are") + ": set the same form on both.",
+                   errors::Compiler::InvalidParameter);
+        }
+    }
+
+    // The frames it makes: the padded part the losses after it read as their
+    // targets (R2: none; R3: two), found downstream through any nodes.
+    std::vector<int> losses_after;
+    {
+        std::queue<int> queue;
+        std::unordered_set<int> seen;
+        queue.push(node.id);
+        while (!queue.empty()) {
+            const int at = queue.front();
+            queue.pop();
+            if (!seen.insert(at).second) continue;
+            for (const auto& link : links) {
+                if (link.from_node != at) continue;
+                const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
+                                                   [&](const CompiledLoss& loss) { return loss.node_id == link.to_node; });
+                if (compiled != config.losses.end()) {
+                    if (link.to_pin == compiled->prediction_pin_id) losses_after.push_back(compiled->node_id);
+                    continue;
+                }
+                queue.push(link.to_node);
+            }
+        }
+    }
+    std::vector<std::string> parts;
+    const CompiledLoss* frames_loss = nullptr;
+    for (const CompiledLoss& loss : config.losses) {
+        if (std::find(losses_after.begin(), losses_after.end(), loss.node_id) == losses_after.end()) continue;
+        if (!loss.target_padded || loss.target_part.empty()) continue;
+        if (std::find(parts.begin(), parts.end(), loss.target_part) == parts.end()) parts.push_back(loss.target_part);
+        if (!frames_loss) frames_loss = &loss;
+    }
+    size_t frames = 1;
+    if (parts.empty()) {
+        refuse(name + " makes frames that no loss compares with the recordings: lead its output, through the "
+                   "layers after it, into a loss whose Targets come from the Data Loader's audio pin.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (parts.size() > 1) {
+        refuse(name + " leads into losses that read different parts ('" + parts[0] + "' and '" + parts[1] +
+                   "'); its frames can match only one: keep the losses after it on one part.",
+               errors::Compiler::InvalidConnectivity);
+    } else {
+        layer.frames_part = parts.front();
+        // The frames' steps as the shape walk has them (the longest
+        // recording's; each batch's own come with it at run time). A feature
+        // node the sort reaches after the regulator is not known yet: 1 then
+        // (only the summary shows it; no check reads this axis).
+        for (const auto& link : links) {
+            if (link.to_node != frames_loss->node_id || link.to_pin == frames_loss->prediction_pin_id) continue;
+            const auto found = pin_shapes.find(link.from_pin);
+            if (found != pin_shapes.end() && !found->second.empty()) frames = found->second.front();
+        }
+    }
+    return {frames, features};
 }
 
 } // namespace cyxwiz

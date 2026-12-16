@@ -340,6 +340,49 @@ averages over ("over real tokens only", "over every row"). The accuracy is
 the first loss's (the loss node added first). A resume keeps both losses'
 sums and their histories.
 
+### Make the Mel frames from the text
+
+A **Length Regulator** turns one vector per character into Mel frames, as
+FastSpeech does: each character's vector repeated by its duration, then zero
+frames up to the batch's longest recording. The set needs its durations
+**From a column**.
+
+1. Wire the text into an **Embedding** (and a **Transformer Encoder**), then
+   into the Length Regulator's **Encodings**.
+2. Link the Data Loader's **durations** pin to its **Durations**. Training,
+   Evaluate and Run Test read them, so the frames match the recordings.
+3. From its **Frames**, add the layers that make the Mel bins (a
+   **Transformer Encoder**, then a **Time Distributed** with one unit per
+   Mel band) into an **L1 Loss**; the audio pin, through the Mel
+   Spectrogram, into its **Targets**.
+4. For Speak, add a duration head: a **Time Distributed** with 1 unit from
+   the encoder into **Predicted durations**, and into an **MSE Loss** on the
+   durations pin with **Targets** log(1 + target), **Weight** 0.1. Keep the
+   regulator's **Predicted Form** at log1p, as that loss's targets.
+
+Compile finds the frames from the loss after the regulator: as many as the
+batch's longest recording. Each row's own frames are the sum of its
+durations, and the layers after it read them (each row's real frames only),
+so the padded frames change neither the loss nor the gradients. Speak (a
+later version) reads **Predicted durations** instead: frames per character =
+max(1, round((e^p - 1) x **Duration Scale**)), 0 after the text; a scale
+above 1 speaks slower.
+
+Compile refuses, each by name on the regulator:
+
+| What | What to do |
+| --- | --- |
+| Nothing on **Durations** | Wire the Data Loader's durations pin (durations From a column) |
+| No loss after it reads the audio pin, or losses after it read two parts | Lead its output, through the layers after it, into one loss whose **Targets** come from the audio pin |
+| **Encodings** not one vector per character | Wire it after a layer that keeps the characters, such as a Transformer Encoder |
+| **Durations** or **Encodings** not from the Data Loader's text | Both must come from the text and durations pins |
+| **Predicted durations** of more than one value per character | Use a Time Distributed head with 1 unit |
+| **Predicted Form** against the duration loss's **Targets** | Set the same form on both |
+
+An unwired **Predicted durations** is a warning: the model trains, and Speak
+cannot run it. **Code** export refuses the Length Regulator for now; train it
+in the Engine.
+
 ## Export the graph's code
 
 **Code** with **PyTorch** writes a model whose `forward` takes one argument

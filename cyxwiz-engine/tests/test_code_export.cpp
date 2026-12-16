@@ -259,6 +259,16 @@ void CheckRecurrentAndLoss() {
     const std::string focal = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::FocalLoss));
     Check(Contains(focal, "criterion = None  # Loss: PyTorch has no built-in loss for it; write it here"),
           "focal loss: no built-in criterion, said so (not a silent cross-entropy)");
+
+    const Graph preference = Recurrent(gui::NodeType::GRU, "false", gui::NodeType::PreferencePairLoss);
+    Check(Contains(PyTorchOf(preference), "criterion = None  # Loss: preference tuning (DPO) is not exported"),
+          "preference loss: no criterion, said so (not a silent cross-entropy)");
+    for (const auto framework :
+         {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz}) {
+        const std::string code = cyxwiz::ExportGraphCode(preference.nodes, preference.links, framework).code;
+        Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
+              "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+    }
 }
 
 // Add broadcasts a size-1 axis as torch does, so its PyTorch line is the
@@ -1607,6 +1617,35 @@ void CheckOneLossWeight() {
 
 }  // namespace
 
+// A Length Regulator (TOFIX251 251.16) is refused by name in the PyTorch
+// export, until it packs the frames' made lengths (the other frameworks
+// refuse every graph on named parts before it).
+void CheckLengthRegulatorRefused() {
+    using T = gui::NodeType;
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss);
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int regulator = g.Add(T::LengthRegulator, "Regulator");
+    const int head = g.Add(T::TimeDistributed, "Frames head", {{"units", "12"}});
+    const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+    g.Field("text", embedding);
+    g.Link(embedding, regulator, 0, 0);
+    g.Field("durations", regulator, 1);
+    g.Link(regulator, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("audio", mel);
+    g.Link(mel, g.loss, 0, 1);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}},
+                            {"durations", g.PinId(g.loader, "durations", false), std::nullopt, {}}};
+    options.padded_targets = {"audio"};
+    Check(Contains(cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code,
+                   "Regulator: code export does not support the Length Regulator yet; train it in Studio"),
+          "the PyTorch export names the Length Regulator");
+}
+
 int main() {
     std::cout << "test_code_export\n";
     try {
@@ -1629,6 +1668,7 @@ int main() {
         CheckMaskedTarget();
     CheckUnreadFeatureNode();
         CheckSeveralLosses();
+        CheckLengthRegulatorRefused();
         CheckPaddedTargetOnSecondLoss();
         CheckSeveralLossesOutsideBranchForm();
         CheckOneLossWeight();

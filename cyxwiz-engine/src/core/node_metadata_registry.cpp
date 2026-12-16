@@ -706,6 +706,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "multiclass_classification",
         "Use for class labels when the model outputs log probabilities.");
     apply_task_type_guidance(
+        NodeType::PreferencePairLoss,
+        "language_model",
+        "Use for chosen and rejected answer pairs on a language model.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -3425,6 +3429,40 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Use Bias", "Advanced", false, true}},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::LengthRegulator, NodeCategory::Layers, "Length Regulator", ICON_FA_EXPAND,
+        {"length_regulator", "length regulator", "durations", "speech", "tts", "fastspeech", "frames"}, 0, false,
+        "Repeats each character's vector by its duration in frames: [characters, D] -> [frames, D]",
+        "FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero "
+        "frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate "
+        "and Run Test read Durations (the Data Loader's durations pin, durations From a column); Speak reads "
+        "Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. "
+        "Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames "
+        "stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the "
+        "Encodings only.",
+        "Text Embedding -> Transformer Encoder -> Length Regulator -> Transformer Encoder -> Time Distributed "
+        "(Mel bins) -> L1 Loss on the audio; a Time Distributed (1) duration head into Predicted durations and an "
+        "MSE Loss on the durations (targets log1p)",
+        {{"Encodings", PinType::Tensor, true,
+          "One vector per character [characters, D], from a layer that keeps the characters (Transformer Encoder, "
+          "Embedding, an Add of the speaker)."},
+         {"Durations", PinType::Tensor, true,
+          "Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a "
+          "column). Read in training, Evaluate and Run Test."},
+         {"Predicted durations", PinType::Tensor, false,
+          "A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by "
+          "Speak only; without it the model trains and cannot speak."}},
+        {{"Frames", PinType::Tensor, true,
+          "[frames, D]: each row's characters repeated by their frames, zero frames after them."}},
+        {{"predicted_form", "enum", "log1p",
+          "What Predicted durations carry: log1p = log(1 + frames) (a duration loss with targets log1p); frames = "
+          "frames as they are. Must match the targets of the loss that trains the head.",
+          {"log1p", "frames"}, "", "Predicted Form", "Durations", false, false},
+         {"duration_scale", "float", "1.0",
+          "Speak only: each character's frames are multiplied by it before rounding (above 1 slower speech, below "
+          "1 faster).",
+          {}, "0.25-4.0", "Duration Scale", "Durations", false, false}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::LinearAttention, NodeCategory::Attention, "Linear Attention", ICON_FA_BULLSEYE,
         {"attention", "linear_attention", "linear-attention", "kernel attention", "transformer"}, 0, false,
         "Trainable self-attention whose cost grows linearly with sequence length",
@@ -4211,6 +4249,19 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::PreferencePairLoss, NodeCategory::Training, "Preference Loss (DPO)", ICON_FA_CHART_PIE,
+        {"preference", "dpo", "rlhf", "pairs", "chosen", "rejected",
+         "language model", "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Preference tuning (DPO) for language models: trains on token-window pairs from the Tokenizer's Rejected column, scoring the chosen answer against the rejected one, each relative to a frozen reference model.", "", "",
+        {{"Logits", PinType::Tensor, true, "Token scores [N,T,C] of the chosen window; the rejected window is read from the same batch"},
+         {"Labels", PinType::Labels, true, "Next-token targets [N,T] of the chosen window; the batch carries the rejected half"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
+         {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,

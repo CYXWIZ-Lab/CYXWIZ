@@ -30,6 +30,7 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <unordered_map>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -88,6 +89,11 @@ struct CompiledLayer {
     // from the factory registered for this type id.
     std::string extension_type_id;
     std::string extension_version;
+
+    // A Length Regulator (TOFIX251 251.16): the padded part whose frames its
+    // output matches (the losses after it read it as their targets); its
+    // lengths give the frame count. Empty for every other layer.
+    std::string frames_part;
 };
 
 /**
@@ -862,6 +868,7 @@ struct TrainingConfiguration {
             case gui::NodeType::TripletLoss: return "Triplet";
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
+            case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }
@@ -1157,6 +1164,18 @@ private:
         const gui::MLNode* field_node,
         TrainingConfiguration& config
     ) const;
+
+    // A Length Regulator in the shape walk (TOFIX251 251.16): its inputs
+    // checked (R1 Durations unwired, R4 Encodings not one vector per
+    // character, R5 Encodings or Durations not from the text's rows, R6
+    // Predicted not one value per character, R7 its form against the loss
+    // that trains the head, W1 Predicted unwired), the part whose frames it
+    // makes found from the losses after it (R2 none, R3 two; `layer`'s
+    // frames_part). Returns its output's sample shape, [frames, D].
+    std::vector<size_t> CompileLengthRegulator(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                               const std::vector<gui::NodeLink>& links,
+                                               const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                               TrainingConfiguration& config, CompiledLayer& layer) const;
 
     // A Labels pin may reach a loss's targets or a metric, through data and
     // preprocessing steps; one that reaches a node of the model is refused.
