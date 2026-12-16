@@ -550,6 +550,18 @@ void TestApply(const fs::path& root) {
     auto& registry = cyxwiz::DataRegistry::Instance();
     const auto entry = registry.CopyAudioDatasetEntry("manifest_apply");
     Check(entry && entry->manifest && Batcher(*entry)->GetNumSamples() == 4, "and the registered dataset trains");
+
+    // The same name again (the node's settings changed) with a source that
+    // cannot be read: the set that was read before stays registered, for the
+    // dialog to keep.
+    ctx.previous_dataset_name = "manifest_apply";
+    ctx.source_path = cyxwiz::PathText(root / "no such folder");
+    const auto failed = std::make_shared<cyxwiz::loaders::AsyncLoadState>();
+    loader.LaunchAsyncLoad(ctx, failed);
+    for (int i = 0; i < 600 && !failed->done.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto kept = registry.CopyAudioDatasetEntry("manifest_apply");
+    Check(failed->done.load() && !failed->success && kept && entry && kept->manifest == entry->manifest,
+          "a failed Apply under the same name keeps the earlier set: " + failed->message);
     registry.UnregisterAudioDataset("manifest_apply");
 }
 

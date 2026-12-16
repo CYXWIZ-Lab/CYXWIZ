@@ -104,12 +104,6 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 task.ReportProgress(0.05f, "Listing the recordings");
 
                 auto& reg = cyxwiz::DataRegistry::Instance();
-                // Clear stale cross-category entries under the same
-                // name so IsArrowDataset / IsAudioDataset don't mis-
-                // route training dispatch.
-                reg.UnregisterTabularDataset(name);
-                reg.UnregisterAudioDataset(name);
-
                 cyxwiz::DataRegistry::AudioDatasetEntry final_entry = entry;
                 cyxwiz::LoadAudioManifest(final_entry, [&task](size_t done, size_t total) {
                     task.ReportProgress(0.05f + 0.85f * static_cast<float>(done) / static_cast<float>(total),
@@ -118,6 +112,10 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 });
 
                 task.ReportProgress(0.9f, "Registering dataset");
+                // Only now that the recordings are read: a failed or stopped
+                // Apply keeps the set that was loaded. A table under the same
+                // name goes, so IsArrowDataset does not misroute training.
+                reg.UnregisterTabularDataset(name);
                 reg.RegisterAudioDataset(name, final_entry);
 
                 state->success      = true;
