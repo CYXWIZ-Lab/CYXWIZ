@@ -301,13 +301,14 @@ std::shared_ptr<const PreparedImageSet> PreparedImageSet::Open(const fs::path& p
         set->width_ = header.value("width", size_t{0});
         set->channels_ = header.value("channels", size_t{3});
         set->labels_ = header.value("labels", std::vector<int>{});
-        set->files_ = header.value("files", std::vector<std::string>{});
+        set->files_ = std::make_shared<const std::vector<std::string>>(
+            header.value("files", std::vector<std::string>{}));
         set->class_names_ = header.value("class_names", std::vector<std::string>{});
         set->unreadable_ = header.value("unreadable", std::vector<std::string>{});
     } catch (const std::exception& e) {
         return fail(std::string("unreadable prepared image header: ") + e.what());
     }
-    if (set->files_.size() != set->labels_.size() ||
+    if (set->Files().size() != set->labels_.size() ||
         set->Count() * set->RowBytes() != preamble.pixel_bytes)
         return fail("prepared image set sizes do not match: " + path.string());
     set->pixels_ = bytes + preamble.pixel_offset;

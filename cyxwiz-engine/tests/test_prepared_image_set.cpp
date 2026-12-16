@@ -203,6 +203,29 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry, size_t expe
 // The batcher trains from the set (1.3b): every readable image once per
 // epoch as its row / 255 with its label, the unreadable one and excluded files
 // left out - on every ArrayFire backend this machine has.
+void CheckFileLookup(const DataRegistry::ImageDatasetEntry& entry) {
+    const auto listing = ListImageSet(entry);
+    std::weak_ptr<const PreparedImageSet> mapping;
+    std::weak_ptr<const std::vector<std::string>> names;
+    std::function<std::string(int64_t)> lookup;
+    {
+        const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact}, 1);
+        Check(prepared.set && prepared.from_cache, "file lookup opens the existing cache");
+        mapping = prepared.set;
+        names = prepared.set->SharedFiles();
+        ImageDatasetBatcher batcher(prepared.set, 2, {1.0f, 0.0f, 0.0f, false, 5}, false);
+        batcher.ExcludeFiles({listing.files.front()});
+        lookup = batcher.RowFileLookup();
+    }
+    Check(mapping.expired() && !names.expired(), "only the file names survive the test batcher");
+    for (size_t i = 0; i < listing.files.size(); ++i)
+        Check(lookup(static_cast<int64_t>(i)) == listing.files[i], "exclusions preserve original file IDs");
+    Check(lookup(-1).empty() && lookup(static_cast<int64_t>(listing.files.size())).empty(),
+          "unknown row IDs have no file");
+    lookup = {};
+    Check(names.expired(), "dropping the last lookup releases the file names");
+}
+
 void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
     const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
     Check(prepared.set != nullptr, "prepared for the batcher");
@@ -606,6 +629,7 @@ int main() {
     folders.folder_path = folder.string();
     folders.layout = 0;
     CheckSet(folders, "class folders");
+    CheckFileLookup(folders);
 
     // A flat folder and a labels CSV with class names.
     const fs::path flat = root / "flat";
@@ -630,6 +654,7 @@ int main() {
     csv.labels_csv = (root / "labels.csv").string();
     csv.layout = 1;
     CheckSet(csv, "labels CSV");
+    CheckFileLookup(csv);
     CheckLabelsCsvRows(root);
 
     CheckClassOrder(root);

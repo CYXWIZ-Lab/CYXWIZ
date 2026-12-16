@@ -151,8 +151,8 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
     DebugSample sample;
     try {
         auto& registry = DataRegistry::Instance();
-        if (const auto* found = registry.GetImageDatasetEntry(config.dataset_name)) {
-            const DataRegistry::ImageDatasetEntry entry = *found;  // a copy: the registry may reload
+        if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
+            const auto& entry = *found;
             // The batcher training and Run Test make (MakeImageBatcher), one image per batch.
             // Its label policy from the Train part, as the run makes it.
             std::shared_ptr<const LabelPolicy> labels;

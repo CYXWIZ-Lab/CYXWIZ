@@ -97,7 +97,9 @@ public:
     // Image i's pixels, [H, W, C] row-major; valid while the set lives.
     const uint8_t* Row(size_t i) const { return pixels_ + i * RowBytes(); }
     const std::vector<int>& Labels() const { return labels_; }
-    const std::vector<std::string>& Files() const { return files_; }
+    const std::vector<std::string>& Files() const { return *files_; }
+    // Test results may need file names after the pixel mapping has closed.
+    std::shared_ptr<const std::vector<std::string>> SharedFiles() const { return files_; }
     const std::vector<std::string>& ClassNames() const { return class_names_; }
     // Files that could not be read: black, label kept.
     const std::vector<std::string>& Unreadable() const { return unreadable_; }
@@ -117,7 +119,7 @@ private:
     size_t width_ = 0;
     size_t channels_ = 3;
     std::vector<int> labels_;
-    std::vector<std::string> files_;
+    std::shared_ptr<const std::vector<std::string>> files_;
     std::vector<std::string> class_names_;
     std::vector<std::string> unreadable_;
     const uint8_t* pixels_ = nullptr;

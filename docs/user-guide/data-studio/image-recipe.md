@@ -67,6 +67,12 @@ When you reopen a recipe that used a box larger than 31, the preview and
 prepared images are regenerated the next time you use them. Older versions
 applied a 31-pixel box to those requests.
 
+## Match predictions to images
+
+Run Test uses the original image row IDs to look up file names. Excluding an
+image leaves the other IDs unchanged. A separate Test dataset uses its own
+file names. The lookup can still resolve them after the image cache closes.
+
 ## Reorder image steps
 
 Drag a row by its handle. Over the upper half of a row the step goes before

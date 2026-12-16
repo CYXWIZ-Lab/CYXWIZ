@@ -85,14 +85,13 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
             for (auto [role, entry] : {std::pair{&config.dataset_roles.dev, &dev_entry},
                                        std::pair{&config.dataset_roles.test, &test_entry}}) {
                 if (!role->IsSupplied() || role->joined_to_training) continue;
-                const auto* found = DataRegistry::Instance().GetImageDatasetEntry(role->dataset_name);
-                if (!found) {
+                *entry = DataRegistry::Instance().CopyImageDatasetEntry(role->dataset_name);
+                if (!*entry) {
                     error = "'" + role->dataset_name + "' is wired as " +
                             (role == &config.dataset_roles.dev ? "validation" : "test") +
                             " but is not a loaded image dataset";
                     return nullptr;
                 }
-                *entry = *found;
             }
 
             // On the training thread: the images decoded once at the graph's

@@ -6,6 +6,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -61,18 +62,18 @@ SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
 }
 
 TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
-    return [training_images](TrainingConfiguration& config, int batch_size, const TrainedRun* trained,
-                             const std::function<bool()>& /*stopped*/) {
+    return [training_images = std::move(training_images)](TrainingConfiguration& config, int batch_size,
+                                                         const TrainedRun* trained, const std::function<bool()>& /*stopped*/) {
         // A Test image dataset wired to the Data Split is read whole, as the
         // run's test part; otherwise the split's test part of the training images.
         const DatasetSourceRef& wired = config.dataset_roles.test;
         const bool whole = wired.IsSupplied() && !wired.joined_to_training;
-        DataRegistry::ImageDatasetEntry entry = training_images;
+        std::optional<DataRegistry::ImageDatasetEntry> supplied;
         if (whole) {
-            const auto* found = DataRegistry::Instance().GetImageDatasetEntry(wired.dataset_name);
-            if (!found) throw std::runtime_error("'" + wired.dataset_name + "' is wired as test but is not a loaded image dataset");
-            entry = *found;
+            supplied = DataRegistry::Instance().CopyImageDatasetEntry(wired.dataset_name);
+            if (!supplied) throw std::runtime_error("'" + wired.dataset_name + "' is wired as test but is not a loaded image dataset");
         }
+        const auto& entry = supplied ? *supplied : training_images;
         const SampleSplitSettings split = whole
             ? SampleSplitSettings{0.0f, 0.0f, 1.0f, false, static_cast<uint32_t>(config.split_seed)}
             : ImageSplitOf(config);
@@ -97,11 +98,7 @@ TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {
         role.labels = labels;
         role.class_names = entry.ShownClassNames();
         role.source_dataset = DataRegistry::ImageIndexName(whole ? wired.dataset_name : config.dataset_name);
-        auto files = std::make_shared<std::vector<std::string>>(batcher->Files());
-        role.row_file = [files](int64_t row) {
-            return row >= 0 && static_cast<size_t>(row) < files->size() ? (*files)[static_cast<size_t>(row)]
-                                                                         : std::string();
-        };
+        role.row_file = batcher->RowFileLookup();
         role.rows = std::move(batcher);
         return role;
     };

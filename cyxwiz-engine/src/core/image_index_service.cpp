@@ -96,7 +96,7 @@ void BuildImageIndexInBackground(const std::string& dataset, const DataRegistry:
                 return;  // cancelled: a newer build or an unload took over
             }
             // Register only while this build is current and the images are still loaded.
-            if (!Current(dataset, generation) || !DataRegistry::Instance().GetImageDatasetEntry(dataset)) return;
+            if (!Current(dataset, generation) || !DataRegistry::Instance().IsImageDataset(dataset)) return;
             table = WithQuality(dataset, table);
             DataRegistry::Instance().RegisterArrowTable(table, DataRegistry::ImageIndexName(dataset));
             Update(dataset, generation, [](ImageIndexStatus& s) { s.state = ImageIndexStatus::State::Ready; });
@@ -133,7 +133,7 @@ void AttachImageQuality(const std::string& dataset, std::shared_ptr<const ImageQ
 bool RenameImageClasses(const std::string& dataset, const std::vector<std::string>& display_names) {
     auto& registry = DataRegistry::Instance();
     if (!registry.SetImageClassDisplayNames(dataset, display_names)) return false;
-    const DataRegistry::ImageDatasetEntry* entry = registry.GetImageDatasetEntry(dataset);
+    const auto entry = registry.CopyImageDatasetEntry(dataset);
     if (!entry) return false;
     BuildImageIndexInBackground(dataset, *entry, display_names);
     return true;

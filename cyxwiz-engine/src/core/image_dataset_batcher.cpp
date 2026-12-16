@@ -94,6 +94,13 @@ const std::vector<std::string>& ImageDatasetBatcher::Files() const {
     return images_ ? images_->Files() : none;
 }
 
+std::function<std::string(int64_t)> ImageDatasetBatcher::RowFileLookup() const {
+    return [files = images_ ? images_->SharedFiles() : nullptr](int64_t row) -> std::string {
+        if (!files || row < 0 || static_cast<uint64_t>(row) >= files->size()) return {};
+        return (*files)[static_cast<size_t>(row)];
+    };
+}
+
 const std::vector<size_t>& ImageDatasetBatcher::Part(BatcherPhase phase) const {
     return phase == BatcherPhase::Val ? val_indices_ : phase == BatcherPhase::Test ? test_indices_ : train_indices_;
 }
