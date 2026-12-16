@@ -24,6 +24,7 @@
 namespace cyxwiz {
 
 struct AudioManifest;
+struct SampleSplitSettings;
 namespace audio {
 struct AudioFeatureSpec;
 }
@@ -111,6 +112,33 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
 // needs none (TOFIX251 251.13, Q2): Compile refuses it on the parts' rows.
 std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                       const std::vector<std::string>& speakers);
+
+// --- What Compile checks of a set ---------------------------------------
+
+// What a paired speech set gives the graph, worked out as the run will: the
+// split's Train rows fit the speaker map and the character vocabulary.
+struct PairedSpeechSetFacts {
+    size_t longest_text = 1;  // characters of the longest usable row's text (1: none)
+    bool has_speakers = false;
+    size_t speakers = 0;    // in the Train rows' speaker map
+    size_t vocabulary = 0;  // the Train rows' characters and the 4 special tokens; 0 when not fitted
+    size_t unseen_validation = 0, unseen_test = 0;  // rows whose speaker has no Train rows
+};
+
+// The facts of `manifest` split by `split`, texts read with `lowercase`.
+// The graph compiles after each edit, on the background compile thread too:
+// the facts are kept by the manifest's fingerprint, the split and lowercase
+// (a manifest without a fingerprint is worked out each time). `node` names
+// the Data Input in the log.
+PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
+                                            bool lowercase, const std::string& node);
+// How many times PairedSpeechSetFactsOf has worked the facts out rather than
+// kept them (its tests read it).
+size_t PairedSpeechSetFactsWorkedOut();
+
+// Why a graph with these steps cannot read paired speech; empty when it can.
+// The speech batcher refuses its set with it, and Compile the graph.
+std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation);
 
 // --- Durations against the Mel frames -----------------------------------
 

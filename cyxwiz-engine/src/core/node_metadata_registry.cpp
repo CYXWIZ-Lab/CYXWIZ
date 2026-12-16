@@ -1272,7 +1272,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
         "(recordings with the text spoken in them, checked row by row). "
         "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations; "
-        "wire each part into the model or to the loss's Targets, and leave the Data Loader's Data and Labels "
+        "wire each part into the model or to the loss's Targets (the audio through a Mel Spectrogram, "
+        "Spectrogram or MFCC, with no Audio Augmentation), and leave the Data Loader's Data and Labels "
         "unwired. Compile binds each pin to what it reaches and names what a run cannot read; a graph on the "
         "pins compiles, and this build cannot train or test it yet. "
         "Switching the node to another kind removes the pins and their links, each link named.",

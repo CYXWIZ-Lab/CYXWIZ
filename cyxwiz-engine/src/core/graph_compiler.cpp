@@ -6789,7 +6789,8 @@ TrainingConfiguration GraphCompiler::Compile(
     if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
         CYXWIZ_BUILDER_INFO("GraphCompiler: audio feature extraction driven by graph node (type={})",
                             static_cast<int>(config.audio_preprocessing.feature_type));
-    } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
+    } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node &&
+               !gui::IsPairedSpeechDataInput(*dataset_node)) {
         // No feature node: the model reads the raw waveform (TOFIX251 251.10d).
         AddIssue(config, IssueLevel::Info,
                  "'" + dataset_node->name + "' gives the model the raw waveform: no Spectrogram, Mel Spectrogram or "
@@ -6815,6 +6816,21 @@ TrainingConfiguration GraphCompiler::Compile(
                      "coefficient), and with no Spectrogram, Mel Spectrogram or MFCC the model reads the raw waveform: "
                      "use Per clip (each clip's own samples) or Same for every channel, or add a feature node",
                      normalize->id, normalize->name, errors::Compiler::InvalidParameter);
+    }
+    // Paired speech is read as features, unaugmented: what the speech
+    // batcher refuses at run time is refused here, in its words.
+    if (const auto& sound = config.audio_preprocessing; dataset_node && gui::IsPairedSpeechDataInput(*dataset_node)) {
+        if (const std::string refusal = PairedSpeechFeaturesRefusal(sound.has_feature_node, sound.has_augmentation);
+            !refusal.empty()) {
+            const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+                return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
+            });
+            const gui::MLNode& on =
+                sound.has_feature_node && augmentation != nodes.end() ? *augmentation : *dataset_node;
+            AddIssue(config, IssueLevel::Error, "'" + on.name + "': " + refusal, on.id, on.name,
+                     sound.has_feature_node ? errors::Compiler::UnsupportedTrainingNode
+                                            : errors::Compiler::InvalidConnectivity);
+        }
     }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
@@ -9410,18 +9426,16 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
 
     // The set as loaded (unknown until it is): the longest text in
     // characters gives the text and durations pins their steps (1 until
-    // then, as a token graph without a length), and whether it has speakers.
+    // then, as a token graph without a length), whether it has speakers,
+    // and what the run fits on the Train rows (the batcher's own fits): the
+    // speaker map, the character vocabulary. Kept between compiles.
     const auto clips = GraphAudioClipsOf(config.dataset_name);
     const AudioManifest* manifest = clips && clips->manifest && clips->manifest->paired ? clips->manifest.get() : nullptr;
-    size_t tokens = 1;
-    bool has_speakers = false;
-    if (manifest) {
-        for (const size_t row : manifest->UsableRows()) {
-            const AudioManifestRow& r = manifest->rows[row];
-            tokens = std::max(tokens, SpeechCharacterCount(NormalizeSpeechText(r.text, lowercase)));
-            has_speakers = has_speakers || !r.speaker.empty();
-        }
-    }
+    const PairedSpeechSetFacts facts =
+        manifest ? PairedSpeechSetFactsOf(*manifest, AudioTrainingSplit(config), lowercase, source.name)
+                 : PairedSpeechSetFacts{};
+    const size_t tokens = facts.longest_text;
+    const bool has_speakers = facts.has_speakers;
 
     std::unordered_map<int, const gui::MLNode*> node_by_id;
     for (const auto& node : nodes) node_by_id[node.id] = &node;
@@ -9539,24 +9553,12 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     }
 
     if (!manifest) return start_shapes;
-    const SampleSplitParts parts =
-        SplitSamples(manifest->UsableRows(), manifest->Labels(), AudioTrainingSplit(config), manifest->Groups());
-    // What the run fits on the Train rows (the batcher's own fits): the
-    // speaker map, the character vocabulary.
-    std::vector<std::string> speakers;
-    size_t vocabulary = 0;
-    try {
-        if (has_speakers) speakers = SpeakerMapOf(FitSpeakerMap(*manifest, parts.train, source.name));
-        vocabulary = CharacterVocabularyOf(FitCharacterVocabulary(*manifest, parts.train, lowercase, source.name)).tokens.size();
-    } catch (const std::exception& error) {
-        spdlog::debug("GraphCompiler: '{}' Train rows not fitted at compile: {}", source.name, error.what());
-    }
 
     // Q2: an unseen speaker reads as id -1, which no Embedding row and no
     // class has: a wired speaker pin needs every speaker in Train.
     if (has_speakers && speaker_wired) {
-        const size_t validation = UnseenSpeakerRows(*manifest, parts.val, speakers).size();
-        const size_t test = UnseenSpeakerRows(*manifest, parts.test, speakers).size();
+        const size_t validation = facts.unseen_validation;
+        const size_t test = facts.unseen_test;
         if (validation + test > 0) {
             std::string counts;
             if (validation > 0) counts = std::to_string(validation) + " Validation";
@@ -9573,11 +9575,11 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     // Q8: an Embedding the text or the speaker reaches first needs a row per
     // id the run gives it.
     for (const auto& [part, needed, what] :
-         {std::tuple{std::string("text"), vocabulary,
-                     std::string("the text has ") + std::to_string(vocabulary) +
+         {std::tuple{std::string("text"), facts.vocabulary,
+                     std::string("the text has ") + std::to_string(facts.vocabulary) +
                          " tokens (the Train rows' characters and 4 special ones)"},
-          std::tuple{std::string("speaker"), speakers.size(),
-                     std::string("the Train rows have ") + std::to_string(speakers.size()) + " speakers"}}) {
+          std::tuple{std::string("speaker"), facts.speakers,
+                     std::string("the Train rows have ") + std::to_string(facts.speakers) + " speakers"}}) {
         if (needed == 0) continue;
         for (const gui::MLNode* reader : reached[part].readers) {
             if (reader->type != gui::NodeType::Embedding) continue;

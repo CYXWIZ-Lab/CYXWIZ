@@ -28,13 +28,7 @@ std::string SpeechEntryRefusal(const DataRegistry::AudioDatasetEntry& entry, con
     if (entry.clip_mode != AudioClipMode::Whole)
         return std::string("paired speech is read as whole recordings, and this entry's clip mode is ") +
                AudioClipModeWord(entry.clip_mode) + ": open the Data Input and select Apply to load it again";
-    if (!config.has_feature_node)
-        return "paired speech gives its audio as features: put a Mel Spectrogram (or another feature node) after "
-               "the Data Input; the raw waveform is not read for paired speech";
-    if (config.has_augmentation)
-        return "the Audio Augmentation is not read for paired speech: its gain, noise and masks would change the Mel "
-               "frames the model learns to make";
-    return {};
+    return PairedSpeechFeaturesRefusal(config.has_feature_node, config.has_augmentation);
 }
 
 // A batch tensor as wide as the batch's longest text: one upload, its

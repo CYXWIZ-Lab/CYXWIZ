@@ -2,16 +2,22 @@
 
 #include "audio_manifest.h"
 #include "datasets/class_order.h"
+#include "sample_split.h"
 
 #include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/text_processing.h>
 #include <cyxwiz/tokenizer.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
+
+#include <spdlog/spdlog.h>
 
 namespace cyxwiz {
 
@@ -205,6 +211,85 @@ std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::
     for (size_t i = 0; i < rows.size(); ++i)
         if (ids[i] < 0) unseen.push_back(rows[i]);
     return unseen;
+}
+
+namespace {
+
+std::mutex g_set_facts_mutex;
+std::map<std::string, PairedSpeechSetFacts> g_set_facts;  // by SetFactsKey
+size_t g_set_facts_worked_out = 0;
+// A few sets at once (a project's speech sets); past it the kept facts start over.
+constexpr size_t kKeptSetFacts = 8;
+
+// The fingerprint, every split setting (the shares exactly, as %a) and lowercase.
+std::string SetFactsKey(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase) {
+    char settings[160];
+    std::snprintf(settings, sizeof(settings), "|%a|%a|%a|%d|%u|%d|%d", static_cast<double>(split.train),
+                  static_cast<double>(split.val), static_cast<double>(split.test), split.stratified ? 1 : 0,
+                  static_cast<unsigned>(split.seed), split.shuffle ? 1 : 0, lowercase ? 1 : 0);
+    return manifest.fingerprint + settings;
+}
+
+PairedSpeechSetFacts WorkOutSetFacts(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase,
+                                     const std::string& node) {
+    PairedSpeechSetFacts facts;
+    const std::vector<size_t> usable = manifest.UsableRows();
+    for (const size_t row : usable) {
+        const AudioManifestRow& r = manifest.rows[row];
+        facts.longest_text = std::max(facts.longest_text, SpeechCharacterCount(NormalizeSpeechText(r.text, lowercase)));
+        facts.has_speakers = facts.has_speakers || !r.speaker.empty();
+    }
+    const SampleSplitParts parts = SplitSamples(usable, manifest.Labels(), split, manifest.Groups());
+    std::vector<std::string> speakers;
+    try {
+        if (facts.has_speakers) speakers = SpeakerMapOf(FitSpeakerMap(manifest, parts.train, node));
+        facts.vocabulary =
+            CharacterVocabularyOf(FitCharacterVocabulary(manifest, parts.train, lowercase, node)).tokens.size();
+    } catch (const std::exception& error) {
+        spdlog::debug("paired speech: '{}' Train rows not fitted at compile: {}", node, error.what());
+    }
+    facts.speakers = speakers.size();
+    if (facts.has_speakers) {
+        facts.unseen_validation = UnseenSpeakerRows(manifest, parts.val, speakers).size();
+        facts.unseen_test = UnseenSpeakerRows(manifest, parts.test, speakers).size();
+    }
+    return facts;
+}
+
+}  // namespace
+
+PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
+                                            bool lowercase, const std::string& node) {
+    const bool keep = !manifest.fingerprint.empty();
+    const std::string key = keep ? SetFactsKey(manifest, split, lowercase) : std::string();
+    {
+        std::lock_guard<std::mutex> lock(g_set_facts_mutex);
+        if (keep)
+            if (const auto it = g_set_facts.find(key); it != g_set_facts.end()) return it->second;
+        ++g_set_facts_worked_out;
+    }
+    PairedSpeechSetFacts facts = WorkOutSetFacts(manifest, split, lowercase, node);
+    if (keep) {
+        std::lock_guard<std::mutex> lock(g_set_facts_mutex);
+        if (g_set_facts.size() >= kKeptSetFacts && !g_set_facts.count(key)) g_set_facts.clear();
+        g_set_facts[key] = facts;
+    }
+    return facts;
+}
+
+size_t PairedSpeechSetFactsWorkedOut() {
+    std::lock_guard<std::mutex> lock(g_set_facts_mutex);
+    return g_set_facts_worked_out;
+}
+
+std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation) {
+    if (!has_feature_node)
+        return "paired speech gives its audio as features: put a Mel Spectrogram (or another feature node) after "
+               "the Data Input; the raw waveform is not read for paired speech";
+    if (has_augmentation)
+        return "the Audio Augmentation is not read for paired speech: its gain, noise and masks would change the Mel "
+               "frames the model learns to make";
+    return {};
 }
 
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames) {

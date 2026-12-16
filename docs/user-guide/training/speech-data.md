@@ -194,6 +194,8 @@ Compile refuses, each by name:
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
 | The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
+| No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
+| An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
 | A second loss | Keep one loss |
 | Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
 

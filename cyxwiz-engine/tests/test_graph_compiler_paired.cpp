@@ -18,7 +18,14 @@
 // input and target; the Data Loader's Labels, or its Data, wired from the
 // paired source; a wired Validation Dataset; a wired speaker with speakers
 // that have no Train rows; an Embedding smaller than the text's vocabulary or
-// the speaker count; and a second loss (today's words).
+// the speaker count; a second loss (today's words); no feature node on the
+// audio, and an Audio Augmentation (the speech batcher's own words).
+//
+// The set's facts (longest text, speakers, the Train rows' fits, unseen
+// counts) are kept between compiles by the manifest's fingerprint, the split
+// and lowercase: a second compile does not work them out again, a changed
+// split, lowercase or manifest does, and a manifest without a fingerprint is
+// worked out on each compile.
 //
 // No dataset files: the compile reads the set through the dataset catalog
 // (graph_compiler_dataset_hooks.h), here a manifest of 16 rows made in the
@@ -62,10 +69,12 @@ const char* const kTexts[16] = {"the cat sat",    "a dog ran",      "we sing",  
 
 // The speakers row by row: A, B, C in turn, so every speaker has Train rows;
 // `unseen_last` gives the last `unseen_last` rows a speaker D (Test rows only).
+// Its fingerprint names both, as the loader's covers the speakers.
 
 std::shared_ptr<const cyxwiz::AudioManifest> Manifest(bool speakers = true, size_t unseen_last = 0) {
     auto manifest = std::make_shared<cyxwiz::AudioManifest>();
     manifest->paired = true;
+    manifest->fingerprint = "speakers " + std::to_string(speakers) + ", unseen " + std::to_string(unseen_last);
     for (size_t i = 0; i < 16; ++i) {
         cyxwiz::AudioManifestRow row;
         row.path = "clip" + std::to_string(i) + ".wav";
@@ -254,6 +263,7 @@ void CheckAcceptanceGraphCompiles() {
     Check(config.graph_plan.field_pins == config.fields, "the graph plan carries the same binding");
     Check(config.graph_plan.data_pin_id == -1, "the plan has no data pin (not the text pin by default)");
     Check(config.RunsOnGraphRuntime(), "the model runs on the graph runtime");
+    Check(config.audio_preprocessing.has_feature_node, "the audio's Mel Spectrogram is read as its features");
     const auto embedding = std::find_if(config.layers.begin(), config.layers.end(), [&](const cyxwiz::CompiledLayer& l) {
         return l.node_id == a.text_embedding;
     });
@@ -398,6 +408,91 @@ void CheckTextEmbeddingSize() {
     Check(!Has(ErrorsOf(enough), "rows (num_embeddings)"), "exactly " + tokens + " rows pass");
 }
 
+// The audio straight into the model (no feature node), or through an Audio
+// Augmentation before the Mel Spectrogram: the speech batcher refuses both,
+// and Compile refuses them first, in the same words.
+void CheckFeaturesAsTheBatcherReads() {
+    std::cout << "the audio's features as the batcher reads them\n";
+    Install(Manifest());
+    Acceptance raw = AcceptanceGraph();
+    int mel = -1, audio_pool = -1;
+    for (const auto& node : raw.g.nodes) {
+        if (node.type == T::MelSpectrogram) mel = node.id;
+        if (node.name == "Audio pool") audio_pool = node.id;
+    }
+    raw.g.links.erase(std::remove_if(raw.g.links.begin(), raw.g.links.end(), [&](const gui::NodeLink& link) {
+                          return link.to_node == mel || link.from_node == mel;
+                      }),
+                      raw.g.links.end());
+    raw.g.nodes.erase(std::remove_if(raw.g.nodes.begin(), raw.g.nodes.end(),
+                                     [&](const gui::MLNode& node) { return node.id == mel; }),
+                      raw.g.nodes.end());
+    raw.g.Field("audio", audio_pool);
+    const auto without = Compile(raw.g);
+    Check(ErrorNode(without, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
+          "no feature node refused on the Data Input, in the batcher's words: " + ErrorsOf(without));
+    Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false), "put a Mel Spectrogram"),
+          "the words name the feature node to add");
+
+    Acceptance augmented = AcceptanceGraph();
+    for (const auto& node : augmented.g.nodes)
+        if (node.type == T::MelSpectrogram) mel = node.id;
+    augmented.g.links.erase(std::remove_if(augmented.g.links.begin(), augmented.g.links.end(),
+                                           [&](const gui::NodeLink& link) { return link.to_node == mel; }),
+                            augmented.g.links.end());
+    const int augmentation = augmented.g.Add(T::AudioAugmentation, "Augment");
+    augmented.g.Field("audio", augmentation);
+    augmented.g.Link(augmentation, mel);
+    const auto with = Compile(augmented.g);
+    Check(ErrorNode(with, "'Augment': " + cyxwiz::PairedSpeechFeaturesRefusal(true, true)) == "Augment",
+          "an Audio Augmentation refused on its node, in the batcher's words: " + ErrorsOf(with));
+}
+
+// The set's facts are kept between compiles: the graph compiles after each
+// edit, and a set's split and fits are not worked out again until the
+// manifest, the split or lowercase changes.
+void CheckSetFactsKept() {
+    std::cout << "the set's facts kept between compiles\n";
+    const auto manifest = Manifest();
+    Install(manifest);
+    Acceptance a = AcceptanceGraph("speaker", {}, "3");
+    const auto first = Compile(a.g);
+    const size_t worked = cyxwiz::PairedSpeechSetFactsWorkedOut();
+    const auto second = Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked, "a second compile does not work the facts out again");
+    Check(ErrorsOf(second) == ErrorsOf(first) && Has(ErrorsOf(second), "rows (num_embeddings)"),
+          "and gives the same refusals: " + ErrorsOf(second));
+
+    // Train is rows 0-3 now, without the 'b', 'k', 'm', 'u' and 'y' of rows 4-7.
+    a.g.Node(a.g.split).parameters["train_ratio"] = "0.25";
+    a.g.Node(a.g.split).parameters["val_ratio"] = "0.375";
+    a.g.Node(a.g.split).parameters["test_ratio"] = "0.375";
+    const auto split = Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 1, "a changed split works them out again");
+    Check(ErrorsOf(split) != ErrorsOf(first), "and its Train rows give another vocabulary: " + ErrorsOf(split));
+
+    a.g.Node(a.g.speech).parameters["audio_lowercase"] = "false";
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 2, "a changed lowercase works them out again");
+
+    Install(Manifest(/*speakers=*/true, /*unseen_last=*/4));
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 3, "a changed manifest works them out again");
+
+    Install(manifest);
+    a.g.Node(a.g.speech).parameters["audio_lowercase"] = "true";
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 3, "the first manifest's facts with this split are kept");
+
+    auto unmarked = std::make_shared<cyxwiz::AudioManifest>(*manifest);
+    unmarked->fingerprint.clear();
+    Install(unmarked);
+    Compile(a.g);
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 5,
+          "a manifest without a fingerprint is worked out on each compile");
+}
+
 // A second loss: today's words.
 void CheckSecondLoss() {
     std::cout << "a second loss\n";
@@ -423,6 +518,8 @@ int main() {
     CheckUnseenSpeakers();
     CheckTextEmbeddingSize();
     CheckSecondLoss();
+    CheckFeaturesAsTheBatcherReads();
+    CheckSetFactsKept();
     std::cout << (failures == 0 ? "PASS" : "FAIL") << " (" << failures << " failures)\n";
     return failures == 0 ? 0 : 1;
 }
