@@ -255,7 +255,8 @@ void CheckDurationsAndPaddedTarget() {
 
 // text -> Embedding -> TimeDistributed `units` ('Head') -> the loss
 // (`loss_type`, "Loss"), and `target` to its Targets: the durations from a
-// column straight from their pin, the audio through a Mel Spectrogram of 12
+// column straight from their pin (with a Mel the model does not read, whose
+// frames they are counted in), the audio through a Mel Spectrogram of 12
 // bins (the batcher's features).
 Graph PaddedTargetGraph(const std::string& target, size_t units, T loss_type, const Params& loss_params = {}) {
     Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, loss_type);
@@ -271,6 +272,8 @@ Graph PaddedTargetGraph(const std::string& target, size_t units, T loss_type, co
         g.Link(mel, g.loss, 0, 1);
     } else {
         g.Field(target, g.loss, 1);
+        if (target == "durations")
+            g.Field("audio", g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
     }
     return g;
 }
