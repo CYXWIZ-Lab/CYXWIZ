@@ -3267,8 +3267,13 @@ void TestTopImages() {
         size_t GetNumSamples() const override { return 0; }
         void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
         void SetFlatten(bool) override {}
-        size_t SourceSampleCount() const override { return 40; }
+        size_t calls = 0;
+        size_t reported = 40;
+        size_t SourceSampleCount() const override { return reported; }
         std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+            ++calls;
+            if (std::find(indices.begin(), indices.end(), 17) != indices.end())
+                throw std::runtime_error("item 17 could not be decoded");
             std::vector<float> v;
             for (size_t i : indices) {
                 if (i >= 40) throw std::out_of_range("past the end");
@@ -3286,6 +3291,29 @@ void TestTopImages() {
     const auto past = GetSourceSampleRange(numbered, 30, 4, &taken, 9);
     ExpectTrue(past && taken == 1 && RowMajor(past->data) == std::vector<float>({30}),
                "running past the end falls back to the first item alone");
+    ExpectTrue(numbered.calls == 2, "a short tail reads the first item only once");
+    const auto last = GetSourceSampleRange(numbered, 39, 2, &taken, (std::numeric_limits<size_t>::max)());
+    ExpectTrue(last && taken == 1 && RowMajor(last->data) == std::vector<float>({39}),
+               "a large stride cannot wrap back into the source");
+    bool invalid = false;
+    try {
+        GetSourceSampleRange(numbered, 40, 4, &taken);
+    } catch (const std::out_of_range&) {
+        invalid = true;
+    }
+    ExpectTrue(invalid && taken == 0, "an invalid first item keeps the source error and reports no rows");
+    for (size_t total : {40u, 0u}) {
+        numbered.reported = total;
+        const auto calls = numbered.calls;
+        bool failed = false;
+        try {
+            GetSourceSampleRange(numbered, 16, 2, &taken);
+        } catch (const std::runtime_error& e) {
+            failed = std::string(e.what()) == "item 17 could not be decoded";
+        }
+        ExpectTrue(failed && taken == 0 && numbered.calls == calls + 1,
+                   "a failed second item is never silently replaced with the first");
+    }
     // Words for the result.
     ExpectTrue(ti::ValueText(4.2134f) == "4.21" && ti::ValueText(0.0123f) == "0.0123", "values, 3 digits");
     ExpectTrue(ti::Caption(1, "dog") == "#1 \xC2\xB7 dog" && ti::Caption(2, "") == "#2",

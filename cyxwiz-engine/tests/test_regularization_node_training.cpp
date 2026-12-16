@@ -8,6 +8,8 @@
 // seeded initialisation, which the fixture records and the test checks first.
 // Also: the compiled coefficients and the compiler's refusals.
 #include "oracle/training_oracle_test.h"
+#include "role_transform_test_util.h"
+#include "../src/core/dataset_batcher.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
@@ -427,6 +429,37 @@ void CheckLayerSnapshots(const json& fixture, const std::shared_ptr<cyxwiz::Arro
     for (size_t i = 0; i < 2; ++i)
         Check(r[2 * i] == fixture.at("x0").at(i).get<float>() && r[2 * i + 1] == fixture.at("x1").at(i).get<float>(),
               "snapshot row " + std::to_string(i) + " is the dataset's row " + std::to_string(i));
+    by_number.source_index = fixture.at("x0").size() - 1;
+    by_number.source_count = 8;
+    by_number.save = true;
+    // A dev batcher without item lookup must not supply the training row's name.
+    struct NamedRows : cyxwiz::ArrowDatasetBatcher {
+        using ArrowDatasetBatcher::ArrowDatasetBatcher;
+        std::string SourceSampleName(size_t index) const override { return "row-" + std::to_string(index); }
+    };
+    struct NoLookup : cyxwiz::ArrowDatasetBatcher {
+        using ArrowDatasetBatcher::ArrowDatasetBatcher;
+        std::optional<cyxwiz::Batch> GetSourceSamples(const std::vector<size_t>&) override { return std::nullopt; }
+        std::string SourceSampleName(size_t) const override { return "wrong-source"; }
+    };
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::RoleBatchers roles;
+    roles.train = std::make_shared<NamedRows>(dataset, "label", batch_size, false, 1.0f, true);
+    roles.dev = std::make_shared<NoLookup>(dataset, "label", batch_size, false, 1.0f, false);
+    roles.train->SetRoleTransform(cyxwiz::test::FloatTargets());
+    roles.dev->SetRoleTransform(cyxwiz::test::FloatTargets());
+    cyxwiz::TrainingExecutor tail(config, cyxwiz::RunBatchers::Roles(std::move(roles)));
+    tail.EnableLayerSnapshots(by_number);
+    tail.Train(1, batch_size, nullptr, nullptr, nullptr);
+    numbered = tail.LayerSnapshots();
+    Check(tail.GetMetrics().terminal_status == "completed" && numbered.size() == 1,
+          "training completes with a short snapshot tail");
+    const auto tail_record = cyxwiz::LoadTrainingRunRecord(numbered.front().run_id);
+    Check(tail_record && tail_record->label_values.size() == 1 &&
+              tail_record->label_values.front() == fixture.at("label").at(by_number.source_index).get<float>(),
+          "the saved snapshot contains just the last item's label");
+    Check(tail_record->item_names == std::vector<std::string>{"row-" + std::to_string(by_number.source_index)},
+          "the saved snapshot has one name from the batcher that supplied the last item");
     std::cout << "Layer snapshots: " << taken.size() << " taken and saved, training unchanged\n";
 }
 

@@ -6,7 +6,9 @@
 #include "token_lengths.h"
 #include <cyxwiz/layers/linear_sparse_csr.h>
 #include <cyxwiz/tensor.h>
+#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <exception>
 #include <stdexcept>
 #include <optional>
@@ -232,17 +234,22 @@ inline ItemSpread SpreadItems(size_t total, size_t index, size_t count) {
 // number. An `index` outside the data throws.
 inline std::optional<Batch> GetSourceSampleRange(IBatcher& batcher, size_t index, size_t count,
                                                  size_t* taken = nullptr, size_t stride = 1) {
-    std::vector<size_t> indices;
-    for (size_t i = 0; i < (count > 0 ? count : 1); ++i) indices.push_back(index + i * std::max<size_t>(1, stride));
-    std::optional<Batch> batch;
-    try {
-        batch = batcher.GetSourceSamples(indices);
-    } catch (const std::exception&) {
-        if (indices.size() == 1) throw;
-        indices.resize(1);
-        batch = batcher.GetSourceSamples(indices);
+    if (taken) *taken = 0;
+    stride = std::max<size_t>(1, stride);
+    count = std::max<size_t>(1, count);
+    const size_t total = batcher.SourceSampleCount();
+    // Only a short source warrants a single item. Never turn an in-range
+    // read or decode error into a successful but different request.
+    if (total != 0) {
+        if (index >= total || count - 1 > (total - 1 - index) / stride) count = 1;
+    } else if (count - 1 > ((std::numeric_limits<size_t>::max)() - index) / stride) {
+        throw std::out_of_range("source sample range exceeds the index limit");
     }
-    if (taken) *taken = batch ? indices.size() : 0;
+    std::vector<size_t> indices;
+    indices.reserve(count);
+    for (size_t i = 0; i < count; ++i) indices.push_back(index + i * stride);
+    auto batch = batcher.GetSourceSamples(indices);
+    if (batch && taken) *taken = indices.size();
     return batch;
 }
 
