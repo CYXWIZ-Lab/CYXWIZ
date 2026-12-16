@@ -1,6 +1,7 @@
 // The Properties panel's view model (TOFIX129 A7) on the nodes of the A7 test
 // graph: Dense (128), the Data Loader with dialog-owned truths, the Data Input
 // (dialog-only) and the MSE loss, plus the empty state and the cache key.
+#include "../src/core/graph_node_factory.h"
 #include "../src/core/properties_presentation.h"
 
 #include <cstdlib>
@@ -172,7 +173,7 @@ int main() {
         Check(v.settings_note.empty(), "a Data Loader of no paired speech set has no note: " + v.settings_note);
     }
 
-    // ---- Data Loader under a paired speech Data Input: what it still gives ----
+    // ---- Data Loader that gives a paired speech set's parts ----------------
     {
         NodeMetadata meta(gui::NodeType::DataLoader, gui::NodeCategory::DataPipeline, "Data Loader", "D");
         meta.parameters = {Param("batch_size", "int", "32", "Batch Size", "Training")};
@@ -180,6 +181,7 @@ int main() {
         speech.parameters["file_category"] = "paired_speech";
         std::vector<gui::MLNode> nodes{speech, MakeNode(2, gui::NodeType::DataSplit, "Split"),
                                        MakeNode(3, gui::NodeType::DataLoader, "Loader")};
+        nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
         std::vector<gui::NodeLink> links{{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
         Inputs in;
         in.node = &nodes[2];
@@ -188,9 +190,15 @@ int main() {
         in.links = &links;
         in.has_dialog = true;
         Check(Build(in).settings_note ==
-                  "A paired speech set leaves by the Data Input's named pins; this Data Loader gives the batch size, "
-                  "epochs, shuffle and drop-last.",
-              "a Data Loader whose source is paired speech says the set leaves by the pins: " + Build(in).settings_note);
+                  "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the "
+                  "batch size, epochs, shuffle and drop-last are set here.",
+              "a Data Loader that gives a paired set's parts says the set leaves by its pins: " +
+                  Build(in).settings_note);
+        nodes[2].parameters.erase(gui::kBatchPartsParameter);
+        Check(Build(in).settings_note.empty(),
+              "a Data Loader that gives Data and Labels under paired speech: not that note (its mismatch is "
+              "Compile's)");
+        nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
         nodes[0].parameters["file_category"] = "table";
         Check(Build(in).settings_note.empty(), "the same Data Loader under a table: no note");
         nodes[0].parameters["file_category"] = "paired_speech";

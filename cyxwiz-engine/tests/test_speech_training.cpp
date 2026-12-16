@@ -1,4 +1,4 @@
-// A graph on a paired speech Data Input's named pins trains, resumes and is
+// A graph on a paired speech Data Loader's named pins trains, resumes and is
 // tested (TOFIX251 251.13), through the Engine's own path: the Data Input's
 // set registered as the loader registers it, the graph compiled, and the
 // media recipe ResolveRun hands the Engine (AudioTrainingRecipe, the speech

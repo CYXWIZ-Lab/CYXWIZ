@@ -518,10 +518,11 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
-    // A source with named parts (a paired speech Data Input, TOFIX251
-    // 251.13): each part's pin, what Compile bound it to, in pin order; also
-    // in graph_plan.field_pins. Empty: the batch is one input. Such a graph
-    // always runs on the graph runtime (RunsOnGraphRuntime).
+    // A source with named parts (a paired speech set on its Data Loader's
+    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
+    // input. Such a graph always runs on the graph runtime
+    // (RunsOnGraphRuntime).
     std::vector<CompiledFieldPin> fields;
     // The node whose output pins carry those parts (the field node; also
     // graph_plan.field_node_id); -1 without parts.
@@ -1137,15 +1138,15 @@ private:
     ) const;
 
     // A paired speech Data Input's parts (TOFIX251 251.13) on the field
-    // node's pins (`field_node`, config.field_node_id, 251.13b): each pin
-    // bound to a model input, a loss's targets or nothing (config.fields, in
-    // pin order; each loss's target part in config.losses, 251.15), and what a
-    // run cannot read refused by name: a part the set lacks, durations in
-    // Align mode, a loss whose prediction is made from its own target, a
-    // padded target into a loss that reads every position, the Data Loader's
-    // Data or Labels wired, a wired Validation or Test Dataset, a wired
-    // speaker with speakers not in Train, an Embedding smaller than the
-    // text's vocabulary or the speaker count. Returns the text, durations and
+    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
+    // 251.13b): each pin bound to a model input, a loss's targets or nothing
+    // (config.fields, in pin order; each loss's target part in
+    // config.losses, 251.15), and what a run cannot read refused by name: a
+    // part the set lacks, durations in Align mode, a loss whose prediction is
+    // made from its own target, a padded target into a loss that reads every
+    // position, a wired Validation or Test Dataset, a wired speaker with
+    // speakers not in Train, an Embedding smaller than the text's vocabulary
+    // or the speaker count. Returns the text, durations and
     // speaker pins' sample shapes (the audio pin's comes from its feature
     // node). Nothing for any other source.
     std::map<int, std::vector<size_t>> CompileFieldBinding(

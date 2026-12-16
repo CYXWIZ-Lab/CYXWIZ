@@ -9236,10 +9236,10 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
-# ===== Test: a paired speech Data Input's field pins, on load and when its category changes; removed links named (TOFIX251 251.13) =====
-add_executable(test_data_input_field_pins tests/test_data_input_field_pins.cpp)
-target_link_libraries(test_data_input_field_pins PRIVATE cyxwiz-training-core)
-add_test(NAME data_input_field_pins COMMAND test_data_input_field_pins)
+# ===== Test: a paired speech set's parts on its Data Loader, on load and as its source and category change; removed links named (TOFIX251 251.13, 251.13b) =====
+add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
+target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
 
 # ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
 add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)

@@ -18,7 +18,7 @@
 //      its parameters are compared with the fixture's, put in the Engine's
 //      layouts by the same matcher.
 //
-// The model on a paired speech Data Input's named pins (speech_named_inputs)
+// The model on a paired speech Data Loader's named pins (speech_named_inputs)
 // is trained the same way from its parts, its padded durations target
 // through the masked loss; its first step (output, loss, every gradient) is
 // held to torch's before the trajectory.
@@ -608,7 +608,7 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
 
 // ------------------------------------------------------ named pins --
 
-// A graph on a paired speech Data Input's named pins (TOFIX251 251.13) with a
+// A graph on a paired speech Data Loader's named pins (TOFIX251 251.13) with a
 // padded target (251.14, design section 12): text -> Embedding 12 x 8 ->
 // Transformer Encoder (d 8, 2 heads, ff 16; the text's lengths), plus
 // speaker -> Embedding 3 x 8 -> Unsqueeze (a size-1 token axis), added to

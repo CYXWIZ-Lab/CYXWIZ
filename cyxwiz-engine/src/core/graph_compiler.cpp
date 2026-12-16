@@ -979,12 +979,13 @@ gui::NodeCategory RegisteredCategory(const gui::MLNode& node) {
     return metadata ? metadata->category : node.category;
 }
 
-// The pins of the parts of every paired speech Data Input in the graph
-// (text, speaker, audio, durations; TOFIX251 251.13).
+// The pins of the parts of every Data Loader that gives a paired speech set's
+// parts in the graph (text, speaker, audio, durations; TOFIX251 251.13,
+// 251.13b).
 std::unordered_set<int> PairedSpeechFieldPinIds(const std::vector<gui::MLNode>& nodes) {
     std::unordered_set<int> ids;
     for (const auto& node : nodes) {
-        if (!gui::IsPairedSpeechDataInput(node)) continue;
+        if (!gui::IsPairedSpeechDataLoader(node)) continue;
         for (const auto& pin : node.outputs)
             for (const char* name : gui::kPairedSpeechFieldPins)
                 if (pin.name == name) ids.insert(pin.id);
@@ -3564,6 +3565,49 @@ void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std:
     }
 }
 
+// A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b):
+// a Data Loader whose pins do not fit its source is refused by name, on the
+// Data Loader. The editor keeps a wired Data Loader's pins when a link or the
+// source upstream changes; a headless graph is never synced. `run_loader`:
+// the Data Loader the run batches by (null: none); `field_node`: the one that
+// gives the parts (null: none).
+void ValidateDataLoaderParts(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                             const gui::MLNode* dataset_node, const gui::MLNode* run_loader,
+                             const gui::MLNode* field_node, TrainingConfiguration& config) {
+    const auto quoted = [](const gui::MLNode& node) { return "'" + node.name + "'"; };
+    if (dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader && !field_node)
+        AddIssue(config, IssueLevel::Error,
+                 quoted(*run_loader) + " gives Data and Labels, and " + quoted(*dataset_node) +
+                     " is paired speech: its parts leave the Data Loader by the text, speaker, audio and durations "
+                     "pins. Unwire Data and Labels, and the Data Loader gives the four pins",
+                 run_loader->id, run_loader->name, errors::Compiler::InvalidConnectivity);
+    std::unordered_set<int> linked_outputs;
+    for (const auto& link : links) linked_outputs.insert(link.from_pin);
+    for (const auto& loader : nodes) {
+        if (!gui::IsPairedSpeechDataLoader(loader)) continue;
+        const bool wired = std::any_of(loader.outputs.begin(), loader.outputs.end(),
+                                       [&](const gui::NodePin& pin) { return linked_outputs.count(pin.id) > 0; });
+        const gui::MLNode* source = gui::DataInputUpstreamOf(loader, nodes, links);
+        if (source && !gui::IsPairedSpeechDataInput(*source)) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loader) + " gives the paired speech parts (text, speaker, audio and durations), and " +
+                         quoted(*source) +
+                         " is not paired speech. Unwire the four pins, and the Data Loader gives Data and Labels again",
+                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
+        } else if (!source && wired) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loader) + " gives the paired speech parts, and no Data Input reaches it: link a paired "
+                                      "speech Data Input to it, through a Data Split or straight",
+                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
+        } else if (source && field_node && &loader != field_node && source == dataset_node && wired) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loader) + " gives the parts of " + quoted(*source) + " too, and the run batches by " +
+                         quoted(*field_node) + ": read the parts from one Data Loader",
+                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+}
+
 bool ContainsWhenFiltered(
     const std::unordered_set<int>& node_ids,
     int node_id) {
@@ -3588,14 +3632,14 @@ void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gu
     if (shape.error.empty()) ApplyAudioInputShape(shape, config);
 }
 
-// The Spectrogram, Mel Spectrogram and MFCC nodes linked straight from a
-// paired speech Data Input's audio pin, in link order (TOFIX251 251.14, Q15
-// R1). One the model does not read gives the frames a run counts the
-// durations in; its output can stay unlinked.
+// The Spectrogram, Mel Spectrogram and MFCC nodes linked straight from the
+// audio pin of a Data Loader that gives a paired speech set's parts, in link
+// order (TOFIX251 251.14, Q15 R1; 251.13b). One the model does not read gives
+// the frames a run counts the durations in; its output can stay unlinked.
 std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source, const std::vector<gui::MLNode>& nodes,
                                                        const std::vector<gui::NodeLink>& links) {
     std::vector<const gui::MLNode*> found;
-    if (!gui::IsPairedSpeechDataInput(source)) return found;
+    if (!gui::IsPairedSpeechDataLoader(source)) return found;
     for (const auto& pin : source.outputs) {
         if (pin.name != "audio") continue;
         for (const auto& link : links) {
@@ -5765,11 +5809,17 @@ TrainingConfiguration GraphCompiler::Compile(
         config.data_source_node_id = dataset_node->id;
     }
     // The node whose pins carry a paired speech set's parts (TOFIX251
-    // 251.13b): the binding, the plan, the shape walk and the unread feature
-    // node read them there.
-    const gui::MLNode* field_node =
-        dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) ? dataset_node : nullptr;
+    // 251.13b): the Data Loader the run batches by, when it gives the parts.
+    // The binding, the plan, the shape walk and the unread feature node read
+    // them there.
+    const gui::MLNode* run_loader =
+        dataset_node ? FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataLoader) : nullptr;
+    const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
+                                            gui::IsPairedSpeechDataLoader(*run_loader)
+                                        ? run_loader
+                                        : nullptr;
     if (field_node) config.field_node_id = field_node->id;
+    ValidateDataLoaderParts(nodes, links, dataset_node, run_loader, field_node, config);
     if (loss_node) {
         config.loss_node_id = loss_node->id;
     }
@@ -9470,8 +9520,8 @@ void GraphCompiler::ValidateRequiredOutputsConnected(
     for (const auto& link : links) {
         connected_output_pins.insert(link.from_pin);
     }
-    // A feature node linked from a paired speech audio pin may leave its
-    // output unlinked (TOFIX251 251.14): it gives the frames a run counts the
+    // A feature node linked from a paired speech Data Loader's audio pin may
+    // leave its output unlinked (TOFIX251 251.14): it gives the frames a run counts the
     // durations in. Compile reads one and names the others.
     std::unordered_set<int> frames_only;
     for (const auto& node : nodes)
@@ -9479,10 +9529,6 @@ void GraphCompiler::ValidateRequiredOutputsConnected(
 
     for (const auto& node : nodes) {
         if (frames_only.count(node.id)) continue;
-        // A paired speech set leaves by its Data Input's pins (TOFIX251
-        // 251.13): the Data Loader after it gives only the batch settings, and
-        // its Data and Labels stay unwired (CompileFieldBinding).
-        if (node.type == gui::NodeType::DataLoader && gui::PairedSpeechSourceOf(node, nodes, links)) continue;
         for (const auto& pin : node.outputs) {
             if (!pin.is_required) continue;
             if (connected_output_pins.count(pin.id) > 0) continue;
@@ -9546,8 +9592,8 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
     // wired Targets to something else (a model layer's Tensor output,
     // a random preprocessing tensor, etc.). That's the canonical "pin
     // is fooling user" case.
-    // A paired speech Data Input's parts are targets too (TOFIX251 251.13):
-    // CompileFieldBinding binds the one that reaches the targets.
+    // A paired speech Data Loader's parts are targets too (TOFIX251 251.13,
+    // 251.13b): CompileFieldBinding binds the one that reaches the targets.
     const std::unordered_set<int> field_pins = PairedSpeechFieldPinIds(nodes);
     for (const auto& node : nodes) {
         if (!IsLossNode(node)) continue;
@@ -9973,23 +10019,6 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
                      "Reduction none gives a value per step; training needs one number: choose mean or sum",
                      loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
         }
-    }
-
-    // The batch leaves by the pins: a Data Loader's Data or Labels would be
-    // given nothing a run reads.
-    for (const auto& loader : nodes) {
-        if (loader.type != gui::NodeType::DataLoader || gui::PairedSpeechSourceOf(loader, nodes, links) != &source)
-            continue;
-        bool wired = false;
-        for (const auto& pin : loader.outputs) {
-            if (pin.type != gui::PinType::Tensor && pin.type != gui::PinType::Labels) continue;
-            wired = wired || links_from.count(pin.id) > 0;
-        }
-        if (wired)
-            AddIssue(config, IssueLevel::Error,
-                     "A paired speech set leaves by the Data Input's named pins; unwire the Data Loader's Data and "
-                     "Labels",
-                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
     }
 
     // The Validation and Test rows come from the Data Split's ratios.

@@ -1088,7 +1088,8 @@ void CheckCyxTransformerDecoder() {
           "Cyx decoder: repeat 1 gives pycyxwiz no repeat argument");
 }
 
-// A graph on a paired speech Data Input's named pins (TOFIX251 251.13): text
+// A graph on a paired speech set's named pins (TOFIX251 251.13; its Data
+// Loader's since 251.13b): text
 // -> Embedding -> Transformer Encoder -> Global Avg Pool, plus the speaker's
 // Embedding (Add); audio -> Mel Spectrogram -> Global Avg Pool; Concatenate ->
 // Dense -> Cross Entropy. Without `audio`: text and speaker only.
@@ -1138,11 +1139,11 @@ cyxwiz::CodeExportOptions NamedOptions(NamedGraph& n, bool audio) {
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
     auto& g = n.g;
-    cyxwiz::ExportNamedInput text{"text", g.PinId(g.speech, "text", false), 0, {n.encoder, n.text_pool}};
-    cyxwiz::ExportNamedInput speaker{"speaker", g.PinId(g.speech, "speaker", false), std::nullopt, {}};
+    cyxwiz::ExportNamedInput text{"text", g.PinId(g.loader, "text", false), 0, {n.encoder, n.text_pool}};
+    cyxwiz::ExportNamedInput speaker{"speaker", g.PinId(g.loader, "speaker", false), std::nullopt, {}};
     options.named_inputs = {text, speaker};
     if (audio)
-        options.named_inputs.push_back({"audio", g.PinId(g.speech, "audio", false), std::nullopt, {n.audio_pool}});
+        options.named_inputs.push_back({"audio", g.PinId(g.loader, "audio", false), std::nullopt, {n.audio_pool}});
     return options;
 }
 
@@ -1203,19 +1204,19 @@ void CheckNamedInputs() {
               Contains(code, "    #         output = model(text, speaker, audio, audio_lengths)\n"),
           "named pins: the loop passes the audio's lengths after the parts");
 
-    // The other frameworks refuse it, naming the Data Input.
+    // The other frameworks refuse it, naming the Data Loader.
     for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
              {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
              {cyxwiz::CodeFramework::Keras, "Keras"},
              {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}}) {
         const std::string refused = cyxwiz::ExportGraphCode(n.g.nodes, n.g.links, framework, NamedOptions(n, true)).code;
-        Check(Contains(refused, "raise ValueError('Speech: code export writes a graph on a Data Input\\'s named pins "
+        Check(Contains(refused, "raise ValueError('Loader: code export writes a graph on a Data Loader\\'s named pins "
                                 "(text, speaker, audio, durations) for PyTorch only yet"),
               name + ": a graph on named pins is refused by name");
     }
 
     // Without the parts from the caller, the export compiles the graph to find
-    // them: never the one-input form. A Data Input none of whose pins reach
+    // them: never the one-input form. A Data Loader none of whose pins reach
     // the model is refused by name.
     cyxwiz::CodeExportOptions plain;
     plain.timestamp = false;
@@ -1226,7 +1227,7 @@ void CheckNamedInputs() {
     const int lone = unwired.Add(gui::NodeType::Dense, "Lone", {{"units", "3"}});
     unwired.Link(lone, unwired.loss, 0, 0);
     const std::string none = cyxwiz::ExportGraphCode(unwired.nodes, unwired.links, cyxwiz::CodeFramework::PyTorch, plain).code;
-    Check(Contains(none, "raise ValueError('Speech: code export finds no named pin (text, speaker, audio, durations) "
+    Check(Contains(none, "raise ValueError('Loader: code export finds no named pin (text, speaker, audio, durations) "
                          "that the model reads"),
           "named pins none of which reaches the model: refused by name");
 }
@@ -1332,7 +1333,7 @@ void CheckMaskedTarget() {
     cyxwiz::CodeExportOptions options;
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
-    options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
     options.padded_target = "durations";
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     Check(Contains(code, "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n") &&
@@ -1386,7 +1387,7 @@ void CheckUnreadFeatureNode() {
         cyxwiz::CodeExportOptions options;
         options.timestamp = false;
         options.output_activation_left_out_node_id = -1;
-        options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+        options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
         options.padded_target = "durations";
         return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     };

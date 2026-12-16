@@ -79,8 +79,8 @@ struct CompiledGraphPlan {
     int field_node_id = -1;
 
     int data_node_id = -1;
-    // -1 for a dataset.v2 Data Input (its only Tensor outputs are a paired
-    // speech set's parts, which field_pins names).
+    // -1 for a dataset.v2 Data Input (its one output is Dataset; a paired
+    // speech set's parts leave by its Data Loader, field_pins).
     int data_pin_id = -1;
     int label_pin_id = -1;
     // Every loss node, in the losses' order (TrainingConfiguration::losses):

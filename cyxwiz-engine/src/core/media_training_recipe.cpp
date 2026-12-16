@@ -269,7 +269,7 @@ TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry image_entry) 
 }
 
 TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) {
-    // Recordings with their text train through the Data Input's named pins.
+    // Recordings with their text train through the Data Loader's named pins.
     if (audio_entry.paired) return SpeechTrainingRecipe(std::move(audio_entry));
     return MakeTrainingRecipe(
         "Training Model (Audio)", "Training from Audio Dataset",

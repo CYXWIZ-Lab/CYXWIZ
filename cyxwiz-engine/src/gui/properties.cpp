@@ -709,7 +709,7 @@ void Properties::RenderInsideLayer() {
 
 // "What it does" (mockup M1): what an audio feature node or Normalize
 // computes, gives, where and in which runs, and what it is checked against;
-// a paired speech Data Input's named pins, one row each (mockup M2).
+// a paired speech Data Loader's named pins, one row each (mockup M2).
 void Properties::RenderWhatItDoes(MLNode& node) {
     const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
                                                            node_editor_ ? &node_editor_->GetNodes() : nullptr,

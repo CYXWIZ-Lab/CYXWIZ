@@ -7,6 +7,7 @@
 // Pure strings, no device.
 
 #include "../src/core/audio_input_presentation.h"
+#include "../src/core/graph_node_factory.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/sample_split.h"
 #include "../src/gui/node_editor.h"
@@ -803,14 +804,16 @@ void TestPairedLoadedSet() {
           "the loaded set's durations row says none were read");
 }
 
-// A paired speech graph's pins (TOFIX251 251.13): the Data Input's rows, one
-// per pin, give its contract, what it is wired to and the layers that read
-// its lengths (commit 7, mockup M2), and a layer's "Sequence lengths" row
-// names the pin they come from. The compiled form is written out: the Data
-// Input (1) gives Dataset (pin 11), text (12), speaker (13, the loss's
-// target), audio (14), durations (15, unwired); text -> Embedding (2) -> Text
-// LSTM (3) -> Text pool (4); audio -> Mel (5, a data step) -> Audio pool (6);
-// speaker -> Loss (7).
+// A paired speech graph's pins (TOFIX251 251.13; on the Data Loader since
+// 251.13b): the Data Loader's rows, one per part pin, give its contract (by
+// the settings of the Data Input upstream), what it is wired to and the
+// layers that read its lengths (commit 7, mockup M2), and a layer's
+// "Sequence lengths" row names the pin they come from. The compiled form is
+// written out: the Data Input (1) gives Dataset (pin 11) to the Data Loader
+// (8), which gives text (12), speaker (13, the loss's target), audio (14),
+// durations (15, unwired); text -> Embedding (2) -> Text LSTM (3) -> Text
+// pool (4); audio -> Mel (5, a data step) -> Audio pool (6); speaker -> Loss
+// (7).
 void TestPairedPinRows() {
     std::cout << "paired speech: a row per pin\n";
     cyxwiz::TrainingConfiguration compiled;
@@ -819,7 +822,7 @@ void TestPairedPinRows() {
     compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
     compiled.input_shape = {20, 40};
     compiled.data_source_node_id = 1;
-    compiled.field_node_id = 1;
+    compiled.field_node_id = 8;
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;
@@ -836,6 +839,7 @@ void TestPairedPinRows() {
     plan.available = true;
     plan.data_node_id = 1;
     plan.field_pins = compiled.fields;
+    plan.field_node_id = 8;
     const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
         cyxwiz::CompiledGraphNode node;
         node.node_id = id;
@@ -844,12 +848,13 @@ void TestPairedPinRows() {
         node.output_pin_ids = std::move(out);
         return node;
     };
-    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13, 14, 15}),
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11}),
+                  plan_node(8, gui::NodeType::DataLoader, {81}, {12, 13, 14, 15}),
                   plan_node(2, gui::NodeType::Embedding, {21}, {25}), plan_node(3, gui::NodeType::LSTM, {31}, {35}),
                   plan_node(4, gui::NodeType::GlobalAvgPool, {41}, {45}),
                   plan_node(5, gui::NodeType::MelSpectrogram, {51}, {55}),
                   plan_node(6, gui::NodeType::GlobalAvgPool, {61}, {65})};
-    plan.edges = {{1, 12, 2, 21}, {2, 25, 3, 31}, {3, 35, 4, 41}, {1, 14, 5, 51}, {5, 55, 6, 61}};
+    plan.edges = {{1, 11, 8, 81}, {8, 12, 2, 21}, {2, 25, 3, 31}, {3, 35, 4, 41}, {8, 14, 5, 51}, {5, 55, 6, 61}};
     const auto layer = [](int id, gui::NodeType type, const char* name, std::vector<size_t> in, std::vector<size_t> out,
                           std::map<std::string, std::string> parameters = {}) {
         cyxwiz::CompiledLayer compiled_layer;
@@ -887,12 +892,26 @@ void TestPairedPinRows() {
     speech.type = gui::NodeType::DataInput;
     speech.name = "Speech";
     speech.parameters = {{"file_category", "paired_speech"}};
-    int pin_id = 11;
-    for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+    gui::NodePin dataset;
+    dataset.id = 11;
+    dataset.name = "Dataset";
+    speech.outputs.push_back(dataset);
+    gui::MLNode loader;
+    loader.id = 8;
+    loader.type = gui::NodeType::DataLoader;
+    loader.name = "Loader";
+    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    gui::NodePin partitions;
+    partitions.id = 81;
+    partitions.name = "Partitions";
+    partitions.is_input = true;
+    loader.inputs.push_back(partitions);
+    int pin_id = 12;
+    for (const char* name : {"text", "speaker", "audio", "durations"}) {
         gui::NodePin pin;
         pin.id = pin_id++;
         pin.name = name;
-        speech.outputs.push_back(pin);
+        loader.outputs.push_back(pin);
     }
     const auto canvas_node = [](int id, gui::NodeType type, const char* name) {
         gui::MLNode node;
@@ -901,15 +920,18 @@ void TestPairedPinRows() {
         node.name = name;
         return node;
     };
-    const std::vector<gui::MLNode> nodes = {speech,
-                                            canvas_node(2, gui::NodeType::Embedding, "Text embedding"),
-                                            canvas_node(3, gui::NodeType::LSTM, "Text LSTM"),
-                                            canvas_node(4, gui::NodeType::GlobalAvgPool, "Text pool"),
-                                            canvas_node(5, gui::NodeType::MelSpectrogram, "Mel"),
-                                            canvas_node(6, gui::NodeType::GlobalAvgPool, "Audio pool"),
-                                            canvas_node(7, gui::NodeType::CrossEntropyLoss, "Loss")};
-    const std::vector<gui::NodeLink> links = {{1, 1, 12, 2, 21}, {2, 1, 14, 5, 51}, {3, 1, 13, 7, 72}};
-    const auto rows = view::WhatItDoes(speech, &compiled, &nodes, &links);
+    std::vector<gui::MLNode> nodes = {speech, loader,
+                                      canvas_node(2, gui::NodeType::Embedding, "Text embedding"),
+                                      canvas_node(3, gui::NodeType::LSTM, "Text LSTM"),
+                                      canvas_node(4, gui::NodeType::GlobalAvgPool, "Text pool"),
+                                      canvas_node(5, gui::NodeType::MelSpectrogram, "Mel"),
+                                      canvas_node(6, gui::NodeType::GlobalAvgPool, "Audio pool"),
+                                      canvas_node(7, gui::NodeType::CrossEntropyLoss, "Loss")};
+    const std::vector<gui::NodeLink> links = {{1, 8, 12, 2, 21}, {2, 8, 14, 5, 51}, {3, 8, 13, 7, 72},
+                                              {4, 1, 11, 8, 81}};
+    Check(view::WhatItDoes(loader, &compiled, &nodes, &links).empty(),
+          "the Data Input gives no row per part: its parts leave by the Data Loader");
+    const auto rows = view::WhatItDoes(loader, &compiled, &nodes, &links);
     Check(rows.size() == 4 && rows[0].label == "text" && rows[1].label == "speaker" && rows[2].label == "audio" &&
               rows[3].label == "durations",
           "one row per named pin, in pin order, labelled by the pin: " + std::to_string(rows.size()) + " rows");
@@ -926,31 +948,35 @@ void TestPairedPinRows() {
               "Int32 [batch, tokens] \xC2\xB7 from the aligner while training \xC2\xB7 not wired",
           "an unwired pin says so, and nothing about its lengths: " + value(rows, "durations"));
     compiled.fields[2].role = cyxwiz::FieldRole::Target;
-    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "audio"), "Mel (#5) \xC2\xB7 feeds the loss's "
+    Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "audio"), "Mel (#5) \xC2\xB7 feeds the loss's "
                                                                                     "targets"),
           "a pin bound to the loss's targets says so");
     compiled.fields[2].role = cyxwiz::FieldRole::Input;
     compiled.layers[1].parameters["return_sequences"] = "false";
-    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"), "its lengths read by Text LSTM (#3)") &&
-              !Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"), "Text pool"),
+    Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "text"), "its lengths read by Text LSTM (#3)") &&
+              !Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "text"), "Text pool"),
           "an LSTM giving its last step reads the lengths and passes none on: the pool is not listed");
     compiled.layers[1].type = gui::NodeType::Dense;
-    Check(Has(value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"),
+    Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "text"),
               "its lengths read by no layer: the padding after each row's text is read as values"),
           "no layer reads the text's lengths: the row says the padding is read: " +
-              value(view::WhatItDoes(speech, &compiled, &nodes, &links), "text"));
-    const auto unknown = view::WhatItDoes(speech, nullptr, &nodes, &links);
+              value(view::WhatItDoes(loader, &compiled, &nodes, &links), "text"));
+    const auto unknown = view::WhatItDoes(loader, nullptr, &nodes, &links);
     Check(value(unknown, "text") == "Int64 [batch, tokens] + lengths \xC2\xB7 wired to Text embedding (#2) \xC2\xB7 its "
                                     "lengths: known when the graph compiles" &&
               !Has(value(unknown, "durations"), "known when"),
           "before the graph compiles a wired pin's readers are known later; an unwired one claims nothing: " +
               value(unknown, "text"));
-    gui::MLNode other = speech;
+    gui::MLNode other = loader;
     other.id = 9;
     Check(Has(value(view::WhatItDoes(other, &compiled, &nodes, &links), "audio"), "known when the graph compiles"),
-          "another paired Data Input than the compiled one claims nothing");
-    Check(value(view::WhatItDoes(speech, nullptr), "speaker") == "Int64 [batch]",
-          "without the canvas nothing is said of the wiring: " + value(view::WhatItDoes(speech, nullptr), "speaker"));
+          "another Data Loader than the compiled one claims nothing");
+    Check(value(view::WhatItDoes(loader, nullptr), "speaker") == "Int64 [batch]",
+          "without the canvas nothing is said of the wiring: " + value(view::WhatItDoes(loader, nullptr), "speaker"));
+    nodes[0].parameters["audio_durations"] = "column";
+    Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "durations"), "from the column"),
+          "the contracts follow the Data Input upstream's settings: " +
+              value(view::WhatItDoes(loader, &compiled, &nodes, &links), "durations"));
 }
 
 // The dialog's Output pins card (mockup M2): the four lines as M2 has them,
@@ -974,7 +1000,9 @@ void TestPairedOutputPins() {
     Check(align.pins[3].hover_note == "Align: from the aligner while training; Compile refuses it wired until the "
                                       "aligner exists.",
           "Align: the durations' hover says Compile refuses it wired: " + align.pins[3].hover_note);
-    Check(align.where == "On the Data Input's right edge, after Dataset, in this order.", "where the pins are");
+    Check(align.where == "On the right edge of the Data Loader this set reaches (through a Data Split, or linked "
+                         "straight), in this order.",
+          "where the pins are: " + align.where);
     Check(!align.pins[1].lengths && align.pins[0].lengths && align.pins[2].lengths && align.pins[3].lengths,
           "every pin but the speaker carries lengths");
     s.durations = cyxwiz::AudioDurationsMode::Column;
@@ -986,40 +1014,61 @@ void TestPairedOutputPins() {
     Check(column.pins[0].line == lines[0] && column.pins[2].line == lines[2], "the other lines do not change with it");
 }
 
-// The canvas labels a paired Data Input's output pins, Dataset first, the
-// durations disabled in Align mode; any other node none.
+// The canvas labels the part pins of a Data Loader that gives them, the
+// durations disabled while the paired Data Input upstream is in Align mode;
+// with no Data Input upstream, plain, the hover saying where the setting is.
+// The Data Input, another Data Loader and any other node: none.
 void TestCanvasPinLabels() {
     std::cout << "paired speech: the canvas pin labels\n";
     gui::MLNode speech;
     speech.id = 1;
     speech.type = gui::NodeType::DataInput;
     speech.parameters = {{"file_category", "paired_speech"}};
-    int pin_id = 11;
-    for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+    speech.outputs.push_back({});
+    speech.outputs.back().id = 11;
+    speech.outputs.back().name = "Dataset";
+    gui::MLNode loader;
+    loader.id = 2;
+    loader.type = gui::NodeType::DataLoader;
+    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    loader.inputs.push_back({});
+    loader.inputs.back().id = 21;
+    int pin_id = 22;
+    for (const char* name : {"text", "speaker", "audio", "durations"}) {
         gui::NodePin pin;
         pin.id = pin_id++;
         pin.name = name;
-        speech.outputs.push_back(pin);
+        loader.outputs.push_back(pin);
     }
-    const auto labels = view::CanvasPinLabels(speech);
+    std::vector<gui::MLNode> nodes = {speech, loader};
+    const std::vector<gui::NodeLink> links = {{1, 1, 11, 2, 21}};
+    const auto labels = view::CanvasPinLabels(loader, nodes, links);
     std::string texts;
     for (const auto& label : labels) texts += (texts.empty() ? "" : ", ") + label.text;
-    Check(texts == "Dataset, text, speaker, audio, durations", "each output pin labelled, in pin order: " + texts);
-    Check(labels.size() == 5 && labels[4].tone == view::PinLabelTone::Disabled &&
+    Check(texts == "text, speaker, audio, durations", "each part pin labelled, in pin order: " + texts);
+    Check(labels.size() == 4 && labels[3].tone == view::PinLabelTone::Disabled &&
               labels[0].tone == view::PinLabelTone::Text && labels[1].tone == view::PinLabelTone::Text &&
-              Has(labels[4].hover_note, "Compile refuses it wired until the aligner exists") &&
+              Has(labels[3].hover_note, "Compile refuses it wired until the aligner exists") &&
               labels[0].hover_note.empty() && labels[1].hover_note.empty(),
-          "Align: the durations label in the disabled colour with its hover note; the others in the text colour");
-    speech.parameters["audio_durations"] = "column";
-    const auto column = view::CanvasPinLabels(speech);
-    Check(column.size() == 5 && column[4].tone == view::PinLabelTone::Text, "From a column: the durations as the rest");
-    gui::MLNode table = speech;
-    table.parameters["file_category"] = "table";
-    Check(view::CanvasPinLabels(table).empty(), "another Data Input: no labels");
+          "Align upstream: the durations label in the disabled colour with its hover note; the others in the text "
+          "colour");
+    nodes[0].parameters["audio_durations"] = "column";
+    const auto column = view::CanvasPinLabels(loader, nodes, links);
+    Check(column.size() == 4 && column[3].tone == view::PinLabelTone::Text, "From a column: the durations as the rest");
+    const auto alone = view::CanvasPinLabels(loader, nodes, {});
+    Check(alone.size() == 4 && alone[3].tone == view::PinLabelTone::Text &&
+              alone[3].hover_note == "Where the durations come from is the paired speech Data Input's setting; none "
+                                     "reaches this Data Loader",
+          "no Data Input upstream: plain, and the hover says where the setting is: " +
+              (alone.size() == 4 ? alone[3].hover_note : std::string("(no labels)")));
+    Check(view::CanvasPinLabels(speech, nodes, links).empty(), "the Data Input: no labels");
+    gui::MLNode plain = loader;
+    plain.parameters.clear();
+    Check(view::CanvasPinLabels(plain, nodes, links).empty(), "a Data Loader that gives Data and Labels: no labels");
     gui::MLNode dense;
     dense.type = gui::NodeType::Dense;
     dense.outputs.push_back({});
-    Check(view::CanvasPinLabels(dense).empty(), "another node: no labels");
+    Check(view::CanvasPinLabels(dense, nodes, links).empty(), "another node: no labels");
 }
 
 void TestPairedHovers() {

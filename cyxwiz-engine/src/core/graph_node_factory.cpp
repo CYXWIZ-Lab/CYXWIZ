@@ -13,6 +13,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <tuple>
+#include <unordered_set>
 
 namespace gui {
 
@@ -1563,10 +1565,10 @@ MLNode CreateExtensionGraphNode(const std::string& type_id, int& next_node_id, i
 
 namespace {
 
-// The paired speech parts' pins, after Dataset. Each hover states the part's
-// contract, as the dialog's Output pins card does; where the durations come
-// from depends on the Durations setting, so the canvas hover adds it
-// (audio_input_view::CanvasPinLabels).
+// A paired speech set's parts' pins on its Data Loader. Each hover states
+// the part's contract, as the dialog's Output pins card does; where the
+// durations come from depends on the Data Input's Durations setting, so the
+// canvas hover adds it (audio_input_view::CanvasPinLabels).
 void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
     static constexpr const char* kDescriptions[] = {
         "The transcript's character ids, Int64 [batch, tokens], 0 after each row's text, with each row's length",
@@ -1588,8 +1590,22 @@ void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
     }
 }
 
-bool IsDatasetContractDataInput(const MLNode& node) {
-    return node.type == NodeType::DataInput && !node.outputs.empty() && node.outputs.front().type == PinType::Dataset;
+// A Data Loader of the dataset.v2 contract (its input is the Partitions
+// Dataset pin); a legacy one keeps its preserved pins.
+bool IsDatasetContractDataLoader(const MLNode& node) {
+    return node.type == NodeType::DataLoader && !node.inputs.empty() && node.inputs.front().type == PinType::Dataset;
+}
+
+// The paired speech Data Input among `ancestors` when one is, else the first
+// Data Input among them, in node order; null when none is.
+const MLNode* DataInputAmong(const std::unordered_set<int>& ancestors, const std::vector<MLNode>& nodes) {
+    const MLNode* first = nullptr;
+    for (const auto& candidate : nodes) {
+        if (candidate.type != NodeType::DataInput || ancestors.count(candidate.id) == 0) continue;
+        if (IsPairedSpeechDataInput(candidate)) return &candidate;
+        if (!first) first = &candidate;
+    }
+    return first;
 }
 
 }  // namespace
@@ -1600,12 +1616,50 @@ bool IsPairedSpeechDataInput(const MLNode& node) {
     return category != node.parameters.end() && category->second == "paired_speech";
 }
 
+bool IsPairedSpeechDataLoader(const MLNode& node) {
+    if (node.type != NodeType::DataLoader) return false;
+    const auto parts = node.parameters.find(kBatchPartsParameter);
+    return parts != node.parameters.end() && parts->second == kPairedSpeechBatchParts;
+}
+
+const MLNode* DataInputUpstreamOf(const MLNode& node, const std::vector<MLNode>& nodes,
+                                  const std::vector<NodeLink>& links) {
+    return DataInputAmong(cyxwiz::CollectAncestorNodeIds(node.id, links), nodes);
+}
+
 const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>& nodes,
                                    const std::vector<NodeLink>& links) {
-    const auto ancestors = cyxwiz::CollectAncestorNodeIds(node.id, links);
-    for (const auto& candidate : nodes)
-        if (ancestors.count(candidate.id) > 0 && IsPairedSpeechDataInput(candidate)) return &candidate;
-    return nullptr;
+    const MLNode* source = DataInputUpstreamOf(node, nodes, links);
+    return source && IsPairedSpeechDataInput(*source) ? source : nullptr;
+}
+
+std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::vector<MLNode>& nodes,
+                                         const std::vector<NodeLink>& links) {
+    std::vector<const MLNode*> loaders;
+    const auto reached = cyxwiz::CollectReachableNodeIds(data_input.id, links);
+    for (const auto& node : nodes)
+        if (node.type == NodeType::DataLoader && reached.count(node.id) > 0) loaders.push_back(&node);
+    return loaders;
+}
+
+void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id) {
+    node.outputs.clear();
+    if (IsPairedSpeechDataLoader(node)) {
+        AddPairedSpeechFieldPins(node, next_pin_id);
+        return;
+    }
+    for (const auto& [type, name, required, description] :
+         {std::tuple{PinType::Tensor, "Data", true, "Batched feature tensor for the model."},
+          std::tuple{PinType::Labels, "Labels", false, "Batched labels for supervised loss targets."}}) {
+        NodePin pin;
+        pin.id = next_pin_id++;
+        pin.type = type;
+        pin.name = name;
+        pin.is_input = false;
+        pin.is_required = required;
+        pin.description = description;
+        node.outputs.push_back(std::move(pin));
+    }
 }
 
 void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_id) {
@@ -1676,7 +1730,6 @@ void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_i
     if (node.type == NodeType::DataInput) {
         add_pin(node.outputs, PinType::Dataset, "Dataset", false, true,
                 "Loaded Dataset asset. Connect it to a named Data Split role input.");
-        if (IsPairedSpeechDataInput(node)) AddPairedSpeechFieldPins(node, next_pin_id);
     } else if (node.type == NodeType::DataSplit) {
         add_pin(node.inputs, PinType::Dataset, "Training Dataset", true, true,
                 "Required Training source. Missing roles are derived only from this Dataset.");
@@ -1689,10 +1742,7 @@ void RebuildDataBoundaryPins(MLNode& node, bool legacy_contract, int& next_pin_i
     } else {
         add_pin(node.inputs, PinType::Dataset, "Partitions", true, true,
                 "Resolved partition contract from Data Split.");
-        add_pin(node.outputs, PinType::Tensor, "Data", false, true,
-                "Batched feature tensor for the model.");
-        add_pin(node.outputs, PinType::Labels, "Labels", false, false,
-                "Batched labels for supervised loss targets.");
+        BuildDataLoaderOutputs(node, next_pin_id);
     }
 }
 
@@ -1721,23 +1771,8 @@ std::vector<RemovedPin> SyncSqlStepInputPins(MLNode& node, int& next_pin_id) {
     return removed;
 }
 
-std::vector<RemovedPin> SyncDataInputFieldPins(MLNode& node, int& next_pin_id) {
-    std::vector<RemovedPin> removed;
-    if (!IsDatasetContractDataInput(node)) return removed;
-    const bool paired = IsPairedSpeechDataInput(node);
-    if (paired && node.outputs.size() == 1) {
-        AddPairedSpeechFieldPins(node, next_pin_id);
-    } else if (!paired) {
-        while (node.outputs.size() > 1) {
-            removed.push_back({node.outputs.back().id, node.outputs.back().name, false});
-            node.outputs.pop_back();
-        }
-        std::reverse(removed.begin(), removed.end());  // in pin order
-    }
-    return removed;
-}
-
-PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id) {
+PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<NodeLink>& links, int& next_pin_id,
+                                      int category_changed) {
     PinSyncResult result;
     struct Gone {
         int node_id;
@@ -1745,13 +1780,44 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
         std::string reason;
     };
     std::vector<Gone> gone;
+    std::vector<MLNode*> loaders;
     for (auto& node : nodes) {
-        const size_t inputs = node.inputs.size(), outputs = node.outputs.size();
+        const size_t inputs = node.inputs.size();
         for (auto& pin : SyncSqlStepInputPins(node, next_pin_id))
             gone.push_back({node.id, pin, "the query of '" + node.name + "' no longer reads table '" + pin.name + "'"});
-        for (auto& pin : SyncDataInputFieldPins(node, next_pin_id))
-            gone.push_back({node.id, pin, "'" + node.name + "' no longer gives paired speech"});
-        result.pins_changed = result.pins_changed || node.inputs.size() != inputs || node.outputs.size() != outputs;
+        result.pins_changed = result.pins_changed || node.inputs.size() != inputs;
+        if (IsDatasetContractDataLoader(node)) loaders.push_back(&node);
+    }
+    // A Data Loader's parts follow the Data Input upstream (TOFIX251 251.13b,
+    // design 2.2). Every frame: with no dataset.v2 Data Loader, nothing more
+    // than the pass above; with K of them, the links read twice (the
+    // incoming map and the linked output pins, O(L)) and one ancestor walk
+    // and one pass over the nodes per Data Loader: O(N + L + K (N + L)).
+    if (!loaders.empty()) {
+        const cyxwiz::IncomingNodeMap incoming = cyxwiz::BuildIncomingNodeMap(links);
+        std::unordered_set<int> linked_outputs;
+        linked_outputs.reserve(links.size());
+        for (const auto& link : links) linked_outputs.insert(link.from_pin);
+        for (MLNode* loader : loaders) {
+            const auto ancestors = cyxwiz::CollectAncestorNodeIds(loader->id, incoming);
+            const MLNode* source = DataInputAmong(ancestors, nodes);
+            if (!source) continue;  // no Data Input reaches it: its parts stay
+            const bool paired = IsPairedSpeechDataInput(*source);
+            if (paired == IsPairedSpeechDataLoader(*loader)) continue;
+            const bool forced = category_changed >= 0 && ancestors.count(category_changed) > 0;
+            const bool wired = std::any_of(loader->outputs.begin(), loader->outputs.end(),
+                                           [&](const NodePin& pin) { return linked_outputs.count(pin.id) > 0; });
+            if (wired && !forced) continue;  // kept, wires and all; Compile names the mismatch
+            const std::string reason =
+                paired ? "'" + source->name + "' now gives paired speech, whose parts leave by text, speaker, audio "
+                                              "and durations"
+                       : "'" + source->name + "' no longer gives paired speech";
+            for (const auto& pin : loader->outputs) gone.push_back({loader->id, {pin.id, pin.name, false}, reason});
+            if (paired) loader->parameters[kBatchPartsParameter] = kPairedSpeechBatchParts;
+            else loader->parameters.erase(kBatchPartsParameter);
+            BuildDataLoaderOutputs(*loader, next_pin_id);
+            result.pins_changed = true;
+        }
     }
     if (gone.empty()) return result;
     const auto node_named = [&nodes](int id) -> const MLNode* {

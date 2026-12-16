@@ -313,11 +313,13 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
-    // Pins that follow their node's parameters (a SQL step's table inputs, a
-    // Data Input's paired speech pins) brought in line, every frame and when
-    // a dialog applies; a link on a removed pin is removed, and each one is
-    // named in the log and returned ("Removed the link ...").
-    std::vector<std::string> SyncParameterDrivenPins();
+    // Pins that follow parameters (a SQL step's table inputs, a Data Loader's
+    // paired speech parts) brought in line, every frame and when a dialog
+    // applies; a link on a removed pin is removed, and each one is named in
+    // the log and returned ("Removed the link ..."). `category_changed`: the
+    // Data Input whose category the Data Input dialog just changed; the Data
+    // Loaders it reaches take their parts even when wired.
+    std::vector<std::string> SyncParameterDrivenPins(int category_changed = -1);
     // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
     // the graph as it is, with that node's parameters as they were before.
     void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);

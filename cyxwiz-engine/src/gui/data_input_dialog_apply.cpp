@@ -27,17 +27,17 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
-    // Into or out of paired speech the node's pins change (the parts' pins
-    // after Dataset): one Undo step puts back the parameters, pins and links
-    // as they were, and each link removed is named under the strip and in
-    // the log.
+    // Into or out of paired speech the pins of the Data Loaders it reaches
+    // change (the parts, or Data and Labels; wired or not): one Undo step
+    // puts back the parameters, pins and links as they were, and each link
+    // removed is named under the strip and in the log.
     removed_links_.clear();
     const bool was_paired = IsPairedSpeechDataInput(*node_);
     const auto parameters_before = node_->parameters;
     ApplyToNode();
     if (!node_ || !node_editor_ || IsPairedSpeechDataInput(*node_) == was_paired) return;
     node_editor_->SaveUndoStateWithParameters(node_->id, parameters_before);
-    removed_links_ = node_editor_->SyncParameterDrivenPins();
+    removed_links_ = node_editor_->SyncParameterDrivenPins(node_->id);
 }
 
 void DataInputDialog::ApplyToNode() {

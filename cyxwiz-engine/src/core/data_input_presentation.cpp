@@ -59,9 +59,10 @@ std::string KindWord(const StripInput& in) {
 
 // How the loaded data is held.
 std::string Holding(const StripInput& in) {
-    // Its features are prepared as an audio set's are; its parts leave by the pins.
+    // Its features are prepared as an audio set's are; its parts leave by its
+    // Data Loader's pins.
     if (in.paired_speech)
-        return "prepared once into cache/audio when training starts; it trains through the node's named pins";
+        return "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins";
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";

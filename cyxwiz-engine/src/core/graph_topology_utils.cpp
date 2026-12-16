@@ -42,12 +42,21 @@ std::unordered_set<int> CollectReachableNodeIds(
 std::unordered_set<int> CollectAncestorNodeIds(
     int sink_node_id,
     const std::vector<gui::NodeLink>& links) {
+    return CollectAncestorNodeIds(sink_node_id, BuildIncomingNodeMap(links));
+}
 
-    std::unordered_map<int, std::vector<int>> incoming;
+IncomingNodeMap BuildIncomingNodeMap(const std::vector<gui::NodeLink>& links) {
+    IncomingNodeMap incoming;
     incoming.reserve(links.size());
     for (const auto& link : links) {
         incoming[link.to_node].push_back(link.from_node);
     }
+    return incoming;
+}
+
+std::unordered_set<int> CollectAncestorNodeIds(
+    int sink_node_id,
+    const IncomingNodeMap& incoming) {
 
     std::unordered_set<int> visited;
     std::queue<int> pending;

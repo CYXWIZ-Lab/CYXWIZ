@@ -489,16 +489,16 @@ private:
     // leaves it out too and both train one model. -1: none.
     int left_out_node_id_ = -1;
 
-    // A graph on a Data Input's named pins (a paired speech Data Input,
-    // TOFIX251 251.13): that Data Input, and the parts the model reads in pin
+    // A graph on a Data Loader's named pins (a paired speech set, TOFIX251
+    // 251.13, 251.13b): that Data Loader, and the parts the model reads in pin
     // order (CodeExportOptions::named_inputs, else from one compile here).
     const MLNode* named_source_ = nullptr;
     std::vector<ExportNamedInput> named_inputs_;
     // The padded part the loss reads by each row's length (TOFIX251 251.14,
     // CodeExportOptions::padded_target); empty for none.
     std::string padded_target_;
-    // The part a model node's input reads straight from the Data Input's pin,
-    // or null.
+    // The part a model node's input reads straight from the Data Loader's
+    // pin, or null.
     const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
         if (!named_source_ || source.node != named_source_->id || source.pin >= named_source_->outputs.size())
             return nullptr;
@@ -575,14 +575,15 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     left_out_node_id_ = options_.output_activation_left_out_node_id ? *options_.output_activation_left_out_node_id
                                                                      : compiled().output_activation_left_out_node_id;
     sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
-    // A paired speech Data Input gives its parts on named pins (TOFIX251
-    // 251.13): PyTorch takes each part the model reads as an argument, from
-    // the caller's compile or from one here.
+    // A paired speech set gives its parts on its Data Loader's named pins
+    // (TOFIX251 251.13, 251.13b; the first such Data Loader in run order):
+    // PyTorch takes each part the model reads as an argument, from the
+    // caller's compile or from one here.
     named_source_ = nullptr;
     named_inputs_.clear();
     padded_target_.clear();
     for (const int id : sorted_ids)
-        if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataInput(*node)) {
+        if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataLoader(*node)) {
             named_source_ = node;
             break;
         }
@@ -613,7 +614,7 @@ std::optional<std::string> GraphCodeExporter::FindNamedPinsRefusal(CodeFramework
     std::string pins;
     for (const char* pin : ::gui::kPairedSpeechFieldPins) pins += (pins.empty() ? "" : ", ") + std::string(pin);
     if (framework != CodeFramework::PyTorch)
-        return EffectiveNodeName(*named_source_) + ": code export writes a graph on a Data Input's named pins (" +
+        return EffectiveNodeName(*named_source_) + ": code export writes a graph on a Data Loader's named pins (" +
                pins + ") for PyTorch only yet; export PyTorch or train it in Studio";
     if (named_inputs_.empty())
         return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
@@ -1466,17 +1467,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // inputs keep the chain form.
     // A Split (A19) writes its two outputs as v<id>_0 and v<id>_1, and each
     // reader reads the output its link comes from.
-    // A graph on a Data Input's named pins (TOFIX251 251.13) takes the branch
-    // form: each part is a forward argument, and the node a pin feeds (or the
-    // data step after it, the audio's feature node) reads that argument. The
-    // Data Input and the data steps after its Dataset pin (Data Split, Data
-    // Loader: the run's rows and batches) are not the forward's.
+    // A graph on a Data Loader's named pins (TOFIX251 251.13, 251.13b) takes
+    // the branch form: each part is a forward argument, and the node a pin
+    // feeds (or the data step after it, the audio's feature node) reads that
+    // argument. The Data Loader, its Data Input and the data steps between
+    // them (a Data Split: the run's rows and batches) are not the forward's.
     const bool named = named_source_ != nullptr;
     ModelGraph graph = ReadModelGraph(sorted_ids);
     const bool follow_branches = named || (fusion_embedding_layer.empty() && graph.entry_nodes <= 1);
     std::set<int> off_forward;
     if (named) {
         off_forward.insert(named_source_->id);
+        if (const MLNode* source = ::gui::DataInputUpstreamOf(*named_source_, nodes_, links_))
+            off_forward.insert(source->id);
         for (const int id : graph.order) {
             bool fed = false, off = true;
             for (const ModelSource& source : graph.inputs[id]) {

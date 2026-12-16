@@ -794,7 +794,7 @@ void RunAudioClips() {
 
 // Paired speech (TOFIX251 251.13): the six fixture recordings with their
 // texts and speakers (hum, tone) in a pipe file, through the speech batcher
-// on a paired Data Input's named pins: the acceptance graph (text ->
+// on a paired Data Loader's named pins: the acceptance graph (text ->
 // Embedding -> pool, audio -> Mel -> pool, Concatenate -> Dense -> Cross
 // Entropy on the speaker pin), shuffled batches of one. The resume reads the
 // checkpoint's vocabulary and speaker map, and skips the epoch's batches by

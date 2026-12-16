@@ -10,9 +10,9 @@
 // end comes off a line); blank lines and lines of tabs alone are skipped.
 //
 // Read as labelled clips, every place that takes an audio entry refuses a
-// paired one by name: Compile (its Data Loader's Data and Labels wired; its
-// parts leave by the Data Input's pins, TOFIX251 251.13), the training recipe
-// and Run Test, the batcher, a wired Validation / Test set, Local Debug,
+// paired one by name: Compile (its Data Loader gives Data and Labels; its
+// parts leave by the Data Loader's pins, TOFIX251 251.13, 251.13b), the
+// training recipe and Run Test, the batcher, a wired Validation / Test set, Local Debug,
 // remote job planning; the audit, the catalog and the run identity read it as
 // what it is.
 //
@@ -365,7 +365,7 @@ void TestFileShapes(const fs::path& root) {
 }
 
 // Every place that reads an audio entry as labelled clips refuses a paired
-// one by name; it trains through its Data Input's named pins.
+// one by name; it trains through its Data Loader's named pins.
 void TestRefusals(const fs::path& root) {
     std::cout << "a paired set is refused where clips are read\n";
     namespace ag = cyxwiz::test::audio_graph;
@@ -383,10 +383,12 @@ void TestRefusals(const fs::path& root) {
             node.parameters["file_category"] = "paired_speech";
             node.parameters["file_path"] = cyxwiz::PathText(folder / "metadata.csv");
         }
-    // Read as clips through the Data Loader: Compile names the pins it leaves by.
+    // Read as clips through the Data Loader's Data: Compile names the pins it
+    // leaves by.
     const auto config = ag::Compile(graph);
-    Check(Has(ag::ErrorsOf(config), "A paired speech set leaves by the Data Input's named pins; unwire the Data "
-                                    "Loader's Data and Labels"),
+    Check(Has(ag::ErrorsOf(config), "'Loader' gives Data and Labels, and 'Data Input' is paired speech: its parts "
+                                    "leave the Data Loader by the text, speaker, audio and durations pins. Unwire "
+                                    "Data and Labels, and the Data Loader gives the four pins"),
           "Compile refuses it: " + ag::ErrorsOf(config));
 
     // The recipe is the speech one (it trains through the named pins); a run
