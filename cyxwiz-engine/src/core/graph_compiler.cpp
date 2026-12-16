@@ -7108,10 +7108,15 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Normalize from the training rows on data it cannot measure: refused
     // here, with the words the run start would give (normalize_from_training.h).
+    // Audio is refused already where the node is read (ExtractImageNormalize):
+    // the same words are not given twice.
     if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
         const std::string refusal = NormalizeMeasureRefusal(config.dataset_roles.train.storage_kind,
                                                             config.sequence_batch.enabled, sparse_features);
-        if (!refusal.empty()) {
+        const bool said = std::any_of(config.issues.begin(), config.issues.end(), [&](const ValidationIssue& i) {
+            return i.node_id == config.preprocessing.norm_node_id && i.message == refusal;
+        });
+        if (!refusal.empty() && !said) {
             const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
             AddIssue(config, IssueLevel::Error, refusal, config.preprocessing.norm_node_id,
                      normalize ? normalize->name : std::string("Normalize"), errors::Compiler::InvalidParameter);
