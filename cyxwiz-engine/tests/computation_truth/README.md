@@ -198,6 +198,20 @@ row's part in nine cases (four speakers in the spoken digits' row order,
 shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
 fewer groups than parts; a part not asked for; ratios not adding up to 1).
 
+A paired speech source (`test_paired_speech_source`, ctest
+`oracle_paired_speech_source_<device>`): recordings with their transcripts in
+one pipe file, against `reference/generate_speech_parity_fixtures.py`
+(`fixtures/data_parity_speech.json`; it writes the file and its WAVs under
+`fixtures/data_parity/speech/`; run it with the venv of "Audio DSP against
+torchaudio"): the rows as Python's csv module reads them (a quoted text with
+quotes and spaces, letters outside ASCII), the split with each speaker's rows
+in one part (the grouped split port above), the character vocabulary of the
+Train texts (a Counter, by count then character, after the four special
+tokens), every row's ids and the characters each part lacks, the speaker map,
+and the Mel set prepared through `PrepareAudioSet` (Features, Whole: each
+recording's own frames) against torchaudio's `MelSpectrogram` and
+`AmplitudeToDB` (top_db 80), within 1e-4 of the largest value.
+
 The copy budget (tabular): the same training run with nothing reading the
 model, and the trace's device-to-host reads per training batch: at most three
 scalars (the running loss and accuracy, the report window's weight). Reads

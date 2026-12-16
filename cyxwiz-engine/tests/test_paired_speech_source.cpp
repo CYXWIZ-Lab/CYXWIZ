@@ -19,6 +19,14 @@
 // lower case that maps each character to one; durations within 2 frames
 // fitted on the last token and the ones before it, never below 0; further
 // off refused naming the line, both numbers and the hop.
+//
+// Against Python (fixtures/data_parity_speech.json,
+// computation_truth/reference/generate_speech_parity_fixtures.py): a pipe file
+// of 12 recordings of 4 speakers read as the csv module reads it, the split
+// with each speaker's rows in one part, the vocabulary, every row's ids and
+// the characters each part lacks, the speaker map, and the Mel set (Features,
+// Whole) prepared through PrepareAudioSet against torchaudio's
+// MelSpectrogram and AmplitudeToDB.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -26,6 +34,7 @@
 #include "oracle/oracle_test.h"
 
 #include "../src/core/audio_clip_list.h"
+#include "../src/core/audio_clip_policy.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/data_registry.h"
@@ -37,7 +46,9 @@
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/path_text.h"
+#include "../src/core/prepared_audio_set.h"
 #include "../src/core/project_cache_dir.h"
+#include "../src/core/sample_split.h"
 #include "../src/core/sha256_digest.h"
 
 #include <cyxwiz/audio_dsp.h>
@@ -46,6 +57,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -511,6 +523,105 @@ void TestDurationsSum() {
 
 }  // namespace
 
+// The fixture's file as the Engine reads it, against Python on the same file.
+void TestAgainstPython() {
+    const fs::path fixtures = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
+    std::ifstream in(fixtures / "data_parity_speech.json");
+    Check(in.good(), "data_parity_speech.json is readable");
+    if (!in.good()) return;
+    const nlohmann::json f = nlohmann::json::parse(in);
+    std::cout << "against Python: " << f.at("summary").get<std::string>() << " (torch "
+              << f.at("torch_version").get<std::string>() << ")\n";
+    Entry entry = Paired(fixtures / "data_parity" / f.at("csv").get<std::string>());
+    entry.group_col = f.at("group_column").get<std::string>();
+    entry.target_sr = f.at("sample_rate").get<int>();
+    entry = Loaded(entry);
+    const cyxwiz::AudioManifest& manifest = *entry.manifest;
+    const auto files = f.at("files").get<std::vector<std::string>>();
+    const auto texts = f.at("texts").get<std::vector<std::string>>();
+    const auto speakers = f.at("speakers").get<std::vector<std::string>>();
+    bool rows_match = manifest.rows.size() == files.size() && manifest.UsableRows().size() == files.size();
+    for (size_t i = 0; rows_match && i < files.size(); ++i) {
+        const auto& row = manifest.rows[i];
+        rows_match = row.path == files[i] && row.text == texts[i] && row.speaker == speakers[i];
+    }
+    Check(rows_match, "the rows, texts (a quoted one with quotes and spaces) and speakers are the csv module's");
+    if (!rows_match) return;
+
+    const nlohmann::json& s = f.at("split");
+    cyxwiz::SampleSplitSettings split{s.at("train").get<float>(), s.at("val").get<float>(), s.at("test").get<float>(),
+                                      false, s.at("seed").get<uint32_t>()};
+    split.shuffle = s.at("shuffle").get<bool>();
+    const auto parts = cyxwiz::SplitSamples(manifest.UsableRows(), manifest.Labels(), split, manifest.Groups());
+    std::vector<int> partition(files.size(), -1);
+    for (const size_t r : parts.train) partition[r] = 0;
+    for (const size_t r : parts.val) partition[r] = 1;
+    for (const size_t r : parts.test) partition[r] = 2;
+    Check(partition == f.at("partition").get<std::vector<int>>(), "the split keeps each speaker's rows in one part, as Python's");
+
+    const cyxwiz::FittedStep step = cyxwiz::FitCharacterVocabulary(manifest, parts.train, f.at("lowercase").get<bool>(), "Speech");
+    const cyxwiz::CharacterVocabulary vocabulary = cyxwiz::CharacterVocabularyOf(step);
+    Check(vocabulary.tokens == f.at("tokens").get<std::vector<std::string>>(),
+          "the vocabulary is Python's Counter of the Train texts, by count then character");
+    std::vector<size_t> every(files.size());
+    for (size_t i = 0; i < every.size(); ++i) every[i] = i;
+    const auto ids = cyxwiz::EncodeSpeechText(manifest, every, vocabulary, nullptr);
+    Check(ids.offsets == f.at("offsets").get<std::vector<int32_t>>() && ids.ids == f.at("ids").get<std::vector<int32_t>>(),
+          "every row's ids and offsets are Python's");
+    const std::vector<std::pair<std::string, const std::vector<size_t>*>> named = {
+        {"train", &parts.train}, {"val", &parts.val}, {"test", &parts.test}};
+    for (const auto& [part, rows] : named) {
+        cyxwiz::SpeechUnknownCharacters unknown;
+        (void)cyxwiz::EncodeSpeechText(manifest, *rows, vocabulary, &unknown);
+        Check(unknown == f.at("unknown").at(part).get<cyxwiz::SpeechUnknownCharacters>(),
+              part + ": the characters read as unknown are Python's");
+    }
+    const auto speaker_map = cyxwiz::SpeakerMapOf(cyxwiz::FitSpeakerMap(manifest, parts.train, "Speech"));
+    Check(speaker_map == f.at("speaker_map").get<std::vector<std::string>>() &&
+              cyxwiz::SpeakerIds(manifest, every, speaker_map) == f.at("speaker_ids").get<std::vector<int32_t>>(),
+          "the speaker map and every row's speaker id are Python's");
+
+    // The Mel set as a run prepares it (Features, Whole: each clip's own frames).
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.sample_rate = entry.target_sr;
+    mel.spec.n_fft = f.at("n_fft").get<int>();
+    mel.spec.hop_length = f.at("hop").get<int>();
+    mel.spec.n_mels = f.at("n_mels").get<int>();
+    mel.spec.power = 2.0f;
+    mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
+    mel.spec.top_db = f.at("top_db").get<float>();
+    cyxwiz::PreparedAudioSpec spec;
+    spec.kind = cyxwiz::PreparedAudioKindFor(entry.clip_mode, mel);
+    spec.sample_rate = entry.target_sr;
+    spec.clip_mode = entry.clip_mode;
+    spec.clip_samples = cyxwiz::AudioSetClipSamples(entry);
+    spec.features = mel;
+    Check(spec.kind == cyxwiz::PreparedAudioKind::Features, "a Whole Mel set keeps features");
+    const auto prepared = cyxwiz::PrepareAudioSet(entry, spec);
+    Check(prepared.set != nullptr, "the Mel set is prepared: " + prepared.error);
+    if (!prepared.set) return;
+    const cyxwiz::PreparedAudioSet& set = *prepared.set;
+    const auto frames = f.at("frames").get<std::vector<int32_t>>();
+    bool shapes = set.Count() == files.size() && set.Bins() == f.at("n_mels").get<size_t>() && set.FixedFrames() == 0;
+    double worst = 0.0;
+    for (size_t row = 0; shapes && row < files.size(); ++row) {
+        const int64_t i = set.RowOf(row);
+        shapes = i >= 0 && set.Length(static_cast<size_t>(i)) == frames[row];
+        if (!shapes) break;
+        const auto& want = f.at("mel").at(std::to_string(row));
+        const float* got = set.Values(static_cast<size_t>(i));
+        shapes = want.size() == static_cast<size_t>(frames[row]) * set.Bins();
+        for (size_t k = 0; shapes && k < want.size(); ++k)
+            worst = std::max(worst, std::fabs(static_cast<double>(got[k]) - want[k].get<double>()));
+    }
+    const double tolerance = f.at("mel_tolerance").get<double>();
+    std::cout << "    Mel dB: worst difference from torchaudio " << worst << " (tolerance " << tolerance << ")\n";
+    Check(shapes, "each recording's own frames, [frames, mels], as torchaudio's (list rows, not padded to the longest)");
+    Check(shapes && worst <= tolerance, "the Mel set's values are torchaudio's");
+}
+
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_paired_speech_source")) return 1;
     const fs::path root = fs::temp_directory_path() / ("cyxwiz_paired_speech_" +
@@ -526,6 +637,7 @@ int main() {
         TestVocabulary();
         TestSpeakers();
         TestDurationsSum();
+        TestAgainstPython();
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

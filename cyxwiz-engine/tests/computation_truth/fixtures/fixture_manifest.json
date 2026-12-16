@@ -121,6 +121,12 @@
    "generator_sha256": "254e571284a2f28cb91cec3e1a80c527c286c9ca93db04dc1266e005917cf862",
    "note": "also writes the sparse input files under data_parity/; batch level, test_oracle_data"
   },
+  "data_parity_speech.json": {
+   "fixture_sha256": "a40861cee5b76b127b18ade3d7fcd584b07b5212d85f31969d2ae4f6bea25021",
+   "generator": "reference/generate_speech_parity_fixtures.py",
+   "generator_sha256": "37ef2221682ce205c62eefb6b05ceb500c024d9591af00636dd42e9feb09d5aa",
+   "note": "also writes the paired speech file and its WAVs under data_parity/speech/ (run with torchaudio); imports grouped_split from generate_grouped_split_fixtures.py; test_paired_speech_source"
+  },
   "data_parity_tabular_pytorch.json": {
    "fixture_sha256": "4e00c0516b9ff8caf965c1b92fcddbed7b5d34461bc30a2a0eb2eec42865f836",
    "generator": "reference/generate_data_parity_fixtures.py",
