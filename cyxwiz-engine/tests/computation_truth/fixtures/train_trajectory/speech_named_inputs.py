@@ -8,6 +8,16 @@ import torch.optim as optim
 import math
 import numpy as np
 
+def masked_loss(criterion, output, target, lengths, reduction='mean'):
+    """criterion with reduction='none'; only each row's first lengths[b] steps count."""
+    steps = torch.arange(target.shape[1], device=target.device)
+    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)
+    mask = mask.view(mask.shape + (1,) * (output.dim() - 2))
+    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask
+    if reduction == 'sum':
+        return per_element.sum()
+    return per_element.sum() / (mask.sum() * output[0, 0].numel())
+
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model, max_len=5000):
         super().__init__()
@@ -166,7 +176,7 @@ class GeneratedModel(nn.Module):
         self.layer0 = nn.Embedding(num_embeddings=12, embedding_dim=8)
         self.layer1 = nn.Embedding(num_embeddings=3, embedding_dim=8)
         self.layer2 = configure_ffn_dropout(nn.TransformerEncoderLayer(d_model=8, nhead=2, dim_feedforward=16, dropout=0.0, batch_first=True, norm_first=False), 0.0)
-        self.layer3 = nn.LazyLinear(out_features=3)
+        self.layer3 = nn.LazyLinear(1)
 
     def forward(self, text, speaker):
         # One argument per part of the Data Input, in pin order, as the Engine's batches give them (a part after a feature node: its features)
@@ -178,14 +188,14 @@ class GeneratedModel(nn.Module):
         v6 = x
         x = speaker
         x = self.layer1(x)
-        v9 = x
+        v8 = x
         x = v6
         x = self.layer2(x, src_key_padding_mask=text_key_padding)
-        valid = (torch.arange(x.size(1), device=x.device)[None, :] < text_lengths.to(x.device)[:, None])[..., None]  # each row's own steps
-        count = text_lengths.to(x.device).clamp(1, x.size(1))[:, None].to(x.dtype)
-        x = torch.where(valid, x, 0.0).sum(dim=1) / count
-        v8 = x
-        x = v8 + v9
+        v7 = x
+        x = v8
+        x = x.unsqueeze(1)  # the node's dim 0, counted after the batch
+        v9 = x
+        x = v7 + v9
         x = self.layer3(x)
         return x
 
@@ -196,16 +206,17 @@ if __name__ == '__main__':
     print(model)
 
     # Loss (from the graph's loss node) and optimizer (from its optimizer node)
-    criterion = nn.CrossEntropyLoss(reduction='mean', ignore_index=-100, label_smoothing=0.0)
+    criterion = nn.MSELoss(reduction='none')
     optimizer = optim.Adam(model.parameters(), lr=0.01, betas=(0.9, 0.999), eps=1e-8)
 
     # TODO: Add your training data here
     # Example training loop:
     # for epoch in range(num_epochs):
-    #     for batch_idx, (text, speaker, target) in enumerate(train_loader):
+    #     for batch_idx, (text, speaker, durations, durations_lengths) in enumerate(train_loader):
     #         optimizer.zero_grad()
     #         output = model(text, speaker)
-    #         loss = criterion(output, target)
+    #         durations = torch.log1p(durations.float())  # Targets: log(1 + target)
+    #         loss = masked_loss(criterion, output, durations, durations_lengths, 'mean')
     #         loss.backward()
     #         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     #         optimizer.step()
