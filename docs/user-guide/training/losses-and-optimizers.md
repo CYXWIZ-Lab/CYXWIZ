@@ -107,6 +107,9 @@ optimizer's **Loss** input, which takes any number of links.
 - Each built-in loss has a **Weight** (default 1, a number above 0). The
   graph trains on the sum of each loss times its weight: one backward pass
   and one optimizer step a batch. Each loss keeps its own **Reduction**.
+  A graph with one loss of another weight trains and reports that loss
+  times its weight; the run's record and a saved model name it
+  (`0.5 x MSE`).
 - The training, validation and test loss is that total, and early stopping
   and the best checkpoint follow it. Accuracy, MAE and RMSE are those of
   the first loss, the loss node added first.
@@ -122,12 +125,17 @@ optimizer's **Loss** input, which takes any number of links.
   `head2` ... when the losses share the labels), a `forward` that returns
   each loss's prediction in the losses' order (the order the loss nodes were
   added), and an example loop whose loss is each loss times its weight,
-  summed, with every weight written (`0.1 * ... + 1 * ...`). The
-  TensorFlow, Keras and PyCyxWiz exports write one loss and refuse such a
-  graph by name.
+  summed, with every weight written (`0.1 * ... + 1 * ...`). A loss on
+  log(1 + target) beside a loss on the same target as it is reads its own
+  `durations_log`. The TensorFlow, Keras and PyCyxWiz exports write one
+  loss and refuse such a graph by name.
+- One loss of a weight other than 1: every export writes it (PyTorch
+  `loss = 0.5 * criterion(...)`, TensorFlow and Keras
+  `loss_weights=[0.5]`, PyCyxWiz `loss = 0.5 * loss_fn(...)`).
 - Local Debug, Smoke Run and Explain run one loss: they refuse a graph with
   several and name its losses. It trains and tests in training and
-  **Run Test**.
+  **Run Test**. On a graph with one loss, Local Debug and Smoke Run show
+  and step that loss without its weight.
 
 ## The loss and the last activation
 

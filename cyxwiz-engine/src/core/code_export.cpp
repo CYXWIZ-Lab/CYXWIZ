@@ -387,6 +387,9 @@ private:
     // The graph's built-in losses in node id order, the order Compile
     // trains them in (TOFIX251 251.15); one for most graphs.
     std::vector<const MLNode*> ExportLosses() const;
+    // The one loss's Weight as the code writes it ("0.5"), empty at 1: a graph
+    // with one loss trains weight x loss.
+    std::string OneLossWeight() const;
     const MLNode* FindExportSchedulerNode() const;
     std::string PyTorchOptimizerSetup() const;
     std::string PyTorchPenaltyLines() const;
@@ -2074,9 +2077,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "    #         output = model(" + batch + ")\n";
     if (masked && LossTargetsLog1p(loss_node->parameters))
         code += "    #         " + target + " = torch.log1p(" + target + ".float())  # Targets: log(1 + target)\n";
-    code += masked ? "    #         loss = masked_loss(criterion, output, " + target + ", " + target + "_lengths, '" +
-                         GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
-                   : "    #         loss = criterion(" + criterion.arguments + ")\n";
+    const std::string weight = OneLossWeight().empty() ? std::string() : OneLossWeight() + " * ";
+    code += masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
+                         "_lengths, '" + GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
+                   : "    #         loss = " + weight + "criterion(" + criterion.arguments + ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
     code += PyTorchStepLines();
@@ -2090,6 +2094,13 @@ std::vector<const MLNode*> GraphCodeExporter::ExportLosses() const {
         if (IsBuiltInLossNodeType(node.type)) losses.push_back(&node);
     std::stable_sort(losses.begin(), losses.end(), [](const MLNode* a, const MLNode* b) { return a->id < b->id; });
     return losses;
+}
+
+std::string GraphCodeExporter::OneLossWeight() const {
+    const std::vector<const MLNode*> losses = ExportLosses();
+    if (losses.size() != 1) return {};
+    const float weight = LossWeightOf(losses.front()->parameters).value_or(1.0f);
+    return weight == 1.0f ? std::string() : PyNumber(weight);
 }
 
 // `text` with every `word` (not part of a longer name) replaced by `by`.
@@ -2121,6 +2132,8 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         std::string target;  // the loop's variable
         std::string name;
         bool masked = false;
+        bool logged = false;  // reads log(1 + target)
+        std::string read;     // the variable its term reads: the target, or its log
     };
     std::vector<Head> heads;
     std::set<std::string> targets;
@@ -2134,6 +2147,15 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     const bool own_parts = targets.size() == heads.size() && !targets.count("target");
     for (size_t i = 0; i < heads.size(); ++i)
         heads[i].name = own_parts ? heads[i].target : "head" + std::to_string(i + 1);
+    // A loss on log(1 + target) reads the target replaced by its log, or its
+    // own <target>_log when another loss reads that target as it is.
+    for (Head& head : heads) head.logged = head.masked && LossTargetsLog1p(head.loss->parameters);
+    for (Head& head : heads) {
+        const bool shared = head.logged && std::any_of(heads.begin(), heads.end(), [&](const Head& other) {
+                                return other.target == head.target && !other.logged;
+                            });
+        head.read = shared ? head.target + "_log" : head.target;
+    }
 
     std::string code = "    # Losses (from the graph's loss nodes, in their order) and optimizer (from its optimizer node)\n";
     std::vector<std::string> terms;
@@ -2148,12 +2170,12 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const std::string prediction = head.name + "_pred";
         const std::string weight = PyNumber(LossWeightOf(head.loss->parameters).value_or(1.0f));
         terms.push_back(weight + " * " +
-                        (head.masked ? "masked_loss(" + criterion_name + ", " + prediction + ", " + head.target + ", " +
+                        (head.masked ? "masked_loss(" + criterion_name + ", " + prediction + ", " + head.read + ", " +
                                            head.target + "_lengths, '" +
                                            GetParamOrDefault(*head.loss, "reduction", "mean") + "')"
                                      : criterion_name + "(" +
                                            ReplaceWord(ReplaceWord(ReplaceWord(criterion.arguments, "output", prediction),
-                                                                   "target", head.target),
+                                                                   "target", head.read),
                                                        "label_smoothing", smoothing_name) +
                                            ")"));
     }
@@ -2176,8 +2198,8 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
     code += "    #         " + outputs + " = model(" + batch + ")\n";
     std::set<std::string> logged;
     for (const Head& head : heads)
-        if (head.masked && LossTargetsLog1p(head.loss->parameters) && logged.insert(head.target).second)
-            code += "    #         " + head.target + " = torch.log1p(" + head.target +
+        if (head.logged && logged.insert(head.read).second)
+            code += "    #         " + head.read + " = torch.log1p(" + head.target +
                     ".float())  # Targets: log(1 + target)\n";
     std::string sum;
     for (const auto& term : terms) sum += (sum.empty() ? "" : " + ") + term;
@@ -2538,6 +2560,8 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     // The model ends in raw scores, as the Engine trains it: a last Softmax
     // before the cross-entropy is left out, the loss applies it (TOFIX242 2.7b).
     code += "        loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
+    if (const std::string weight = OneLossWeight(); !weight.empty())
+        code += "        loss_weights=[" + weight + "],  # the loss node's Weight\n";
     code += "        metrics=['accuracy']\n";
     code += "    )\n\n";
 
@@ -2639,6 +2663,8 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
     code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
+    if (const std::string weight = OneLossWeight(); !weight.empty())
+        code += "    loss_weights=[" + weight + "],  # the loss node's Weight\n";
     code += "    metrics=['accuracy']\n";
     code += ")\n\n";
 
@@ -3102,7 +3128,8 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";
     code += "            predictions = self.forward(x_train)\n";
-    code += "            loss = loss_fn(predictions, y_train)\n\n";
+    const std::string weight = OneLossWeight();
+    code += "            loss = " + (weight.empty() ? std::string() : weight + " * ") + "loss_fn(predictions, y_train)\n\n";
     code += "            # Backward pass\n";
     code += "            loss.backward()\n";
     code += "            optimizer.step()\n";

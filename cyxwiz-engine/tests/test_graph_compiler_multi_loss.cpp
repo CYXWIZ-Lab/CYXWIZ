@@ -318,6 +318,14 @@ void CheckWeight() {
     Check(!config.HasErrors() && config.losses.at(0).weight == 0.25f, "weight 0.25 read: " + ErrorsOf(config));
     one.Node(10).parameters[cyxwiz::kLossWeightParameter] = "";
     Check(CompileTable(one).losses.at(0).weight == 1.0f, "an empty weight is 1");
+    // The run's loss by name (a run's record, a saved model): a single loss
+    // names its weight when it is not 1, as each of several does.
+    cyxwiz::TrainingConfiguration single;
+    single.loss_type = T::MSELoss;
+    Check(cyxwiz::RunLossName(single) == single.GetLossName(), "one loss of weight 1: its name alone");
+    single.loss_params[cyxwiz::kLossWeightParameter] = "0.5";
+    Check(cyxwiz::RunLossName(single) == "0.5 x " + single.GetLossName(),
+          "one loss of weight 0.5: the weight before its name, got " + cyxwiz::RunLossName(single));
 }
 
 // (4) The metadata: the optimizers' Loss pin takes several links; every

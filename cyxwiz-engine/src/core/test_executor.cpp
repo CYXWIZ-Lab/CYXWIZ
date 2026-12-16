@@ -814,10 +814,11 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
 void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     // The loss over the builder's pairs / triplets, as training evaluates it
     // (training_pass.h): weighted by each batch's pairs / triplets, summed on
-    // the device and read once.
+    // the device and read once; the run's total, its loss times the loss
+    // node's Weight.
     MetricBatchSampler sampler(rows, config_.metric_sampling, config_.metric_mining,
                                static_cast<uint64_t>(std::max(config_.dataloader_seed, 0)));
-    PassMetrics sums(config_, kNoTagLabels, false);
+    ObjectivePass pass(*objective_, kNoTagLabels, false);
     TrainingPassBatches batches(sampler);
     batches.Reset();
     TrainingStepInput step;
@@ -825,13 +826,13 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
         if (!batches.Next(step)) break;
-        EvaluateStep(*model_, *loss_, config_, step, sums);
+        EvaluateStep(*model_, config_, step, pass);
         ++loss_batches;
     }
     float test_loss = 0.0f;
     if (loss_batches > 0) {
-        sums.Read("TestExecutor::ReadMetricLearningLoss", "TestExecutor::ReadMetricLearningCounts");
-        test_loss = sums.Loss(loss_->GetReduction());
+        pass.Read("TestExecutor::ReadMetricLearningLoss", "TestExecutor::ReadMetricLearningCounts");
+        test_loss = pass.Total();
     }
 
     // 1-NN classification + the Pair / Retrieval Metrics over the plain rows.

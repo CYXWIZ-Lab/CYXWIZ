@@ -917,12 +917,12 @@ inline std::vector<CompiledLoss> RunLosses(const TrainingConfiguration& config) 
 }
 
 // The run's loss by name: one loss's name as GetLossName gives it; a graph
-// with several (TOFIX251 251.15) their names joined, each weight other than 1
-// before its loss ("MSE + 0.5 x L1"). The record a run, a saved model and an
-// export keep.
+// with several (TOFIX251 251.15) their names joined. Each weight other than 1
+// goes before its loss ("MSE + 0.5 x L1", "0.5 x MSE"). The record a run, a
+// saved model and an export keep.
 inline std::string RunLossName(const TrainingConfiguration& config) {
     const std::vector<CompiledLoss> losses = RunLosses(config);
-    if (losses.size() < 2) return config.GetLossName();
+    if (losses.size() < 2 && (losses.empty() || losses.front().weight == 1.0f)) return config.GetLossName();
     std::string name;
     for (size_t i = 0; i < losses.size(); ++i) {
         if (i > 0) name += " + ";
@@ -931,7 +931,8 @@ inline std::string RunLossName(const TrainingConfiguration& config) {
             std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(losses[i].weight));
             name += std::string(weight) + " x ";
         }
-        name += TrainingConfiguration::LossNameOf(losses[i].type, losses[i].extension_name);
+        name += losses.size() == 1 ? config.GetLossName()
+                                   : TrainingConfiguration::LossNameOf(losses[i].type, losses[i].extension_name);
     }
     return name;
 }

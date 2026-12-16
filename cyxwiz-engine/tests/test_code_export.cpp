@@ -1479,10 +1479,130 @@ void CheckSeveralLosses() {
                     one.links.end());
     const std::string single = export_of(one, cyxwiz::CodeFramework::PyTorch);
     Check(Contains(single, "    criterion = nn.MSELoss(reduction='none')\n") &&
-              Contains(single, "    #         loss = masked_loss(criterion, output, durations, durations_lengths, "
-                               "'mean')\n") &&
+              Contains(single, "    #         loss = 0.1 * masked_loss(criterion, output, durations, "
+                               "durations_lengths, 'mean')\n") &&
               Contains(single, "        return x\n") && !Contains(single, "_pred"),
-          "one loss: one criterion and one prediction, as before");
+          "one loss: one criterion and one prediction, the loss times its weight 0.1");
+    one.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "1";
+    Check(Contains(export_of(one, cyxwiz::CodeFramework::PyTorch),
+                   "    #         loss = masked_loss(criterion, output, durations, durations_lengths, 'mean')\n"),
+          "one loss of weight 1: the loss line as before");
+
+    // Two losses on the durations, one on log(1 + durations), one on the
+    // durations as they are: the log has its own name, so the second loss
+    // reads the durations, not their log.
+    paired::Graph shared = one;
+    shared.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
+    const int raw_head = shared.Add(T::TimeDistributed, "Raw duration head", {{"units", "1"}});
+    const int raw_loss = shared.Add(T::L1Loss, "Raw duration loss");
+    shared.Link(embedding, raw_head);
+    shared.Link(raw_head, raw_loss, 0, 0);
+    shared.Field("durations", raw_loss, 1);
+    shared.Link(raw_loss, adam);
+    const std::string both = export_of(shared, cyxwiz::CodeFramework::PyTorch);
+    Check(Contains(both, "    #         durations_log = torch.log1p(durations.float())  # Targets: log(1 + target)\n") &&
+              !Contains(both, "    #         durations = torch.log1p("),
+          "a log of a target another loss reads as it is: its own name, the target left as it is");
+    Check(Contains(both, "    #         loss = 0.1 * masked_loss(criterion_head1, head1_pred, durations_log, "
+                         "durations_lengths, 'mean') + 1 * masked_loss(criterion_head2, head2_pred, durations, "
+                         "durations_lengths, 'mean')\n"),
+          "the log loss reads the log, the other loss the durations as they are");
+    shared.Node(raw_loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    const std::string both_logged = export_of(shared, cyxwiz::CodeFramework::PyTorch);
+    Check(Contains(both_logged, "    #         durations = torch.log1p(durations.float())  # Targets: log(1 + target)\n") &&
+              !Contains(both_logged, "durations_log"),
+          "two losses on log(1 + durations): the target replaced by its log once, as before");
+}
+
+// A padded target on a loss other than the first: the speaker's loss comes
+// first (the lower node id), the durations' loss reads them by each row's
+// length.
+void CheckPaddedTargetOnSecondLoss() {
+    using T = gui::NodeType;
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech");
+    int adam = -1;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) adam = node.id;
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int pool = g.Add(T::GlobalAvgPool, "Text pool");
+    const int scores = g.Add(T::Dense, "Speaker scores", {{"units", "3"}});
+    const int head = g.Add(T::TimeDistributed, "Duration head", {{"units", "1"}});
+    const int durations_loss = g.Add(T::MSELoss, "Duration loss");
+    g.Field("text", embedding);
+    g.Link(embedding, pool);
+    g.Link(pool, scores);
+    g.Link(scores, g.loss, 0, 0);
+    g.Field("speaker", g.loss, 1);
+    g.Link(embedding, head);
+    g.Link(head, durations_loss, 0, 0);
+    g.Field("durations", durations_loss, 1);
+    g.Link(durations_loss, adam);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
+    options.padded_targets = {"durations"};
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(Contains(code, "    criterion_durations = nn.MSELoss(reduction='none')\n") &&
+              Contains(code, "    #     for batch_idx, (text, speaker, durations, durations_lengths) in "
+                             "enumerate(train_loader):\n") &&
+              Contains(code, "    #         speaker_pred, durations_pred = model(text)\n"),
+          "a padded target on the second loss: its criterion per element, its lengths after it in the batch");
+    Check(Contains(code, "    #         loss = 1 * criterion_speaker(speaker_pred, speaker) + 1 * "
+                         "masked_loss(criterion_durations, durations_pred, durations, durations_lengths, 'mean')\n"),
+          "a padded target on the second loss: that loss masked, the first as it is");
+}
+
+// Several losses where the branch walk does not go (two inputs): PyTorch
+// refuses by name, as the other frameworks do.
+void CheckSeveralLossesOutsideBranchForm() {
+    Graph g;
+    const int one = g.Add(gui::NodeType::DataInput, "One", {{"shape", "[4]"}});
+    const int other = g.Add(gui::NodeType::DataInput, "Other", {{"shape", "[4]"}});
+    const int head_a = g.Add(gui::NodeType::Dense, "Head A", {{"units", "1"}});
+    const int head_b = g.Add(gui::NodeType::Dense, "Head B", {{"units", "1"}});
+    const int loss_a = g.Add(gui::NodeType::MSELoss, "Loss A");
+    const int loss_b = g.Add(gui::NodeType::L1Loss, "Loss B");
+    const int adam = g.Add(gui::NodeType::Adam, "Adam");
+    g.Connect(one, head_a);
+    g.Connect(other, head_b);
+    g.Connect(head_a, loss_a);
+    g.Connect(head_b, loss_b);
+    g.Connect(loss_a, adam);
+    g.Connect(loss_b, adam);
+    const std::string code = PyTorchOf(g);
+    Check(Contains(code, "raise ValueError(") &&
+              Contains(code, "code export writes a graph with several losses only with one input"),
+          "several losses on two inputs: PyTorch refuses by name, got " + code.substr(0, 400));
+}
+
+// One loss of a Weight other than 1: every framework writes it (the run
+// trains weight x loss); at 1 nothing changes.
+void CheckOneLossWeight() {
+    Graph g = Mlp();
+    int loss = -1;
+    for (const auto& node : g.nodes)
+        if (node.type == gui::NodeType::CrossEntropyLoss) loss = node.id;
+    const auto code_of = [&](cyxwiz::CodeFramework framework) {
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, framework).code;
+    };
+    Check(Contains(code_of(cyxwiz::CodeFramework::PyTorch), "    #         loss = criterion(") &&
+              !Contains(code_of(cyxwiz::CodeFramework::TensorFlow), "loss_weights") &&
+              !Contains(code_of(cyxwiz::CodeFramework::Keras), "loss_weights") &&
+              Contains(code_of(cyxwiz::CodeFramework::PyCyxWiz), "            loss = loss_fn(predictions, y_train)\n"),
+          "weight 1: no weight written");
+    for (auto& node : g.nodes)
+        if (node.id == loss) node.parameters[cyxwiz::kLossWeightParameter] = "0.5";
+    Check(Contains(code_of(cyxwiz::CodeFramework::PyTorch), "    #         loss = 0.5 * criterion("),
+          "PyTorch: the loss times its weight");
+    Check(Contains(code_of(cyxwiz::CodeFramework::TensorFlow),
+                   "        loss_weights=[0.5],  # the loss node's Weight\n"),
+          "TensorFlow: compile's loss_weights");
+    Check(Contains(code_of(cyxwiz::CodeFramework::Keras), "    loss_weights=[0.5],  # the loss node's Weight\n"),
+          "Keras: compile's loss_weights");
+    Check(Contains(code_of(cyxwiz::CodeFramework::PyCyxWiz), "            loss = 0.5 * loss_fn(predictions, y_train)\n"),
+          "PyCyxWiz: the loss times its weight");
 }
 
 }  // namespace
@@ -1509,6 +1629,9 @@ int main() {
         CheckMaskedTarget();
     CheckUnreadFeatureNode();
         CheckSeveralLosses();
+        CheckPaddedTargetOnSecondLoss();
+        CheckSeveralLossesOutsideBranchForm();
+        CheckOneLossWeight();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;

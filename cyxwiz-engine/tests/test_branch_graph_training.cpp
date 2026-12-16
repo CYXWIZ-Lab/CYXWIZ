@@ -1300,6 +1300,32 @@ void CheckTwoLossTraining() {
     if (!config.is_valid) PrintIssues(config);
     Check(config.is_valid && config.losses.size() == 2, "the graph with two losses compiles for training");
 
+    // Saved and loaded as the editor does: the optimizer's Loss pin takes
+    // both links (its limit is the metadata's, not one), and the loaded graph
+    // compiles with both losses.
+    {
+        cyxwiz::GraphDocument loaded;
+        std::string load_error;
+        Check(cyxwiz::ParseGraphDocument(EditorGraphJson(g.nodes, g.links), loaded, load_error),
+              "the graph with two losses loads: " + load_error);
+        const auto optimizer = std::find_if(loaded.nodes.begin(), loaded.nodes.end(),
+                                            [](const gui::MLNode& n) { return n.type == gui::NodeType::SGD; });
+        const bool unlimited = optimizer != loaded.nodes.end() && !optimizer->inputs.empty() &&
+                               optimizer->inputs.front().max_connections == gui::PIN_UNLIMITED;
+        const auto into_loss_pin = optimizer == loaded.nodes.end() || optimizer->inputs.empty()
+                                       ? 0
+                                       : std::count_if(loaded.links.begin(), loaded.links.end(),
+                                                       [&](const gui::NodeLink& l) {
+                                                           return l.to_pin == optimizer->inputs.front().id;
+                                                       });
+        Check(unlimited && into_loss_pin == 2,
+              "loaded: the optimizer's Loss pin takes any number of links and keeps both (" +
+                  std::to_string(into_loss_pin) + ")");
+        cyxwiz::GraphCompiler reloaded_compiler;
+        Check(reloaded_compiler.Compile(loaded.nodes, loaded.links, true).losses.size() == 2,
+              "the loaded graph compiles with both losses");
+    }
+
     // The readers that run one loss refuse it by name.
     const std::string names = "this graph has 2 ('" + config.losses[0].label + "', '" + config.losses[1].label + "')";
     cyxwiz::DebugExecutor debug(config);
