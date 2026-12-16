@@ -45,6 +45,11 @@ public:
     // that reads lengths needs them given first (ForwardStep does).
     Tensor ForwardFields(const Batch& batch) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Every loss's prediction from one forward, one backward for them all
+    // (TOFIX251 251.15): a reverse walk that sums each node's consumers.
+    size_t HeadCount() const override { return plan_.heads.size(); }
+    Tensor Prediction(size_t head) const override;
+    Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) override;
     void SetTraining(bool training) override;
 
     std::map<std::string, Tensor> GetParameters() override;

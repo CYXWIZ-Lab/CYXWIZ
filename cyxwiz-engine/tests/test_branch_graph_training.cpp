@@ -4,6 +4,8 @@
 // differ), ModelBuilder sizes each Dense from the pin that feeds it, and the
 // GraphExecutableModel's forward pass and per-pin backward match
 // fixtures/branch_graph_pytorch.json (generate_branch_graph_fixtures.py).
+// A graph with several losses (TOFIX251 251.15): a trunk with a head per
+// loss, both predictions from one forward, one backward of the weighted sum.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -23,6 +25,7 @@
 #include "../src/core/training_pass.h"
 #include "../src/core/training_checkpoint.h"
 #include <cyxwiz/optimizers/sgd.h>
+#include <cyxwiz/losses/regression.h>
 #include "../src/gui/node_import_guardrails.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/test_executor.h"
@@ -1092,6 +1095,126 @@ void RunCase(const json& c) {
     CheckGraphModelExports(name, *trained);
 }
 
+// Several losses (TOFIX251 251.15): a trunk with a head per loss, both on the
+// labels. One forward makes both predictions (the forward returns the first,
+// Prediction(1) the second); one backward takes each loss's gradient times
+// its weight and runs the trunk once with their sum. The losses, the total
+// and every gradient match fixtures/branch_graph_pytorch.json's
+// multi_head_cases; one head given alone is today's backward, bit for bit.
+void RunMultiHeadCase(const json& c) {
+    const std::string name = c.at("name").get<std::string>();
+    const json& tolerance = c.at("tolerance");
+    const auto units = [&](const char* layer) {
+        return std::to_string(c.at("layers").at(layer).at("bias").at("shape")[0].get<size_t>());
+    };
+    const auto input_shape = c.at("input").at("shape").get<std::vector<size_t>>();
+    gui::MLNode data;
+    data.id = 1;
+    data.type = gui::NodeType::DataInput;
+    data.name = "Rows";
+    data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+    data.parameters = {{"dataset_name", "branch_rows"}, {"shape", "[" + std::to_string(input_shape[1]) + "]"}};
+    const auto loss_node = [](int id, gui::NodeType type, const std::string& loss_name, const std::string& weight) {
+        gui::MLNode loss = Node(id, type, loss_name, 0, 0, {{"loss_weight", weight}});
+        loss.inputs = {Pin(id * 100 + 1, gui::PinType::Tensor, "Predictions", true),
+                       Pin(id * 100 + 2, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(id * 100 + 11, gui::PinType::Loss, "Loss", false)};
+        return loss;
+    };
+    const json& losses = c.at("losses");
+    Graph g;
+    g.nodes = {data,
+               Node(3, gui::NodeType::Dense, "Trunk", 1, 1, {{"units", units("Trunk")}}),
+               Node(4, gui::NodeType::ReLU, "ReLU", 1, 1),
+               Node(5, gui::NodeType::Dense, "Head A", 1, 1, {{"units", units("Head A")}}),
+               Node(6, gui::NodeType::Dense, "Head B", 1, 1, {{"units", units("Head B")}}),
+               loss_node(9, gui::NodeType::MSELoss, "MSE", "1"),
+               loss_node(12, gui::NodeType::L1Loss, "L1", std::to_string(losses.at(1).at("weight").get<float>())),
+               Node(10, gui::NodeType::SGD, "SGD", 0, 0)};
+    g.nodes.back().inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+    gui::NodeLink rows = Link(1, 0, 3, 0);
+    gui::NodeLink labels_a = Link(1, 1, 9, 1);
+    gui::NodeLink labels_b = Link(1, 1, 12, 1);
+    g.links = {rows, Link(3, 0, 4, 0), Link(4, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 9, 0), Link(6, 0, 12, 0),
+               labels_a, labels_b, Link(9, 0, 10, 0), Link(12, 0, 10, 0)};
+    cyxwiz::GraphCompiler compiler;
+    const auto config = compiler.Compile(g.nodes, g.links, true);
+    if (!config.is_valid) PrintIssues(config);
+    Check(config.is_valid, name + ": the graph with two losses compiles");
+    Check(config.losses.size() == 2 && config.graph_plan.heads.size() == 2, name + ": two losses, two heads");
+
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), name + ": ModelBuilder builds the heads: " + built.error_message);
+    auto* model = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(model != nullptr && model->HeadCount() == 2, name + ": a graph executable with two heads");
+    std::map<std::string, cyxwiz::Tensor> parameters;
+    for (const auto& [layer_name, layer] : c.at("layers").items()) {
+        size_t index = 0;
+        LayerNamed(config, layer_name, &index);
+        parameters["layer" + std::to_string(index) + ".weight"] = ReadTensor(layer.at("weight"));
+        parameters["layer" + std::to_string(index) + ".bias"] = ReadTensor(layer.at("bias"));
+    }
+    model->SetParameters(parameters);
+    model->SetTraining(true);
+
+    const cyxwiz::Tensor input = ReadTensor(c.at("input"));
+    const cyxwiz::Tensor target = ReadTensor(c.at("target"));
+    const cyxwiz::Tensor prediction_a = model->Forward(input);
+    const cyxwiz::Tensor prediction_b = model->Prediction(1);
+    CheckClose(prediction_a, c.at("predictions").at("Head A"), tolerance, name + " Head A's prediction");
+    CheckClose(model->Prediction(0), c.at("predictions").at("Head A"), tolerance,
+               name + " Prediction(0) is the forward's output");
+    CheckClose(prediction_b, c.at("predictions").at("Head B"), tolerance, name + " Head B's prediction");
+
+    cyxwiz::MSELoss mse;
+    cyxwiz::L1Loss l1;
+    const float weight_b = losses.at(1).at("weight").get<float>();
+    const float loss_a = mse.Forward(prediction_a, target).ReadData<float>()[0];
+    const float loss_b = l1.Forward(prediction_b, target).ReadData<float>()[0];
+    const auto close = [&](float actual, float expected) {
+        return std::fabs(actual - expected) <=
+               tolerance.at("absolute").get<float>() + tolerance.at("relative").get<float>() * std::fabs(expected);
+    };
+    Check(close(loss_a, losses.at(0).at("value").get<float>()) && close(loss_b, losses.at(1).at("value").get<float>()),
+          name + ": each loss matches PyTorch");
+    Check(close(loss_a + weight_b * loss_b, c.at("total").get<float>()),
+          name + ": the total, MSE + " + std::to_string(weight_b) + " x L1, matches PyTorch");
+
+    const cyxwiz::Tensor grad_a = mse.Backward(prediction_a, target);
+    const cyxwiz::Tensor grad_b = l1.Backward(prediction_b, target) * weight_b;
+    CheckClose(model->BackwardHeads({grad_a, grad_b}), c.at("grad_input"), tolerance, name + " input gradient");
+    const auto gradients = model->GetGradients();
+    for (const auto& [layer_name, layer] : c.at("layers").items()) {
+        size_t index = 0;
+        LayerNamed(config, layer_name, &index);
+        const std::string prefix = "layer" + std::to_string(index) + ".";
+        CheckClose(gradients.at(prefix + "weight"), layer.at("grad_weight"), tolerance,
+                   name + " " + layer_name + " weight gradient of the total");
+        CheckClose(gradients.at(prefix + "bias"), layer.at("grad_bias"), tolerance,
+                   name + " " + layer_name + " bias gradient of the total");
+    }
+
+    // One head alone: Backward(g), BackwardHeads({g}) and BackwardHeads({g,
+    // none}) give the same input and layer gradients, bit for bit.
+    const auto same_bits = [](const cyxwiz::Tensor& a, const cyxwiz::Tensor& b) {
+        return a.Shape() == b.Shape() &&
+               std::memcmp(a.ReadData<float>(), b.ReadData<float>(), a.NumElements() * sizeof(float)) == 0;
+    };
+    model->Forward(input);
+    const cyxwiz::Tensor alone = model->Backward(grad_a);
+    const auto alone_gradients = model->GetGradients();
+    for (const std::vector<cyxwiz::Tensor>& given :
+         {std::vector<cyxwiz::Tensor>{grad_a}, std::vector<cyxwiz::Tensor>{grad_a, cyxwiz::Tensor{}}}) {
+        model->Forward(input);
+        Check(same_bits(model->BackwardHeads(given), alone), name + ": one head's input gradient, bit for bit");
+        for (const auto& [key, value] : model->GetGradients()) {
+            Check(alone_gradients.count(key) && same_bits(value, alone_gradients.at(key)),
+                  name + ": one head's gradient of " + key + ", bit for bit");
+        }
+    }
+    std::cout << "  " << name << ": both predictions, the losses, the total and its gradients match PyTorch\n";
+}
+
 std::filesystem::path FixturePath(const char* argv0) {
     const auto beside = std::filesystem::path(argv0).parent_path() / "computation_truth_fixtures" /
                         "branch_graph_pytorch.json";
@@ -1577,6 +1700,13 @@ int main(int, char** argv) {
     for (const auto& c : fixture.at("cases")) {
         try {
             RunCase(c);
+        } catch (const std::exception& e) {
+            Check(false, c.at("name").get<std::string>() + " threw: " + e.what());
+        }
+    }
+    for (const auto& c : fixture.at("multi_head_cases")) {
+        try {
+            RunMultiHeadCase(c);
         } catch (const std::exception& e) {
             Check(false, c.at("name").get<std::string>() + " threw: " + e.what());
         }
