@@ -5651,12 +5651,8 @@ void NodeMetadataRegistry::InitializeStatisticsNodes() {
 }
 
 // =============================================================================
-// Visualization Nodes â€” chart framework lives in
-// cyxwiz-engine/src/gui/visualization/. Register metadata here so nodes
-// show up in the Node Browser + search. BarChart is Cat 2 inspection
-// (no output pin, rich dialog on double-click). Histogram / LinePlot /
-// ScatterPlot / PieChart follow the same shape â€” add them as they get
-// implementations.
+// Visualization Nodes: the Plot node and the Dashboard node. Both inspect
+// the data at their place in the graph; training skips them.
 // =============================================================================
 void NodeMetadataRegistry::InitializeVisualizationNodes() {
     // One Plot node (TOFIX134 P2, owner D2 revision): the plot type is picked
