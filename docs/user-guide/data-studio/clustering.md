@@ -112,6 +112,8 @@ neighbour, with eps drawn and its knee. The suggestion comes in words.
 ## The nodes
 
 Clustering nodes read the selected columns in blocks of up to 4,096 rows.
+Columns can have different chunk sizes. A short chunk in one column
+doesn't cause the other columns to be converted again.
 They skip rows with missing or non-finite features and keep the original
 row positions for the results. Scaling still uses all complete rows together.
 The fit still needs memory for those rows and the method's working data.
