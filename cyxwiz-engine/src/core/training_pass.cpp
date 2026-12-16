@@ -145,7 +145,8 @@ size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
 std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& config) {
     // The run's one value, read alone: resolving the whole loss here worked
     // out its class weights too, without the run's label policy.
-    if (config.loss_type != gui::NodeType::CrossEntropyLoss && config.loss_type != gui::NodeType::NLLLoss)
+    if (config.loss_type != gui::NodeType::CrossEntropyLoss && config.loss_type != gui::NodeType::NLLLoss &&
+        config.loss_type != gui::NodeType::PreferencePairLoss)
         return std::nullopt;
     return RunIgnoreIndex(config);
 }

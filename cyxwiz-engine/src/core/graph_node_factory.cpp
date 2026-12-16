@@ -208,7 +208,8 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::NLLLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
-        case NodeType::JaccardLoss: {
+        case NodeType::JaccardLoss:
+        case NodeType::PreferencePairLoss: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

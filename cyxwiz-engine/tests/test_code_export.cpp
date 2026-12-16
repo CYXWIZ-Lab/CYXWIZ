@@ -259,6 +259,16 @@ void CheckRecurrentAndLoss() {
     const std::string focal = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::FocalLoss));
     Check(Contains(focal, "criterion = None  # Loss: PyTorch has no built-in loss for it; write it here"),
           "focal loss: no built-in criterion, said so (not a silent cross-entropy)");
+
+    const Graph preference = Recurrent(gui::NodeType::GRU, "false", gui::NodeType::PreferencePairLoss);
+    Check(Contains(PyTorchOf(preference), "criterion = None  # Loss: preference tuning (DPO) is not exported"),
+          "preference loss: no criterion, said so (not a silent cross-entropy)");
+    for (const auto framework :
+         {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras, cyxwiz::CodeFramework::PyCyxWiz}) {
+        const std::string code = cyxwiz::ExportGraphCode(preference.nodes, preference.links, framework).code;
+        Check(Contains(code, "# Loss: preference tuning (DPO) is not exported; the cross-entropy below is a placeholder"),
+              "preference loss: the fixed cross-entropy of the other exports is marked a placeholder");
+    }
 }
 
 // Add broadcasts a size-1 axis as torch does, so its PyTorch line is the

@@ -269,6 +269,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::SmoothL1Loss:
         case NodeType::HuberLoss:
         case NodeType::NLLLoss:
+        case NodeType::PreferencePairLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -1448,6 +1449,28 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Needs Softmax then Tensor Log right before it; anything else is refused",
             "CrossEntropyLoss is usually more convenient"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::PreferencePairLoss] = {
+        "Preference Loss (DPO)",
+        "Preference tuning (DPO) for language models. Trains on token-window pairs from the Tokenizer's "
+        "Rejected column: the chosen answer is scored against the rejected one, each relative to a frozen "
+        "reference model.",
+        "Computes -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - "
+        "(log p_policy(rejected) - log p_reference(rejected)), each log p summed over the answer's tokens.",
+        {
+            {"beta", "How strongly the policy may move from the reference model (0.1 is usual)"},
+            {"reference_checkpoint", "Checkpoint folder of the frozen reference model (the SFT model). Empty: "
+                                     "the Data Loader's Initialize from checkpoint"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded targets and prompt positions "
+                             "hold it, so only the answer's tokens count"}
+        },
+        {
+            "Use after supervised fine-tuning, on prompts with a chosen and a rejected answer",
+            "Takes raw token scores [N,T,C], as Cross Entropy does",
+            "Start the run from the SFT checkpoint: by default it is also the reference model"
         },
         "Loss Functions"
     };

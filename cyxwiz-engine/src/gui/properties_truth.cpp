@@ -1168,6 +1168,7 @@ bool IsLossNode(NodeType type) {
            type == NodeType::SmoothL1Loss ||
            type == NodeType::HuberLoss ||
            type == NodeType::NLLLoss ||
+           type == NodeType::PreferencePairLoss ||
            type == NodeType::SoftDiceLoss ||
            type == NodeType::TverskyLoss ||
            type == NodeType::JaccardLoss;
@@ -1187,6 +1188,24 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
                          "weight.";
     }
     report.properties.push_back(std::move(weight));
+    // One mean over the pairs: the Preference Loss has no reduction.
+    if (node.type == NodeType::PreferencePairLoss) {
+        auto beta = ResolveFloatProperty(
+            node, "Beta", "beta", "0.1", TruthOwner::Runtime, true, false);
+        RequireFloatAtLeast(beta, "beta", 0.0, true);
+        report.properties.push_back(std::move(beta));
+        report.properties.push_back(ResolveStringProperty(
+            node,
+            "Reference checkpoint",
+            "reference_checkpoint",
+            "",
+            TruthOwner::Runtime,
+            true,
+            false,
+            false,
+            "Empty: the Data Loader's Initialize from checkpoint is the reference model."));
+        return;
+    }
 
     auto reduction = ResolveStringProperty(
         node,
@@ -2941,6 +2960,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::SmoothL1Loss,
         NodeType::HuberLoss,
         NodeType::NLLLoss,
+        NodeType::PreferencePairLoss,
         NodeType::SoftDiceLoss,
         NodeType::TverskyLoss,
         NodeType::JaccardLoss,
