@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 471 | 332 |
+| Engine tests | 473 | 333 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -268,7 +268,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_active_model_use` | The active model's turns: Explain, Feature Importance and generation from this session's model take turns with Train, Test and each other. | yes |
 | `test_code_export` | The graph code export. | yes |
 | `test_cyxmodel_archive` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
-| `test_cyxmodel_layernorm_roundtrip` | Checks `core/model_exporter.h` *(no description in the source yet)* | no |
+| `test_cyxmodel_layernorm_roundtrip` | Checks `core/formats/cyxmodel_archive.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_mha_roundtrip` | Checks `core/model_exporter.h` *(no description in the source yet)* | no |
 | `test_cyxmodel_sequence_assets` | Checks `core/formats/cyxmodel_format.h` *(no description in the source yet)* | no |
 | `test_executable_model_wrapper` | Checks `core/executable_model.h` *(no description in the source yet)* | no |
@@ -281,6 +281,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_model_input_normalization` | The graph's Normalize on raw rows outside training. | yes |
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
+| `test_normalize_from_checkpoint` | Normalize from the training rows kept with the checkpoint. | yes |
 | `test_onnx_export` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. | yes |
 | `test_remote_model_weights` | Checks `network/remote_model_weights.h` *(no description in the source yet)* | yes |
 | `test_runtime_log_export` | Checks `core/runtime_log_export.h` *(no description in the source yet)* | no |
@@ -579,6 +580,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_runtime_log_inspector` | Checks `core/runtime_log_inspector.h` *(no description in the source yet)* | no |
 | `test_runtime_log_store` | Checks `core/runtime_log_sink.h` *(no description in the source yet)* | no |
 | `test_sandbox_timeout` | The Python sandbox stops code that runs past its timeout. | yes |
+| `test_sequence_logprob` | Per-sequence log-probabilities for the preference step (DPO). | no |
 | `test_weight_file` | The weight file reader against files written by PyTorch and safetensors. | yes |
 
 ### Other
