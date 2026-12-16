@@ -525,6 +525,27 @@ void TestSecondRunDecodesNothing(const fs::path& root, const Entry& entry) {
     Check(Pass(*second) == batches, "its batches are the first run's");
 }
 
+// Project changes during feature computation must not redirect pruning.
+void TestProjectSwitch(const fs::path& root, const Entry& entry) {
+    const auto first = root / "source";
+    const auto other = root / "other";
+    for (const auto& project : {first, other}) {
+        const auto stale = project / "cache/audio/old.cyxaudio";
+        fs::create_directories(stale.parent_path());
+        std::ofstream(stale) << "old";
+        fs::last_write_time(stale, fs::file_time_type::clock::now() - std::chrono::hours(24 * 60));
+    }
+    cyxwiz::SetProjectCacheRoot(first);
+    const auto result = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Mel()), 1, [&](size_t, size_t) {
+        cyxwiz::SetProjectCacheRoot(other);
+        return true;
+    });
+    Check(result.set && result.set->Path().parent_path() == first / "cache/audio" &&
+              cyxwiz::ProjectCacheDir("audio") == other / "cache/audio" &&
+              !fs::exists(first / "cache/audio/old.cyxaudio") && fs::exists(other / "cache/audio/old.cyxaudio"),
+          "audio preparation prunes only its original project after a switch: " + result.error);
+}
+
 // Touching one file (its write time) is another set of recordings: the run
 // made from the old list refuses, and loading them again prepares again.
 void TestTouchedFile(const fs::path& root, Entry entry) {
@@ -1078,6 +1099,7 @@ int main() {
         TestOverBudget(root, entry);
         TestDamagedFile(root, entry);
         TestTwoAtOnce(root, entry);
+        TestProjectSwitch(root, entry);
         TestFolderNamedOutsideAscii(root, entry);
         TestTouchedFile(root, WriteSet(root / "touch", 9));
         TestSecondRunDecodesNothing(root, WriteSet(root / "again", 9));

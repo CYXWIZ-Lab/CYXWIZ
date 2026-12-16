@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -447,6 +447,9 @@ On a GPU the set stays in the device's memory for the run when it fits a
 quarter of it; otherwise, and on the CPU, each batch is read from the file
 (on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
+
+If you switch projects during a recording scan or preparation, the Engine
+saves results and cleans up old files in the project that started the work.
 
 A file in `cache/audio` that is damaged or cut short is not read: the Console
 says why and the set is prepared again. A set not used for 30 days goes, and
