@@ -79,6 +79,17 @@ const cyxwiz::FittedStep* NormalizeStep(const std::vector<cyxwiz::FittedStep>& s
     return step;
 }
 
+// The Normalize mean the batchers scaled by, as the checkpoint records it:
+// written from the Train batcher's role transform, so it moves only when the
+// restored values reached the batchers. NaN when the checkpoint has none.
+double TransformMean(const fs::path& checkpoint) {
+    std::string error;
+    const auto view = cyxwiz::OpenCheckpoint(checkpoint, error);
+    if (!view || !view->Preparation().role_transform || !view->Preparation().role_transform->normalize)
+        return std::nan("");
+    return view->Preparation().role_transform->norm_mean;
+}
+
 struct Run {
     cyxwiz::TrainingMetrics metrics;
     cyxwiz::TrainingConfiguration config;
@@ -151,10 +162,12 @@ int main() {
     const double moved_mean = measured_mean + 1000.0;
 
     std::cout << "a resume takes the checkpoint's values\n";
+    fs::path resumed_checkpoint;
     const Run resumed = Train(config, dataset, 3, [&](cyxwiz::TrainingExecutor& run) {
         run.SetRunFolder(root / "resumed");
         run.SetResumeFrom(moved);
         run.EnableResumeCheckpoints(Identity(), 10);
+        run.SetResumeCheckpointCallback([&](const fs::path& path, int, int) { resumed_checkpoint = path; });
     });
     size_t resumed_count = 0;
     const cyxwiz::FittedStep* resumed_step = NormalizeStep(resumed.config.fitted_steps, &resumed_count);
@@ -164,14 +177,25 @@ int main() {
               ", not one it measured: " + resumed.metrics.terminal_reason);
     Check(resumed_count == 1 && resumed_step && Near(resumed_step->state.at("mean").front(), moved_mean),
           "and keeps that one step for its own checkpoints");
+    Check(!resumed_checkpoint.empty() && Near(TransformMean(resumed_checkpoint), moved_mean),
+          "the batchers scaled by it: the resumed run's checkpoint records mean " +
+              std::to_string(TransformMean(resumed_checkpoint)));
 
     std::cout << "a warm start takes the checkpoint's values\n";
     auto warm_config = config;
     warm_config.initialize_from_checkpoint = moved.string();
-    const Run warm = Train(warm_config, dataset, 1);
+    fs::path warm_checkpoint;
+    const Run warm = Train(warm_config, dataset, 1, [&](cyxwiz::TrainingExecutor& run) {
+        run.SetRunFolder(root / "warm");
+        run.EnableResumeCheckpoints(Identity(), 10);
+        run.SetResumeCheckpointCallback([&](const fs::path& path, int, int) { warm_checkpoint = path; });
+    });
     Check(warm.metrics.terminal_status == "completed" && Near(warm.config.preprocessing.norm_mean, moved_mean),
           "the warm-started run scales by the checkpoint's mean " +
               std::to_string(warm.config.preprocessing.norm_mean) + ": " + warm.metrics.terminal_reason);
+    Check(!warm_checkpoint.empty() && Near(TransformMean(warm_checkpoint), moved_mean),
+          "the batchers scaled by it: the warm-started run's checkpoint records mean " +
+              std::to_string(TransformMean(warm_checkpoint)));
 
     std::cout << "a checkpoint without the values is refused, never measured again\n";
     const fs::path bare = WithPreparation(checkpoint, root / "bare" / checkpoint.filename(), [](json& preparation) {
