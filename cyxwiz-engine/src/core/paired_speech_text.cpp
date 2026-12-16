@@ -221,10 +221,26 @@ size_t g_set_facts_worked_out = 0;
 // A few sets at once (a project's speech sets); past it the kept facts start over.
 constexpr size_t kKeptSetFacts = 8;
 
-// The fingerprint, every split setting (the shares exactly, as %a) and lowercase.
+// The fingerprint, which rows are usable, every split setting (the shares
+// exactly, as %a) and lowercase. The fingerprint covers the listing only: the
+// rows a load leaves out (a file that does not decode, a rate the loader
+// cannot resample to) come after it, so the same files applied at another
+// sample rate can have other usable rows. Their indices are hashed (FNV-1a,
+// no text read) with their count.
 std::string SetFactsKey(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase) {
-    char settings[160];
-    std::snprintf(settings, sizeof(settings), "|%a|%a|%a|%d|%u|%d|%d", static_cast<double>(split.train),
+    uint64_t usable_hash = 14695981039346656037ull;
+    size_t usable = 0;
+    for (size_t row = 0; row < manifest.rows.size(); ++row) {
+        if (!manifest.rows[row].Usable()) continue;
+        ++usable;
+        for (size_t byte = 0; byte < sizeof(row); ++byte) {
+            usable_hash ^= (static_cast<uint64_t>(row) >> (8 * byte)) & 0xFFu;
+            usable_hash *= 1099511628211ull;
+        }
+    }
+    char settings[200];
+    std::snprintf(settings, sizeof(settings), "|%zu:%016llx|%a|%a|%a|%d|%u|%d|%d", usable,
+                  static_cast<unsigned long long>(usable_hash), static_cast<double>(split.train),
                   static_cast<double>(split.val), static_cast<double>(split.test), split.stratified ? 1 : 0,
                   static_cast<unsigned>(split.seed), split.shuffle ? 1 : 0, lowercase ? 1 : 0);
     return manifest.fingerprint + settings;

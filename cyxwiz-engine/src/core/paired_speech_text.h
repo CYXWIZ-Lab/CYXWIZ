@@ -127,8 +127,9 @@ struct PairedSpeechSetFacts {
 
 // The facts of `manifest` split by `split`, texts read with `lowercase`.
 // The graph compiles after each edit, on the background compile thread too:
-// the facts are kept by the manifest's fingerprint, the split and lowercase
-// (a manifest without a fingerprint is worked out each time). `node` names
+// the facts are kept by the manifest's fingerprint, its usable rows, the
+// split and lowercase (a manifest without a fingerprint is worked out each
+// time). `node` names
 // the Data Input in the log.
 PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
                                             bool lowercase, const std::string& node);

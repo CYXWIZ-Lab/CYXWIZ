@@ -28,10 +28,11 @@
 // layer that reads lengths and that two parts reach is refused, naming both.
 //
 // The set's facts (longest text, speakers, the Train rows' fits, unseen
-// counts) are kept between compiles by the manifest's fingerprint, the split
-// and lowercase: a second compile does not work them out again, a changed
-// split, lowercase or manifest does, and a manifest without a fingerprint is
-// worked out on each compile.
+// counts) are kept between compiles by the manifest's fingerprint, its
+// usable rows, the split and lowercase: a second compile does not work them
+// out again, a changed split, lowercase, manifest or usable rows (the same
+// fingerprint) does, and a manifest without a fingerprint is worked out on
+// each compile.
 //
 // No dataset files: the compile reads the set through the dataset catalog
 // (graph_compiler_dataset_hooks.h), here a manifest of 16 rows made in the
@@ -491,12 +492,23 @@ void CheckSetFactsKept() {
     Compile(a.g);
     Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 3, "the first manifest's facts with this split are kept");
 
+    // The same files loaded at another rate: the fingerprint is the same, a
+    // row the loader cannot resample is left out.
+    auto fewer = std::make_shared<cyxwiz::AudioManifest>(*manifest);
+    fewer->rows[1].unusable = "its rate cannot be resampled";
+    Install(fewer);
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 4,
+          "the same fingerprint with a row left out works them out again");
+    Compile(a.g);
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 4, "and keeps them for its next compile");
+
     auto unmarked = std::make_shared<cyxwiz::AudioManifest>(*manifest);
     unmarked->fingerprint.clear();
     Install(unmarked);
     Compile(a.g);
     Compile(a.g);
-    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 5,
+    Check(cyxwiz::PairedSpeechSetFactsWorkedOut() == worked + 6,
           "a manifest without a fingerprint is worked out on each compile");
 }
 
