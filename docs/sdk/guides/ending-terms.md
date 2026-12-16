@@ -23,7 +23,7 @@ It works as a reward term does: the same settings, the same `step`, the same
 bundle and approval. Read [Write a reward term in Python](reward-terms.md)
 first; this page has only what differs.
 
-> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
 > The Python samples on this page run, in order, as one script
 > (`scripts/docs/check_extension_docs.py` runs them).
 

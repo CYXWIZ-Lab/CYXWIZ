@@ -205,3 +205,6 @@ preview_unit_*/
 examples/thinking_llm/
 cyxwiz-server-node/resources/servernode.png
 external/onnxruntime-gpu/ORT_icon_for_light_bg.png
+
+# The program the example plugin builds into its own folder
+/plugins/examples/program_example/programs/

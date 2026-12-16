@@ -21,7 +21,7 @@ today. For a walk-through read the [quickstart](get-started/first-cpp-plugin.md)
 [developer guide](guides/trainable-nodes.md); for the rules a trainable
 module must keep, the [node contract](../reference/graph-spec/node-contract.md).
 
-> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
 > The CyxWiz SDK is version 0.2.
 
 ## 1. Headers
@@ -46,6 +46,7 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
 | `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
 | `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
+| `plugin/interfaces/i_program_service.h` | `IProgramService`, `PluginProgramStatus`, `PluginProgramState`, `PluginProgramStart` (programs a plugin brings, API 1.8) |
 | `plugin/interfaces/i_training_hook.h` | `ITrainingHook`, `TrainingContext` |
 | `plugin/interfaces/arrow_c_stream.h` | `ArrowSchema`, `ArrowArray`, `ArrowArrayStream` (the Arrow C data and C stream interfaces) |
 | `plugin/interfaces/i_data_provider.h` | `IDataProvider`, `PluginDataLoaderInfo` |
@@ -111,11 +112,12 @@ Plugin Manager card and in the log. A `signature` field left in an older
 | `id` | string | Required. `a-z`, `0-9`, `.`, `-`, `_`; a plugin whose id has other characters loads, but all its nodes are refused. Part of every node's saved type id (`<id>:<TypeName>`), so do not change it once graphs use it. A plugin whose id is already loaded is not loaded again: **Refresh** skips it, **Install...** says it is already loaded |
 | `name` | string | Shown in the Plugin Manager (default: `id`) |
 | `version` | `"major.minor.patch"` | Your plugin's version (default `0.0.0`). Permission answers are stored per version |
-| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.7 today). The library itself must be built against plugin API 1.7 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
+| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.8 today). The library itself must be built against plugin API 1.7 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
 | `description`, `author`, `license`, `homepage`, `repository` | string | Stored; the Plugin Manager card shows `description` and `author` |
 | `capabilities` | array of strings | What the plugin says it provides (table below). Informational: the Engine finds interfaces through `QueryInterface` whatever this says |
 | `permissions` | array of strings | What it may do (table below) |
 | `dependencies` | array of `{"id", "version"}` | Plugins that must run before yours. `version`: empty or `*` (any), `1.2.0` (exactly), `>=`, `>`, `<=`, `<`, `^1.2.0` (at least, same major; same minor below 1.0), `~1.2.0` (at least, same major.minor); several separated by spaces must all hold (`>=1.0 <2.0`). Your plugin does not start when a dependency is not installed, has another version or failed; the reason shows in the Install dialog, Plugin Manager and the log ("needs com.acme.base >=2.0.0; version 1.4.0 is installed"). When a dependency has not started yet (it waits for its permissions), yours waits and starts right after it |
+| `programs` | array of objects | Programs the plugin brings and the Engine starts for it (API 1.8; [Programs](#programs-a-plugin-brings-iprogramservice-api-18)). A wrong entry refuses the plugin |
 | `platforms` | `{"windows": {"library": ...}, "linux": ..., "macos": ...}` | The library path for each platform, relative to the folder |
 | `library` | string | Used when `platforms` has no entry for this platform. Without either, the first `.dll` (`.so`, `.dylib`) directly in the folder is used |
 
@@ -135,7 +137,8 @@ Plugin Manager card and in the log. A `signature` field left in an older
 | `UIModify` | Without asking | `INodeProvider`, `IPanelProvider`, `ICommandProvider`, `IPreferencesProvider`, `ISimulationProvider`, `RegisterNodeProvider`, `RegisterPanelProvider` |
 | `DataRegistry` | Without asking | `IDataProvider`, `IAnalyticsProvider`, `RegisterDataProvider`, `RegisterAnalyticsProvider` |
 | `GPU` | Without asking | Nothing |
-| `FileSystem`, `Network`, `SystemCommands`, `Python` | The user is asked to allow or deny each before the plugin starts; the answer is stored per plugin id and version (`%APPDATA%\cyxwiz\plugin_permissions.json`, `~/.cyxwiz/plugin_permissions.json`), so a new version asks again. A denied permission does not stop the plugin | Nothing in the Engine today |
+| `SystemCommands` | The user is asked, as for the three below | `GetPrograms` (API 1.8) |
+| `FileSystem`, `Network`, `Python` | The user is asked to allow or deny each before the plugin starts; the answer is stored per plugin id and version (`%APPDATA%\cyxwiz\plugin_permissions.json`, `~/.cyxwiz/plugin_permissions.json`), so a new version asks again. A denied permission does not stop the plugin | Nothing in the Engine today |
 
 The interfaces your `QueryInterface` returns and the `Register*` calls check
 the flags `GetRequiredPermissions()` returns, not `plugin.json`: declare a
@@ -900,6 +903,60 @@ empty `name` or `category` is filled from the analytic's info.
 Unloading a plugin waits until its streams are read and its analytics have
 returned, then frees its library. Data already read stays readable.
 
+### Programs a plugin brings: `IProgramService` (API 1.8)
+
+A plugin can carry a program of its own, such as an editor with its own
+window or a converter, and start it. The Engine starts only what
+`plugin.json` lists, without a shell or a console window.
+
+<!-- not compiled: part of a plugin.json -->
+```json
+"permissions": ["UIModify", "SystemCommands"],
+"programs": [
+    {
+        "id": "viewer",
+        "name": "Scan Viewer",
+        "entry": {
+            "windows": "programs/viewer/viewer.exe",
+            "linux": "programs/viewer/viewer"
+        },
+        "stays_open": true
+    }
+]
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Required, unique in the plugin. `a-z`, `0-9`, `.`, `_`, `-`, at most 64 characters, a letter or digit first and last |
+| `name` | Required. What the user reads |
+| `entry` | Required. The program's file for each system, under `programs/<id>/` of the plugin's folder. A system left out has no such program |
+| `stays_open` | `true`: an application that stays open when the plugin stops or the Engine closes, so the user loses no unsaved work. Default `false`: a helper that ends with the Engine, with its plugin, and with the plugin that started it |
+| `used_by` | Ids of other plugins that may start it. Default: only yours |
+
+`PluginContext::GetPrograms()` returns the service, or null when the plugin
+does not have the `SystemCommands` permission (both in `plugin.json` and in
+`GetRequiredPermissions()`, and allowed by the user). Ask each time you need
+it: the user can change the answer. Call it on the UI thread. A program is
+named by its `id`, or `<plugin id>/<id>` when another plugin brings it.
+
+| Member | Contract |
+|---|---|
+| `PluginProgramStatus Status(program)` | `state` is `NotAvailable` (with the reason in `message`), `Stopped`, `Running` or `Ended` (with `exit_code`). Cheap enough to ask every frame |
+| `bool Start(const PluginProgramStart&, std::string& error)` | Starts it with your `arguments` and added `environment`. One copy runs at a time. Put a secret in `environment`: arguments show in the system's process lists |
+| `bool Show(program)` | Brings its window to the front. `false` when it shows no window yet, and on Linux and macOS |
+| `void Stop(program)` | Asks a program that stays open to close, as its window's X does; ends any other at once |
+| `std::filesystem::path ProgramDir(program) const` | Its files. Only read them: an installed add-on with a changed or added file does not load |
+| `std::filesystem::path DataDir(program) const` | A folder the Engine keeps for what the program writes. It is the program's working folder, and what the program prints is in `output.log` there |
+
+When the Engine crashes, a helper ends with it on Windows only.
+
+A large program can come as a plugin of its own that the user installs when
+they want it. That plugin has a small library, lists the program and names
+yours in `used_by`; `Status` tells your plugin whether it is installed.
+
+The example plugin `plugins/examples/program_example` starts a small program
+that counts primes, stops it and shows its answer.
+
 ## 10. Small types
 
 | Type | Members |
@@ -921,7 +978,7 @@ returned, then frees its library. Data already read stays readable.
 | `CyxWiz::Backend` | The backend's import library alone |
 | `cyxwiz_plugin_folder(<target> [FOLDER <dir>])` | Puts the library in `<dir>/bin` for every configuration and copies `plugin.json` from the current source folder to `<dir>` (default `<build>/<target>`). With MSVC every configuration uses the release C++ runtime (`MultiThreadedDLL`), so Debug builds load. Needs policy CMP0091, which `cmake_minimum_required(VERSION 3.15)` or later turns on |
 | `CyxWizSDK_VERSION` | The SDK version (0.2.0) |
-| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.7) |
+| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.8) |
 | `CyxWizSDK_TEMPLATE_DIR` | The template plugin's folder |
 
 <!-- excerpt: cmake/sdk/CyxWizPluginHelpers.cmake -->
@@ -995,10 +1052,12 @@ For each folder it:
    ...*, *ok analytic ...*); creates two copies of each environment, resets
    them and steps them with mid-range actions, every value finite (*ok
    environment ...*); lists its panels (*ok panel &lt;id&gt; (&lt;title&gt;), not
-   drawn here*: the check has no window); prints *FAIL not added:
+   drawn here*: the check has no window) and the programs it brings (*ok
+   program &lt;id&gt; (&lt;name&gt;), not started here*, or *FAIL program ...* when its
+   file is missing); prints *FAIL not added:
    &lt;reason&gt;* for each node, format or analytic the Engine refused, and
    *FAIL the plugin registered no nodes, dataset formats, analytics,
-   environments or panels* when there is none;
+   environments or panels, and brings no programs* when there is none;
 7. for each `--open <file>`, when the plugin adds a dataset format: picks
    the format as Data Input does (extension, then `CanLoad`), reads every
    batch, validates the table, prints *ok open &lt;file&gt; as &lt;format&gt;:
