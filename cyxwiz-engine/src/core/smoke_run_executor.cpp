@@ -27,6 +27,9 @@ namespace {
 // A run's batches have no tag labels (PassMetrics reads them for token tagging).
 const std::vector<std::string> kNoTagLabels;
 
+constexpr const char* kSmokeRunPreferenceNote =
+    "the Smoke Run scores the chosen window with cross-entropy; the preference loss needs a full run";
+
 std::vector<size_t> ShapeOf(const Tensor& t) {
     return t.Shape();
 }
@@ -315,6 +318,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
     MetricAccumulator::Totals run_totals;
     // The loss node's Weight, as a training run reports and steps it.
     const float loss_node_weight = RunLosses(config).front().weight;
+    const bool preference = config.loss_type == gui::NodeType::PreferencePairLoss;
 
     // Each batch is one training step (TOFIX242 2.3e, training_pass.h): the
     // forward, loss, backward and optimizer step a training run takes on a
@@ -407,6 +411,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             ShapeOf(predictions), ShapeOf(loss_tensor));
         loss_record.payload["batch"] = batch_index;
         loss_record.payload["loss"] = batch_loss;
+        if (preference) loss_record.payload["loss_note"] = kSmokeRunPreferenceNote;
         loss_record.payload["accuracy"] = result.last_accuracy;
         loss_record.payload["predictions_have_non_finite"] = pred_bad;
         loss_record.payload["prediction_shape"] = predictions.Shape();
@@ -521,6 +526,15 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         << ", batches=" << result.batches_seen
         << ", avg_loss=" << result.average_loss
         << ", last_acc=" << (result.last_accuracy * 100.0f) << "%";
+    // Preference Loss (DPO): the Smoke Run has no reference model, so its
+    // loss is not the graph's; it says so rather than report it as such.
+    if (preference) {
+        out << " (" << kSmokeRunPreferenceNote << ")";
+        result.issues.push_back({IssueLevel::Info, -1, "SmokeRun",
+                                 "The Smoke Run scores the chosen window with cross-entropy; the preference loss "
+                                 "needs a full run",
+                                 ""});
+    }
     result.summary = out.str();
 
     return result;

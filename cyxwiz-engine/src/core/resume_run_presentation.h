@@ -77,6 +77,10 @@ struct ResumedEpoch {
     // losses' order; val_losses empty when the epoch did not validate. Both
     // empty with one loss.
     std::vector<float> train_losses, val_losses;
+    // Preference Loss (DPO): the mean margin and the reward accuracy (a fraction)
+    double train_margin = -1.0, val_margin = -1.0;
+    double train_reward_accuracy = -1.0, val_reward_accuracy = -1.0;
+    bool has_margin = false, has_val_margin = false;  // a margin may be below 0
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
 // (`restored`: the histories, completed_epoch and plan.validation_freq). The

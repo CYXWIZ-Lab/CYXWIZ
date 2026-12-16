@@ -1,6 +1,9 @@
 #include "test_executor.h"
 #include "label_policy.h"
+#include "model_builder.h"
+#include "preference_step.h"
 #include "training_pass.h"
+#include <cyxwiz/utilities.h>
 #include <spdlog/spdlog.h>
 
 #include <cmath>
@@ -36,9 +39,26 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     if (loss_->GetReduction() == Reduction::None)
         throw std::runtime_error("Sequence Run Test requires a scalar loss reduction.");
     model_->SetTraining(false);
+    // Preference Loss (DPO): the pair loss against the run's reference model,
+    // as the run's validation scores it (a plain cross-entropy on the chosen
+    // window would not be the graph's loss).
+    std::unique_ptr<IExecutableModel> reference;
+    float beta = 0.1f;
+    if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+        const std::string& tokenizer = config_.sequence_batch.tokenizer_vocabulary_artifact;
+        const std::string tokenizer_sha256 =
+            tokenizer.empty() ? std::string{} : Utilities::HashText(tokenizer, "sha256").sha256_hash;
+        std::string error;
+        reference = BuildPreferenceTestReference(config_, *model_, tokenizer_sha256, error);
+        if (!reference) throw std::runtime_error(error);
+        beta = ResolveLossConfiguration(config_, labels_.get()).beta.value_or(0.1f);
+    }
+    PreferenceMarginAccumulator pair_margins;
+    PreferenceMarginTotals margin_totals;
     UpdateMetrics([&](TestingMetrics& m) {
         m = TestingMetrics{};
         m.causal_lm_mode = true;
+        m.preference_mode = reference != nullptr;
         m.is_testing = true;
         m.total_batches = static_cast<int>(windows.GetNumBatches());
     });
@@ -62,7 +82,13 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
         accuracy = metrics.Accuracy();
         const float loss = pass.Total();  // times the node's Weight, as in training
         const uint64_t valid = metrics.Total(), correct = metrics.Correct();
+        if (reference) margin_totals = pair_margins.Read("TestExecutor::ReadPreferenceMargins");
         UpdateMetrics([&](TestingMetrics& m) {
+            if (reference) {
+                m.test_margin = static_cast<float>(margin_totals.MeanMargin());
+                m.test_reward_accuracy = static_cast<float>(margin_totals.RewardAccuracy());
+                m.preference_pairs = static_cast<size_t>(margin_totals.pairs);
+            }
             m.total_target_values = static_cast<size_t>(valid);
             m.correct_predictions = static_cast<int64_t>(correct);
             m.test_accuracy = accuracy;
@@ -71,7 +97,15 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     };
     while (!batches.Complete() && !ShouldStop()) {
         if (!batches.Next(step)) break;
-        EvaluateStep(*model_, config_, step, pass);
+        if (reference) {
+            PreferenceStepResult pairs = RunPreferenceBatch(*model_, *reference, *step.batch, beta,
+                                                            static_cast<int>(step.ignore_index), false);
+            metrics.AddLoss(pairs.loss, LossAggregationWeightValue{static_cast<float>(pairs.pairs), nullptr});
+            metrics.Add(step, pairs.chosen_logits, true);
+            pair_margins.Add(pairs.margins);
+        } else {
+            EvaluateStep(*model_, config_, step, pass);
+        }
         windows_seen += static_cast<int64_t>(step.size);
         ++batches_seen;
         read_last = batches_seen <= 1 || step.last || batches_seen >= total ||
@@ -96,14 +130,19 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     UpdateMetrics([&](TestingMetrics& m) {
         m.is_testing = false;
         m.is_complete = !ShouldStop();
-        m.status_message = ShouldStop() ? "Testing cancelled" : "Causal LM testing complete";
+        m.status_message = ShouldStop()  ? "Testing cancelled"
+                           : reference ? "Preference testing complete"
+                                       : "Causal LM testing complete";
         m.total_time_seconds = seconds;
         m.samples_per_second = seconds > 0 ? windows_seen / seconds : 0;
     });
     is_testing_.store(false);
     const auto result = GetMetrics();
-    spdlog::info("TestExecutor: causal_lm status='{}' windows={} tokens={} loss={:.6f} token_accuracy={:.6f}",
-        result.status_message, windows_seen, result.total_target_values, result.test_loss, result.test_accuracy);
+    spdlog::info("TestExecutor: causal_lm status='{}' windows={} tokens={} loss={:.6f} token_accuracy={:.6f}{}",
+        result.status_message, windows_seen, result.total_target_values, result.test_loss, result.test_accuracy,
+        result.preference_mode ? fmt::format(" pairs={} margin={:.6f} reward_accuracy={:.6f}", result.preference_pairs,
+                                             result.test_margin, result.test_reward_accuracy)
+                               : std::string());
     if (complete_cb) complete_cb(result);
 }
 

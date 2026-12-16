@@ -685,6 +685,9 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
             out.test = "Held-out test: loss " + Format("%.4f", h.test_loss);
             if (h.test_mae > 0.0) out.test += ", mean absolute error " + Format("%.4g", h.test_mae);
         }
+        if (h.test_preference)
+            out.test += ", margin " + Format("%.4f", h.test_margin) + ", reward accuracy " +
+                        Format("%.2f%%", h.test_reward_accuracy * 100.0);
         if (h.test_rows > 0) out.test_detail = "(" + Thousands(static_cast<double>(h.test_rows)) + " rows the model never saw)";
     }
 

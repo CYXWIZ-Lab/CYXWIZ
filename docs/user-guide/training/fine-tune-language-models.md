@@ -113,8 +113,15 @@ is context. The output carries a `__target_mask` column and the metadata
 - A vocabulary file is required: supervised windows never fit a new
   vocabulary.
 - An empty response is an error.
-- Training data and its validation and test data must all be supervised, or
-  all plain; a mix is refused.
+- Use the same supervision mode for training, validation and test data.
+- If you set **Rejected column**, the Tokenizer saves preference pairs with
+  `cyxwiz.token_windows.supervision = preference_pairs`. Keep exactly one
+  copy each of `rejected_token_ids`, `__rejected_target_mask` and
+  `__rejected_valid_targets`. The loader refuses any of these columns in
+  plain or response-only windows. To train on the chosen answers alone,
+  clear **Rejected column** and rebuild the windows.
+- If the loader cannot read the first Parquet row group, check that the
+  file is accessible and that the export finished before starting training.
 
 ## Step 4: start from the trained model
 
@@ -216,6 +223,21 @@ log-probability summed over its tokens. The loss is the mean of
   and `reward_acc=` (the share of its pairs with a margin above 0).
 - Validation reports the same loss; token accuracy is measured on the
   chosen answers.
+- Each epoch's **Margin** (the mean over its pairs) and **Reward accuracy**
+  (the share of its pairs with a margin above 0), for training and
+  validation, show in the Training Dashboard's **Sequence Metrics** card and
+  on its **Metrics** chart; the held-out test line adds the test pairs'
+  margin and reward accuracy. See
+  [Training Dashboard](../../main-window/training-dashboard.md#the-cards).
+- **Run Test** on the trained model reports the same pair loss, with the
+  test pairs' margin and reward accuracy, against the same reference: the
+  loss's Reference checkpoint, else the Data Loader's **Initialize from
+  checkpoint**. With neither set it stops with the message below (a copy of
+  the tested model would make every margin 0).
+- The **Smoke Run** and the Studio Debugger's **Local Debug** have no reference
+  model: they score the chosen window with cross-entropy and say so (*the
+  Smoke Run scores the chosen window with cross-entropy; the preference loss
+  needs a full run*).
 
 Each batch runs the model forward three times (the chosen window, the
 rejected window, then the chosen window again for its gradient) and the

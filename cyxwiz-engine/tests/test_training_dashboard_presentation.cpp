@@ -367,6 +367,15 @@ int main() {
     Check(head.active_model == "Active model: the final state of the run, epoch 10" && head.active_model_detail.empty(),
           "final state: " + head.active_model);
 
+    // A preference (DPO) run: the held-out test adds its margin and reward accuracy.
+    td::HeaderFacts pref = h;
+    pref.test_preference = true;
+    pref.test_margin = 1.25;
+    pref.test_reward_accuracy = 0.75;
+    head = td::BuildHeader(done, pref);
+    Check(head.test == "Held-out test: accuracy 94.15%, loss 0.2220, margin 1.2500, reward accuracy 75.00%",
+          "preference: " + head.test);
+
     // A GPU that failed its check: the run fell back to the CPU.
     td::HeaderFacts fb = h;
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cpu", 0, "", "compatibility", true};

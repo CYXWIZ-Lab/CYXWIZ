@@ -184,6 +184,9 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         for (const LossPartHistory& loss : restored.loss_histories)
             if (i < loss.train.size()) e.train_losses.push_back(loss.train[i]);
         if (e.train_losses.size() != restored.loss_histories.size()) e.train_losses.clear();
+        e.has_margin = i < restored.margin_history.size();
+        e.train_margin = at(restored.margin_history, i);
+        e.train_reward_accuracy = at(restored.reward_accuracy_history, i);
         out.push_back(e);
     }
     // The validation series: one entry for each epoch that validated.
@@ -204,6 +207,9 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         for (const LossPartHistory& loss : restored.loss_histories)
             if (v < loss.val.size()) e.val_losses.push_back(loss.val[v]);
         if (e.val_losses.size() != restored.loss_histories.size()) e.val_losses.clear();
+        e.has_val_margin = v < restored.val_margin_history.size();
+        e.val_margin = at(restored.val_margin_history, v);
+        e.val_reward_accuracy = at(restored.val_reward_accuracy_history, v);
     }
     return out;
 }

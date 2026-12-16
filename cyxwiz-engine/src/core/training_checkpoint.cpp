@@ -314,7 +314,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"val_accuracy", r.val_accuracy_history},
              {"val_mae", r.val_mae_history},
              {"val_rmse", r.val_rmse_history},
-             {"learning_rate", r.learning_rate_history}}}};
+             {"learning_rate", r.learning_rate_history},
+             {"margin", r.margin_history},
+             {"reward_accuracy", r.reward_accuracy_history},
+             {"val_margin", r.val_margin_history},
+             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
     // Each loss's histories, only with several (a one-loss file as before).
     if (!r.loss_histories.empty()) {
         json losses = json::array();
@@ -342,6 +346,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
             json more = json::array();
             for (const MetricTotals& t : e.loss_totals) more.push_back(TotalsToJson(t));
             j["in_epoch"]["loss_sums"] = std::move(more);
+        }
+        if (e.margins.pairs > 0) {
+            j["in_epoch"]["preference"] = {{"margin_sum", e.margins.margin_sum},
+                                           {"preferred", e.margins.preferred},
+                                           {"pairs", e.margins.pairs}};
         }
     } else {
         j["in_epoch"] = nullptr;
@@ -394,6 +403,14 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         for (const auto& loss : h.at("losses"))
             r.loss_histories.push_back(
                 {loss.at("train").get<std::vector<float>>(), loss.at("val").get<std::vector<float>>()});
+    // Kept since the preference metrics: absent in older checkpoints.
+    const auto optional_series = [&h](const char* key, std::vector<float>& out) {
+        if (h.contains(key)) out = h.at(key).get<std::vector<float>>();
+    };
+    optional_series("margin", r.margin_history);
+    optional_series("reward_accuracy", r.reward_accuracy_history);
+    optional_series("val_margin", r.val_margin_history);
+    optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -412,6 +429,12 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         p.metrics.entity_precision = e.at("entity_precision").get<double>();
         p.metrics.entity_recall = e.at("entity_recall").get<double>();
         p.metrics.entity_f1 = e.at("entity_f1").get<double>();
+        if (e.contains("preference")) {
+            const auto& pairs = e.at("preference");
+            p.margins.margin_sum = pairs.at("margin_sum").get<double>();
+            p.margins.preferred = pairs.at("preferred").get<std::uint64_t>();
+            p.margins.pairs = pairs.at("pairs").get<std::uint64_t>();
+        }
         r.in_epoch = p;
     }
     return r;

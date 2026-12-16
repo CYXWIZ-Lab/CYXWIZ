@@ -92,7 +92,12 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildTokenWi
                 return arrow::Status::CapacityError("Token window provenance size overflow");
         }
     }
-    auto estimate=EstimateDenseMaterializationMemory(row_bound,context+6,8);
+    // Count in 8-byte cells. Each supervised side adds a byte mask for
+    // every prediction. The rejected side also has context+1 IDs, a
+    // valid-target count and two 32-bit list offsets per row.
+    const uint64_t mask_cells=supervised ? (context+7)/8 : 0;
+    const uint64_t cells=context+6+mask_cells+(paired ? context+3+mask_cells : 0);
+    auto estimate=EstimateDenseMaterializationMemory(row_bound,cells,8);
     uint64_t extra=SaturatingScaleBytes(metadata_bytes,3.0);
     if (!CheckedAddU64(estimate.estimated_peak_bytes,extra,estimate.estimated_peak_bytes))
         return arrow::Status::CapacityError("Token window memory estimate overflow");

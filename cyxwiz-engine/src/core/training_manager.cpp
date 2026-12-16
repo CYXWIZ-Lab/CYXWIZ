@@ -782,6 +782,10 @@ void TrainingManager::TrainingThreadFunc(
         restored.val_mae_history = run.val_mae_history;
         restored.val_rmse_history = run.val_rmse_history;
         restored.loss_histories = run.loss_histories;
+        restored.margin_history = run.margin_history;
+        restored.reward_accuracy_history = run.reward_accuracy_history;
+        restored.val_margin_history = run.val_margin_history;
+        restored.val_reward_accuracy_history = run.val_reward_accuracy_history;
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         {
@@ -811,6 +815,14 @@ void TrainingManager::TrainingThreadFunc(
                 } else if (e.train_accuracy >= 0.0) {
                     panel->AddEpochAccuracy(e.epoch, e.train_accuracy * 100.0,
                                             e.val_accuracy >= 0.0 ? e.val_accuracy * 100.0 : -1.0);
+                }
+                if (e.has_margin) {
+                    panel->AddCustomMetric("Train Margin", e.epoch, e.train_margin);
+                    panel->AddCustomMetric("Train Reward Accuracy", e.epoch, e.train_reward_accuracy * 100.0);
+                }
+                if (e.has_val_margin) {
+                    panel->AddCustomMetric("Val Margin", e.epoch, e.val_margin);
+                    panel->AddCustomMetric("Val Reward Accuracy", e.epoch, e.val_reward_accuracy * 100.0);
                 }
             }
         }
@@ -882,6 +894,19 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.val_token_accuracy = seq_metrics.val_token_accuracy;
                 cached_metrics_.train_entity_f1 = seq_metrics.train_entity_f1;
                 cached_metrics_.val_entity_f1 = seq_metrics.val_entity_f1;
+                cached_metrics_.preference_metrics = seq_metrics.preference_metrics;
+                cached_metrics_.train_margin = seq_metrics.train_margin;
+                cached_metrics_.val_margin = seq_metrics.val_margin;
+                cached_metrics_.train_reward_accuracy = seq_metrics.train_reward_accuracy;
+                cached_metrics_.val_reward_accuracy = seq_metrics.val_reward_accuracy;
+                if (seq_metrics.preference_metrics) {
+                    cached_metrics_.margin_history.push_back(seq_metrics.train_margin);
+                    cached_metrics_.reward_accuracy_history.push_back(seq_metrics.train_reward_accuracy);
+                    if (val_loss >= 0.0f) {
+                        cached_metrics_.val_margin_history.push_back(seq_metrics.val_margin);
+                        cached_metrics_.val_reward_accuracy_history.push_back(seq_metrics.val_reward_accuracy);
+                    }
+                }
                 cached_metrics_.train_token_count = seq_metrics.train_token_count;
                 cached_metrics_.val_token_count = seq_metrics.val_token_count;
             }
@@ -940,6 +965,17 @@ void TrainingManager::TrainingThreadFunc(
                 if (entity_metrics) {
                     panel->AddCustomMetric("Train Entity F1", epoch,
                         static_cast<double>(seq_metrics.train_entity_f1) * 100.0);
+                }
+                // Preference Loss (DPO): margin as it is, reward accuracy in percent.
+                if (seq_metrics.preference_metrics) {
+                    panel->AddCustomMetric("Train Margin", epoch, static_cast<double>(seq_metrics.train_margin));
+                    panel->AddCustomMetric("Train Reward Accuracy", epoch,
+                        static_cast<double>(seq_metrics.train_reward_accuracy) * 100.0);
+                    if (val_loss >= 0.0f) {
+                        panel->AddCustomMetric("Val Margin", epoch, static_cast<double>(seq_metrics.val_margin));
+                        panel->AddCustomMetric("Val Reward Accuracy", epoch,
+                            static_cast<double>(seq_metrics.val_reward_accuracy) * 100.0);
+                    }
                 }
                 if (val_loss >= 0.0f || val_acc >= 0.0f) {
                     panel->AddCustomMetric("Val Token Accuracy", epoch,

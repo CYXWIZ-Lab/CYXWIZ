@@ -29,4 +29,17 @@ struct MetricTotals {
     double Rmse() const;
 };
 
+// A preference (DPO) pass's margins as read to the host: their sum, the
+// pairs with a margin above 0 and the pairs seen.
+struct PreferenceMarginTotals {
+    double margin_sum = 0.0;
+    uint64_t preferred = 0;
+    uint64_t pairs = 0;
+
+    double MeanMargin() const { return pairs > 0 ? margin_sum / static_cast<double>(pairs) : 0.0; }
+    double RewardAccuracy() const {
+        return pairs > 0 ? static_cast<double>(preferred) / static_cast<double>(pairs) : 0.0;
+    }
+};
+
 }  // namespace cyxwiz
