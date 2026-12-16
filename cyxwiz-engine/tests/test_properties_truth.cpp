@@ -689,6 +689,12 @@ int main() {
         const auto* rows = FindProperty(loaded, "dataset_rows");
         Check(rows && rows->effective_value == "398" && !FindProperty(loaded, "dataset_class_count"),
               "paired speech loaded: its recordings, no classes");
+
+        facts.front().found = false;
+        facts.front().rows = 0;
+        const auto reopened = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!FindProperty(reopened, "dataset_rows"), "paired speech not loaded yet: no count of 0 recordings");
     }
 
     {

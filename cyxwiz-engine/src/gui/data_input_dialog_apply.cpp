@@ -2,8 +2,10 @@
 
 #include "node_config_dialog.h"
 #include "loaders/data_loader.h"
+#include "../core/data_input_presentation.h"
 #include "../core/data_registry.h"
 #include "../core/image_index_service.h"
+#include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 
@@ -254,6 +256,12 @@ void DataInputDialog::Apply() {
     apply_status_message_.clear();
     apply_started_at_ = std::chrono::steady_clock::now();
     last_load_elapsed_ms_ = -1.0f;
+    // The file may have another size than when it was chosen.
+    if (file_path_[0] != '\0') {
+        std::error_code ec;
+        const auto size = fs::file_size(cyxwiz::PathFromText(file_path_), ec);
+        if (!ec) file_size_ = size;
+    }
 
     // Guard: Image category with a single file (not a folder) is not a
     // valid training use case. The user probably used the top-level file
@@ -842,8 +850,7 @@ void DataInputDialog::PollAsyncLoadResult() {
                 apply_status_message_ =
                     "Apply refused by dataset audit. " + state->audit_message;
                 if (restored_previous) {
-                    apply_status_message_ +=
-                        " Previous loaded dataset remains active.";
+                    apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
                 }
             }
         } else {
@@ -887,8 +894,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         // Failed replacements leave the prior registration intact. Restore
         // the node's runtime state so it remains usable.
         if (restore_previous_node_state()) {
-            apply_status_message_ +=
-                " Previous loaded dataset remains active.";
+            apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
         } else {
             // Nothing stays loaded: the strip and Memory tab say so.
             data_load_state_ = DataLoadState::NotLoaded;

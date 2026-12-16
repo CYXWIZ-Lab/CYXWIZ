@@ -264,7 +264,8 @@ void DataInputDialog::RenderAuditTab() {
                         ImGui::Spacing();
                         ImGui::TextDisabled("Examples");
                         for (const auto& example : issue.examples) {
-                            ImGui::BulletText("%s", example.c_str());
+                            ImGui::Bullet();
+                            ImGui::TextWrapped("%s", example.c_str());
                         }
                     }
                     ImGui::TreePop();
