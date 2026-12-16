@@ -69,6 +69,11 @@ anywhere below the folder when exactly one file has it.
    background; **Stop** ends it and keeps the set loaded before. The
    dialog then reads *Checked: N of M rows usable*, and under it the usable
    rows' utterances, speakers, seconds of audio and sample rate.
+   Everything the dialog shows about the loaded rows is as they were read.
+   When you change a setting they were read with (the file, a column, the
+   durations, the delimiter, header or quotes, **Lower case** or the sample
+   rate), a line says *Settings changed since these rows were read: Apply
+   reads them again.*
 
 ## What Apply checks
 

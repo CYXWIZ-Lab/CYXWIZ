@@ -5,6 +5,7 @@
 #include "audio_formats.h"
 #include "datasets/class_order.h"
 #include "paired_speech_text.h"
+#include "path_text.h"
 #include "prepared_audio_set.h"
 #include "sample_split.h"
 #include "sequence_length_readers.h"
@@ -292,6 +293,15 @@ FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes,
         }
     }
     return FeatureAfterInput::None;
+}
+
+std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfterInput found, int node_id) {
+    std::string key = std::to_string(static_cast<int>(found)) + '|' + std::to_string(node_id);
+    const auto node = std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == node_id; });
+    if (node == nodes.end()) return key;
+    key += '|' + std::to_string(static_cast<int>(node->type));
+    for (const auto& [name, value] : node->parameters) key += '\n' + name + '=' + value;
+    return key;
 }
 
 std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
@@ -922,6 +932,38 @@ std::string PairedDurationsText(const PairedSpeechSettings& settings) {
     return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
            "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
            ". " + cannot;
+}
+
+PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {
+    PairedLoadedSet loaded;
+    loaded.file = PathText(entry.csv_path);
+    loaded.sample_rate = entry.target_sr;
+    auto& s = loaded.settings;
+    s.audio_column = entry.filename_col;
+    s.text_column = entry.text_col;
+    s.speaker_column = entry.speaker_col;
+    s.group_column = entry.group_col;
+    s.durations_column = entry.durations_col;
+    s.durations = entry.durations_mode;
+    s.lowercase = entry.lowercase;
+    s.delimiter = entry.delimiter;
+    s.has_header = entry.has_header;
+    s.quote = entry.quote;
+    return loaded;
+}
+
+std::string PairedReadAgainText(const PairedLoadedSet& loaded, const PairedLoadedSet& now) {
+    const auto& a = loaded.settings;
+    const auto& b = now.settings;
+    const bool same_file =
+        PathFromText(loaded.file).lexically_normal() == PathFromText(now.file).lexically_normal();
+    const bool same_durations =
+        a.durations == b.durations && (a.durations != AudioDurationsMode::Column || a.durations_column == b.durations_column);
+    const bool same = same_file && loaded.sample_rate == now.sample_rate && a.audio_column == b.audio_column &&
+                      a.text_column == b.text_column && a.speaker_column == b.speaker_column &&
+                      a.group_column == b.group_column && same_durations && a.lowercase == b.lowercase &&
+                      a.delimiter == b.delimiter && a.has_header == b.has_header && a.quote == b.quote;
+    return same ? std::string() : std::string(kPairedReadAgain);
 }
 
 PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechSettings& settings) {

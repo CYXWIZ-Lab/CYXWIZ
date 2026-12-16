@@ -17,7 +17,6 @@
 #include "../core/project_manager.h"
 
 #include <algorithm>
-#include <cstdint>
 #include <set>
 #include <string>
 #include <vector>
@@ -125,16 +124,59 @@ const MLNode* SplitAfter(const std::vector<MLNode>& nodes, const std::vector<Nod
     return nullptr;
 }
 
+// What the loaded set's words read from the graph: the Data Split after the
+// input (its parts) and the feature node (the Mel frames), with the key they
+// are worked out again for.
+struct PairedGraph {
+    const MLNode* split = nullptr;
+    cyxwiz::SampleSplitSettings split_settings;
+    cyxwiz::AudioPreprocessingConfig feature;
+    int feature_id = -1;
+    view::FeatureAfterInput after = view::FeatureAfterInput::None;
+    std::string key;
+};
+
+PairedGraph ReadPairedGraph(NodeEditor* editor, const MLNode* node) {
+    PairedGraph graph;
+    if (!editor || !node) return graph;
+    graph.split = SplitAfter(editor->GetNodes(), editor->GetLinks(), node->id);
+    if (graph.split) {
+        cyxwiz::TrainingConfiguration config;
+        cyxwiz::ReadDataSplitParameters(*graph.split, config);
+        graph.split_settings = cyxwiz::AudioTrainingSplit(config);
+    }
+    graph.after = view::FindFeatureAfterInput(editor->GetNodes(), editor->GetLinks(), node->id, graph.feature,
+                                              &graph.feature_id);
+    const auto& s = graph.split_settings;
+    graph.key = (graph.split ? std::to_string(s.train) + ',' + std::to_string(s.val) + ',' + std::to_string(s.test) +
+                                   ',' + std::to_string(s.seed) + (s.shuffle ? "s" : "o") + (s.stratified ? "t" : "f")
+                             : std::string("none")) +
+                '|' + view::FeatureNodeKey(editor->GetNodes(), graph.after, graph.feature_id);
+    return graph;
+}
+
 }  // namespace
 
-// What the loaded set shows, for the key it was worked out for.
+// What the loaded set shows, for the set (held) and the key it was worked
+// out for: all of it read with the settings the set was read with.
 struct DataInputDialog::PairedViewCache {
+    std::shared_ptr<const cyxwiz::AudioManifest> manifest;
     std::string key;
     view::PairedChecks checks;
     bool all_usable = false;
     std::string facts, vocabulary, characters, speakers_note, parts;
     std::vector<view::SpeakerChip> speakers;
+    view::MelTargets mel;
+    view::FirstRows first_rows, preview_rows;
 };
+
+void DataInputDialog::ForgetPairedView() {
+    paired_head_for_ = kFactsNotWorkedOut;
+    paired_manifest_for_ = kFactsNotWorkedOut;
+    paired_manifest_.reset();
+    paired_loaded_.reset();
+    paired_view_.reset();
+}
 
 const cyxwiz::PairedSpeechHead& DataInputDialog::PairedHead() {
     const std::string path = cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
@@ -156,53 +198,58 @@ std::shared_ptr<const cyxwiz::AudioManifest> DataInputDialog::PairedManifest() {
     if (loaded != paired_manifest_for_) {
         paired_manifest_for_ = loaded;
         paired_manifest_.reset();
+        paired_loaded_.reset();
+        paired_view_.reset();
         if (const auto entry = loaded.empty() ? std::nullopt : cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(loaded);
-            entry && entry->paired)
+            entry && entry->paired && entry->manifest) {
             paired_manifest_ = entry->manifest;
+            paired_loaded_ = view::PairedSettingsOf(*entry);
+        }
     }
     return paired_manifest_;
+}
+
+const DataInputDialog::PairedViewCache* DataInputDialog::PairedLoadedView() {
+    const auto manifest = PairedManifest();
+    if (!manifest || !paired_loaded_) return nullptr;
+    const PairedGraph graph = ReadPairedGraph(node_editor_, node_);
+    if (!paired_view_ || paired_view_->manifest != manifest || paired_view_->key != graph.key) {
+        const view::PairedLoadedSet& read = *paired_loaded_;
+        const auto& settings = read.settings;
+        auto cache = std::make_shared<PairedViewCache>();
+        cache->manifest = manifest;
+        cache->key = graph.key;
+        cache->checks = view::MakePairedChecks(*manifest, settings);
+        cache->all_usable = std::all_of(manifest->rows.begin(), manifest->rows.end(),
+                                        [](const cyxwiz::AudioManifestRow& r) { return r.Usable(); });
+        cache->facts = view::PairedFactsText(*manifest, read.sample_rate);
+        cache->vocabulary = view::PairedVocabularyText(*manifest, settings.lowercase);
+        cache->characters = view::PairedCharactersText(*manifest, settings.lowercase);
+        cache->speakers = view::PairedSpeakers(*manifest);
+        cache->speakers_note = view::PairedSpeakersNote(cache->speakers.size());
+        if (graph.split) cache->parts = view::PairedPartsText(*manifest, graph.split_settings, settings.lowercase);
+        cache->mel = view::PairedMelTargets(graph.after, graph.feature, manifest.get(), read.sample_rate);
+        // The manifest's rows: the head is not read for them.
+        const cyxwiz::PairedSpeechHead no_head;
+        cache->first_rows = view::PairedFirstRows(no_head, settings, manifest.get(), kFirstRows);
+        cache->preview_rows = view::PairedFirstRows(no_head, settings, manifest.get(), kPreviewRows);
+        paired_view_ = std::move(cache);
+    }
+    return paired_view_.get();
 }
 
 void DataInputDialog::RenderPairedSpeech() {
     const auto& t = cyxwiz::ui::CurrentTokens();
     const cyxwiz::PairedSpeechHead& head = PairedHead();
-    const auto manifest = PairedManifest();
-
-    // The loaded set's words: its checks, facts, vocabulary, speakers and the
-    // parts a linked Data Split gives it.
-    const MLNode* split = node_editor_ && node_ ? SplitAfter(node_editor_->GetNodes(), node_editor_->GetLinks(), node_->id)
-                                                : nullptr;
-    cyxwiz::SampleSplitSettings split_settings;
-    if (split) {
-        cyxwiz::TrainingConfiguration config;
-        cyxwiz::ReadDataSplitParameters(*split, config);
-        split_settings = cyxwiz::AudioTrainingSplit(config);
-    }
-    if (manifest) {
-        const std::string key = std::to_string(reinterpret_cast<uintptr_t>(manifest.get())) + '|' +
-                                (paired_.lowercase ? "l" : "c") + paired_.speaker_column + '|' + paired_.group_column +
-                                '|' + std::to_string(static_cast<int>(paired_.durations)) + '|' +
-                                std::to_string(sample_rate_) + '|' +
-                                (split ? std::to_string(split_settings.train) + ',' + std::to_string(split_settings.val) +
-                                             ',' + std::to_string(split_settings.test) + ',' +
-                                             std::to_string(split_settings.seed) + (split_settings.shuffle ? "s" : "o")
-                                       : std::string("none"));
-        if (!paired_view_ || paired_view_->key != key) {
-            auto cache = std::make_shared<PairedViewCache>();
-            cache->key = key;
-            cache->checks = view::MakePairedChecks(*manifest, paired_);
-            cache->all_usable = std::all_of(manifest->rows.begin(), manifest->rows.end(),
-                                            [](const cyxwiz::AudioManifestRow& r) { return r.Usable(); });
-            cache->facts = view::PairedFactsText(*manifest, sample_rate_);
-            cache->vocabulary = view::PairedVocabularyText(*manifest, paired_.lowercase);
-            cache->characters = view::PairedCharactersText(*manifest, paired_.lowercase);
-            cache->speakers = view::PairedSpeakers(*manifest);
-            cache->speakers_note = view::PairedSpeakersNote(cache->speakers.size());
-            if (split) cache->parts = view::PairedPartsText(*manifest, split_settings, paired_.lowercase);
-            paired_view_ = std::move(cache);
-        }
-    }
-    const PairedViewCache* shown = manifest ? paired_view_.get() : nullptr;
+    // The loaded set's words, read with the settings it was read with.
+    const PairedViewCache* shown = PairedLoadedView();
+    const PairedGraph graph = ReadPairedGraph(node_editor_, node_);
+    // The settings now, as the loaded set's are compared with them.
+    view::PairedLoadedSet now;
+    now.file = cyxwiz::ResolveProjectDataPath(file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
+    now.settings = paired_;
+    now.sample_rate = sample_rate_;
+    const std::string read_again = shown ? view::PairedReadAgainText(*paired_loaded_, now) : std::string();
 
     // Where the rows stand: checking (with Stop), checked, or not yet.
     if (is_loading_async_) {
@@ -215,6 +262,7 @@ void DataInputDialog::RenderPairedSpeech() {
     } else if (shown) {
         ImGui::TextColored(shown->all_usable ? t.success : t.warning, "%s", shown->checks.headline.c_str());
         ImGui::PushTextWrapPos(0.0f);
+        if (!read_again.empty()) ImGui::TextColored(t.warning, "%s", read_again.c_str());
         ImGui::TextColored(t.text_dim, "%s", shown->facts.c_str());
         ImGui::PopTextWrapPos();
     } else {
@@ -327,26 +375,22 @@ void DataInputDialog::RenderPairedSpeech() {
     }
     ImGui::PopTextWrapPos();
 
-    // The Mel targets: the node after this input that makes them.
+    // The Mel targets: the node after this input that makes them (with the
+    // loaded set: its frames, worked out with the view; without: no rows to walk).
     Section("Mel targets", view::PairedField::MelTargets);
-    cyxwiz::AudioPreprocessingConfig feature;
-    int feature_id = -1;
-    const view::FeatureAfterInput after =
-        node_editor_ && node_ ? view::FindFeatureAfterInput(node_editor_->GetNodes(), node_editor_->GetLinks(), node_->id,
-                                                            feature, &feature_id)
-                              : view::FeatureAfterInput::None;
-    const view::MelTargets mel = view::PairedMelTargets(after, feature, manifest.get(), sample_rate_);
+    const view::MelTargets mel =
+        shown ? shown->mel : view::PairedMelTargets(graph.after, graph.feature, nullptr, sample_rate_);
     PairedLabel("Made by", view::PairedField::MelTargets);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(mel.made_by.empty() ? "-" : mel.made_by.c_str());
     ImGui::PopTextWrapPos();
-    if (feature_id >= 0 && node_editor_) {
+    if (graph.feature_id >= 0 && node_editor_) {
         ImGui::SetCursorPosX(kLabelWidth);
-        if (cyxwiz::ui::LinkButton("Show on canvas##paired_mel")) node_editor_->FocusNode(feature_id);
+        if (cyxwiz::ui::LinkButton("Show on canvas##paired_mel")) node_editor_->FocusNode(graph.feature_id);
     }
     Under(t.text_dim, mel.frames);
     Under(t.warning, mel.warning);
-    if (after == view::FeatureAfterInput::None && node_editor_ && node_) {
+    if (graph.after == view::FeatureAfterInput::None && node_editor_ && node_) {
         ImGui::SetCursorPosX(kLabelWidth);
         if (cyxwiz::ui::LinkButton("Add a Mel Spectrogram"))
             node_editor_->AddModelInputStepAfter(node_->id, NodeType::MelSpectrogram);
@@ -392,7 +436,7 @@ void DataInputDialog::RenderPairedSpeech() {
         ImGui::TextColored(t.text_dim, "%s", shown->speakers_note.c_str());
         ImGui::PopTextWrapPos();
 
-        if (split) {
+        if (graph.split) {
             Section("Parts", view::PairedField::Parts);
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(shown->parts.c_str());
@@ -401,13 +445,16 @@ void DataInputDialog::RenderPairedSpeech() {
     }
 
     Section("First rows", view::PairedField::FirstRows);
-    RowsTable("##paired_first_rows", view::PairedFirstRows(head, paired_, manifest.get(), kFirstRows));
+    RowsTable("##paired_first_rows", shown ? shown->first_rows : view::PairedFirstRows(head, paired_, nullptr, kFirstRows));
 }
 
 void DataInputDialog::RenderPairedSpeechPreview() {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    const auto manifest = PairedManifest();
-    const view::FirstRows rows = view::PairedFirstRows(PairedHead(), paired_, manifest.get(), kPreviewRows);
+    // The loaded set's rows come with its view; without one, the file's own.
+    const PairedViewCache* shown = PairedLoadedView();
+    const auto manifest = shown ? shown->manifest : nullptr;
+    const view::FirstRows rows =
+        shown ? shown->preview_rows : view::PairedFirstRows(PairedHead(), paired_, nullptr, kPreviewRows);
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextColored(t.text_dim, "%s", view::PairedHover(view::PairedField::FirstRows));
     if (manifest && manifest->rows.size() > rows.rows.size())

@@ -9,7 +9,9 @@
 #include "../src/core/sample_split.h"
 #include "../src/gui/node_editor.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -148,6 +150,22 @@ void TestFeatureAfterInput() {
     Check(view::FindFeatureAfterInput({input, split, wrong, conv}, through_mel, 1, bad) ==
               view::FeatureAfterInput::Invalid,
           "a feature node whose settings are wrong is not taken for the raw waveform");
+
+    const std::vector<gui::MLNode> graph = {input, split, mel, conv};
+    const std::string key = view::FeatureNodeKey(graph, view::FeatureAfterInput::Feature, 3);
+    Check(key == view::FeatureNodeKey(graph, view::FeatureAfterInput::Feature, 3), "the same node: the same key");
+    gui::MLNode hop = mel;
+    hop.parameters["hop_length"] = "128";
+    Check(view::FeatureNodeKey({input, split, hop, conv}, view::FeatureAfterInput::Feature, 3) != key,
+          "a parameter of the feature node changed: another key");
+    gui::MLNode added = mel;
+    added.parameters["deltas"] = "delta";
+    Check(view::FeatureNodeKey({input, split, added, conv}, view::FeatureAfterInput::Feature, 3) != key,
+          "a parameter added: another key");
+    Check(view::FeatureNodeKey(graph, view::FeatureAfterInput::Invalid, 3) != key, "found otherwise: another key");
+    Check(view::FeatureNodeKey(graph, view::FeatureAfterInput::None, -1) !=
+              view::FeatureNodeKey(graph, view::FeatureAfterInput::Feature, 3),
+          "no feature node: another key");
 }
 
 // Normalize on the raw waveform (no feature node): per clip says samples.
@@ -703,6 +721,83 @@ void TestPairedMelAndRows() {
           "before Apply: the found columns of the file's first rows");
 }
 
+void TestPairedLoadedSet() {
+    std::cout << "paired speech: the loaded set is shown with what it was read with\n";
+    cyxwiz::DataRegistry::AudioDatasetEntry entry;
+    entry.paired = true;
+    entry.csv_path = std::filesystem::path("speech") / "metadata.csv";
+    entry.filename_col = "column 1";
+    entry.text_col = "column 3";
+    entry.speaker_col = "who";
+    entry.group_col = "session";
+    entry.durations_col = "frames";
+    entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
+    entry.lowercase = false;
+    entry.delimiter = '|';
+    entry.has_header = false;
+    entry.quote = '\0';
+    entry.target_sr = 22050;
+    const view::PairedLoadedSet loaded = view::PairedSettingsOf(entry);
+    const auto& s = loaded.settings;
+    Check(loaded.file == "speech/metadata.csv" || loaded.file == "speech\\metadata.csv", "the file: " + loaded.file);
+    Check(loaded.sample_rate == 22050, "the rate it was read at");
+    Check(s.audio_column == "column 1" && s.text_column == "column 3" && s.speaker_column == "who" &&
+              s.group_column == "session" && s.durations_column == "frames",
+          "the columns it was read with, the group's too");
+    Check(s.durations == cyxwiz::AudioDurationsMode::Column && !s.lowercase && s.delimiter == '|' && !s.has_header &&
+              s.quote == '\0',
+          "durations, case, delimiter, header and quotes as read");
+
+    Check(view::PairedReadAgainText(loaded, loaded).empty(), "nothing changed: no line");
+    const auto changed = [&](auto change) {
+        view::PairedLoadedSet now = loaded;
+        change(now);
+        return view::PairedReadAgainText(loaded, now);
+    };
+    Check(changed([](view::PairedLoadedSet& n) { n.file = "speech/other.csv"; }) == view::kPairedReadAgain,
+          "another file: Apply reads the rows again");
+    Check(changed([](view::PairedLoadedSet& n) { n.file = "speech/./metadata.csv"; }).empty(),
+          "the same file written another way: no line");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.audio_column = "column 2"; }).empty(), "audio column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.text_column = "column 2"; }).empty(), "text column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.speaker_column.clear(); }).empty(), "speaker column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.group_column = "who"; }).empty(),
+          "a group picked after Apply: the No group count was not read");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations = cyxwiz::AudioDurationsMode::Align; }).empty(),
+          "durations mode");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.durations_column = "durations"; }).empty(),
+          "the durations column, read from a column");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.lowercase = true; }).empty(),
+          "lower case: the set keeps it for the vocabulary");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.delimiter = '\0'; }).empty(), "delimiter");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.has_header = true; }).empty(), "header");
+    Check(!changed([](view::PairedLoadedSet& n) { n.settings.quote = '"'; }).empty(), "quotes");
+    Check(!changed([](view::PairedLoadedSet& n) { n.sample_rate = 16000; }).empty(), "sample rate");
+
+    view::PairedLoadedSet aligned = loaded;
+    aligned.settings.durations = cyxwiz::AudioDurationsMode::Align;
+    view::PairedLoadedSet aligned_now = aligned;
+    aligned_now.settings.durations_column = "other";
+    Check(view::PairedReadAgainText(aligned, aligned_now).empty(),
+          "aligned in the Engine: a durations column picked is not read, no line");
+
+    // Loaded under Align, From a column chosen after: the checks the screen shows
+    // come from the loaded set's settings, which read no durations.
+    cyxwiz::AudioManifest manifest;
+    manifest.rows.resize(2);
+    for (size_t i = 0; i < manifest.rows.size(); ++i) {
+        manifest.rows[i].path = "a" + std::to_string(i) + ".wav";
+        manifest.rows[i].text = "zero";
+        manifest.rows[i].frames = 8000;
+        manifest.rows[i].sample_rate = 8000;
+    }
+    view::PairedChecks shown = view::MakePairedChecks(manifest, aligned.settings);
+    const auto durations = std::find_if(shown.rows.begin(), shown.rows.end(),
+                                        [](const view::CheckRow& r) { return r.label == "Durations"; });
+    Check(durations != shown.rows.end() && durations->value == "aligned in the Engine; none read",
+          "the loaded set's durations row says none were read");
+}
+
 void TestPairedHovers() {
     std::cout << "paired speech: a hover on every field\n";
     bool all = true;
@@ -729,6 +824,7 @@ int main() {
         TestPairedFacts();
         TestPairedMelAndRows();
         TestPairedHovers();
+        TestPairedLoadedSet();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';
         ++failures;

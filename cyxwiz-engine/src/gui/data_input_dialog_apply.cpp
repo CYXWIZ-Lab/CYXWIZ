@@ -731,6 +731,9 @@ void DataInputDialog::PollAsyncLoadResult() {
     async_load_state_.reset();
     is_loading_async_ = false;
     loading_task_id_ = 0;
+    // Loaded, failed or stopped: what the paired view shows is read again (a
+    // second Apply can finish before a frame shows the node unloaded).
+    ForgetPairedView();
 
     if (!node_) return;
 

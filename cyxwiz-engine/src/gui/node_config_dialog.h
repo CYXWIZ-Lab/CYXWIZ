@@ -402,8 +402,16 @@ private:
     // The file's start as the pickers read it, again only when the file or
     // its delimiter, header or quote change.
     const cyxwiz::PairedSpeechHead& PairedHead();
-    // The loaded set's recordings (a copy, with its manifest); null: none.
+    // The loaded set's recordings (a copy, with its manifest) and, beside
+    // them, what they were read with (paired_loaded_); null: none.
     std::shared_ptr<const cyxwiz::AudioManifest> PairedManifest();
+    // A load's result is taken (loaded, failed or stopped): the file's start,
+    // the loaded set and its words are read again on the next frame.
+    void ForgetPairedView();
+    // The loaded set's words (checks, facts, vocabulary, speakers, parts, Mel
+    // frames, rows), read with what it was read with; null: no paired set loaded.
+    struct PairedViewCache;
+    const PairedViewCache* PairedLoadedView();
     // "Preprocessing (done by nodes)": the nodes after this input that do
     // its preprocessing (text: tokenizer / vectorizers / Word Embeddings;
     // images: Resize, Normalize; audio: Spectrogram / Mel / MFCC), with Open
@@ -527,10 +535,11 @@ private:
     cyxwiz::PairedSpeechHead paired_head_;
     std::string paired_head_for_ = kFactsNotWorkedOut;
     std::shared_ptr<const cyxwiz::AudioManifest> paired_manifest_;
+    std::optional<cyxwiz::audio_input_view::PairedLoadedSet> paired_loaded_;
     std::string paired_manifest_for_ = kFactsNotWorkedOut;
-    // The loaded set's words, worked out again only when the set or a
-    // setting they read changes (a set can hold thousands of rows).
-    struct PairedViewCache;
+    // The loaded set's words, worked out again only when the set (held, so
+    // never mistaken for another at the same address), the split or the
+    // feature node changes (a set can hold hundreds of thousands of rows).
     std::shared_ptr<PairedViewCache> paired_view_;
     bool sequence_loaded_ = false;   // the node carried the sequence contract
     std::string sequence_token_column_;

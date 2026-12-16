@@ -12,6 +12,7 @@
 #include "audio_clip_list.h"
 #include "audio_clip_mode.h"
 #include "audio_manifest.h"
+#include "data_registry.h"
 #include "fitted_step.h"
 #include "graph_compiler.h"
 
@@ -72,6 +73,10 @@ inline constexpr const char* kClipModeLabels[] = {"Head", "Centre", "Random (Tra
 enum class FeatureAfterInput { None, Feature, Invalid };
 FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
                                         int input_id, AudioPreprocessingConfig& feature, int* node_id = nullptr);
+// What the found feature node's words depend on (what was found, the node and
+// every parameter of it), for a view that is worked out once per change, not
+// at the screen's rate.
+std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfterInput found, int node_id);
 
 // "Mel Spectrogram \xC2\xB7 40 mel bins, n_fft 512, hop 256, dB": the Data Input's
 // Features row.
@@ -186,6 +191,23 @@ struct PairedChecks {
 PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechSettings& settings);
 inline constexpr const char* kPairedNotChecked =
     "Not checked yet: Apply reads every row and opens each recording.";
+
+// What a registered paired speech set was read with: its file, settings and
+// rate. The loaded set's checks, facts, vocabulary, parts and Mel frames are
+// worked out with these, never with the dialog's current choices, which
+// Apply has not read yet.
+struct PairedLoadedSet {
+    std::string file;
+    PairedSpeechSettings settings;
+    int sample_rate = 0;
+};
+PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry);
+// Empty when `now` reads the rows as `loaded` was read; else one line saying
+// Apply reads them again. Compared: the file, every column, the durations (its
+// column only when read from one), delimiter, header, quotes, the sample rate
+// and lower case (the set keeps it: the vocabulary is fitted with it).
+std::string PairedReadAgainText(const PairedLoadedSet& loaded, const PairedLoadedSet& now);
+inline constexpr const char* kPairedReadAgain = "Settings changed since these rows were read: Apply reads them again.";
 
 // "400 utterances \xC2\xB7 4 speakers \xC2\xB7 193.5 s of audio \xC2\xB7 8000 Hz mono"
 std::string PairedFactsText(const AudioManifest& manifest, int sample_rate);
