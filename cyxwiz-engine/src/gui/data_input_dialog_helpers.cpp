@@ -10,6 +10,7 @@
 #include "../core/async_task_manager.h"
 #include "../core/data_preview_service.h"
 #include "../core/data_registry.h"
+#include "../core/dataset_catalog.h"
 #include "../core/file_dialogs.h"
 #include "../core/data_input_formats.h"
 #include "../core/project_data_path.h"
@@ -17,6 +18,7 @@
 #include "../core/archive_text_source.h"
 #include "../core/plain_text_source.h"
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -306,15 +308,34 @@ void DataInputDialog::RequestPreviewPage(int64_t row_index) {
 }
 
 void DataInputDialog::PollPreviewPageResult() {
+    if (!preview_is_paged_) return;
     auto state = preview_page_state_;
-    if (!state || !state->done.load()) return;
+    const bool ready = state && state->done.load() && state->generation == preview_generation_;
+    const auto generation = cyxwiz::DatasetCatalog::Instance().GenerationOf(loaded_dataset_name_);
+    if (ready || preview_page_cache_.NeedsSourceCheck(generation)) {
+        const auto current = cyxwiz::DataPreviewService::RegisteredSource(
+            cyxwiz::DataRegistry::Instance(), loaded_dataset_name_);
+        const auto* incoming = ready && state->page.ok ? &state->page.source : nullptr;
+        if (!preview_page_cache_.CheckSource(current, generation, incoming)) {
+            // The same name and schema can now represent entirely different rows.
+            // Re-evaluate the applied source and rebuild the summary from page zero.
+            ResetPreviewPaging();
+            preview_loaded_ = false;
+            preview_total_rows_ = 0;
+            preview_columns_.clear();
+            label_distribution_.clear();
+            label_distribution_column_.clear();
+            label_distribution_error_.clear();
+            label_distribution_total_ = 0;
+            return;
+        }
+    }
+    if (!ready) return;
 
     preview_page_state_.reset();
     preview_page_task_id_ = 0;
     preview_page_loading_ = false;
     preview_loading_offset_ = -1;
-
-    if (!preview_is_paged_ || state->generation != preview_generation_) return;
 
     auto& page = state->page;
     if (!page.ok) {
@@ -331,38 +352,27 @@ void DataInputDialog::PollPreviewPageResult() {
         return;
     }
 
-    std::vector<std::string> page_columns;
-    page_columns.reserve(page.schema.size());
-    for (const auto& column : page.schema) {
-        page_columns.push_back(column.name);
-    }
-
-    if (preview_columns_.empty()) {
-        preview_columns_ = page_columns;
-        if (available_columns_ != preview_columns_ || selected_columns_.size() != preview_columns_.size()) {
+    // Names are already owned by the dialog after the first page. Compare
+    // directly against the worker's descriptors on subsequent pages.
+    const bool same_columns = std::equal(
+        preview_columns_.begin(), preview_columns_.end(), page.schema.begin(), page.schema.end(),
+        [](const std::string& name, const auto& column) { return name == column.name; });
+    if (!same_columns) {
+        if (!preview_columns_.empty()) {
+            // Defensive fallback for a source whose schema changes in place.
+            ResetPreviewPaging();
+            preview_loaded_ = false;
+            return;
+        }
+        preview_columns_.reserve(page.schema.size());
+        for (auto& column : page.schema) preview_columns_.push_back(std::move(column.name));
+        if (available_columns_ != preview_columns_) {
+            available_columns_ = preview_columns_;
+            selected_columns_.assign(preview_columns_.size(), true);
+            label_column_idx_ = -1;
+        } else if (selected_columns_.size() != preview_columns_.size()) {
             selected_columns_.assign(preview_columns_.size(), true);
         }
-        available_columns_ = preview_columns_;
-    } else if (page_columns != preview_columns_) {
-        // The registered dataset may have been refreshed while a page was in
-        // flight. Treat the result as a new preview generation instead of
-        // surfacing a terminal paging error. The current page remains useful;
-        // missing pages are fetched lazily against the refreshed schema.
-        spdlog::info(
-            "DataInputDialog: preview schema refreshed for '{}' while paging "
-            "(old columns={}, new columns={})",
-            loaded_dataset_name_,
-            preview_columns_.size(),
-            page_columns.size());
-        ++preview_generation_;
-        preview_page_cache_.Clear();
-        preview_failed_offset_ = -1;
-        preview_page_error_.clear();
-        preview_error_.clear();
-        preview_columns_ = std::move(page_columns);
-        available_columns_ = preview_columns_;
-        selected_columns_.assign(preview_columns_.size(), true);
-        label_column_idx_ = -1;
     }
 
     preview_backend_ = page.backend;

@@ -128,6 +128,10 @@ with what the graph's Normalize makes of them (*Normalize uses mean 0.5, std
 0.5: the model's inputs centre at -0.02 (R), -0.09 (G), -0.17 (B) with
 spread 0.51, 0.50, 0.50*).
 
+Measurement skips unreadable images. When a batch has no unreadable images,
+the Engine uploads its pixels directly from the prepared set. Cancelling
+measurement discards the result even during the last batch.
+
 1. Click **Measure**. When training has not prepared the set yet, it is
    prepared first (17 s for the 25,000 cats vs dogs images); training then
    reuses it.

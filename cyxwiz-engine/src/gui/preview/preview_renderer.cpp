@@ -107,6 +107,7 @@ void PreviewRenderer::SetFilePath(const std::string& path) {
         current_path_ = path;
         content_loaded_ = false;
         current_type_ = DetectFileType(path);
+        if (current_type_ != PreviewContentType::Image) image_renderer_->ClearFile();
     }
 }
 

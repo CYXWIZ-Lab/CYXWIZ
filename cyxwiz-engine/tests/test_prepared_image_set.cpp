@@ -159,7 +159,7 @@ void CheckSet(const DataRegistry::ImageDatasetEntry& entry, const std::string& n
 }
 
 // Channel statistics on each device agree with the host over the readable rows.
-void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
+void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry, size_t expected_images) {
     const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
     Check(prepared.set != nullptr, "prepared for the statistics");
     const auto& set = *prepared.set;
@@ -181,7 +181,8 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
         af::setBackend(backend);
         size_t calls = 0;
         const ImageChannelStats stats = MeasureImageChannelStats(set, [&](size_t, size_t) { ++calls; });
-        Check(stats.images == 5 && images == 5 && stats.mean.size() == 3 && calls > 0, "five readable images measured");
+        Check(stats.images == expected_images && images == expected_images && stats.mean.size() == 3 &&
+                  stats.std_dev.size() == 3 && calls == 1, "one chunk of readable images measured");
         for (size_t c = 0; c < 3; ++c) {
             const double mean = sum[c] / n;
             const double sd = std::sqrt(squares[c] / n - mean * mean);
@@ -191,6 +192,12 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
     }
     std::atomic<bool> cancel{true};
     Check(MeasureImageChannelStats(set, {}, &cancel).mean.empty(), "a cancelled measure gives nothing");
+    cancel = false;
+    const auto late = MeasureImageChannelStats(set, [&](size_t done, size_t total) {
+        cancel = done == total;
+    }, &cancel);
+    Check(cancel && late.images == 0 && late.mean.empty() && late.std_dev.empty(),
+          "cancellation on the final progress callback discards the measurement");
 }
 
 // The batcher trains from the set (1.3b): every readable image once per
@@ -626,7 +633,13 @@ int main() {
     CheckLabelsCsvRows(root);
 
     CheckClassOrder(root);
-    CheckChannelStats(folders);
+    CheckChannelStats(folders, 5);
+    DataRegistry::ImageDatasetEntry readable;
+    readable.folder_path = (root / "readable").string();
+    readable.layout = 0;
+    Write(root / "readable" / "a" / "one.png", Gradient(24, 16, CV_8UC3, 11));
+    Write(root / "readable" / "b" / "two.png", Gradient(24, 16, CV_8UC3, 12));
+    CheckChannelStats(readable, 2);
     CheckBatcher(folders);
     CheckFixedTransforms(folders);
     CheckOpenCvSteps(folders);

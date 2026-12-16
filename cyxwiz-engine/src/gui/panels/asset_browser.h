@@ -254,6 +254,8 @@ private:
     bool show_quick_preview_ = false;
     std::string quick_preview_path_;
     gui::PreviewRenderer quick_preview_renderer_;
+    // The pane and popup can both queue images for the same ImGui frame.
+    std::unique_ptr<gui::PreviewRenderer> embedded_image_renderer_;
 
     // Helper methods
     void RenderQuickPreviewPopup();

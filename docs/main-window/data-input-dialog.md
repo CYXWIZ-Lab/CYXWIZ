@@ -41,6 +41,10 @@ text, images and audio) is in [Data Input formats](data-input-formats.md).
 
 ### Check a text dataset's class counts
 
+If the loaded table is replaced while you browse, Preview discards the old
+pages and refreshes from the first page. This also refreshes label counts,
+even when the new table has the same column names.
+
 Choose a label column with a unique header, then open **Preview > Class
 distribution**. Before **Apply**, the CSV or TSV preview counts only the
 first rows of the file. After **Apply**, the loaded text preview counts

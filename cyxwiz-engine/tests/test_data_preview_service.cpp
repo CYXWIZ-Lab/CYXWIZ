@@ -6,6 +6,7 @@
 #include "../src/gui/data_input_capabilities.h"
 #include "../src/gui/data_input_preview.h"
 #include "../src/gui/data_preview_page_cache.h"
+#include "../src/gui/data_preview_table_renderer.h"
 
 #include <arrow/api.h>
 
@@ -194,6 +195,16 @@ void TestPreviewSourceContract() {
 
 int main() {
     TestPreviewSourceContract();
+    const std::vector<std::string> headers = {"", "duplicate", "duplicate"};
+    const std::vector<cyxwiz::DataPreviewColumn> descriptors = {{"id"}, {"an unusually long column name"}};
+    const gui::DataPreviewColumnNames plain(headers), detailed(descriptors);
+    Check(plain.size() == 3 && plain[0].empty() && &plain[2] == &headers[2],
+          "borrow Data Input headers without collapsing duplicates or copying strings");
+    Check(plain.schema().empty() && detailed.schema().data() == descriptors.data(),
+          "retain the original HDF5 sample statistics without creating any for plain headers");
+    Check(detailed.size() == 2 && &detailed[1] == &descriptors[1].name,
+          "borrow full schema names in their original order");
+
     gui::data_input::PreviewPageCache page_cache(2, 2);
     page_cache.PutPage(0, {{"r0"}, {"r1"}});
     page_cache.PutPage(2, {{"r2"}, {"r3"}});
@@ -422,6 +433,37 @@ int main() {
               page.schema[1].sampled_nulls == 1,
           "preview schema should report page-local null counts");
 
+    // Hold the original object alive to prove the cache compares registrations,
+    // not just lifetime, row counts or schema. The replacement has the same headers.
+    {
+        gui::data_input::PreviewPageCache cached(2, 2);
+        auto first = registry.GetArrowDataset(request.dataset_name);
+        const auto source = [&] {
+            return cyxwiz::DataPreviewService::RegisteredSource(registry, request.dataset_name);
+        };
+        Check(cached.CheckSource(source(), 1, &page.source), "accept the active Arrow page");
+        cached.PutPage(0, {{"old"}});
+        Check(!cached.NeedsSourceCheck(1) && cached.NeedsSourceCheck(2),
+              "an idle catalog change requests a registration check");
+        Check(cached.CheckSource(source(), 2) && cached.FindRow(0) != nullptr,
+              "a catalog refresh for the same owner keeps cached rows");
+        auto replacement = registry.RegisterArrowTable(table, request.dataset_name);
+        Check(replacement && first != replacement, "replace table without changing schema or row count");
+        auto fresh = cyxwiz::DataPreviewService::PreviewRegisteredTabular(registry, request);
+        Check(fresh.ok && !cached.CheckSource(source(), 2, &fresh.source) && cached.RowCount() == 0,
+              "a fresh page cannot mix with cached old rows before the catalog pump");
+        Check(!cached.CheckSource(source(), 2, &page.source),
+              "reject a late old page even when the preview is empty");
+        Check(cached.CheckSource(source(), 3, &fresh.source), "accept replacement after invalidation");
+        cached.PutPage(0, {{"fresh"}});
+        first.reset();
+        Check(page.source.expired(), "finished pages do not retain old Arrow datasets");
+        registry.UnregisterTabularDataset(request.dataset_name);
+        Check(!cached.CheckSource(source(), 4) && cached.PageCount() == 0,
+              "removal retires cached rows while another reader holds the table");
+        registry.RegisterArrowTable(table, request.dataset_name);
+    }
+
     cyxwiz::DataPreviewRequest cancelled_request;
     cancelled_request.dataset_name = "preview_arrow";
     cancelled_request.row_limit = 2;
@@ -473,6 +515,7 @@ int main() {
     auto parquet_page = cyxwiz::DataPreviewService::PreviewRegisteredTabular(
         registry, parquet_request);
     Check(parquet_page.ok, parquet_page.reason);
+    Check(parquet_page.source.lock() == parquet_dataset, "Parquet page reports its actual registration");
     Check(parquet_page.backend == "Parquet", "Parquet page should report backend");
     Check(parquet_page.rows_returned == 2,
           "Parquet preview should cap at available rows");

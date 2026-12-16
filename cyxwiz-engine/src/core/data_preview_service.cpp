@@ -338,6 +338,12 @@ DataPreviewPage PreviewParquetDataset(
 
 } // namespace
 
+std::weak_ptr<const void> DataPreviewService::RegisteredSource(
+    DataRegistry& registry, const std::string& name) {
+    if (auto dataset = registry.GetArrowDataset(name)) return dataset;
+    return registry.GetParquetBackedDataset(name);
+}
+
 DataPreviewPage DataPreviewService::PreviewRegisteredTabular(
     DataRegistry& registry,
     const DataPreviewRequest& request) {
@@ -346,10 +352,14 @@ DataPreviewPage DataPreviewService::PreviewRegisteredTabular(
                            DataPreviewStatus::InvalidRequest);
     }
     if (auto arrow_dataset = registry.GetArrowDataset(request.dataset_name)) {
-        return PreviewArrowDataset(arrow_dataset, request);
+        auto page = PreviewArrowDataset(arrow_dataset, request);
+        page.source = arrow_dataset;
+        return page;
     }
     if (auto parquet_dataset = registry.GetParquetBackedDataset(request.dataset_name)) {
-        return PreviewParquetDataset(parquet_dataset, request);
+        auto page = PreviewParquetDataset(parquet_dataset, request);
+        page.source = parquet_dataset;
+        return page;
     }
     return FailPreview(
         request.dataset_name,

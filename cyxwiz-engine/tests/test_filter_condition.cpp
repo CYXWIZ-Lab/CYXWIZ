@@ -119,6 +119,11 @@ void CheckProblems() {
           "empty text is a real value");
     Check(FilterRowProblem(Row("amount", FilterOp::AtMost, FilterValueKind::Number, "1e3")).empty(),
           "1e3 is a number");
+    Check(!FilterRowProblem(Row("amount", FilterOp::Is, FilterValueKind::Number, "-0X10")).empty(),
+          "a hexadecimal number would fail when the saved condition runs");
+    Check(!ParseFilterCondition("amount = -0X10"), "the saved condition grammar is decimal");
+    Check(FilterRowProblem(Row("amount", FilterOp::Is, FilterValueKind::Number, "+1.25e-3")).empty(),
+          "signed decimal exponents are valid");
     Check(std::string(FilterOpWords(FilterOp::MoreThan)) == "is more than", "operators read as words");
     Check(FilterOpAllowed(FilterOp::AtLeast, FilterValueKind::Number) &&
               !FilterOpAllowed(FilterOp::AtLeast, FilterValueKind::TrueFalse),
