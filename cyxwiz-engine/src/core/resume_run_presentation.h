@@ -69,6 +69,10 @@ struct ResumedEpoch {
     double train_loss = -1.0, val_loss = -1.0;
     double train_accuracy = -1.0, val_accuracy = -1.0;  // fractions
     double train_mae = -1.0, train_rmse = -1.0, val_mae = -1.0, val_rmse = -1.0;
+    // Preference Loss (DPO): the mean margin and the reward accuracy (a fraction)
+    double train_margin = -1.0, val_margin = -1.0;
+    double train_reward_accuracy = -1.0, val_reward_accuracy = -1.0;
+    bool has_margin = false, has_val_margin = false;  // a margin may be below 0
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
 // (`restored`: the histories, completed_epoch and plan.validation_freq). The

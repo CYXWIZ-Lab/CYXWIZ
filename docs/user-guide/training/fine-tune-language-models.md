@@ -223,6 +223,21 @@ log-probability summed over its tokens. The loss is the mean of
   and `reward_acc=` (the share of its pairs with a margin above 0).
 - Validation reports the same loss; token accuracy is measured on the
   chosen answers.
+- Each epoch's **Margin** (the mean over its pairs) and **Reward accuracy**
+  (the share of its pairs with a margin above 0), for training and
+  validation, show in the Training Dashboard's **Sequence Metrics** card and
+  on its **Metrics** chart; the held-out test line adds the test pairs'
+  margin and reward accuracy. See
+  [Training Dashboard](../../main-window/training-dashboard.md#the-cards).
+- **Run Test** on the trained model reports the same pair loss, with the
+  test pairs' margin and reward accuracy, against the same reference: the
+  loss's Reference checkpoint, else the Data Loader's **Initialize from
+  checkpoint**. With neither set it stops with the message below (a copy of
+  the tested model would make every margin 0).
+- The **Smoke Run** and the Studio Debugger's **Local Debug** have no reference
+  model: they score the chosen window with cross-entropy and say so (*the
+  Smoke Run scores the chosen window with cross-entropy; the preference loss
+  needs a full run*).
 
 Each batch runs the model forward three times (the chosen window, the
 rejected window, then the chosen window again for its gradient) and the

@@ -825,7 +825,8 @@ void TrainingExecutor::Train(
     const double initial_learning_rate = optimizer_
         ? optimizer_->GetLearningRate()
         : static_cast<double>(config_.learning_rate);
-    UpdateMetrics([epochs, initial_learning_rate](TrainingMetrics& m) {
+    const bool preference = config_.loss_type == gui::NodeType::PreferencePairLoss;
+    UpdateMetrics([epochs, initial_learning_rate, preference](TrainingMetrics& m) {
         m.total_epochs = epochs;
         m.current_epoch = 0;
         m.last_executed_epoch = 0;
@@ -842,6 +843,10 @@ void TrainingExecutor::Train(
         m.accuracy_history.clear();
         m.val_loss_history.clear();
         m.val_accuracy_history.clear();
+        m.margin_history.clear();
+        m.reward_accuracy_history.clear();
+        m.val_margin_history.clear();
+        m.val_reward_accuracy_history.clear();
         m.has_validation_metrics = false;
         m.optimizer_step_count = 0;
         m.scheduler_step_count = 0;
@@ -854,6 +859,13 @@ void TrainingExecutor::Train(
         m.val_entity_f1 = 0.0f;
         m.test_token_accuracy = 0.0f;
         m.test_entity_f1 = 0.0f;
+        m.preference_metrics = preference;
+        m.train_margin = 0.0f;
+        m.val_margin = 0.0f;
+        m.test_margin = 0.0f;
+        m.train_reward_accuracy = 0.0f;
+        m.val_reward_accuracy = 0.0f;
+        m.test_reward_accuracy = 0.0f;
         m.train_token_count = 0;
         m.val_token_count = 0;
         m.test_token_count = 0;
@@ -1586,6 +1598,10 @@ void TrainingExecutor::Train(
             m.val_mae_history = restored.val_mae_history;
             m.val_rmse_history = restored.val_rmse_history;
             m.learning_rate_history = restored.learning_rate_history;
+            m.margin_history = restored.margin_history;
+            m.reward_accuracy_history = restored.reward_accuracy_history;
+            m.val_margin_history = restored.val_margin_history;
+            m.val_reward_accuracy_history = restored.val_reward_accuracy_history;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -1804,6 +1820,14 @@ void TrainingExecutor::Train(
                 m.rmse_history.push_back(m.train_rmse);
             } else {
                 m.accuracy_history.push_back(m.train_accuracy);
+            }
+            if (preference_reference_) {
+                m.margin_history.push_back(m.train_margin);
+                m.reward_accuracy_history.push_back(m.train_reward_accuracy);
+                if (validation_ran_this_epoch) {
+                    m.val_margin_history.push_back(m.val_margin);
+                    m.val_reward_accuracy_history.push_back(m.val_reward_accuracy);
+                }
             }
             if (validation_ran_this_epoch) {
                 m.val_loss_history.push_back(m.val_loss);
@@ -2172,6 +2196,8 @@ void TrainingExecutor::Train(
                 m.test_token_accuracy = test_evaluation.accuracy;
                 m.test_entity_f1 = test_evaluation.entity_f1;
                 m.test_token_count = test_evaluation.token_count;
+                m.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+                m.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
                 m.has_test_metrics = true;
             });
             final_metrics.test_loss = test_evaluation.loss;
@@ -2179,6 +2205,8 @@ void TrainingExecutor::Train(
             final_metrics.test_token_accuracy = test_evaluation.accuracy;
             final_metrics.test_entity_f1 = test_evaluation.entity_f1;
             final_metrics.test_token_count = test_evaluation.token_count;
+            final_metrics.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+            final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
             final_metrics.has_test_metrics = true;
             TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
                 final_metrics.last_executed_epoch,
@@ -2192,7 +2220,10 @@ void TrainingExecutor::Train(
                 "({} samples, {} tokens)",
                 test_evaluation.loss,
                 test_evaluation.accuracy * 100.0f,
-                config_.sequence_batch.create_causal_lm_targets
+                preference_reference_
+                    ? fmt::format(", margin={:.4f}, reward_acc={:.2f}%", test_evaluation.margins.MeanMargin(),
+                                  test_evaluation.margins.RewardAccuracy() * 100.0)
+                : config_.sequence_batch.create_causal_lm_targets
                     ? std::string()
                     : fmt::format(", entity_f1={:.2f}%", test_evaluation.entity_f1 * 100.0f),
                 active_sequence_batcher->GetNumSamples(),
@@ -2831,6 +2862,10 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.val_mae_history = snapshot.val_mae_history;
     runtime.val_rmse_history = snapshot.val_rmse_history;
     runtime.learning_rate_history = snapshot.learning_rate_history;
+    runtime.margin_history = snapshot.margin_history;
+    runtime.reward_accuracy_history = snapshot.reward_accuracy_history;
+    runtime.val_margin_history = snapshot.val_margin_history;
+    runtime.val_reward_accuracy_history = snapshot.val_reward_accuracy_history;
     runtime.in_epoch = in_epoch;
     runtime.best = best_record_;
     if (scheduler_controller_) {
@@ -3130,6 +3165,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // the loop when its last batch was not one (a pass that ended on an
     // unmarked batch, 2.1c).
     PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    // A preference run's margins, read with the loss
+    PreferenceMarginAccumulator pair_margins;
+    PreferenceMarginTotals margin_totals;
     int batch_num = 0;
     size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
     size_t pass_samples = 0;  // this pass's
@@ -3144,6 +3182,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         metrics.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
         current_loss = metrics.Loss(loss_->GetReduction());
         current_acc = metrics.Accuracy();
+        if (preference_reference_) margin_totals = pair_margins.Read("TrainingExecutor::ReadPreferenceMargins");
     };
     // A NaN or infinite loss fails the run (TOFIX223 0.6) where the sums are
     // read: on the report cadence and at the pass's end (owner decision Q6,
@@ -3173,6 +3212,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         progress.totals = metrics.totals;
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
+        progress.margins = margin_totals;
         return progress;
     };
     const auto progress_now = [&]() {
@@ -3187,6 +3227,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             m.train_token_accuracy = current_acc;
             m.train_entity_f1 = metrics.EntityF1();
             m.train_token_count = metrics.tags.total_tokens;
+            if (preference_reference_) {
+                m.train_margin = static_cast<float>(margin_totals.MeanMargin());
+                m.train_reward_accuracy = static_cast<float>(margin_totals.RewardAccuracy());
+            }
         } else {
             m.train_mae = metrics.Mae();
             m.train_rmse = metrics.Rmse();
@@ -3222,6 +3266,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
         metrics.Restore(resume_point.totals, resume_point.metrics);
+        pair_margins.Restore(resume_point.margins);
+        margin_totals = resume_point.margins;
         sample_count = static_cast<size_t>(resume_point.sample_count);
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
@@ -3300,6 +3346,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                                            run_model_seed >= 0 ? std::function<void()>(reseed_chosen)
                                                                : std::function<void()>());
             predictions = last_predictions_ = pair_step->chosen_logits;
+            pair_margins.Add(pair_step->margins);
         } else {
             predictions = StepForward(step);
         }
@@ -3493,6 +3540,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
     PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    PreferenceMarginAccumulator pair_margins;
     ObjectiveEvaluationMetrics evaluation;
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
@@ -3518,6 +3566,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
                                                             false);
             metrics.AddLoss(pairs.loss, LossAggregationWeightValue{static_cast<float>(pairs.pairs), nullptr});
             metrics.Add(step, pairs.chosen_logits, true);
+            pair_margins.Add(pairs.margins);
             last_predictions_ = std::move(pairs.chosen_logits);
             continue;
         }
@@ -3538,6 +3587,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     evaluation.rmse = metrics.Rmse();
     evaluation.entity_f1 = metrics.EntityF1();
     evaluation.token_count = metrics.tags.total_tokens;
+    if (preference_reference_) evaluation.margins = pair_margins.Read("TrainingExecutor::ReadValidationMargins");
     spdlog::info("Loader timing evaluation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", evaluation.batches,
                  fetch_total_ms / static_cast<double>(evaluation.batches), fetch_max_ms);
     return evaluation;
@@ -3569,6 +3619,8 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
             m.val_token_accuracy = evaluation.accuracy;
             m.val_entity_f1 = evaluation.entity_f1;
             m.val_token_count = evaluation.token_count;
+            m.val_margin = static_cast<float>(evaluation.margins.MeanMargin());
+            m.val_reward_accuracy = static_cast<float>(evaluation.margins.RewardAccuracy());
         } else {
             m.val_mae = evaluation.mae;
             m.val_rmse = evaluation.rmse;

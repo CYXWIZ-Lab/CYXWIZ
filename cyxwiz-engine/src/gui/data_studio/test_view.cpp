@@ -458,6 +458,7 @@ void TestView::RenderOverview() {
             }
             ImGui::TextColored(t.text_dim, "%s", tile.label.c_str());
             ImGui::EndGroup();
+            if (!tile.help.empty()) ui::Tooltip(tile.help.c_str());
             ImGui::SameLine(0.0f, 0.0f);
             ImGui::Dummy(ImVec2(t.space_lg, 0.0f));
         }

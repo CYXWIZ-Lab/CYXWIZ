@@ -275,6 +275,19 @@ int main() {
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(!every[0].has_margin && !every[0].has_val_margin, "no margin for a run without the preference loss");
+        // A preference (DPO) run's margin and reward accuracy, a margin below 0 included
+        restored.plan.validation_freq = 2;
+        restored.val_loss_history = {0.9f, 0.55f};
+        restored.margin_history = {0.0f, -0.5f, 0.25f, 1.0f};
+        restored.reward_accuracy_history = {0.0f, 0.25f, 0.5f, 0.75f};
+        restored.val_margin_history = {-0.25f, 1.5f};
+        restored.val_reward_accuracy_history = {0.5f, 1.0f};
+        const auto pairs = cyxwiz::ResumedEpochs(restored);
+        Check(pairs.size() == 4 && pairs[1].has_margin && pairs[1].train_margin == -0.5 &&
+                  pairs[1].has_val_margin && pairs[1].val_margin == -0.25 && !pairs[2].has_val_margin &&
+                  pairs[3].val_reward_accuracy == 1.0 && pairs[3].train_reward_accuracy == 0.75,
+              "the restored epochs draw the margin and reward accuracy on the epochs that measured them");
     }
 
     fs::remove_all(work);

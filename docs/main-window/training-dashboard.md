@@ -89,7 +89,9 @@ The first card says what the run is doing, in plain words.
     before the stop included;
   - the held-out test, when the split has test rows: "Held-out test:
     accuracy 94.15%, loss 0.2220 (188 rows the model never saw)". A
-    regression run shows the loss and the mean absolute error.
+    regression run shows the loss and the mean absolute error. A run with
+    the **Preference Loss (DPO)** adds the test pairs' margin and reward
+    accuracy ("..., margin 1.2500, reward accuracy 75.00%").
 
 ## Run details
 
@@ -124,6 +126,21 @@ batches as a second figure. The validation loss card says how far it is from
 the training loss at the same epoch. The last card is the time left while the
 run trains (with the samples per second, timed over the training pass without
 its validation) and the total time once it is done.
+
+A token-window run adds a **Sequence Metrics** card with the latest epoch's
+training and validation figures: **Token Accuracy**, then **Entity F1** for
+token tagging. A run with the **Preference Loss (DPO)** adds two rows
+(hover a row's name for what it means):
+
+| Row | What it is |
+| --- | --- |
+| **Margin** | How much more the model prefers the chosen answer than the reference does, summed over the answer's tokens: the mean over the epoch's pairs. 0 at the start (the model is the reference); it grows as the model learns. |
+| **Reward accuracy** | The share of pairs where the model prefers the chosen answer (a margin above 0). |
+
+The same figures are on the **Metrics** chart, one point an epoch
+(**Train Margin**, **Val Margin**, **Train Reward Accuracy**, **Val Reward
+Accuracy**), and they are kept in the run's resume checkpoints, so a run
+continued with **Train > Resume a run...** draws them again.
 
 ## The charts
 

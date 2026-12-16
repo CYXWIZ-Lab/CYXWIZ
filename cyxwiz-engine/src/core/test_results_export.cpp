@@ -148,6 +148,11 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
     if (m.causal_lm_mode) {
         j["valid_target_tokens"] = m.total_target_values;
         j["token_accuracy"] = m.test_accuracy;
+        if (m.preference_mode) {
+            j["preference_pairs"] = m.preference_pairs;
+            j["margin"] = m.test_margin;
+            j["reward_accuracy"] = m.test_reward_accuracy;
+        }
     } else if (m.regression_mode) {
         j["total_target_values"] = m.total_target_values;
         j["mae"] = m.test_mae;

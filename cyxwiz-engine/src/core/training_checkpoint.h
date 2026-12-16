@@ -88,6 +88,7 @@ struct TrainingEpochProgress {
     MetricTotals totals;  // the loss, weights, counts and regression errors so far
     std::uint64_t sample_count = 0;
     SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
+    PreferenceMarginTotals margins;  // a preference (DPO) run's pairs so far
 };
 
 // The run's best checkpoint as a resume checkpoint names it: a resumed run
@@ -122,6 +123,10 @@ struct TrainingResumeRuntime {
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
+    // Preference Loss (DPO) runs; empty for any other loss (and in a
+    // checkpoint written before these were kept).
+    std::vector<float> margin_history, reward_accuracy_history;
+    std::vector<float> val_margin_history, val_reward_accuracy_history;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };

@@ -117,6 +117,17 @@ struct TrainingRunLive {
     size_t train_token_count = 0;
     size_t val_token_count = 0;
     size_t test_token_count = 0;
+    // Preference Loss (DPO): the pass's mean margin (how much more the model
+    // prefers the chosen answer than the reference does, summed over the
+    // answer's tokens) and reward accuracy (the share of pairs with a margin
+    // above 0). Set only when the run trains with that loss.
+    bool preference_metrics = false;
+    float train_margin = 0.0f;
+    float val_margin = 0.0f;
+    float test_margin = 0.0f;
+    float train_reward_accuracy = 0.0f;
+    float val_reward_accuracy = 0.0f;
+    float test_reward_accuracy = 0.0f;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -167,6 +178,12 @@ struct TrainingRunSeries {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
+    // Preference Loss (DPO): one entry an epoch (validation: an epoch that
+    // validated); empty for any other loss.
+    std::vector<float> margin_history;
+    std::vector<float> reward_accuracy_history;
+    std::vector<float> val_margin_history;
+    std::vector<float> val_reward_accuracy_history;
     // Post-step learning rates, one entry per scheduler advance. The initial
     // rate is reported separately by learning_rate before the first advance.
     std::vector<double> learning_rate_history;
@@ -185,6 +202,7 @@ struct ObjectiveEvaluationMetrics {
     float entity_f1 = 0.0f;   // token tagging
     size_t token_count = 0;   // a sequence pass's scored tokens
     size_t batches = 0;
+    PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
 };
 
 // One batch as the training and evaluation loops see it, and one pass's

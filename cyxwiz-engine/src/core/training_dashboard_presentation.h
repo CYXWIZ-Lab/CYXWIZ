@@ -158,6 +158,10 @@ struct HeaderFacts {
     double test_loss = 0.0;
     double test_accuracy = 0.0;  // a fraction
     double test_mae = 0.0;
+    // Preference Loss (DPO): the held-out test's mean margin and reward accuracy (a fraction)
+    bool test_preference = false;
+    double test_margin = 0.0;
+    double test_reward_accuracy = 0.0;
     std::vector<EngineTask> tasks;
     // A run that continued a resume checkpoint (Train > Resume a run): the
     // epoch it continued after (0: a new run) and whether it replays the

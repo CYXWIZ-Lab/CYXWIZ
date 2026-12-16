@@ -80,6 +80,12 @@ struct TestingMetrics {
     float weighted_f1 = 0.0f;
     bool regression_mode = false;
     bool causal_lm_mode = false;
+    // Preference Loss (DPO) on token-window pairs: test_loss is the pair
+    // loss; the mean margin and the reward accuracy over the pairs tested.
+    bool preference_mode = false;
+    float test_margin = 0.0f;
+    float test_reward_accuracy = 0.0f;
+    size_t preference_pairs = 0;
     float test_mae = 0.0f;
     float test_rmse = 0.0f;
     size_t total_target_values = 0;

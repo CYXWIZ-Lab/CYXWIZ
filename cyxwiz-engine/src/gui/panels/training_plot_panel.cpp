@@ -52,7 +52,9 @@ bool IsSequenceMetricName(const std::string& name) {
     return name == "Train Token Accuracy" ||
            name == "Val Token Accuracy" ||
            name == "Train Entity F1" ||
-           name == "Val Entity F1";
+           name == "Val Entity F1" ||
+           name == "Train Reward Accuracy" ||
+           name == "Val Reward Accuracy";
 }
 
 bool IsRegressionMetricName(const std::string& name) {
@@ -1084,6 +1086,9 @@ void TrainingPlotPanel::SetTrainingComplete(
     test_loss_ = metrics.test_loss;
     test_accuracy_ = metrics.test_accuracy;
     test_mae_ = metrics.test_mae;
+    test_preference_ = metrics.preference_metrics;
+    test_margin_ = metrics.test_margin;
+    test_reward_accuracy_ = metrics.test_reward_accuracy;
 }
 
 void TrainingPlotPanel::SetRunData(const std::string& dataset, size_t train_rows, size_t validation_rows,
@@ -1948,9 +1953,16 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
     find_latest("Val Token Accuracy", val_token_accuracy, has_val_token_accuracy);
     find_latest("Train Entity F1", train_entity_f1, has_train_entity_f1);
     find_latest("Val Entity F1", val_entity_f1, has_val_entity_f1);
+    // Preference Loss (DPO) runs only
+    double train_margin = 0.0, val_margin = 0.0, train_reward = 0.0, val_reward = 0.0;
+    bool has_train_margin = false, has_val_margin = false, has_train_reward = false, has_val_reward = false;
+    find_latest("Train Margin", train_margin, has_train_margin);
+    find_latest("Val Margin", val_margin, has_val_margin);
+    find_latest("Train Reward Accuracy", train_reward, has_train_reward);
+    find_latest("Val Reward Accuracy", val_reward, has_val_reward);
 
     if (!has_train_token_accuracy && !has_val_token_accuracy &&
-        !has_train_entity_f1 && !has_val_entity_f1) {
+        !has_train_entity_f1 && !has_val_entity_f1 && !has_train_margin && !has_val_margin) {
         return;
     }
 
@@ -1992,6 +2004,28 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
             ImGui::TextUnformatted("Entity F1");
             value_cell(has_train_entity_f1, train_entity_f1);
             value_cell(has_val_entity_f1, val_entity_f1);
+        }
+        if (has_train_margin || has_val_margin) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted("Margin");
+            ui::Tooltip("How much more the model prefers the chosen answer than the reference does, summed over "
+                        "the answer's tokens (the mean over the epoch's pairs).");
+            // A margin is a log-probability difference, not a percent
+            const auto margin_cell = [&](bool has_value, double value) {
+                ImGui::TableNextColumn();
+                if (has_value) ImGui::Text("%.4f", value);
+                else ImGui::TextColored(c.text_faint, "no data");
+            };
+            margin_cell(has_train_margin, train_margin);
+            margin_cell(has_val_margin, val_margin);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted("Reward accuracy");
+            ui::Tooltip("Share of pairs where the model prefers the chosen answer.");
+            value_cell(has_train_reward, train_reward);
+            value_cell(has_val_reward, val_reward);
         }
         ImGui::EndTable();
     }
@@ -2575,6 +2609,9 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;
     h.test_mae = test_mae_;
+    h.test_preference = test_preference_;
+    h.test_margin = test_margin_;
+    h.test_reward_accuracy = test_reward_accuracy_;
     h.resumed_after_epoch = resumed_after_epoch_;
     h.resume_exact = resume_exact_;
     h.resume_not_exact_reason = resume_not_exact_reason_;

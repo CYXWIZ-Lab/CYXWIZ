@@ -1,5 +1,7 @@
 #include "preference_step.h"
 
+#include "algorithms/arrayfire_host_materialization.h"
+#include "algorithms/arrayfire_host_values.h"  // DeviceHasDouble, DeviceError
 #include "model_builder.h"
 #include "training_checkpoint.h"
 
@@ -131,6 +133,49 @@ PreferenceMarginSummary SummarizePreferenceMargins(const Tensor& margins) {
     return summary;
 }
 
+void PreferenceMarginAccumulator::Add(const Tensor& margins) {
+    const size_t count = margins.NumElements();
+    if (count == 0) return;
+    try {
+        const af::dtype type = DeviceHasDouble() ? f64 : f32;
+        const af::array values = af::flat(margins.GetSemanticArray()).as(type);
+        af::array next = af::join(0, af::sum(values), af::sum((values > 0.0).as(type)));
+        if (has_sums_) next = sums_ + next;
+        next.eval();
+        sums_ = next;
+        has_sums_ = true;
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("PreferenceMarginAccumulator::Add", e));
+    }
+    pairs_ += count;
+}
+
+PreferenceMarginTotals PreferenceMarginAccumulator::Read(std::string_view operation) {
+    PreferenceMarginTotals out = base_;
+    out.pairs += pairs_;
+    if (!has_sums_) return out;
+    double sums[2] = {0.0, 0.0};
+    try {
+        af::array data = sums_;
+        data.eval();
+        if (data.type() == f64) {
+            MaterializeArrayFireToHost(data, sums, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                       std::string(operation), "arrayfire_column_major");
+        } else {
+            float narrow[2] = {0.0f, 0.0f};
+            MaterializeArrayFireToHost(data, narrow, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                       std::string(operation), "arrayfire_column_major");
+            sums[0] = narrow[0];
+            sums[1] = narrow[1];
+        }
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("PreferenceMarginAccumulator::Read", e));
+    }
+    out.margin_sum += sums[0];
+    out.preferred += static_cast<uint64_t>(sums[1] + 0.5);
+    return out;
+}
+
 std::string PreferenceRunRefusal(const TrainingConfiguration& config, bool sequence_run) {
     if (!sequence_run || !config.sequence_batch.enabled || !config.sequence_batch.create_causal_lm_targets)
         return "Preference Loss (DPO) trains a language model on token windows: feed it a Tokenizer in causal "
@@ -148,16 +193,13 @@ std::string PreferenceReferenceCheckpoint(const TrainingConfiguration& config) {
     return value.substr(first, last - first + 1);
 }
 
-std::unique_ptr<IExecutableModel> BuildPreferenceReference(const TrainingConfiguration& config,
-                                                           IExecutableModel& policy,
-                                                           bool policy_started_from_weights,
-                                                           const std::string& tokenizer_sha256, std::string& error) {
-    const std::string folder = PreferenceReferenceCheckpoint(config);
-    if (folder.empty() && !policy_started_from_weights) {
-        error = "Preference tuning needs a reference model: set the loss's Reference checkpoint or the Data "
-                "Loader's Initialize from checkpoint";
-        return nullptr;
-    }
+namespace {
+
+// The reference model built as the policy was: `folder` loaded into it, else
+// (empty) a copy of the policy's parameters.
+std::unique_ptr<IExecutableModel> BuildReferenceFrom(const std::string& folder, const TrainingConfiguration& config,
+                                                     IExecutableModel& policy, const std::string& tokenizer_sha256,
+                                                     std::string& error) {
     BuiltExecutableModel built = BuildExecutableFromConfig(config);
     if (!built.ok()) {
         error = "the reference model could not be built: " +
@@ -179,6 +221,41 @@ std::unique_ptr<IExecutableModel> BuildPreferenceReference(const TrainingConfigu
     reference->SetTokenPadId(policy.TokenPadId());
     reference->SetTraining(false);
     return reference;
+}
+
+constexpr const char* kNoReference =
+    "Preference tuning needs a reference model: set the loss's Reference checkpoint or the Data Loader's "
+    "Initialize from checkpoint";
+
+}  // namespace
+
+std::unique_ptr<IExecutableModel> BuildPreferenceReference(const TrainingConfiguration& config,
+                                                           IExecutableModel& policy,
+                                                           bool policy_started_from_weights,
+                                                           const std::string& tokenizer_sha256, std::string& error) {
+    const std::string folder = PreferenceReferenceCheckpoint(config);
+    if (folder.empty() && !policy_started_from_weights) {
+        error = kNoReference;
+        return nullptr;
+    }
+    return BuildReferenceFrom(folder, config, policy, tokenizer_sha256, error);
+}
+
+std::unique_ptr<IExecutableModel> BuildPreferenceTestReference(const TrainingConfiguration& config,
+                                                               IExecutableModel& policy,
+                                                               const std::string& tokenizer_sha256,
+                                                               std::string& error) {
+    std::string folder = PreferenceReferenceCheckpoint(config);
+    if (folder.empty()) {
+        TrainingConfiguration start = config;
+        start.loss_params["reference_checkpoint"] = config.initialize_from_checkpoint;
+        folder = PreferenceReferenceCheckpoint(start);
+    }
+    if (folder.empty()) {
+        error = kNoReference;
+        return nullptr;
+    }
+    return BuildReferenceFrom(folder, config, policy, tokenizer_sha256, error);
 }
 
 }  // namespace cyxwiz

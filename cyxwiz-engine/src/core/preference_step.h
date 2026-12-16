@@ -15,14 +15,18 @@
 #include "dataset_batcher.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
+#include "metric_totals.h"
 
 #include <cyxwiz/tensor.h>
+
+#include <arrayfire.h>
 
 #include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace cyxwiz {
 
@@ -54,6 +58,23 @@ struct PreferenceMarginSummary {
 };
 PreferenceMarginSummary SummarizePreferenceMargins(const Tensor& margins);
 
+// One pass's margins (the epoch's mean margin and reward accuracy): their sum
+// and the pairs above 0 summed on the device, read with the pass's other sums.
+class PreferenceMarginAccumulator {
+public:
+    void Add(const Tensor& margins);
+    // Continues a pass from saved totals (a run resumed inside an epoch).
+    void Restore(const PreferenceMarginTotals& totals) { base_ = totals; }
+    // The totals so far: one small device read, named `operation` in the trace.
+    PreferenceMarginTotals Read(std::string_view operation);
+
+private:
+    af::array sums_;  // [margin sum, pairs above 0]
+    bool has_sums_ = false;
+    uint64_t pairs_ = 0;
+    PreferenceMarginTotals base_;
+};
+
 // A copy of every tensor that shares no storage with the source (a later
 // backward or optimizer step cannot change it).
 std::map<std::string, Tensor> DeepCopyTensors(const std::map<std::string, Tensor>& tensors);
@@ -79,5 +100,14 @@ std::unique_ptr<IExecutableModel> BuildPreferenceReference(const TrainingConfigu
                                                            IExecutableModel& policy,
                                                            bool policy_started_from_weights,
                                                            const std::string& tokenizer_sha256, std::string& error);
+
+// The reference for testing a trained model (Run Test): the loss's Reference
+// checkpoint, else the Data Loader's Initialize from checkpoint (the weights
+// the run started from). A copy of the tested model would make every margin
+// 0, so with neither set it refuses as a run does.
+std::unique_ptr<IExecutableModel> BuildPreferenceTestReference(const TrainingConfiguration& config,
+                                                               IExecutableModel& policy,
+                                                               const std::string& tokenizer_sha256,
+                                                               std::string& error);
 
 }  // namespace cyxwiz
