@@ -9,6 +9,7 @@ static void Require(bool value,const char* expression) { ++checks; if(!value) th
 #include "core/node_executors/text_tokenizer_operator.h"
 #include "core/gcc_diagnostics.h"
 #include "core/sequence_arrow_batcher.h"
+#include "core/sequence_token_window_input.h"
 #include "core/arrow_dataset.h"
 #include "core/split_partitioning.h"
 #include <arrow/api.h>
@@ -348,6 +349,15 @@ static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table
 }
 
 void CheckWindowsOnDisk() {
+    // A failed first Parquet row-group read returns a null table during batcher setup.
+    std::vector<SequenceSample> samples;
+    Vocabulary vocabulary;
+    int context=0;
+    std::string read_error;
+    REQUIRE_FALSE(ReadTokenWindowSamples(nullptr,0,0,samples,vocabulary,context,read_error));
+    REQUIRE(read_error.find("could not read")!=std::string::npos);
+    REQUIRE(samples.empty());
+
     auto all = Windows();
     auto path = std::filesystem::temp_directory_path() / "cyxwiz_windows_on_disk.parquet";
     {
@@ -519,6 +529,22 @@ void CheckPreferenceWindows() {
     REQUIRE(table->num_rows()==2);
     REQUIRE(table->GetColumnByName("rejected")==nullptr);
     REQUIRE(*table->schema()->metadata()->Get("cyxwiz.token_windows.supervision")=="preference_pairs");
+    // At context 256 this budget covers two single responses but not two pairs.
+    {
+        auto limited=p;
+        limited["max_length"]="256";
+        PipelineOperatorExecutionContext context;
+        context.memory.policy.hard_limit_bytes=20000;
+        TextTokenizerOperator pair_op;
+        REQUIRE(pair_op.Configure(limited,error));
+        pair_op.SetExecutionContext(context);
+        REQUIRE(pair_op.Apply(input).status().IsCapacityError());
+        limited.erase("rejected_text_col");
+        TextTokenizerOperator single_op;
+        REQUIRE(single_op.Configure(limited,error));
+        single_op.SetExecutionContext(context);
+        REQUIRE(single_op.Apply(input->RemoveColumn(4).ValueOrDie()).ok());
+    }
     auto chosen=std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("token_ids")->chunk(0));
     REQUIRE(chosen->value_length(0)==5); REQUIRE(chosen->value_length(1)==2);
     auto rejected=std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("rejected_token_ids")->chunk(0));
@@ -561,6 +587,26 @@ void CheckPreferenceWindows() {
     // Reader: the rejected columns and the metadata must agree.
     auto no_rejected=table->RemoveColumn(table->schema()->GetFieldIndex("rejected_token_ids")).ValueOrDie();
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(no_rejected,"no_rejected"),cfg,2).success());
+    // A projection can leave only part of the rejected half under response-only metadata.
+    auto response_metadata=table->schema()->metadata()->Copy();
+    REQUIRE(response_metadata->Set("cyxwiz.token_windows.supervision","response_only").ok());
+    auto response_only=table->ReplaceSchemaMetadata(response_metadata);
+    const char* rejected_fields[]={"rejected_token_ids","__rejected_target_mask","__rejected_valid_targets"};
+    for(const auto* field:rejected_fields)
+        response_only=response_only->RemoveColumn(response_only->schema()->GetFieldIndex(field)).ValueOrDie();
+    auto ordinary=BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(response_only,"ordinary"),cfg,2);
+    REQUIRE(ordinary.success());
+    REQUIRE_FALSE(ordinary.batcher->GetNextBatch().HasPair());
+    for(const auto* field:rejected_fields) {
+        auto partial=response_only;
+        for(int copies=1;copies<=2;++copies) {
+            partial=partial->AddColumn(partial->num_columns(),table->schema()->GetFieldByName(field),
+                                       table->GetColumnByName(field)).ValueOrDie();
+            auto invalid=BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(partial,"partial"),cfg,2);
+            REQUIRE_FALSE(invalid.success());
+            REQUIRE(invalid.error_message.find(field)!=std::string::npos);
+        }
+    }
     // Misuse: rejected without a response column, the same column twice, an empty rejected answer.
     auto bad=p; bad.erase("target_text_col"); TextTokenizerOperator alone; REQUIRE_FALSE(alone.Configure(bad,error));
     bad=p; bad["rejected_text_col"]="chosen"; TextTokenizerOperator same; REQUIRE_FALSE(same.Configure(bad,error));
