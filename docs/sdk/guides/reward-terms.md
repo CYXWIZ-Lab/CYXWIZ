@@ -97,7 +97,11 @@ Two rules keep a run repeatable: the same seed must give the same run.
 - **No memory of earlier steps.** Do not keep the step or anything from it.
 
 The Engine asks the first step of a run twice and stops when the two answers
-differ.
+differ. Each weighted reward and the final sum for each environment copy
+must fit in a finite Float32 value. The Engine checks the sum after adding
+all terms, so positive and negative contributions can offset one another.
+If the sum is out of range, the error names the copy. Reduce the reward
+scale or the weights before restarting.
 
 ## 3. Try it without an environment
 

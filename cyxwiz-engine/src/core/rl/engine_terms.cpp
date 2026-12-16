@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <limits>
 
 namespace cyxwiz::rl {
 
@@ -449,10 +450,8 @@ std::unique_ptr<EngineTermRun> EngineTermRun::Create(std::vector<EngineTerm> ter
     for (const int g : kGroups) {
         Group& group = run->Of(g);
         group.answers.resize(n * static_cast<size_t>(group.width));
-        group.again.resize(group.answers.size());
     }
     run->endings_before_ = static_cast<int>(described.endings.size() - run->ending_.terms.size());
-    run->observing_.ask_twice = 2;  // at a reset the actions are zeros: not yet what a step asks
     EngineTermStep& shown = run->shown_;
     shown.copies = copies;
     shown.seconds = run->seconds_;
@@ -481,7 +480,7 @@ bool EngineTermRun::AskOnce(int group, std::vector<float>& answers, std::string&
     for (const auto& term : Of(group).terms) {
         const auto size = static_cast<size_t>(term.kind.size);
         for (size_t i = 0; i < n * size; ++i) {
-            const bool number = std::isfinite(static_cast<float>(term.weight * static_cast<double>(answer[i])));
+            const bool number = std::abs(term.weight * static_cast<double>(answer[i])) <= std::numeric_limits<float>::max();
             // A number that is neither would end episodes the code did not mean to end
             if (number && (group != kEnds || answer[i] == 0.0f || answer[i] == 1.0f)) continue;
             error = TermFailedWords(term) + "it gave " +
@@ -499,16 +498,19 @@ bool EngineTermRun::AskOnce(int group, std::vector<float>& answers, std::string&
     return true;
 }
 
-bool EngineTermRun::Ask(int group, std::string& error, double* seconds) {
+bool EngineTermRun::Ask(int group, std::string& error, double* seconds, bool reset) {
     Group& asked = Of(group);
     if (asked.terms.empty()) return true;
     const auto started = Clock::now();
     if (!AskOnce(group, asked.answers, error)) return false;
     if (seconds) *seconds += Seconds(Clock::now() - started);
-    if (asked.ask_twice == 0) return true;
-    if (!AskOnce(group, asked.again, error)) return false;
+    bool& check = reset ? check_first_reset_ : asked.check_first_step;
+    if (!check) return true;
+    // Only the startup comparison needs a second copy of the answers.
+    std::vector<float> again(asked.answers.size());
+    if (!AskOnce(group, again, error)) return false;
     const float* first = asked.answers.data();
-    const float* second = asked.again.data();
+    const float* second = again.data();
     for (const auto& term : asked.terms) {
         const size_t numbers = static_cast<size_t>(copies_) * static_cast<size_t>(term.kind.size);
         if (!std::equal(first, first + numbers, second)) {
@@ -519,7 +521,7 @@ bool EngineTermRun::Ask(int group, std::string& error, double* seconds) {
         first += numbers;
         second += numbers;
     }
-    --asked.ask_twice;
+    check = false;
     return true;
 }
 
@@ -594,7 +596,7 @@ bool EngineTermRun::RunReset(float* observations, const Reset& reset, const Read
     std::fill(truncated_.begin(), truncated_.end(), 0.0f);
     std::fill(actions_.begin(), actions_.end(), 0.0f);
     shown_.actions = actions_.data();
-    if (!Ask(kObservations, error)) return false;
+    if (!Ask(kObservations, error, nullptr, /*reset=*/true)) return false;
     const size_t wide = obs + static_cast<size_t>(observing_.width);
     for (size_t c = 0; c < n; ++c) WriteObservation(plugin_observations_.data() + c * obs, c, observations + c * wide);
     return true;
@@ -673,6 +675,10 @@ bool EngineTermRun::RunStep(const float* actions, const plugin::PluginEnvironmen
                 const double part = rewarding_.terms[t].weight * static_cast<double>(rewarding_.answers[t * n + c]);
                 reward += part;
                 if (column) *column++ = static_cast<float>(part);
+            }
+            if (!std::isfinite(reward) || std::abs(reward) > std::numeric_limits<float>::max()) {
+                error = "Total reward for copy " + std::to_string(c) + " is outside the finite Float32 range.";
+                return false;
             }
             out.rewards[c] = static_cast<float>(reward);
         }

@@ -732,6 +732,36 @@ std::string StepError(const Answer& answer, const std::string& terms) {
     return error;
 }
 
+void CheckRewardRange() {
+    Install({Kind(kUpright, "Upright")});
+    const rl::TaskValues angle = {{"angle", TaskValue::Text("pole.angle")}};
+    const auto terms = Terms({Term(kUpright, "one", angle), Term(kUpright, "two", angle),
+                              Term(kUpright, "three", angle)});
+    for (bool columns : {false, true}) {
+        for (float sign : {-1.0f, 1.0f}) {
+            for (bool cancel : {false, true}) {
+                g_answer = [=](const EngineTerm& term, const EngineTermStep& step, float* out, std::string&) {
+                    std::fill_n(out, step.copies, 0.0f);
+                    out[2] = sign * 2e38f;
+                    if (term.name == "three") out[2] = cancel ? -out[2] : 0.0f;
+                    return true;
+                };
+                std::string error;
+                auto batch = plugin::PluginEnvironmentRegistry::Instance().Create(
+                    kCartPole, {{rl::kEngineTermsSetting, terms}}, kCopies, error);
+                std::vector<Rows> rows;
+                const bool ok = batch && MakeSteps(*batch, 1, columns, rows, error);
+                if (cancel)
+                    Check(ok && rows.front().rewards[2] == sign * 2e38f,
+                          "a representable final reward survives a large partial sum: " + error);
+                else
+                    Check(!ok && Has(error, "Total reward for copy 2") && Has(error, "Float32"),
+                          "overflow of a sum of finite terms stops training: " + error);
+            }
+        }
+    }
+}
+
 void CheckRefusals() {
     Install({Kind(kUpright, "Upright")});
     const std::string good = Terms({Term(kUpright, "upright", {{"angle", TaskValue::Text("pole.angle")}})});
@@ -797,6 +827,22 @@ void CheckRefusals() {
         seen);
     Check(Has(error, "Observation 'lean' failed: it gave two answers for the same step") && asks == 4,
           "two answers to a step stop the run, also when a reset's were the same: " + error);
+    // The first reset takes two answers, a second reset one. Vary only the
+    // second answer to the first step, which still needs its own check.
+    asks = 0;
+    g_answer = [&asks](const EngineTerm&, const EngineTermStep& step, float* out, std::string&) {
+        ++asks;
+        std::fill_n(out, step.copies * 2, asks <= 4 ? 0.0f : 1.0f);
+        return true;
+    };
+    error.clear();
+    auto repeated = plugin::PluginEnvironmentRegistry::Instance().Create(
+        kCartPole, {{rl::kEngineTermsSetting, seen}}, kCopies, error);
+    std::vector<Rows> rows;
+    const bool reset = repeated && MakeSteps(*repeated, 0, false, rows, error);
+    Check(reset && !MakeSteps(*repeated, 1, false, rows, error) && asks == 5 &&
+              Has(error, "Observation 'lean' failed: it gave two answers for the same step"),
+          "a second reset preserves the first step comparison: " + error);
     error = "Observation 'lean' failed: it gave inf for copy 3 (Lean.observe in terms.cyxnode/node.py).";
     const auto failed = rl::FindFailedTerm("SAC training failed: " + error);
     Check(failed.group == 0 && failed.name == "lean", "the dashboard finds the term in the message");
@@ -861,6 +907,7 @@ int main() {
     CheckEndsAndBounds();
     CheckEndings();
     CheckShown();
+    CheckRewardRange();
     CheckRefusals();
     CheckStamp();
     if (failures) {
