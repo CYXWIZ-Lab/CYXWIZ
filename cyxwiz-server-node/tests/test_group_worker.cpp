@@ -184,6 +184,13 @@ public:
         std::lock_guard<std::mutex> lock(mutex);
         wire::RoundPiece first;
         auto* header = first.mutable_header();
+        if (away_worker == request->worker_id()) {
+            header->set_removed(true);
+            header->set_removal(wire::GROUP_REFUSAL_STALE);
+            header->set_removal_text("missed 2 rounds in a row");
+            writer->Write(first);
+            return grpc::Status::OK;
+        }
         if (remove_worker == request->worker_id()) {
             header->set_removed(true);
             header->set_removal(wire::GROUP_REFUSAL_SPEED);
@@ -278,6 +285,7 @@ public:
     std::vector<ReceivedUpdate> updates;
     std::vector<wire::LeaveRequest> leaves;
     std::string remove_worker;
+    std::string away_worker;  // told the group went on without it
     std::string cloud_gateway;  // when set, rounds 2 on lease the second part from CyxCloud
     std::string cloud_sha256;
     std::atomic<bool> hold_next_round{false};
@@ -478,6 +486,17 @@ TEST_CASE("A group worker joins, trains its rounds and leaves when the job ends"
         worker.Stop();
         CHECK(worker.Status().state == cyxwiz::servernode::GroupWorkerState::Finished);
         CHECK(worker.Status().text == "Stopped on this node");
+    }
+
+    SECTION("a worker the group went on without joins again and trains") {
+        coordinator.away_worker = "worker-1";
+        cyxwiz::servernode::GroupWorker worker(Options(port, "the-ticket-of-this-node"));
+        worker.Run();
+        const auto status = worker.Status();
+        INFO(status.text);
+        CHECK(status.state == cyxwiz::servernode::GroupWorkerState::Finished);
+        CHECK(coordinator.joins == 2);
+        CHECK(status.rounds_joined == 3);
     }
 
     SECTION("Stop ends a worker that waits for a round the coordinator has not opened") {

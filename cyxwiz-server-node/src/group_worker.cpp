@@ -129,6 +129,9 @@ public:
     explicit Session(GroupWorker& worker) : worker_(worker) {
         grpc::ChannelArguments arguments;
         arguments.SetInt(GRPC_ARG_KEEPALIVE_TIME_MS, 30'000);
+        // gRPC waits up to two minutes between attempts by default: too long for
+        // a node whose line is back while the group trains without it.
+        arguments.SetInt(GRPC_ARG_MAX_RECONNECT_BACKOFF_MS, 10'000);
         stub_ = pb::TrainingGroupService::NewStub(protocol::CreateServerChannel(worker.options_.coordinator_address, arguments));
     }
 
@@ -224,10 +227,16 @@ public:
         RoundBudget budget;
         budget.max_steps = std::max<uint32_t>(1, settings_.warm_up_steps());
         RoundOutcome outcome;
-        SelectDevice();
-        if (!session_->TrainRound({0, 0, 0}, theta, data, budget, StopCallbacks(), outcome, failure)) {
-            session_.reset();
-            return Fail(ReasonOf(failure.kind), failure.text);
+        // Twice, and only the second is timed: in the first a GPU compiles its
+        // programs, for seconds when its driver keeps no compiled copies, and
+        // the group would take that for a slow node.
+        for (int pass = 0; pass < 2; ++pass) {
+            outcome = {};
+            SelectDevice();
+            if (!session_->TrainRound({0, 0, 0}, theta, data, budget, StopCallbacks(), outcome, failure)) {
+                session_.reset();
+                return Fail(ReasonOf(failure.kind), failure.text);
+            }
         }
         warm_up_steps_ = outcome.steps;
         warm_up_samples_ = outcome.samples;
@@ -421,6 +430,11 @@ public:
             }
             if (const Step step = FromStatus(reader->Finish(), "wait for the round"); step != Step::Ok) return step;
             if (!got_header) return Step::Retry;
+        }
+        if (header.removed() && header.removal() == pb::GROUP_REFUSAL_STALE) {
+            // Out only because it was away (a lost line, a PC that slept).
+            spdlog::warn("Group worker: the group went on without this node ({}); joining again", header.removal_text());
+            return Step::Rejoin;
         }
         if (header.removed()) {
             worker_.Set(GroupWorkerState::Removed, header.removal_text());
