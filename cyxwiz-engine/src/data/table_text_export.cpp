@@ -3,10 +3,32 @@
 #include <nlohmann/json.hpp>
 
 #include <charconv>
+#include <unordered_map>
 
 namespace cyxwiz {
 
 namespace {
+std::vector<std::string> JsonKeys(const std::vector<std::string>& names) {
+    // Reserve the first occurrence of every literal name before assigning
+    // generated keys, including names such as "column 1" and "price (2)".
+    std::vector<std::string> keys(names.size());
+    std::unordered_map<std::string, size_t> next_suffix;
+    next_suffix.reserve(names.size());
+    for (size_t c = 0; c < names.size(); ++c) {
+        if (!names[c].empty() && next_suffix.try_emplace(names[c], 2).second) keys[c] = names[c];
+    }
+    for (size_t c = 0; c < names.size(); ++c) {
+        if (!keys[c].empty()) continue;
+        const std::string base = names[c].empty() ? "column " + std::to_string(c + 1) : names[c];
+        std::string key = base;
+        while (!next_suffix.try_emplace(key, 2).second) {
+            key = base + " (" + std::to_string(next_suffix.at(base)++) + ")";
+        }
+        keys[c] = std::move(key);
+    }
+    return keys;
+}
+
 std::string Exact(const DataTable::CellValue& v) {
     if (const auto* s = std::get_if<std::string>(&v)) return *s;
     if (const auto* n = std::get_if<int64_t>(&v)) return std::to_string(*n);
@@ -33,11 +55,12 @@ std::string TableText(const DataTable& table, const std::vector<size_t>& rows, T
     const auto& names = table.GetHeaders();
     const size_t cols = table.GetColumnCount();
     if (format == TableTextFormat::Json) {
+        const auto keys = JsonKeys(names);
         nlohmann::json out = nlohmann::json::array();
         for (size_t r : rows) {
             nlohmann::json row = nlohmann::json::object();
             for (size_t c = 0; c < cols; ++c) {
-                const std::string key = c < names.size() && !names[c].empty() ? names[c] : "column " + std::to_string(c + 1);
+                const auto& key = keys[c];
                 const auto v = table.GetCell(r, c);
                 if (const auto* s = std::get_if<std::string>(&v)) row[key] = *s;
                 else if (const auto* n = std::get_if<int64_t>(&v)) row[key] = *n;
