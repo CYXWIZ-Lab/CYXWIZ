@@ -591,6 +591,10 @@ int main() {
     const std::vector<std::string> labels = {"L1 Loss \xC2\xB7 audio", "MSE \xC2\xB7 durations"};
     const auto lines = td::LossLines(labels);
     Check(lines.size() == 6, "two losses: the total and each loss, training and validation");
+    const auto alike = td::LossLines({"Head 1", "head-1"});
+    Check(alike.size() == 6 && alike[2].csv == "head_1_train_loss" && alike[4].csv == "head_1_2_train_loss" &&
+              alike[5].csv == "head_1_2_val_loss",
+          "two labels of one word keep their own CSV columns");
     if (lines.size() == 6) {
         Check(lines[0].name == "Total, training" && lines[0].colour == 4 && !lines[0].dashed &&
                   lines[1].name == "Total, validation" && lines[1].colour == 4 && lines[1].dashed && lines[1].markers,

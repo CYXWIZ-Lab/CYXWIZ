@@ -1736,18 +1736,14 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
         // epochs are set once and the user may pan (as before the port).
         o.x_range = {true, min_epoch, max_epoch, !follow_current_epoch_};
         // Every line shown (each loss of several may lie above the total).
-        std::vector<const MetricSeries*> shown = {&d.train_loss.line, &d.val_loss.line};
+        std::vector<const MetricSeries*> shown;
+        if (total_shown_) shown = {&d.train_loss.line, &d.val_loss.line};
         for (size_t i = 0; i < loss_parts_.size() && i < d.part_train.size() && i < d.part_val.size(); ++i) {
             if (!loss_parts_[i].shown) continue;
             shown.push_back(&d.part_train[i].line);
             shown.push_back(&d.part_val[i].line);
         }
-        ValueRange range = CalculateVisibleRange(d.train_loss.line, d.val_loss.line, min_epoch, max_epoch);
-        for (size_t s = 2; s < shown.size(); ++s) {
-            const ValueRange more = CalculateVisibleRange(*shown[s], *shown[s], min_epoch, max_epoch);
-            range.min = std::min(range.min, more.min);
-            range.max = std::max(range.max, more.max);
-        }
+        const ValueRange range = CalculateVisibleRange(shown, min_epoch, max_epoch);
         if (log_loss_scale_) {
             double min_positive = std::numeric_limits<double>::max();
             for (const MetricSeries* series : shown) {
@@ -1768,7 +1764,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     } else if (chart == 1 && auto_scale_ && follow_current_epoch_ && !d.train_accuracy.line.epochs.empty()) {
         const auto [min_epoch, max_epoch] = CalculateEpochWindow(d.train_accuracy.line);
         o.x_range = {true, min_epoch, max_epoch};
-        const ValueRange range = CalculateVisibleRange(d.train_accuracy.line, d.val_accuracy.line, min_epoch, max_epoch);
+        const ValueRange range = CalculateVisibleRange({&d.train_accuracy.line, &d.val_accuracy.line}, min_epoch, max_epoch);
         double padding = (range.max - range.min) * 0.1;
         if (padding < 1.0) padding = 5.0;
         o.y_range = {true, std::max(0.0, range.min - padding), std::min(100.0, range.max + padding)};
@@ -1780,7 +1776,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
         // set once: 0..2 while epoch 1 ran, for the rest of the run).
         const double max_epoch = CalculateEpochWindow(d.train_accuracy.line).second;
         o.x_range = {true, 0.0, max_epoch, true};
-        const ValueRange range = CalculateVisibleRange(d.train_accuracy.line, d.val_accuracy.line, 0.0, max_epoch);
+        const ValueRange range = CalculateVisibleRange({&d.train_accuracy.line, &d.val_accuracy.line}, 0.0, max_epoch);
         double padding = (range.max - range.min) * 0.1;
         if (padding < 1.0) padding = 5.0;
         o.y_range = {true, std::max(0.0, range.min - padding), std::min(100.0, range.max + padding)};
@@ -3045,8 +3041,7 @@ std::pair<double, double> TrainingPlotPanel::CalculateEpochWindow(const MetricSe
 }
 
 TrainingPlotPanel::ValueRange TrainingPlotPanel::CalculateVisibleRange(
-    const MetricSeries& primary,
-    const MetricSeries& secondary,
+    const std::vector<const MetricSeries*>& series,
     double min_epoch,
     double max_epoch) const
 {
@@ -3054,25 +3049,25 @@ TrainingPlotPanel::ValueRange TrainingPlotPanel::CalculateVisibleRange(
     range.min = std::numeric_limits<double>::max();
     range.max = std::numeric_limits<double>::lowest();
 
-    auto add_series = [&](const MetricSeries& series) {
-        const size_t count = std::min(series.epochs.size(), series.values.size());
+    auto add_series = [&](const MetricSeries& one) {
+        const size_t count = std::min(one.epochs.size(), one.values.size());
         for (size_t i = 0; i < count; ++i) {
-            const double epoch = series.epochs[i];
+            const double epoch = one.epochs[i];
             if (epoch < min_epoch || epoch > max_epoch) {
                 continue;
             }
-            range.min = std::min(range.min, series.values[i]);
-            range.max = std::max(range.max, series.values[i]);
+            range.min = std::min(range.min, one.values[i]);
+            range.max = std::max(range.max, one.values[i]);
             range.has_values = true;
         }
     };
 
-    add_series(primary);
-    add_series(secondary);
+    for (const MetricSeries* one : series) add_series(*one);
 
     if (!range.has_values) {
-        range.min = primary.values.empty() ? 0.0 : CalculateMin(primary.values);
-        range.max = primary.values.empty() ? 1.0 : CalculateMax(primary.values);
+        const bool none = series.empty() || series.front()->values.empty();
+        range.min = none ? 0.0 : CalculateMin(series.front()->values);
+        range.max = none ? 1.0 : CalculateMax(series.front()->values);
         range.has_values = true;
     }
 

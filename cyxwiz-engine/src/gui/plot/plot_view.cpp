@@ -176,28 +176,50 @@ std::string YLabel(const Prepared& p) {
 // only); points a log axis cannot place are skipped.
 void DrawDashes(const std::vector<double>& x, const std::vector<double>& y, const ImVec4& colour, float thickness,
                 bool log_y) {
-    constexpr float kDash = 6.0f, kGap = 4.0f;
+    constexpr double kDash = 6.0, kGap = 4.0;
     ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const ImVec2 origin = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const double low[2] = {origin.x - thickness, origin.y - thickness};
+    const double high[2] = {origin.x + size.x + thickness, origin.y + size.y + thickness};
     const ImU32 c = ImGui::GetColorU32(colour);
     const auto placed = [log_y](double vx, double vy) { return std::isfinite(vx) && std::isfinite(vy) && (!log_y || vy > 0.0); };
     ImPlot::PushPlotClipRect();
-    float phase = 0.0f;  // distance into the dash pattern
+    double phase = 0.0;  // distance into the dash pattern
     const size_t n = std::min(x.size(), y.size());
     for (size_t i = 1; i < n; ++i) {
         if (!placed(x[i - 1], y[i - 1]) || !placed(x[i], y[i])) continue;
         const ImVec2 a = ImPlot::PlotToPixels(x[i - 1], y[i - 1]);
         const ImVec2 b = ImPlot::PlotToPixels(x[i], y[i]);
-        const float dx = b.x - a.x, dy = b.y - a.y;
-        const float length = std::sqrt(dx * dx + dy * dy);
-        if (length <= 0.0f) continue;
-        for (float at = 0.0f; at < length;) {
-            const float in_pattern = std::fmod(phase + at, kDash + kGap);
-            const float left = in_pattern < kDash ? kDash - in_pattern : kDash + kGap - in_pattern;
-            const float end = std::min(length, at + left);
-            if (in_pattern < kDash)
-                dl->AddLine(ImVec2(a.x + dx * at / length, a.y + dy * at / length),
-                            ImVec2(a.x + dx * end / length, a.y + dy * end / length), c, thickness);
-            at = end;
+        const double start[2] = {a.x, a.y};
+        const double delta[2] = {static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y};
+        const double length = std::hypot(delta[0], delta[1]);
+        if (!(length > 0.0) || !std::isfinite(length)) continue;
+        // Only the part inside the plot: zoomed in, a segment is millions of
+        // pixels long.
+        double from = 0.0, to = 1.0;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (delta[axis] == 0.0) {
+                if (start[axis] < low[axis] || start[axis] > high[axis]) to = -1.0;
+                continue;
+            }
+            const double first = (low[axis] - start[axis]) / delta[axis], second = (high[axis] - start[axis]) / delta[axis];
+            from = std::max(from, std::min(first, second));
+            to = std::min(to, std::max(first, second));
+        }
+        if (from < to) {
+            const double ux = delta[0] / length, uy = delta[1] / length;
+            const double x0 = start[0] + delta[0] * from, y0 = start[1] + delta[1] * from;
+            const double visible = (to - from) * length;
+            double in_pattern = std::fmod(phase + from * length, kDash + kGap);
+            for (double at = 0.0; at < visible;) {
+                const bool dash = in_pattern < kDash;
+                const double end = std::min(visible, at + (dash ? kDash : kDash + kGap) - in_pattern);
+                if (dash)
+                    dl->AddLine(ImVec2(static_cast<float>(x0 + ux * at), static_cast<float>(y0 + uy * at)),
+                                ImVec2(static_cast<float>(x0 + ux * end), static_cast<float>(y0 + uy * end)), c, thickness);
+                at = end;
+                in_pattern = dash ? kDash : 0.0;
+            }
         }
         phase = std::fmod(phase + length, kDash + kGap);
     }
@@ -1033,11 +1055,14 @@ void PlotView::DrawPlot(ImVec2 size) {
                     const ImVec4 line = smoothed ? ui::WithAlpha(c, 0.55f) : c;
                     ImPlot::SetNextLineStyle(line, smoothed ? 1.2f : 1.8f);
                     ImPlot::PlotDummy(label);
-                    ImPlot::SetNextLineStyle(ImVec4(0.0f, 0.0f, 0.0f, 0.0f), 1.8f);
-                    if (s.markers) ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, c, 0.0f);
-                    ImPlot::PlotLine((legend_label + "##dashed").c_str(), s.x.data(), s.y.data(), n(s.x),
-                                     ImPlotItemFlags_NoLegend);
-                    DrawDashes(s.x, s.y, line, smoothed ? 1.2f : 1.8f, log_y_);
+                    // Hidden by a click on its legend entry: no dashes either.
+                    if (const ImPlotItem* entry = ImPlot::GetItem(label); !entry || entry->Show) {
+                        ImPlot::SetNextLineStyle(ImVec4(0.0f, 0.0f, 0.0f, 0.0f), 1.8f);
+                        if (s.markers) ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, c, 0.0f);
+                        ImPlot::PlotLine((legend_label + "##dashed").c_str(), s.x.data(), s.y.data(), n(s.x),
+                                         ImPlotItemFlags_NoLegend);
+                        DrawDashes(s.x, s.y, line, smoothed ? 1.2f : 1.8f, log_y_);
+                    }
                 } else {
                     if (s.markers) ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, c, 0.0f);
                     ImPlot::PlotLine(label, s.x.data(), s.y.data(), n(s.x));

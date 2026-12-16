@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 namespace cyxwiz::training_dashboard {
 
@@ -195,11 +196,16 @@ std::vector<LossLine> LossLines(const std::vector<std::string>& labels) {
                 {-1, true, "Validation Loss", "Val loss", "ValLoss", 1, false, true}};
     std::vector<LossLine> lines = {{-1, false, "Total, training", "Total train", "TrainLoss", kTotalLossColour, false, false},
                                    {-1, true, "Total, validation", "Total val", "ValLoss", kTotalLossColour, true, true}};
+    std::set<std::string> words;
     for (size_t i = 0; i < labels.size(); ++i) {
         const int loss = static_cast<int>(i);
-        lines.push_back({loss, false, labels[i] + ", training", labels[i] + " train", FileSafe(labels[i]) + "_train_loss",
+        // Two labels may give one word ("Head 1", "head-1"): the CSV's
+        // columns stay apart.
+        std::string word = FileSafe(labels[i]);
+        for (int n = 2; !words.insert(word).second; ++n) word = FileSafe(labels[i]) + "_" + std::to_string(n);
+        lines.push_back({loss, false, labels[i] + ", training", labels[i] + " train", word + "_train_loss",
                          LossColour(i), false, false});
-        lines.push_back({loss, true, labels[i] + ", validation", labels[i] + " val", FileSafe(labels[i]) + "_val_loss",
+        lines.push_back({loss, true, labels[i] + ", validation", labels[i] + " val", word + "_val_loss",
                          LossColour(i), true, true});
     }
     return lines;

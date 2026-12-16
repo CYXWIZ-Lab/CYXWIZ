@@ -567,10 +567,12 @@ private:
     void ClearLocked();
     std::string MetricsCsvLocked() const;
     std::pair<double, double> CalculateEpochWindow(const MetricSeries& series) const;
-    ValueRange CalculateVisibleRange(const MetricSeries& primary,
-                                     const MetricSeries& secondary,
-                                     double min_epoch,
-                                     double max_epoch) const;
+    // Of the points of `series` in the window, together; the first one's whole
+    // range when the window holds none of them.
+    ValueRange CalculateVisibleRange(
+        const std::vector<const MetricSeries*>& series,
+        double min_epoch,
+        double max_epoch) const;
     void TrimDataIfNeeded(MetricSeries& series);
     void RecordPanelEvent(const std::string& action,
                           const std::string& detail = "") const;
