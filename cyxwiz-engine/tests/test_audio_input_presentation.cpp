@@ -819,6 +819,7 @@ void TestPairedPinRows() {
     compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
     compiled.input_shape = {20, 40};
     compiled.data_source_node_id = 1;
+    compiled.field_node_id = 1;
     const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
         cyxwiz::CompiledFieldPin field;
         field.name = name;

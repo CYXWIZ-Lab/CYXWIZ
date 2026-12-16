@@ -865,6 +865,7 @@ cyxwiz::TrainingConfiguration PairedConfig(gui::NodeType loss) {
     plan.heads = {{4, 41, 42, 43}};
     plan.optimizer_node_id = 5;
     plan.field_pins = config.fields;
+    plan.field_node_id = 1;
     return config;
 }
 
@@ -967,6 +968,107 @@ void CheckEachPinGetsItsPart() {
     Check(refused == "this model takes one input; the batch has named parts",
           "the default named forward refuses in its words (" + refused + ")");
     std::cout << "  each named part reaches its own pin\n";
+}
+
+// The parts on a Data Loader's pins (7: text 72, speaker 73, audio 74,
+// durations 75), after a Data Split (8) from the Data Input (1, Dataset pin
+// 11), as a paired speech set gives them (TOFIX251 251.13b): text -> Tensor
+// Abs (2), audio -> Tensor Pow (3), of another width, joined by Concatenate
+// (6) -> MSE; the speaker is the loss's targets.
+cyxwiz::TrainingConfiguration LoaderPinConfig() {
+    cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+    config.fields = {FieldPin("text", 72, cyxwiz::FieldRole::Input, false, cyxwiz::DataType::Float32),
+                     FieldPin("speaker", 73, cyxwiz::FieldRole::Target, false, cyxwiz::DataType::Int64),
+                     FieldPin("audio", 74, cyxwiz::FieldRole::Input, false, cyxwiz::DataType::Float32),
+                     FieldPin("durations", 75, cyxwiz::FieldRole::Unwired, true, cyxwiz::DataType::Int32)};
+    config.field_node_id = 7;
+    auto& plan = config.graph_plan;
+    plan.field_pins = config.fields;
+    plan.field_node_id = 7;
+    config.input_size = 3;
+    config.output_size = 5;
+    config.input_shape = {3};
+    cyxwiz::CompiledLayer pow = TensorPowLayer();
+    pow.input_shape = {2};
+    pow.output_shape = {2};
+    config.layers = {TensorAbsLayer(), pow};
+    config.graph_op_node_ids = {6};
+    plan.nodes = {
+        PlanNode(gui::NodeType::DataInput, 1, "Data Input"),
+        PlanNode(gui::NodeType::DataSplit, 8, "Data Split"),
+        PlanNode(gui::NodeType::DataLoader, 7, "Data Loader"),
+        PlanNode(gui::NodeType::TensorAbs, 2, "Tensor Abs"),
+        PlanNode(gui::NodeType::TensorPow, 3, "Tensor Pow", {{"exponent", "2"}}),
+        PlanNode(gui::NodeType::Concatenate, 6, "Join", {{"dim", "1"}}),
+        PlanNode(gui::NodeType::MSELoss, 4, "Loss"),
+        PlanNode(gui::NodeType::SGD, 5, "SGD"),
+    };
+    plan.edges = {
+        PlanEdge(1, 11, 8, 81), PlanEdge(8, 82, 7, 71), PlanEdge(7, 72, 2, 21), PlanEdge(7, 74, 3, 31),
+        PlanEdge(2, 22, 6, 61), PlanEdge(3, 32, 6, 62), PlanEdge(6, 63, 4, 41), PlanEdge(7, 73, 4, 42),
+        PlanEdge(4, 43, 5, 51),
+    };
+    return config;
+}
+
+cyxwiz::Batch LoaderPinBatch() {
+    cyxwiz::Batch batch;
+    batch.size = 1;
+    batch.fields = {{"text", MakeTensor({-2.0f, 3.0f, -4.0f}), cyxwiz::Tensor()},
+                    {"speaker", Ints64({2}, {1}), cyxwiz::Tensor()},
+                    {"audio", MakeTensor({1.5f, -2.0f}), cyxwiz::Tensor()}};
+    return batch;
+}
+
+// The parts are given on the field node's pins, and the data steps before it
+// (the Data Split) hand nothing on there: the layers read the parts.
+void CheckDataStepKeepsParts() {
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(LoaderPinConfig());
+    Check(built.ok(), "a graph on a Data Loader's named pins builds: " + built.error_message);
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "parts on a Data Loader build a GraphExecutableModel");
+    cyxwiz::Tensor output;
+    const std::string thrown = ThrownBy([&] { output = graph->ForwardFields(LoaderPinBatch()); });
+    Check(thrown.empty(), "the forward reads the parts on the Data Loader's pins (" + thrown + ")");
+    const cyxwiz::Tensor* text = graph->FindCachedTensor(7, 72);
+    const cyxwiz::Tensor* audio = graph->FindCachedTensor(7, 74);
+    Check(text && audio && text->Shape() == std::vector<size_t>({1, 3}) &&
+              audio->Shape() == std::vector<size_t>({1, 2}),
+          "the text and the audio stay on their own pins of the Data Loader");
+    CheckNear(text->At(0, 2), -4.0f, 0.0f, "the text pin holds the text");
+    CheckNear(audio->At(0, 1), -2.0f, 0.0f, "the audio pin holds the audio");
+    Check(graph->FindCachedTensor(1, 11) == nullptr && graph->FindCachedTensor(8, 82) == nullptr,
+          "the Data Input and the Data Split carry nothing");
+    const std::vector<float> expected = {2.0f, 3.0f, 4.0f, 2.25f, 4.0f};
+    Check(output.Shape() == std::vector<size_t>({1, 5}), "the two branches join into 5 values");
+    for (size_t col = 0; col < expected.size(); ++col)
+        CheckNear(output.At(0, col), expected[col], 1e-4f, "|text| then audio squared");
+    std::cout << "  a data step before the parts keeps them\n";
+}
+
+// The backward stops at the field node: the text's and the audio's
+// gradients (3 and 2 values) are not summed there, and nothing reaches the
+// Data Split or the Data Input.
+void CheckBackwardStopsAtFieldNode() {
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(LoaderPinConfig());
+    Check(built.ok(), "a graph on a Data Loader's named pins builds: " + built.error_message);
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "parts on a Data Loader build a GraphExecutableModel");
+    graph->ForwardFields(LoaderPinBatch());
+    cyxwiz::Tensor input_grad;
+    const std::string thrown =
+        ThrownBy([&] { input_grad = graph->Backward(MakeTensor({1.0f, 1.0f, 1.0f, 1.0f, 1.0f})); });
+    Check(thrown.empty(), "the backward runs on parts of two widths (" + thrown + ")");
+    Check(input_grad.Shape() == std::vector<size_t>({1, 5}), "with nothing at the source, zeros of the gradient's shape");
+    for (size_t col = 0; col < 5; ++col)
+        CheckNear(input_grad.At(0, col), 0.0f, 0.0f, "no part's gradient reaches the Data Input");
+
+    // A plan that names parts and no node carrying them is refused.
+    cyxwiz::TrainingConfiguration lost = LoaderPinConfig();
+    lost.graph_plan.field_node_id = -1;
+    const std::string refused = ThrownBy([&] { cyxwiz::BuildExecutableFromConfig(lost); });
+    Check(Says(refused, "no node that carries them"), "named parts without their node are refused (" + refused + ")");
+    std::cout << "  the backward stops at the node that carries the parts\n";
 }
 
 // text -> Embedding (2) -> Transformer Encoder (3), the text padded: the
@@ -1292,6 +1394,8 @@ int main() {
     // A source with named parts (TOFIX251 251.13)
     std::cout << "Named parts\n";
     CheckEachPinGetsItsPart();
+    CheckDataStepKeepsParts();
+    CheckBackwardStopsAtFieldNode();
     CheckPaddingIsMaskedPerPart();
     CheckTargetsAreTheBoundPart();
     CheckStepErrorNamesTheBatch();

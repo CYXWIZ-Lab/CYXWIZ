@@ -45,7 +45,7 @@ enum class FieldRole { Unwired, Input, Target };
 
 struct CompiledFieldPin {
     std::string name;  // the part's name, as Batch::fields names it
-    int pin_id = -1;   // the Data Input's output pin; -1: the node has no such pin
+    int pin_id = -1;   // the field node's output pin; -1: the node has no such pin
     FieldRole role = FieldRole::Unwired;
     bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
     DataType dtype = DataType::Float32;
@@ -73,6 +73,10 @@ struct CompiledGraphPlan {
     // A source with named parts: each part's pin and role, in pin order
     // (TrainingConfiguration::fields). Empty: the batch is one input.
     std::vector<CompiledFieldPin> field_pins;
+    // The node whose output pins carry those parts (TrainingConfiguration::
+    // field_node_id); -1 without parts. A named forward gives each part on
+    // its pin there, and nothing runs at, or flows back through, that node.
+    int field_node_id = -1;
 
     int data_node_id = -1;
     // -1 for a dataset.v2 Data Input (its only Tensor outputs are a paired

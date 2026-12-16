@@ -999,8 +999,8 @@ std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node) {
 std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                                const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
-    // What the compiled graph says holds for this Data Input only.
-    const bool known = compiled && compiled->HasFields() && compiled->data_source_node_id == node.id;
+    // What the compiled graph says holds for the node that carries its parts only.
+    const bool known = compiled && compiled->HasFields() && compiled->field_node_id == node.id;
     const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
     const auto named = [&](int id) {
         if (nodes)

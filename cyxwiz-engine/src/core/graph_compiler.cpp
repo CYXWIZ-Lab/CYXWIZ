@@ -5764,6 +5764,12 @@ TrainingConfiguration GraphCompiler::Compile(
     if (dataset_node) {
         config.data_source_node_id = dataset_node->id;
     }
+    // The node whose pins carry a paired speech set's parts (TOFIX251
+    // 251.13b): the binding, the plan, the shape walk and the unread feature
+    // node read them there.
+    const gui::MLNode* field_node =
+        dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) ? dataset_node : nullptr;
+    if (field_node) config.field_node_id = field_node->id;
     if (loss_node) {
         config.loss_node_id = loss_node->id;
     }
@@ -5861,15 +5867,15 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // A paired speech model need not read the audio: a durations model reads
     // the text (TOFIX251 251.14, Q15 R1). With no feature node on the training
-    // path, the one linked straight from the Data Input's audio pin gives the
+    // path, the one linked straight from the field node's audio pin gives the
     // frames a run counts the durations in, read as a path node's below. It
     // joins neither the path nor the model, and a node after it is not read.
     // Two such nodes are refused: which one counts the frames is not clear.
     // A paired set is read as audio whatever the host's domain hook says, as
     // its refusal below is.
     bool unread_features_refused = false;
-    if (dataset_node) {
-        const std::vector<const gui::MLNode*> on_pin = FeatureNodesOnAudioPin(*dataset_node, nodes, links);
+    if (field_node) {
+        const std::vector<const gui::MLNode*> on_pin = FeatureNodesOnAudioPin(*field_node, nodes, links);
         const auto on_path = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id);
         });
@@ -5895,10 +5901,10 @@ TrainingConfiguration GraphCompiler::Compile(
             for (size_t i = 0; i < unread.size(); ++i)
                 names += (i == 0 ? "" : i + 1 == unread.size() ? " and " : ", ") + ("'" + unread[i]->name + "'");
             AddIssue(config, IssueLevel::Error,
-                     names + " are linked from the audio pin of '" + dataset_node->name + "', and the model reads " +
+                     names + " are linked from the audio pin of '" + field_node->name + "', and the model reads " +
                          (unread.size() == 2 ? "neither" : "none of them") +
                          ": which one gives the frames durations are counted in is not clear. Keep one",
-                     dataset_node->id, dataset_node->name, errors::Compiler::InvalidConnectivity);
+                     field_node->id, field_node->name, errors::Compiler::InvalidConnectivity);
             unread_features_refused = true;
         }
     }
@@ -5940,11 +5946,13 @@ TrainingConfiguration GraphCompiler::Compile(
         config.data_source_node_id,
         loss_node_ids,
         config.optimizer_node_id);
-    // A paired speech Data Input's parts, each bound by its pin (TOFIX251
-    // 251.13); the text and durations pins' sample shapes for the walk below.
+    // A paired speech set's parts, each bound by its pin on the field node
+    // (TOFIX251 251.13, 251.13b); the text and durations pins' sample shapes
+    // for the walk below.
     const std::map<int, std::vector<size_t>> field_start_shapes =
-        CompileFieldBinding(nodes, links, dataset_node, config);
+        CompileFieldBinding(nodes, links, dataset_node, field_node, config);
     config.graph_plan.field_pins = config.fields;
+    config.graph_plan.field_node_id = config.field_node_id;
     config.metric_learning_graph =
         AnalyzeMetricLearningGraphContract(config.graph_plan);
     config.bert_encoder_graph =
@@ -6045,12 +6053,14 @@ TrainingConfiguration GraphCompiler::Compile(
         }
 
         if (branched) {
-            if (node->id == config.data_source_node_id) {
+            if (node->id == config.data_source_node_id || node->id == config.field_node_id) {
                 // A paired speech set's audio pin feeds the feature node,
                 // which gives the features' shape; its text and durations
-                // pins their tokens, its speaker pin one id per row.
+                // pins their tokens, its speaker pin one id per row (on the
+                // field node, which carries the parts).
                 record_outputs(*node, config.input_shape);
-                for (const auto& [pin_id, shape] : field_start_shapes) pin_shapes[pin_id] = shape;
+                if (node->id == config.field_node_id)
+                    for (const auto& [pin_id, shape] : field_start_shapes) pin_shapes[pin_id] = shape;
             } else if (const auto* fed = source_shape(*node, 0)) {
                 current_shape = *fed;
             }
@@ -9783,17 +9793,19 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
     const gui::MLNode* dataset_node,
+    const gui::MLNode* field_node,
     TrainingConfiguration& config) const
 {
-    // A paired speech Data Input gives its parts on its own pins (TOFIX251
-    // 251.13). From each pin, data and preprocessing steps are walked
+    // A paired speech set gives its parts on the field node's pins (TOFIX251
+    // 251.13, 251.13b); its settings are the Data Input's (`dataset_node`).
+    // From each pin, data and preprocessing steps are walked
     // through (for the audio, the feature node and Normalize, which the
     // batcher applies); a node of the model makes the part an input, a
     // loss's targets reached through steps only make it that loss's target
     // (a part may be both: an input of the model and another loss's target,
     // 251.15). What a run cannot read is refused here, each by name.
     std::map<int, std::vector<size_t>> start_shapes;
-    if (!dataset_node || !gui::IsPairedSpeechDataInput(*dataset_node)) return start_shapes;
+    if (!dataset_node || !field_node || !gui::IsPairedSpeechDataInput(*dataset_node)) return start_shapes;
     const gui::MLNode& source = *dataset_node;
     const auto parameter = [&source](const char* key, const char* fallback) {
         const auto it = source.parameters.find(key);
@@ -9868,7 +9880,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         const std::string part = name;
         field.lengths_padded = part != "speaker";
         field.dtype = part == "audio" ? DataType::Float32 : part == "durations" ? DataType::Int32 : DataType::Int64;
-        for (const auto& pin : source.outputs)
+        for (const auto& pin : field_node->outputs)
             if (pin.name == part) field.pin_id = pin.id;
         const bool wired = field.pin_id >= 0 && links_from.count(field.pin_id) > 0;
         const Reach reach = field.pin_id >= 0 ? walk(field.pin_id) : Reach{};

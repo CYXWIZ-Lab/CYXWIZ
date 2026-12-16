@@ -523,6 +523,9 @@ struct TrainingConfiguration {
     // in graph_plan.field_pins. Empty: the batch is one input. Such a graph
     // always runs on the graph runtime (RunsOnGraphRuntime).
     std::vector<CompiledFieldPin> fields;
+    // The node whose output pins carry those parts (the field node; also
+    // graph_plan.field_node_id); -1 without parts.
+    int field_node_id = -1;
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -1133,9 +1136,10 @@ private:
         TrainingConfiguration& config
     ) const;
 
-    // A paired speech Data Input's parts (TOFIX251 251.13): each pin bound to
-    // a model input, a loss's targets or nothing (config.fields, in pin
-    // order; each loss's target part in config.losses, 251.15), and what a
+    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
+    // node's pins (`field_node`, config.field_node_id, 251.13b): each pin
+    // bound to a model input, a loss's targets or nothing (config.fields, in
+    // pin order; each loss's target part in config.losses, 251.15), and what a
     // run cannot read refused by name: a part the set lacks, durations in
     // Align mode, a loss whose prediction is made from its own target, a
     // padded target into a loss that reads every position, the Data Loader's
@@ -1148,6 +1152,7 @@ private:
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
         const gui::MLNode* dataset_node,
+        const gui::MLNode* field_node,
         TrainingConfiguration& config
     ) const;
 
