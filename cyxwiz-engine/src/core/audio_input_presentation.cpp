@@ -3,6 +3,7 @@
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_formats.h"
+#include "normalize_from_training.h"
 #include "prepared_audio_set.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
@@ -308,6 +309,8 @@ const std::vector<StatisticsChoice>& StatisticsChoices() {
         {"same", "Same for every channel", "one mean and std typed here"},
         {"per_channel", "Per channel", "image channels"},
         {"imagenet", "ImageNet", "pretrained image models"},
+        {"training", "From the training rows",
+         "tables and images: measured on the Train part at each run's start (not for audio)"},
     };
     return choices;
 }
@@ -317,6 +320,7 @@ std::string ScalingFacts(const std::string& statistics) {
     if (statistics == "per_clip") return "per clip, each by its own frames";
     if (statistics == "per_channel") return "per image channel (not for audio features)";
     if (statistics == "imagenet") return "ImageNet (not for audio features)";
+    if (statistics == "training") return "from the training rows, measured at each run's start (not for audio)";
     return "one mean and std typed on the node";
 }
 
@@ -356,6 +360,12 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
     if (statistics == "per_channel") return "For images: one mean and std per channel. Not for audio features.";
     if (statistics == "imagenet")
         return "For images: mean (0.485, 0.456, 0.406), std (0.229, 0.224, 0.225). Not for audio features.";
+    if (statistics == "training")
+        return std::string("Measured at the start of every run on the Train part only, and kept with the model and "
+                           "its checkpoints: Run Test, a warm start and a resume use those values, never measured "
+                           "again. Per, below, picks one value or one pair per image channel and shows what the last "
+                           "run measured.\n") +
+               kNormalizeTrainingNotForAudio;
     return "The mean and std typed here, the same for every value.";
 }
 
@@ -554,8 +564,15 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                          "delta-deltas each by their own mean and std)"
             : statistics == "per_channel" ? "Each pixel becomes (x - mean[c]) / std[c] for its channel c"
             : statistics == "imagenet"    ? "Each pixel becomes (x - mean[c]) / std[c] with torchvision's ImageNet values"
+            : statistics == "training"    ? "Each value becomes (x - mean) / std with the mean and std measured at "
+                                            "the start of every run on the Train part only (one pair, or one per "
+                                            "image channel), kept with the model"
                                           : "Each value becomes (x - mean) / std with the mean and std typed here";
         const bool audio_graph = compiled && compiled->preprocessing_domain == PreprocessingDomain::Audio;
+        if (audio_graph && statistics == "training") {
+            rows.push_back({"Computes", std::string("Nothing: Compile refuses it. ") + kNormalizeTrainingNotForAudio});
+            return rows;
+        }
         const bool waveform = audio_graph && !compiled->audio_preprocessing.has_feature_node;
         if (waveform && statistics == "per_clip")
             computes = "Each sample becomes (x - mean) / std, with each clip's own mean and std over its real samples "
