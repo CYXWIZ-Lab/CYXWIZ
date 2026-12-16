@@ -964,6 +964,7 @@ set(ENGINE_HEADERS
     src/core/synthetic_batch.h
     src/core/training_executor.h
     src/core/training_pass.h
+    src/core/preference_step.h
     src/core/training_manager.h
     src/core/test_executor.h
     src/core/node_executors/pipeline_operator.h
@@ -5708,6 +5709,11 @@ add_executable(test_checkpoint_tokenizer
     tests/test_checkpoint_tokenizer.cpp)
 configure_training_executor_harness(test_checkpoint_tokenizer)
 add_test(NAME CheckpointTokenizer COMMAND test_checkpoint_tokenizer)
+
+# ===== Test: Preference tuning step (DPO, next to test_sequence_logprob's math) =====
+add_executable(test_preference_step tests/test_preference_step.cpp)
+configure_training_executor_harness(test_preference_step)
+add_test(NAME PreferenceStep COMMAND test_preference_step)
 
 add_executable(test_training_executor_arrow_parquet
     tests/test_training_executor_arrow_parquet.cpp

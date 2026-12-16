@@ -504,6 +504,10 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    // Preference Loss (DPO): the frozen reference model (eval mode, never
+    // stepped or checkpointed) and the loss's beta. Null for every other loss.
+    std::unique_ptr<IExecutableModel> preference_reference_;
+    float preference_beta_ = 0.1f;
     std::shared_ptr<const LabelPolicy> label_policy_;  // the run's, from its data (GetLabelPolicy)
     std::optional<TrainingSchedulerSpec> scheduler_specification_;
     std::optional<TrainingSchedulerResumeState> scheduler_resume_state_;
@@ -615,7 +619,9 @@ private:
      * grad_accum_steps boundary, or when force_step is true for a final partial
      * accumulation window. A window of one batch steps the model's gradients
      * as they are (TOFIX242 2.2b). report: a report batch (its step's trace
-     * event and the health's gradient norms are taken there).
+     * event and the health's gradient norms are taken there). gradients:
+     * the batch's gradients when the step made them itself (the preference
+     * step's two halves summed); null reads the model's.
      */
     bool AccumulateGradientsAndMaybeStep(
         int epoch,
@@ -626,7 +632,8 @@ private:
         float gradient_weight,
         const Tensor* device_gradient_weight,
         bool force_step,
-        bool report
+        bool report,
+        std::map<std::string, Tensor>* gradients = nullptr
     );
     // The accumulated window's gradients divided by its summed weight.
     std::map<std::string, Tensor> AverageGradientWindow() const;
