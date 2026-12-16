@@ -5805,6 +5805,13 @@ target_link_libraries(test_feature_importance_inputs PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_feature_importance_inputs)
 add_test(NAME feature_importance_inputs COMMAND test_feature_importance_inputs)
 
+# Normalize from the training rows kept with the checkpoint (TOFIX253 Part B):
+# a resume, a warm start and a checkpoint loaded for testing take its values.
+add_executable(test_normalize_from_checkpoint tests/test_normalize_from_checkpoint.cpp)
+target_link_libraries(test_normalize_from_checkpoint PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
+configure_training_executor_harness(test_normalize_from_checkpoint)
+add_test(NAME normalize_from_checkpoint COMMAND test_normalize_from_checkpoint)
+
 # The decision boundary of a network trained in the Engine (TOFIX134 S2).
 add_executable(test_neural_boundary_source tests/test_neural_boundary_source.cpp)
 target_link_libraries(test_neural_boundary_source PRIVATE cyxwiz-engine-lib)
