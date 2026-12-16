@@ -123,7 +123,9 @@ Split they learn from every row. They keep what they learned as fitted
 state, like the scalers. In **Properties > Fitted preprocessing state**:
 
 - **Mode**: *fit_transform* or *transform_only*.
-- **Save fitted state**: write the state to a `.cyxstate.json` artifact.
+- **Save fitted state** writes a `.cyxstate.json` artifact after the step
+  builds its output table. A missing label or a conflicting output column
+  name leaves the previous artifact unchanged, even with overwrite enabled.
 - **State artifact path**: the artifact *transform_only* maps new rows
   with.
 

@@ -88,6 +88,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     std::vector<double> mapped;
     std::string error;
     if (!ApplyLinearMap(map, rows, mapped, error)) return arrow::Status::ExecutionError(name + ": " + error);
+    // An absent output label or a colliding column can still fail here.
+    // Keep the previous fitted state until the output table is ready.
+    ARROW_ASSIGN_OR_RAISE(auto output, LinearMapTable(input, map, rows, mapped, keep_columns_, label_col_, name));
     if (!options_.IsTransformOnly() && options_.save_state) {
         if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, name, fit_rows, input->schema(), Settings()),
                                           options_.state_overwrite, error))
@@ -96,7 +99,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     spdlog::info("{}: {} rows x {} features -> {} columns ({} on {} Train rows)", name, rows.rows.size(), features.size(),
                  map.outputs.size(), options_.IsTransformOnly() ? "saved values fitted" : "fitted", fit_rows);
     progress("Complete", name + " complete", 1.0f);
-    return LinearMapTable(input, map, rows, mapped, keep_columns_, label_col_, name);
+    return output;
 }
 
 // ---- Truncated SVD
@@ -210,12 +213,6 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
     ARROW_RETURN_NOT_OK(CheckCancellation(name));
     const MatrixResult mapped = LinearAlgebra::SparseMultiply(all, map.w);
     if (!mapped.success) return arrow::Status::ExecutionError(name + ": " + mapped.error_message);
-    if (!options_.IsTransformOnly() && options_.save_state) {
-        std::string error;
-        FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
-        if (!SaveFittedPreprocessingState(options_.state_path, state, options_.state_overwrite, error))
-            return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
-    }
     // svd_* (Float32), the label as y, the split.
     const int64_t n = input.GetNumRows();
     std::vector<std::shared_ptr<arrow::Field>> fields;
@@ -241,9 +238,16 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
         fields.push_back(arrow::field(kSplitPartitionColumn, arrow::int8()));
         arrays.push_back(std::make_shared<arrow::ChunkedArray>(a));
     }
+    auto output = arrow::Table::Make(arrow::schema(fields), arrays, n);
+    if (!options_.IsTransformOnly() && options_.save_state) {
+        std::string error;
+        FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
+        if (!SaveFittedPreprocessingState(options_.state_path, state, options_.state_overwrite, error))
+            return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
+    }
     spdlog::info("{}: {} rows x {} sparse features -> {} components (fitted on {} Train rows)", name, n, features.size(),
                  map.outputs.size(), fit_rows);
-    return arrow::Table::Make(arrow::schema(fields), arrays, n);
+    return output;
 }
 
 // ---- Whitening
