@@ -32,8 +32,11 @@ Engine runs the server in its own process; it stops when the Engine quits.
 1. Choose **Deploy > Model Serving**. The **Deploy Model** window opens with
    **Embedded** selected. You do not need to be signed in; only the
    **Server Node** tab of this window asks for a login.
-2. Check **Model**. It holds the package you exported last in this session,
-   else the newest `.cyxmodel` in the project's `exports` folder. **File**
+2. Check **Model**. The Engine remembers the last package you exported or
+   selected in this session. Otherwise it suggests the newest `.cyxmodel`
+   in the current project's `exports` folder. That suggestion refreshes
+   when you switch projects or reopen the window. Changing the selection
+   leaves any running server on its loaded model. **File**
    picks another package; **Folder** picks a package in the folder layout
    older Engines wrote. The line under the field says **Binary format** and
    the size when the path is a readable file, or **Path not found**.
