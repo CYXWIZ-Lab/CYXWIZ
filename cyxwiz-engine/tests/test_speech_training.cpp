@@ -328,7 +328,8 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
 // Transformer Encoder (d 8, 2 heads, ff 16, no dropout; the text's pad keys
 // hidden) -> Time Distributed 1, the durations as log(1 + target) into a
 // masked MSE Loss; the audio pin to a Mel Spectrogram (n_fft 256, hop 128)
-// the model does not read. Batches of 2 for 5 epochs, shuffled.
+// the model does not read. Batches of 2 for 5 epochs, shuffled; Adam at
+// 0.01, as the acceptance graph's, so 20 steps show the loss fall.
 paired::Graph TimedGraph(const std::string& name) {
     paired::Graph g = paired::DurationsGraph(
         {{gui::NodeType::MelSpectrogram, "Mel"}},
@@ -337,9 +338,10 @@ paired::Graph TimedGraph(const std::string& name) {
                            gui::NodeType::MSELoss));
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
     int embedding = -1, head = -1;
-    for (const auto& node : g.nodes) {
+    for (auto& node : g.nodes) {
         if (node.name == "Text embedding") embedding = node.id;
         if (node.name == "Head") head = node.id;
+        if (node.type == gui::NodeType::Adam) node.parameters["learning_rate"] = "0.01";
     }
     const int encoder = g.Add(gui::NodeType::TransformerEncoder, "Text encoder",
                               {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
