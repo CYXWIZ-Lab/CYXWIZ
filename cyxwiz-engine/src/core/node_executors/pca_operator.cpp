@@ -202,7 +202,8 @@ PCAOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
         fit_rows = state.fit_rows;
     } else {
         // Fitted on the Train rows (all rows when the run marks none), as the scalers are.
-        const NumberColumns train = TrainColumns(input, fit);
+        const auto subset = TrainSubset(input, fit);
+        const auto& train = subset ? *subset : fit;
         if (static_cast<int64_t>(train.rows.size()) < std::max(2, n_components_))
             return arrow::Status::Invalid("PCA: Train rows with every feature (" + std::to_string(train.rows.size()) +
                                           ") < n_components (" + std::to_string(n_components_) + ")");
