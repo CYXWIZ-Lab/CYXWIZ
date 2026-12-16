@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: docs
-last_reviewed: 2026-12-14
+last_reviewed: 2026-12-16
 related:
   - index.md
   - first-model-from-a-starter.md
@@ -71,9 +71,14 @@ that most of them sit in the first Dense layer.
 2. Press **F8**. In **Results > Test**, open **Confusion matrix**. Digits
    that sound alike are the usual mix-ups.
 
+Most runs score 85% to 95% on the 40 test clips; one clip is 2.5 points,
+so two runs can differ by a few clips. `speech_command_classifier.md` beside
+the graph gives the runs behind these numbers.
+
 With only four speakers, the test clips come from the same voices as the
-training clips. A new voice scores lower: test on a speaker the model never
-heard before you trust it.
+training clips. A new voice scores far lower: trained on three speakers and
+tested on the fourth, the graph gets 26% to 72% of the digits right. Test on
+a speaker the model never heard before you trust it.
 
 ## 5. Try a change
 
@@ -83,11 +88,16 @@ heard before you trust it.
 
 ## Next steps
 
-- Split audio by speaker or by file: [Split images and audio](../user-guide/data-studio/split-images-and-audio.md)
+- Test on a speaker or a set of files of its own, a second Data Input wired
+  to the Data Split's **Test** input: [Split images and audio](../user-guide/data-studio/split-images-and-audio.md)
 - Early stopping and the best checkpoint: [Checkpoints, early stopping and resume](../user-guide/training/checkpoints-and-early-stopping.md)
 - Look at signals in Data Studio: [Signal processing](../user-guide/data-studio/signal-processing.md)
 - Tell positive, neutral and negative speakers apart by their tone: the
   example `examples/cyxgraph/call_center_sentiment.cyxgraph` trains this kind
   of graph on acted emotional speech (CREMA-D); `call_center_sentiment.md`
   beside it says how to download and sort the clips
+- Read a test score honestly when clips are pieces of longer recordings and
+  one class is rare: the example `examples/cyxgraph/drone_sound_detector.cyxgraph`
+  splits by recording and reports per-class recall; `drone_sound_detector.md`
+  beside it says how to get the data
 - [Train a time-series forecaster](time-series-forecasting.md)
