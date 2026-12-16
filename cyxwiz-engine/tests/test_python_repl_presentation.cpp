@@ -1,8 +1,10 @@
 #include "../src/core/python_repl_presentation.h"
+#include "../src/scripting/script_output_sink.h"
 
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -19,6 +21,34 @@ std::string Joined(const std::vector<cyxwiz::repl::Token>& line) {
     std::string text;
     for (const auto& token : line) text += token.text;
     return text;
+}
+
+void TestRejectedScriptEntries() {
+    struct Sink : scripting::IScriptOutputSink {
+        std::vector<std::string> events;
+
+        void AppendScriptOutput(const std::string& source, const std::string& text, bool error) override {
+            events.push_back(source + (error ? " error " : " output ") + text);
+        }
+
+        void EndScriptOutput(const std::string& source, bool success, bool cancelled, double seconds) override {
+            Check(!cancelled && (success || seconds == 0.0), "rejected actions never started");
+            events.push_back(source + (success ? " done" : " failed"));
+        }
+    } sink;
+
+    sink.ReportScriptRejected("demo.py", "No text selected");
+    sink.ReportScriptRejected("demo.py", "No section found at cursor");
+    sink.AppendScriptOutput("demo.py", "", false);  // A debug request already opened an entry.
+    sink.ReportScriptRejected("demo.py", "Could not start the debug run.");
+    sink.AppendScriptOutput("demo.py", "ok", false);
+    sink.EndScriptOutput("demo.py", true, false, 1.0);
+    Check(sink.events == std::vector<std::string>{
+              "demo.py error No text selected", "demo.py failed",
+              "demo.py error No section found at cursor", "demo.py failed",
+              "demo.py output ", "demo.py error Could not start the debug run.", "demo.py failed",
+              "demo.py output ok", "demo.py done"},
+          "each rejection closes its own entry before another run of the same file");
 }
 
 void TestCompleteness() {
@@ -153,6 +183,7 @@ void TestStatus() {
 }  // namespace
 
 int main() {
+    TestRejectedScriptEntries();
     TestCompleteness();
     TestIndentAndWords();
     TestHints();

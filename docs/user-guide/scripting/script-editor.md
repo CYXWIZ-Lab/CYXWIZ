@@ -78,6 +78,9 @@ it starts training.
 - **Run section** (Ctrl+Enter): runs the lines between two `%%` lines around
   the cursor, as in MATLAB. A file without `%%` lines is one section.
 
+If there is no selection or section to run, the Console shows the reason
+and closes that entry immediately. The next run gets its own entry.
+
 Both run in the same namespace as the whole script, so a variable one run
 makes is there for the next. They are in the **Run** menu, and in the
 **···** menu at the right of the tabs when the panel is narrow.
