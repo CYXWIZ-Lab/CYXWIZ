@@ -529,10 +529,8 @@ void DataInputDialog::Apply() {
         return;
     } else if (strlen(folder_path_) > 0 &&
                file_category_ == FileCategory::Audio) {
-        // Audio folder load — routes through AudioLoader. The audio is
-        // decoded per batch at training time; the loader lists the clips to
-        // report a folder that cannot load and put their number and classes
-        // in the registry.
+        // Apply validates the manifest. Training prepares or reopens a
+        // cached set of features or recordings before the first batch.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;

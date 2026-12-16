@@ -166,6 +166,10 @@ are longer than the length) and how many frames the feature node gives.
 The mode and the length a new Data Input starts with are set in
 **Preferences > Training > Audio clips**.
 
+For Head, Centre and Random, the compiler uses the configured length
+without scanning the recording list. For Whole clip, it finds the shortest
+and longest usable recordings together at the target sample rate.
+
 With **Whole clip**, the clips of a batch have different numbers of frames,
 and the first layers decide what that means:
 

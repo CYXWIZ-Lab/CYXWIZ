@@ -34,24 +34,23 @@ int64_t RecordingSamples(const AudioManifestRow& row, int rate) {
     return row.sample_rate == rate ? row.frames : audio::ResampledLength(row.frames, row.sample_rate, rate);
 }
 
-int64_t AudioSetClipSamples(const DataRegistry::AudioDatasetEntry& entry) {
+AudioClipBounds AudioSetClipBounds(const DataRegistry::AudioDatasetEntry& entry) {
     if (entry.clip_mode != AudioClipMode::Whole || !entry.manifest)
-        return AudioClipSamples(entry.target_sr, entry.max_duration);
-    int64_t longest = 1;
-    for (const auto& row : entry.manifest->rows)
-        if (row.Usable()) longest = std::max(longest, RecordingSamples(row, entry.target_sr));
-    return longest;
-}
+        return {AudioClipSamples(entry.target_sr, entry.max_duration), 0};
 
-int64_t AudioSetShortestSamples(const DataRegistry::AudioDatasetEntry& entry) {
-    if (!entry.manifest) return 0;
-    int64_t shortest = 0;
+    AudioClipBounds bounds{1, 0};
     for (const auto& row : entry.manifest->rows) {
         if (!row.Usable()) continue;
         const int64_t samples = RecordingSamples(row, entry.target_sr);
-        if (samples > 0 && (shortest == 0 || samples < shortest)) shortest = samples;
+        if (samples <= 0) continue;
+        bounds.samples = std::max(bounds.samples, samples);
+        if (!bounds.shortest || samples < bounds.shortest) bounds.shortest = samples;
     }
-    return shortest;
+    return bounds;
+}
+
+int64_t AudioSetClipSamples(const DataRegistry::AudioDatasetEntry& entry) {
+    return AudioSetClipBounds(entry).samples;
 }
 
 size_t AudioClipsLongerThanCap(const DataRegistry::AudioDatasetEntry& entry) {

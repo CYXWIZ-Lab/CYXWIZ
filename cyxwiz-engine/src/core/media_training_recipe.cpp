@@ -63,8 +63,9 @@ std::optional<DataRegistry::AudioDatasetEntry> WiredAudioEntry(const DatasetSour
         return std::nullopt;
     }
     if (whole) {
+        const auto bounds = AudioSetClipBounds(*entry);
         if (const auto refusal = RefuseShortestClip(
-                config, {entry->target_sr, AudioSetShortestSamples(*entry), AudioSetClipSamples(*entry)},
+                config, {entry->target_sr, bounds.shortest, bounds.samples},
                 "'" + role.dataset_name + "' (wired as " + part + ")")) {
             error = refusal->message;
             return std::nullopt;
