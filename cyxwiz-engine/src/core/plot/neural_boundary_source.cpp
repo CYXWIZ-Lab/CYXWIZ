@@ -288,7 +288,7 @@ bool ReadBoundaryRows(const TrainedBoundaryRequest& r, ReadRows& out, std::strin
     }
     if (stopped()) return false;
     // The classes: the label's names, else the class numbers.
-    out.classes = fit_reader.set.label_classes;
+    if (fit_reader.set.label_policy) out.classes = fit_reader.set.label_policy->classes;
     if (out.classes.empty()) {
         const size_t k = IsBinaryLoss(r.trained.loss_type) && r.trained.output_size <= 1 ? 2 : r.trained.output_size;
         for (size_t c = 0; c < k; ++c) out.classes.push_back(std::to_string(c));

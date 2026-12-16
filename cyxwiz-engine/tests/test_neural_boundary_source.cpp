@@ -220,7 +220,7 @@ void CheckExample() {
     Check(config.preprocessing.norm_statistics == "training" && config.model_seed == 7 && config.epochs == 60,
           "Normalize from the training rows, seed 7, 60 epochs");
     test::PinTrainingDevice();
-    TrainingExecutor executor(config, train, "label");
+    TrainingExecutor executor(config, RunBatchers::Table(train, "label"));
     TrainingMetrics done;
     executor.Train(config.epochs, config.batch_size, nullptr, nullptr, [&done](const TrainingMetrics& m) { done = m; });
     Check(done.is_complete, "the example trains: " + done.status_message);

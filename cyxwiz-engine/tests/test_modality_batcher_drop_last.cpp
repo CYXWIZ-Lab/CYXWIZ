@@ -676,8 +676,9 @@ void TestNormalizeStdZero(const fs::path& root) {
     cyxwiz::AudioPreprocessingConfig features;
     features.has_feature_node = true;
     features.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    features.n_fft = 16;
-    features.hop_length = 8;
+    features.spec.sample_rate = 8000;
+    features.spec.n_fft = 16;
+    features.spec.hop_length = 8;
     const cyxwiz::SampleSplitSettings all_clips{1.0f, 0.0f, 0.0f, false, 19};
     cyxwiz::AudioDatasetBatcher raw_audio(clips, features, 2, all_clips, false, 19);
     raw_audio.SetRoleTransform(cyxwiz::test::ClassIndexTargets());

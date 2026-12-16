@@ -97,7 +97,7 @@ inline TrainedMoons TrainMoonsMlp(const std::shared_ptr<ArrowDataset>& dataset, 
     PinTrainingDevice();  // the test device, qualified, Strict
     TrainingConfiguration config = MoonsMlpConfig(dataset->GetName());
     config.epochs = epochs;
-    TrainingExecutor executor(config, dataset, "label");
+    TrainingExecutor executor(config, RunBatchers::Table(dataset, "label"));
     executor.Train(epochs, config.batch_size, nullptr, nullptr, nullptr);
     TrainedMoons out;
     out.trained = executor.GetConfig();

@@ -105,7 +105,6 @@ void ParquetArrowBatcher::InitializeColumns() {
         return;
     }
 
-    const int num_cols = schema->num_fields();
     feature_cols_.clear();
     label_col_idx_ = -1;
     label_col_indices_.clear();
