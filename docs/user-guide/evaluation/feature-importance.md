@@ -49,7 +49,12 @@ inference use). Any model works, a layer stack or a graph with branches
    Drop-Column, the **Scoring**: *Accuracy* for classification, *MSE* for
    regression. Permutation also has **Repeats** (10 by default; more repeats,
    less variance).
-4. Click **Compute importance**. It runs in the background.
+4. Click **Compute importance**. It runs in the background. Changing the
+   model, dataset, columns or settings discards the old ranking, even if
+   the calculation is still running. Compute again for the new selection.
+   **Weight-Based** needs the input columns in training order and skips
+   reading the target values. **Export** becomes available after a
+   successful calculation for the current selection.
 5. Read the result: the method and the baseline score, then a **Chart** tab
    (one bar per feature, largest on top, scaled 0 to 1) and a **Ranking**
    tab.

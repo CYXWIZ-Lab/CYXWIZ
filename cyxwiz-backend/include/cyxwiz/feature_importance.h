@@ -103,32 +103,9 @@ public:
     );
 
 private:
-    /**
-     * Evaluate model performance
-     * @return Score (higher is better for accuracy, lower magnitude is better for MSE)
-     */
-    static double EvaluateModel(
-        const ModelForward& forward,
-        const std::vector<std::vector<double>>& X,
-        const std::vector<double>& y,
-        const std::string& scoring
-    );
-
-    /**
-     * Convert 2D vector to Tensor for model input
-     */
-    static Tensor CreateInputTensor(
-        const std::vector<std::vector<double>>& X
-    );
-
-    /**
-     * Shuffle a specific column in-place
-     */
-    static void ShuffleColumn(
-        std::vector<std::vector<double>>& X,
-        int column_index,
-        unsigned int seed
-    );
+    static double EvaluateModel(const ModelForward& forward, const Tensor& input,
+                                const std::vector<double>& y, const std::string& scoring);
+    static Tensor CreateInputTensor(const std::vector<std::vector<double>>& X);
 
     /**
      * Compute ranking (indices sorted by descending importance)
