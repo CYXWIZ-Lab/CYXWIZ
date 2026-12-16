@@ -176,8 +176,8 @@ int main() {
                 const float down = LossOf(*policy, *reference, batch);
                 SetEntry(*policy, name, index, value);
                 const float numeric = (up - down) / (2.0f * eps);
-                const bool near = std::fabs(numeric - g[index]) <= 2e-3f * (1.0f + std::fabs(g[index])) + 1e-4f;
-                Require(near, name + "[" + std::to_string(index) + "]: gradient " + std::to_string(g[index]) +
+                const bool gradient_matches = std::fabs(numeric - g[index]) <= 2e-3f * (1.0f + std::fabs(g[index])) + 1e-4f;
+                Require(gradient_matches, name + "[" + std::to_string(index) + "]: gradient " + std::to_string(g[index]) +
                                   " vs finite difference " + std::to_string(numeric));
                 Require(std::fabs(g[index]) > 1e-4f, name + " has a gradient that is not 0");
             }
