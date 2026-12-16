@@ -18,7 +18,9 @@ redirect_from: []
 
 Use this when you have a folder of recordings, each with a class or a
 number to predict. For a first run on a ready dataset, follow the lesson
-[Classify audio](../../tutorials/audio-classification.md).
+[Classify audio](../../tutorials/audio-classification.md). For recordings
+with the text spoken in them, see [Load recordings with their
+text](speech-data.md).
 
 ## Before you start
 

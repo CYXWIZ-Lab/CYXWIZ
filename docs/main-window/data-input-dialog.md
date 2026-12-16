@@ -19,8 +19,8 @@ redirect_from: []
 **Data Input** is the one way data enters a graph. It reads a file or a
 folder: a table (CSV, TSV, JSON Lines, Parquet, Feather, Arrow / IPC, a ZIP
 of text documents, a dataset in an HDF5 file), text, one long text file cut
-into documents, a token-tagging table, a time series, a folder of images or
-a folder of audio. Databases come in
+into documents, a token-tagging table, a time series, recordings with their
+text (paired speech), a folder of images or a folder of audio. Databases come in
 through Data Studio's [SQL Workbench](../user-guide/data-studio/sql-workbench.md),
 not through Data Input. Open the dialog by double-clicking the node; the
 buttons every dialog shares are in [Node dialogs](node-dialogs.md).
@@ -83,6 +83,7 @@ and **Browse folder...**. Under it, **Detected** says what it is:
 | **Text** | A table file or a folder of text files | A text column and a label column |
 | **Token tagging** | A table file | Token, tag, POS and sentence columns |
 | **Time series** | A table file | A label column and a **Time column** |
+| **Paired speech** | A table file of recordings and their text | Audio, text, speaker, group and durations columns |
 | Images | A folder of images | **Labels from**: class folders, or a flat folder and a labels CSV |
 | Audio | A folder of audio | Labels, sample rate, length |
 
@@ -122,6 +123,24 @@ When the file has columns with the usual names (`tokens`, `pos_tags`,
 *Suggestion:* line names them; **Use** fills them in. A column that is not
 in the file is marked in red. The vocabularies for words, POS and tags are
 built from the data when training reads it.
+
+### Paired speech
+
+With **Paired speech**, each row of the table file is a recording and the
+text spoken in it. The Source tab shows, in order: **Reading the file**
+(**Delimiter**: **From the file**, **Comma**, **Tab**, **Semicolon**,
+**Pipe**; **First row is the header**; quotes), **Columns** (**Audio**,
+**Text**, **Speaker**, **Group**, each a picker of the file's own
+columns), **Durations** (**Align in the Engine** or **From a column**),
+**Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
+**Mel targets** with **Sample rate**, and after Apply **Checked**,
+**Speakers** and, with a Data Split after the input, **Parts**. **First
+rows** ends it. A file shaped as LJSpeech's `metadata.csv` gets a line
+naming it and **Use these settings**. While Apply reads the rows, **Stop**
+ends it. Every field's hover gives its meaning. This build loads and
+checks paired speech but cannot train a graph on it yet; the dialog and
+Compile say so. See [Load recordings with their
+text](../user-guide/training/speech-data.md).
 
 ### Class names of an image folder
 
