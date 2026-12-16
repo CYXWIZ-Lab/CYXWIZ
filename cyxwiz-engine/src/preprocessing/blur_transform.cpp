@@ -102,17 +102,10 @@ int BlurTransform::ValidateKernelSize(int kernel_size, BlurType type) {
         kernel_size += 1;
     }
 
-    // Median blur has stricter limits in OpenCV
-    if (type == BlurType::Median) {
-        if (kernel_size > 255) {
-            spdlog::warn("BlurTransform: Median kernel size {} too large, using 255", kernel_size);
-            return 255;
-        }
-    } else {
-        if (kernel_size > 31) {
-            spdlog::warn("BlurTransform: Kernel size {} too large, using 31", kernel_size);
-            return 31;
-        }
+    // The Gaussian helper's limit does not apply to a box filter.
+    if (type == BlurType::Gaussian && kernel_size > 31) {
+        spdlog::warn("BlurTransform: Kernel size {} too large, using 31", kernel_size);
+        return 31;
     }
 
     return kernel_size;
@@ -225,38 +218,21 @@ bool BlurTransform::MedianBlur(
         return false;
     }
 
+    if (kernel_size > 255) {
+        spdlog::error("BlurTransform: Median kernel size {} exceeds 255", kernel_size);
+        return false;
+    }
     kernel_size = ValidateKernelSize(kernel_size, BlurType::Median);
 
     try {
         // MedianBlur requires 8-bit images
-        if (channels == 1) {
-            cv::Mat img(height, width, CV_32FC1, image_data.data());
-
-            // Convert to 8-bit
-            cv::Mat uint8_img;
-            img.convertTo(uint8_img, CV_8UC1, 255.0);
-
-            // Apply median blur
-            cv::Mat result;
-            cv::medianBlur(uint8_img, result, kernel_size);
-
-            // Convert back to float
-            result.convertTo(img, CV_32FC1, 1.0 / 255.0);
-            std::memcpy(image_data.data(), img.data, image_data.size() * sizeof(float));
-
-        } else {
-            cv::Mat img(height, width, CV_32FC3, image_data.data());
-
-            // Convert to 8-bit
-            cv::Mat uint8_img;
-            img.convertTo(uint8_img, CV_8UC3, 255.0);
-
-            // Apply median blur
-            cv::Mat result;
-            cv::medianBlur(uint8_img, result, kernel_size);
-
-            // Convert back to float
-            result.convertTo(img, CV_32FC3, 1.0 / 255.0);
+        cv::Mat img(height, width, CV_MAKETYPE(CV_32F, channels), image_data.data());
+        cv::Mat uint8_img, result;
+        img.convertTo(uint8_img, CV_8U, 255.0);
+        cv::medianBlur(uint8_img, result, kernel_size);
+        // img already wraps the caller's storage with the requested size and type.
+        result.convertTo(img, CV_32F, 1.0 / 255.0);
+        if (img.ptr<float>() != image_data.data()) {
             std::memcpy(image_data.data(), img.data, image_data.size() * sizeof(float));
         }
 
@@ -287,38 +263,13 @@ bool BlurTransform::BilateralFilter(
 
     try {
         // Bilateral filter works best with 8-bit images
-        if (channels == 1) {
-            cv::Mat img(height, width, CV_32FC1, image_data.data());
-
-            // Convert to 8-bit
-            cv::Mat uint8_img;
-            img.convertTo(uint8_img, CV_8UC1, 255.0);
-
-            // Apply bilateral filter
-            cv::Mat result;
-            cv::bilateralFilter(uint8_img, result, diameter,
-                               static_cast<double>(sigma_color),
-                               static_cast<double>(sigma_space));
-
-            // Convert back to float
-            result.convertTo(img, CV_32FC1, 1.0 / 255.0);
-            std::memcpy(image_data.data(), img.data, image_data.size() * sizeof(float));
-
-        } else {
-            cv::Mat img(height, width, CV_32FC3, image_data.data());
-
-            // Convert to 8-bit
-            cv::Mat uint8_img;
-            img.convertTo(uint8_img, CV_8UC3, 255.0);
-
-            // Apply bilateral filter
-            cv::Mat result;
-            cv::bilateralFilter(uint8_img, result, diameter,
-                               static_cast<double>(sigma_color),
-                               static_cast<double>(sigma_space));
-
-            // Convert back to float
-            result.convertTo(img, CV_32FC3, 1.0 / 255.0);
+        cv::Mat img(height, width, CV_MAKETYPE(CV_32F, channels), image_data.data());
+        cv::Mat uint8_img, result;
+        img.convertTo(uint8_img, CV_8U, 255.0);
+        cv::bilateralFilter(uint8_img, result, diameter, sigma_color, sigma_space);
+        // img already wraps the caller's storage with the requested size and type.
+        result.convertTo(img, CV_32F, 1.0 / 255.0);
+        if (img.ptr<float>() != image_data.data()) {
             std::memcpy(image_data.data(), img.data, image_data.size() * sizeof(float));
         }
 

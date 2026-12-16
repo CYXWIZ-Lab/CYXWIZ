@@ -375,6 +375,8 @@ std::string ValidateCvImageStep(const CvImageStep& s, const image::ImageShape& i
         }
         case CvImageStepKind::Smooth:
             if (!Odd(s.kernel_size)) return "kernel size must be an odd number of pixels";
+            if (s.smooth_method == CvSmoothMethod::Median && s.kernel_size > 255)
+                return "median kernel size must be at most 255 pixels";
             if (static_cast<size_t>(s.kernel_size) > side)
                 return "kernel size must be at most " + std::to_string(side) + " (the image's shorter side)";
             if (s.smooth_method == CvSmoothMethod::Bilateral && !(s.sigma_color > 0.0f && s.sigma_space > 0.0f))
@@ -574,6 +576,11 @@ nlohmann::json CvImageStepIdentity(const CvImageStep& s) {
         case CvImageStepKind::Smooth:
             j["method"] = static_cast<int>(s.smooth_method);
             j["kernel_size"] = s.kernel_size;
+            // Older sets silently used smaller kernels for just these requests.
+            // A cache hit can precede validation, even for a now-invalid median.
+            if ((s.smooth_method == CvSmoothMethod::Box && s.kernel_size > 31) ||
+                (s.smooth_method == CvSmoothMethod::Median && s.kernel_size > 255))
+                j["smooth_version"] = 2;
             j["sigma_color"] = f(s.sigma_color);
             j["sigma_space"] = f(s.sigma_space);
             break;
