@@ -43,6 +43,20 @@ Cross-validation and Learning curve are described in
 A model scored in a script, or an imported CSV of predictions, gets every
 section through **A table...**.
 
+When **True** and **Predicted** are both integer columns, **Classes** keeps
+the full integer labels in numeric order, including adjacent 64-bit IDs.
+For two classes, choose which class the single score represents. A missing
+label or a missing or nonfinite score excludes that row. The remaining
+rows keep their original row numbers.
+
+**Numbers** skips pairs with a missing or nonfinite value. It rounds each
+retained value to Float32 before computing errors, as in a test run.
+Reading a saved prediction table separately uses its stored precision.
+
+Clearing the table, **True** or **Predicted** hides the previous report.
+If a table is replaced under the same name, check the new column guesses
+and reselect any custom mapping.
+
 The header shows the headline figure (accuracy for classification, 1-NN
 accuracy for metric learning, MAE for regression, token accuracy for
 sequence models), how many rows were tested and how long it took, and the
