@@ -17,7 +17,7 @@ related:
 
 Configure and load a project dataset through the Data Input dialog.
 
-The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact.
+The dialog owns source discovery, parsing options, schema inspection, column roles, preview, and loading. The node emits one Dataset artifact. A table file is used as a table, text, token tagging, a time series, or paired speech (recordings with the text spoken in them, checked row by row; no graph trains on it yet).
 
 | | |
 | --- | --- |
