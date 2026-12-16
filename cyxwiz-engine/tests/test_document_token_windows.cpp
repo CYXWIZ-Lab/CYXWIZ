@@ -132,7 +132,9 @@ void CheckReloadAndTargets() {
     auto legacy_batch=legacy.batcher->GetNextBatch(); REQUIRE(legacy_batch.size==2);
     const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.labels).Data<int64_t>();
     REQUIRE(legacy_targets[0]==std::distance(legacy.id_to_label.begin(),beta));
-    REQUIRE(legacy_targets[3]==std::distance(legacy.id_to_label.begin(),gamma));
+    // The second row's first target, one batch length on (its longest row's)
+    const size_t legacy_steps=legacy_batch.labels.Shape().at(1);
+    REQUIRE(legacy_targets[legacy_steps]==std::distance(legacy.id_to_label.begin(),gamma));
     std::filesystem::remove(path);
 }
 
@@ -316,10 +318,12 @@ static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher) {
         auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
         REQUIRE(batch.last == batcher.IsEpochComplete());  // only the pass's final batch (TOFIX242 2.1c)
+        // Each row's real tokens: a batch is as long as its own longest row
         const auto* ids = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const auto* lengths = static_cast<const Tensor&>(batch.lengths).Data<int32_t>();
         const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size; ++r)
-            rows.emplace_back(ids + r * length, ids + (r + 1) * length);
+            rows.emplace_back(ids + r * length, ids + r * length + lengths[r]);
     }
     return rows;
 }
@@ -462,13 +466,14 @@ void CheckSupervisedWindows() {
     auto built=BuildSequenceBatcherFromArrowDataset(loaded,cfg,2);
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
-    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,8});
+    // Padded to the longer window (5 ids), not the context
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
     const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,103,104,3,-100,-100,-100,-100, 3,-100,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,103,104,3,-100, 3,-100,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* word=static_cast<const Tensor&>(batch.data).Data<int64_t>();
-    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[8]==124);
-    REQUIRE(word[5]==built.word_pad_id);
+    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[5]==124);
+    REQUIRE(word[7]==built.word_pad_id);
 
     // Reader: column without metadata, metadata without column, and a wrong count all fail.
     auto no_key=table->schema()->metadata()->Copy(); REQUIRE(no_key->Delete("cyxwiz.token_windows.supervision").ok());
@@ -570,19 +575,21 @@ void CheckPreferenceWindows() {
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
     REQUIRE(batch.HasPair());
-    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,8});
-    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,8});
+    // Both halves padded to the pair batch's longest window (5 ids)
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,5});
     const auto* word=static_cast<const Tensor&>(batch.paired_data).Data<int64_t>();
     REQUIRE(word[0]==101); REQUIRE(word[2]==124); REQUIRE(word[3]==3); REQUIRE(word[4]==built.word_pad_id);
-    REQUIRE(word[8]==103); REQUIRE(word[10]==3);
+    REQUIRE(word[5]==103); REQUIRE(word[7]==3);
     const auto* target=static_cast<const Tensor&>(batch.paired_labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,124,3,-100,-100,-100,-100,-100, 104,3,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,124,3,-100,-100, 104,3,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* lengths=static_cast<const Tensor&>(batch.paired_lengths).Data<int32_t>();
     REQUIRE(lengths[0]==4); REQUIRE(lengths[1]==3);
     // The chosen half is unchanged.
     const auto* chosen_target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[8]==3);
+    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[5]==3);
 
     // Reader: the rejected columns and the metadata must agree.
     auto no_rejected=table->RemoveColumn(table->schema()->GetFieldIndex("rejected_token_ids")).ValueOrDie();

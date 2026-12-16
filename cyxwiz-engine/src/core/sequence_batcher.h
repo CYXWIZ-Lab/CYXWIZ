@@ -43,6 +43,10 @@ struct SequenceBatcherConfig {
     // The model's first layer fuses word and POS embeddings (sequence feature
     // fusion): Batch::data holds both ids side by side, [batch, seq, 2].
     bool pack_pos_ids = false;
+    // Each batch as long as its longest row (at most the length above), not
+    // every batch at the full length: off where a layer reads the padding
+    // (SequenceBatchesPadToLongest in training_batcher_setup.h decides).
+    bool pad_to_longest_row = false;
     int64_t word_pad_id = 0;
     int64_t pos_pad_id = 0;
     int64_t tag_ignore_index = -100;
@@ -67,7 +71,8 @@ inline std::vector<int64_t> PackWordPosIds(const std::vector<int64_t>& words, co
 
 // Token sequences as batches (Batch::data the ids, Batch::labels the tags
 // or the next tokens, Batch::lengths each row's real tokens), padded at the
-// end to one length.
+// end to one length: the batcher's, or with pad_to_longest_row the batch's
+// longest row (RowSteps).
 class SequenceBatcher : public IBatcher {
 public:
     SequenceBatcher(std::vector<SequenceSample> samples,
@@ -83,6 +88,10 @@ public:
           rng_(config_.seed) {
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
         sequence_length_ = ResolveSequenceLength();
+        if (config_.pad_to_longest_row) {
+            row_steps_.reserve(samples_.size());
+            for (const auto& sample : samples_) row_steps_.push_back(RowSteps(sample));
+        }
         const size_t empty = static_cast<size_t>(std::count_if(
             samples_.begin(), samples_.end(), [&](const SequenceSample& sample) { return RealTokens(sample.word_ids) == 0; }));
         if (empty > 0 && sequence_length_ > 0)
@@ -109,14 +118,15 @@ public:
         }
 
         const size_t actual_size = std::min(config_.batch_size, remaining);
+        const size_t steps = BatchSteps(active_indices, current_index_, actual_size);
         std::vector<int64_t> word_data(
-            actual_size * sequence_length_, config_.word_pad_id);
+            actual_size * steps, config_.word_pad_id);
         std::vector<int64_t> pos_data(
-            config_.pack_pos_ids ? actual_size * sequence_length_ : 0, config_.pos_pad_id);
+            config_.pack_pos_ids ? actual_size * steps : 0, config_.pos_pad_id);
         std::vector<int64_t> tag_data(
-            actual_size * sequence_length_, config_.tag_ignore_index);
+            actual_size * steps, config_.tag_ignore_index);
         std::vector<int64_t> target_data(
-            config_.create_causal_lm_targets ? actual_size * sequence_length_ : 0, config_.target_ignore_index);
+            config_.create_causal_lm_targets ? actual_size * steps : 0, config_.target_ignore_index);
 
         bool has_pos = false;
         bool has_tags = false;
@@ -131,28 +141,28 @@ public:
             row_ids[row] = sample.row >= 0 ? sample.row : static_cast<int64_t>(index);
             lengths[row] = ClampedTokenLength(RealTokens(sample.word_ids), sequence_length_);
             if (config_.create_causal_lm_targets) {
-                CopyCausalLmSequence(sample.word_ids, sample.target_mask, word_data, target_data, row);
+                CopyCausalLmSequence(sample.word_ids, sample.target_mask, word_data, target_data, row, steps);
                 if (!sample.rejected_word_ids.empty()) {
                     if (paired_rows == 0) {
-                        rejected_word_data.assign(actual_size * sequence_length_, config_.word_pad_id);
-                        rejected_target_data.assign(actual_size * sequence_length_, config_.target_ignore_index);
+                        rejected_word_data.assign(actual_size * steps, config_.word_pad_id);
+                        rejected_target_data.assign(actual_size * steps, config_.target_ignore_index);
                         rejected_lengths.assign(actual_size, 1);
                     }
                     ++paired_rows;
                     CopyCausalLmSequence(sample.rejected_word_ids, sample.rejected_target_mask,
-                                         rejected_word_data, rejected_target_data, row);
+                                         rejected_word_data, rejected_target_data, row, steps);
                     rejected_lengths[row] = ClampedTokenLength(RealTokens(sample.rejected_word_ids), sequence_length_);
                 }
             } else {
-                CopySequence(sample.word_ids, word_data, row);
+                CopySequence(sample.word_ids, word_data, row, steps);
             }
             if (config_.pack_pos_ids && !sample.pos_ids.empty()) {
                 has_pos = true;
-                CopyRealTokenPos(sample, word_data, pos_data, row);
+                CopyRealTokenPos(sample, word_data, pos_data, row, steps);
             }
             if (!sample.tag_ids.empty()) {
                 has_tags = true;
-                CopySequence(sample.tag_ids, tag_data, row);
+                CopySequence(sample.tag_ids, tag_data, row, steps);
             }
         }
         if (config_.pack_pos_ids && !has_pos) {
@@ -162,27 +172,24 @@ public:
         current_index_ += actual_size;
 
         Batch batch;
-        const std::vector<size_t> shape = {actual_size, sequence_length_};
+        const std::vector<size_t> shape = {actual_size, steps};
         if (config_.pack_pos_ids) {
             const std::vector<int64_t> packed = PackWordPosIds(word_data, pos_data);
-            batch.data = HostBatchTensor("SequenceBatcher", "word and POS ids", {actual_size, sequence_length_, 2},
-                                         packed.data(), DataType::Int64);
+            batch.data = StepsTensor("word and POS ids", {actual_size, steps, 2}, packed.data(), DataType::Int64);
         } else {
-            batch.data = HostBatchTensor("SequenceBatcher", "word ids", shape, word_data.data(), DataType::Int64);
+            batch.data = StepsTensor("word ids", shape, word_data.data(), DataType::Int64);
         }
         if (config_.create_causal_lm_targets) {
-            batch.labels = HostBatchTensor("SequenceBatcher", "target ids", shape, target_data.data(), DataType::Int64);
+            batch.labels = StepsTensor("target ids", shape, target_data.data(), DataType::Int64);
         } else if (has_tags) {
-            batch.labels = HostBatchTensor("SequenceBatcher", "tag ids", shape, tag_data.data(), DataType::Int64);
+            batch.labels = StepsTensor("tag ids", shape, tag_data.data(), DataType::Int64);
         }
         batch.lengths = HostBatchTensor("SequenceBatcher", "lengths", {actual_size}, lengths.data(), DataType::Int32);
         if (paired_rows > 0) {
             if (paired_rows != actual_size)
                 throw std::runtime_error("SequenceBatcher: a batch mixes preference pairs with unpaired windows");
-            batch.paired_data = HostBatchTensor("SequenceBatcher", "rejected word ids", shape,
-                                                rejected_word_data.data(), DataType::Int64);
-            batch.paired_labels = HostBatchTensor("SequenceBatcher", "rejected target ids", shape,
-                                                  rejected_target_data.data(), DataType::Int64);
+            batch.paired_data = StepsTensor("rejected word ids", shape, rejected_word_data.data(), DataType::Int64);
+            batch.paired_labels = StepsTensor("rejected target ids", shape, rejected_target_data.data(), DataType::Int64);
             batch.paired_lengths = HostBatchTensor("SequenceBatcher", "rejected lengths", {actual_size},
                                                    rejected_lengths.data(), DataType::Int32);
         }
@@ -244,6 +251,25 @@ public:
 
     size_t GetNumSamples() const override { return ActiveIndices().size(); }
 
+    // The length every batch is padded to: the batcher's (the context).
+    size_t SequenceLength() const { return sequence_length_; }
+    bool PadsToLongestRow() const { return config_.pad_to_longest_row; }
+
+    // The mean of the batches' lengths over one pass of the active phase in
+    // its current order (the full length without pad_to_longest_row).
+    double MeanBatchSteps() const {
+        const auto& active_indices = ActiveIndices();
+        if (sequence_length_ == 0 || active_indices.empty()) return 0.0;
+        size_t total = 0, batches = 0;
+        for (size_t first = 0; first < active_indices.size(); first += config_.batch_size) {
+            const size_t rows = std::min(config_.batch_size, active_indices.size() - first);
+            if (config_.drop_last && current_phase_ == BatcherPhase::Train && rows < config_.batch_size) break;
+            total += BatchSteps(active_indices, first, rows);
+            ++batches;
+        }
+        return batches == 0 ? 0.0 : static_cast<double>(total) / static_cast<double>(batches);
+    }
+
     // The builder formed the targets from the run's label policy
     // (SequenceLabelPolicy: the padded targets hold its ignore_index), and
     // token ids are never flattened or normalised.
@@ -289,6 +315,41 @@ private:
         return max_length;
     }
 
+    // A [rows, steps, ...] batch tensor, its upload recorded; with
+    // pad_to_longest_row by its bytes only (its steps change per batch), so
+    // the run's upload groups stay one per part.
+    Tensor StepsTensor(const char* part, const std::vector<size_t>& shape, const void* data,
+                       DataType dtype) const {
+        if (!config_.pad_to_longest_row) return HostBatchTensor("SequenceBatcher", part, shape, data, dtype);
+        size_t elements = 1;
+        for (size_t d : shape) elements *= d;
+        RecordVariableBatchUpload("SequenceBatcher", part, BatchUploadReason::Batch, elements, dtype);
+        return Tensor(shape, data, dtype);
+    }
+
+    // The steps a sample's row needs: every position the full-length row
+    // would hold a real id, tag or target at. A causal LM window's real
+    // tokens (the last one's target is a pad or the id just past the row,
+    // read from the source), the longer of a pair's two windows; a tagged
+    // sentence's words and tags. At least 1, at most the full length.
+    size_t RowSteps(const SequenceSample& sample) const {
+        size_t steps = RealTokens(sample.word_ids);
+        if (config_.create_causal_lm_targets) {
+            steps = std::max(steps, RealTokens(sample.rejected_word_ids));
+        } else {
+            steps = std::max(steps, std::min(sequence_length_, sample.tag_ids.size()));
+        }
+        return std::max<size_t>(1, std::min(steps, sequence_length_));
+    }
+
+    // The length of the batch of `rows` rows from `first` in `order`.
+    size_t BatchSteps(const std::vector<size_t>& order, size_t first, size_t rows) const {
+        if (!config_.pad_to_longest_row) return sequence_length_;
+        size_t steps = 1;
+        for (size_t row = 0; row < rows; ++row) steps = std::max(steps, row_steps_[order[first + row]]);
+        return steps;
+    }
+
     // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's
     // words, a causal LM window's tokens up to its last that is not the pad
     // id; at most the row's length.
@@ -299,12 +360,13 @@ private:
         return tokens;
     }
 
+    // Each copy writes row `row` of rows `steps` long.
     void CopySequence(const std::vector<int64_t>& source,
                       std::vector<int64_t>& dest,
-                      size_t row) const {
-        const size_t count = std::min(sequence_length_, source.size());
+                      size_t row, size_t steps) const {
+        const size_t count = std::min(steps, source.size());
         for (size_t col = 0; col < count; ++col) {
-            dest[row * sequence_length_ + col] = source[col];
+            dest[row * steps + col] = source[col];
         }
     }
 
@@ -312,10 +374,10 @@ private:
     // the first min(length, words) positions of a tagged sentence, the
     // positions whose word is not the pad id in a causal LM window.
     void CopyRealTokenPos(const SequenceSample& sample, const std::vector<int64_t>& word_dest,
-                          std::vector<int64_t>& pos_dest, size_t row) const {
-        const size_t count = std::min({sequence_length_, sample.word_ids.size(), sample.pos_ids.size()});
+                          std::vector<int64_t>& pos_dest, size_t row, size_t steps) const {
+        const size_t count = std::min({steps, sample.word_ids.size(), sample.pos_ids.size()});
         for (size_t col = 0; col < count; ++col) {
-            const size_t offset = row * sequence_length_ + col;
+            const size_t offset = row * steps + col;
             if (!config_.create_causal_lm_targets || word_dest[offset] != config_.word_pad_id)
                 pos_dest[offset] = sample.pos_ids[col];
         }
@@ -325,10 +387,10 @@ private:
                               const std::vector<uint8_t>& target_mask,
                               std::vector<int64_t>& word_dest,
                               std::vector<int64_t>& target_dest,
-                              size_t row) const {
-        const size_t count = std::min(sequence_length_, source.size());
+                              size_t row, size_t steps) const {
+        const size_t count = std::min(steps, source.size());
         for (size_t col = 0; col < count; ++col) {
-            const size_t offset = row * sequence_length_ + col;
+            const size_t offset = row * steps + col;
             const int64_t input_id = source[col];
             word_dest[offset] = input_id;
 
@@ -390,6 +452,7 @@ private:
     std::vector<SequenceSample> samples_;
     SequenceBatcherConfig config_;
     size_t sequence_length_ = 0;
+    std::vector<size_t> row_steps_;  // RowSteps per sample, with pad_to_longest_row
     bool split_mode_ = false;
     std::vector<size_t> indices_;
     std::vector<size_t> train_indices_;

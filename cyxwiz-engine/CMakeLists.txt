@@ -5751,6 +5751,11 @@ add_executable(test_preference_step tests/test_preference_step.cpp)
 configure_training_executor_harness(test_preference_step)
 add_test(NAME PreferenceStep COMMAND test_preference_step)
 
+# ===== Test: sequence batches padded to their longest row =====
+add_executable(test_sequence_batch_padding tests/test_sequence_batch_padding.cpp)
+configure_training_executor_harness(test_sequence_batch_padding)
+add_test(NAME SequenceBatchPadding COMMAND test_sequence_batch_padding)
+
 add_executable(test_training_executor_arrow_parquet
     tests/test_training_executor_arrow_parquet.cpp
 )

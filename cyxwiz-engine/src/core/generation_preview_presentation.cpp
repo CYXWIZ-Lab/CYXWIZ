@@ -218,7 +218,8 @@ std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
         std::error_code inner;
         if (f->path().extension() != ".json" || !f->is_regular_file(inner)) continue;
         const auto name = f->path().filename().u8string();
-        const auto time = f->last_write_time(inner).time_since_epoch().count();
+        // libc++'s file clock counts in __int128: as long long for to_string
+        const auto time = static_cast<long long>(f->last_write_time(inner).time_since_epoch().count());
         const auto bytes = f->file_size(inner);
         entries.push_back(std::string(name.begin(), name.end()) + ":" +
                           std::to_string(time) + ":" + std::to_string(bytes));
