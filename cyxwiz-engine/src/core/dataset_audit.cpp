@@ -528,7 +528,7 @@ void AuditAudioManifest(DatasetAuditResult& result, const AudioManifest& manifes
         if (row.label >= 0) ++listed[static_cast<size_t>(row.label)];
         if (!row.Usable()) {
             ++unusable;
-            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.unusable + ")");
+            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.WhyLeftOut() + ")");
             continue;
         }
         if (row.label >= 0) ++usable[static_cast<size_t>(row.label)];
@@ -1364,24 +1364,6 @@ std::string FormatAuditSummary(const DatasetAuditResult& result) {
     }
     summary += ".";
     return summary;
-}
-
-std::vector<std::string> FormatAuditIssueLines(const DatasetAuditResult& result) {
-    std::vector<std::string> lines;
-    lines.reserve(result.issues.size());
-    for (const auto& issue : result.issues) {
-        std::string line = std::string(ToString(issue.severity)) + " [" +
-            issue.code + "]: " + issue.message;
-        if (!issue.examples.empty()) {
-            line += " Examples: ";
-            for (size_t i = 0; i < issue.examples.size(); ++i) {
-                if (i > 0) line += ", ";
-                line += issue.examples[i];
-            }
-        }
-        lines.push_back(std::move(line));
-    }
-    return lines;
 }
 
 }  // namespace cyxwiz

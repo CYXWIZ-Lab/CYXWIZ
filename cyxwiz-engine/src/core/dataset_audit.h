@@ -81,6 +81,5 @@ public:
 
 const char* ToString(DatasetAuditSeverity severity);
 std::string FormatAuditSummary(const DatasetAuditResult& result);
-std::vector<std::string> FormatAuditIssueLines(const DatasetAuditResult& result);
 
 }  // namespace cyxwiz

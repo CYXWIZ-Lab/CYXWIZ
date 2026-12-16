@@ -23,6 +23,7 @@
 #include "../src/core/split_partitioning.h"
 
 #include <arrow/api.h>
+#include <arrow/util/key_value_metadata.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -628,6 +629,63 @@ void CheckPCA() {
     fs::remove(state);
 }
 
+void CheckTrainSubsetAndLabels() {
+    NumberColumns rows;
+    const auto input = Table(false);
+    Check(ReadNumberColumns(input, {"a", "y"}, "test", rows).ok(), "read the unsplit matrix");
+    Check(!TrainSubset(input, rows), "reuse all complete rows when there is no split");
+    const auto split = TrainSubset(Table(), rows);
+    Check(split && split->rows == std::vector<int64_t>({0, 1, 2, 5}) &&
+              split->data == std::vector<double>({1, 2, 4, 3, 1, 0, 1, 1}),
+          "only Train rows are packed in column order");
+    const NumberColumns only_train{6, {0, 5}, 1, {1, 3}};
+    Check(!TrainSubset(Table(), only_train), "no copy when all complete rows are Train");
+    const NumberColumns none{6, {3, 4}, 1, {10, 7}};
+    const auto empty = TrainSubset(Table(), none);
+    Check(empty && empty->rows.empty() && empty->data.empty(), "empty Train subset stays distinct from all rows");
+
+    arrow::Int64Builder labels;
+    constexpr int64_t large = 9007199254740993LL;
+    Check(labels.Append(-1).ok() && labels.Append(large).ok() && labels.AppendNull().ok() &&
+              labels.AppendValues({2, 3, 4, 5}).ok(), "build nullable labels");
+    const auto values = labels.Finish().ValueOrDie();
+    const auto column = std::make_shared<arrow::ChunkedArray>(
+        arrow::ArrayVector{values->Slice(1, 2), values->Slice(3, 4)});
+    const auto metadata = arrow::key_value_metadata({"role"}, {"label"});
+    arrow::Int8Builder splits;
+    Check(splits.AppendValues({0, 0, 0, 1}).ok() && splits.AppendNull().ok() && splits.Append(0).ok(),
+          "build a partition with an unassigned row");
+    const auto partition = std::make_shared<arrow::ChunkedArray>(splits.Finish().ValueOrDie());
+    const auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("label", arrow::int64(), true, metadata),
+                       arrow::field(kSplitPartitionColumn, arrow::int8())}),
+        arrow::ChunkedArrayVector{column, partition});
+    LinearMap map;
+    map.outputs = {"projected"};
+    const auto project = [&](const NumberColumns& source) {
+        return LinearMapTable(table, map, source, std::vector<double>(source.rows.size(), 0.0),
+                              false, "label", "test").ValueOrDie();
+    };
+    const auto full = project(rows);
+    Check(full->GetColumnByName("y") == column && full->ValidateFull().ok() &&
+              full->schema()->GetFieldByName("y")->metadata()->Equals(*metadata),
+          "unchanged order reuses the original label chunks and metadata");
+    Check(full->GetColumnByName(kSplitPartitionColumn) == partition, "unchanged order shares the split");
+    const NumberColumns mixed{6, {4, 2}, 1, {7, 4}};
+    const auto kept = project(mixed);
+    Check(TrainRowMask(kept) == std::vector<bool>({false, true}) &&
+              !kept->GetColumnByName(kSplitPartitionColumn)->GetScalar(0).ValueOrDie()->is_valid,
+          "an unassigned row cannot become Train after gathering");
+    std::swap(rows.rows.front(), rows.rows.back());
+    const auto reordered = project(rows)->GetColumnByName("y");
+    Check(reordered != column && reordered->GetScalar(0).ValueOrDie()->ToString() == "5" &&
+              reordered->GetScalar(5).ValueOrDie()->ToString() == std::to_string(large) &&
+              !reordered->GetScalar(1).ValueOrDie()->is_valid, "same length with reordered IDs gathers exact labels");
+    const auto reduced = project(only_train)->GetColumnByName("y");
+    Check(reduced->length() == 2 && reduced->GetScalar(0).ValueOrDie()->ToString() == std::to_string(large) &&
+              reduced->GetScalar(1).ValueOrDie()->ToString() == "5", "skipped rows still gather by source ID");
+}
+
 // Truncated SVD and Whitening (TOFIX129 D9), fitted on the Train rows of
 // (a, y): scikit-learn 1.8's TruncatedSVD(1, algorithm="arpack") and
 // PCA(2, whiten=True), and ZCA ((x - mean) V diag(1 / sqrt(λ)) V^T, the
@@ -650,6 +708,12 @@ void CheckLinearSteps() {
     // A direction with no variance needs epsilon; too many components are refused.
     WhiteningOperator flat;
     std::string error;
+    for (const auto* count : {"2147483648", "9999999999999999999999"}) {
+        TruncatedSVDOperator invalid;
+        Check(!invalid.Configure({{"feature_cols", "a,a2"}, {"n_components", count}}, error) &&
+                  !flat.Configure({{"feature_cols", "a,a2"}, {"n_components", count}}, error),
+              "reject component counts that overflow int or long");
+    }
     Check(flat.Configure({{"feature_cols", "a,a2"}}, error), "whitening configure");
     auto two = Table();
     two = *two->AddColumn(two->num_columns(), arrow::field("a2", arrow::float64()), two->GetColumnByName("a"));
@@ -717,6 +781,7 @@ void CheckLinearSteps() {
 int main() {
     CheckOperators();
     CheckPCA();
+    CheckTrainSubsetAndLabels();
     CheckLinearSteps();
     CheckSolveAndProjection();
     CheckExecutor();

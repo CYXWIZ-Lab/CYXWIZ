@@ -76,7 +76,20 @@ void CheckLoaded() {
     Check(s.facts.size() == 3 && s.facts[0].value == "52,681" && s.facts[0].label == "samples" &&
               s.facts[1].value == "7" && s.facts[1].label == "classes" && s.facts[2].label == "on disk",
           "facts: samples, classes, size");
-    Check(s.note == "30.4 MB in memory", "held: " + s.note);
+    Check(s.note == "30.4 MB in memory" && !s.note_warns, "held: " + s.note);
+
+    // A failed Apply over a loaded set: still loaded, and the note warns why.
+    StripInput kept = in;
+    kept.failed = true;
+    kept.failure = WithKeptSet("no text column: pick the column of the transcripts");
+    s = BuildStrip(kept);
+    Check(s.tone == LoadTone::Loaded && s.note_warns &&
+              s.note == "The last Apply failed: no text column: pick the column of the transcripts. The set loaded "
+                        "before stays in use.",
+          "a failed Apply keeps the loaded set and warns: " + s.note);
+    Check(WithKeptSet("Give each file one row. ") == "Give each file one row. The set loaded before stays in use." &&
+              WithKeptSet("") == "The set loaded before stays in use.",
+          "the reason's own full stop is not doubled");
 
     // A time series names the column its rows are ordered by.
     StripInput series;

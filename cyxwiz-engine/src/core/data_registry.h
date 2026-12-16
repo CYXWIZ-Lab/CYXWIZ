@@ -332,6 +332,15 @@ public:
     bool IsParquetBackedDataset(const std::string& name) const;
     std::optional<std::string> FindTabularDatasetBySourcePath(const std::string& path) const;
     std::optional<std::string> GetTabularSourcePath(const std::string& name) const;
+    // True when the files of a loaded set are not those it was read from (an
+    // edited CSV, a file added to a class folder), so the Data Input's Apply
+    // reads them again although no setting changed. Recordings: the check a
+    // run makes (AudioManifestChange). Tables, text and images: their size and
+    // write time, or the folders' write times, against those at the load (a
+    // picture rewritten in place is not seen). A source that is gone counts as
+    // changed. False for a set with no file, and for one published from HDF5,
+    // whose file the dialog checks itself.
+    bool DatasetSourceChanged(const std::string& name) const;
     void RegisterParquetBacked(const std::string& name,
                                std::shared_ptr<class ParquetBackedDataset> dataset);
 
@@ -763,6 +772,10 @@ private:
     // without invoking legacy file-path preview/loading code.
     std::map<std::string, std::string> tabular_source_paths_by_name_;
     std::map<std::string, std::string> tabular_dataset_by_source_path_;
+    // What the files of each table, text and image set were when it was loaded
+    // (DatasetSourceChanged). Empty text: a rolled back set, whose file is
+    // another by now or could not be read.
+    std::map<std::string, std::string> source_stamps_;
 
     // Image dataset entries (Phase 1) — lightweight metadata, not loaded
     // datasets. The actual pixel-loading dataset is constructed at

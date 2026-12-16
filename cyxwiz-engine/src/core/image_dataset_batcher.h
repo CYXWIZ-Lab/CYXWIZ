@@ -5,6 +5,7 @@
 #include "prepared_image_set.h"
 #include <cyxwiz/image_augmentation.h>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <optional>
@@ -79,6 +80,8 @@ public:
     const std::vector<size_t>& Part(BatcherPhase phase) const;
     // Each image's file, by image number (a batch's row ids).
     const std::vector<std::string>& Files() const;
+    // A lookup by original row ID, independent of the batcher and mapped pixels.
+    std::function<std::string(int64_t)> RowFileLookup() const;
     // True once the whole set is on the device (from the first batch on).
     bool ImagesOnDevice() const { return resident_on_; }
 

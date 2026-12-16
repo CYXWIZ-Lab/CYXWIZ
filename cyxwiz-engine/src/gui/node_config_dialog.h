@@ -658,7 +658,7 @@ private:
     // sitting in RAM when it isn't.
     bool loaded_memory_is_estimate_ = false;
     std::string loaded_dataset_name_;
-    std::vector<std::string> audit_issue_lines_;
+    std::vector<cyxwiz::DatasetAuditIssue> audit_issues_;
 
     // STATE: Data profiling: Data Studio's profile view of the loaded dataset
     // (TOFIX148 D2), roles read-only here.

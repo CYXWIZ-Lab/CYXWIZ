@@ -450,7 +450,8 @@ void DataInputDialog::RenderContent() {
     RenderDataStrip();
     ImGui::Spacing();
 
-    if (ImGui::BeginTabBar("DataInputTabs", ImGuiTabBarFlags_None)) {
+    // The theme gives every tab the window's colour: the overline is what marks the one shown.
+    if (ImGui::BeginTabBar("DataInputTabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (ImGui::BeginTabItem("Source")) {
             RenderFileSource();
             ImGui::EndTabItem();

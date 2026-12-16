@@ -36,6 +36,11 @@ struct AudioManifestRow {
 
     bool Usable() const { return unusable.empty(); }
     double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
+    // `unusable` for a message: what decoding found names the file, so a
+    // paired row's line goes before it (the listing's reasons have theirs).
+    std::string WhyLeftOut() const {
+        return line > 0 && !unusable.empty() ? "line " + std::to_string(line) + ": " + unusable : unusable;
+    }
 };
 
 struct AudioManifest {

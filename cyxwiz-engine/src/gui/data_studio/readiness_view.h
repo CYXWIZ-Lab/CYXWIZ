@@ -36,7 +36,7 @@ public:
 
     bool IsRunning() const { return task_id_ != 0; }
     // The job tab's line for the set shown ("no leakage"), "" before a result.
-    std::string Caption() const { return result_ ? view_.caption : std::string(); }
+    std::string Caption() const { return view_.caption; }
     studio::Tone VerdictTone() const { return view_.verdict_tone; }
 
     // "Set roles in Profile" opens Explore > Profile on this dataset.
@@ -45,6 +45,8 @@ public:
     std::function<void(int)> on_show_node;
 
 private:
+    bool IsImageSet() const;
+    void RetireMeasurement();
     void Measure();
     // An image dataset's parts and class shares (no table to query).
     void RenderImages(const studio::SplitSet& set);
@@ -54,12 +56,12 @@ private:
     std::string balance_;
     size_t chosen_ = 0;
     std::string measured_;          // Signature() of the result (or the running task)
-    std::shared_ptr<readiness::Facts> result_;
+    double elapsed_ms_ = 0.0;
     readiness::View view_;
     std::string error_;
     const LiveGraphCompile* live_compile_ = nullptr;
     uint64_t task_id_ = 0;
-    std::shared_ptr<int> alive_ = std::make_shared<int>(0);
+    std::shared_ptr<int> request_;  // Owns only this comparison's queued callbacks.
 };
 
 }  // namespace cyxwiz

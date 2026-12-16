@@ -3014,13 +3014,9 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
         report.properties.push_back(std::move(truth));
     };
     add("Category", "file_category", "Paired speech", "Recordings with their text; set in the Data Input dialog.");
-    if (fact) {
-        if (!fact->found)
-            add("Recordings", "dataset_rows", "0", fact->message.empty() ? "Dataset is not loaded." : fact->message,
-                TruthStatus::Missing);
-        else
-            add("Recordings", "dataset_rows", std::to_string(fact->rows), "Usable recordings with their text.");
-    }
+    // Not loaded: the Data row says so, and no count is known.
+    if (fact && fact->found)
+        add("Recordings", "dataset_rows", std::to_string(fact->rows), "Usable recordings with their text.");
     const auto column = [&](const char* label, const char* key, const std::string& picked, const char* empty) {
         add(label, key, picked.empty() ? empty : picked, {}, picked.empty() ? TruthStatus::Defaulted : TruthStatus::OK);
     };

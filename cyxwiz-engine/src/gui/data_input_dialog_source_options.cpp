@@ -165,11 +165,16 @@ void DataInputDialog::RenderFileSource() {
     const float browse_w = cyxwiz::ui::ButtonWidth("Browse file...", cyxwiz::ui::ButtonSize::Small) +
                            cyxwiz::ui::ButtonWidth("Browse folder...", cyxwiz::ui::ButtonSize::Small) +
                            ImGui::GetStyle().ItemSpacing.x * 2.0f;
-    ImGui::SetNextItemWidth((std::max)(200.0f, ImGui::GetContentRegionAvail().x - browse_w));
+    // A narrow dialog gives the path its own line and the buttons the next one.
+    const float field_x = ImGui::GetCursorPosX();
+    const float field_w = ImGui::GetContentRegionAvail().x;
+    const bool one_line = field_w - browse_w >= 200.0f;
+    ImGui::SetNextItemWidth(one_line ? field_w - browse_w : field_w);
     if (ImGui::InputText("##source", source_buf_, sizeof(source_buf_), ImGuiInputTextFlags_EnterReturnsTrue) ||
         ImGui::IsItemDeactivatedAfterEdit())
         SetSource(source_buf_);
-    ImGui::SameLine();
+    if (one_line) ImGui::SameLine();
+    else ImGui::SetCursorPosX(field_x);
     if (cyxwiz::ui::SecondaryButton("Browse file...", true, nullptr, cyxwiz::ui::ButtonSize::Small)) BrowseFile();
     ImGui::SameLine();
     if (cyxwiz::ui::SecondaryButton("Browse folder...", true, nullptr, cyxwiz::ui::ButtonSize::Small))

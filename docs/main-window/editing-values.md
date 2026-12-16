@@ -104,6 +104,10 @@ A setting that writes a file, such as a fitted-state file, opens a **Save**
 dialog instead of an **Open** dialog. In the **Data Input** dialog the
 buttons are labelled **Browse file...** and **Browse folder...**.
 
+When saving fitted state, choose a file name inside the destination folder.
+The Engine finishes writing the new file before replacing earlier fitted
+values. If writing or replacing the file fails, the previous state stays available.
+
 ## Column pickers
 
 A column setting is a dropdown of the columns that reach the node or exist

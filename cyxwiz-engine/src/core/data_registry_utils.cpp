@@ -5,11 +5,14 @@
 #include "graph_compiler_dataset_hooks.h"
 #include "audio_clip_policy.h"
 #include "audio_features.h"
+#include "audio_manifest.h"
 #include "data_registry.h"
 #include "dataset_catalog.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
 #include "annotation_manager.h"
+#include "prepared_image_set.h"
+#include "sha256_digest.h"
 #include <spdlog/spdlog.h>
 #include <chrono>
 #include <ctime>
@@ -272,6 +275,34 @@ std::optional<std::string> DataRegistry::GetTabularSourcePath(
     return it->second;
 }
 
+bool DataRegistry::DatasetSourceChanged(const std::string& name) const {
+    std::optional<AudioDatasetEntry> audio;
+    std::optional<ImageDatasetEntry> image;
+    std::string path, loaded;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = audio_dataset_entries_.find(name); it != audio_dataset_entries_.end()) {
+            audio = it->second;
+        } else {
+            const auto stamp = source_stamps_.find(name);
+            if (stamp == source_stamps_.end()) return false;
+            loaded = stamp->second;
+            if (const auto images = image_dataset_entries_.find(name); images != image_dataset_entries_.end())
+                image = images->second;
+            else if (const auto text = text_dataset_entries_.find(name); text != text_dataset_entries_.end())
+                path = text->second.source_path;
+            else if (const auto table = tabular_source_paths_by_name_.find(name);
+                     table != tabular_source_paths_by_name_.end())
+                path = table->second;
+            else return false;
+        }
+    }
+    // The files are looked at outside the lock.
+    if (audio) return !AudioManifestChange(*audio).empty();
+    const std::string now = image ? ImageSetSignature(*image) : SourceStamp(path);
+    return now.empty() || now != loaded;
+}
+
 void DataRegistry::RememberTabularSourcePathUnlocked(
     const std::string& name, const std::string& path) {
     const std::string normalized = NormalizeTabularSourcePath(path);
@@ -282,6 +313,7 @@ void DataRegistry::RememberTabularSourcePathUnlocked(
         old_name != tabular_dataset_by_source_path_.end() && old_name->second != name) {
         InvalidateTabularPublicationUnlocked(old_name->second);
         tabular_source_paths_by_name_.erase(old_name->second);
+        source_stamps_.erase(old_name->second);
     }
 
     if (auto old_path = tabular_source_paths_by_name_.find(name);
@@ -294,6 +326,7 @@ void DataRegistry::RememberTabularSourcePathUnlocked(
 
     tabular_source_paths_by_name_[name] = normalized;
     tabular_dataset_by_source_path_[normalized] = name;
+    source_stamps_[name] = SourceStamp(normalized);
 }
 
 void DataRegistry::RegisterParquetBacked(
@@ -394,9 +427,11 @@ void DataRegistry::UnregisterTabularDataset(const std::string& name) {
 
 void DataRegistry::RegisterImageDataset(const std::string& name,
                                           const ImageDatasetEntry& entry) {
+    std::string stamp = ImageSetSignature(entry);  // reads the folder: outside the lock
     std::lock_guard<std::mutex> lock(mutex_);
     InvalidateTabularPublicationUnlocked(name);
     image_dataset_entries_[name] = entry;
+    source_stamps_[name] = std::move(stamp);
     spdlog::info("RegisterImageDataset '{}': {} images, {} classes, layout={}",
                  name, entry.num_images, entry.num_classes, entry.layout);
 }
@@ -430,6 +465,7 @@ void DataRegistry::UnregisterImageDataset(const std::string& name) {
     if (it != image_dataset_entries_.end()) {
         InvalidateTabularPublicationUnlocked(name);
         image_dataset_entries_.erase(it);
+        source_stamps_.erase(name);
         removed_any = true;
     }
 
@@ -505,9 +541,11 @@ void DataRegistry::UnregisterAudioDataset(const std::string& name) {
 
 void DataRegistry::RegisterTextDataset(const std::string& name,
                                          const TextDatasetEntry& entry) {
+    std::string stamp = SourceStamp(entry.source_path);
     std::lock_guard<std::mutex> lock(mutex_);
     InvalidateTabularPublicationUnlocked(name);
     text_dataset_entries_[name] = entry;
+    source_stamps_[name] = std::move(stamp);
     spdlog::info("RegisterTextDataset '{}': {} samples, {} classes",
                  name, entry.num_samples, entry.num_classes);
 }
@@ -531,6 +569,7 @@ void DataRegistry::UnregisterTextDataset(const std::string& name) {
     if (it != text_dataset_entries_.end()) {
         InvalidateTabularPublicationUnlocked(name);
         text_dataset_entries_.erase(it);
+        source_stamps_.erase(name);
         spdlog::debug("UnregisterTextDataset '{}'", name);
     }
 }
@@ -553,6 +592,8 @@ void DataRegistry::RestoreTabularDataset(
         parquet_backed_datasets_[name] = std::move(parquet_dataset);
     }
     RememberTabularSourcePathUnlocked(name, source_path);
+    // The file may be another than the one this table was read from.
+    if (const auto stamp = source_stamps_.find(name); stamp != source_stamps_.end()) stamp->second.clear();
     spdlog::info(
         "RestoreTabularDataset: restored prior valid registration '{}'",
         name);
@@ -604,6 +645,7 @@ void DataRegistry::ClearAllTabularDatasets() {
     sparse_feature_datasets_.clear();
     tabular_source_paths_by_name_.clear();
     tabular_dataset_by_source_path_.clear();
+    source_stamps_.clear();
     image_dataset_entries_.clear();
     audio_dataset_entries_.clear();
     text_dataset_entries_.clear();
@@ -659,8 +701,8 @@ const bool kGraphDatasetCatalogInstalled = [] {
     catalog.audio_clips = [](const std::string& name) -> std::optional<GraphAudioClips> {
         const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(name);
         if (!entry) return std::nullopt;
-        return GraphAudioClips{entry->target_sr, AudioSetClipSamples(*entry), entry->clip_mode,
-                               AudioSetShortestSamples(*entry), entry->manifest};
+        const auto bounds = AudioSetClipBounds(*entry);
+        return GraphAudioClips{entry->target_sr, bounds.samples, entry->clip_mode, bounds.shortest, entry->manifest};
     };
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);

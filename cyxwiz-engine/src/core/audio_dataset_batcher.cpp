@@ -101,7 +101,9 @@ std::string AudioDatasetBatcher::SourceSampleName(size_t index) const {
 
 std::vector<int> AudioDatasetBatcher::ClassesOf(BatcherPhase phase) const {
     std::vector<int> classes;
-    for (const size_t index : Part(phase)) classes.push_back(manifest_->rows[index].label);
+    const auto& indices = Part(phase);
+    classes.reserve(indices.size());
+    for (const size_t index : indices) classes.push_back(manifest_->rows[index].label);
     return classes;
 }
 
@@ -127,6 +129,7 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
     }
     features.eval();
     std::vector<int> classes;
+    classes.reserve(actual_size);
     for (size_t i = 0; i < actual_size; ++i) classes.push_back(manifest_->rows[indices[i]].label);
 
     Batch batch;

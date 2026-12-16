@@ -161,7 +161,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             state->audit_errors = audit.ErrorCount();
                             state->audit_warnings = audit.WarningCount();
                             state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                            state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                            state->audit_issues = std::move(audit.issues);
                         } else {
                             state->success = false;
                             state->message = "Load completed but dataset missing from registry";
@@ -181,7 +181,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             state->audit_errors = audit.ErrorCount();
                             state->audit_warnings = audit.WarningCount();
                             state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                            state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                            state->audit_issues = std::move(audit.issues);
                         } else {
                             state->success = false;
                             state->message = "Disk-backed load completed but dataset missing";
@@ -256,7 +256,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                         state->audit_errors = audit.ErrorCount();
                         state->audit_warnings = audit.WarningCount();
                         state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                        state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                        state->audit_issues = std::move(audit.issues);
                     } else {
                         state->success = false;
                         if (state->message.empty()) {

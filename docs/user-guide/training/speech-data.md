@@ -75,8 +75,9 @@ anywhere below the folder when exactly one file has it.
 
 ## What Apply checks
 
-A row that fails a check is left out, and **Audit** lists it with its line
-number. The **Checked** table counts each reason; hover over a count to
+A row that fails a check is left out. **Audit** names the first five with
+their line numbers, and the Console's Debug messages name every one. The
+**Checked** table counts each reason; hover over a count to
 see the first row it left out (*The first: ...*).
 
 | Check | A row is left out when |

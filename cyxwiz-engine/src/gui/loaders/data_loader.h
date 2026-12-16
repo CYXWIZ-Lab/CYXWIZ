@@ -18,6 +18,7 @@
 // writes, PollAsyncLoadResult reads).
 
 #include "../../core/audio_clip_mode.h"
+#include "../../core/dataset_audit.h"
 
 #include <atomic>
 #include <cyxwiz/tensor.h>
@@ -84,7 +85,7 @@ struct AsyncLoadState {
     int audit_errors = 0;            // metadata/data sanity audit result
     int audit_warnings = 0;
     std::string audit_message;       // compact status suffix for the UI
-    std::vector<std::string> audit_issue_lines;
+    std::vector<cyxwiz::DatasetAuditIssue> audit_issues;  // for the Audit tab
 };
 
 // Snapshot of dialog state the loader needs at Apply time. Copied by

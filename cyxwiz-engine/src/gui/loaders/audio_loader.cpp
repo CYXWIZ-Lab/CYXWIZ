@@ -130,7 +130,7 @@ uint64_t AudioLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                 state->audit_errors = audit.ErrorCount();
                 state->audit_warnings = audit.WarningCount();
                 state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                state->audit_issues = std::move(audit.issues);
             } catch (const std::exception& e) {
                 state->success = false;
                 state->message = std::string("Error loading audio: ") + e.what();

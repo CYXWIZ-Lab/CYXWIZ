@@ -3,9 +3,11 @@
 #include "node_config_dialog.h"
 #include "node_editor.h"
 #include "loaders/data_loader.h"
+#include "../core/data_input_presentation.h"
 #include "../core/graph_node_factory.h"
 #include "../core/data_registry.h"
 #include "../core/image_index_service.h"
+#include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 
@@ -57,11 +59,12 @@ void DataInputDialog::ApplyToNode() {
         class_names_changed_ = false;
     }
 
-    // Apply also acts as confirmation. Reuse a valid registration when no
-    // setting changed instead of parsing the same source again.
+    // Apply also acts as confirmation. Reuse a valid registration when neither
+    // a setting nor the files changed instead of parsing the same source again.
     if (!has_changes_ && !is_loading_async_) {
         const auto existing = node_->parameters.find("dataset_name");
-        if (existing != node_->parameters.end() && !existing->second.empty()) {
+        if (existing != node_->parameters.end() && !existing->second.empty() &&
+            !cyxwiz::DataRegistry::Instance().DatasetSourceChanged(existing->second)) {
             auto* existing_loader =
                 cyxwiz::loaders::GetByRegisteredDataset(existing->second);
             cyxwiz::loaders::RestoreState restored;
@@ -269,6 +272,12 @@ void DataInputDialog::ApplyToNode() {
     apply_status_message_.clear();
     apply_started_at_ = std::chrono::steady_clock::now();
     last_load_elapsed_ms_ = -1.0f;
+    // The file may have another size than when it was chosen.
+    if (file_path_[0] != '\0') {
+        std::error_code ec;
+        const auto size = fs::file_size(cyxwiz::PathFromText(file_path_), ec);
+        if (!ec) file_size_ = size;
+    }
 
     // Guard: Image category with a single file (not a folder) is not a
     // valid training use case. The user probably used the top-level file
@@ -555,11 +564,10 @@ void DataInputDialog::ApplyToNode() {
         return;
     } else if ((strlen(folder_path_) > 0 || (paired_speech_ && strlen(file_path_) > 0)) &&
                file_category_ == FileCategory::Audio) {
-        // Audio folder load — routes through AudioLoader. The audio is
-        // decoded per batch at training time; the loader lists the clips to
-        // report a folder that cannot load and put their number and classes
-        // in the registry. Paired speech: the table file of recordings with
-        // their text, read and checked on the worker as a folder is.
+        // Apply validates the manifest. Training prepares or reopens a
+        // cached set of features or recordings before the first batch.
+        // Paired speech: the table file of recordings with their text, read
+        // and checked on the worker as a folder is.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;
@@ -834,7 +842,7 @@ void DataInputDialog::PollAsyncLoadResult() {
             apply_status_message_ += " " + state->audit_message;
             node_->parameters["audit_errors"] = std::to_string(state->audit_errors);
             node_->parameters["audit_warnings"] = std::to_string(state->audit_warnings);
-            audit_issue_lines_ = state->audit_issue_lines;
+            audit_issues_ = state->audit_issues;
             if (state->audit_errors > 0) {
                 if (loader) {
                     loader->Unregister(state->dataset_name);
@@ -857,14 +865,13 @@ void DataInputDialog::PollAsyncLoadResult() {
                 apply_status_message_ =
                     "Apply refused by dataset audit. " + state->audit_message;
                 if (restored_previous) {
-                    apply_status_message_ +=
-                        " Previous loaded dataset remains active.";
+                    apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
                 }
             }
         } else {
             node_->parameters.erase("audit_errors");
             node_->parameters.erase("audit_warnings");
-            audit_issue_lines_.clear();
+            audit_issues_.clear();
         }
 
         // A renamed replacement owns the node only after it has loaded and
@@ -902,8 +909,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         // Failed replacements leave the prior registration intact. Restore
         // the node's runtime state so it remains usable.
         if (restore_previous_node_state()) {
-            apply_status_message_ +=
-                " Previous loaded dataset remains active.";
+            apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
         } else {
             // Nothing stays loaded: the strip and Memory tab say so.
             data_load_state_ = DataLoadState::NotLoaded;

@@ -106,7 +106,8 @@ void DataInputDialog::RenderDataStrip() {
             ImGui::TextColored(t.text_dim, "%s", fact.label.c_str());
         }
     }
-    if (!strip.note.empty()) ImGui::TextColored(t.text_faint, "%s", strip.note.c_str());
+    if (!strip.note.empty())
+        ImGui::TextColored(strip.note_warns ? t.warning : t.text_faint, "%s", strip.note.c_str());
     for (const auto& removed : strip.removed_links) ImGui::TextColored(t.warning, "%s", removed.c_str());
     ImGui::PopTextWrapPos();
 }

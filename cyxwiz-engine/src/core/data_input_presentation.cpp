@@ -136,8 +136,17 @@ Strip BuildStrip(const StripInput& in) {
                            "audit errors / warnings"});
     s.note = Holding(in);
     // An Apply that failed while an earlier load stays registered.
-    if (in.failed) s.note = "The last Apply failed: " + in.failure;
+    if (in.failed) {
+        s.note = "The last Apply failed: " + in.failure;
+        s.note_warns = true;
+    }
     return s;
+}
+
+std::string WithKeptSet(std::string failure) {
+    while (!failure.empty() && (failure.back() == ' ' || failure.back() == '\n')) failure.pop_back();
+    if (!failure.empty() && failure.back() != '.' && failure.back() != '!' && failure.back() != '?') failure += '.';
+    return failure + (failure.empty() ? "" : " ") + "The set loaded before stays in use.";
 }
 
 }  // namespace cyxwiz::data_input_view

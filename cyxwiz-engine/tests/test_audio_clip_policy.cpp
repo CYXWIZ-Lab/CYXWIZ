@@ -53,6 +53,39 @@ bool Same(const cyxwiz::AudioClipWindow& a, int64_t first, int64_t samples) {
     return a.first == first && a.samples == samples;
 }
 
+void TestClipBounds() {
+    Entry entry;
+    entry.target_sr = 8000;
+    entry.max_duration = 0.25f;
+    entry.clip_mode = AudioClipMode::Whole;
+    const auto fallback = cyxwiz::AudioSetClipBounds(entry);
+    Check(fallback.samples == 2000 && !fallback.shortest, "before loading, use the configured cap");
+
+    auto manifest = std::make_shared<cyxwiz::AudioManifest>();
+    entry.manifest = manifest;
+    const auto empty = cyxwiz::AudioSetClipBounds(entry);
+    Check(empty.samples == 1 && !empty.shortest, "an empty manifest has no shortest recording");
+    const auto add = [&](int64_t frames, int rate, bool usable) {
+        auto& row = manifest->rows.emplace_back();
+        row.frames = frames;
+        row.sample_rate = rate;
+        if (!usable) row.unusable = "excluded";
+    };
+    add(1, 8000, false);
+    add(0, 8000, true);
+    add(1200, 8000, true);
+    add(1600, 16000, true);
+    add(4000, 4000, true);
+    add(30000, 8000, false);
+    const auto whole = cyxwiz::AudioSetClipBounds(entry);
+    Check(whole.shortest == 800 && whole.samples == 8000, "both extremes use usable rows at the target rate");
+    for (auto mode : {AudioClipMode::Head, AudioClipMode::Centre, AudioClipMode::Random}) {
+        entry.clip_mode = mode;
+        const auto fixed = cyxwiz::AudioSetClipBounds(entry);
+        Check(fixed.samples == 2000 && !fixed.shortest, "fixed windows use only the cap");
+    }
+}
+
 void TestWindows() {
     std::cout << "the window of each mode\n";
     using cyxwiz::AudioClipWindowOf;
@@ -897,6 +930,7 @@ int main() {
         Entry long_clips = tones;
         long_clips.max_duration = 6.0f;  // room for the 5 s window's frames
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset("clip_features", long_clips);
+        TestClipBounds();
         TestWindows();
         TestFeaturesAreTheClips();
         TestRandomReplays(root);

@@ -65,10 +65,14 @@ struct Strip {
     std::string detail;        // "as sentiment_mental_health (text)", the error, ...
     std::vector<Fact> facts;
     std::string note;          // what to do next, or how it is held
+    bool note_warns = false;   // the note says the last Apply failed
     std::vector<std::string> removed_links;  // as given, after the note, in every state
 };
 
 Strip BuildStrip(const StripInput& in);
+
+// A failed Apply's reason when the set loaded before it stays in use.
+std::string WithKeptSet(std::string failure);
 
 std::string FormatCount(int64_t value);     // 52681 -> "52,681"
 std::string FormatSize(uint64_t bytes);     // 31457280 -> "30.0 MB"

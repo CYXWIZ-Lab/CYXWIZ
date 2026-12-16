@@ -44,15 +44,14 @@ AudioClipWindow AudioClipWindowOf(AudioClipMode mode, int64_t total, int64_t cap
 // The samples a recording gives at `rate` (its decoded frames, resampled).
 int64_t RecordingSamples(const AudioManifestRow& row, int rate);
 
-// The clip length of a set: the length cap, or in Whole mode its longest usable
-// recording. The compiler's shapes take it; a Whole batch is as long as its own
-// longest clip.
+// Fixed windows use the cap without reading the manifest. Whole clips
+// require both extremes at the target sample rate for shape and layer checks.
+struct AudioClipBounds {
+    int64_t samples = 0;   // cap, or the longest usable recording
+    int64_t shortest = 0;  // only for Whole, zero when no usable length is known
+};
+AudioClipBounds AudioSetClipBounds(const DataRegistry::AudioDatasetEntry& entry);
 int64_t AudioSetClipSamples(const DataRegistry::AudioDatasetEntry& entry);
-
-// The shortest usable recording of a set, in samples at its rate (0 when none
-// is known). In Whole mode it is the shortest clip a batch can hold: the
-// compiler checks that the model leaves it a step.
-int64_t AudioSetShortestSamples(const DataRegistry::AudioDatasetEntry& entry);
 
 // Usable recordings longer than the length cap (Head, Centre and Random cut
 // them).
