@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-10
+last_reviewed: 2026-12-16
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -186,6 +186,11 @@ from its checkpoint (a warm start):
    `checkpoints/train-1791984271862/best-0007` in the project (or the
    run's folder, which uses its best).
 3. Click **Apply** and train.
+
+When you select a run folder, the Engine uses the same best checkpoint for
+fitted preprocessing statistics and weights. A newer best saved during setup
+won't replace that selection. Keep the selected checkpoint in place until
+training starts. If its weights disappear or fail verification, the run stops.
 
 Every layer starts from the checkpoint's weights and keeps training on this
 run's data. The optimizer, the learning-rate schedule, the epochs and the

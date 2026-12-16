@@ -947,6 +947,10 @@ void TrainingExecutor::Train(
         }
     }
 
+    // Pin the verified v2 manifest through restore. A run folder may publish
+    // a newer best while we build the model. Archive reads still verify
+    // their bytes against the descriptors that supplied these fitted steps.
+    std::optional<CheckpointView> checkpoint;
     // The steps fitted on the Train rows (fitted_step.h; Normalize's per-bin
     // statistics of audio features, TOFIX251 251.7), before any batch: a
     // resumed or warm-started run takes its checkpoint's (the model's input),
@@ -955,7 +959,7 @@ void TrainingExecutor::Train(
     // checkpoints and a Run Test after it read the same.
     if (active_train_ibatcher) {
         try {
-            std::vector<FittedStep> given;
+            const std::vector<FittedStep> no_steps;
             // The checkpoint found as its loader finds it (a warm start may
             // name a run folder: its best checkpoint). One that cannot be
             // opened stops the run with the reason its loader would give,
@@ -973,18 +977,20 @@ void TrainingExecutor::Train(
             }
             if (!source.empty()) {
                 std::string open_error;
-                const auto checkpoint = OpenCheckpoint(source, open_error);
+                checkpoint = OpenCheckpoint(source, open_error);
                 if (!checkpoint) {
                     fail_run(failure + open_error);
                     return;
                 }
-                given = checkpoint->Preparation().fitted_steps;
+                // Legacy checkpoints have no fitted steps or immutable manifest.
+                if (checkpoint->Summary().format == 1) checkpoint.reset();
             }
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test
             // is (weights trained on other statistics).
             config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(
-                given, source.empty(), [this] { return stop_requested_.load(); });
+                checkpoint ? checkpoint->Preparation().fitted_steps : no_steps, source.empty(),
+                [this] { return stop_requested_.load(); });
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})
@@ -1323,7 +1329,10 @@ void TrainingExecutor::Train(
         // Any executable model: a layer stack or a graph with branches.
         const std::filesystem::path source = std::filesystem::absolute(config_.initialize_from_checkpoint);
         std::string warm_error;
-        const auto loaded = LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        const auto loaded = checkpoint
+            ? checkpoint->WarmStart(*model_, tokenizer_sha256, config_, warm_error)
+            : LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        checkpoint.reset();
         if (!loaded) {
             fail_run("warm_start_failed: " + warm_error);
             return;
@@ -1389,7 +1398,7 @@ void TrainingExecutor::Train(
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
         std::string resume_error;
-        const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        if (!checkpoint) checkpoint = OpenCheckpoint(resume_from_, resume_error);
         // The plan first (TOFIX242 2.6f, D6-11), before anything is loaded:
         // a difference that changes the run's course refuses it by name.
         ResumePlanCheck plan_check;
@@ -1410,6 +1419,7 @@ void TrainingExecutor::Train(
             fail_run("resume_failed: " + resume_error);
             return;
         }
+        checkpoint.reset();
         for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
         const TrainingResumeRuntime& restored = resumed_state.runtime;
         // The run's best (TRN-06): the very checkpoint the first part saved,
