@@ -4708,6 +4708,7 @@ TrainingConfiguration GraphCompiler::Compile(
         ValidateRequiredOutputsConnected(nodes, links, config);
         ValidateLossTargetsReachLabels(nodes, links, config);
         ValidateLossPredictionsReachModel(nodes, links, config);
+        ValidateLabelsStayOutOfModel(nodes, links, config);
         ValidateOptimizerReachesLoss(nodes, links, config);
         ValidateSingleDatasetReachableLossNode(nodes, dataset_reachable, config);
         ValidateSingleDatasetSourceForSelectedLoss(nodes, loss_node, links, config);
@@ -9268,6 +9269,77 @@ void GraphCompiler::ValidateLossPredictionsReachModel(
             AddIssue(config, IssueLevel::Error, msg.str(),
                      node.id, node.name,
                      errors::Compiler::InvalidConnectivity);
+        }
+    }
+}
+
+void GraphCompiler::ValidateLabelsStayOutOfModel(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
+    TrainingConfiguration& config) const
+{
+    // The model's forward hands the batch's features to every edge a data
+    // step has that does not end on the loss's targets (GraphExecutableModel
+    // ::Forward), so a Labels pin wired into a layer would feed it the
+    // features; and a model given its labels learns to copy them. Downstream
+    // of each Labels output: data and preprocessing steps are walked through,
+    // a loss or a metric (Training) ends the walk, a node of the model is
+    // refused by name.
+    std::unordered_map<int, const gui::MLNode*> node_by_id;
+    for (const auto& node : nodes) node_by_id[node.id] = &node;
+    std::unordered_map<int, std::vector<int>> next_nodes;  // output pin id -> nodes it feeds
+    for (const auto& link : links) next_nodes[link.from_pin].push_back(link.to_node);
+    auto& registry = NodeMetadataRegistry::Instance();
+    if (!registry.IsInitialized()) registry.Initialize();
+    const auto in_model = [this, &registry](const gui::MLNode& node) {
+        const NodeMetadata* metadata = registry.GetMetadata(node.type);
+        switch (metadata ? metadata->category : node.category) {
+            case gui::NodeCategory::Layers:
+            case gui::NodeCategory::Activation:
+            case gui::NodeCategory::Pooling:
+            case gui::NodeCategory::Normalization:
+            case gui::NodeCategory::Attention:
+            case gui::NodeCategory::Recurrent:
+            case gui::NodeCategory::ShapeOps:
+            case gui::NodeCategory::MergeOps:
+            case gui::NodeCategory::Upsampling:
+            case gui::NodeCategory::Regularization:
+                return true;
+            default:
+                return IsModelLayer(node.type) || IsTrainableExtensionLayer(node);
+        }
+    };
+    std::unordered_set<int> refused;
+    for (const auto& source : nodes) {
+        for (const auto& pin : source.outputs) {
+            if (pin.type != gui::PinType::Labels) continue;
+            std::queue<int> queue;
+            std::unordered_set<int> visited;
+            if (const auto it = next_nodes.find(pin.id); it != next_nodes.end())
+                for (const int id : it->second) queue.push(id);
+            while (!queue.empty()) {
+                const int id = queue.front();
+                queue.pop();
+                if (!visited.insert(id).second) continue;
+                const auto found = node_by_id.find(id);
+                if (found == node_by_id.end()) continue;
+                const gui::MLNode& node = *found->second;
+                const NodeMetadata* metadata = registry.GetMetadata(node.type);
+                if (IsLossNode(node) || (metadata ? metadata->category : node.category) == gui::NodeCategory::Training)
+                    continue;
+                if (in_model(node)) {
+                    if (refused.insert(node.id).second)
+                        AddIssue(config, IssueLevel::Error,
+                                 "'" + node.name + "' reads the labels ('" + source.name + "' " + pin.name +
+                                     "): a model that reads its labels learns to copy them. Wire Labels only to a "
+                                     "loss's targets or a metric.",
+                                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+                    continue;
+                }
+                for (const auto& out : node.outputs)
+                    if (const auto it = next_nodes.find(out.id); it != next_nodes.end())
+                        for (const int next : it->second) queue.push(next);
+            }
         }
     }
 }

@@ -1001,6 +1001,14 @@ private:
         TrainingConfiguration& config
     ) const;
 
+    // A Labels pin may reach a loss's targets or a metric, through data and
+    // preprocessing steps; one that reaches a node of the model is refused.
+    void ValidateLabelsStayOutOfModel(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links,
+        TrainingConfiguration& config
+    ) const;
+
     void ValidateOptimizerReachesLoss(
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
