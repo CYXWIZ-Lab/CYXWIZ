@@ -1329,7 +1329,13 @@ void CheckRunObjective(const std::string& name, const json& c, const cyxwiz::Tra
         Check(head.size() == 1 && single.Total() == 2.0f * single.Loss(0),
               name + ": one loss of weight 2 counts twice in the total");
         doubled.Backward(model, head, step);
+        // Head B's layer: no gradient reaches it from the first loss, and it
+        // keeps the one it had (a run reaches every layer on its path).
+        size_t head_b = 0;
+        LayerNamed(config, "Head B", &head_b);
+        const std::string head_b_prefix = "layer" + std::to_string(head_b) + ".";
         for (const auto& [key, value] : model.GetGradients()) {
+            if (key.rfind(head_b_prefix, 0) == 0) continue;
             Check(alone.count(key) && same_bits(value, alone.at(key) * 2.0f),
                   name + ": one loss of weight 2 doubles the gradient of " + key + ", bit for bit");
         }

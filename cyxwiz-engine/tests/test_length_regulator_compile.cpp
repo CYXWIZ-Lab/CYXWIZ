@@ -81,6 +81,12 @@ std::string ErrorNode(const cyxwiz::TrainingConfiguration& config, const std::st
     return IssueNode(config, cyxwiz::IssueLevel::Error, words);
 }
 
+std::string ShapeText(const std::vector<size_t>& shape) {
+    std::string text = "[";
+    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
+    return text + "]";
+}
+
 const cyxwiz::CompiledLayer* LayerOf(const cyxwiz::TrainingConfiguration& config, int node_id) {
     const auto found = std::find_if(config.layers.begin(), config.layers.end(),
                                     [node_id](const cyxwiz::CompiledLayer& l) { return l.node_id == node_id; });
@@ -102,7 +108,9 @@ void CheckGraphCompiles() {
     Check(config.input_shape.size() == 2 && config.input_shape[1] == 12, "the Mel gives [frames, 12]");
     Check(regulator && config.input_shape.size() == 2 &&
               regulator->output_shape == std::vector<size_t>{config.input_shape[0], 8},
-          "its output is [the Mel's frames, the Encodings' 8]");
+          "its output is [the Mel's frames, the Encodings' 8] (" +
+              (regulator ? ShapeText(regulator->output_shape) : std::string("no regulator")) + " against " +
+              ShapeText(config.input_shape) + ")");
     Check(regulator && regulator->input_shape.size() == 2 && regulator->input_shape[1] == 8,
           "it reads [characters, 8]");
     Check(IssueNode(config, cyxwiz::IssueLevel::Warning, "has no Predicted durations").empty(),

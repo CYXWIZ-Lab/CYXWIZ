@@ -1552,12 +1552,18 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     std::set<int> saved;  // nodes whose output is kept as v<id>
     if (follow_branches) {
+        // The forward's own order: a node off it (an unread feature node) is
+        // not written, so it does not part a node from the next one.
+        std::map<int, size_t> forward_position;
+        for (const int id : graph.order)
+            if (!off_forward.count(id)) forward_position.emplace(id, forward_position.size());
         for (const auto& [from, readers] : graph.readers) {
             if (is_split(from) || off_forward.count(from)) continue;  // read through v<id>_<pin>, or not the forward's
             bool keep = readers.size() > 1;
             for (const int reader : readers) {
                 if (IsMergeNode(FindNodeById(reader)->type)) keep = true;
-                if (graph.position[reader] != graph.position[from] + 1) keep = true;
+                const auto at = forward_position.find(reader);
+                if (at == forward_position.end() || at->second != forward_position.at(from) + 1) keep = true;
             }
             if (keep) saved.insert(from);
         }
