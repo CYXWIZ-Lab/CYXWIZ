@@ -3,6 +3,7 @@
 #include "../../data/data_table.h"
 
 #include <cerrno>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <variant>
@@ -13,8 +14,10 @@ namespace {
 
 // The number in a cell; NaN for empty or text. `is_text` says a non-empty
 // cell was not a number.
-double CellNumber(const DataTable::CellValue& cell, bool* is_text) {
+double CellNumber(const DataTable::Row& row, size_t column, bool* is_text) {
     *is_text = false;
+    if (column >= row.size()) return NAN;
+    const auto& cell = row[column];
     if (std::holds_alternative<double>(cell)) return std::get<double>(cell);
     if (std::holds_alternative<int64_t>(cell)) return static_cast<double>(std::get<int64_t>(cell));
     if (std::holds_alternative<std::string>(cell)) {
@@ -23,8 +26,11 @@ double CellNumber(const DataTable::CellValue& cell, bool* is_text) {
         char* end = nullptr;
         errno = 0;
         const double v = std::strtod(s.c_str(), &end);
-        while (end && *end == ' ') ++end;
-        if (end && *end == '\0' && end != s.c_str() && errno != ERANGE) return v;
+        // Padding alone may advance the tail even if strtod read no digits.
+        const bool converted = end != s.c_str();
+        const char* finish = s.data() + s.size();
+        while (end != finish && std::isspace(static_cast<unsigned char>(*end))) ++end;
+        if (end == finish && errno != ERANGE) return converted ? v : NAN;
         *is_text = true;
     }
     return NAN;
@@ -39,7 +45,7 @@ std::vector<bool> NumericColumns(const DataTable& table) {
         bool any = false, text = false;
         for (size_t r = 0; r < rows && !text; ++r) {
             bool is_text = false;
-            const double v = CellNumber(table.GetCell(r, c), &is_text);
+            const double v = CellNumber(table.GetRow(r), c, &is_text);
             text = is_text;
             any = any || !std::isnan(v);
         }
@@ -66,7 +72,7 @@ Source SourceFromTable(const DataTable& table, const std::vector<std::string>& c
                 col.numbers.reserve(rows);
                 for (size_t r = 0; r < rows; ++r) {
                     bool is_text = false;
-                    col.numbers.push_back(CellNumber(table.GetCell(r, c), &is_text));
+                    col.numbers.push_back(CellNumber(table.GetRow(r), c, &is_text));
                 }
             } else {
                 col.text.reserve(rows);
