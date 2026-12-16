@@ -175,7 +175,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
 // and backward); empty when the layer never asks a provider or its shapes are
 // not known at compile time.
 inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfiguration& config, size_t index,
-                                                             const NeuralDeviceTarget& target) {
+                                                             const NeuralDeviceTarget& target, bool reads_lengths) {
     if (index >= config.layers.size()) return {};
     const auto& layer = config.layers[index];
     switch (layer.type) {
@@ -184,7 +184,7 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
         case gui::NodeType::RNN:
             // A layer that reads a padded batch's lengths runs on ArrayFire:
             // the providers run whole sequences (TOFIX242 2.5f, Q24).
-            if (LayersReadingSequenceLengths(config)[index]) return {};
+            if (reads_lengths) return {};
             return provider_placement_detail::RecurrentRequests(config, layer, target);
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
@@ -194,11 +194,18 @@ inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfi
             // Padded keys: the fused kernels take the keys' lengths (TOFIX242
             // 2.5h); a provider that does not declines, and the placement
             // says why.
-            return provider_placement_detail::AttentionRequests(config, layer, target,
-                                                                LayersReadingSequenceLengths(config)[index]);
+            return provider_placement_detail::AttentionRequests(config, layer, target, reads_lengths);
         default:
             return {};
     }
+}
+
+// Callers placing a whole plan compute the flags once and use the overload above.
+inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfiguration& config, size_t index,
+                                                             const NeuralDeviceTarget& target) {
+    const bool reads = index < config.layers.size() && RunHasSequenceLengths(config) &&
+                       LayersReadingSequenceLengths(config)[index];
+    return ProviderRequestsForLayer(config, index, target, reads);
 }
 
 struct LayerProviderSelection {
@@ -322,7 +329,7 @@ inline void StampComputePath(BackendPlacementEntry& placement, GpuOperationFamil
 // the run's record judges it at the end.
 inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeType type, DeviceType requested,
                                   const std::vector<NeuralOpRequest>& requests,
-                                  const LayerProviderSelection& selection, bool shapes_known) {
+                                  const LayerProviderSelection& selection, bool shapes_known, bool reads_lengths = false) {
     using backend_placement::LayerProviderAsk;
     const LayerProviderAsk ask = !requests.empty() ? LayerProviderAsk::Asks
                                  : shapes_known    ? LayerProviderAsk::Never
@@ -335,6 +342,10 @@ inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeTyp
     if (selection.provider) planned = selection.provider->ProviderId();
     else if (ask == LayerProviderAsk::ShapesUnknown && expects_provider) planned.clear();
     StampComputePath(placement, *family, requested, planned, selection.reason, selection.detail);
+    if (*family == GpuOperationFamily::Recurrent && reads_lengths && expects_provider && planned == "arrayfire") {
+        placement.path_detail = "ArrayFire reads each row's sequence length. The recurrent provider processes "
+                                "whole sequences only.";
+    }
 }
 
 // The Compile report's entry: names the provider when one serves every
@@ -344,11 +355,11 @@ inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeTyp
 // expected compute path. shapes_known: LayerProviderShapesKnown of the layer.
 inline void ApplyProviderPlacement(BackendPlacementEntry& placement, gui::NodeType type,
                                    const NeuralDeviceTarget& target, const std::vector<NeuralOpRequest>& requests,
-                                   bool shapes_known = true) {
+                                   bool shapes_known = true, bool reads_lengths = false) {
     const LayerProviderSelection selection = SelectLayerProvider(requests);
     placement.explanation += selection.note;
     placement.missing_provider = selection.missing_provider;
-    StampLayerComputePath(placement, type, target.platform, requests, selection, shapes_known);
+    StampLayerComputePath(placement, type, target.platform, requests, selection, shapes_known, reads_lengths);
     if (!selection.provider) return;
     placement.expected_backend = std::string("native provider ") + selection.provider->ProviderId();
     placement.fallback_backend = "ArrayFire";

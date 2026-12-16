@@ -2110,8 +2110,11 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
     // A sequential model's chains of Dense layers, fused where the registry
     // names a provider for them (the run plans them the same way)
     const DenseChainPlan dense_chains = PlanDenseChains(config, compile_target);
+    const auto length_readers = RunHasSequenceLengths(config) ? LayersReadingSequenceLengths(config)
+                                                              : std::vector<bool>{};
     for (size_t layer_index = 0; layer_index < config.layers.size(); ++layer_index) {
         const auto& layer = config.layers[layer_index];
+        const bool reads_lengths = !length_readers.empty() && length_readers[layer_index];
         if (layer.type == gui::NodeType::PluginCustom) {
             config.backend_placements.push_back(
                 backend_placement::BuildExtensionPlacement(layer));
@@ -2125,8 +2128,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                     backend_placement::BuildArrayFireTensorPlacement(layer);
                 // Conv2D and attention ask a provider at run time too.
                 ApplyProviderPlacement(placement, layer.type, compile_target,
-                                       ProviderRequestsForLayer(config, layer_index, compile_target),
-                                       LayerProviderShapesKnown(config, layer_index));
+                                       ProviderRequestsForLayer(config, layer_index, compile_target, reads_lengths),
+                                       LayerProviderShapesKnown(config, layer_index), reads_lengths);
                 if (const DenseChain* chain = StampDenseChainPath(placement, config, dense_chains, layer_index,
                                                                   compile_target.platform)) {
                     placement.expected_backend = "native provider " + chain->provider_id;
@@ -2195,8 +2198,8 @@ void AddBackendPlacementReports(TrainingConfiguration& config) {
                 "the native provider verdict below applies per branch.";
         }
         ApplyProviderPlacement(placement, layer.type, compile_target,
-                               ProviderRequestsForLayer(config, layer_index, compile_target),
-                               LayerProviderShapesKnown(config, layer_index));
+                               ProviderRequestsForLayer(config, layer_index, compile_target, reads_lengths),
+                               LayerProviderShapesKnown(config, layer_index), reads_lengths);
         config.backend_placements.push_back(placement);
     }
 

@@ -83,6 +83,12 @@ keeps each part with its codes.
 | **Strict** | The run starts: it is on its device. | The same. A provider that fails stops the run. |
 | **Strict + path** | The run is refused when a part whose expected path is a provider that ships (today: the NVIDIA provider on CUDA) is not planned on it. | A provider that fails stops the run. A request the provider declines does not: it is counted, and the record shows it at the end. |
 
+For a recurrent layer that reads a different length for each padded row,
+the Engine plans ArrayFire on the selected device. The specialized
+recurrent provider processes whole sequences only. The report explains
+this choice when the device normally uses a provider. **Strict + path**
+still requires the shipped provider where the table above says so.
+
 A refused run says, in plain words, which part it is, the path it should
 take, where it would run instead, why, and what to do:
 
