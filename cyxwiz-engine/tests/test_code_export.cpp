@@ -3,6 +3,8 @@
 // refusals (empty graph, cycle, a layer the export cannot write).
 #include "../src/core/code_export.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/sequence_length_readers.h"
+#include "paired_speech_graph_test_util.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1061,6 +1063,229 @@ void CheckCyxTransformerDecoder() {
           "Cyx decoder: repeat 1 gives pycyxwiz no repeat argument");
 }
 
+// A graph on a paired speech Data Input's named pins (TOFIX251 251.13): text
+// -> Embedding -> Transformer Encoder -> Global Avg Pool, plus the speaker's
+// Embedding (Add); audio -> Mel Spectrogram -> Global Avg Pool; Concatenate ->
+// Dense -> Cross Entropy. Without `audio`: text and speaker only.
+struct NamedGraph {
+    cyxwiz::test::paired_graph::Graph g;
+    int text_embedding = -1, encoder = -1, text_pool = -1, speaker_embedding = -1, audio_pool = -1;
+};
+
+NamedGraph NamedPinsGraph(bool audio) {
+    using T = gui::NodeType;
+    NamedGraph n{cyxwiz::test::paired_graph::PairedBase()};
+    auto& g = n.g;
+    n.text_embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    n.encoder = g.Add(T::TransformerEncoder, "Text encoder",
+                      {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"}});
+    n.text_pool = g.Add(T::GlobalAvgPool, "Text pool", {{"statistics", "mean"}});
+    n.speaker_embedding = g.Add(T::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+    const int with_speaker = g.Add(T::Add, "With speaker");
+    const int scores = g.Add(T::Dense, "Scores", {{"units", "3"}});
+    g.Field("text", n.text_embedding);
+    g.Link(n.text_embedding, n.encoder);
+    g.Link(n.encoder, n.text_pool);
+    g.Field("speaker", n.speaker_embedding);
+    g.Link(n.text_pool, with_speaker, 0, 0);
+    g.Link(n.speaker_embedding, with_speaker, 0, 1);
+    if (audio) {
+        const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "5"}});
+        n.audio_pool = g.Add(T::GlobalAvgPool, "Audio pool", {{"statistics", "mean"}});
+        const int join = g.Add(T::Concatenate, "Join", {{"dim", "1"}});
+        g.Field("audio", mel);
+        g.Link(mel, n.audio_pool);
+        g.Link(with_speaker, join, 0, 0);
+        g.Link(n.audio_pool, join, 0, 1);
+        g.Link(join, scores);
+    } else {
+        g.Link(with_speaker, scores);
+    }
+    g.Link(scores, g.loss, 0, 0);
+    return n;
+}
+
+// The parts the model reads, as a compiled run gives them
+// (AddSequenceLengthsToExport): the text's lengths counted from its pad id
+// reach the encoder and its pool, the audio's (given beside it) its pool.
+cyxwiz::CodeExportOptions NamedOptions(NamedGraph& n, bool audio) {
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    auto& g = n.g;
+    cyxwiz::ExportNamedInput text{"text", g.PinId(g.speech, "text", false), 0, {n.encoder, n.text_pool}};
+    cyxwiz::ExportNamedInput speaker{"speaker", g.PinId(g.speech, "speaker", false), std::nullopt, {}};
+    options.named_inputs = {text, speaker};
+    if (audio)
+        options.named_inputs.push_back({"audio", g.PinId(g.speech, "audio", false), std::nullopt, {n.audio_pool}});
+    return options;
+}
+
+std::string ModuleOf(const cyxwiz::GraphCodeExport& out, int node) {
+    for (const auto& module : out.modules)
+        if (module.node_id == node) return "self." + module.name;
+    return "(no module)";
+}
+
+// A graph on named pins exports forward(self, text, speaker, ...): one
+// argument per part the model reads, in pin order, each read by the node its
+// pin feeds; each part's lengths reach only its own readers; the example loop
+// unpacks the batch in the same order. TensorFlow, Keras and PyCyxWiz refuse
+// it by name. Fail-first: the export wrote forward(self, x) and gave the
+// Data Input's one tensor to every pin.
+void CheckNamedInputs() {
+    NamedGraph two = NamedPinsGraph(false);
+    const auto pair = cyxwiz::ExportGraphCode(two.g.nodes, two.g.links, cyxwiz::CodeFramework::PyTorch,
+                                              NamedOptions(two, false));
+    Check(Contains(pair.code, "    def forward(self, text, speaker):\n"),
+          "named pins: forward(self, text, speaker), one argument per part in pin order");
+    Check(Contains(pair.code, "    #     for batch_idx, (text, speaker, target) in enumerate(train_loader):\n") &&
+              Contains(pair.code, "    #         output = model(text, speaker)\n"),
+          "named pins: the example loop unpacks the batch in pin order and calls model(text, speaker)");
+    Check(Contains(pair.code, "        x = text\n        x = " + ModuleOf(pair, two.text_embedding) + "(x)\n") &&
+              Contains(pair.code, "        x = speaker\n        x = " + ModuleOf(pair, two.speaker_embedding) + "(x)\n"),
+          "named pins: the text's Embedding reads text, the speaker's reads speaker");
+    Check(!Contains(pair.code, "(self, x") && !Contains(pair.code, "model(data)"),
+          "named pins: no one-input forward or loop is left");
+    Check(!Contains(pair.code, "v" + std::to_string(two.g.speech) + " = x") &&
+              !Contains(pair.code, "v" + std::to_string(two.g.split) + " = x") &&
+              !Contains(pair.code, "v" + std::to_string(two.g.loader) + " = x"),
+          "named pins: the Data Input, its Data Split and Data Loader write nothing in the forward");
+
+    NamedGraph n = NamedPinsGraph(true);
+    const auto out = cyxwiz::ExportGraphCode(n.g.nodes, n.g.links, cyxwiz::CodeFramework::PyTorch, NamedOptions(n, true));
+    const std::string& code = out.code;
+    Check(Contains(code, "    def forward(self, text, speaker, audio, audio_lengths=None):\n"),
+          "named pins: the audio's lengths come after the parts, None by default");
+    Check(Contains(code, "        text_lengths = (text != 0).sum(dim=1).clamp(min=1).cpu()\n") &&
+              Contains(code, "        text_key_padding = torch.arange(text.size(1), device=text.device)[None, :] >= "
+                             "text_lengths.to(text.device)[:, None]  # True: a pad key, no attention\n"),
+          "named pins: the text's mask is built from text and its pad id 0");
+    Check(Contains(code, "        x = " + ModuleOf(out, n.encoder) + "(x, src_key_padding_mask=text_key_padding)\n"),
+          "named pins: the encoder hides the text's pad keys");
+    Check(Contains(code, "        audio_lengths = torch.full((audio.size(0),), audio.size(1), dtype=torch.long) if "
+                         "audio_lengths is None else audio_lengths.cpu()\n") &&
+              !Contains(code, "audio_key_padding") && !Contains(code, "speaker_lengths"),
+          "named pins: the audio's lengths are given (None: every frame), the speaker has none");
+    const std::string text_pool = "valid = (torch.arange(x.size(1), device=x.device)[None, :] < text_lengths.to(x.device)";
+    const std::string audio_pool = "valid = (torch.arange(x.size(1), device=x.device)[None, :] < audio_lengths.to(x.device)";
+    Check(Contains(code, text_pool) && Contains(code, audio_pool) && Contains(code, "        x = audio\n"),
+          "named pins: the text's pool reads text_lengths; the audio, after its feature node (a data step), is read "
+          "as given and its pool reads audio_lengths");
+    Check(!Contains(code, " lengths = ") && !Contains(code, "key_padding = torch.arange(steps"),
+          "named pins: no one-input lengths are written");
+    Check(Contains(code, "    #     for batch_idx, (text, speaker, audio, audio_lengths, target) in enumerate(train_loader):\n") &&
+              Contains(code, "    #         output = model(text, speaker, audio, audio_lengths)\n"),
+          "named pins: the loop passes the audio's lengths after the parts");
+
+    // The other frameworks refuse it, naming the Data Input.
+    for (const auto& [framework, name] : std::vector<std::pair<cyxwiz::CodeFramework, std::string>>{
+             {cyxwiz::CodeFramework::TensorFlow, "TensorFlow"},
+             {cyxwiz::CodeFramework::Keras, "Keras"},
+             {cyxwiz::CodeFramework::PyCyxWiz, "PyCyxWiz"}}) {
+        const std::string refused = cyxwiz::ExportGraphCode(n.g.nodes, n.g.links, framework, NamedOptions(n, true)).code;
+        Check(Contains(refused, "raise ValueError('Speech: code export writes a graph on a Data Input\\'s named pins "
+                                "(text, speaker, audio, durations) for PyTorch only yet"),
+              name + ": a graph on named pins is refused by name");
+    }
+
+    // Without the parts from the caller, the export compiles the graph to find
+    // them: never the one-input form. A Data Input none of whose pins reach
+    // the model is refused by name.
+    cyxwiz::CodeExportOptions plain;
+    plain.timestamp = false;
+    const std::string derived = cyxwiz::ExportGraphCode(n.g.nodes, n.g.links, cyxwiz::CodeFramework::PyTorch, plain).code;
+    Check(!derived.empty() && !Contains(derived, "def forward(self, x"),
+          "named pins without the caller's parts: not exported as one input");
+    cyxwiz::test::paired_graph::Graph unwired = cyxwiz::test::paired_graph::PairedBase();
+    const int lone = unwired.Add(gui::NodeType::Dense, "Lone", {{"units", "3"}});
+    unwired.Link(lone, unwired.loss, 0, 0);
+    const std::string none = cyxwiz::ExportGraphCode(unwired.nodes, unwired.links, cyxwiz::CodeFramework::PyTorch, plain).code;
+    Check(Contains(none, "raise ValueError('Speech: code export finds no named pin (text, speaker, audio, durations) "
+                         "that the model reads"),
+          "named pins none of which reaches the model: refused by name");
+}
+
+// A compiled run's parts for the export (AddSequenceLengthsToExport, TOFIX251
+// 251.13): one per part bound as an input, in pin order, each with the layers
+// that read its own lengths; none of the one-input options. The config is the
+// compiler's: the paired Data Input (1) gives text on pin 12, speaker 13,
+// audio 14, durations 15 (unwired); text -> Embedding (2) -> Transformer
+// Encoder (3); speaker -> Embedding (4); audio -> LSTM (5).
+void CheckNamedInputsFromRun() {
+    using T = gui::NodeType;
+    cyxwiz::TrainingConfiguration config;
+    const auto field = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded, cyxwiz::DataType dtype) {
+        cyxwiz::CompiledFieldPin f;
+        f.name = name;
+        f.pin_id = pin;
+        f.role = role;
+        f.lengths_padded = padded;
+        f.dtype = dtype;
+        return f;
+    };
+    config.fields = {field("text", 12, cyxwiz::FieldRole::Input, true, cyxwiz::DataType::Int64),
+                     field("speaker", 13, cyxwiz::FieldRole::Input, false, cyxwiz::DataType::Int64),
+                     field("audio", 14, cyxwiz::FieldRole::Input, true, cyxwiz::DataType::Float32),
+                     field("durations", 15, cyxwiz::FieldRole::Unwired, true, cyxwiz::DataType::Int32)};
+    const auto layer = [](T type, int id, const char* name, std::map<std::string, std::string> params,
+                          std::vector<size_t> in, std::vector<size_t> out) {
+        cyxwiz::CompiledLayer l;
+        l.type = type;
+        l.node_id = id;
+        l.name = name;
+        l.parameters = std::move(params);
+        l.input_shape = std::move(in);
+        l.output_shape = std::move(out);
+        return l;
+    };
+    config.layers = {
+        layer(T::Embedding, 2, "Text embedding", {{"num_embeddings", "10"}, {"embedding_dim", "4"}}, {3}, {3, 4}),
+        layer(T::TransformerEncoder, 3, "Text encoder",
+              {{"d_model", "4"}, {"num_heads", "2"}, {"dim_feedforward", "8"}, {"dropout", "0"}}, {3, 4}, {3, 4}),
+        layer(T::Embedding, 4, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "4"}}, {}, {4}),
+        layer(T::LSTM, 5, "Audio LSTM", {{"hidden_size", "4"}, {"return_sequences", "true"}}, {6, 4}, {6, 4})};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    const auto node = [](T type, int id) {
+        cyxwiz::CompiledGraphNode n;
+        n.type = type;
+        n.node_id = id;
+        return n;
+    };
+    const auto edge = [](int from, int from_pin, int to, int to_pin) {
+        cyxwiz::CompiledGraphEdge e;
+        e.from_node_id = from;
+        e.from_pin_id = from_pin;
+        e.to_node_id = to;
+        e.to_pin_id = to_pin;
+        return e;
+    };
+    plan.nodes = {node(T::DataInput, 1), node(T::Embedding, 2), node(T::TransformerEncoder, 3),
+                  node(T::Embedding, 4), node(T::LSTM, 5)};
+    plan.edges = {edge(1, 12, 2, 21), edge(2, 22, 3, 31), edge(1, 13, 4, 41), edge(1, 14, 5, 51)};
+    plan.field_pins = config.fields;
+
+    cyxwiz::CodeExportOptions options;
+    options.lengths_argument = true;  // left from another run: cleared
+    options.packed_layer_nodes = {9};
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    Check(!options.lengths_argument && !options.token_pad_id && options.packed_layer_nodes.empty(),
+          "a run on named pins sets none of the one-input lengths options");
+    const auto& named = options.named_inputs;
+    Check(named.size() == 3 && named[0].name == "text" && named[0].pin_id == 12 && named[1].name == "speaker" &&
+              named[1].pin_id == 13 && named[2].name == "audio" && named[2].pin_id == 14,
+          "a run on named pins: the parts bound as inputs, in pin order (durations unwired: none)");
+    if (named.size() == 3) {
+        Check(named[0].pad_id == std::optional<int64_t>(0) && named[0].packed_layer_nodes == std::vector<int>{3},
+              "the text's lengths, from its pad id 0, reach its encoder only");
+        Check(named[1].packed_layer_nodes.empty() && !named[1].pad_id, "the speaker has no lengths");
+        Check(!named[2].pad_id && named[2].packed_layer_nodes == std::vector<int>{5},
+              "the audio's lengths, given beside it, reach its LSTM only");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1079,6 +1304,8 @@ int main() {
         CheckSplitAndChainOnlyExports();
         CheckLeftOutActivation();
         CheckCyxTransformerDecoder();
+        CheckNamedInputs();
+        CheckNamedInputsFromRun();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;

@@ -23,6 +23,7 @@
 //                                          (then run the generator)
 #include "training_oracle_test.h"
 #include "train_oracle_support.h"
+#include "../paired_speech_graph_test_util.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/code_export.h"
 #include "../../src/core/compute_path_record.h"
@@ -597,6 +598,100 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
     return spec;
 }
 
+// ------------------------------------------------------ named pins --
+
+// A graph on a paired speech Data Input's named pins (TOFIX251 251.13): text
+// -> Embedding 12 x 8 -> Transformer Encoder (d 8, 2 heads, ff 16) -> Global
+// Avg Pool, plus speaker -> Embedding 3 x 8 (Add), Dense 3; cross-entropy;
+// Adam clip. Its export takes forward(self, text, speaker). The generator
+// holds that export against a model written from torch's own modules (the
+// output and every gradient within 1e-5) and records its trajectory over
+// tuples of the parts. The Engine does not train it here: the speaker is the
+// set's only part without padding, so a graph that reads it has no target
+// Compile accepts until a padded target can be read (TOFIX251 251.14); the
+// Engine's export must be the committed one the fixture was made from.
+const char* const kNamedInputsModel = "speech_named_inputs";
+
+cyxwiz::test::paired_graph::Graph NamedInputsGraph() {
+    cyxwiz::test::paired_graph::Graph g = cyxwiz::test::paired_graph::PairedBase();
+    for (auto& node : g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.parameters["learning_rate"] = "0.01";
+            node.parameters["grad_clip_norm"] = "1.0";
+        }
+    const int text = g.Add(NodeType::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int encoder = g.Add(NodeType::TransformerEncoder, "Text encoder",
+                              {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
+                               {"ffn_dropout", "0.0"}});
+    const int pool = g.Add(NodeType::GlobalAvgPool, "Text pool", {{"statistics", "mean"}});
+    const int speaker = g.Add(NodeType::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+    const int with_speaker = g.Add(NodeType::Add, "With speaker");
+    const int scores = g.Add(NodeType::Dense, "Scores", {{"units", "3"}});
+    g.Field("text", text);
+    g.Link(text, encoder);
+    g.Link(encoder, pool);
+    g.Field("speaker", speaker);
+    g.Link(pool, with_speaker, 0, 0);
+    g.Link(speaker, with_speaker, 0, 1);
+    g.Link(with_speaker, scores);
+    g.Link(scores, g.loss, 0, 0);
+    return g;
+}
+
+// The export the Studio writes for it: one compile, its parts and their
+// lengths (AddSequenceLengthsToExport).
+cyxwiz::GraphCodeExport NamedInputsExport(const cyxwiz::test::paired_graph::Graph& g) {
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    cyxwiz::GraphCompiler compiler;
+    const cyxwiz::TrainingConfiguration config =
+        compiler.Compile(g.nodes, g.links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+    options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
+}
+
+// The generator's spec: the parts in pin order (text padded with 0 to 7
+// tokens, one speaker id per row), the rows and the modules.
+json NamedInputsSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::GraphCodeExport& exported) {
+    json modules = json::array();
+    for (const auto& module : exported.modules)
+        for (const auto& node : g.nodes)
+            if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
+    return {{"model", kNamedInputsModel},
+            {"summary", "a paired speech Data Input's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, "
+                        "transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden), Global Avg Pool over "
+                        "each row's own tokens; speaker -> Embedding 3 x 8, added; Dense 3; cross-entropy; Adam clip"},
+            {"parts", json::array({{{"name", "text"}, {"kind", "tokens"}, {"ids", 12}, {"steps", 7}},
+                                   {{"name", "speaker"}, {"kind", "ids"}, {"ids", 3}}})},
+            {"task", "classification"},
+            {"classes", 3},
+            {"rows", 40},
+            {"batch_size", 8},
+            {"modules", modules}};
+}
+
+void CheckNamedInputsExport(const json& fixture) {
+    const std::string name = kNamedInputsModel;
+    std::cout << name << ": the export of a graph on named pins\n";
+    const auto exported = NamedInputsExport(NamedInputsGraph());
+    const std::string committed = ReadText(FixtureDir() / (name + ".py"));
+    Check(!committed.empty(), name + ": the committed export is readable");
+    Check(exported.code == committed,
+          name + ": the Engine's PyTorch export is the committed one (if the export changed: "
+                 "test_oracle_train --write-exports, then the generator)");
+    const auto it = std::find_if(fixture.at("models").begin(), fixture.at("models").end(),
+                                 [&](const json& c) { return c.at("name") == name; });
+    Check(it != fixture.at("models").end(), name + ": the fixture has it");
+    if (it == fixture.at("models").end()) return;
+    Check(it->at("export_sha256") == Sha256Text(committed), name + ": the fixture was made from the committed export");
+    const json& reference = it->at("reference");
+    const double tolerance = reference.at("tolerance").get<double>();
+    Check(tolerance <= 1e-5 && reference.at("output_max_abs").get<double>() <= tolerance &&
+              reference.at("gradient_max_abs").get<double>() <= tolerance,
+          name + ": the export's output and gradients are torch's own model's within " + std::to_string(tolerance));
+}
+
 int WriteExports(const fs::path& dir) {
     fs::create_directories(dir);
     for (const ZooModel& model : Zoo()) {
@@ -605,6 +700,12 @@ int WriteExports(const fs::path& dir) {
         std::ofstream(dir / (model.name + ".json"), std::ios::binary) << Spec(model, exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (model.name + ".py")).string() << "\n";
     }
+    const auto named = NamedInputsGraph();
+    const auto exported = NamedInputsExport(named);
+    const std::string name = kNamedInputsModel;
+    std::ofstream(dir / (name + ".py"), std::ios::binary) << exported.code;
+    std::ofstream(dir / (name + ".json"), std::ios::binary) << NamedInputsSpec(named, exported).dump(2) << "\n";
+    std::cout << "wrote " << (dir / (name + ".py")).string() << "\n";
     return 0;
 }
 
@@ -997,6 +1098,7 @@ int main(int argc, char** argv) {
             Check(it != fixture.at("models").end(), model.name + ": the fixture has it");
             if (it != fixture.at("models").end()) RunModel(model, *it, fixture.at("tolerance"));
         }
+        CheckNamedInputsExport(fixture);
         const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
         Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     } catch (const std::exception& e) {

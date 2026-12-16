@@ -18,6 +18,13 @@ For each model this script runs the export as a user would:
      out each next batch, the step that just finished: the epoch's running
      loss and every parameter and buffer.
 
+A model on a paired speech Data Input's named pins (the spec's "parts", in
+pin order) takes one argument per part: the loader hands out each batch as a
+tuple of the parts and the target, as the export's loop unpacks it. Before
+training, the export is held against a model written here from torch's own
+modules (named_parts_reference): the same starting weights, the forward's
+output and every parameter's gradient within NAMED_PARTS_TOLERANCE.
+
 Output: fixtures/train_trajectory_pytorch.json (torch layouts; the Engine
 test converts them with its own weight matcher).
 
@@ -76,6 +83,89 @@ def split_export(code: str) -> tuple[str, str]:
 
 
 IGNORE_INDEX = -100
+NAMED_PARTS_TOLERANCE = 1e-5
+
+
+def make_parts(spec: dict[str, Any], generator: torch.Generator) -> tuple[list[torch.Tensor], torch.Tensor]:
+    """A named-parts model's rows: each part in pin order, then the labels.
+    tokens: ids 1.. up to each row's length (1 to steps), then the pad id 0;
+    ids: one id per row."""
+    rows = spec["rows"]
+    parts = []
+    for part in spec["parts"]:
+        if part["kind"] == "tokens":
+            ids = torch.randint(1, part["ids"], (rows, part["steps"]), generator=generator)
+            lengths = torch.randint(1, part["steps"] + 1, (rows,), generator=generator)
+            ids[torch.arange(part["steps"]).unsqueeze(0) >= lengths.unsqueeze(1)] = 0
+            parts.append(ids)
+        elif part["kind"] == "ids":
+            parts.append(torch.randint(0, part["ids"], (rows,), generator=generator))
+        else:
+            raise ValueError(f"unknown part kind {part['kind']}")
+    return parts, torch.randint(0, spec["classes"], (rows,), generator=generator)
+
+
+class NamedPartsReference(torch.nn.Module):
+    """The text and speaker model from torch's own modules: the text's
+    Embedding, a TransformerEncoderLayer that hides the pad keys
+    (src_key_padding_mask = text == 0), the mean over each row's real tokens,
+    the speaker's Embedding added, a Linear head."""
+
+    def __init__(self, tokens: int, speakers: int, width: int, heads: int, feedforward: int, classes: int):
+        super().__init__()
+        self.text = torch.nn.Embedding(tokens, width)
+        self.encoder = torch.nn.TransformerEncoderLayer(width, heads, feedforward, dropout=0.0, batch_first=True)
+        self.speaker = torch.nn.Embedding(speakers, width)
+        self.head = torch.nn.Linear(width, classes)
+
+    def forward(self, text: torch.Tensor, speaker: torch.Tensor) -> torch.Tensor:
+        pad = text == 0
+        encoded = self.encoder(self.text(text), src_key_padding_mask=pad)
+        real = (~pad).unsqueeze(-1).to(encoded.dtype)
+        return self.head((encoded * real).sum(dim=1) / real.sum(dim=1) + self.speaker(speaker))
+
+
+# The export's module of each node -> the reference's module.
+NAMED_PARTS_MODULES = {"Text embedding": "text", "Text encoder": "encoder", "Speaker embedding": "speaker",
+                       "Scores": "head"}
+
+
+def named_parts_reference(spec: dict[str, Any], model: torch.nn.Module, batch: list[torch.Tensor]) -> dict[str, Any]:
+    """The export against NamedPartsReference on one batch, from the same
+    weights: the output and every parameter's gradient for a fixed upstream
+    gradient. Raises past NAMED_PARTS_TOLERANCE."""
+    to_reference = {m["module"]: NAMED_PARTS_MODULES[m["node"]] for m in spec["modules"]}
+    text, speaker = spec["parts"]
+    renamed = {}
+    for name, value in model.state_dict().items():
+        module, rest = name.split(".", 1)
+        renamed[to_reference[module] + "." + rest] = value
+    # The graph's encoder: 2 heads (a different count fails no shape, so it is
+    # written here); the widths are the weights'.
+    reference = NamedPartsReference(text["ids"], speaker["ids"], renamed["text.weight"].shape[1], 2,
+                                    renamed["encoder.linear1.weight"].shape[0], spec["classes"])
+    reference.load_state_dict(renamed)
+    model.train()
+    reference.train()
+    output = model(*batch)
+    expected = reference(*batch)
+    upstream = torch.randn(output.shape, generator=torch.Generator().manual_seed(SEED + 2))
+    model.zero_grad()
+    reference.zero_grad()
+    output.backward(upstream)
+    expected.backward(upstream)
+    gradients = dict(reference.named_parameters())
+    output_diff = float((output - expected).abs().max())
+    gradient_diff = 0.0
+    for name, p in model.named_parameters():
+        module, rest = name.split(".", 1)
+        gradient_diff = max(gradient_diff, float((p.grad - gradients[to_reference[module] + "." + rest].grad).abs().max()))
+    model.zero_grad()
+    if output_diff > NAMED_PARTS_TOLERANCE or gradient_diff > NAMED_PARTS_TOLERANCE:
+        raise ValueError(f"{spec['model']}: the export differs from torch's own model: output {output_diff}, "
+                         f"gradients {gradient_diff}")
+    return {"tolerance": NAMED_PARTS_TOLERANCE, "output": plain(expected), "upstream": plain(upstream),
+            "output_max_abs": output_diff, "gradient_max_abs": gradient_diff}
 
 
 def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
@@ -113,7 +203,9 @@ def make_rows(spec: dict[str, Any], generator: torch.Generator) -> tuple[torch.T
 
 class RecordingLoader:
     """The example loop's train_loader: the rows in order, batch by batch.
-    Before each next batch (and at the end) it records the step just done."""
+    Before each next batch (and at the end) it records the step just done.
+    `x` a list of parts: each batch is the parts' rows and the target, a
+    tuple in the parts' order."""
 
     def __init__(self, x, y, batch_size, namespace, steps, token_weighted=False):
         self.x, self.y, self.batch_size = x, y, batch_size
@@ -144,13 +236,17 @@ class RecordingLoader:
         })
 
     def __iter__(self):
-        batches = self.x.shape[0] // self.batch_size
+        parts = self.x if isinstance(self.x, list) else None
+        batches = (parts[0] if parts else self.x).shape[0] // self.batch_size
         for b in range(min(batches, self.steps)):
             if b > 0:
                 self.record()
             self.batch = b + 1
             lo = b * self.batch_size
-            yield self.x[lo:lo + self.batch_size], self.y[lo:lo + self.batch_size]
+            if parts:
+                yield (*(p[lo:lo + self.batch_size] for p in parts), self.y[lo:lo + self.batch_size])
+            else:
+                yield self.x[lo:lo + self.batch_size], self.y[lo:lo + self.batch_size]
         self.record()
 
 
@@ -166,6 +262,8 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
     namespace: dict[str, Any] = {"__name__": "__main__"}
     exec(compile(setup, f"{name}.py (setup)", "exec"), namespace)
     model = namespace["model"]
+    if spec.get("parts"):
+        return run_named_parts(name, spec, code, loop, namespace, steps)
     x, y = make_rows(spec, torch.Generator().manual_seed(SEED + 1))
 
     # Image rows are [H, W, C] for the Engine; torch takes images channels
@@ -188,11 +286,7 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
     # bias softmax ignores, a bias a BatchNorm takes the mean of): only
     # rounding noise moves them, which Adam / RMSprop scale up to steps; the
     # Engine test holds them to an absolute bound.
-    noise_mask = {}
-    for pname, g in loader.grad_max.items():
-        mask = (g < NOISE_GRADIENT).to(torch.float32)
-        if mask.any():
-            noise_mask[pname] = plain(mask)
+    noise_mask = noise_mask_of(loader)
     print(f"{name}: {len(loader.records)} steps, loss {loader.losses[0]:.6f} -> {loader.losses[-1]:.6f}, "
           f"noise-driven {sorted(noise_mask)}")
     return {
@@ -207,6 +301,55 @@ def run_model(name: str, steps: int) -> dict[str, Any]:
         "init_weights": init_name,
         "x": plain(x[: steps * spec["batch_size"]].reshape(steps * spec["batch_size"], -1)),
         "y": y[: steps * spec["batch_size"]].tolist(),
+        "steps": loader.records,
+        "noise_mask": noise_mask,
+    }
+
+
+def noise_mask_of(loader: RecordingLoader) -> dict[str, Any]:
+    noise_mask = {}
+    for pname, g in loader.grad_max.items():
+        mask = (g < NOISE_GRADIENT).to(torch.float32)
+        if mask.any():
+            noise_mask[pname] = plain(mask)
+    return noise_mask
+
+
+def run_named_parts(name: str, spec: dict[str, Any], code: str, loop: str, namespace: dict[str, Any],
+                    steps: int) -> dict[str, Any]:
+    """A model on named pins: the parts as the forward's arguments, the
+    export against torch's own model, then the example loop over tuples."""
+    model = namespace["model"]
+    parts, y = make_parts(spec, torch.Generator().manual_seed(SEED + 1))
+    first = [p[: spec["batch_size"]] for p in parts]
+    model.eval()
+    with torch.no_grad():
+        model(*first)  # materialises the lazy layers
+    model.train()
+    init_name = f"{name}_init.pth"
+    torch.save({k: v.detach().clone() for k, v in model.state_dict().items()}, MODELS_DIR / init_name)
+    reference = named_parts_reference(spec, model, first)
+
+    loader = RecordingLoader(parts, y, spec["batch_size"], namespace, steps)
+    namespace.update({"train_loader": loader, "num_epochs": 1})
+    exec(compile(loop, f"{name}.py (example loop)", "exec"), namespace)
+    noise_mask = noise_mask_of(loader)
+    print(f"{name}: {len(loader.records)} steps, loss {loader.losses[0]:.6f} -> {loader.losses[-1]:.6f}, "
+          f"against torch's own model: output {reference['output_max_abs']:.2e}, gradients "
+          f"{reference['gradient_max_abs']:.2e}, noise-driven {sorted(noise_mask)}")
+    rows = steps * spec["batch_size"]
+    return {
+        "name": name,
+        "summary": spec["summary"],
+        "export_sha256": hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        "task": spec["task"],
+        "classes": spec["classes"],
+        "rows": rows,
+        "batch_size": spec["batch_size"],
+        "init_weights": init_name,
+        "parts": {part["name"]: plain(p[:rows]) for part, p in zip(spec["parts"], parts)},
+        "y": y[:rows].tolist(),
+        "reference": reference,
         "steps": loader.records,
         "noise_mask": noise_mask,
     }

@@ -23,6 +23,19 @@ enum class CodeFramework {
     PyCyxWiz
 };
 
+// A part of a source with named parts that the model reads (a paired speech
+// Data Input's pin bound as an input, TOFIX251 251.13): the forward takes it
+// as an argument named after the pin. Its padded rows' lengths reach the
+// layers in `packed_layer_nodes`: counted from its ids when it has a pad id
+// (the text: `text != 0`), else given beside it, `<name>_lengths=None`
+// (the audio's frames, as whole audio clips give theirs).
+struct ExportNamedInput {
+    std::string name;
+    int pin_id = -1;  // the Data Input's output pin
+    std::optional<int64_t> pad_id;
+    std::vector<int> packed_layer_nodes;
+};
+
 struct CodeExportOptions {
     // "# Generated at: <local time>" in the header; false writes
     // "(not stamped)", so the same graph always gives the same text.
@@ -43,6 +56,13 @@ struct CodeExportOptions {
     // real), and packs the layers in `packed_layer_nodes` with them (a global
     // pool over each row's own steps, a recurrent layer's packed rows).
     bool lengths_argument = false;
+    // A graph on a Data Input's named pins (TOFIX251 251.13): the parts the
+    // model reads, in pin order, each with the layers that read its lengths
+    // (sequence_length_readers.h fills them from a compiled run; the three
+    // options above then stay unset). Empty for such a graph: the export
+    // compiles it once to find them. PyTorch writes it; TensorFlow, Keras and
+    // PyCyxWiz refuse it by name.
+    std::vector<ExportNamedInput> named_inputs;
     // The activation the compiler leaves out of the trained model
     // (TrainingConfiguration::output_activation_left_out_node_id, -1 for
     // none), from a compile the caller already ran. Unset: the export
