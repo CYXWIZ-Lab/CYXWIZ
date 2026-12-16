@@ -185,14 +185,14 @@ void GenerationPreviewView::RenderToolbar() {
     ui::SegmentedControl("##gen_views", views, 3, &view_);
     const bool copied = ImGui::GetTime() < copied_until_;
     const char* copy_label = copied ? "Copied" : "Copy as Markdown";
-    if (ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small))) {
-        if (ui::SecondaryButton(copy_label)) {
-            const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
-            ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
-            copied_until_ = ImGui::GetTime() + 2.5;
-        }
-        ui::Tooltip("Copy the shown pass: how it was made, the tiles, every prompt and sample with its verdict.");
+    // SameLineRight leaves the cursor on the next row if the toolbar is full.
+    ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small));
+    if (ui::SecondaryButton(copy_label)) {
+        const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
+        ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
+        copied_until_ = ImGui::GetTime() + 2.5;
     }
+    ui::Tooltip("Copy the shown pass with its settings, prompts, samples and verdicts.");
     if (view_ != 0) return;
     // Latest: which pass to show.
     ImGui::SameLine(0.0f, 16.0f);
@@ -360,8 +360,12 @@ void GenerationPreviewView::RenderCompare() {
     }
     int left = left_ < 0 ? n - 2 : std::min(left_, n - 1);
     int right = right_ < 0 ? n - 1 : std::min(right_, n - 1);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float separator = ImGui::CalcTextSize("against").x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+    const float half = (available - separator) * 0.5f;
+    const bool stacked = half < ImGui::GetFontSize() * 8.0f;
     const auto pick = [&](const char* id, int& index, int& stored) {
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth(stacked ? -1.0f : std::min(220.0f, half));
         if (ImGui::BeginCombo(id, GenerationPreviewPointLabel(reports_[static_cast<size_t>(index)]).c_str())) {
             for (int i = 0; i < n; ++i) {
                 const auto& pass = reports_[static_cast<size_t>(i)];
@@ -376,9 +380,9 @@ void GenerationPreviewView::RenderCompare() {
     };
     ImGui::Spacing();
     pick("##left", left, left_);
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     ImGui::TextColored(t.text_dim, "against");
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     pick("##right", right, right_);
     const auto& a = reports_[static_cast<size_t>(left)];
     const auto& b = reports_[static_cast<size_t>(right)];

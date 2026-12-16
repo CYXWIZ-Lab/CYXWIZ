@@ -59,7 +59,10 @@ void ResultsView::Render() {
                   {"Learning curve", View::LearningCurve},
                   {"Generations", View::Generations}};
     for (size_t i = 0; i < std::size(kViews); ++i) {
-        if (i > 0) ImGui::SameLine();
+        if (i > 0) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < ui::FilterChipWidth(kViews[i].label, "")) ImGui::NewLine();
+        }
         if (ui::FilterChip(kViews[i].label, kViews[i].label, "", view_ == kViews[i].view)) Show(kViews[i].view);
     }
     ImGui::Spacing();

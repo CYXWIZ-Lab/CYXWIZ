@@ -154,9 +154,12 @@ under **Not shown** while the other passes remain available.
 | **Compare two points** | Two passes side by side, prompt by prompt. |
 | **One prompt over time** | One prompt's output at every pass, with the validation loss and the verdict next to each. |
 
-**Copy as Markdown** (top right) copies the shown pass: the sentence, the
-tiles, every prompt and sample with its verdict, ready for a note or a
-ticket. The rail's **How these were made** table keeps the exact settings
+Hover over a pass in either comparison list to see its report filename.
+This helps distinguish repeated passes at the same epoch.
+
+**Copy as Markdown** copies the summary, tiles, prompts, samples and verdicts
+for the shown pass. In a narrow panel the button moves below the view selector.
+The rail's **How these were made** table keeps the exact settings
 (mode, template, decoding, token limit, stop texts, weights, context, time).
 **Export samples (JSONL)** writes every sample of the run, one JSON object
 per line, to `samples.jsonl` in the same folder.
