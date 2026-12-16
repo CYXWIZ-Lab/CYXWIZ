@@ -40,7 +40,8 @@ public:
      * @param input_path Path to model file
      * @return ProbeResult with format, metadata, and layer info
      */
-    ProbeResult ProbeFile(const std::string& input_path);
+    // An optional graph output is empty for errors and packages without a graph.
+    ProbeResult ProbeFile(const std::string& input_path, std::string* graph_json = nullptr);
 
     /**
      * Import a model from the specified file

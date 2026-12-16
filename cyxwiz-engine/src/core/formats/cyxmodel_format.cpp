@@ -815,7 +815,8 @@ bool CyxModelFormat::Extract(
 }
 
 // Probe file for metadata
-ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
+ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* graph_json) {
+    if (graph_json) graph_json->clear();
     ProbeResult result;
 
     // Check if path exists
@@ -840,7 +841,12 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
     if (!ReadPackage(input_path,files)) { result.error_message=last_error_; return result; }
-    return ProbeInventory(files, CyxModelArchive::IsV3(input_path), std::move(result));
+    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(input_path), std::move(result));
+    if (graph_json && probe.valid && probe.has_graph) {
+        const auto graph = files.find("graph.cyxgraph");
+        if (graph != files.end()) graph_json->assign(graph->second.begin(), graph->second.end());
+    }
+    return probe;
 }
 
 ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool binary, ProbeResult result) {

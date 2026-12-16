@@ -261,8 +261,16 @@ int main() {
     cyxwiz::ModelImporter importer;
     const fs::path binary_path = root / "probe.cyxmodel";
     WriteBinaryProbeFixture(binary_path);
+    std::string observed_graph;
+    const auto package_probe = importer.ProbeFile(package_path.string(), &observed_graph);
+    Check(package_probe.valid && package_probe.has_graph && observed_graph == BuildLayerNormGraphJson(),
+          "the package probe returns the exported graph from its inventory");
     const cyxwiz::ProbeResult binary_probe =
-        importer.ProbeFile(binary_path.string());
+        importer.ProbeFile(binary_path.string(), &observed_graph);
+    Check(observed_graph.empty(), "a legacy header probe clears the previous graph");
+    observed_graph = "old graph";
+    Check(!importer.ProbeFile((root / "missing.cyxmodel").string(), &observed_graph).valid &&
+              observed_graph.empty(), "a failed probe clears the previous graph");
     Check(binary_probe.valid,
           "binary CYXW probe should not require a directory manifest: " +
               binary_probe.error_message);

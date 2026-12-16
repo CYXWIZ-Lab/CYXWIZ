@@ -59,6 +59,9 @@ The result lists the file, its size, the parameters and layers, and the
 time, with **Show in folder**, **Export another** and **Close**. If the
 export fails, the reason is shown with **Try again**.
 
+For a CyxWiz package, the Engine checks the saved graph and metadata
+together after export. This check does not run the model.
+
 A model trained on padded token rows (a Tokenizer's table, token tagging)
 whose layers read each row's length ([padded token
 rows](../../concepts/padded-token-rows.md)) keeps its pad id and those layers

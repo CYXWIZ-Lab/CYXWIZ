@@ -242,7 +242,8 @@ static bool BuildModelFromGraph(
     return true;
 }
 
-ProbeResult ModelImporter::ProbeFile(const std::string& input_path) {
+ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string* graph_json) {
+    if (graph_json) graph_json->clear();
     ProbeResult result;
 
     // Check file exists
@@ -361,7 +362,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path) {
             }
 
             formats::CyxModelFormat cyxmodel;
-            result = cyxmodel.Probe(input_path);
+            result = cyxmodel.Probe(input_path, graph_json);
             break;
         }
 

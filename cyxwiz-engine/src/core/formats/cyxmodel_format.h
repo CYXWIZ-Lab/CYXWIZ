@@ -112,7 +112,8 @@ public:
      * @param input_path Path to .cyxmodel file
      * @return ProbeResult with metadata
      */
-    ProbeResult Probe(const std::string& input_path);
+    // Optional graph bytes come from the same inventory as the metadata.
+    ProbeResult Probe(const std::string& input_path, std::string* graph_json = nullptr);
 
     /**
      * Extract only the graph JSON from a .cyxmodel file

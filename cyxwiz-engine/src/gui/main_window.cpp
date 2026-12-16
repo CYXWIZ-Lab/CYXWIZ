@@ -1619,13 +1619,7 @@ MainWindow::MainWindow()
             probe.format = options.format;
             if (result.success && inspection_supported) {
                 cyxwiz::ModelImporter importer;
-                probe = importer.ProbeFile(result.output_path);
-                if (is_cyxmodel && probe.valid && probe.has_graph) {
-                    const auto graph = importer.ExtractGraph(result.output_path);
-                    if (graph) {
-                        input.artifact_graph_content = *graph;
-                    }
-                }
+                probe = importer.ProbeFile(result.output_path, is_cyxmodel ? &input.artifact_graph_content : nullptr);
             }
             input.observed = ObserveModelArtifact(
                 result.output_path,
