@@ -386,6 +386,41 @@ void TestGenerateTokenIdsWithConfigCompatibilityWrapper() {
           "legacy runtime generation wrapper should preserve token output");
 }
 
+void TestIdOnlyGenerationParity() {
+    cyxwiz::SequentialModel model;
+    model.Add<BranchingLogits>();
+    using Mode = cyxwiz::LanguageModelSamplingMode;
+    for (const auto mode : {Mode::Greedy, Mode::Multinomial}) {
+        cyxwiz::LanguageModelGenerationConfig config;
+        config.max_new_tokens = 8;
+        config.sampling_mode = mode;
+        config.include_prompt = mode == Mode::Greedy;
+        config.stop_check = [](const std::vector<int64_t>& ids) { return ids.size() == 5; };
+        const auto report = cyxwiz::GenerateTokenIdsWithReport(model, {1}, config, 73);
+        Check(report.steps.size() == 5 && report.steps.front().candidates.size() == 5,
+              "full report retains the vocabulary at each step up to the stop check");
+        Check(cyxwiz::GenerateTokenIdsWithConfig(model, {1}, config, 73) == report.token_ids,
+              "IDs-only generation matches reported tokens under the same seed");
+
+        size_t streamed = 0;
+        config.on_step = [&](const cyxwiz::LanguageModelGenerationStep& step) {
+            const auto& expected = report.steps.at(streamed++);
+            Check(step.step_index == expected.step_index && step.input_length == expected.input_length &&
+                      step.token_id == expected.token_id && step.probability == expected.probability &&
+                      step.candidates.size() == expected.candidates.size(),
+                  "IDs-only streaming preserves step metadata");
+            for (size_t i = 0; i < step.candidates.size(); ++i) {
+                Check(step.candidates[i].token_id == expected.candidates[i].token_id &&
+                          step.candidates[i].probability == expected.candidates[i].probability,
+                      "IDs-only streaming preserves each candidate");
+            }
+        };
+        const auto ids = cyxwiz::GenerateTokenIdsWithConfig(model, {1}, config, 73);
+        Check(ids == report.token_ids && streamed == report.steps.size(),
+              "streaming every step leaves token selection unchanged");
+    }
+}
+
 void TestGenerateTokenIdsWithReportRejectsBadPrompt() {
     cyxwiz::SequentialModel model;
     model.Add<ScriptedLogitModule>();
@@ -668,6 +703,24 @@ void TestKvCacheMatchesFullRecompute() {
         config.reuse_cache = &kept;
         const auto other = cyxwiz::GenerateTokenIdsWithReport(model, {2, 2, 2, 5}, config, 52);
         Check(other.reused_cache_tokens == 0, variant.label + ": a prompt that differs from the cache starts over");
+
+        auto interrupted = kept;
+        interrupted.push_back(1);
+        config.should_cancel = [] { return true; };
+        const auto cancelled = cyxwiz::GenerateTokenIdsWithReport(model, interrupted, config, 52);
+        Check(cancelled.stop_reason == cyxwiz::LanguageModelGenerationStopReason::UserCancelled &&
+                  cancelled.new_token_ids.empty() && !cancelled.used_kv_cache &&
+                  cancelled.reused_cache_tokens == 0 && kept.empty(),
+              variant.label + ": cancellation before prefill must not advertise an unevaluated prompt");
+        Check(cyxwiz::GenerateTokenIdsWithConfig(model, interrupted, config, 52).empty() && kept.empty(),
+              variant.label + ": cancelling a cold IDs-only run leaves no reusable prefix");
+        config.should_cancel = nullptr;
+        interrupted.push_back(2);
+        const auto resumed = cyxwiz::GenerateTokenIdsWithReport(model, interrupted, config, 52);
+        config.reuse_cache = nullptr;
+        const auto reference = cyxwiz::GenerateTokenIdsWithReport(model, interrupted, config, 52);
+        Check(resumed.reused_cache_tokens == 0 && resumed.new_token_ids == reference.new_token_ids,
+              variant.label + ": resuming after early cancellation must match a fresh run");
         model.ResetIncrementalState();
         config.reuse_cache = nullptr;
         std::cout << "KV cache parity: " << variant.label << " max |logit diff| " << worst << "\n";
@@ -711,6 +764,7 @@ int main(int argc, char** argv) {
     TestGenerateTokenIdsWithReportStopsAtEos();
     TestGenerateTokenIdsWithReportStopsAtMaxTokens();
     TestGenerateTokenIdsWithConfigCompatibilityWrapper();
+    TestIdOnlyGenerationParity();
     TestGenerateTokenIdsWithReportRejectsBadPrompt();
     TestGenerationOnAnyExecutableModelStreamsSteps();
     TestDecodingOptions();

@@ -139,6 +139,18 @@ model are not saved; use **Export (JSONL)**.
 Under **Details**, **Raw token IDs** generates from token IDs you type and
 shows what they decode to: a way to check a tokenizer or the model itself.
 
+## Generating token IDs in C++
+
+For a sequential model, use `GenerateTokenIdsWithConfig` when you need
+the token IDs alone. During greedy or sampled decoding, an `on_step`
+callback can inspect the current candidates. Copy any details you need
+after the callback returns. Use `GenerateTokenIdsWithReport` to keep
+the full step history, including candidate probabilities.
+
+Cancelling before the model reads the prompt clears the reusable KV
+cache. The next call processes the full prompt, even if the cancelled
+request shared a prefix with the preceding turn.
+
 ## Related
 
 - [Generation previews](../training/generation-previews.md)
