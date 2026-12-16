@@ -1,0 +1,280 @@
+#include "speech_batcher.h"
+#include "audio_clip_policy.h"
+#include "audio_features.h"
+#include "audio_manifest.h"
+#include "batch_uploads.h"
+#include "fitted_step.h"
+#include "path_text.h"
+#include "role_transform.h"
+#include <arrayfire.h>
+#include <spdlog/spdlog.h>
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace cyxwiz {
+
+namespace {
+
+// The copy budget's name for this batcher's uploads (batch_uploads.h) and
+// its log lines.
+constexpr const char* kUploader = "SpeechBatcher";
+
+// Why `entry` cannot be read as paired speech with `config`; empty when it can.
+std::string SpeechEntryRefusal(const DataRegistry::AudioDatasetEntry& entry, const AudioPreprocessingConfig& config) {
+    if (!entry.paired) return "the entry is not paired speech (recordings with their text)";
+    if (!entry.manifest) return "the recordings have not been loaded: open the Data Input and select Apply";
+    if (entry.clip_mode != AudioClipMode::Whole)
+        return std::string("paired speech is read as whole recordings, and this entry's clip mode is ") +
+               AudioClipModeWord(entry.clip_mode) + ": open the Data Input and select Apply to load it again";
+    if (!config.has_feature_node)
+        return "paired speech gives its audio as features: put a Mel Spectrogram (or another feature node) after "
+               "the Data Input; the raw waveform is not read for paired speech";
+    if (config.has_augmentation)
+        return "the Audio Augmentation is not read for paired speech: its gain, noise and masks would change the Mel "
+               "frames the model learns to make";
+    return {};
+}
+
+// A batch tensor as wide as the batch's longest text: one upload, its
+// bytes counted without its shape, so the run's upload groups stay one per part.
+Tensor PaddedUpload(const char* part, size_t rows, size_t width, const void* data, DataType dtype) {
+    RecordVariableBatchUpload(kUploader, part, BatchUploadReason::Batch, rows * width, dtype);
+    return Tensor({rows, width}, data, dtype);
+}
+
+const DataRegistry::AudioDatasetEntry& Checked(const DataRegistry::AudioDatasetEntry& entry,
+                                               const AudioPreprocessingConfig& config) {
+    if (const std::string refusal = SpeechEntryRefusal(entry, config); !refusal.empty())
+        throw std::invalid_argument(refusal);
+    return entry;
+}
+
+}  // namespace
+
+SpeechBatcher::SpeechBatcher(const DataRegistry::AudioDatasetEntry& entry,
+                             const AudioPreprocessingConfig& preprocess_config, int batch_size,
+                             const SampleSplitSettings& split, bool shuffle, uint32_t shuffle_seed)
+    : manifest_(Checked(entry, preprocess_config).manifest),
+      reader_(entry, preprocess_config, batch_size, kUploader),
+      order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed),
+      lowercase_(entry.lowercase),
+      durations_from_column_(entry.durations_mode == AudioDurationsMode::Column) {
+    for (const size_t row : manifest_->UsableRows())
+        has_speakers_ = has_speakers_ || !manifest_->rows[row].speaker.empty();
+    Reset();
+    spdlog::info("SpeechBatcher: {} train / {} validation / {} test recordings, features [up to {} frames x {} bins], "
+                 "batch_size={}, fields text{}{}, audio",
+                 SamplesIn(BatcherPhase::Train), SamplesIn(BatcherPhase::Val), SamplesIn(BatcherPhase::Test),
+                 reader_.FeatureShape().frames, reader_.FeatureShape().bins, order_.BatchSize(),
+                 has_speakers_ ? ", speaker" : "", durations_from_column_ ? ", durations" : "");
+}
+
+SpeechBatcher::~SpeechBatcher() = default;
+
+void SpeechBatcher::SetRoleTransform(const RoleTransform& transform) {
+    if (transform.normalize && transform.statistics == "per_clip")
+        throw std::invalid_argument(
+            "Normalize Per clip is not read for paired speech: a generated clip has no statistics of its own to undo "
+            "it with. Use Per bin or Same");
+    transform_ = transform;
+    reader_.SetNormalize(transform);
+}
+
+std::vector<FittedStep> SpeechBatcher::PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
+                                                          const std::function<bool()>& stopped) {
+    const std::vector<size_t>& train = Part(BatcherPhase::Train);
+    std::vector<FittedStep> steps;
+    // A step the model was kept with, else one fitted on the Train rows.
+    const auto take = [&](const char* kind, const char* what, const std::function<FittedStep()>& fit) {
+        if (const FittedStep* step = FindFittedStep(given, kind)) return *step;
+        if (!may_fit)
+            throw std::runtime_error(std::string("the model's ") + what + " was not kept with it: train again");
+        if (train.empty())
+            throw std::runtime_error(std::string("the ") + what + " is fitted on the Train rows, and the Train part has none");
+        if (stopped && stopped()) throw std::runtime_error(std::string("stopped before the ") + what + " was fitted");
+        return fit();
+    };
+    steps.push_back(take(kTextCharacters, "character vocabulary",
+                         [&] { return FitCharacterVocabulary(*manifest_, train, lowercase_, {}); }));
+    CharacterVocabulary vocabulary = CharacterVocabularyOf(steps.back());
+    if (const std::string change = SpeechLowercaseChange(vocabulary, lowercase_); !change.empty())
+        throw std::runtime_error(change);
+    std::vector<std::string> speakers;
+    if (has_speakers_) {
+        steps.push_back(take(kSpeakerMap, "speaker map", [&] { return FitSpeakerMap(*manifest_, train, {}); }));
+        speakers = SpeakerMapOf(steps.back());
+    }
+    for (FittedStep& step : reader_.PrepareFittedSteps(given, may_fit, train, stopped)) steps.push_back(std::move(step));
+    vocabulary_ = std::move(vocabulary);
+    speakers_ = std::move(speakers);
+    EncodeRows();
+    return steps;
+}
+
+// Each part's texts through the vocabulary (the characters it lacks counted
+// per part, said once; every usable row is in a part), and every row's
+// speaker id.
+void SpeechBatcher::EncodeRows() {
+    const size_t count = manifest_->rows.size();
+    text_ids_.clear();
+    text_start_.assign(count, -1);
+    text_length_.assign(count, 0);
+    for (const auto& [phase, name] : {std::pair{BatcherPhase::Train, "Train"}, std::pair{BatcherPhase::Val, "Validation"},
+                                      std::pair{BatcherPhase::Test, "Test"}}) {
+        const std::vector<size_t>& rows = Part(phase);
+        SpeechUnknownCharacters unknown;
+        const SpeechTokenIds ids = EncodeSpeechText(*manifest_, rows, *vocabulary_, &unknown);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            text_start_[rows[i]] = static_cast<int64_t>(text_ids_.size());
+            text_length_[rows[i]] = ids.offsets[i + 1] - ids.offsets[i];
+            text_ids_.insert(text_ids_.end(), ids.ids.begin() + ids.offsets[i], ids.ids.begin() + ids.offsets[i + 1]);
+        }
+        if (const std::string said = SpeechUnknownCharactersText(name, unknown); !said.empty())
+            spdlog::warn("SpeechBatcher: {}", said);
+    }
+    speaker_id_.assign(count, -1);
+    if (has_speakers_) {
+        const std::vector<size_t> usable = manifest_->UsableRows();
+        const std::vector<int32_t> ids = SpeakerIds(*manifest_, usable, speakers_);
+        for (size_t i = 0; i < usable.size(); ++i) speaker_id_[usable[i]] = ids[i];
+    }
+}
+
+void SpeechBatcher::PrepareData(const std::function<bool()>& stopped) {
+    reader_.PrepareData(stopped);
+    if (!durations_from_column_ || durations_fitted_) return;
+    // Every usable row's durations against its own frames in the set: the
+    // frames its audio field carries.
+    const PreparedAudioSet& set = *reader_.PreparedSet();
+    const std::vector<size_t> usable = manifest_->UsableRows();
+    std::vector<int64_t> frames(usable.size());
+    for (size_t i = 0; i < usable.size(); ++i) frames[i] = set.Length(static_cast<size_t>(set.RowOf(usable[i])));
+    const audio::AudioFeatureSpec spec = AudioFeatureSpecOf(reader_.Preprocessing(), reader_.SampleRate());
+    if (const std::string refusal = SpeechDurationsRefusal(*manifest_, usable, frames, spec, reader_.SampleRate());
+        !refusal.empty())
+        throw std::runtime_error(refusal);
+    durations_.clear();
+    durations_start_.assign(manifest_->rows.size(), -1);
+    for (size_t i = 0; i < usable.size(); ++i) {
+        const auto fitted = FitSpeechDurations(manifest_->rows[usable[i]].durations, frames[i]);
+        if (!fitted)  // a row without durations: the Data Input left none usable without them
+            throw std::runtime_error("line " + std::to_string(manifest_->rows[usable[i]].line) + " ('" +
+                                     manifest_->rows[usable[i]].path + "') has no durations");
+        durations_start_[usable[i]] = static_cast<int64_t>(durations_.size());
+        durations_.insert(durations_.end(), fitted->begin(), fitted->end());
+    }
+    durations_fitted_ = true;
+}
+
+Batch SpeechBatcher::GetNextBatch() {
+    if (IsEpochComplete()) return {};
+    const size_t actual_size = std::min(static_cast<size_t>(order_.BatchSize()), order_.Left());
+    if (actual_size == 0) return {};
+    Batch batch = AssembleBatch(order_.Cursor(), actual_size);
+    order_.Advance(actual_size);
+    batch.last = IsEpochComplete();
+    return batch;
+}
+
+std::optional<Batch> SpeechBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
+    if (indices.empty()) return std::nullopt;
+    for (const size_t index : indices) {
+        if (index >= manifest_->rows.size())
+            throw std::out_of_range("recording " + std::to_string(index) + " is outside the " +
+                                    std::to_string(manifest_->rows.size()) + " recordings");
+        const auto& row = manifest_->rows[index];
+        if (!row.Usable())
+            throw std::runtime_error("recording " + std::to_string(index) + " ('" + row.path +
+                                     "') is left out of the data: " + row.unusable);
+    }
+    return AssembleBatch(indices.data(), indices.size());
+}
+
+size_t SpeechBatcher::SourceSampleCount() const { return manifest_->rows.size(); }
+
+std::optional<BatcherPhase> SpeechBatcher::SourceSamplePart(size_t index) const {
+    for (const BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test}) {
+        const auto& part = Part(phase);
+        if (std::find(part.begin(), part.end(), index) != part.end()) return phase;
+    }
+    return std::nullopt;
+}
+
+std::string SpeechBatcher::SourceSampleName(size_t index) const {
+    if (index >= manifest_->rows.size()) return {};
+    const std::string& path = manifest_->rows[index].path;
+    return path.substr(path.find_last_of('/') + 1);
+}
+
+Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
+    if (!vocabulary_)
+        throw std::runtime_error("SpeechBatcher: the character vocabulary was not prepared before the first batch");
+    if (reader_.Statistics() == "per_bin" && !reader_.BinStatistics())
+        throw std::runtime_error("SpeechBatcher: Normalize scales by the per-bin statistics of the Train recordings, "
+                                 "and they were not prepared before the first batch");
+    if (durations_from_column_ && !durations_fitted_) PrepareData();
+
+    // The text: each row's ids, padded with [PAD] (0) to the longest.
+    std::vector<int32_t> text_lengths(n);
+    size_t width = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (text_start_[rows[i]] < 0)
+            throw std::runtime_error("recording " + std::to_string(rows[i]) + " has no text in the batcher");
+        text_lengths[i] = text_length_[rows[i]];
+        width = std::max(width, static_cast<size_t>(text_lengths[i]));
+    }
+    std::vector<int64_t> text(n * width, 0);
+    for (size_t i = 0; i < n; ++i)
+        std::copy_n(text_ids_.begin() + text_start_[rows[i]], text_lengths[i], text.begin() + i * width);
+
+    Batch batch;
+    const Tensor text_lengths_tensor = HostBatchTensor(kUploader, "text lengths", {n}, text_lengths.data(), DataType::Int32);
+    batch.fields.push_back(
+        {kSpeechTextField, PaddedUpload("text ids", n, width, text.data(), DataType::Int64), text_lengths_tensor});
+    if (has_speakers_) {
+        std::vector<int64_t> speakers(n);
+        for (size_t i = 0; i < n; ++i) speakers[i] = speaker_id_[rows[i]];
+        batch.fields.push_back({kSpeechSpeakerField, HostBatchTensor(kUploader, "speaker ids", {n}, speakers.data(),
+                                                                     DataType::Int64), Tensor()});
+    }
+    if (durations_from_column_) {
+        std::vector<int32_t> durations(n * width, 0);
+        for (size_t i = 0; i < n; ++i) {
+            if (durations_start_[rows[i]] < 0)
+                throw std::runtime_error("recording " + std::to_string(rows[i]) + " has no durations in the batcher");
+            std::copy_n(durations_.begin() + durations_start_[rows[i]], text_lengths[i], durations.begin() + i * width);
+        }
+        batch.fields.push_back({kSpeechDurationsField,
+                                PaddedUpload("durations", n, width, durations.data(), DataType::Int32),
+                                text_lengths_tensor});
+    }
+
+    // The audio: the whole recordings' features (nothing drawn), Normalize.
+    std::vector<int32_t> own_frames;
+    af::array features = reader_.Scale(reader_.ClipFeatures(rows, n, false, order_.AugmentationRound(), own_frames),
+                                       own_frames);
+    features.eval();
+    const auto frames = static_cast<size_t>(features.dims(1));
+    batch.fields.push_back({kSpeechAudioField,
+                            Tensor::FromRowMajorFlatArray(af::flat(features), {n, frames, reader_.FeatureShape().bins}),
+                            Tensor({n}, own_frames.data(), DataType::Int32)});
+    // Recording numbers in the set: results and the oracle join back by them.
+    batch.row_ids.assign(rows, rows + n);
+    batch.size = n;
+    return batch;
+}
+
+std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
+                                                         const TrainingConfiguration& config, int batch_size,
+                                                         const SampleSplitSettings& split) {
+    auto batcher = std::make_shared<SpeechBatcher>(entry, config.audio_preprocessing, batch_size, split, config.shuffle,
+                                                   static_cast<uint32_t>(config.dataloader_seed));
+    batcher->SetDropLast(config.drop_last);
+    // Only the Normalize node's part is read: the fields are the targets.
+    batcher->SetRoleTransform(BuildRoleTransform(config, nullptr));
+    return batcher;
+}
+
+}  // namespace cyxwiz

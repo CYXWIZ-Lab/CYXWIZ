@@ -111,11 +111,12 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
 // the difference goes to the last token, and what it cannot give (a token is
 // never below 0) is taken from the ones before it. nullopt when further off.
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
-// Why the durations of `rows` cannot be read with this Mel spec at `rate`
-// (rows further off than the tolerance: how many, the first three by line
-// with both numbers, the hop); empty when they can. Rows without durations
-// are not checked.
+// Why the durations of `rows` cannot be read against their Mel frames
+// (`frames`, one per row: a batcher passes its prepared set's, where the
+// batch's frames come from; rows further off than the tolerance: how many,
+// the first three by line with both numbers, the hop of `spec` at `rate`);
+// empty when they can. Rows without durations are not checked.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const audio::AudioFeatureSpec& spec, int rate);
+                                   const std::vector<int64_t>& frames, const audio::AudioFeatureSpec& spec, int rate);
 
 }  // namespace cyxwiz

@@ -19,13 +19,6 @@
 
 namespace cyxwiz {
 
-namespace {
-
-// The copy budget's name for this batcher's uploads (batch_uploads.h).
-constexpr const char* kUploader = "AudioDatasetBatcher";
-
-}  // namespace
-
 // The prepared set on the device: fixed rows as one column per row
 // (stored values x rows), other rows one after another with where each starts.
 struct PreparedAudioReader::Resident {
@@ -40,8 +33,9 @@ PreparedAudioReader::~PreparedAudioReader() = default;
 PreparedAudioReader::PreparedAudioReader(
     const DataRegistry::AudioDatasetEntry& entry,
     const AudioPreprocessingConfig& preprocess_config,
-    int batch_size)
-    : entry_(entry), manifest_(entry.manifest), batch_size_(batch_size),
+    int batch_size,
+    const char* name)
+    : name_(name), entry_(entry), manifest_(entry.manifest), batch_size_(batch_size),
       sample_rate_(entry.target_sr), clip_mode_(entry.clip_mode),
       clip_samples_(AudioSetClipSamples(entry)),
       preprocessing_(preprocess_config)
@@ -146,7 +140,7 @@ af::array PreparedAudioReader::ClipFeatures(const size_t* indices, size_t actual
     if (train && preprocessing_.has_augmentation && preprocessing_.augmentation.OnWaveforms()) {
         // Gain then noise on the device, inside each clip's own samples.
         waves = AugmentAudioWaveforms(waves, own, std::vector<int64_t>(indices, indices + actual_size), round,
-                                      preprocessing_.augmentation, kUploader);
+                                      preprocessing_.augmentation, name_);
         RecordAugmentationDevice();
     }
     if (!preprocessing_.has_feature_node) {
@@ -201,8 +195,8 @@ void PreparedAudioReader::KeepSetOnDevice() {
     const uint64_t budget = ResidentDataBudgetBytes();
     const double megabytes = static_cast<double>(bytes) / 1048576.0;
     if (bytes > budget || set_->TotalValues() > static_cast<uint64_t>(std::numeric_limits<int32_t>::max())) {
-        spdlog::info("AudioDatasetBatcher: the prepared audio set ({:.1f} MB) is over the device budget ({:.1f} MB); each "
-                     "batch is read from {}", megabytes, static_cast<double>(budget) / 1048576.0, PathText(set_->Path()));
+        spdlog::info("{}: the prepared audio set ({:.1f} MB) is over the device budget ({:.1f} MB); each "
+                     "batch is read from {}", name_, megabytes, static_cast<double>(budget) / 1048576.0, PathText(set_->Path()));
         return;
     }
     try {
@@ -237,15 +231,15 @@ void PreparedAudioReader::KeepSetOnDevice() {
         }
         af::sync();
         resident->device = af::getDevice();
-        RecordBatchUpload(kUploader, "prepared audio", BatchUploadReason::Resident,
+        RecordBatchUpload(name_, "prepared audio", BatchUploadReason::Resident,
                           {static_cast<size_t>(set_->TotalValues())}, DataType::Float32);
         resident_ = std::move(resident);
-        spdlog::info("AudioDatasetBatcher: the prepared audio set ({} recordings, {:.1f} MB) is on the device for the run",
-                     count, megabytes);
+        spdlog::info("{}: the prepared audio set ({} recordings, {:.1f} MB) is on the device for the run",
+                     name_, count, megabytes);
     } catch (const std::exception& e) {
         resident_.reset();
-        spdlog::warn("AudioDatasetBatcher: the prepared audio set could not stay on the device ({}); each batch is read "
-                     "from {}", e.what(), PathText(set_->Path()));
+        spdlog::warn("{}: the prepared audio set could not stay on the device ({}); each batch is read "
+                     "from {}", name_, e.what(), PathText(set_->Path()));
     }
 }
 
@@ -259,11 +253,11 @@ af::array PreparedAudioReader::GatherRows(const std::vector<size_t>& positions, 
         for (size_t c = 0; c < positions.size(); ++c)
             std::memcpy(host.data() + c * static_cast<size_t>(bins * frames), set_->Values(positions[c]) + skip[c],
                         static_cast<size_t>(own[c]) * static_cast<size_t>(bins) * sizeof(float));
-        RecordBatchUpload(kUploader, part, BatchUploadReason::Batch,
+        RecordBatchUpload(name_, part, BatchUploadReason::Batch,
                           {positions.size(), static_cast<size_t>(frames), static_cast<size_t>(bins)}, DataType::Float32);
         return af::array(bins, frames, clips, host.data());
     }
-    RecordBatchUpload(kUploader, "row positions", BatchUploadReason::Index, {positions.size()}, DataType::Int32);
+    RecordBatchUpload(name_, "row positions", BatchUploadReason::Index, {positions.size()}, DataType::Int32);
     if (resident_->fixed) {
         // A column per row, its padding already 0: the rows' columns.
         return GatherFixedRows(resident_->values, positions, static_cast<int64_t>(set_->FixedFrames()), bins);
@@ -365,7 +359,7 @@ AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_
     // Every Train clip's features are read from the prepared set (computed
     // from its window there when it holds waveforms) before the first batch:
     // a large set waits here, so say so.
-    spdlog::info("AudioDatasetBatcher: fitting Normalize's per-bin statistics on {} Train clips before the first batch",
+    spdlog::info("{}: fitting Normalize's per-bin statistics on {} Train clips before the first batch", name_,
                  train.size());
     // Chan's pairwise combination of each chunk's count, mean and sum of
     // squared deviations, in double on the host.
@@ -387,10 +381,10 @@ AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_
         const af::array part_squares = af::sum(af::sum(centred * centred, 2), 1);
         std::vector<double> m(bins), s(bins);
         MaterializeArrayFireToHost(part_mean.as(f64), m.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                   "AudioDatasetBatcher::FitBinStatistics", "arrayfire_aggregate_vector",
+                                   "PreparedAudioReader::FitBinStatistics", "arrayfire_aggregate_vector",
                                    "bounded_metric_readback", "per-bin mean of a chunk of Train clips");
         MaterializeArrayFireToHost(part_squares.as(f64), s.data(), ArrayFireHostSyncCategory::MetricScalarReadback,
-                                   "AudioDatasetBatcher::FitBinStatistics", "arrayfire_aggregate_vector",
+                                   "PreparedAudioReader::FitBinStatistics", "arrayfire_aggregate_vector",
                                    "bounded_metric_readback", "per-bin sum of squared deviations of a chunk");
         const double total = count + part;
         for (size_t b = 0; b < bins; ++b) {
@@ -407,8 +401,8 @@ AudioBinStatistics PreparedAudioReader::FitBinStatistics(const std::vector<size_
         const double deviation = std::sqrt(squares[b] / count);
         statistics.std.push_back(deviation > 1e-12 ? deviation : 1.0);
     }
-    spdlog::info("AudioDatasetBatcher: Normalize's per-bin statistics fitted on {} Train clips ({} real frames, {} bins, "
-                 "{})", train.size(), statistics.frames, bins, type == f64 ? "float64" : "float32");
+    spdlog::info("{}: Normalize's per-bin statistics fitted on {} Train clips ({} real frames, {} bins, "
+                 "{})", name_, train.size(), statistics.frames, bins, type == f64 ? "float64" : "float32");
     return statistics;
 }
 
@@ -422,7 +416,7 @@ void PreparedAudioReader::RecordFeatureDevice(bool from_cache) {
                                  " samples, no feature node, on " + NeuralDevicePlatformName(device.platform) + ":" +
                                  std::to_string(device.device_id) +
                                  (from_cache ? ", read from the prepared audio set" : ", into the prepared audio set");
-        spdlog::info("AudioDatasetBatcher: {}", line);
+        spdlog::info("{}: {}", name_, line);
         TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioWaveform.Device", line);
         return;
     }
@@ -435,7 +429,7 @@ void PreparedAudioReader::RecordFeatureDevice(bool from_cache) {
         NeuralDevicePlatformName(device.platform) + ":" + std::to_string(device.device_id) +
         (once ? from_cache ? ", computed once before (prepared audio set)" : ", computed once into the prepared audio set"
               : ", each batch from the prepared waveforms");
-    spdlog::info("AudioDatasetBatcher: {}", line);
+    spdlog::info("{}: {}", name_, line);
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioFeatures.Device", line);
 }
 
@@ -451,7 +445,7 @@ void PreparedAudioReader::RecordAugmentationDevice() {
         (spec.OnWaveforms() ? "; gain and noise on each batch's waveforms before the features" : "") +
         (spec.OnFeatures() ? "; masks on each batch's features after Normalize" : "") +
         "; Validation and Test clips unchanged";
-    spdlog::info("AudioDatasetBatcher: {}", line);
+    spdlog::info("{}: {}", name_, line);
     TrainingTraceCollector::Instance().RecordRuntimeEvent("AudioAugmentation.Device", line);
 }
 

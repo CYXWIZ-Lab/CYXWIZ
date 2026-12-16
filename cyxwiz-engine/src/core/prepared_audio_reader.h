@@ -43,9 +43,11 @@ public:
     // are no longer those the manifest was made from (the first change named),
     // and a feature node's settings that give no features on clips of the
     // set's length.
+    // `name`: the batcher it reads for, in the log and the copy budget's
+    // uploads (batch_uploads.h); a literal, kept as a pointer.
     PreparedAudioReader(const DataRegistry::AudioDatasetEntry& entry,
                         const AudioPreprocessingConfig& preprocess_config,
-                        int batch_size);
+                        int batch_size, const char* name);
     ~PreparedAudioReader();
 
     // The prepared audio set, made (each recording decoded once, progress in
@@ -86,9 +88,11 @@ public:
     const AudioPreprocessingConfig& Preprocessing() const { return preprocessing_; }
     AudioClipMode ClipMode() const { return clip_mode_; }
     PreparedAudioKind SetKind() const { return set_kind_; }
+    int SampleRate() const { return sample_rate_; }
     void RecordAugmentationDevice();
 
 private:
+    const char* name_;
     // Rows `positions` of the set, each from its value `skip` on (a waveform
     // window's first sample), `own[c]` x Bins() values of it, as (Bins(),
     // frames, clips) with zeros after each row's own: gathered from the

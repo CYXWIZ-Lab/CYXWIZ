@@ -1,6 +1,5 @@
 #include "paired_speech_text.h"
 
-#include "audio_clip_policy.h"
 #include "audio_manifest.h"
 #include "datasets/class_order.h"
 
@@ -220,13 +219,16 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
 }
 
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const audio::AudioFeatureSpec& spec, int rate) {
+                                   const std::vector<int64_t>& frames_of, const audio::AudioFeatureSpec& spec, int rate) {
+    if (frames_of.size() != rows.size())
+        throw std::invalid_argument("SpeechDurationsRefusal: " + std::to_string(frames_of.size()) + " frame counts for " +
+                                    std::to_string(rows.size()) + " rows");
     size_t off = 0;
     std::string examples;
-    for (const size_t index : rows) {
-        const AudioManifestRow& row = manifest.rows.at(index);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const AudioManifestRow& row = manifest.rows.at(rows[i]);
         if (row.durations.empty()) continue;
-        const int64_t frames = audio::FrameCount(spec, RecordingSamples(row, rate));
+        const int64_t frames = frames_of[i];
         if (FitSpeechDurations(row.durations, frames)) continue;
         int64_t sum = 0;
         for (const int32_t d : row.durations) sum += d;

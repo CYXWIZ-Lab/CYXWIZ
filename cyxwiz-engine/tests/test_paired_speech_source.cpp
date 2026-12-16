@@ -523,19 +523,22 @@ void TestDurationsSum() {
     spec.n_fft = 256;
     spec.hop_length = 64;
     auto manifest = Texts({{"ab", "a"}, {"cd", "a"}, {"ef", "a"}});
-    for (auto& row : manifest.rows) {
-        row.sample_rate = 16000;  // resampled to 8 kHz: 8000 samples
-        row.frames = 16000;
-    }
-    const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);
+    const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);  // 1 s at 8 kHz
     manifest.rows[0].durations = {60, static_cast<int32_t>(frames - 61)};  // 1 frame short: fitted
     manifest.rows[1].durations = {60, static_cast<int32_t>(frames - 57)};  // 3 too many
-    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, spec, 8000).empty(),
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, spec, 8000).empty(),
           "1 frame off and a row without durations: read");
-    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, spec, 8000);
+    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, spec, 8000);
     Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
               Has(refused, "line 3 ('wavs/1.wav'): 129 frames of durations for 126"),
           "3 off: refused naming the line, both numbers and the hop: " + refused);
+    // The frames are the caller's (a batcher's prepared set), not worked out
+    // again from the recording.
+    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, spec, 8000).empty(),
+          "the frames given are the ones the durations are held against");
+    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, spec, 8000); }),
+              "1 frame counts for 2 rows"),
+          "a frame count missing for a row is an error");
 }
 
 // The start of a file as the Data Input's pickers read it, and the columns

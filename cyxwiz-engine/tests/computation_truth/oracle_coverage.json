@@ -2018,6 +2018,11 @@
    ],
    "checks": "; level 3 batch level: every Train epoch's order, the Validation / Test rows, every row's values and label vs Python reading the same files (sparse)"
   },
+  "SpeechBatcher": {
+   "checks": "test_speech_batcher (unit, not an oracle test): every field of every batch against what its rows give on their own (the text ids as EncodeSpeechText gives them, [PAD] after; the speaker map's ids, -1 for a speaker the Train rows do not have; the durations fitted to each row's own frames in the prepared set, which are the frames counted from the recording; the prepared set's Mel frames as they are or scaled per bin by statistics fitted on the Train rows' real frames, 0 after them); the order from the epoch's seed and a resumed epoch value for value",
+   "evidence": [],
+   "gap": "not yet checked against Python reading the same file (the batch-level oracle on data_parity_speech.json is the next step); the vocabulary, the speaker map, the split and the Mel set already are, in test_paired_speech_source"
+  },
   "SquaredReLUActivation": {
    "checks": "as the decoder FFN activation (mlp and gated) in the LibTorch block oracle: output, input and parameter gradients; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
    "evidence": [

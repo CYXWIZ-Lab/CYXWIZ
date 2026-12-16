@@ -243,6 +243,7 @@ set(ENGINE_SOURCES
     src/core/audio_manifest.cpp
     src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
+    src/core/speech_batcher.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -5903,6 +5904,14 @@ target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_paired_speech_source)
 
+# ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
+add_executable(test_speech_batcher
+    tests/test_speech_batcher.cpp
+)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_batcher)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -9488,6 +9497,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_ingress
     test_audio_manifest
     test_paired_speech_source
+    test_speech_batcher
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

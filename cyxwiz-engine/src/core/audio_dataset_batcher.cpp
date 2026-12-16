@@ -29,7 +29,7 @@ AudioDatasetBatcher::AudioDatasetBatcher(
     const SampleSplitSettings& split,
     bool shuffle,
     uint32_t shuffle_seed)
-    : manifest_(entry.manifest), reader_(entry, preprocess_config, batch_size),
+    : manifest_(entry.manifest), reader_(entry, preprocess_config, batch_size, kUploader),
       order_(*entry.manifest, split, batch_size, shuffle, shuffle_seed)
 {
     Reset();
