@@ -105,5 +105,5 @@ Plugin environments for reinforcement learning as Gymnasium environments: load_p
 
 | Function | What it does |
 |---|---|
-| `environments()` | The environments the loaded plugins offer: one dict each (key, id, sizes, action range, settings). |
+| `environments()` | The environments the loaded plugins offer: one dict each. key, id, name, sizes, action range and settings; reward_terms (the parts of its reward: name, note) and endings (the names of what ends an episode before its step limit). The environment_info of an Env or VectorEnv has the same, worked out with its settings, and quantities: what it can measure (name, label, group, description, size, unit); here that list is empty. |
 | `load_plugin(folder)` | Loads and starts the plugin in `folder` (the one holding plugin.json); returns its id. |
