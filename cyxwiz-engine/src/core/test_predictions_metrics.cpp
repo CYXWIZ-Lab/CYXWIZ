@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <map>
 #include <optional>
 
@@ -53,13 +54,26 @@ std::vector<std::string> SplitLines(const std::string& text) {
 // A column of whole numbers (a class index, a row id); false when it is not a
 // number column, has a missing value or a fraction.
 bool Whole(const arrow::Table& table, const std::string& name, std::vector<int64_t>& out) {
-    const std::vector<double> values = ArrowNumbers(table.GetColumnByName(name));
-    if (values.size() != static_cast<size_t>(table.num_rows())) return false;
+    const auto column = table.GetColumnByName(name);
+    if (!column || !IsArrowNumber(column->type()->id()) || column->length() != table.num_rows()) return false;
     out.clear();
-    out.reserve(values.size());
-    for (double v : values) {
-        if (std::isnan(v) || v != std::floor(v)) return false;
-        out.push_back(static_cast<int64_t>(v));
+    out.reserve(static_cast<size_t>(column->length()));
+    for (const auto& chunk : column->chunks()) {
+        for (int64_t i = 0; i < chunk->length(); ++i) {
+            if (chunk->IsNull(i)) return false;
+            // A double cannot preserve every integer above 2^53.
+            if (chunk->type_id() == arrow::Type::INT64) {
+                out.push_back(static_cast<const arrow::Int64Array&>(*chunk).Value(i));
+            } else if (chunk->type_id() == arrow::Type::UINT64) {
+                const auto id = static_cast<const arrow::UInt64Array&>(*chunk).Value(i);
+                if (id > static_cast<uint64_t>((std::numeric_limits<int64_t>::max)())) return false;
+                out.push_back(static_cast<int64_t>(id));
+            } else {
+                const double v = ArrowNumberAt(*chunk, i);
+                if (!std::isfinite(v) || v < -0x1p63 || v >= 0x1p63 || v != std::floor(v)) return false;
+                out.push_back(static_cast<int64_t>(v));
+            }
+        }
     }
     return true;
 }
@@ -87,7 +101,9 @@ bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& e
         if (Real(table, "score", positive)) {
             std::vector<double> negative(rows);
             for (size_t i = 0; i < rows; ++i) negative[i] = 1.0 - positive[i];
-            scores = {std::move(negative), std::move(positive)};
+            scores.reserve(2);
+            scores.push_back(std::move(negative));
+            scores.push_back(std::move(positive));
         }
     } else {
         for (const auto& field : table.schema()->fields()) {
@@ -111,6 +127,10 @@ bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& e
             return false;
         }
         highest = std::max({highest, truth[i], predicted[i]});
+        if (highest >= (std::numeric_limits<int>::max)()) {
+            error = "a class index exceeds the supported class count";
+            return false;
+        }
     }
     const int classes = static_cast<int>(std::max<int64_t>({highest + 1, static_cast<int64_t>(names.size()),
                                                             static_cast<int64_t>(scores.size())}));
@@ -144,6 +164,28 @@ bool ReadClassifier(const arrow::Table& table, TestingMetrics& m, std::string& e
     return true;
 }
 
+// Columns can have different chunk boundaries. A cursor per column keeps
+// row-major accumulation in double without materializing two double matrices.
+struct RegressionColumn {
+    std::shared_ptr<arrow::ChunkedArray> values;
+    size_t chunk = 0;
+    int64_t offset = 0;
+
+    bool ValidFor(const arrow::Table& table) const {
+        return values && values->length() == table.num_rows() && IsArrowNumber(values->type()->id());
+    }
+
+    // Consume exactly one value per table row after validating the column length.
+    double Next() {
+        const auto& chunks = values->chunks();
+        while (offset == chunks[chunk]->length()) {
+            ++chunk;
+            offset = 0;
+        }
+        return ArrowNumberAt(*chunks[chunk], offset++);
+    }
+};
+
 bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& error) {
     const size_t rows = static_cast<size_t>(table.num_rows());
     std::vector<std::pair<std::string, std::string>> targets;  // true, predicted
@@ -158,9 +200,11 @@ bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& e
         return false;
     }
     const size_t width = targets.size();
-    std::vector<std::vector<double>> truth(width), predicted(width);
+    std::vector<RegressionColumn> truth(width), predicted(width);
     for (size_t t = 0; t < width; ++t) {
-        if (!Real(table, targets[t].first, truth[t]) || !Real(table, targets[t].second, predicted[t])) {
+        truth[t].values = table.GetColumnByName(targets[t].first);
+        predicted[t].values = table.GetColumnByName(targets[t].second);
+        if (!truth[t].ValidFor(table) || !predicted[t].ValidFor(table)) {
             error = "'" + targets[t].first + "' / '" + targets[t].second + "' are missing or not numbers";
             return false;
         }
@@ -173,9 +217,11 @@ bool ReadRegression(const arrow::Table& table, TestingMetrics& m, std::string& e
     size_t counted = 0;
     for (size_t i = 0; i < rows; ++i) {
         for (size_t t = 0; t < width; ++t) {
-            m.regression_truth.push_back(static_cast<float>(truth[t][i]));
-            m.regression_predictions.push_back(static_cast<float>(predicted[t][i]));
-            const double e = predicted[t][i] - truth[t][i];
+            const double actual = truth[t].Next();
+            const double estimate = predicted[t].Next();
+            m.regression_truth.push_back(static_cast<float>(actual));
+            m.regression_predictions.push_back(static_cast<float>(estimate));
+            const double e = estimate - actual;
             if (std::isnan(e)) continue;
             absolute += std::abs(e);
             squared += e * e;
@@ -276,19 +322,21 @@ bool MetricsFromColumns(const arrow::Table& table, const PredictionColumns& c, T
     std::shared_ptr<arrow::Table> predictions;
 
     if (c.numbers) {
-        const std::vector<double> truth = ArrowNumbers(truth_column), predicted = ArrowNumbers(predicted_column);
-        if (truth.size() != rows || predicted.size() != rows) {
-            error = "'" + (truth.size() != rows ? c.truth : c.predicted) + "' is not a number column";
+        RegressionColumn truth{truth_column}, predicted{predicted_column};
+        if (!truth.ValidFor(table) || !predicted.ValidFor(table)) {
+            error = "'" + (!truth.ValidFor(table) ? c.truth : c.predicted) + "' is not a number column";
             return false;
         }
         std::vector<float> t, p;
         for (size_t i = 0; i < rows; ++i) {
-            if (!std::isfinite(truth[i]) || !std::isfinite(predicted[i])) {
+            const double actual = truth.Next();
+            const double estimate = predicted.Next();
+            if (!std::isfinite(actual) || !std::isfinite(estimate)) {
                 ++left_out;
                 continue;
             }
-            t.push_back(static_cast<float>(truth[i]));
-            p.push_back(static_cast<float>(predicted[i]));
+            t.push_back(static_cast<float>(actual));
+            p.push_back(static_cast<float>(estimate));
             source.row_ids.push_back(static_cast<int64_t>(i));
         }
         if (t.empty()) {
@@ -423,17 +471,18 @@ PredictionColumns GuessPredictionColumns(const arrow::Table& table) {
         if (!one.empty()) c.scores.push_back(one);
     }
     if (!c.truth.empty() && !c.predicted.empty()) {
-        const auto truth = ArrowNumbers(table.GetColumnByName(c.truth));
-        const auto predicted = ArrowNumbers(table.GetColumnByName(c.predicted));
-        if (!truth.empty() && !predicted.empty()) {
+        RegressionColumn truth{table.GetColumnByName(c.truth)}, predicted{table.GetColumnByName(c.predicted)};
+        if (truth.ValidFor(table) && predicted.ValidFor(table)) {
             std::vector<double> distinct;
-            bool fractions = false;
-            for (const double v : truth) {
+            for (int64_t i = 0; i < table.num_rows(); ++i) {
+                const double v = truth.Next();
                 if (std::isnan(v)) continue;
-                fractions = fractions || v != std::floor(v);
-                if (distinct.size() <= 20 && std::find(distinct.begin(), distinct.end(), v) == distinct.end()) distinct.push_back(v);
+                if (std::find(distinct.begin(), distinct.end(), v) == distinct.end()) distinct.push_back(v);
+                if (v != std::floor(v) || distinct.size() > 20) {
+                    c.numbers = true;
+                    break;
+                }
             }
-            c.numbers = fractions || distinct.size() > 20;
         }
     }
     if (c.numbers) c.scores.clear();

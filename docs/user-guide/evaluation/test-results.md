@@ -107,6 +107,11 @@ the tested table's name, the class names, the loss and the time, so the
 results join back to the data and a copy read back later gives the whole
 run.
 
+Reading a saved table preserves signed 64-bit row IDs, including values
+above 2⁵³. For regression, Results calculates errors in double precision
+before rounding the displayed values. A missing target or prediction
+excludes that pair from MAE and RMSE.
+
 ## Keep a test as a node
 
 Testing again replaces `test_predictions`; a kept test stays.
