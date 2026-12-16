@@ -987,6 +987,12 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
             return EffectiveNodeName(*node) +
                    ": code export does not write Squeeze-Excitation yet; train it in Studio";
         }
+        // TOFIX251 251.16: the PyTorch helper waits for the export to pack the
+        // frames' made lengths for the layers after it (design section 26).
+        if (node->type == NodeType::LengthRegulator) {
+            return EffectiveNodeName(*node) +
+                   ": code export does not support the Length Regulator yet; train it in Studio";
+        }
         if (node->type == NodeType::LinearAttention) {
             return EffectiveNodeName(*node) +
                    ": code export does not support Linear Attention yet (frameworks have no built-in layer for it); "
