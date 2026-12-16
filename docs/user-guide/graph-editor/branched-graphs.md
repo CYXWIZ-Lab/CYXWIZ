@@ -98,8 +98,9 @@ Input 2 before Input 1 changes nothing.
 ## Several inputs
 
 A model has several inputs when one Data Input gives its rows in named
-parts, each on its own pin. Today that is a paired speech Data Input: its
-**text**, **speaker**, **audio** and **durations** pins (see
+parts, each on its own pin of the Data Loader after it. Today that is a
+paired speech Data Input: its Data Loader's **text**, **speaker**,
+**audio** and **durations** pins (see
 [Load recordings with their text](../training/speech-data.md)). Wire each part you use
 into its own branch, and join the branches as any others:
 

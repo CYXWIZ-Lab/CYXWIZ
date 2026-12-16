@@ -74,10 +74,13 @@ The fitted parts (the vocabulary, the speaker map, the per-bin statistics)
 are fitted on the Train rows only. A resumed run or a later test hands them
 back through `PrepareFittedSteps`, so it reads the same ids.
 
-Compile binds each field to the paired Data Input's pin of the same name
-(`TrainingConfiguration::fields` and `CompiledGraphPlan::field_pins`, in pin
-order: text, speaker, audio, durations) as an input of the model, the loss's
-target or unwired (`CompileFieldBinding` in `graph_compiler.cpp`). A
+Compile binds each field to the pin of the same name on the Data Loader
+the run batches by, the first one the paired Data Input reaches
+(`TrainingConfiguration::field_node_id`; its pins are built from the saved
+`batch_parts` by `BuildDataLoaderOutputs` in `graph_node_factory.cpp`).
+The fields are `TrainingConfiguration::fields` and
+`CompiledGraphPlan::field_pins`, in pin order (text, speaker, audio,
+durations), each an input of the model, the loss's target or unwired (`CompileFieldBinding` in `graph_compiler.cpp`). A
 configuration with fields always builds a `GraphExecutableModel`
 (`RunsOnGraphRuntime`), and its plan has no data pin. `ResolveRun` takes
 the host's media recipe for it: in the Engine the speech recipe
