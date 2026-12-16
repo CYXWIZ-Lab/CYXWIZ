@@ -2096,8 +2096,10 @@ void NodeEditor::RenderNodes() {
             }
 
             // The output pins' labels: against the box's right edge, each on
-            // its pin's row, in the theme's text colour (disabled for a pin
-            // nothing gives in this build). The dots keep the node's colour.
+            // its pin's row, in the icon's colour: readable on the node's own
+            // (paler for a pin nothing gives in this build; the theme's dim
+            // text cannot be read on it). The dots keep the node's colour.
+            const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
             for (size_t i = 0; i < pin_labels.size() && i < node.outputs.size(); ++i) {
                 const auto& label = pin_labels[i];
                 const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label.text.c_str());
@@ -2105,7 +2107,7 @@ void NodeEditor::RenderNodes() {
                 const bool disabled = label.tone == cyxwiz::audio_input_view::PinLabelTone::Disabled;
                 draw_list->AddText(ImGui::GetFont(), label_size,
                                    ImVec2(icon_max.x - label_pad - size.x, row_top + (label_rows.pitch - size.y) * 0.5f),
-                                   ui::ToU32(disabled ? t.text_dim : t.text), label.text.c_str());
+                                   ui::ToU32(disabled ? ui::WithAlpha(label_color, 0.55f) : label_color), label.text.c_str());
             }
 
             // A frozen layer: the box is dimmed and carries a snowflake mark.
