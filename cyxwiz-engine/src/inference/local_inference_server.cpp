@@ -133,81 +133,25 @@ bool ParseIntIdVector(const json& input,
     return true;
 }
 
-void AppendTensorValues(const Tensor& tensor, std::vector<float>& output) {
-    const size_t total_size = tensor.NumElements();
-    output.resize(total_size, 0.0f);
-
-    if (tensor.GetDataType() == DataType::Float32) {
-        const auto* data_ptr = tensor.Data<float>();
-        if (data_ptr) {
-            std::copy(data_ptr, data_ptr + total_size, output.begin());
-        }
-        return;
+// Populate the final response once. The wire format uses Float32 values
+// even for double and integer model outputs.
+json TensorValuesToJson(const Tensor& tensor) {
+    const size_t size = tensor.NumElements();
+    json output = json::array();
+    auto& values = output.get_ref<json::array_t&>();
+    values.reserve(size);
+    const auto append = [&](const auto* data) {
+        for (size_t i = 0; i < size; ++i)
+            values.emplace_back(data ? static_cast<float>(data[i]) : 0.0f);
+    };
+    switch (tensor.GetDataType()) {
+        case DataType::Float32: append(tensor.ReadData<float>()); break;
+        case DataType::Float64: append(tensor.ReadData<double>()); break;
+        case DataType::Int64: append(tensor.ReadData<int64_t>()); break;
+        case DataType::Int32: append(tensor.ReadData<int32_t>()); break;
+        default: throw std::runtime_error("Unsupported tensor type for inference response");
     }
-
-    if (tensor.GetDataType() == DataType::Float64) {
-        const auto* data_ptr = tensor.Data<double>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    if (tensor.GetDataType() == DataType::Int64) {
-        const auto* data_ptr = tensor.Data<int64_t>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    if (tensor.GetDataType() == DataType::Int32) {
-        const auto* data_ptr = tensor.Data<int32_t>();
-        if (data_ptr) {
-            for (size_t i = 0; i < total_size; ++i) {
-                output[i] = static_cast<float>(data_ptr[i]);
-            }
-        }
-        return;
-    }
-
-    throw std::runtime_error("Unsupported tensor type for inference response");
-}
-
-json Int64RowsToJson(const std::vector<std::vector<int64_t>>& rows) {
-    json rows_json = json::array();
-    for (const auto& row : rows) {
-        json row_json = json::array();
-        for (const int64_t value : row) {
-            row_json.push_back(value);
-        }
-        rows_json.push_back(std::move(row_json));
-    }
-    return rows_json;
-}
-
-json StringRowsToJson(const std::vector<std::vector<std::string>>& rows) {
-    json rows_json = json::array();
-    for (const auto& row : rows) {
-        json row_json = json::array();
-        for (const auto& value : row) {
-            row_json.push_back(value);
-        }
-        rows_json.push_back(std::move(row_json));
-    }
-    return rows_json;
-}
-
-json SizeRowsToJson(const std::vector<size_t>& values) {
-    json values_json = json::array();
-    for (const size_t value : values) {
-        values_json.push_back(value);
-    }
-    return values_json;
+    return output;
 }
 
 BertEncoderTask BertEncoderTaskFromContract(const std::string& task) {
@@ -220,36 +164,6 @@ BertEncoderTask BertEncoderTaskFromContract(const std::string& task) {
     return BertEncoderTask::None;
 }
 
-Tensor TransposeSequenceLogits(const Tensor& logits) {
-    const auto& shape = logits.Shape();
-    if (shape.size() != 3) {
-        throw std::runtime_error("sequence logits must be 3D");
-    }
-    const size_t time_steps = shape[0];
-    const size_t batch = shape[1];
-    const size_t tags = shape[2];
-    if (time_steps == 0 || batch == 0 || tags == 0) {
-        throw std::runtime_error("sequence logits shape must be non-zero");
-    }
-
-    std::vector<float> transposed_data(logits.NumElements());
-    const float* input_ptr = logits.Data<float>();
-    if (!input_ptr) {
-        throw std::runtime_error("sequence logits must be Float32 for argmax");
-    }
-
-    for (size_t t = 0; t < time_steps; ++t) {
-        for (size_t b = 0; b < batch; ++b) {
-            for (size_t c = 0; c < tags; ++c) {
-                const size_t in_offset = t * batch * tags + b * tags + c;
-                const size_t out_offset = b * time_steps * tags + t * tags + c;
-                transposed_data[out_offset] = input_ptr[in_offset];
-            }
-        }
-    }
-
-    return Tensor({batch, time_steps, tags}, transposed_data.data(), DataType::Float32);
-}
 
 }  // namespace
 
@@ -866,9 +780,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 ParseIntIdVector(input_json["sequence_lengths"],
                                  "input.sequence_lengths",
                                  sequence_lengths);
-                const size_t expected =
-                    sequence_batch_first_ ? word_shape[0] : word_shape[1];
-                if (sequence_lengths.size() != expected) {
+                // Clients send one length per input row regardless of output layout.
+                if (sequence_lengths.size() != word_shape[0]) {
                     throw std::runtime_error(
                         "input.sequence_lengths length does not match batch dimension");
                 }
@@ -1016,9 +929,9 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
 
     // Format response
     const auto& output_shape = output_tensor.Shape();
-    std::vector<float> output_data;
+    json response;
     try {
-        AppendTensorValues(output_tensor, output_data);
+        response["output"] = TensorValuesToJson(output_tensor);
     } catch (const std::exception& e) {
         json error = {
             {"error", {
@@ -1032,11 +945,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         return;
     }
 
-    json response = {
-        {"output", output_data},
-        {"shape", output_shape},
-        {"latency_ms", latency_ms}
-    };
+    response["shape"] = output_shape;
+    response["latency_ms"] = latency_ms;
     // A classifier package with a kept decision: each row's probabilities
     // (calibrated) and its predicted class (by the kept threshold).
     if (decision_ && output_shape.size() == 2 && output_tensor.GetDataType() == DataType::Float32) {
@@ -1048,8 +958,8 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             predicted.push_back(ApplyModelDecision(*decision_, p));
             probabilities.push_back(p);
         }
-        response["probabilities"] = probabilities;
-        response["predicted"] = predicted;
+        response["probabilities"] = std::move(probabilities);
+        response["predicted"] = std::move(predicted);
     }
 
     if (!sequence_lengths.empty()) {
@@ -1061,21 +971,20 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
         output_tensor.GetDataType() == DataType::Float32 &&
         output_shape.size() == 3) {
         try {
-            Tensor logits_tensor = output_tensor;
-            if (!sequence_batch_first_) {
-                logits_tensor = TransposeSequenceLogits(output_tensor);
-            }
-            const Tensor predicted_ids = ArgmaxSequenceTagLogits(logits_tensor);
+            const bool batch_first = SequenceLogitsBatchFirst(
+                output_shape, sequence_input_batch_size, sequence_batch_first_);
+            // Argmax reduces the last axis in either layout. Only the small
+            // ID array needs layout-aware indexing on the host.
+            const Tensor predicted_ids = ArgmaxSequenceTagLogits(output_tensor);
             const auto decoded = DecodeSequenceTagIdsForInference(
-                predicted_ids, sequence_tag_vocabulary_, sequence_lengths);
-            response["sequence"] = {
-                {"tag_ids", Int64RowsToJson(decoded.tag_ids)},
-                {"tag_labels", StringRowsToJson(decoded.tag_labels)},
-                {"effective_lengths", SizeRowsToJson(decoded.effective_lengths)},
-                {"tag_vocab", sequence_tag_vocabulary_},
-                {"batch_first", sequence_batch_first_},
-                {"ignore_index", sequence_tag_ignore_index_}
-            };
+                predicted_ids, sequence_tag_vocabulary_, sequence_lengths, batch_first);
+            auto& sequence = response["sequence"];
+            sequence["tag_ids"] = decoded.tag_ids;
+            sequence["tag_labels"] = decoded.tag_labels;
+            sequence["effective_lengths"] = decoded.effective_lengths;
+            sequence["tag_vocab"] = sequence_tag_vocabulary_;
+            sequence["batch_first"] = batch_first;
+            sequence["ignore_index"] = sequence_tag_ignore_index_;
         } catch (const std::exception& e) {
             json error = {
                 {"error", {
