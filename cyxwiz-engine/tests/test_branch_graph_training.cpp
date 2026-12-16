@@ -1420,7 +1420,8 @@ void CheckTwoLossTraining() {
                         "criterion_head2(head2_pred, target.view_as(head2_pred))\n") != std::string::npos,
           "the PyTorch export writes both losses and their weighted sum");
     const std::string keras = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::Keras).code;
-    Check(keras.find("code export writes a graph with several losses (2: 'MSE', 'L1') for PyTorch only") !=
+    // Inside the Python string the blocked export raises: its quotes escaped.
+    Check(keras.find("code export writes a graph with several losses (2: \\'MSE\\', \\'L1\\') for PyTorch only") !=
               std::string::npos,
           "the Keras export refuses a graph with two losses by name (" + keras.substr(0, 240) + ")");
     const cyxwiz::DebugTraceRecord explained =
