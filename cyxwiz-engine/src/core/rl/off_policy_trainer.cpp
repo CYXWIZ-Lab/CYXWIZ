@@ -16,6 +16,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -28,24 +29,34 @@ std::vector<float> Host(const Tensor& t) {
     return std::vector<float>(data, data + t.NumElements());
 }
 
-// Observations normalised with the statistics as they are now, as SB3's
-// replay buffer does at sample time with a VecNormalize
-Tensor NormalizeOnDevice(const Tensor& observations, const VecNormalize& normalizer) {
+// Replay stores raw observations. The current and next observations from
+// every sample in one update interval use the same VecNormalize statistics.
+struct ReplayNormalization {
+    af::array mean;
+    af::array scale;
+    double clip;
+
+    Tensor Apply(const Tensor& observations) const {
+        const auto rows = static_cast<unsigned>(observations.Shape()[0]);
+        const auto m = af::tile(mean, rows, 1);
+        const auto k = af::tile(scale, rows, 1);
+        af::array out = af::clamp((observations.GetSemanticArray() - m) * k, -clip, clip);
+        out.eval();
+        return Tensor::FromSemanticArray(out, observations.Shape());
+    }
+};
+
+ReplayNormalization PrepareNormalization(const VecNormalize& normalizer) {
     const auto& stats = normalizer.ObservationStats();
     const auto& s = normalizer.Settings();
-    const size_t rows = observations.Shape()[0], width = observations.Shape()[1];
+    const size_t width = stats.mean.size();
     std::vector<float> mean(width), scale(width);
     for (size_t i = 0; i < width; ++i) {
         mean[i] = static_cast<float>(stats.mean[i]);
         scale[i] = static_cast<float>(1.0 / std::sqrt(stats.var[i] + s.epsilon));
     }
-    const unsigned r = static_cast<unsigned>(rows);
-    const af::array m = af::tile(af::array(1, static_cast<dim_t>(width), mean.data()), r, 1);
-    const af::array k = af::tile(af::array(1, static_cast<dim_t>(width), scale.data()), r, 1);
-    af::array out = af::clamp((observations.GetSemanticArray() - m) * k, -static_cast<double>(s.clip_observations),
-                              static_cast<double>(s.clip_observations));
-    out.eval();
-    return Tensor::FromSemanticArray(out, {rows, width});
+    return {af::array(1, static_cast<dim_t>(width), mean.data()),
+            af::array(1, static_cast<dim_t>(width), scale.data()), s.clip_observations};
 }
 
 }  // namespace
@@ -302,11 +313,13 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             // ---- Train every train_freq steps once past learning_starts
             metrics.learning = metrics.timesteps > s.learning_starts;
             if (metrics.learning && vec_steps % s.train_freq == 0) {
+                std::optional<ReplayNormalization> normalization;
                 for (int g = 0; g < s.gradient_steps && !stop_; ++g) {
                     ReplayBuffer::Batch b = buffer.Sample(batch, random.Next());
                     if (s.normalize_observations) {
-                        b.observations = NormalizeOnDevice(b.observations, *normalizer_);
-                        b.next_observations = NormalizeOnDevice(b.next_observations, *normalizer_);
+                        if (!normalization) normalization.emplace(PrepareNormalization(*normalizer_));
+                        b.observations = normalization->Apply(b.observations);
+                        b.next_observations = normalization->Apply(b.next_observations);
                     }
                     learner.Learn(b, g, next_seed);
                     ++metrics.updates;

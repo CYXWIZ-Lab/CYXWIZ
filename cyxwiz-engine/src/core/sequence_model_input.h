@@ -107,14 +107,25 @@ inline ServedSequenceLengths ServedSequenceLengthsOf(SequentialModel& model, std
 // after a padded one (is_pad), as "row r", or empty. A served model that
 // reads lengths takes rows padded at the end only, as training does.
 template <class T, class IsPad>
-std::string FirstRowPaddedInside(const std::vector<T>& values, size_t width, IsPad is_pad) {
+std::string FirstRowPaddedInside(const std::vector<T>& values, size_t width, IsPad is_pad,
+                                 const std::vector<int64_t>& mask = {}) {
+    if (!mask.empty() && mask.size() != values.size())
+        throw std::invalid_argument("attention_mask must match the token count");
     if (width == 0) return {};
     for (size_t row = 0; row * width < values.size(); ++row) {
         bool padded = false;
+        bool masked = false;
         for (size_t i = 0; i < width && row * width + i < values.size(); ++i) {
-            const bool pad = is_pad(values[row * width + i]);
-            if (padded && !pad) return "row " + std::to_string(row);
-            padded = padded || pad;
+            const size_t index = row * width + i;
+            if (!mask.empty() && mask[index] == 0) {
+                masked = true;
+                continue;  // the request replaces this value with the pad ID
+            }
+            // A visible position must respect both the mask's suffix and
+            // the token prefix the model's length readers will actually see.
+            const bool pad = is_pad(values[index]);
+            if (masked || (padded && !pad)) return "row " + std::to_string(row);
+            padded = pad;
         }
     }
     return {};

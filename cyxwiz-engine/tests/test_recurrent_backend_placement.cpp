@@ -428,6 +428,15 @@ void TestSequenceLengthPlacement() {
     config.sequence_batch.enabled = true;
     Check(cyxwiz::ProviderRequestsForLayer(config, 1, target).empty(),
           "an LSTM reading token sequences' lengths asks no provider");
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+    cyxwiz::BackendPlacementEntry placement;
+    cyxwiz::ApplyProviderPlacement(placement, lstm.type, target,
+                                    cyxwiz::ProviderRequestsForLayer(config, 1, target, reads[1]), true, reads[1]);
+    Check(placement.planned_path == "arrayfire" && placement.expected_path != placement.planned_path &&
+              placement.path_detail.find("sequence length") != std::string::npos,
+          "the CUDA report explains padded recurrence without changing the expected path");
+    cyxwiz::ApplyProviderPlacement(placement, lstm.type, target, {}, true, false);
+    Check(placement.path_detail.empty(), "unrelated provider decisions do not inherit the padding explanation");
     Check(cyxwiz::ProviderRequestsForLayer(config, 2, target).size() == 2,
           "an LSTM after the last step (the time axis ended) reads no lengths and asks as before");
     config.sequence_batch.enabled = false;

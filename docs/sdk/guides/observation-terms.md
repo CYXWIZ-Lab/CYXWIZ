@@ -87,7 +87,8 @@ Python term.
 
 As with a reward, no random numbers and no memory of earlier steps: the Engine
 asks twice at the first reset and in the first step, and stops when two
-answers differ.
+answers differ. Store no reference to the step. Its values expire when
+the group finishes, including when another term raises an exception.
 
 ## 3. Try it without an environment
 

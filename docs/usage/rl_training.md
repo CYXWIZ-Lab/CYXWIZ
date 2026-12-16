@@ -21,6 +21,12 @@ defaults checked against PyTorch and SB3; see
   replay buffer, with one Q network and no Policy Head; it explores by
   choosing at random a share of the time. See [DQN](#dqn).
 
+With observation normalization enabled, DQN, SAC and TD3 store raw
+observations in replay. The learner uses the latest statistics for both
+observations in each transition. All gradient steps after one environment
+step share those statistics on the device. The next update uses fresh
+statistics.
+
 ## The graph
 
 ```

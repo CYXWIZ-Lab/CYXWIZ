@@ -309,6 +309,71 @@ rl::TrainingEnvironment Pick(int copies) {
     return env;
 }
 
+// With one slot the replay sample always contains the latest transition.
+void CheckReplayNormalization() {
+    struct Probe : rl::OffPolicyLearner {
+        rl::NetworkRoute route;
+        AdamRoute adam;
+        const rl::OffPolicyLoop* loop = nullptr;
+        int step = 0;
+        int updates = 0;
+        const rl::NetworkRoute& Route() const override { return route; }
+        const AdamRoute& Adam() const override { return adam; }
+        Tensor Explore(const Tensor&, const NextSeed&) override {
+            const float zero = 0;
+            return Tensor({1, 1}, &zero);
+        }
+        void Report(rl::OffPolicyUpdateMetrics&) override {}
+        void Learn(const rl::ReplayBuffer::Batch& batch, int gradient, const NextSeed&) override {
+            Check(gradient == updates % 3, "each environment step has three replay updates");
+            const auto match = [&](const Tensor& tensor, int t) {
+                float expected[] = {float(t), float(2 - 3 * t)};
+                loop->Normalizer()->NormalizeObservations(expected, 1);
+                const auto values = Host(tensor);
+                Check(values.size() == 8, "four observations with two features");
+                for (size_t i = 0; i < values.size(); ++i)
+                    Check(std::abs(values[i] - expected[i % 2]) < 1e-5f,
+                          "replay uses the current statistics for both observations");
+            };
+            match(batch.observations, step - 1);
+            match(batch.next_observations, step);
+            ++updates;
+        }
+    };
+    for (bool enabled : {false, true}) {
+        Probe probe;
+        auto env = Pick(1);
+        env.info.observation_size = 2;
+        env.reset = [](uint64_t, float* obs, std::string&) {
+            obs[0] = 0;
+            obs[1] = 2;
+            return true;
+        };
+        env.step = [&](const float*, const plugin::PluginEnvironmentStepBuffers& out, std::string&) {
+            ++probe.step;
+            out.observations[0] = float(probe.step);
+            out.observations[1] = float(2 - 3 * probe.step);
+            out.rewards[0] = 0;
+            out.terminated[0] = out.truncated[0] = 0;
+            if (out.reward_terms) out.reward_terms[0] = 0;
+            if (out.ended_by) out.ended_by[0] = -1;
+            return true;
+        };
+        rl::OffPolicySettings settings;
+        settings.normalize_observations = enabled;
+        settings.total_timesteps = 4;
+        settings.learning_starts = 0;
+        settings.gradient_steps = 3;
+        settings.batch_size = 4;
+        settings.buffer_size = 1;
+        rl::OffPolicyLoop loop(std::move(env), settings, "DQN");
+        probe.loop = &loop;
+        std::string error;
+        const bool ok = loop.Run(probe, {}, error);
+        Check(ok && probe.updates == 12, "replay normalization across four environment steps: " + error);
+    }
+}
+
 rl::DqnConfig PickConfig() {
     rl::DqnConfig c;
     c.total_timesteps = 6000;
@@ -504,6 +569,7 @@ int main(int argc, char** argv) {
     // The device CYXWIZ_TEST_ARRAYFIRE_BACKEND names
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     try {
+        CheckReplayNormalization();
         CheckSb3Steps(argv[0]);
         CheckPick();
         CheckRefusals();

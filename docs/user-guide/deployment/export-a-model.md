@@ -62,9 +62,10 @@ A model trained on padded token rows (a Tokenizer's table, token tagging)
 whose layers read each row's length ([padded token
 rows](../../concepts/padded-token-rows.md)) keeps its pad id and those layers
 in the package. The inference server then reads each request row up to its
-length, as training did: from the request's `attention_mask` (its 1s first,
-then its 0s) or, without one, from the token ids up to the first pad id. A
-row with a token after its padding is refused with the row. A package
+length. An optional `attention_mask` must put its 1s before its 0s. The
+server replaces masked tokens with the model's pad ID and checks the
+visible IDs too. With pad ID `0`, the row `[7, 0, 8]` is refused even with
+mask `[1, 1, 1]`. Mask `[1, 0, 0]` leaves only `7` visible. A package
 written before this has no such entry and is served as it trained, without
 lengths.
 

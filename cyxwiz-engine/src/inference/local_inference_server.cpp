@@ -892,12 +892,9 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
                 if (served_lengths_.Active()) {
                     // The model reads each row up to its length: the padding
                     // comes after the row's tokens, as in training.
-                    const std::string row =
-                        !sequence_attention_mask.empty()
-                            ? FirstRowPaddedInside(sequence_attention_mask, sequence_input_length,
-                                                   [](int64_t m) { return m == 0; })
-                            : FirstRowPaddedInside(sequence_word_ids, sequence_input_length,
-                                                   [pad = *served_lengths_.pad_id](int64_t id) { return id == pad; });
+                    const std::string row = FirstRowPaddedInside(
+                        sequence_word_ids, sequence_input_length,
+                        [pad = *served_lengths_.pad_id](int64_t id) { return id == pad; }, sequence_attention_mask);
                     if (!row.empty())
                         throw std::runtime_error(
                             "input " + row + " has a token after its padding; the model reads each row up to its "
@@ -991,9 +988,10 @@ void LocalInferenceServer::HandlePredict(const httplib::Request& req, httplib::R
             throw std::runtime_error("Model unloaded during request");
         }
         if (is_sequence_input) {
-            input_tensor = SequenceRequestInput(sequence_word_ids, sequence_pos_ids, sequence_attention_mask,
-                                                sequence_input_batch_size, sequence_input_length,
-                                                sequence_word_pad_id_, sequence_pos_pad_id_,
+            const auto word_pad = served_lengths_.Active() ? *served_lengths_.pad_id : sequence_word_pad_id_;
+            input_tensor = SequenceRequestInput(std::move(sequence_word_ids), std::move(sequence_pos_ids),
+                                                sequence_attention_mask, sequence_input_batch_size,
+                                                sequence_input_length, word_pad, sequence_pos_pad_id_,
                                                 ModelUsesSequenceFeatureFusion(*model_));
         }
         served_lengths_.Give(*model_, input_tensor);

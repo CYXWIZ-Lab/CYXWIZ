@@ -552,6 +552,8 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
     // The model's chains of Dense layers on the bound device, as the run
     // fuses them (dense_chain_runner.h plans from the same function)
     const DenseChainPlan dense_chains = PlanDenseChains(config, bound_target);
+    const auto length_readers = RunHasSequenceLengths(config) ? LayersReadingSequenceLengths(config)
+                                                              : std::vector<bool>{};
     // A layer of a fused chain: on the chain's provider
     const auto place_on_chain = [&](BackendPlacementEntry& placement, const DenseChain& chain) {
         placement.requested_backend = context.requested_backend.empty() ? backend : context.requested_backend;
@@ -594,8 +596,10 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         }
         // The Compile report asked the providers about the device active at
         // compile time; the bound device decides here.
+        const bool reads_lengths = layer_index && !length_readers.empty() && length_readers[*layer_index];
         const std::vector<NeuralOpRequest> provider_requests =
-            layer_index ? ProviderRequestsForLayer(config, *layer_index, bound_target) : std::vector<NeuralOpRequest>{};
+            layer_index ? ProviderRequestsForLayer(config, *layer_index, bound_target, reads_lengths)
+                        : std::vector<NeuralOpRequest>{};
         const LayerProviderSelection provider = SelectLayerProvider(provider_requests);
         // The Compile report stamped the path for its own device: the bound device decides here
         placement.compute_family.clear();
@@ -606,7 +610,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         placement.path_detail.clear();
         if (layer_index) {
             StampLayerComputePath(placement, config.layers[*layer_index].type, requested_platform, provider_requests,
-                                  provider, LayerProviderShapesKnown(config, *layer_index));
+                                  provider, LayerProviderShapesKnown(config, *layer_index), reads_lengths);
         } else if (placement.reason_code == BackendPlacementReason::GraphRuntimeArrayFire) {
             StampComputePath(placement, GpuOperationFamily::GraphTensorOp, requested_platform, "arrayfire");
         }
@@ -704,10 +708,11 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         // what the registry answers for its requests, and nothing planned
         // for a layer whose shapes are not known before the run
         {
-            const std::vector<NeuralOpRequest> layer_requests = ProviderRequestsForLayer(config, i, bound_target);
+            const bool reads_lengths = !length_readers.empty() && length_readers[i];
+            const auto layer_requests = ProviderRequestsForLayer(config, i, bound_target, reads_lengths);
             const LayerProviderSelection layer_provider = SelectLayerProvider(layer_requests);
             StampLayerComputePath(plan.entries.back(), layer.type, requested_platform, layer_requests, layer_provider,
-                                  LayerProviderShapesKnown(config, i));
+                                  LayerProviderShapesKnown(config, i), reads_lengths);
             if (layer_provider.provider) {
                 plan.entries.back().runtime_device =
                     NeuralProviderRuntimeDevice(layer_provider.provider.get(), bound_target);

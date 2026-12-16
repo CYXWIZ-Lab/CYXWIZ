@@ -220,17 +220,16 @@ public:
 
 private:
     EngineTermRun() = default;
-    // The terms of one group, their answers, and how many more times they are asked twice
+    // Each group is checked independently on its first real step.
     struct Group {
         std::vector<EngineTerm> terms;
         int width = 0;               // numbers per copy of all of them
         std::vector<float> answers;  // term after term, each [copies x its size]
-        std::vector<float> again;
-        int ask_twice = 1;
+        bool check_first_step = true;
     };
     Group& Of(int group);
     // Asks a group's terms, adding the time it took to `seconds`
-    bool Ask(int group, std::string& error, double* seconds = nullptr);
+    bool Ask(int group, std::string& error, double* seconds, bool reset = false);
     bool AskOnce(int group, std::vector<float>& answers, std::string& error);
     // Each copy's quantities as the terms are shown them: the values now, or
     // (the flags given) for a copy that ended the values it ended on
@@ -243,6 +242,7 @@ private:
                    const Restart& restart, double& seconds, std::string& error);
 
     Group observing_, rewarding_, ending_;
+    bool check_first_reset_ = true;
     std::unique_ptr<IEngineTerms> code_;
     int copies_ = 0;
     int plugin_terms_ = 0;
