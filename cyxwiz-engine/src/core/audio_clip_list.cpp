@@ -168,6 +168,58 @@ private:
     std::map<std::string, std::vector<fs::path>> by_name_;
 };
 
+// Each file's first row, by its resolved path, with the cells that say what
+// the file is (its label, group, ...): a file listed twice would be two rows,
+// and could land in Train and in Test. A later row with the same cells is
+// left out, saying where the first is; with another value in any of them the
+// CSV is refused, naming the cell and both lines (up to three examples).
+class FirstRows {
+public:
+    explicit FirstRows(std::vector<std::string> cell_names) : names_(std::move(cell_names)) {}
+
+    // True: the file's first row. False: a later one; `listed_again` is then
+    // its reason to be unusable, or empty when its cells differ (counted).
+    bool Add(const std::string& file, const std::string& shown, size_t line, std::vector<std::string> cells,
+             std::string& listed_again) {
+        listed_again.clear();
+        const auto first = rows_.find(file);
+        if (first == rows_.end()) {
+            rows_.emplace(file, Row{line, std::move(cells)});
+            return true;
+        }
+        const Row& was = first->second;
+        const std::vector<std::string>& now = cells;
+        size_t differ = 0;
+        while (differ < names_.size() && was.cells[differ] == now[differ]) ++differ;
+        if (differ == names_.size()) {
+            listed_again = "listed again on line " + std::to_string(line) + "; its first row (line " +
+                           std::to_string(was.line) + ") is used";
+        } else if (++conflicts_ <= 3) {
+            examples_ += (examples_.empty() ? "'" : "; '") + shown + "' (" + names_[differ] + " on line " +
+                         std::to_string(was.line) + ": " + was.cells[differ] + ", on line " + std::to_string(line) +
+                         ": " + now[differ] + ")";
+        }
+        return false;
+    }
+
+    void ThrowIfConflicting(const std::string& csv) const {
+        if (conflicts_ == 0) return;
+        throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(conflicts_) +
+                                 " row(s) give a file another value than its first row, e.g. " + examples_ +
+                                 ". Give each file one row in the CSV.");
+    }
+
+private:
+    struct Row {
+        size_t line = 0;
+        std::vector<std::string> cells;
+    };
+    std::vector<std::string> names_;
+    std::map<std::string, Row> rows_;
+    size_t conflicts_ = 0;
+    std::string examples_;
+};
+
 void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& entry, AudioClipList& list) {
     const std::string csv = PathText(entry.csv_path);
     std::ifstream file(entry.csv_path);
@@ -203,15 +255,9 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     std::vector<std::string> label_of;  // each clip's label text
     size_t ambiguous = 0;
     std::string ambiguous_examples;
-    // Each file's first row, by its resolved path: a file listed twice would
-    // be two rows, and could land in Train and in Test.
-    struct FirstRow {
-        size_t line = 0;
-        std::string label;
-    };
-    std::map<std::string, FirstRow> first_rows;
-    size_t relabelled = 0;
-    std::string relabelled_examples;
+    std::vector<std::string> cell_names = {"label"};
+    if (group_column < header.size()) cell_names.push_back(entry.group_col);
+    FirstRows first_rows(cell_names);
     const auto unusable = [&](std::string name, const std::string& why) {
         AudioClip clip;
         clip.name = std::move(name);
@@ -263,18 +309,13 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         std::error_code ec;
         fs::path resolved = fs::weakly_canonical(fits.front(), ec);
         if (ec) resolved = fits.front().lexically_normal();
-        const auto [first, fresh] = first_rows.emplace(GenericPathText(resolved), FirstRow{line_number, label});
-        if (!fresh) {
-            if (first->second.label == label) {
-                unusable(name, "listed again on line " + std::to_string(line_number) + "; its first row (line " +
-                                   std::to_string(first->second.line) + ") is used");
-            } else if (++relabelled <= 3) {
-                const fs::path inside = fits.front().lexically_relative(folder);
-                relabelled_examples += (relabelled_examples.empty() ? "'" : "; '") +
-                                       GenericPathText(inside.empty() ? fits.front() : inside) + "' (line " +
-                                       std::to_string(first->second.line) + ": " + first->second.label + ", line " +
-                                       std::to_string(line_number) + ": " + label + ")";
-            }
+        std::vector<std::string> cells = {label};
+        if (group_column < header.size()) cells.push_back(group);
+        const fs::path inside = fits.front().lexically_relative(folder);
+        std::string listed_again;
+        if (!first_rows.Add(GenericPathText(resolved), GenericPathText(inside.empty() ? fits.front() : inside),
+                            line_number, std::move(cells), listed_again)) {
+            if (!listed_again.empty()) unusable(name, listed_again);
             continue;
         }
         list.clips.push_back(ClipOf(folder, fits.front(), -1));
@@ -285,10 +326,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(ambiguous) +
                                  " row(s) fit more than one audio file, e.g. " + ambiguous_examples +
                                  ". Write each file's path relative to the audio folder in the CSV.");
-    if (relabelled > 0)
-        throw std::runtime_error("Labels CSV '" + csv + "': " + std::to_string(relabelled) +
-                                 " row(s) give a file another label than its first row, e.g. " + relabelled_examples +
-                                 ". Give each file one row in the CSV.");
+    first_rows.ThrowIfConflicting(csv);
     // Classes in the order class folders give them, not the rows': the same
     // labels are the same class indices in both layouts.
     for (const auto& label : label_of)

@@ -399,6 +399,21 @@ void TestGroups(const fs::path& root) {
     const Entry with_hole = load(root / "groups_holes.csv", "speaker");
     Check(Has(with_hole.manifest->rows[5].unusable, "gives no speaker") && with_hole.num_samples == 47,
           "a row without a speaker cannot be used: " + with_hole.manifest->rows[5].unusable);
+    // The same file twice: with the same cells the later row is left out;
+    // with the same label and another speaker the CSV is refused, naming both.
+    auto twice = lines;
+    twice.push_back(lines[0]);
+    write_csv(root / "groups_twice.csv", twice);
+    const Entry listed_twice = load(root / "groups_twice.csv", "speaker");
+    Check(Has(listed_twice.manifest->rows.back().unusable, "listed again on line 50; its first row (line 2) is used") &&
+              listed_twice.num_samples == 48,
+          "a file listed again with the same label and speaker: " + listed_twice.manifest->rows.back().unusable);
+    twice.back() = "0_george_0.wav,0,theo";
+    write_csv(root / "groups_twice.csv", twice);
+    const std::string two_speakers = ThrownBy([&] { load(root / "groups_twice.csv", "speaker"); });
+    Check(Has(two_speakers, "1 row(s) give a file another value than its first row") &&
+              Has(two_speakers, "'0_george_0.wav' (speaker on line 2: george, on line 50: theo)"),
+          "a file given two speakers is refused: " + two_speakers);
     const std::string missing = ThrownBy([&] { load(root / "groups.csv", "voice"); });
     Check(Has(missing, "the group column 'voice' is not in the header"), "a group column not in the CSV: " + missing);
     auto moved = lines;
@@ -478,6 +493,17 @@ void TestGroups(const fs::path& root) {
     });
     Check(Has(run_test, "kept each 'speaker' in one part") && Has(run_test, "has no group column"),
           "Run Test on the set without its groups is refused: " + run_test);
+    // A split without a test part says that, not a group change.
+    cyxwiz::TrainingConfiguration no_test = kept;
+    no_test.train_ratio = 0.8f;
+    no_test.val_ratio = 0.2f;
+    no_test.test_ratio = 0.0f;
+    no_test.dataset_roles.policy.group_column.clear();
+    const std::string no_part = ThrownBy([&] {
+        (void)cyxwiz::AudioTrainingRecipe(grouped).make_test(no_test, 2, nullptr, [] { return false; });
+    });
+    Check(Has(no_part, "no test clips: the Data Split's Test ratio is 0") && !Has(no_part, "group column"),
+          "Run Test with a Test ratio of 0 names that: " + no_part);
     registry.UnregisterAudioDataset("manifest_groups");
 }
 

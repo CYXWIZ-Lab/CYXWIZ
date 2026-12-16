@@ -309,9 +309,9 @@ void TestCsvNames(const fs::path& root) {
         list("speakerA/0001.wav,x\nspeakerA/0001,y\nspeakerB/0002,x\nspeakerB/0002.wav,y\nspeakerA/0004.wav,x\n"
              "0004,z\nspeakerB/0001.wav,x\nspeakerB/0001,y\n");
     });
-    Check(Has(relabelled, "4 row(s) give a file another label than its first row") &&
-              Has(relabelled, "'speakerA/0001.wav' (line 2: x, line 3: y)") &&
-              Has(relabelled, "'speakerA/0004.wav' (line 6: x, line 7: z)") && !Has(relabelled, "line 9"),
+    Check(Has(relabelled, "4 row(s) give a file another value than its first row") &&
+              Has(relabelled, "'speakerA/0001.wav' (label on line 2: x, on line 3: y)") &&
+              Has(relabelled, "'speakerA/0004.wav' (label on line 6: x, on line 7: z)") && !Has(relabelled, "line 9"),
           "a file listed again with another label is refused, with three examples: " + relabelled);
     fs::remove(folder / "0001.wav");
     const std::string why = ThrownBy([&] { list("0001.wav,x\n"); });

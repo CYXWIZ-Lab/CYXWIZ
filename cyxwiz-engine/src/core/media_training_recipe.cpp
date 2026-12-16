@@ -268,8 +268,9 @@ TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry audio_entry) 
                 if (!found) throw std::runtime_error(error);
                 entry = *found;
             }
-            if (!whole) {
-                // The test part is the trained split's only with the same groups.
+            if (!whole && config.test_ratio > 0.0f) {
+                // The test part is the trained split's only with the same
+                // groups (a split without one says so below).
                 const std::string kept = (trained ? trained->config : config).dataset_roles.policy.group_column;
                 const std::string change = AudioSplitGroupChange(kept, AudioGroupColumn(entry));
                 if (!change.empty()) throw std::runtime_error(change);

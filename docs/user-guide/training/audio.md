@@ -363,9 +363,10 @@ wrong recording. A row whose file is not there, or without a name or a
 label, is left out and counted.
 
 A file is one clip however many rows name it, so it cannot land in both
-Train and Test. A later row with the same label is left out and counted
-("listed again on line 9; its first row (line 4) is used"). A later row
-with another label is refused, with up to three examples, since the file
+Train and Test. A later row with the same label (and the same group, with
+a group column) is left out and counted ("listed again on line 9; its first
+row (line 4) is used"). A later row with another label or group is refused,
+naming the cell and both lines, with up to three examples, since the file
 cannot have both: give each file one row.
 
 ## Keep each speaker in one part
@@ -483,9 +484,9 @@ their own. To free the space, clear **Prepared audio (this project)** in
 several files have. The message lists them. Write each file's path inside
 the audio folder in the CSV.
 
-**"row(s) give a file another label than its first row"**: two rows of the
-labels CSV name the same file with different labels. The message gives the
-lines. Keep one row for each file.
+**"row(s) give a file another value than its first row"**: two rows of the
+labels CSV name the same file with a different label (or group). The message
+names the cell and gives the lines. Keep one row for each file.
 
 **"the file name column '...' is not in the header"**: the column typed in
 the dialog is not in the CSV. The message lists the columns it has. Clear
