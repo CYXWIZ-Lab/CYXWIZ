@@ -409,6 +409,27 @@ public:
         std::filesystem::path csv_path;
         std::string filename_col;
         std::string label_col;
+        // The CSV's group column (a speaker, a recording session): the rows
+        // with one value stay in one part of the split (sample_split.h). Empty:
+        // none (never guessed from the header). A row with an empty cell
+        // cannot be used (TOFIX251 251.11).
+        std::string group_col;
+
+        // Paired speech (TOFIX251 251.11): csv_path is a CSV / TSV / pipe
+        // file of recordings with their transcripts (filename_col: the audio
+        // column), folder_path its folder, which the rows' paths are relative
+        // to. Read whole (clip_mode Whole); no classes. Empty column names
+        // are found by name (text / transcript ..., speaker / speaker_id /
+        // voice); a text column is required.
+        bool paired = false;
+        std::string text_col;
+        std::string speaker_col;
+        std::string durations_col;           // read in mode Column
+        AudioDurationsMode durations_mode = AudioDurationsMode::Align;
+        bool lowercase = true;               // the transcripts' case is lowered at the fit
+        char delimiter = '\0';               // '\0': the header line's most common of , ; tab |
+        bool has_header = true;              // false: columns are "column 1", "column 2", ...
+        char quote = '"';                    // '\0': quotes are ordinary text
 
         int target_sr = 16000;           // resample to this rate (mono)
         float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random

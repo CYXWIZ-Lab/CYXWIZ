@@ -32,4 +32,28 @@ inline bool ReadAudioClipMode(const std::string& word, AudioClipMode& mode) {
     return false;
 }
 
+// Where a paired speech source's per-character durations (Mel frames) come
+// from (TOFIX251 251.11): aligned in the Engine, or a column of the file.
+enum class AudioDurationsMode {
+    Align,
+    Column,
+};
+
+inline constexpr std::array<const char*, 2> kAudioDurationsModeWords{"align", "column"};
+
+inline const char* AudioDurationsModeWord(AudioDurationsMode mode) {
+    return kAudioDurationsModeWords.at(static_cast<size_t>(mode));
+}
+
+// False for a word that names no mode (`mode` is left as it was).
+inline bool ReadAudioDurationsMode(const std::string& word, AudioDurationsMode& mode) {
+    for (size_t i = 0; i < kAudioDurationsModeWords.size(); ++i) {
+        if (word == kAudioDurationsModeWords[i]) {
+            mode = static_cast<AudioDurationsMode>(i);
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace cyxwiz

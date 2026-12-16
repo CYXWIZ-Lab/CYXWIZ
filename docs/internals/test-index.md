@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 463 | 323 |
+| Engine tests | 465 | 325 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -419,6 +419,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_explore_presentation` | Data Studio Explore tabs' words. | yes |
 | `test_filter_condition` | The Row Filter's condition as dialog rows: rows build the text the executor runs, and a saved condition reads back into rows. | yes |
 | `test_graph_executable_model` | Checks `core/graph_executable_model.h` *(no description in the source yet)* | no |
+| `test_grouped_split` | The split with rows kept together (split_partitioning.h, AssignGroupedSplitPartitions; SplitSamples with groups). | yes |
 | `test_groups_explore` | Data Studio's Explore tabs Groups and Projection, against scikit-learn and scipy on the Palmer penguins table (fixtures/generate_groups_fixtures.py). | yes |
 | `test_guided_sql` | Guided SQL steps: the operation library, JSON round trip, column tracking, errors, summaries and the shape of the generated SQL. | yes |
 | `test_hdf5_browser_page` | Checks `utils/hdf5_browser.h` *(no description in the source yet)* | no |
@@ -588,6 +589,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
+| `test_paired_speech_source` | A paired speech source. | yes |
 | `test_role_transform` | The run's role transform. | yes |
 | `test_run_resolver` | One run resolver for every host. | yes |
 | `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |

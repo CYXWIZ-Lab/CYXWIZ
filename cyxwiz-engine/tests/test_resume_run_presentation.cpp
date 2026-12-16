@@ -131,6 +131,12 @@ int main() {
         Check(cyxwiz::TrainingGraphFingerprint(head, links) == graph_a &&
                   cyxwiz::TrainingGraphFingerprint(whole, links) != graph_a,
               "an audio clip mode at its default is the graph without it; another clip mode is another graph");
+        auto ungrouped = Graph("3", "4", "8"), grouped = ungrouped;
+        ungrouped[0].parameters["audio_group_col"] = "";
+        grouped[0].parameters["audio_group_col"] = "speaker";
+        Check(cyxwiz::TrainingGraphFingerprint(ungrouped, links) == graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(grouped, links) != graph_a,
+              "no group column is the graph saved before the setting; a group column is another graph");
         auto reordered = Graph("3", "4", "8");
         std::swap(reordered[0], reordered[2]);
         auto reversed_links = links;

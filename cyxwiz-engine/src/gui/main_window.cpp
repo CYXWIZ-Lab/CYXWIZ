@@ -5865,8 +5865,9 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             } else if (const auto* image = reg.GetImageDatasetEntry(dataset)) {
                 facts.backing_label = "image folder, loaded lazily";
                 facts.rows = static_cast<long long>(image->num_images);
-            } else if (reg.IsAudioDataset(dataset)) {
-                facts.backing_label = "audio folder, loaded lazily";
+            } else if (const auto audio = reg.CopyAudioDatasetEntry(dataset)) {
+                facts.backing_label = audio->paired ? "paired speech file, recordings loaded lazily"
+                                                    : "audio folder, loaded lazily";
             } else {
                 facts.backing_label = "loaded";
             }

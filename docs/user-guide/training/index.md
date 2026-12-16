@@ -86,6 +86,9 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Load recordings with their text](speech-data.md): a table of recordings
+  and the text spoken in each (paired speech), checked row by row; this
+  build does not train on it yet.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.

@@ -121,9 +121,10 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
 
     if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
-        fact.backing_store = "AudioDataset";
+        fact.backing_store = audio->paired ? "PairedSpeech" : "AudioDataset";
         fact.rows = audio->num_samples;
-        fact.has_labels = audio->labeled_subdirs || !audio->label_col.empty();
+        // Paired speech gives text per recording, no classes.
+        fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
         fact.has_class_count = true;

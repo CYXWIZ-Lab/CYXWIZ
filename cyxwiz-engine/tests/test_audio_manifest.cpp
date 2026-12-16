@@ -3,14 +3,20 @@
 // a reason, in no split and no batch; silence is used; the split is the same on
 // every scan; both label layouts give the classes one order; training refuses
 // files that changed since, naming the change; a second load decodes nothing.
+// A labels CSV's group column (a speaker) keeps its rows in one part through
+// the batcher, Compile and the recipe; a set without one keeps its fingerprint.
+// A tab-separated labels CSV keeps an empty first or last cell in its column.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
+#include "audio_graph_test_util.h"
 #include "oracle/oracle_test.h"
 #include "role_transform_test_util.h"
 
+#include "../src/core/audio_clip_list.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/audio_manifest.h"
+#include "../src/core/sha256_digest.h"
 #include "../src/core/media_training_recipe.h"
 #include "../src/core/path_text.h"
 #include "../src/core/project_cache_dir.h"
@@ -19,6 +25,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -27,6 +34,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -266,6 +274,24 @@ void TestCsvRows(const fs::path& root) {
           "a label only a missing file has is not a class");
 }
 
+// Only the line end comes off a line: an empty first cell of a tab-separated
+// labels CSV keeps the other cells in their columns (a whole-line trim read
+// the file name from the notes column and the label from the file's).
+void TestTabCells(const fs::path& root) {
+    std::cout << "a tab-separated labels CSV with empty cells at the ends of its lines\n";
+    const fs::path folder = root / "tabs";
+    WriteAudio(folder / "0.wav", kWav, 8000, Tone(1000, 300.0, 8000));
+    WriteAudio(folder / "1.wav", kWav, 8000, Tone(1200, 300.0, 8000));
+    const fs::path tsv = root / "tabs.tsv";
+    std::ofstream(tsv, std::ios::binary) << "notes\tfile\tlabel\r\n\t0.wav\tx\r\n\r\n\t\t\r\nloud\t1.wav\ty\t\r\n";
+    const Entry entry = Load(folder, tsv);
+    const auto& rows = entry.manifest->rows;
+    const auto* first = RowOf(entry, "0.wav");
+    Check(rows.size() == 2 && first && first->Usable() && entry.class_names == std::vector<std::string>{"x", "y"},
+          "an empty first cell keeps the file and label in their columns; blank lines and tabs alone are skipped (" +
+              std::to_string(rows.size()) + " rows)");
+}
+
 void TestKeptCheck(const fs::path& root) {
     std::cout << "the check is kept in the project's cache\n";
     const fs::path folder = root / "kept";
@@ -293,6 +319,211 @@ void TestKeptCheck(const fs::path& root) {
     std::ofstream(kept) << "{ broken";
     cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
     Check(calls > 0 && again.num_samples == 40, "a kept check that cannot be read is made again");
+}
+
+// A labels CSV with a group column (TOFIX251 251.11): 4 speakers x 3 classes x
+// 4 takes, the spoken digits' layout. Every speaker's rows in one part, by
+// the batcher, Compile and the recipe; the same parts whatever the CSV's row
+// order; a set without the column keeps the fingerprint it always had.
+void TestGroups(const fs::path& root) {
+    std::cout << "a group column keeps its rows in one part\n";
+    namespace ag = cyxwiz::test::audio_graph;
+    const fs::path folder = root / "groups";
+    const std::vector<std::string> speakers = {"george", "jackson", "lucas", "theo"};
+    std::vector<std::string> lines;
+    for (int c = 0; c < 3; ++c)
+        for (const auto& speaker : speakers)
+            for (int take = 0; take < 4; ++take) {
+                const std::string file = std::to_string(c) + "_" + speaker + "_" + std::to_string(take) + ".wav";
+                WriteAudio(folder / file, kWav, 8000, Tone(1000, 250.0 + 400.0 * c + 9.0 * take + static_cast<double>(speaker.size()), 8000));
+                lines.push_back(file + "," + std::to_string(c) + "," + speaker);
+            }
+    const auto write_csv = [](const fs::path& csv, const std::vector<std::string>& rows) {
+        std::ofstream out(csv);
+        out << "file,label,speaker\n";
+        for (const auto& row : rows) out << row << "\n";
+    };
+    const auto load = [&](const fs::path& csv, const std::string& group) {
+        Entry entry;
+        entry.folder_path = folder;
+        entry.labeled_subdirs = false;
+        entry.csv_path = csv;
+        entry.group_col = group;
+        entry.target_sr = 8000;
+        entry.max_duration = 0.25f;
+        cyxwiz::LoadAudioManifest(entry);
+        return entry;
+    };
+    const auto speaker_of = [&](const std::string& path) { return path.substr(2, path.rfind('_') - 2); };
+    write_csv(root / "groups.csv", lines);
+
+    // Without the column: the text the fingerprint always hashed.
+    const Entry plain = load(root / "groups.csv", "");
+    {
+        const auto list = cyxwiz::ListAudioClips(plain);
+        std::string text = "audio_manifest_v1\n";
+        for (const auto& name : list.class_names) text += "class|" + name + '\n';
+        for (const auto& clip : list.clips)
+            text += clip.name + '|' + std::to_string(clip.label) + '|' + std::to_string(clip.bytes) + '|' +
+                    std::to_string(clip.modified) + '|' + clip.unusable + '\n';
+        cyxwiz::Sha256Hasher hasher;
+        std::string digest, error;
+        Check(hasher.Update(text, error) && hasher.Finish(digest, error) && plain.manifest->fingerprint == digest &&
+                  plain.manifest->group_column.empty() && plain.manifest->Groups().empty(),
+              "without a group column the fingerprint is the one sets always had (their kept checks and prepared "
+              "sets stay)");
+    }
+
+    const Entry grouped = load(root / "groups.csv", "speaker");
+    Check(grouped.manifest->group_column == "speaker" && grouped.manifest->group_names == speakers &&
+              grouped.manifest->fingerprint != plain.manifest->fingerprint && grouped.num_samples == 48,
+          "the group column's values, by name; the column is part of the fingerprint");
+
+    // The batcher's parts: no speaker in two; the CSV reversed gives each file its part.
+    const cyxwiz::SampleSplitSettings split{0.5f, 0.25f, 0.25f, true, 7};
+    const auto parts_of = [&](const Entry& entry) {
+        const auto batcher = Batcher(entry, 2, split);
+        std::map<std::string, int> part;
+        int p = 0;
+        for (const auto phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test}) {
+            for (const size_t row : batcher->Part(phase)) part[entry.manifest->rows[row].path] = p;
+            ++p;
+        }
+        return part;
+    };
+    const auto parts = parts_of(grouped);
+    std::map<std::string, std::set<int>> parts_of_speaker;
+    std::array<size_t, 3> rows_in{};
+    for (const auto& [path, part] : parts) {
+        parts_of_speaker[speaker_of(path)].insert(part);
+        ++rows_in[static_cast<size_t>(part)];
+    }
+    bool whole = parts.size() == 48;
+    for (const auto& [speaker, in] : parts_of_speaker) whole = whole && in.size() == 1;
+    Check(whole && rows_in == std::array<size_t, 3>{24, 12, 12},
+          "every speaker in one part: 24 / 12 / 12 recordings, two speakers in Train");
+    std::map<std::string, std::set<int>> mixed;
+    for (const auto& [path, part] : parts_of(plain)) mixed[speaker_of(path)].insert(part);
+    Check(std::any_of(mixed.begin(), mixed.end(), [](const auto& s) { return s.second.size() > 1; }),
+          "without the column the same split puts a speaker in several parts");
+    std::vector<std::string> reversed(lines.rbegin(), lines.rend());
+    write_csv(root / "groups_reversed.csv", reversed);
+    Check(parts_of(load(root / "groups_reversed.csv", "speaker")) == parts,
+          "the CSV's rows in another order: every recording in the same part");
+
+    // Empty cells, a column not in the header, a group changed since Apply.
+    auto holes = lines;
+    holes[5] = holes[5].substr(0, holes[5].rfind(',') + 1);
+    write_csv(root / "groups_holes.csv", holes);
+    const Entry with_hole = load(root / "groups_holes.csv", "speaker");
+    Check(Has(with_hole.manifest->rows[5].unusable, "gives no speaker") && with_hole.num_samples == 47,
+          "a row without a speaker cannot be used: " + with_hole.manifest->rows[5].unusable);
+    // The same file twice: with the same cells the later row is left out;
+    // with the same label and another speaker the CSV is refused, naming both.
+    auto twice = lines;
+    twice.push_back(lines[0]);
+    write_csv(root / "groups_twice.csv", twice);
+    const Entry listed_twice = load(root / "groups_twice.csv", "speaker");
+    Check(Has(listed_twice.manifest->rows.back().unusable, "listed again on line 50; its first row (line 2) is used") &&
+              listed_twice.num_samples == 48,
+          "a file listed again with the same label and speaker: " + listed_twice.manifest->rows.back().unusable);
+    twice.back() = "0_george_0.wav,0,theo";
+    write_csv(root / "groups_twice.csv", twice);
+    const std::string two_speakers = ThrownBy([&] { load(root / "groups_twice.csv", "speaker"); });
+    Check(Has(two_speakers, "1 row(s) give a file another value than its first row") &&
+              Has(two_speakers, "'0_george_0.wav' (speaker on line 2: george, on line 50: theo)"),
+          "a file given two speakers is refused: " + two_speakers);
+    const std::string missing = ThrownBy([&] { load(root / "groups.csv", "voice"); });
+    Check(Has(missing, "the group column 'voice' is not in the header"), "a group column not in the CSV: " + missing);
+    auto moved = lines;
+    moved[0] = moved[0].substr(0, moved[0].rfind(',') + 1) + "theo";
+    write_csv(root / "groups_moved.csv", lines);
+    const Entry before_move = load(root / "groups_moved.csv", "speaker");
+    write_csv(root / "groups_moved.csv", moved);
+    const std::string changed = ThrownBy([&] { Batcher(before_move); });
+    Check(Has(changed, "'0_george_0.wav' has another speaker"), "a speaker changed in the CSV is refused: " + changed);
+
+    // Compile: the split keeps 'speaker' whole, says so and how close the shares are.
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    registry.RegisterAudioDataset("manifest_groups", grouped);
+    const auto graph = [](const std::string& train, const std::string& val, const std::string& test) {
+        auto g = ag::AudioGraph("manifest_groups", {{ag::T::LSTM, {{"hidden_size", "4"}}}, {ag::T::Dense, ag::kScores}});
+        for (auto& node : g.nodes)
+            if (node.type == ag::T::DataSplit) {
+                node.parameters["train_ratio"] = train;
+                node.parameters["val_ratio"] = val;
+                node.parameters["test_ratio"] = test;
+                node.parameters["seed"] = "7";
+                node.parameters["stratified"] = "true";
+            }
+        return g;
+    };
+    const auto messages = [](const cyxwiz::TrainingConfiguration& config, cyxwiz::IssueLevel level) {
+        std::string text;
+        for (const auto& issue : config.issues)
+            if (issue.level == level) text += issue.message + "; ";
+        return text;
+    };
+    const auto even = ag::Compile(graph("0.5", "0.25", "0.25"));
+    const auto& policy = even.dataset_roles.policy;
+    Check(ag::ErrorsOf(even).empty() && policy.group_column == "speaker" && !policy.stratified &&
+              even.dataset_roles.manifest.group_column == "speaker" && !even.dataset_roles.manifest.stratified,
+          "Compile keeps 'speaker' whole, not by class: " + ag::ErrorsOf(even));
+    const std::string info = messages(even, cyxwiz::IssueLevel::Info);
+    Check(Has(info, "Audio: 24 train · 12 validation · 12 test clips, each value of 'speaker' in one part (4 values, "
+                    "seed 7). Not by class"),
+          "and says so: " + info);
+    Check(!Has(messages(even, cyxwiz::IssueLevel::Warning), "Keeping 'speaker' together"),
+          "shares as asked: no warning");
+    const auto uneven = ag::Compile(graph("0.8", "0.1", "0.1"));
+    const std::string warning = messages(uneven, cyxwiz::IssueLevel::Warning);
+    Check(ag::ErrorsOf(uneven).empty() &&
+              Has(warning, "Keeping 'speaker' together gives 50 / 25 / 25 % of the rows (asked 80 / 10 / 10), with 4 "
+                           "values kept whole"),
+          "four speakers at 0.8 / 0.1 / 0.1: every part has one, the shares are off and said: " + warning);
+
+    std::vector<std::string> two;
+    for (const auto& line : lines)
+        if (Has(line, "george") || Has(line, "jackson")) two.push_back(line);
+    write_csv(root / "groups_two.csv", two);
+    registry.RegisterAudioDataset("manifest_groups", load(root / "groups_two.csv", "speaker"));
+    const std::string refused = ag::ErrorsOf(ag::Compile(graph("0.5", "0.25", "0.25")));
+    Check(Has(refused, "Keeping 'speaker' together: 3 parts need 3 groups; 'speaker' has 2 values among the usable rows"),
+          "two speakers for three parts is refused: " + refused);
+    const std::string two_parts = ag::ErrorsOf(ag::Compile(graph("0.5", "0", "0.5")));
+    Check(!Has(two_parts, "Keeping 'speaker'"), "two speakers for two parts compile: " + two_parts);
+
+    // The recipe: the run's split is the entry's groups, and Run Test refuses
+    // a Data Input that keeps others than the model's split kept.
+    cyxwiz::TrainingConfiguration config;
+    config.audio_preprocessing = SmallSpectrogram();
+    config.stratified = true;
+    std::string error;
+    const auto executor = cyxwiz::AudioTrainingRecipe(grouped).make(config, 2, error);
+    Check(executor && executor->GetConfig().dataset_roles.policy.group_column == "speaker" &&
+              executor->GetConfig().dataset_roles.manifest.group_column == "speaker",
+          "a run of the grouped set splits by 'speaker': " + error);
+    cyxwiz::TrainingConfiguration kept = executor ? executor->GetConfig() : config;
+    const cyxwiz::CheckpointDataSplit recorded = cyxwiz::RecordedDataSplit(kept);
+    Check(recorded.known && recorded.group_column == "speaker" && !recorded.stratified,
+          "its checkpoints record 'speaker', and that the split was not by class");
+    const std::string run_test = ThrownBy([&] {
+        (void)cyxwiz::AudioTrainingRecipe(plain).make_test(kept, 2, nullptr, [] { return false; });
+    });
+    Check(Has(run_test, "kept each 'speaker' in one part") && Has(run_test, "has no group column"),
+          "Run Test on the set without its groups is refused: " + run_test);
+    // A split without a test part says that, not a group change.
+    cyxwiz::TrainingConfiguration no_test = kept;
+    no_test.train_ratio = 0.8f;
+    no_test.val_ratio = 0.2f;
+    no_test.test_ratio = 0.0f;
+    no_test.dataset_roles.policy.group_column.clear();
+    const std::string no_part = ThrownBy([&] {
+        (void)cyxwiz::AudioTrainingRecipe(grouped).make_test(no_test, 2, nullptr, [] { return false; });
+    });
+    Check(Has(no_part, "no test clips: the Data Split's Test ratio is 0") && !Has(no_part, "group column"),
+          "Run Test with a Test ratio of 0 names that: " + no_part);
+    registry.UnregisterAudioDataset("manifest_groups");
 }
 
 // What the Data Input dialog shows after Apply.
@@ -336,7 +567,9 @@ int main() {
         TestChangedFiles(root);
         TestOneOrder(root);
         TestCsvRows(root);
+        TestTabCells(root);
         TestKeptCheck(root);
+        TestGroups(root);
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

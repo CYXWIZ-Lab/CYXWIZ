@@ -651,6 +651,47 @@ int main() {
     }
 
     {
+        // A paired speech file: its columns and durations, no label column and
+        // no classes, and that no graph trains on it yet, in Compile's words.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
+        input.parameters["file_category"] = "paired_speech";
+        input.parameters["dataset_name"] = "speech";
+        input.parameters["audio_text_col"] = "transcript";
+        input.parameters["audio_durations"] = "column";
+        input.parameters["audio_durations_col"] = "frames";
+        input.parameters["label_column"] = "";
+
+        const auto unloaded = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        Check(!FindProperty(unloaded, "label_column") && !FindProperty(unloaded, "dataset_class_count"),
+              "paired speech: no label column and no classes");
+        const auto* category = FindProperty(unloaded, "file_category");
+        const auto* text = FindProperty(unloaded, "audio_text_col");
+        const auto* speaker = FindProperty(unloaded, "audio_speaker_col");
+        const auto* durations = FindProperty(unloaded, "audio_durations");
+        Check(category && category->effective_value == "Paired speech" && text && text->effective_value == "transcript" &&
+                  speaker && speaker->effective_value == "found by its name, or none" && durations &&
+                  durations->effective_value == "from the column 'frames'",
+              "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        const auto* training = FindProperty(unloaded, "paired_speech_training");
+        Check(training && HasStatus(*training, gui::properties_truth::TruthStatus::Unsupported) &&
+                  training->message.find("cannot train a graph on it yet") != std::string::npos,
+              "paired speech: no graph trains on it yet, said as Compile says it");
+
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "speech";
+        fact.backing_store = "PairedSpeech";
+        fact.found = true;
+        fact.rows = 398;
+        fact.has_class_count = true;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto loaded = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto* rows = FindProperty(loaded, "dataset_rows");
+        Check(rows && rows->effective_value == "398" && !FindProperty(loaded, "dataset_class_count"),
+              "paired speech loaded: its recordings, no classes");
+    }
+
+    {
         auto input = MakeNode(1, gui::NodeType::DataInput, "Tabular input");
         input.parameters["dataset_name"] = "table";
         input.parameters["label_column"] = "missing";

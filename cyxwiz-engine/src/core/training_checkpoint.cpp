@@ -513,9 +513,12 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
 
 json DataSplitToJson(const CheckpointDataSplit& s) {
     if (!s.known) return nullptr;
-    return {{"train", s.train},           {"val", s.val},         {"test", s.test},
-            {"stratified", s.stratified}, {"seed", s.seed},       {"shuffle", s.shuffle},
-            {"excluded_files", s.excluded_files}};
+    json j = {{"train", s.train},           {"val", s.val},         {"test", s.test},
+              {"stratified", s.stratified}, {"seed", s.seed},       {"shuffle", s.shuffle},
+              {"excluded_files", s.excluded_files}};
+    // Only when set: a split without one writes the file it always wrote.
+    if (!s.group_column.empty()) j["group_column"] = s.group_column;
+    return j;
 }
 
 CheckpointDataSplit DataSplitFromJson(const json& j) {
@@ -529,6 +532,7 @@ CheckpointDataSplit DataSplitFromJson(const json& j) {
     s.seed = j.at("seed").get<int>();
     s.shuffle = j.at("shuffle").get<bool>();
     s.excluded_files = j.at("excluded_files").get<std::vector<std::string>>();
+    s.group_column = j.value("group_column", std::string());
     return s;
 }
 

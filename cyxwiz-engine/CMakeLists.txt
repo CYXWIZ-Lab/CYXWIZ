@@ -241,6 +241,7 @@ set(ENGINE_SOURCES
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
+    src/core/paired_speech_text.cpp
     src/core/prepared_audio_set.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
@@ -602,6 +603,7 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_status_tabs.cpp
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
+    src/gui/data_input_dialog_paired_speech.cpp
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
@@ -5893,6 +5895,14 @@ target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_manifest)
 
+# ===== Test: paired speech sources: recordings with their text, file shapes, unusable rows, refusals (TOFIX251 251.11) =====
+add_executable(test_paired_speech_source
+    tests/test_paired_speech_source.cpp
+)
+target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_paired_speech_source)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -8252,6 +8262,19 @@ target_link_libraries(test_oracle_data PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_oracle_data)
 target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
 
+# ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
+# AssignGroupedSplitPartitions / SplitSamples with groups against its Python
+# port (fixtures/grouped_split_reference.json,
+# reference/generate_grouped_split_fixtures.py). Host only.
+add_executable(test_grouped_split
+    tests/test_grouped_split.cpp
+)
+target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_grouped_split PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
 # inside an epoch, against its own straight run; the optimizer and scheduler
@@ -9464,6 +9487,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_modality_batcher_drop_last
     test_audio_ingress
     test_audio_manifest
+    test_paired_speech_source
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize
@@ -9482,12 +9506,14 @@ set(CYXWIZ_ORACLE_TESTS
     test_training_batcher_setup
     test_training_executor_arrow_parquet
     test_training_executor_one_entry
+    test_grouped_split
 )
 
 # The tests that use no ArrayFire device (BeginHostOracleTest): one ctest
 # entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
+    test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize
 )

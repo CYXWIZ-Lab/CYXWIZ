@@ -864,6 +864,11 @@ cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config)
 // (Train, the live compile's parameter count) calls it; empty root: no change.
 void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::string& project_root);
 
+// A Data Split node's shares, seed, stratified and shuffle into `config`, as
+// Compile reads them (a value that does not parse keeps the default). The
+// Data Input dialog reads a linked split the same way to show its parts.
+void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
+
 class GraphCompiler {
 public:
     GraphCompiler() = default;

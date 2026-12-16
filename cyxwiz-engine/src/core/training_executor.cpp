@@ -2706,16 +2706,24 @@ PreparationManifest TrainingExecutor::CheckpointPreparation() const {
     preparation.role_transform = train_role_transform_;
     preparation.audio = RunAudioPreparation(config_);
     preparation.fitted_steps = config_.fitted_steps;
-    auto& split = preparation.data_split;
-    split.known = true;
-    split.train = config_.train_ratio;
-    split.val = config_.val_ratio;
-    split.test = config_.test_ratio;
-    split.stratified = config_.stratified;
-    split.seed = config_.split_seed;
-    split.shuffle = config_.dataset_roles.policy.shuffle;
-    split.excluded_files = config_.image_excluded_files;
+    preparation.data_split = RecordedDataSplit(config_);
     return preparation;
+}
+
+CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config) {
+    CheckpointDataSplit split;
+    split.known = true;
+    split.train = config.train_ratio;
+    split.val = config.val_ratio;
+    split.test = config.test_ratio;
+    // With a group column the split was not by class: the record says what
+    // the split did.
+    split.group_column = config.dataset_roles.policy.group_column;
+    split.stratified = config.stratified && split.group_column.empty();
+    split.seed = config.split_seed;
+    split.shuffle = config.dataset_roles.policy.shuffle;
+    split.excluded_files = config.image_excluded_files;
+    return split;
 }
 
 void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {

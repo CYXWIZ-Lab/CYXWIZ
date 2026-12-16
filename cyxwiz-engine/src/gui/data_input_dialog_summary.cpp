@@ -36,6 +36,7 @@ void DataInputDialog::RenderDataStrip() {
     in.cols = loaded_cols_;
     in.classes = loaded_classes_;
     in.backend = static_cast<view::Backend>(loaded_backend_);
+    in.paired_speech = paired_speech_;
     if (in.loaded && in.backend == view::Backend::AudioFolder) {
         // A copy: a load on another thread may replace the entry.
         const auto entry = cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(loaded_dataset_name_);

@@ -660,7 +660,7 @@ const bool kGraphDatasetCatalogInstalled = [] {
         const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(name);
         if (!entry) return std::nullopt;
         return GraphAudioClips{entry->target_sr, AudioSetClipSamples(*entry), entry->clip_mode,
-                               AudioSetShortestSamples(*entry)};
+                               AudioSetShortestSamples(*entry), entry->manifest};
     };
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);

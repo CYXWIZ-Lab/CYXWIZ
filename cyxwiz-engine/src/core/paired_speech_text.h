@@ -1,0 +1,116 @@
+#pragma once
+
+// The text side of a paired speech source (TOFIX251 251.11): recordings with
+// their transcripts, one row of a CSV / TSV / pipe file each. What the Engine
+// does to a transcript is only this: trim its ends and, when asked, lower its
+// case code point by code point (no locale, no Unicode normalisation, no
+// number spelling), so what the user wrote is what is counted. One token per
+// Unicode code point.
+//
+// Fitted on the Train rows and kept with the model (fitted_step.h): the
+// character vocabulary (kTextCharacters) and the speaker map (kSpeakerMap).
+// Their readers refuse a step of another version by name.
+
+#include "fitted_step.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cyxwiz {
+
+struct AudioManifest;
+namespace audio {
+struct AudioFeatureSpec;
+}
+
+inline constexpr const char* kTextCharacters = "text_characters";
+inline constexpr const char* kSpeakerMap = "speaker_map";
+// Mel frames a row's durations may be off from its clip's and still be read:
+// the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
+inline constexpr int64_t kSpeechDurationsTolerance = 2;
+// What Compile says of a graph that reads a paired speech Data Input until
+// its batcher exists; the Data Input dialog says it in the same words.
+inline constexpr const char* kPairedSpeechCannotTrain =
+    "A paired speech Data Input gives text, speaker and audio together; this build cannot train a graph on it yet";
+
+// The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
+// one code point to one code point (TextProcessing::ToLowercase), so the
+// character count never changes with the case.
+std::string NormalizeSpeechText(std::string_view cell, bool lowercase);
+
+// The Unicode code points of UTF-8 text: its character tokens.
+size_t SpeechCharacterCount(std::string_view text);
+
+// A durations cell: whole numbers of 0 or more (Mel frames) separated by
+// spaces; nullopt when a part is not one (a sign, a fraction, a letter).
+// Empty cell: an empty list.
+std::optional<std::vector<int32_t>> ParseSpeechDurations(std::string_view cell);
+
+// Durations as a cell holds them, one space between: what ParseSpeechDurations reads.
+std::string SpeechDurationsText(const std::vector<int32_t>& durations);
+
+// --- The character vocabulary -------------------------------------------
+
+struct CharacterVocabulary {
+    std::vector<std::string> tokens;  // by id: [PAD] [UNK] [BOS] [EOS], then the characters
+    bool lowercase = true;            // the texts' case was lowered before the fit
+};
+
+// The characters of the Train rows' texts (normalised with `lowercase`): the
+// backend's Character tokenizer, every character kept, by count (most first),
+// then by the character's bytes; the four special tokens first. `node` names
+// the step in messages.
+FittedStep FitCharacterVocabulary(const AudioManifest& manifest, const std::vector<size_t>& train_rows, bool lowercase,
+                                  const std::string& node);
+// Throws when the step is not a version 1 character vocabulary.
+CharacterVocabulary CharacterVocabularyOf(const FittedStep& step);
+// Why texts read with `lowercase` cannot use the model's vocabulary; empty
+// when they can.
+std::string SpeechLowercaseChange(const CharacterVocabulary& vocabulary, bool lowercase);
+
+// Each row's ids in one buffer, Arrow list<int32> layout: rows.size() + 1
+// offsets into `ids`.
+struct SpeechTokenIds {
+    std::vector<int32_t> offsets;
+    std::vector<int32_t> ids;
+};
+// Characters the vocabulary does not have, by character: how often each was read as [UNK].
+using SpeechUnknownCharacters = std::map<std::string, size_t>;
+
+// The texts of `rows` as ids of `vocabulary` (no BOS / EOS, no padding); a
+// character it does not have is [UNK] and counted in `unknown` (may be null).
+SpeechTokenIds EncodeSpeechText(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                const CharacterVocabulary& vocabulary, SpeechUnknownCharacters* unknown);
+// "Validation: 3 characters the Train rows do not have ('é' x2, 'ç' x1), read
+// as unknown"; empty when there are none.
+std::string SpeechUnknownCharactersText(const std::string& part, const SpeechUnknownCharacters& unknown);
+
+// --- The speaker map ----------------------------------------------------
+
+// The Train rows' speakers, in SortClassNames order: speaker i has id i.
+FittedStep FitSpeakerMap(const AudioManifest& manifest, const std::vector<size_t>& train_rows, const std::string& node);
+// Throws when the step is not a version 1 speaker map.
+std::vector<std::string> SpeakerMapOf(const FittedStep& step);
+// Each row's speaker id; -1 for a speaker the Train rows do not have (or none).
+std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                const std::vector<std::string>& speakers);
+
+// --- Durations against the Mel frames -----------------------------------
+
+// The durations made to add up to `frames`: within kSpeechDurationsTolerance,
+// the difference goes to the last token, and what it cannot give (a token is
+// never below 0) is taken from the ones before it. nullopt when further off.
+std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
+// Why the durations of `rows` cannot be read with this Mel spec at `rate`
+// (rows further off than the tolerance: how many, the first three by line
+// with both numbers, the hop); empty when they can. Rows without durations
+// are not checked.
+std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                   const audio::AudioFeatureSpec& spec, int rate);
+
+}  // namespace cyxwiz

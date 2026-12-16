@@ -34,6 +34,8 @@
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/fitted_step.h"
+#include "../src/core/paired_speech_text.h"
 #include "../src/core/sequence_batcher.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
@@ -221,6 +223,46 @@ void TestPreparationRoundTrip() {
     Check(split.known && split.train == 0.7f && split.val == 0.2f && split.test == 0.1f && split.stratified &&
               split.seed == 11 && !split.shuffle && split.excluded_files == preparation.data_split.excluded_files,
           "the data split round trips");
+    // The group column the split kept whole: absent from the file without
+    // one (the file every earlier run wrote), and read back when set.
+    Check(split.group_column.empty() &&
+              cyxwiz::PreparationManifestJson(preparation).find("group_column") == std::string::npos,
+          "a split without a group column writes no group_column and reads as none");
+    auto grouped = preparation;
+    grouped.data_split.group_column = "speaker";
+    grouped.data_split.stratified = false;
+    const auto grouped_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(grouped), error);
+    Check(grouped_read && grouped_read->data_split.group_column == "speaker" && !grouped_read->data_split.stratified,
+          "a split's group column round trips");
+
+    // Fitted steps with lists of text (a paired speech source's character
+    // vocabulary and speaker map): read back whole; a step without any writes
+    // no "text" (the file every earlier run wrote), and such a file reads.
+    cyxwiz::FittedStep characters;
+    characters.kind = cyxwiz::kTextCharacters;
+    characters.node = "Speech";
+    characters.fitted_on = 3;
+    characters.state = {{"version", {1.0}}, {"lowercase", {1.0}}};
+    characters.text = {{"tokens", {"[PAD]", "[UNK]", "[BOS]", "[EOS]", "a", "\xC3\xA9", " ", "|"}}};
+    cyxwiz::FittedStep speakers;
+    speakers.kind = cyxwiz::kSpeakerMap;
+    speakers.node = "Speech";
+    speakers.fitted_on = 3;
+    speakers.state = {{"version", {1.0}}};
+    speakers.text = {{"speakers", {"george", "lucas"}}};
+    auto fitted = preparation;
+    fitted.fitted_steps = {characters, speakers};
+    const auto fitted_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(fitted), error);
+    Check(fitted_read && fitted_read->fitted_steps.size() == 2 &&
+              cyxwiz::CharacterVocabularyOf(fitted_read->fitted_steps[0]).tokens == characters.text.at("tokens") &&
+              cyxwiz::SpeakerMapOf(fitted_read->fitted_steps[1]) == speakers.text.at("speakers"),
+          "the character vocabulary and the speaker map round trip " + error);
+    cyxwiz::FittedStep numbers;
+    numbers.kind = "audio_bin_statistics";
+    numbers.state = {{"mean", {0.5}}};
+    const nlohmann::json numbers_json = cyxwiz::FittedStepsToJson({numbers});
+    Check(!numbers_json.at(0).contains("text") && cyxwiz::FittedStepsFromJson(numbers_json).at(0).text.empty(),
+          "a step without text writes no text and reads as none");
 
     // Text classes and a run without a label policy.
     auto texts = std::make_shared<cyxwiz::LabelPolicy>();

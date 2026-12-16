@@ -38,6 +38,10 @@ inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
 }
 
+// The Data Split a run with `config` records in its checkpoints (Run Test
+// splits again from it): with a group column, not by class.
+CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config);
+
 // A training run's state as it goes (TOFIX242 2.2d, TRN-17): counters,
 // current values and the outcome. Small: the loop reads it per batch and the
 // GUI per frame (GetLiveMetrics), without the series.
