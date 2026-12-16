@@ -1263,8 +1263,21 @@ MainWindow::MainWindow()
     });
 
     // Set up callbacks in the toolbar
-    toolbar_->SetResetLayoutCallback([this]() {
-        this->ResetDockLayout();
+    toolbar_->SetStudioLayoutCallback([this](cyxwiz::menu::StudioLayout layout) {
+        requested_layout_ = layout;
+        // Only an explicit reset clears the user's panel visibility choices.
+        if (layout == cyxwiz::menu::StudioLayout::Automatic) {
+            for (const auto& panel : GetDockStyle().GetPanels()) {
+                const auto it = default_panel_visibility_.find(panel.name);
+                if (panel.visible_ptr && it != default_panel_visibility_.end()) *panel.visible_ptr = it->second;
+            }
+            SetDefaultPanelVisibility(true);
+            ForgetRememberedPanels();
+        } else {
+            if (node_editor_) *node_editor_->GetVisiblePtr() = true;
+            if (data_studio_panel_) *data_studio_panel_->GetVisiblePtr() = true;
+        }
+        ::gui::MoveAllWindowsBack();
     });
 
     toolbar_->SetSaveLayoutCallback([this]() {
@@ -2886,21 +2899,6 @@ void MainWindow::PrepareForShutdown() {
     spdlog::info("MainWindow: Shutdown preparation complete");
 }
 
-void MainWindow::ResetDockLayout() {
-    // Rebuild the default docking layout on the next frame, even when a
-    // layout already exists (first_time_layout_ alone keeps a split layout).
-    reset_layout_requested_ = true;
-    // The default panels open again, and only those.
-    for (const auto& panel : GetDockStyle().GetPanels()) {
-        const auto it = default_panel_visibility_.find(panel.name);
-        if (panel.visible_ptr && it != default_panel_visibility_.end()) *panel.visible_ptr = it->second;
-    }
-    SetDefaultPanelVisibility(true);
-    ForgetRememberedPanels();
-    ::gui::MoveAllWindowsBack();
-    spdlog::info("Dock layout reset requested");
-}
-
 void MainWindow::Render() {
     FrameMetrics::Instance().BeginFrame();
     TrackPanelChanges();
@@ -3258,7 +3256,7 @@ void MainWindow::RenderDockSpace() {
         // only the tab focused while it updates, so this starts after a few
         // frames and focuses one window per frame, CyxWiz Studio last.
         if (front_tabs_countdown_ > 0) {
-            static constexpr const char* kFrontTabs[] = {"Asset Browser", "Console", "Data Studio", gui::NodeEditor::kWindowId};
+            static constexpr const char* kFrontTabs[] = {"Asset Browser", "Nodes", "Console", "Data Studio", gui::NodeEditor::kWindowId};
             constexpr int kCount = static_cast<int>(sizeof(kFrontTabs) / sizeof(kFrontTabs[0]));
             --front_tabs_countdown_;
             if (front_tabs_countdown_ < kCount) {
@@ -3271,10 +3269,10 @@ void MainWindow::RenderDockSpace() {
             }
         }
 
-        // View > Layout > Reset to Default: rebuild over the current layout
-        if (reset_layout_requested_) {
+        // Only explicit layout commands rebuild an existing arrangement.
+        if (requested_layout_) {
             BuildInitialDockLayout();
-            reset_layout_requested_ = false;
+            requested_layout_.reset();
             first_time_layout_ = false;
         }
 
@@ -3308,18 +3306,10 @@ void MainWindow::BuildInitialDockLayout() {
     // Clear any existing layout
     ImGui::DockBuilderRemoveNode(dockspace_id);
     ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
-    ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->Size);
-
-    // Create the docking layout structure
-    // We'll build this structure:
-    // - Left column (Asset Browser) ~15%
-    // - Center-Left (CyxWiz Studio) ~50% of center
-    // - Center-Right (Data Studio) ~50% of center - side by side
-    // - Right column (Properties) ~20%
-    // - Bottom section split into:
-    //   - Bottom-left (Console) ~70% of bottom
-    //   - Bottom-right (Training Dashboard) ~30% of bottom
-    //   - Bottom-bottom (Viewport)
+    const ImVec2 dock_size = ImGui::GetContentRegionAvail();
+    ImGui::DockBuilderSetNodeSize(dockspace_id, dock_size);
+    const bool split = cyxwiz::menu::SplitStudio(
+        requested_layout_.value_or(cyxwiz::menu::StudioLayout::Automatic), dock_size.x);
 
     ImGuiID dock_id_left = 0;
     ImGuiID dock_id_right = 0;
@@ -3330,23 +3320,23 @@ void MainWindow::BuildInitialDockLayout() {
     ImGuiID dock_id_bottom_left = 0;
     ImGuiID dock_id_bottom_right = 0;
 
-    // Split left side for Asset Browser (15% width)
-    dock_id_left = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Left, 0.15f, nullptr, &dock_id_center);
+    // Leave enough width for node names and properties without crowding the canvas.
+    dock_id_left = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Left, 0.18f, nullptr, &dock_id_center);
 
     // Split right side for Properties (20% width)
     dock_id_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.25f, nullptr, &dock_id_center);
 
-    // Split bottom for the Console area: 42 % of the height and at least
-    // 390 px, so a terminal shows some eight lines of output above its input
-    // box. The pixels matter: the layout is built at the window's first size
-    // (720 px tall before a maximize) and a later maximize goes to the
-    // central node only. The menu, toolbar and status bars take some 40 px.
-    const float layout_height = std::max(1.0f, ImGui::GetMainViewport()->Size.y - 40.0f);
+    // Preserve terminal height using the actual dock area below navigation.
+    const float layout_height = std::max(1.0f, dock_size.y);
     const float bottom_ratio = std::clamp(390.0f / layout_height, 0.42f, 0.6f);
     dock_id_bottom = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Down, bottom_ratio, nullptr, &dock_id_center);
 
-    // Split center horizontally: CyxWiz Studio (left) and Data Studio (right) side by side
-    dock_id_center_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.5f, nullptr, &dock_id_center_left);
+    if (split) {
+        dock_id_center_right = ImGui::DockBuilderSplitNode(dock_id_center, ImGuiDir_Right, 0.32f, nullptr,
+                                                            &dock_id_center_left);
+    } else {
+        dock_id_center_left = dock_id_center_right = dock_id_center;
+    }
 
     // Split bottom section horizontally: left (Console) and right (Inspector)
     dock_id_bottom_right = ImGui::DockBuilderSplitNode(dock_id_bottom, ImGuiDir_Right, 0.25f, nullptr, &dock_id_bottom_left);
@@ -3357,7 +3347,7 @@ void MainWindow::BuildInitialDockLayout() {
     ImGui::DockBuilderDockWindow("Asset Browser", dock_id_left);
     ImGui::DockBuilderDockWindow(gui::NodeEditor::kWindowId, dock_id_center_left);
     ImGui::DockBuilderDockWindow("Script Editor", dock_id_center_left); // Tabbed with CyxWiz Studio
-    ImGui::DockBuilderDockWindow("Data Studio", dock_id_center_right); // Beside CyxWiz Studio
+    ImGui::DockBuilderDockWindow("Data Studio", dock_id_center_right);
     ImGui::DockBuilderDockWindow("Properties", dock_id_right);
     ImGui::DockBuilderDockWindow("Console", dock_id_bottom_left);
     ImGui::DockBuilderDockWindow("Training Dashboard", dock_id_bottom_right);
@@ -3385,14 +3375,7 @@ void MainWindow::BuildInitialDockLayout() {
     ImGui::DockBuilderFinish(dockspace_id);
     front_tabs_countdown_ = 8;
 
-    spdlog::info("Initial dock layout built successfully");
-    spdlog::info("  - Left: Asset Browser (15%)");
-    spdlog::info("  - Center-Left: CyxWiz Studio (50%)");
-    spdlog::info("  - Center-Right: Data Studio (50%)");
-    spdlog::info("  - Right: Properties (20%)");
-    spdlog::info("  - Bottom-Left: Console");
-    spdlog::info("  - Bottom-Right: Training Dashboard");
-    spdlog::info("  - Bottom-Bottom: Viewport");
+    spdlog::info("Built Studio layout with Data Studio {}", split ? "alongside" : "tabbed");
 }
 
 void MainWindow::RegisterPanelsWithSidebar() {
@@ -6518,27 +6501,31 @@ void MainWindow::RenderStatusBar() {
             ImGui::TextDisabled("%s No Project", ICON_FA_FOLDER);
         }
 
-        // Centre: one sentence about the hovered menu item (TOFIX129).
+        // Reserve the task control before showing a menu hint. The menu
+        // tooltip always carries the full text, even on narrow windows.
+        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
+        const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
+        const bool has_tasks = tasks_width > 0.0f && task_progress_panel_;
+        const float right_width = has_tasks ? tasks_width : ImGui::CalcTextSize(ICON_FA_CIRCLE_CHECK " Ready").x;
+        const float right_x = ImGui::GetWindowWidth() - right_width - 16.0f;
         ImGui::SameLine();
-        if (toolbar_ && !toolbar_->StatusHint().empty()) {
+        if (toolbar_ && !toolbar_->StatusHint().empty() &&
+            ImGui::GetCursorPosX() + ImGui::CalcTextSize(toolbar_->StatusHint().c_str()).x +
+                ImGui::CalcTextSize("|").x + 2.0f * ImGui::GetStyle().ItemSpacing.x < right_x) {
             ImGui::TextDisabled("|");
             ImGui::SameLine();
             ImGui::TextUnformatted(toolbar_->StatusHint().c_str());
         }
 
         // Right side: the running tasks (a click opens Background Tasks), else Ready
-        const auto running_tasks = cyxwiz::AsyncTaskManager::Instance().GetActiveTasks();
-        if (const float tasks_width = cyxwiz::TaskStatusIndicator::Width(running_tasks);
-            tasks_width > 0.0f && task_progress_panel_) {
-            ImGui::SameLine(ImGui::GetWindowWidth() - tasks_width - 16);
+        ImGui::SameLine(right_x);
+        if (has_tasks) {
             if (cyxwiz::TaskStatusIndicator::Render(running_tasks)) {
                 task_progress_panel_->Show();
                 ::gui::BringToFront(task_progress_panel_->GetName());
             }
         } else {
             // Show ready status on the right
-            float text_width = ImGui::CalcTextSize("Ready").x + 20;
-            ImGui::SameLine(ImGui::GetWindowWidth() - text_width - 16);
             ImGui::TextDisabled("%s Ready", ICON_FA_CIRCLE_CHECK);
         }
     }

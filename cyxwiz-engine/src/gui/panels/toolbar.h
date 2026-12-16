@@ -59,7 +59,9 @@ public:
     // User profile popup (for custom title bar integration)
 
     // Callbacks
-    void SetResetLayoutCallback(std::function<void()> callback) { reset_layout_callback_ = callback; }
+    void SetStudioLayoutCallback(std::function<void(menu::StudioLayout)> callback) {
+        studio_layout_callback_ = std::move(callback);
+    }
     void SetSaveLayoutCallback(std::function<void()> callback) { save_layout_callback_ = callback; }
     void SetSaveProjectSettingsCallback(std::function<void()> callback) { save_project_settings_callback_ = callback; }
     void SetConnectToServerCallback(std::function<void()> callback) { connect_to_server_callback_ = callback; }
@@ -430,7 +432,7 @@ private:
     std::future<auth::AuthResult> login_future_;
 
 
-    std::function<void()> reset_layout_callback_;
+    std::function<void(menu::StudioLayout)> studio_layout_callback_;
     std::function<void()> save_layout_callback_;
     std::function<void()> save_project_settings_callback_;
     std::function<void()> connect_to_server_callback_;

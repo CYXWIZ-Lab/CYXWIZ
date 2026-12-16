@@ -86,6 +86,36 @@ bool EndsWith(const std::string& s, const std::string& suffix) {
 int main() {
     const MenuInputs in = SampleInputs();
     const MenuModel model = BuildMenuModel(in);
+    {
+        auto hidden = in;
+        hidden.sidebar_visible = false;
+        hidden.panels.push_back({"Nodes", "Workspace", true, ""});
+        const auto nav = BuildMenuModel(hidden);
+        const auto* browser = Find(nav, "view.panel", "Nodes");
+        Check(browser && browser->checked && browser->label == "Node Browser" &&
+                  browser->hint.find("node types") != std::string::npos, "browser keeps its saved key");
+        Check(Find(nav, "view.sidebar")->enabled && !Find(nav, "view.sidebar")->checked,
+              "hidden sidebar has a recovery action");
+        Check(!Find(nav, "view.sidebar_auto")->enabled && !Find(nav, "view.sidebar_auto")->disabled_reason.empty(),
+              "hidden sidebar explains auto-hide");
+        Check(Find(model, "view.sidebar_right")->checked && !Find(model, "view.sidebar_left")->checked,
+              "sidebar placement reflects current state");
+        Check(!SplitStudio(StudioLayout::Automatic, 1689) && SplitStudio(StudioLayout::Automatic, 1690),
+              "fresh docks split only at desktop widths");
+        Check(SplitStudio(StudioLayout::Split, 900) && !SplitStudio(StudioLayout::Tabbed, 1920),
+              "explicit layout wins over width");
+        const std::vector<float> widths = {46, 52, 63, 47};
+        for (int w = 150; w <= 1000; ++w) {
+            const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);
+            float used = fit.compact_chips ? 100.0f : 320.0f;
+            if (fit.search_label) used += 114;
+            if (fit.visible_menus < widths.size()) used += 50;
+            for (size_t i = 0; i < fit.visible_menus; ++i) used += widths[i];
+            Check(used <= w, "menus and actions fit together");
+            Check((fit.visible_menus == widths.size()) == (w >= 308), "overflow only when necessary");
+            Check(fit.search_label == (w >= 642), "expand command search when there is room");
+        }
+    }
 
     // Rule: 12 menus, File to Help, in this order.
     const std::vector<std::string> expected_menus = {"File", "Edit", "View", "Nodes", "Train", "Data",
@@ -144,6 +174,8 @@ int main() {
         "edit.join_lines", "edit.find", "edit.replace", "edit.find_in_files", "edit.replace_in_files",
         "edit.toggle_line_comment", "edit.toggle_block_comment", "file.preferences",
         "view.panel", "view.save_layout", "view.reset_layout", "view.theme", "view.theme_editor",
+        "view.studio_tabbed", "view.studio_split", "view.sidebar", "view.sidebar_left", "view.sidebar_right",
+        "view.sidebar_auto",
         "view.studio_minimap", "view.script_minimap", "tools.idle_log", "tools.verbose_python", "view.fullscreen",
         "tools.profiler", "tools.monitor_system", "tools.monitor_memory", "tools.monitor_loaded_data", "tools.monitor_frames",
         "nodes.add_dense", "nodes.add_conv", "nodes.add_pooling", "nodes.add_dropout", "nodes.add_batchnorm",

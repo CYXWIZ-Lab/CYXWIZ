@@ -8,6 +8,7 @@
 // doing are in the canvas footer (RenderCanvasFooter).
 #include "node_editor.h"
 
+#include "dock_style.h"
 #include "icons.h"
 #include "separate_windows.h"
 #include "training_flow_canvas.h"
@@ -468,7 +469,12 @@ void NodeEditor::ShowToolbar() {
         if (debug_callback_) w.debug = ui::StepButtonWidth(debug_full.c_str(), debug_chip.label.c_str()) + arrow_w;
     }
     w.gap = kGroupGap;
-    const float avail = ImGui::GetContentRegionAvail().x - 2.0f * ImGui::GetStyle().WindowPadding.x;
+    // Keep one toolbar and one metrics snapshot. Only its host changes.
+    // Floating and detached graphs keep their controls inside their own window.
+    const float bar_height = ImGui::GetFrameHeight() + 12.0f;
+    const bool across = DockStyle::BeginStudioToolbarHost(bar_height, t.bg_bar);
+    const ImVec2 padding(8.0f, 6.0f);
+    const float avail = ImGui::GetContentRegionAvail().x - 2.0f * padding.x;
     const int level = st::FoldLevel(w, avail);
     if (level != toolbar_fold_level_) {
         toolbar_fold_level_ = level;
@@ -481,8 +487,8 @@ void NodeEditor::ShowToolbar() {
     // ---- The bar: one row on the toolbar surface.
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_bar);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 6.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
-    ImGui::BeginChild("##studio_nav", ImVec2(0, ImGui::GetFrameHeight() + 12.0f), ImGuiChildFlags_AlwaysUseWindowPadding,
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, padding);
+    ImGui::BeginChild("##studio_nav", ImVec2(0, bar_height), ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
     ImGui::PopStyleVar(2);
     ImGui::PopStyleColor();
@@ -837,6 +843,7 @@ void NodeEditor::ShowToolbar() {
         if (train.enabled && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", train.tooltip.c_str());
     }
     ImGui::EndChild();
+    if (across) DockStyle::EndStudioToolbarHost();
 
     // What Generate or Save as .py wrote, until the next one or Hide.
     if (!code_result_.empty()) {
