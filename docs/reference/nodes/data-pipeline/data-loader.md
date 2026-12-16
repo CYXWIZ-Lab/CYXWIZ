@@ -112,6 +112,15 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
+- `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
+- `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
+- `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
+- `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
 - `examples/cyxgraph/timeseries/airline_passengers_dense_v3.cyxgraph`: Airline Passengers — Dense v3 (Log + Diff + Features + Multivariate Window)
 - `examples/cyxgraph/NER/ner_bilstm_sequence_tagger.cyxgraph`: text_ner_sequence_tagger
 - `examples/cyxgraph/task50_gpt_generation_controls/causal_lm_decoder_generation_experiment.cyxgraph`: causal_language_generation

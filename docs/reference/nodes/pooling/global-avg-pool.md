@@ -82,3 +82,13 @@ MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense
 - Place it after the last convolution block, before Dense.
 - Whole clip audio: MFCC -> Normalize -> Global Avg Pool (Mean + std) -> Dense.
 - Far fewer Dense weights than Flatten: C inputs instead of H x W x C.
+
+## Examples
+
+Committed graphs in the Engine repository that use this node:
+
+- `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
+- `examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph`: Audio: Conv1D CNN on mel (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)

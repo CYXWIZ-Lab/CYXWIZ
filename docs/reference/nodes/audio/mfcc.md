@@ -90,3 +90,6 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
+- `examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph`: Audio: Dense on MFCC statistics (whole clips)
+- `examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph`: Audio: TDNN on MFCC (whole clips)
+- `examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph`: Audio: MFCC with deltas and delta-deltas (39 values a frame)

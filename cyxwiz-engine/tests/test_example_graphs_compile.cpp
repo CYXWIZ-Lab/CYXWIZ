@@ -8,6 +8,7 @@
 
 #include "oracle/training_oracle_test.h"
 
+#include "../src/core/audio_clip_mode.h"
 #include "../src/core/audio_manifest.h"
 #include "../src/core/code_export.h"
 #include "../src/core/data_registry.h"
@@ -184,11 +185,13 @@ void CheckLossAgainstLastActivation(const fs::path& repo) {
     std::cout << with_loss << " committed graphs with a loss checked against their last activation\n";
 }
 
-// The whole-clip audio examples as saved (Dense on MFCC statistics, TOFIX251
-// 251.10a; the Conv1D ones, 251.10b), on the spoken digits sample in the repo: they compile against the loaded recordings (whole
-// clips, so the shapes are the longest clip's) and train one epoch on the
-// test device to a finite loss.
-void TrainConv1DAudioExamples(const fs::path& repo) {
+// The audio examples that name the spoken digits sample in the repo, as
+// saved: the starter (one-second Head clips, a Dense network on the mel
+// spectrogram), Dense on MFCC statistics (TOFIX251 251.10a), the Conv1D ones
+// (251.10b) and the raw waveform (251.10d), each with its own clip length
+// (Whole clip: the shapes are the longest clip's). They compile against the
+// loaded recordings and train one epoch on the test device to a finite loss.
+void TrainAudioExamples(const fs::path& repo) {
     auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
     hooks.is_dataset_registered = [](const std::string& name) {
         return cyxwiz::DataRegistry::Instance().IsAudioDataset(name);
@@ -196,7 +199,8 @@ void TrainConv1DAudioExamples(const fs::path& repo) {
     cyxwiz::SetGraphCompilerDatasetHooks(hooks);
     const fs::path work = fs::temp_directory_path() /
                           ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    for (const char* example : {"audio/test_07_mfcc_statistics_pooling.cyxgraph", "audio/test_08_mel_conv1d_cnn.cyxgraph",
+    for (const char* example : {"speech_command_classifier.cyxgraph", "audio/test_07_mfcc_statistics_pooling.cyxgraph",
+                                "audio/test_08_mel_conv1d_cnn.cyxgraph",
                                 "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph",
                                 "audio/test_11_raw_waveform_m5.cyxgraph"}) {
         std::vector<gui::MLNode> nodes;
@@ -210,7 +214,13 @@ void TrainConv1DAudioExamples(const fs::path& repo) {
             if (node.type != gui::NodeType::DataInput) continue;
             entry.folder_path = repo / node.parameters.at("folder_path");
             entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
-            entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+            // The node's clip length, as the Data Input dialog loads it
+            // (Head and 5 s when the graph does not say).
+            const auto mode = node.parameters.find("audio_clip_mode");
+            Check(cyxwiz::ReadAudioClipMode(mode == node.parameters.end() ? "head" : mode->second, entry.clip_mode),
+                  std::string(example) + ": its clip length is one the Engine reads");
+            const auto seconds = node.parameters.find("max_duration");
+            entry.max_duration = seconds == node.parameters.end() ? 5.0f : std::stof(seconds->second);
             node.parameters["dataset_name"] = "example_spoken_digits";
             node.parameters["data_loaded"] = "true";
             node.parameters["configured"] = "true";
@@ -380,7 +390,7 @@ int main() {
         Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
     }
     CheckLossAgainstLastActivation(repo);
-    TrainConv1DAudioExamples(repo);
+    TrainAudioExamples(repo);
     if (failures > 0) return 1;
     std::cout << "example graphs compile\n";
     return 0;

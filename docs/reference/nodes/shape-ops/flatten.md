@@ -82,3 +82,7 @@ Committed graphs in the Engine repository that use this node:
 - `examples/cyxgraph/audio/test_03_mfcc.cyxgraph`: Audio features: MFCC
 - `examples/cyxgraph/audio/test_04_spectrogram.cyxgraph`: Audio features: Spectrogram
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph`: Audio features: Mel Spectrogram
+- `examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph`: Audio features: fine Mel Spectrogram
+- `examples/cyxgraph/drone_sound_detector.cyxgraph`: Drone Sound Detector
+- `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier

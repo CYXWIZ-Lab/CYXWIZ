@@ -61,7 +61,70 @@
       "id": "audio_speech_command_classifier",
       "path": "examples/cyxgraph/speech_command_classifier.cyxgraph",
       "workflow_lane": "audio",
-      "objective": "Train a classifier for labeled speech-command audio.",
+      "objective": "Train a classifier of spoken digits from mel spectrogram features of one-second clips.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_mel_spectrogram_features",
+      "path": "examples/cyxgraph/audio/test_02_mel_spectrogram.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train from waveform inputs transformed into mel spectrogram features.",
+      "validation_level": "authored_graph_only"
+    },
+    {
+      "id": "audio_high_resolution_mel",
+      "path": "examples/cyxgraph/audio/test_06_high_resolution_mel.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train from a mel spectrogram with 128 bands, a 1024-sample FFT and a 512-sample hop.",
+      "validation_level": "authored_graph_only"
+    },
+    {
+      "id": "audio_mfcc_statistics_pooling",
+      "path": "examples/cyxgraph/audio/test_07_mfcc_statistics_pooling.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a dense classifier on the mean and standard deviation of each MFCC over each whole clip's own frames.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_mel_conv1d_cnn",
+      "path": "examples/cyxgraph/audio/test_08_mel_conv1d_cnn.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a Conv1D network over the frames of whole-clip mel spectrograms.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_mfcc_tdnn",
+      "path": "examples/cyxgraph/audio/test_09_mfcc_tdnn.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train a TDNN of dilated Conv1D layers on whole-clip MFCCs.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_mfcc_deltas",
+      "path": "examples/cyxgraph/audio/test_10_mfcc_deltas.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train on MFCCs with their deltas and delta-deltas, pooled over each clip.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_raw_waveform_m5",
+      "path": "examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Train an M5-style Conv1D network on the raw waveform of whole clips, with Batch Norm in the section.",
+      "validation_level": "automated_contract"
+    },
+    {
+      "id": "audio_drone_sound_detector",
+      "path": "examples/cyxgraph/drone_sound_detector.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Detect drone sound in one-second clips, with Train, Validation and Test sets split by recording.",
+      "validation_level": "authored_graph_only"
+    },
+    {
+      "id": "audio_call_center_sentiment",
+      "path": "examples/cyxgraph/call_center_sentiment.cyxgraph",
+      "workflow_lane": "audio",
+      "objective": "Classify a speaker's tone as positive, neutral or negative from mel spectrogram features.",
       "validation_level": "authored_graph_only"
     },
     {
