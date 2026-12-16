@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 414 | 274 |
+| Engine tests | 416 | 276 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 9 modules | see below |
@@ -342,6 +342,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_training_progress_estimate` | Training progress fraction and remaining-time estimate (dashboard + Tasks). | no |
 | `test_training_report_window` | The Training Dashboard's batch points are the mean since the previous point: ReportWindow turns an epoch's running sums into them. | yes |
 | `test_training_scheduler_lifecycle` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
+| `test_training_trace_writer` | The training trace's file writer. | yes |
 | `test_trial_runner` | A search trial trains from Train's recipe. | no |
 
 ### Data: tables, files, images and media
@@ -542,6 +543,7 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
+| `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
 | `test_engine_instance` | Each running Engine gets its own log. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |

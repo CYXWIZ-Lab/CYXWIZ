@@ -114,8 +114,9 @@ limits of a feature are described on the feature's page.
 
 - **Affects:** the NVIDIA provider (CUDA) and the OpenCL provider, for the
   networks they run as one fused step: reinforcement learning networks made
-  of Dense layers and activations, and recurrent layers with ReLU. Layers
-  that run on ArrayFire keep NaN on every device.
+  of Dense layers and activations, recurrent layers with ReLU, and (NVIDIA
+  provider) the chains of Dense layers a model trains as one fused call.
+  Layers that run on ArrayFire keep NaN on every device.
 - **What happens:** a NaN that reaches ReLU in such a network comes out as
   0, where PyTorch and the ArrayFire route give NaN. At a NaN input the
   gradients of ReLU, ELU and SELU there also differ from PyTorch's.
