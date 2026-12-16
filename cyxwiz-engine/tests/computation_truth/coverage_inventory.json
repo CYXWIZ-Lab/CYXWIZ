@@ -2,7 +2,7 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 71,
+  "covered": 72,
   "gap": 27,
   "partial": 70
  },
@@ -1357,7 +1357,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1365,7 +1365,11 @@
      "cases": [
       "cases/regression_loss_matrix_f32/huber_delta_half_none",
       "cases/regression_loss_matrix_f32/huber_delta_one_mean",
-      "cases/regression_loss_matrix_f32/huber_delta_two_sum"
+      "cases/regression_loss_matrix_f32/huber_delta_two_sum",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_none_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f1_all_full"
      ]
     }
    ],
@@ -1472,7 +1476,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1480,7 +1484,10 @@
      "cases": [
       "cases/regression_loss_matrix_f32/l1_none",
       "cases/regression_loss_matrix_f32/l1_mean",
-      "cases/regression_loss_matrix_f32/l1_sum"
+      "cases/regression_loss_matrix_f32/l1_sum",
+      "cases/masked_regression_loss_matrix_f32/l1_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_sum_f1",
+      "cases/masked_regression_loss_matrix_f32/l1_none_f1"
      ]
     }
    ],
@@ -1762,7 +1769,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them; masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1770,7 +1777,12 @@
      "cases": [
       "cases/regression_loss_matrix_f32/mse_none",
       "cases/regression_loss_matrix_f32/mse_mean",
-      "cases/regression_loss_matrix_f32/mse_sum"
+      "cases/regression_loss_matrix_f32/mse_sum",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/mse_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3_all_full"
      ]
     },
     {
@@ -2429,6 +2441,37 @@
    "gap": ""
   },
   {
+   "component": "RegressionLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
+   "status": "covered",
+   "checks": "the four regression losses masked by a padded target's lengths vs PyTorch's masked mean (l(p, t, 'none') * m).sum() / (m.sum() * F): forward, gradient and the real-element count, mean/sum/none, F 1 and 3, beta 0 and 0.5, delta 1 and 2; other pad values change nothing, pad gradient exactly 0; every row full equals the unmasked loss; lengths kept until the next call, null clears them; no real element gives 0 and a count of 0; the refusals by name; no host read; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_tfidf_loss",
+     "fixture": "training_core_pytorch.json",
+     "cases": [
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/mse_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_sum_f1",
+      "cases/masked_regression_loss_matrix_f32/l1_none_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_zero_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3_all_full",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f1_all_full"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "ReshapeModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
@@ -2724,7 +2767,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -2732,7 +2775,10 @@
      "cases": [
       "cases/regression_loss_matrix_f32/smooth_l1_beta_zero_none",
       "cases/regression_loss_matrix_f32/smooth_l1_beta_half_mean",
-      "cases/regression_loss_matrix_f32/smooth_l1_beta_two_sum"
+      "cases/regression_loss_matrix_f32/smooth_l1_beta_two_sum",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_zero_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_sum_f3"
      ]
     }
    ],
