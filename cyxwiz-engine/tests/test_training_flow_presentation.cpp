@@ -230,6 +230,11 @@ void TestTags() {
     run.mean_absolute_error = 0.125f;
     Check(cyxwiz::training_flow::Present(regression, run).readout == "mean absolute error 0.125",
           "the regression figure as the Dashboard writes it");
+
+    auto extension_config = config;
+    extension_config.loss_extension_type_id = "test.loss";
+    const FlowGraph extension = Build(MnistNodes(), links, &extension_config);
+    Check(extension.readout == Readout::None && extension.readout_node < 0, "an extension loss has no readout");
 }
 
 void TestFrozen() {

@@ -186,7 +186,7 @@ af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& po
 // places. Otherwise, and on ArrayFire's CPU backend, every batch is copied
 // from the mapped file, as the image set does: on the CPU that copy was 3 to
 // 9 times faster than the gather from a resident copy, with half the peak
-// memory (drone set, 11704 clips). Uploaded in parts straight from the
+// memory (a set of about 12,000 clips). Uploaded in parts straight from the
 // mapped file, so the host never holds a second copy.
 void PreparedAudioReader::KeepSetOnDevice() {
     resident_tried_ = true;

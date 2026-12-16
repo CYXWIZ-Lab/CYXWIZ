@@ -2729,6 +2729,7 @@ void NodeEditor::RenderNodes() {
                 }
             }
 
+            float below_node = node_pos.y + node_dims.y;  // where the status dot starts
             // The node the run works in now: its stage under the node (the
             // canvas shows the rest of the run on the wires).
             if (is_training_ && node.id == active_trace_node_id) {
@@ -2783,13 +2784,14 @@ void NodeEditor::RenderNodes() {
                     badge_bottom = bar_max.y;
                 }
                 training_flow_->ReserveBelow(node.id, badge_bottom);
+                below_node = badge_bottom;
             }
 
-            // Position: centered below node
+            // Position: centered below node, and below its training badge
             float indicator_radius = 5.0f * zoom_;
             ImVec2 indicator_pos = ImVec2(
                 node_pos.x + node_dims.x / 2.0f,
-                node_pos.y + node_dims.y + indicator_radius + 4.0f * zoom_
+                below_node + indicator_radius + 4.0f * zoom_
             );
 
             // Determine color and style based on execution state

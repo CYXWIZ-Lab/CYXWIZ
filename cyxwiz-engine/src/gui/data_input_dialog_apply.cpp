@@ -64,7 +64,10 @@ void DataInputDialog::ApplyToNode() {
     // file put back after a failed Apply).
     if (file_path_[0] != '\0') {
         std::error_code ec;
-        const auto size = fs::file_size(cyxwiz::PathFromText(file_path_), ec);
+        const auto size = fs::file_size(
+            cyxwiz::PathFromText(cyxwiz::ResolveProjectDataPath(
+                file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot())),
+            ec);
         if (!ec) file_size_ = size;
         paired_head_for_ = kFactsNotWorkedOut;
     }
@@ -406,7 +409,7 @@ void DataInputDialog::ApplyToNode() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Reading ") +
-            fs::path(text_source_path).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(text_source_path).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -556,7 +559,7 @@ void DataInputDialog::ApplyToNode() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Loading ") +
-            fs::path(file_path_).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(file_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -652,7 +655,7 @@ void DataInputDialog::ApplyToNode() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string(paired_speech_ ? "Checking " : "Scanning ") +
-            fs::path(paired_speech_ ? file_path_ : folder_path_).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(paired_speech_ ? file_path_ : folder_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -729,7 +732,7 @@ void DataInputDialog::ApplyToNode() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Scanning ") +
-            fs::path(folder_path_).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(folder_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 

@@ -313,6 +313,8 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         : config.layers.back().type;
     // The run's loss over its batches, weighed as a training pass weighs them.
     MetricAccumulator::Totals run_totals;
+    // The loss node's Weight, as a training run reports and steps it.
+    const float loss_node_weight = RunLosses(config).front().weight;
 
     // Each batch is one training step (TOFIX242 2.3e, training_pass.h): the
     // forward, loss, backward and optimizer step a training run takes on a
@@ -378,7 +380,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         batch_metrics.Read("SmokeRun::ReadBatchLoss", "SmokeRun::ReadBatchAccuracy");
         const float loss_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - loss_start).count();
-        const float batch_loss = batch_metrics.Loss(loss.GetReduction());
+        const float batch_loss = loss_node_weight * batch_metrics.Loss(loss.GetReduction());
         const bool loss_ok = batch_metrics.totals.finite && std::isfinite(batch_loss);
         if (!loss_ok) {
             result.issues.push_back({
@@ -437,7 +439,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         }
 
         const auto backward_start = std::chrono::steady_clock::now();
-        BackwardStep(model, loss, predictions, step);
+        BackwardStep(model, loss, predictions, step, loss_node_weight);
         const float backward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - backward_start).count();
 
@@ -504,7 +506,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         result.traces.push_back(std::move(grad_record));
     }
 
-    result.average_loss = static_cast<float>(run_totals.Loss(loss.GetReduction()));
+    result.average_loss = loss_node_weight * static_cast<float>(run_totals.Loss(loss.GetReduction()));
 
     const bool has_error = std::any_of(
         result.issues.begin(), result.issues.end(),

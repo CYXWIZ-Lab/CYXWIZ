@@ -230,7 +230,9 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
         graph.readout_node = losses.front();
         const auto compiled = in.config ? RunLosses(*in.config) : std::vector<CompiledLoss>{};
         if (compiled.size() == 1 && shown(compiled.front().node_id) == losses.front()) {
-            graph.readout = compiled.front().continuous ? Readout::MeanAbsoluteError : Readout::Accuracy;
+            graph.readout = !compiled.front().extension_type_id.empty() ? Readout::None
+                            : compiled.front().continuous               ? Readout::MeanAbsoluteError
+                                                                        : Readout::Accuracy;
         } else {
             const NodeType type = roles[losses.front()].type;
             graph.readout = IsRegressionTrainingLoss(type) ? Readout::MeanAbsoluteError

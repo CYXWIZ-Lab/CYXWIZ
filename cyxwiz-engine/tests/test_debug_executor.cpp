@@ -2515,6 +2515,18 @@ void TestDebugExecutorInputSample() {
     ExpectTrue(res.success && res.input_description == "row 3 of rows, validation",
                "the given sample runs and is named: " + res.input_description);
     ExpectTrue(res.loss_value != plain.loss_value, "the given sample, not the synthetic one, reached the loss");
+
+    // The loss node's Weight is in the loss shown, as in a training run's.
+    auto weighted_cfg = MakeTabularConfig();
+    weighted_cfg.loss_params["loss_weight"] = "2";
+    for (auto& loss : weighted_cfg.losses) loss.weight = 2.0f;
+    cyxwiz::SeedCurrentArrayFireRandomEngine(11);
+    const auto one = DebugExecutor(cfg).Run();
+    cyxwiz::SeedCurrentArrayFireRandomEngine(11);
+    const auto twice = DebugExecutor(weighted_cfg).Run();
+    ExpectTrue(one.success && twice.success && std::abs(twice.loss_value - 2.0f * one.loss_value) < 1e-4f,
+               "a Weight of 2 doubles the loss shown: " + std::to_string(one.loss_value) + " and " +
+                   std::to_string(twice.loss_value));
 }
 
 // TOFIX178 6.0a: Local Debug runs a branched graph the way training does (its

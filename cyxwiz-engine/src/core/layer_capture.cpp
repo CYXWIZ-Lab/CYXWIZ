@@ -125,7 +125,8 @@ std::shared_ptr<LayerCapture> CaptureStep(IExecutableModel& model, Loss& loss, c
     model.SetLayerForwardObserver(nullptr);
     if (options.gradients) {
         loss.Forward(prediction, labels);  // a loss may keep what its backward reads
-        model.Backward(loss.Backward(prediction, labels));
+        const Tensor gradient = loss.Backward(prediction, labels);
+        model.Backward(options.loss_weight == 1.0f ? gradient : gradient * options.loss_weight);
     }
     capture->RecordModuleTensors(model);
     return capture;

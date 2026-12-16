@@ -909,6 +909,19 @@ void TestResumePlan(const fs::path& work) {
         refused(changed, 3, "the loss's class_weight is 'balanced'; the checkpoint's run trained with not set",
                 "a changed loss setting");
     }
+    {
+        auto changed = config;
+        changed.loss_params["loss_weight"] = "0.5";
+        refused(changed, 3, "the loss has weight 0.5; the checkpoint's run trained with 1", "a changed loss weight");
+    }
+    // The weight left out and "1" are the same weight.
+    {
+        auto same = config;
+        same.loss_params["loss_weight"] = "1";
+        const auto m = train(same, 3, {}, checkpoint);
+        Check(m.terminal_status == "completed" && m.resume_exact,
+              "a loss weight of 1 continues a run that set none (" + m.terminal_status + ": " + m.terminal_reason + ")");
+    }
     // More epochs at a constant learning rate: it continues, with a note.
     {
         const auto m = train(config, 3, {}, checkpoint);

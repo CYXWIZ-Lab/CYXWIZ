@@ -1072,11 +1072,17 @@ void TrainingExecutor::Train(
                 "class_weight=balanced cannot be computed: this run reads no class labels from its data, so its "
                 "Train part has no class counts. Set the loss's class weight to none, or give manual weights.");
         loss_ = BuildLossFromConfig(config_, label_policy_.get());
+    } catch (const std::exception& e) {
+        spdlog::error("TrainingExecutor: {}", e.what());
+        fail_run(std::string("class_weight_failed: ") + e.what());
+        return;
+    }
+    try {
         // Every loss of the graph, the first being loss_ (TOFIX251 251.15).
         objective_ = std::make_unique<RunObjective>(config_, *loss_, label_policy_.get());
     } catch (const std::exception& e) {
         spdlog::error("TrainingExecutor: {}", e.what());
-        fail_run(std::string("class_weight_failed: ") + e.what());
+        fail_run(std::string("loss_setup_failed: ") + e.what());
         return;
     }
 
@@ -2677,6 +2683,10 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         LayerCaptureOptions options = schedule.options;
         options.images_batch_first = !spatial;  // TOFIX207
         options.input_channels = config_.image_channels;
+        options.loss_weight = objective_->At(0).weight;
+        // One backward here is one loss's: with several the step's gradients
+        // are not these, so none are kept.
+        if (objective_->Count() > 1) options.gradients = false;
         auto capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,
                      capture->Layers().size(), capture->BytesHeld() / 1048576.0,

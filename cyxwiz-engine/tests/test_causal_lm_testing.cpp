@@ -211,6 +211,12 @@ int main(int argc, char** argv) {
         cyxwiz::TestExecutor summed(sum_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
         summed.SetModel(model); summed.Test(1);
         Check(std::abs(summed.GetMetrics().test_loss-(-std::log(.6)-2*std::log(.2)))<1e-5,"sum loss");
+        // The loss node's Weight, as the training run's own figures take it.
+        auto weighted_config=config;
+        weighted_config.loss_params["loss_weight"]="2";
+        cyxwiz::TestExecutor weighted(weighted_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+        weighted.SetModel(model); weighted.Test(2);
+        Check(std::abs(weighted.GetMetrics().test_loss-2*(-std::log(.6)-2*std::log(.2))/3)<2e-5,"weighted mean loss");
         // A non-finite test loss from finite outputs is reported (with a
         // warning in the log), not a failed run, as Run Test does for rows
         // (owner 2026-12-03): logits at the float limit, "y" at the other

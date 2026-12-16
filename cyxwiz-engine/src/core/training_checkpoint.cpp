@@ -1274,6 +1274,13 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
         std::set<std::string> names;
         for (const auto& [name, value] : plan.loss_parameters) names.insert(name);
         for (const auto& [name, value] : was.loss_parameters) names.insert(name);
+        // The Weight as a number: unset and "1" are the same weight.
+        names.erase(kLossWeightParameter);
+        const float now_weight = LossWeightOf(plan.loss_parameters).value_or(1.0f);
+        const float was_weight = LossWeightOf(was.loss_parameters).value_or(1.0f);
+        if (now_weight != was_weight)
+            refuse("the loss has weight " + Shown(now_weight) + "; the checkpoint's run trained with " +
+                   Shown(was_weight));
         for (const auto& name : names) {
             const auto now_it = plan.loss_parameters.find(name);
             const auto was_it = was.loss_parameters.find(name);
