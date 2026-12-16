@@ -25,6 +25,10 @@ struct SequenceSample {
     // Causal LM only, optional: one entry per target (word_ids.size() - 1);
     // 0 excludes that target from the loss (prompt tokens in supervised windows).
     std::vector<uint8_t> target_mask{};
+    // Preference pairs only: the rejected half of this row (the same prompt,
+    // the other answer) with its own mask; empty for every other sample.
+    std::vector<int64_t> rejected_word_ids{};
+    std::vector<uint8_t> rejected_target_mask{};
     // The row of the table this sequence was read from (Batch::row_ids);
     // -1: none given, the batch names the sample's place in the batcher's list.
     int64_t row = -1;
@@ -80,7 +84,7 @@ public:
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
         sequence_length_ = ResolveSequenceLength();
         const size_t empty = static_cast<size_t>(std::count_if(
-            samples_.begin(), samples_.end(), [&](const SequenceSample& sample) { return RealTokens(sample) == 0; }));
+            samples_.begin(), samples_.end(), [&](const SequenceSample& sample) { return RealTokens(sample.word_ids) == 0; }));
         if (empty > 0 && sequence_length_ > 0)
             spdlog::warn("SequenceBatcher: {} of {} sequences hold no tokens: each reads as one token (its first pad)",
                          empty, samples_.size());
@@ -116,15 +120,29 @@ public:
 
         bool has_pos = false;
         bool has_tags = false;
+        size_t paired_rows = 0;
+        std::vector<int64_t> rejected_word_data, rejected_target_data;
+        std::vector<int32_t> rejected_lengths;
         std::vector<int64_t> row_ids(actual_size);
         std::vector<int32_t> lengths(actual_size);
         for (size_t row = 0; row < actual_size; ++row) {
             const size_t index = active_indices[current_index_ + row];
             const auto& sample = samples_[index];
             row_ids[row] = sample.row >= 0 ? sample.row : static_cast<int64_t>(index);
-            lengths[row] = ClampedTokenLength(RealTokens(sample), sequence_length_);
+            lengths[row] = ClampedTokenLength(RealTokens(sample.word_ids), sequence_length_);
             if (config_.create_causal_lm_targets) {
                 CopyCausalLmSequence(sample.word_ids, sample.target_mask, word_data, target_data, row);
+                if (!sample.rejected_word_ids.empty()) {
+                    if (paired_rows == 0) {
+                        rejected_word_data.assign(actual_size * sequence_length_, config_.word_pad_id);
+                        rejected_target_data.assign(actual_size * sequence_length_, config_.target_ignore_index);
+                        rejected_lengths.assign(actual_size, 1);
+                    }
+                    ++paired_rows;
+                    CopyCausalLmSequence(sample.rejected_word_ids, sample.rejected_target_mask,
+                                         rejected_word_data, rejected_target_data, row);
+                    rejected_lengths[row] = ClampedTokenLength(RealTokens(sample.rejected_word_ids), sequence_length_);
+                }
             } else {
                 CopySequence(sample.word_ids, word_data, row);
             }
@@ -158,6 +176,16 @@ public:
             batch.labels = HostBatchTensor("SequenceBatcher", "tag ids", shape, tag_data.data(), DataType::Int64);
         }
         batch.lengths = HostBatchTensor("SequenceBatcher", "lengths", {actual_size}, lengths.data(), DataType::Int32);
+        if (paired_rows > 0) {
+            if (paired_rows != actual_size)
+                throw std::runtime_error("SequenceBatcher: a batch mixes preference pairs with unpaired windows");
+            batch.paired_data = HostBatchTensor("SequenceBatcher", "rejected word ids", shape,
+                                                rejected_word_data.data(), DataType::Int64);
+            batch.paired_labels = HostBatchTensor("SequenceBatcher", "rejected target ids", shape,
+                                                  rejected_target_data.data(), DataType::Int64);
+            batch.paired_lengths = HostBatchTensor("SequenceBatcher", "rejected lengths", {actual_size},
+                                                   rejected_lengths.data(), DataType::Int32);
+        }
         batch.size = actual_size;
         batch.row_ids = std::move(row_ids);
         // Last when nothing is left, or only a remainder drop_last leaves out
@@ -256,7 +284,7 @@ private:
         }
         size_t max_length = 0;
         for (const auto& sample : samples_) {
-            max_length = std::max(max_length, sample.word_ids.size());
+            max_length = std::max({max_length, sample.word_ids.size(), sample.rejected_word_ids.size()});
         }
         return max_length;
     }
@@ -264,10 +292,10 @@ private:
     // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's
     // words, a causal LM window's tokens up to its last that is not the pad
     // id; at most the row's length.
-    size_t RealTokens(const SequenceSample& sample) const {
-        size_t tokens = std::min(sequence_length_, sample.word_ids.size());
+    size_t RealTokens(const std::vector<int64_t>& word_ids) const {
+        size_t tokens = std::min(sequence_length_, word_ids.size());
         if (config_.create_causal_lm_targets)
-            while (tokens > 0 && sample.word_ids[tokens - 1] == config_.word_pad_id) --tokens;
+            while (tokens > 0 && word_ids[tokens - 1] == config_.word_pad_id) --tokens;
         return tokens;
     }
 

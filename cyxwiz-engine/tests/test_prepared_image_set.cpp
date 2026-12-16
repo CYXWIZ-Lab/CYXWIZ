@@ -521,6 +521,36 @@ void CheckOpenCvSteps(const DataRegistry::ImageDatasetEntry& entry) {
           "listed with the OpenCV step in words");
 }
 
+void CheckProjectSwitch(const fs::path& root, const DataRegistry::ImageDatasetEntry& entry) {
+    const auto original = root / fs::path(u8"\u753b\u50cf");
+    const auto other = root / "other";
+    for (const auto& project : {original, other}) {
+        const auto stale = project / "cache/images/old.cyximg";
+        fs::create_directories(stale.parent_path());
+        std::ofstream(stale) << "old";
+        fs::last_write_time(stale, fs::file_time_type::clock::now() - std::chrono::hours(24 * 60));
+    }
+    SetProjectCacheRoot(original);
+    const PreparedImageSpec spec{12, 12, ResizeMode::Exact};
+    image::ImageOp grey;
+    grey.kind = image::ImageOpKind::Grayscale;
+    const std::vector<FixedImageStep> fixed{grey};
+    const auto decoded_path = PreparedImageSetPath(PreparedImageSetKey(entry, spec));
+    const auto derived_path = PreparedImageSetPath(PreparedImageSetKeyFor(entry, spec, fixed));
+    const auto prepared = PrepareImageSet(entry, spec, fixed, 1, [&](size_t, size_t) {
+        SetProjectCacheRoot(other);
+        return true;
+    });
+    Check(prepared.set && prepared.set->Path() == derived_path && fs::exists(decoded_path) &&
+              ProjectCacheDir("images") == other / "cache/images",
+          "a project switch keeps both sets in the original Unicode folder: " + prepared.error);
+    Check(!fs::exists(original / "cache/images/old.cyximg") && fs::exists(other / "cache/images/old.cyximg"),
+          "only the project that produced the image sets is pruned");
+    SetProjectCacheRoot(original);
+    Check(PrepareImageSet(entry, spec, fixed, 1).from_cache, "the derived set opens in the original project");
+    SetProjectCacheRoot(root / "project");
+}
+
 void CheckChangesAndStops(const fs::path& folder, const DataRegistry::ImageDatasetEntry& entry) {
     const PreparedImageSpec spec{8, 8, ResizeMode::Exact};
     const std::string before = PreparedImageSetKey(entry, spec);
@@ -749,6 +779,7 @@ int main() {
     CheckFixedTransforms(folders);
     CheckOpenCvSteps(folders);
     CheckChangesAndStops(folder, folders);
+    CheckProjectSwitch(root, readable);
 
     SetProjectCacheRoot("");
     fs::remove_all(root, ec);

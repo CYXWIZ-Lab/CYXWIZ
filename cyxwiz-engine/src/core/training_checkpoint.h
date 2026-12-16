@@ -281,6 +281,9 @@ public:
     // The weights alone (testing, warm start, generation): names, shapes and
     // types must match the model's exactly; on failure the model is unchanged.
     bool LoadModel(IExecutableModel& model, std::string& error) const;
+    // Warm start from the same checkpoint that supplied the fitted steps.
+    std::optional<CheckpointMetadata> WarmStart(IExecutableModel& model, const std::string& expected_tokenizer_sha256,
+                                                const TrainingConfiguration& run, std::string& error) const;
     // Everything a run continues from: the model, the optimizer, and the
     // checkpoint's state (runtime, scheduler, preparation, identity). Refused
     // for a checkpoint that cannot resume (Summary().resume_refusal).

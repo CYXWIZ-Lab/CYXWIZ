@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-16
 related:
   - status-bar.md
   - ../user-guide/scripting/python-console.md
@@ -104,20 +104,47 @@ example `category = "training" and level >= warn`.
 
 ## The list and the details
 
-The list shows **Time**, **Level**, **Category** and **Message**.
-**Source**, **Code**, **Run** and **Device** appear only when a shown row
-has a value for them; the status line says which are hidden. A message
-wraps to two lines in its column and ends with "..." when it goes on.
+The list shows **Time**, **Level**, **Category** and **Message**, one line
+per event. **Source** and **Code** appear when a shown row has a value for
+them (Source only for a logger other than the Engine's own). A cell with
+nothing to say stays blank.
+
+- **Time** is the local time in a fixed-width font; hover it for the UTC
+  time and the date.
+- **Message** is the first line of the event. Pairs written as `key=value`
+  (a training step's `seq_loss=60.4670`) show as a muted key and a
+  highlighted value. A message that goes on ends with "..."; select the
+  row to read all of it.
+- **Identical consecutive lines** fold into one row that ends with how
+  many there were; hover the count for the first and last time.
+- **A run's lines sit under a header.** A line logged from a task's
+  thread carries the task; when a training run starts, the lines its
+  thread logs carry the run and its device as well, and the list puts a
+  header above them: the run id, the executor, the device and
+  the start time. A line from another thread (a task notification) can sit
+  between the run's lines without repeating the header; a line from another
+  run opens that run's header. The header's run is the one in the **Run** and **Device** filters. Tick
+  **Show Run and Device columns** in **Actions** to see the two as columns
+  as well.
 
 Click a row for its details: beside the list when the Console is wide (the
 list keeps its height), under it otherwise. They show:
 
 - the whole message in a field you can select from;
 - a JSON ending formatted (tick **Show raw** for it as written);
-- every field (click a value to copy it);
+- the fields in four groups, **When** (local and UTC time, sequence),
+  **Where** (run, task, device, node, dataset, thread), **What** (level,
+  category, source, event, codes, phase, component and the event's own
+  details) and **Source** (the file, line and function of the logging
+  call); click a value to copy it;
 - **Copy message**, **Copy row** and **Copy as JSON**.
 
 Esc or **Close** closes them.
+
+The status line under the toolbar says what the list shows in one sentence,
+for example "Live · showing all 1,915 events kept". Hover the sentence for
+the counts: events retained against the capacity, evicted, dropped,
+rejected, suppressed and the high-water mark.
 
 ## The Actions menu
 
@@ -129,6 +156,8 @@ Esc or **Close** closes them.
 - **Clear view** hides the rows so far without deleting them; **Show
   retained** brings them back; **Reset filters** clears the search, the
   levels, the field and structured filters and the selection;
+- **Show Run and Device columns**, off by default: the run header and
+  the details carry them;
 - **Open log file** and **Show log file in folder** (`engine_log.txt`).
 
 ## Export the logs
@@ -164,24 +193,41 @@ example:
 - `show logs last 50`
 - `show logs where category=training and level>=warn`
 
-`help` lists every form. Each match is a row:
+`help` lists every form. Each command is a block:
 
-- the event number, the local time (hover it for the full UTC time), the
-  level and the category in fixed columns;
-- the message in its own column. **Wrap** (the default, top right) wraps a
-  long message inside that column; **One line** keeps each to one line, cut
-  with "...";
-- under it, the event's other fields on one faint line (a code, a run, a
-  backend, a device, its details), when it has any;
+- its first line shows the command, then at the right the outcome (a dot
+  and a word: **done**, **error**, **unknown command**, **running**,
+  **cancelled**), the number of rows, how long the command took and the
+  time it ran;
+- the matches come back as a table: the event number, the local time
+  (hover it for the full UTC time), the level, the category and the
+  message, plus a **Source**, **Code** or **Run** column when any row has
+  one. The newest 25 rows show; a line above the table says how many older
+  rows are folded, with **Show all here** and **Open in Logs**;
+- **Wrap** (the default, top right) wraps a long message inside its
+  column; **One line** keeps each to one line, cut with "..." (hover for
+  the whole message);
 - a message that ends in JSON (a generation sample, a provenance record)
   shows its text and a **Show JSON** link with the size and number of
   entries. The JSON opens formatted, arrays of numbers on one line, in a
   field you can select and copy from;
-- click a message to open it in a field you can select from; right-click
-  for **Copy message** and **Copy row**.
+- click a row to open its message under it, as in the Logs tab: the whole
+  message, wrapped, in a field as tall as it needs that you can select
+  from, with **Copy message**, **Copy row** and **Close** and the event's
+  other fields (a task, a node, a backend, a device, its details) under it.
+  Click the row again to close it. Right-click a message for **Copy
+  message** and **Copy row**.
 
 **Open in Logs** on the command's line shows the same events in the Logs
-session, with the command's filter in its structured filter.
+session, with the command's filter in its structured filter. When every
+row that names a run names the same one, **Open in Logs with this run**
+narrows that filter to the run.
+
+A command the Engine does not know says so in its own words: `No command
+"logs". Did you mean show logs last <n>? Type help show for the show
+commands.` The suggested form goes to the prompt when you click it; the
+help command runs when you click it. A wrong form of a known command shows
+its usage line instead.
 
 ## Recording Debug
 

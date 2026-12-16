@@ -164,11 +164,6 @@ private:
     bool section_advanced_open_ = false;
     bool section_inside_open_ = true;
     bool section_what_open_ = true;
-    // The per-bin statistics the model in use keeps for the Normalize shown
-    // (normalize_fitted_node_), read again each second.
-    std::optional<cyxwiz::FittedStep> normalize_fitted_;
-    int normalize_fitted_node_ = -1;
-    double normalize_fitted_at_ = -1.0;
     std::set<int> settings_details_open_;   // node ids with the rows' provenance shown
     std::set<int> fusion_details_open_;     // Concatenate ids with Details shown
     std::set<int> compiled_details_open_;   // node ids with AS COMPILED Details shown

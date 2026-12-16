@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - generation-previews.md
   - start-from-pretrained-weights.md
@@ -33,6 +33,13 @@ Data Input (JSON Lines) -> Preparation Recipe (SQL render + Check)
 Training graph: Data Input (windows) -> Data Loader (Start from, context)
     -> model -> CrossEntropy (ignore_index -100) -> AdamW
 ```
+
+One graph works too: a JSON Lines Data Input, a SQL Query node that renders
+the prompt and the answer, the Text Tokenizer, a Data Split and the Data
+Loader, all before the model. The table before the tokenizer makes the graph
+a text graph; the tokenizer decides what the model sees. The pair of graphs
+is still the better choice when the windows are slow to build or several
+training runs share them.
 
 ## Before you start
 

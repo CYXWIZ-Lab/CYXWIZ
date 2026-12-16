@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: evaluation
-last_reviewed: 2026-12-11
+last_reviewed: 2026-12-16
 related:
   - test-a-trained-model.md
   - ../../main-window/model-window.md
@@ -60,7 +60,12 @@ the baseline score with **Accuracy** is the accuracy Run Test reports.
    regression. Accuracy counts the class Run Test gives each row (with the
    model's kept threshold). Permutation also has **Repeats**, a typed number
    from 1 to 50 (10 by default; more repeats, less variance).
-4. Click **Compute importance**. It runs in the background.
+4. Click **Compute importance**. It runs in the background. Changing the
+   model, dataset, columns or settings discards the old ranking, even if
+   the calculation is still running. Compute again for the new selection.
+   **Weight-Based** reads the model's first layer and skips reading the
+   target values. **Export** becomes available after a successful
+   calculation for the current selection.
 5. Read the result: the method and the baseline score (the model's score
    with nothing shuffled), then a **Chart** tab (one bar per scored feature,
    largest on top, scaled 0 to 1) and a **Ranking** tab. Rows with a missing

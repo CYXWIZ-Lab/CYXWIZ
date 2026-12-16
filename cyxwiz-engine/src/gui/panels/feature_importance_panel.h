@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cyxwiz/feature_importance.h>
+#include "feature_importance_run.h"
 #include "../dataset_source.h"
 #include <imgui.h>
 #include <cstdint>
@@ -9,8 +9,6 @@
 #include <string>
 #include <vector>
 #include <atomic>
-#include <thread>
-#include <mutex>
 
 namespace cyxwiz {
 
@@ -34,7 +32,7 @@ struct ActiveModelInfo;
 class FeatureImportancePanel {
 public:
     FeatureImportancePanel();
-    ~FeatureImportancePanel();
+    ~FeatureImportancePanel() = default;
 
     void Render();
 
@@ -74,13 +72,22 @@ private:
     void RenderExportOptions();
 
     void RunImportanceAnalysis();
-    void PrepareData();
+    // The rows to measure: every model input per row (raw), the scored
+    // inputs' positions among them and their names, the targets.
+    struct Inputs {
+        std::vector<std::vector<double>> rows;
+        std::vector<size_t> scored;
+        std::vector<double> targets;
+        std::vector<std::string> names;       // the scored inputs
+        std::vector<std::string> all_inputs;  // every model input (Weight-Based reads them all)
+        size_t skipped_rows = 0;              // rows with a missing input or target
+    };
+    Inputs PrepareData(const ActiveModelInfo& info) const;
 
     bool visible_ = false;
 
     // Model: TrainingManager's active model, read each frame.
     std::function<void()> load_checkpoint_;
-    uint64_t result_serial_ = 0;  // the model the current result is for (ActiveModelInfo::serial)
 
     // The model's inputs, by name in training order; empty when not known.
     std::vector<std::string> model_inputs_;
@@ -103,24 +110,12 @@ private:
     int n_repeats_ = 10;
     int scoring_method_ = 0;  // 0=Accuracy, 1=MSE
 
-    // Prepared data: every model input per row (raw), the scored inputs'
-    // positions among them, the targets.
-    std::vector<std::vector<double>> inputs_data_;
-    std::vector<size_t> scored_;
-    std::vector<double> y_data_;
-    std::vector<std::string> feature_names_;
-    size_t skipped_rows_ = 0;  // rows with a missing input or target
+    size_t result_skipped_rows_ = 0;  // the current result's rows left out
 
-    // Results
-    FeatureImportanceResult result_;
-    bool has_result_ = false;
-
-    // Async computation
-    std::atomic<bool> is_computing_{false};
     std::atomic<int> progress_feature_{0};
     std::atomic<int> total_features_{0};
-    std::unique_ptr<std::thread> compute_thread_;
-    std::mutex result_mutex_;
+    // Destroy the async job before its progress counters.
+    FeatureImportanceRun run_;
 
     // Export
     char export_path_[256] = "";

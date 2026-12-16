@@ -175,6 +175,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/compute_path_evidence.cpp
     ${_cyxwiz_engine_src}/core/route_qualification_snapshot.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_store.cpp
+    ${_cyxwiz_engine_src}/core/runtime_log_run_context.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler.cpp
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp

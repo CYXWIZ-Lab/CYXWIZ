@@ -291,21 +291,6 @@ limits of a feature are described on the feature's page.
 - **What to do:** label with **Rectangle** or **Polygon**.
 - **Status:** open.
 
-## Model Serving
-
-### Model Serving cannot load a model
-
-- **Affects:** **Deploy > Model Serving**.
-- **What happens:** the window always shows **No model loaded** and
-  "(Load a model first)", and nothing in it or elsewhere gives it one, so
-  **Start Server** stays greyed out.
-- **What to do:** export the trained model with **File > Export Model**
-  ([Export a model](user-guide/deployment/export-a-model.md)) and serve
-  the package from a server node
-  ([HTTP API](server-and-cloud/server-node/http-api.md)). A model with
-  extension nodes cannot be served there yet.
-- **Status:** open.
-
 ## Query Console
 
 ### A path of any length follows only one link

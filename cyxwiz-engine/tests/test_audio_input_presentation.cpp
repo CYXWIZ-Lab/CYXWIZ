@@ -178,6 +178,16 @@ void TestNormalize() {
     statistics.frames = 5120;
     const auto step = cyxwiz::AudioBinStatisticsStep(statistics, "Normalize", 320);
     const std::string fitted = view::StatisticsState("per_bin", &step, 40);
+    cyxwiz::TrainingConfiguration trained;
+    trained.fitted_steps = {step};
+    Check(view::NormalizeState("per_bin", "Normalize", &trained, 40) == fitted, "uses this node's statistics");
+    Check(Has(view::NormalizeState("per_bin", "Renamed", &trained, 40), "Not fitted yet"),
+          "renaming a node drops the old fit immediately");
+    trained.fitted_steps = {cyxwiz::AudioBinStatisticsStep(statistics, "Normalize", 18)};
+    Check(Has(view::NormalizeState("per_bin", "Normalize", &trained, 40), "18 Train clips"),
+          "replacing the model refreshes a same-name fit");
+    Check(Has(view::NormalizeState("per_bin", "Normalize", nullptr, 40), "Not fitted yet"),
+          "clearing the model drops its fit");
     Check(Has(fitted, "Fitted on 320 Train clips over 5120 real frames: 40 means"), "per bin after: " + fitted);
     Check(Has(view::StatisticsState("per_clip", nullptr, 0), "Nothing is fitted or kept"), "per clip keeps nothing");
     Check(Has(view::StatisticsState("imagenet", nullptr, 0), "Not for audio features"), "image statistics say so");

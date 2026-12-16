@@ -37,6 +37,7 @@
 #include "run_execution_device.h"
 #include "normalize_from_training.h"
 #include "normalize_statistics.h"
+#include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
@@ -556,6 +557,9 @@ void TrainingExecutor::Train(
     // gets an id of its own: its run folder must not be another run's.
     const std::string training_run_id =
         started_run ? started_run->run_id : CrashRunRecorder::NewTrainingRunId();
+    // Every line this thread logs from here on carries the run (the Logs tab
+    // groups them under it); the device joins once it is bound below.
+    ScopedRuntimeLogRunContext log_run_context(training_run_id);
     auto& training_trace = TrainingTraceCollector::Instance();
     if (!training_trace.ContinueRun(training_run_id)) {
         training_trace.StartRun(training_run_id);
@@ -676,6 +680,7 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
+    log_run_context.SetDevice(execution_context);
     run_plan_ = TrainingRunPlan{};
     run_plan_.execution_device =
         execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
@@ -949,6 +954,10 @@ void TrainingExecutor::Train(
         }
     }
 
+    // Pin the verified v2 manifest through restore. A run folder may publish
+    // a newer best while we build the model. Archive reads still verify
+    // their bytes against the descriptors that supplied these fitted steps.
+    std::optional<CheckpointView> checkpoint;
     // The steps fitted on the Train rows (fitted_step.h; Normalize's per-bin
     // statistics of audio features, TOFIX251 251.7), before any batch: a
     // resumed or warm-started run takes its checkpoint's (the model's input),
@@ -961,7 +970,7 @@ void TrainingExecutor::Train(
     bool from_checkpoint = false;
     if (active_train_ibatcher) {
         try {
-            std::vector<FittedStep> given;
+            const std::vector<FittedStep> no_steps;
             // The checkpoint found as its loader finds it (a warm start may
             // name a run folder: its best checkpoint). One that cannot be
             // opened stops the run with the reason its loader would give,
@@ -979,19 +988,21 @@ void TrainingExecutor::Train(
             }
             if (!source.empty()) {
                 std::string open_error;
-                const auto checkpoint = OpenCheckpoint(source, open_error);
+                checkpoint = OpenCheckpoint(source, open_error);
                 if (!checkpoint) {
                     fail_run(failure + open_error);
                     return;
                 }
-                given = checkpoint->Preparation().fitted_steps;
+                // Legacy checkpoints have no fitted steps or immutable manifest.
+                if (checkpoint->Summary().format == 1) checkpoint.reset();
             }
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test
             // is (weights trained on other statistics).
             config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(
-                given, source.empty(), [this] { return stop_requested_.load(); });
-            source_steps = given;
+                checkpoint ? checkpoint->Preparation().fitted_steps : no_steps, source.empty(),
+                [this] { return stop_requested_.load(); });
+            if (checkpoint) source_steps = checkpoint->Preparation().fitted_steps;
             from_checkpoint = !source.empty();
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
@@ -1383,7 +1394,10 @@ void TrainingExecutor::Train(
         // Any executable model: a layer stack or a graph with branches.
         const std::filesystem::path source = std::filesystem::absolute(config_.initialize_from_checkpoint);
         std::string warm_error;
-        const auto loaded = LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        const auto loaded = checkpoint
+            ? checkpoint->WarmStart(*model_, tokenizer_sha256, config_, warm_error)
+            : LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        checkpoint.reset();
         if (!loaded) {
             fail_run("warm_start_failed: " + warm_error);
             return;
@@ -1449,7 +1463,7 @@ void TrainingExecutor::Train(
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
         std::string resume_error;
-        const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        if (!checkpoint) checkpoint = OpenCheckpoint(resume_from_, resume_error);
         // The plan first (TOFIX242 2.6f, D6-11), before anything is loaded:
         // a difference that changes the run's course refuses it by name.
         ResumePlanCheck plan_check;
@@ -1470,6 +1484,7 @@ void TrainingExecutor::Train(
             fail_run("resume_failed: " + resume_error);
             return;
         }
+        checkpoint.reset();
         for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
         const TrainingResumeRuntime& restored = resumed_state.runtime;
         // The run's best (TRN-06): the very checkpoint the first part saved,

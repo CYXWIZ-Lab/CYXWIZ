@@ -172,6 +172,6 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
 // Applies the cache rules to cache/audio (AudioCacheRules: the manifests by
 // themselves, the prepared sets among themselves keeping the most recently
 // used); an open set stays.
-void PruneAudioCache();
+void PruneAudioCache(const std::filesystem::path& folder);
 
 }  // namespace cyxwiz

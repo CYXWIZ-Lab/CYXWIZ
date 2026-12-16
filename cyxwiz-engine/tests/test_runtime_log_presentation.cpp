@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -140,7 +141,140 @@ void TestDetails() {
     Check(CountFieldFilters(true, false, true, false, false, true, false) == 3, "filter count");
 }
 
+void TestMessageValues() {
+    using namespace cyxwiz::logs;
+    const auto parts = SplitMessageValues(
+        "Epoch 1 [25/192] seq_loss=60.4670 token_acc=0.13% (139.4s, 0.2 batches/s) lr=0.000999 grad_norm=11.2");
+    size_t keys = 0, values = 0;
+    for (const auto& part : parts) {
+        keys += part.kind == MessageSegment::Kind::Key;
+        values += part.kind == MessageSegment::Kind::Value;
+    }
+    Check(keys == 4 && values == 4, "four key=value pairs found");
+    Check(parts.front().kind == MessageSegment::Kind::Text && parts.front().text == "Epoch 1 [25/192] ",
+          "leading text kept");
+    Check(parts[1].kind == MessageSegment::Kind::Key && parts[1].text == "seq_loss" &&
+              parts[2].kind == MessageSegment::Kind::Value && parts[2].text == "60.4670",
+          "first pair split at the equals sign");
+    const auto plain = SplitMessageValues("Opened graph in Node Editor: scout.cyxgraph");
+    Check(plain.size() == 1 && plain[0].kind == MessageSegment::Kind::Text, "a line without pairs is one text");
+    const auto url = SplitMessageValues("GET http://host/a?b=c d");
+    Check(url.size() == 1, "a pair inside a word is not split");
+    const auto comma = SplitMessageValues("done (loss=1.5, acc=2%)");
+    Check(comma.size() == 7 && comma[0].text == "done (" && comma[2].text == "1.5" && comma[3].text == ", " &&
+              comma[5].text == "2%" && comma[6].text == ")",
+          "trailing comma and bracket stay text");
+}
+
+void TestDisplayRows() {
+    using namespace cyxwiz::logs;
+    std::vector<cyxwiz::RuntimeLogEvent> events;
+    auto add = [&events](const char* message, const char* run) {
+        cyxwiz::RuntimeLogEvent e;
+        e.sequence = events.size() + 1;
+        e.category = "training";
+        e.message = message;
+        e.run_id = run;
+        events.push_back(e);
+    };
+    add("startup", "");
+    add("startup", "");
+    add("startup", "");
+    add("device bound", "train-1");
+    add("Epoch 1 [1/10]", "train-1");
+    add("Epoch 1 [1/10]", "train-1");
+    add("other thread", "");
+    add("Epoch 1 [2/10]", "train-1");
+    const auto rows = BuildDisplayRows(events);
+    Check(rows.size() == 6, "three startups fold, one header, five rows");
+    Check(rows[0].kind == DisplayRow::Kind::Event && rows[0].count == 3 && rows[0].first == 0 && rows[0].last == 2,
+          "identical consecutive lines fold with first and last");
+    Check(rows[1].kind == DisplayRow::Kind::RunHeader && rows[1].first == 3, "header where the run begins");
+    Check(rows[2].kind == DisplayRow::Kind::Event && rows[2].first == 3, "the bind row follows its header");
+    Check(rows[3].count == 2, "repeated step line folds");
+    Check(rows[4].first == 6 && rows[4].kind == DisplayRow::Kind::Event, "an unattributed line sits between");
+    Check(rows[5].kind == DisplayRow::Kind::Event && rows[5].first == 7, "the same run is not headed again");
+    add("other run", "train-2");
+    add("back", "train-1");
+    const auto two = BuildDisplayRows(events);
+    Check(two.size() == 10 && two[6].kind == DisplayRow::Kind::RunHeader && two[8].kind == DisplayRow::Kind::RunHeader,
+          "another run's line opens its own header, and the first run's return opens one again");
+
+    cyxwiz::RuntimeLogEvent bind;
+    bind.run_id = "train-1797422845217";
+    bind.source = "TrainingExecutor";
+    bind.backend = "arrayfire";
+    bind.device_id = 0;
+    bind.device_name = "Intel Iris Pro";
+    bind.timestamp_utc = std::chrono::system_clock::time_point(std::chrono::milliseconds(1790370828487LL));
+    const auto header = RunHeaderText(bind);
+    Check(header.rfind("Run train-1797422845217 \xC2\xB7 TrainingExecutor \xC2\xB7 arrayfire \xC2\xB7 0 \xC2\xB7 Intel Iris Pro \xC2\xB7 started ", 0) == 0,
+          "run header text");
+    Check(header.size() == std::string("Run train-1797422845217 · TrainingExecutor · arrayfire · 0 · Intel Iris Pro · started ").size() + 8,
+          "header ends with HH:MM:SS");
+    Check(RepeatText(12, bind.timestamp_utc, bind.timestamp_utc).rfind("repeated 12 times, ", 0) == 0, "repeat text");
+}
+
+void TestDetailGroups() {
+    using namespace cyxwiz::logs;
+    auto e = ExportFailure();
+    e.details = {{"source_file", "src/gui/panels/export_dialog.cpp"}, {"source_line", "457"},
+                 {"source_function", "ExportDialog::Run"}, {"format", "cyxmodel"}};
+    const auto groups = DetailGroups(e);
+    Check(groups.size() == 4, "When, Where (the thread), What and Source");
+    Check(groups[0].title == "When" && HasField(groups[0].fields, "Sequence", "#51,237"), "when group");
+    Check(groups[1].title == "Where" && groups[1].fields.size() == 1 && HasField(groups[1].fields, "Thread", "14820"),
+          "where group holds only the thread without a run");
+    Check(groups[2].title == "What" && HasField(groups[2].fields, "Code", "CW-S-0501") &&
+              HasField(groups[2].fields, "format", "cyxmodel"),
+          "what group holds the code and the event's own details");
+    Check(groups[3].title == "Source" && HasField(groups[3].fields, "File", "export_dialog.cpp:457") &&
+              HasField(groups[3].fields, "Function", "ExportDialog::Run"),
+          "source group joins file and line");
+    auto bare = e;
+    bare.thread_id.clear();
+    Check(DetailGroups(bare).size() == 3 && DetailGroups(bare)[1].title == "What", "an empty group is left out");
+    e.run_id = "train-1";
+    e.task_id = 36;
+    e.backend = "arrayfire";
+    e.device_id = 0;
+    e.device_name = "Intel Iris Pro";
+    const auto with_run = DetailGroups(e);
+    Check(with_run.size() == 4 && with_run[1].title == "Where" &&
+              HasField(with_run[1].fields, "Device", "arrayfire \xC2\xB7 0 \xC2\xB7 Intel Iris Pro") &&
+              HasField(with_run[1].fields, "Task", "36"),
+          "where group with run, task and device");
+}
+
+void TestStatusSentence() {
+    using namespace cyxwiz::logs;
+    StatusInput in;
+    in.stats.size = 1915;
+    in.shown = 1915;
+    in.matched = 1915;
+    Check(BuildStatusView(in).sentence == "showing all 1,915 events kept", "unfiltered, all shown");
+    in.matched = 1208;
+    in.shown = 1000;
+    in.truncated = true;
+    Check(BuildStatusView(in).sentence == "showing the newest 1,000 of 1,208 matching events", "filtered, limited");
+    Check(!BuildStatusView(in).tooltip.empty(), "counts move to the tooltip");
+}
+
 }  // namespace
+
+void TestShownSource() {
+    cyxwiz::RuntimeLogEvent e;
+    e.source = "cyxwiz";
+    Check(cyxwiz::logs::ShownSource(e).empty(), "the Engine's own logger says nothing");
+    e.source = "unknown";
+    Check(cyxwiz::logs::ShownSource(e).empty(), "the store's stand-in says nothing");
+    e.source = "training_manager";
+    Check(cyxwiz::logs::ShownSource(e) == "training_manager", "another logger shows");
+    e.run_id = "train-1";
+    Check(cyxwiz::logs::RunHeaderText(e).find("training_manager") != std::string::npos, "header names it");
+    e.source = "unknown";
+    Check(cyxwiz::logs::RunHeaderText(e).find("unknown") == std::string::npos, "header skips the stand-in");
+}
 
 int main() {
     TestFormatting();
@@ -148,6 +282,11 @@ int main() {
     TestMessages();
     TestStatus();
     TestDetails();
+    TestMessageValues();
+    TestDisplayRows();
+    TestDetailGroups();
+    TestStatusSentence();
+    TestShownSource();
     if (failures) {
         std::cerr << failures << " runtime log presentation check(s) failed\n";
         return EXIT_FAILURE;

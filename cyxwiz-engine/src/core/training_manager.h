@@ -60,6 +60,15 @@ struct ActiveModelInfo {
     std::optional<RoleTransform> trained_role_transform;
 };
 
+// One read under the manager lock. Metadata is always present, even with no model.
+// Replacing a model or editing its decision leaves earlier readers' metadata intact.
+struct ActiveModelSnapshot {
+    std::shared_ptr<IExecutableModel> model;
+    std::shared_ptr<const ActiveModelInfo> info;
+    std::shared_ptr<const Optimizer> optimizer;
+    std::shared_ptr<const TrainingMetrics> metrics;
+};
+
 struct CheckpointEvaluationLoadResult {
     bool success = false;
     std::string error_message;
@@ -220,14 +229,8 @@ public:
     // sharing its ownership; nullptr for a graph with branches.
     std::shared_ptr<SequentialModel> GetActiveSequentialModel() const;
 
-    ActiveModelInfo GetActiveModelInfo() const;
-    // The active model with its info, read under one lock: two separate reads
-    // can pair one model with another's info when a run ends between them.
-    struct ActiveModelSnapshot {
-        std::shared_ptr<IExecutableModel> model;
-        ActiveModelInfo info;
-    };
     ActiveModelSnapshot GetActiveModelSnapshot() const;
+    ActiveModelInfo GetActiveModelInfo() const;
     // The active model's preprocessing (the Normalize values it trained
     // with), without copying its whole configuration; nullopt with no model.
     std::optional<GraphPreprocessingConfig> GetActiveModelPreprocessing() const;
@@ -249,16 +252,6 @@ public:
     // and an export carry it. An empty decision forgets it. "" when kept,
     // else why not.
     std::string SetActiveModelDecision(const ModelDecision& decision);
-
-    /**
-     * Get the last optimizer (preserved after training completes)
-     */
-    Optimizer* GetLastOptimizer() { return last_optimizer_.get(); }
-
-    /**
-     * Get the final training metrics from the last completed training
-     */
-    const TrainingMetrics& GetLastMetrics() const { return last_metrics_; }
 
     /**
      * Check if there is a trained model available
@@ -356,10 +349,10 @@ private:
 
     // Preserved model after training (Test; Save / Export when sequential)
     std::shared_ptr<IExecutableModel> last_trained_model_;
-    std::unique_ptr<Optimizer> last_optimizer_;
-    TrainingMetrics last_metrics_;
+    std::shared_ptr<const Optimizer> last_optimizer_;
+    std::shared_ptr<const TrainingMetrics> last_metrics_ = std::make_shared<TrainingMetrics>();
     RangeTestOutcome last_range_test_;  // guarded by mutex_
-    ActiveModelInfo active_model_info_;
+    std::shared_ptr<const ActiveModelInfo> active_model_info_ = std::make_shared<ActiveModelInfo>();
     std::atomic<uint64_t> model_serial_{0};  // the last ActiveModelInfo::serial given
 };
 

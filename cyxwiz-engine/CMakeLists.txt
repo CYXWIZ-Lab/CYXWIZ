@@ -799,7 +799,6 @@ set(ENGINE_SOURCES
     src/core/hyperparam_search_presentation.cpp
     src/core/nas_presentation.cpp
     src/core/nas_evaluator.cpp
-    src/gui/panels/serving_panel.cpp
     src/serving/inference_server.cpp
     src/gui/panels/linear_algebra_panel.cpp
     src/gui/panels/optimization_panel.cpp
@@ -1088,7 +1087,6 @@ set(ENGINE_HEADERS
     src/core/hyperparam_search_presentation.h
     src/core/nas_presentation.h
     src/core/nas_evaluator.h
-    src/gui/panels/serving_panel.h
     src/serving/inference_server.h
     src/gui/panels/linear_algebra_panel.h
     src/gui/panels/optimization_panel.h
@@ -2469,6 +2467,11 @@ endif()
 set_target_properties(test_computation_truth_transformer_primitives PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# ===== Test: Per-sequence log-probabilities (preference step) =====
+add_executable(test_sequence_logprob tests/test_sequence_logprob.cpp)
+target_link_libraries(test_sequence_logprob PRIVATE cyxwiz-backend)
+set_target_properties(test_sequence_logprob PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Test: Language Model Generation Controls =====
 add_executable(test_language_model_generation
@@ -5242,6 +5245,7 @@ foreach(hdf5_inspection_test IN ITEMS test_hdf5_inspection_task test_hdf5_inspec
         src/core/hdf5_input_settings.cpp
         src/core/hdf5_table_adapter.cpp
         src/core/async_task_manager.cpp
+        src/core/runtime_log_run_context.cpp
         src/core/training_trace_collector.cpp
         src/core/crash_run_recorder.cpp)
     if(hdf5_inspection_test MATCHES "^test_hdf5_source_load_task")

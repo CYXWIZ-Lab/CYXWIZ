@@ -744,23 +744,15 @@ void Properties::RenderNormalizeStatistics(MLNode& node, std::string& value, boo
         ImGui::Unindent(t.space_sm);
         ImGui::PopID();
     }
-    // What the model in use fitted for this node, read again each second.
-    if (normalize_fitted_node_ != node.id || ImGui::GetTime() - normalize_fitted_at_ > 1.0) {
-        normalize_fitted_node_ = node.id;
-        normalize_fitted_at_ = ImGui::GetTime();
-        normalize_fitted_.reset();
-        const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelInfo();
-        if (info.evaluation_config)
-            for (const auto& step : info.evaluation_config->fitted_steps)
-                if (step.kind == cyxwiz::kAudioBinStatistics && step.node == node.name) normalize_fitted_ = step;
-    }
     const auto* config = live_compile_ ? live_compile_->Config() : nullptr;
     const size_t bins = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Audio &&
                                 config->input_shape.size() == 2
                             ? config->input_shape[1]
                             : 0;
-    const std::string state = cyxwiz::audio_input_view::StatisticsState(
-        value, normalize_fitted_ ? &*normalize_fitted_ : nullptr, bins);
+    // A node ID can survive a rename or be reused in another graph.
+    const auto info = value == "per_bin" ? cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info : nullptr;
+    const std::string state = cyxwiz::audio_input_view::NormalizeState(
+        value, node.name, info && info->evaluation_config ? &*info->evaluation_config : nullptr, bins);
     ImGui::Spacing();
     cyxwiz::ui::BeginCard("##normalize_state");
     ImGui::PushTextWrapPos(0.0f);

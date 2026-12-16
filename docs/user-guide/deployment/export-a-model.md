@@ -7,9 +7,10 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 related:
   - ../../concepts/model-formats.md
+  - serve-a-model.md
   - ../../tutorials/save-export-and-use.md
   - ../training/checkpoints-and-early-stopping.md
 redirect_from:
@@ -58,6 +59,9 @@ The result lists the file, its size, the parameters and layers, and the
 time, with **Show in folder**, **Export another** and **Close**. If the
 export fails, the reason is shown with **Try again**.
 
+For a CyxWiz package, the Engine checks the saved graph and metadata
+together after export. This check does not run the model.
+
 A model trained on padded token rows (a Tokenizer's table, token tagging)
 whose layers read each row's length ([padded token
 rows](../../concepts/padded-token-rows.md)) keeps its pad id and those layers
@@ -77,7 +81,12 @@ IDs and labels always follow request row order.
 
 ## Serve a package in the Engine
 
-1. Sign in and choose **Deploy > Deploy to Server Node... > Embedded**.
+When loading a package, the local server reads the weights, tokenizer and
+sequence vocabularies together. To use a newer export, stop the server and
+load the updated package.
+
+1. Choose **Deploy > Model Serving**. **Embedded** opens without a sign-in.
+   See [Serve a model](serve-a-model.md) for package and port settings.
 2. Choose **File**, open a `.cyxmodel` package with its graph, and select
    **Start Server**. **Active Deployments** shows the prediction endpoint.
 3. To change the model or device, choose **Stop** under **Active Deployments**.

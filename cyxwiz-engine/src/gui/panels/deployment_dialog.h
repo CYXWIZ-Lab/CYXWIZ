@@ -2,15 +2,14 @@
 #pragma once
 
 #include "../panel.h"
+#include "serving_model_selection.h"
 #include "../../network/deployment_client.h"
 #include "../../network/grpc_client.h"
 #include "../../inference/local_inference_server.h"
 #include <functional>
 #include <string>
 #include <memory>
-#include <atomic>
-#include <thread>
-#include <mutex>
+#include <future>
 #include <chrono>
 #include <vector>
 
@@ -40,6 +39,10 @@ public:
 
     // Dialog control
     void Open();
+    // Deploy > Model Serving: opens the dialog in Embedded mode, which serves
+    // on this machine and needs no account. Keep an explicit choice, otherwise
+    // suggest the newest .cyxmodel in the current project's exports folder.
+    void OpenEmbedded(const std::string& model_path = {});
     void Close();
 
     // "Change in Preferences" opens Preferences > Servers (TOFIX168 step 3b)
@@ -99,7 +102,7 @@ private:
     DeploymentMode mode_ = DeploymentMode::Embedded;
 
     // Model settings
-    char model_path_[512] = "";
+    ServingModelSelection selection_;
 
     // Embedded mode config
     int embedded_port_ = 8080;
@@ -133,11 +136,8 @@ private:
     // Status
     std::string status_message_;
     std::string error_message_;
-    std::atomic<bool> is_deploying_{false};
-
-    // Thread for async operations
-    std::unique_ptr<std::thread> operation_thread_;
-    std::mutex state_mutex_;
+    // Only the UI thread publishes deployment status.
+    std::future<network::DeploymentResult> deployment_;
 
     // Polling control for Server Node deployments
     std::chrono::steady_clock::time_point last_refresh_time_;

@@ -17,6 +17,9 @@
 #include "../src/core/sequence_pool_layers.h"
 #include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/feature_importance.h>
+#include <cyxwiz/portable_random.h>
+#include "../src/gui/panels/feature_importance_run.h"
+#include <random>
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
@@ -691,7 +694,33 @@ void CheckGraphFeatureImportance() {
     auto built = cyxwiz::BuildExecutableFromConfig(config);
     Check(built.ok(), "the importance graph builds: " + built.error_message);
     if (!built.ok()) return;
-    auto& model = *built.model;
+    std::shared_ptr<cyxwiz::IExecutableModel> active(std::move(built.model));
+    auto& model = *active;
+
+    cyxwiz::FeatureImportanceRun run;
+    std::promise<cyxwiz::FeatureImportanceResult> pending;
+    run.Start(active, pending.get_future());
+    run.Refresh(active);
+    Check(run.Busy() && !run.CanExport(), "pending importance is not exportable");
+    run.Invalidate();
+    cyxwiz::FeatureImportanceResult success;
+    success.success = true;
+    pending.set_value(success);
+    run.Refresh(active);
+    Check(!run.Busy() && !run.Result(), "an edit discards a late worker result");
+    std::promise<cyxwiz::FeatureImportanceResult> completed;
+    run.Start(active, completed.get_future());
+    completed.set_value(success);
+    run.Refresh(active);
+    Check(run.CanExport(), "the current model's completed ranking is exportable");
+    run.Refresh(nullptr);
+    Check(!run.Result() && !run.CanExport(), "clearing the model removes its ranking");
+    std::promise<cyxwiz::FeatureImportanceResult> failed;
+    run.Start(active, failed.get_future());
+    failed.set_exception(std::make_exception_ptr(std::runtime_error("analysis failed")));
+    run.Refresh(active);
+    Check(run.Result() && run.Result()->error_message == "analysis failed" && !run.CanExport(),
+          "analysis errors reach the UI without a stale export");
 
     // Every weight 0, except one [6, 8] branch reading feature 0 and a head
     // that sums the units: the output is a multiple of feature 0.
@@ -733,6 +762,47 @@ void CheckGraphFeatureImportance() {
             others_zero = others_zero && std::abs(result.importances[f]) < 1e-9;
         Check(result.importances.size() == 8 && result.importances[0] > 0.0 && others_zero,
               label + ": feature 0 matters, the other seven are zero");
+    }
+    using Analyzer = cyxwiz::FeatureImportanceAnalyzer;
+    cyxwiz::SequentialModel stack;
+    stack.Add<cyxwiz::LinearModule>(2, 1, true);
+    const auto weights = Analyzer::ComputeWeightImportance(stack, {"a", "b"});
+    Check(weights.success && weights.ranking.size() == 2 && weights.feature_names.size() == 2,
+          "weight-based ranking keeps a name for every input");
+    const auto short_names = Analyzer::ComputeWeightImportance(stack, {"a"});
+    Check(!short_names.success && !short_names.error_message.empty(),
+          "a mismatched weight ranking is refused before display");
+    Check(!Analyzer::ComputePermutationImportance(forward, X, y, {}, 0).success,
+          "permutation needs a positive repeat count");
+    Check(!Analyzer::ComputeDropColumnImportance(forward, X, {1}).success, "each row needs a target");
+    Check(!Analyzer::ComputeDropColumnImportance(forward, {{1}, {1, 2}}, {1, 2}).success,
+          "a ragged input is refused before the first forward");
+
+    // Compare every forward input, including the seeded shuffle order and all unchanged columns.
+    for (const int repeats : {0, 3}) {
+        size_t calls = 0;
+        bool matches = true;
+        const auto inspect = [&](const cyxwiz::Tensor& input) {
+            const auto* data = input.ReadData<float>();
+            auto expected = X;
+            if (calls > 0) {
+                const size_t column = (calls - 1) / (repeats ? repeats : 1);
+                std::vector<double> values;
+                for (const auto& row : X) values.push_back(row.at(column));
+                std::mt19937 rng(static_cast<unsigned>(calls - 1));
+                cyxwiz::portable::Shuffle(values.begin(), values.end(), rng);
+                for (size_t i = 0; i < expected.size(); ++i) expected[i][column] = repeats ? values[i] : 0;
+            }
+            for (size_t i = 0; i < X.size(); ++i)
+                for (size_t j = 0; j < 8; ++j)
+                    matches = matches && data[i * 8 + j] == static_cast<float>(expected[i][j]);
+            ++calls;
+            return cyxwiz::Tensor::Zeros({X.size(), 1});
+        };
+        const auto result = repeats ? Analyzer::ComputePermutationImportance(inspect, X, y, {"first"}, repeats, "mse")
+                                    : Analyzer::ComputeDropColumnImportance(inspect, X, y, {"first"}, "mse");
+        Check(result.success && result.feature_names.size() == 8 && matches && calls == (repeats ? 25 : 9),
+              "all modified and untouched columns match the original double matrix reference");
     }
     std::cout << "  residual graph: permutation and drop-column importance find the one feature that matters\n";
 }
@@ -1166,14 +1236,14 @@ void CheckLengthsReachEveryPool() {
     // Attention (query, key and value the tokens) or Multi-Head Attention ->
     // Global Avg Pool -> Dense. The tokenizer tells the compiler the rows are
     // padded (their lengths come with the batches).
-    const auto compiled = [](bool cross) {
+    const auto compiled = [](bool cross, const std::string& category = "text") {
         Graph g;
         gui::MLNode data;
         data.id = 1;
         data.type = gui::NodeType::DataInput;
         data.name = "Tokens";
         data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
-        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", "text"}};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", category}};
         gui::MLNode tokenizer = Node(2, gui::NodeType::TextTokenizer, "Tokenizer", 1, 1,
                                      {{"text_col", "text"}, {"max_length", "6"}, {"pad_value", "0"}});
         tokenizer.inputs[0].type = gui::PinType::Dataset;
@@ -1240,6 +1310,31 @@ void CheckLengthsReachEveryPool() {
             Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
                   "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
         }
+    }
+    // A table (JSON Lines, CSV, a SQL Query result) whose training path holds
+    // the Text Tokenizer is a text graph: the tokenizer decides what the model
+    // sees. The compiler used to refuse the tokenizer on a tabular Data Input
+    // ("is for text data, but the selected DataInput is tabular"), which kept
+    // prompt and response columns from becoming supervised windows in one graph.
+    cyxwiz::GraphCompilerDatasetHooks table_hooks;
+    table_hooks.is_dataset_registered = [](const std::string&) { return false; };
+    table_hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "text") return cyxwiz::PreprocessingDomain::Text;
+        if (category == "tabular") return cyxwiz::PreprocessingDomain::Tabular;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(table_hooks);
+    {
+        const auto config = compiled(false, "tabular");
+        bool refused_tokenizer = false;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.message.find("is for text data") != std::string::npos)
+                refused_tokenizer = true;
+        Check(!refused_tokenizer, "a tabular Data Input may feed the Text Tokenizer");
+        Check(config.preprocessing_domain == cyxwiz::PreprocessingDomain::Text,
+              "a table tokenized on the training path compiles as a text graph");
+        Check(config.is_valid && config.token_padding.has_value(),
+              "the table's tokenizer rows reach the model as padded token rows");
     }
     // The test's own hooks again (main's).
     cyxwiz::GraphCompilerDatasetHooks hooks;

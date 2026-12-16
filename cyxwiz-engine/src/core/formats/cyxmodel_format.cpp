@@ -678,17 +678,31 @@ bool CyxModelFormat::Extract(
     std::map<std::string, std::vector<int64_t>>& weight_shapes,
     std::map<std::string, std::vector<uint8_t>>* optimizer_state,
     const ImportOptions& options,
-    std::map<std::string, TensorDType>* weight_dtypes
+    std::map<std::string, TensorDType>* weight_dtypes,
+    CyxModelServingAssets* serving
 ) {
-    std::map<std::string, std::vector<uint8_t>> files;
-
-    // Read from directory
+    CyxModelAssets files;
     if (!ReadPackage(input_path, files)) {
         return false;
     }
 
-    return Extract(files,manifest,graph_json,config,history,weights,weight_shapes,
-                   optimizer_state,options,weight_dtypes);
+    if (!Extract(files, manifest, graph_json, config, history, weights, weight_shapes,
+                 optimizer_state, options, weight_dtypes)) return false;
+
+    if (serving) {
+        CyxModelServingAssets captured;
+        captured.metadata = ProbeInventory(files, CyxModelArchive::IsV3(input_path), {});
+        if (!captured.metadata.valid) {
+            last_error_ = captured.metadata.error_message;
+            return false;
+        }
+        ReadTokenizer(files, captured.tokenizer_config, captured.tokenizer_vocab, captured.tokenizer_model);
+        if (manifest.has_sequence_token_vocabulary || manifest.has_sequence_pos_vocabulary ||
+            manifest.has_sequence_tag_vocabulary)
+            ReadVocabularies(files, captured.token_vocab, captured.pos_vocab, captured.tag_vocab);
+        *serving = std::move(captured);
+    }
+    return true;
 }
 
 bool CyxModelFormat::Extract(
@@ -801,7 +815,8 @@ bool CyxModelFormat::Extract(
 }
 
 // Probe file for metadata
-ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
+ProbeResult CyxModelFormat::Probe(const std::string& input_path, std::string* graph_json) {
+    if (graph_json) graph_json->clear();
     ProbeResult result;
 
     // Check if path exists
@@ -826,6 +841,16 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
     // Try to read manifest.json
     std::map<std::string, std::vector<uint8_t>> files;
     if (!ReadPackage(input_path,files)) { result.error_message=last_error_; return result; }
+    auto probe = ProbeInventory(files, CyxModelArchive::IsV3(input_path), std::move(result));
+    if (graph_json && probe.valid && probe.has_graph) {
+        const auto graph = files.find("graph.cyxgraph");
+        if (graph != files.end()) graph_json->assign(graph->second.begin(), graph->second.end());
+    }
+    return probe;
+}
+
+ProbeResult CyxModelFormat::ProbeInventory(const CyxModelAssets& files, bool binary, ProbeResult result) {
+    result.format = ModelFormat::CyxModel;
     if (!files.count("manifest.json")) { result.error_message="Missing manifest.json"; return result; }
     const auto& manifest_bytes = files.at("manifest.json");
     try {
@@ -833,7 +858,7 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
         ModelManifest manifest = JsonToManifest(j);
 
         result.valid = true;
-        result.format_version = CyxModelArchive::IsV3(input_path) ? "CYXW v3" : manifest.version;
+        result.format_version = binary ? "CYXW v3" : manifest.version;
         result.model_name = manifest.model_name;
         result.model_family = manifest.model_family;
         result.supports_generation = manifest.supports_generation;
@@ -944,6 +969,16 @@ bool CyxModelFormat::ExtractTextTokenizerAssets(
         return false;
     }
 
+    ReadTokenizer(files, config_json, vocab_text, model_data);
+    if (config_json.empty() && vocab_text.empty() && model_data.empty()) {
+        last_error_ = "No tokenizer assets found";
+        return false;
+    }
+    return true;
+}
+
+void CyxModelFormat::ReadTokenizer(const CyxModelAssets& files, std::string& config_json,
+                                   std::string& vocab_text, std::string& model_data) {
     config_json.clear();
     vocab_text.clear();
     model_data.clear();
@@ -965,13 +1000,6 @@ bool CyxModelFormat::ExtractTextTokenizerAssets(
     if (model_it != files.end()) {
         model_data.assign(model_it->second.begin(), model_it->second.end());
     }
-
-    if (config_json.empty() && vocab_text.empty() && model_data.empty()) {
-        last_error_ = "No tokenizer assets found";
-        return false;
-    }
-
-    return true;
 }
 
 bool CyxModelFormat::ExtractSequenceVocabularyAssets(
@@ -985,6 +1013,16 @@ bool CyxModelFormat::ExtractSequenceVocabularyAssets(
         return false;
     }
 
+    ReadVocabularies(files, token_vocab_text, pos_vocab_text, tag_vocab_text);
+    if (token_vocab_text.empty() && pos_vocab_text.empty() && tag_vocab_text.empty()) {
+        last_error_ = "No sequence vocabulary assets found";
+        return false;
+    }
+    return true;
+}
+
+void CyxModelFormat::ReadVocabularies(const CyxModelAssets& files, std::string& token_vocab_text,
+                                      std::string& pos_vocab_text, std::string& tag_vocab_text) {
     token_vocab_text.clear();
     pos_vocab_text.clear();
     tag_vocab_text.clear();
@@ -1004,14 +1042,6 @@ bool CyxModelFormat::ExtractSequenceVocabularyAssets(
     if (tag_it != files.end()) {
         tag_vocab_text.assign(tag_it->second.begin(), tag_it->second.end());
     }
-
-    if (token_vocab_text.empty() && pos_vocab_text.empty() &&
-        tag_vocab_text.empty()) {
-        last_error_ = "No sequence vocabulary assets found";
-        return false;
-    }
-
-    return true;
 }
 
 bool CyxModelFormat::ExtractTreeModelArtifact(

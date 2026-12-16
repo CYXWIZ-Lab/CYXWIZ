@@ -128,13 +128,13 @@ NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std
     const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
     NetworkBoundaryInputs in;
     in.model = active.model;
-    in.trained = active.info.evaluation_config;
-    in.model_device = active.info.model_device;
-    in.serial = active.info.serial;
-    in.model_fingerprint = active.info.graph_fingerprint;
+    in.trained = active.info->evaluation_config;
+    in.model_device = active.info->model_device;
+    in.serial = active.info->serial;
+    in.model_fingerprint = active.info->graph_fingerprint;
     in.graph_fingerprint = graph_fingerprint;
-    in.dataset = active.info.effective_dataset_name;
-    in.label = active.info.effective_label_column;
+    in.dataset = active.info->effective_dataset_name;
+    in.label = active.info->effective_label_column;
     if (const auto predictions = DataRegistry::Instance().GetArrowDataset(kTestPredictionsDataset))
         in.test_predictions = predictions->GetArrowTable();
     in.output = output;

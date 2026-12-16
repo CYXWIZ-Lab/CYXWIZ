@@ -1,4 +1,5 @@
 #include "console_commands_presentation.h"
+#include "runtime_log_presentation.h"
 
 #include <algorithm>
 #include <cctype>
@@ -194,7 +195,7 @@ std::string EventFieldsLine(const RuntimeLogEvent& event) {
     const auto add = [&parts](const std::string& key, const std::string& value) {
         if (!value.empty()) parts.push_back(key + " " + value);
     };
-    if (event.source != "cyxwiz") add("source", event.source);  // The Engine's own logger says nothing.
+    add("source", logs::ShownSource(event));  // The Engine's own logger says nothing.
     std::string codes = event.primary_error_code;
     for (const auto& code : event.issue_codes)
         if (code != event.primary_error_code) codes += (codes.empty() ? "" : ",") + code;
@@ -288,22 +289,150 @@ std::optional<std::string> PrettySummary(std::string_view text) {
     return out;
 }
 
-BlockStatus BuildBlockStatus(bool running, bool success, bool cancelled,
-                             double running_seconds, size_t event_rows) {
+BlockStatus BuildBlockStatus(bool running, bool success, bool cancelled, double seconds,
+                             size_t event_rows, bool unknown_command) {
     BlockStatus status;
     if (running) {
         status.kind = BlockStatus::Kind::Running;
-        status.text = "Running \xC2\xB7 " + FormatElapsed(running_seconds);
+        status.text = "running \xC2\xB7 " + FormatElapsed(seconds);
     } else if (cancelled) {
         status.kind = BlockStatus::Kind::Cancelled;
         status.text = "cancelled";
     } else if (!success) {
         status.kind = BlockStatus::Kind::Error;
-        status.text = "error";
-    } else if (event_rows > 0) {
-        status.text = std::to_string(event_rows) + (event_rows == 1 ? " row" : " rows");
+        status.text = unknown_command ? "unknown command" : "error";
+    } else {
+        status.text = "done";
+        if (event_rows > 0)
+            status.text += " \xC2\xB7 " + std::to_string(event_rows) + (event_rows == 1 ? " row" : " rows");
+        if (seconds >= 0) status.text += " \xC2\xB7 " + FormatDuration(seconds);
     }
     return status;
+}
+
+std::string FormatDuration(double seconds) {
+    if (seconds < 0) seconds = 0;
+    if (seconds >= 1.0) return FormatElapsed(seconds);
+    const int ms = static_cast<int>(seconds * 1000.0 + 0.5);
+    if (ms < 1) return "<1 ms";
+    return std::to_string(ms) + " ms";
+}
+
+namespace {
+
+std::vector<std::string> Words(std::string_view text) {
+    std::vector<std::string> words;
+    std::string word;
+    for (const char c : Lower(text)) {
+        if (c == ' ' || c == '\t') {
+            if (!word.empty()) words.push_back(word);
+            word.clear();
+        } else {
+            word.push_back(c);
+        }
+    }
+    if (!word.empty()) words.push_back(word);
+    return words;
+}
+
+size_t EditDistance(std::string_view a, std::string_view b) {
+    std::vector<size_t> previous(b.size() + 1), current(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) previous[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        current[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const size_t change = previous[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1);
+            current[j] = std::min({previous[j] + 1, current[j - 1] + 1, change});
+        }
+        std::swap(previous, current);
+    }
+    return previous[b.size()];
+}
+
+// How well one typed word matches one word of a form: the same word counts
+// most, a misspelling (two edits at most, four letters or more) or a shared
+// stem of three letters or more counts less.
+double WordScore(const std::string& typed, const std::string& form_word) {
+    if (typed == form_word) return 1.0;
+    if (typed.size() >= 4 && form_word.size() >= 4 && EditDistance(typed, form_word) <= 2)
+        return 0.75;
+    if (typed.size() >= 3 && form_word.size() >= 3 &&
+        (StartsWith(form_word, typed) || StartsWith(typed, form_word)))
+        return 0.5;
+    return 0.0;
+}
+
+}  // namespace
+
+UnknownCommandHint HintForUnknownCommand(const std::vector<CommandForm>& forms,
+                                         std::string_view input) {
+    UnknownCommandHint hint;
+    const auto typed = Words(input);
+    hint.missing = typed.empty() ? std::string() : typed.front();
+    hint.help_command = "help";
+    double best_score = 0.0;
+    size_t best_words = 0;
+    for (const auto& form : forms) {
+        std::vector<std::string> literal;
+        for (const auto& word : Words(form.form))
+            if (word.front() != '<') literal.push_back(word);
+        double score = 0.0;
+        for (const auto& word : typed) {
+            double word_best = 0.0;
+            for (const auto& candidate : literal)
+                word_best = std::max(word_best, WordScore(word, candidate));
+            score += word_best;
+        }
+        const bool better = score > best_score ||
+                            (score == best_score && score > 0.0 && literal.size() < best_words);
+        if (better) {
+            best_score = score;
+            best_words = literal.size();
+            hint.suggestion = form.form;
+            hint.suggestion_insert = form.insert_text;
+            hint.help_command = "help " + form.command;
+        }
+    }
+    return hint;
+}
+
+bool IsUnknownCommandLine(std::string_view line) {
+    return StartsWith(line, "Unknown command:");
+}
+
+EventTableColumns ColumnsForEvents(const std::vector<const RuntimeLogEvent*>& events) {
+    EventTableColumns columns;
+    for (const auto* event : events) {
+        if (!event) continue;
+        columns.source = columns.source || !logs::ShownSource(*event).empty();
+        columns.code = columns.code || !event->primary_error_code.empty();
+        columns.run = columns.run || !event->run_id.empty();
+    }
+    return columns;
+}
+
+std::string SharedRunId(const std::vector<const RuntimeLogEvent*>& events) {
+    std::string run;
+    for (const auto* event : events) {
+        if (!event || event->run_id.empty()) continue;
+        if (run.empty())
+            run = event->run_id;
+        else if (run != event->run_id)
+            return std::string();
+    }
+    return run;
+}
+
+std::string FilterWithRun(std::string_view filter, std::string_view run_id) {
+    std::string quoted = "run = \"";
+    for (const char c : run_id) {
+        if (c == '"' || c == '\\') quoted.push_back('\\');
+        quoted.push_back(c);
+    }
+    quoted.push_back('"');
+    const std::string_view trimmed = Trim(filter);
+    if (trimmed.empty()) return quoted;
+    return "(" + std::string(trimmed) + ") and " + quoted;
 }
 
 std::string FormatElapsed(double seconds) {

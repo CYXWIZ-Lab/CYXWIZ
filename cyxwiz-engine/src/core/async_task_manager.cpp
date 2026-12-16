@@ -1,4 +1,5 @@
 #include "async_task_manager.h"
+#include "runtime_log_run_context.h"
 #include "training_trace_collector.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -606,6 +607,7 @@ void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task,
                                    uint64_t generation) {
     const ScopedTaskGeneration task_scope(generation);
     const uint64_t task_id = task->GetId();
+    const ScopedRuntimeLogTaskId log_task_scope(task_id);  // log lines carry the task
 
     // Dispatch time bounds the duration of a skipped task. A cancellation
     // observed here must never invoke the user body or emit TaskStarted.

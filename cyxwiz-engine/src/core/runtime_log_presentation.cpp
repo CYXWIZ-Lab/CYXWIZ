@@ -1,5 +1,7 @@
 #include "runtime_log_presentation.h"
 
+#include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
@@ -106,6 +108,111 @@ std::string DetailsTitle(const RuntimeLogEvent &event) {
     return title;
 }
 
+std::vector<MessageSegment> SplitMessageValues(const std::string &line) {
+    std::vector<MessageSegment> out;
+    auto push = [&out](MessageSegment::Kind kind, std::string text) {
+        if (text.empty()) return;
+        if (kind == MessageSegment::Kind::Text && !out.empty() &&
+            out.back().kind == MessageSegment::Kind::Text) {
+            out.back().text += text;
+            return;
+        }
+        out.push_back({kind, std::move(text)});
+    };
+    const auto key_char = [](unsigned char c) {
+        return std::isalnum(c) != 0 || c == '_' || c == '.';
+    };
+    size_t pos = 0;
+    std::string text;
+    while (pos < line.size()) {
+        // A key starts at a word boundary with a letter and ends at '='
+        // followed by a non-space; otherwise the word is plain text.
+        const bool boundary = pos == 0 || line[pos - 1] == ' ' || line[pos - 1] == '(' || line[pos - 1] == ',';
+        if (boundary && std::isalpha(static_cast<unsigned char>(line[pos]))) {
+            size_t end = pos;
+            while (end < line.size() && key_char(static_cast<unsigned char>(line[end]))) ++end;
+            if (end < line.size() - 1 && line[end] == '=' && line[end + 1] != ' ') {
+                size_t value_end = end + 1;
+                while (value_end < line.size() && line[value_end] != ' ') ++value_end;
+                std::string value = line.substr(end + 1, value_end - end - 1);
+                std::string trailing;
+                while (!value.empty() && (value.back() == ',' || value.back() == ')' || value.back() == ';')) {
+                    trailing.insert(trailing.begin(), value.back());
+                    value.pop_back();
+                }
+                if (!value.empty()) {
+                    push(MessageSegment::Kind::Text, text);
+                    text.clear();
+                    push(MessageSegment::Kind::Key, line.substr(pos, end - pos));
+                    push(MessageSegment::Kind::Value, value);
+                    text = trailing;
+                    pos = value_end;
+                    continue;
+                }
+            }
+            text += line.substr(pos, end - pos);
+            pos = end;
+            continue;
+        }
+        text += line[pos];
+        ++pos;
+    }
+    push(MessageSegment::Kind::Text, text);
+    return out;
+}
+
+std::vector<DisplayRow> BuildDisplayRows(const std::vector<RuntimeLogEvent> &events) {
+    std::vector<DisplayRow> rows;
+    rows.reserve(events.size());
+    // One header per run: lines from other threads may sit between a run's
+    // lines without reopening it; another run's line does.
+    const std::string *last_run = nullptr;
+    for (size_t i = 0; i < events.size(); ++i) {
+        const auto &event = events[i];
+        if (!event.run_id.empty() && (!last_run || *last_run != event.run_id)) {
+            DisplayRow header;
+            header.kind = DisplayRow::Kind::RunHeader;
+            header.first = header.last = i;
+            rows.push_back(header);
+            last_run = &event.run_id;
+        }
+        if (!rows.empty() && rows.back().kind == DisplayRow::Kind::Event) {
+            const auto &last = events[rows.back().last];
+            if (last.level == event.level && last.category == event.category &&
+                last.message == event.message && last.run_id == event.run_id) {
+                rows.back().last = i;
+                ++rows.back().count;
+                continue;
+            }
+        }
+        DisplayRow row;
+        row.first = row.last = i;
+        rows.push_back(row);
+    }
+    return rows;
+}
+
+std::string ShownSource(const RuntimeLogEvent& e) {
+    if (e.source.empty() || e.source == "cyxwiz" || e.source == "unknown") return std::string();
+    return e.source;
+}
+
+std::string RunHeaderText(const RuntimeLogEvent &e) {
+    std::string text = "Run " + e.run_id;
+    if (const std::string source = ShownSource(e); !source.empty()) text += " \xC2\xB7 " + source;
+    const std::string device = DeviceLabel(e);
+    if (!device.empty()) text += " \xC2\xB7 " + device;
+    if (!e.device_name.empty()) text += " \xC2\xB7 " + e.device_name;
+    text += " \xC2\xB7 started " + FormatLocalTime(e.timestamp_utc).substr(0, 8);
+    return text;
+}
+
+std::string RepeatText(size_t count, std::chrono::system_clock::time_point first,
+                       std::chrono::system_clock::time_point last) {
+    return "repeated " + FormatCount(count) + " times, " + FormatLocalTime(first) + " to " +
+           FormatLocalTime(last);
+}
+
 StatusView BuildStatusView(const StatusInput &in) {
     StatusView view;
     view.live = !in.paused;
@@ -127,6 +234,15 @@ StatusView BuildStatusView(const StatusInput &in) {
         view.truncation = "Display limited to the newest " + FormatCount(in.display_limit) +
                           " rows. Narrow the filter or export to see all.";
     }
+    const bool filtered = in.matched != in.stats.size;
+    if (in.shown == in.matched) {
+        view.sentence = filtered ? "showing all " + FormatCount(in.matched) + " matching events"
+                                 : "showing all " + FormatCount(in.matched) + " events kept";
+    } else {
+        view.sentence = "showing the newest " + FormatCount(in.shown) + " of " +
+                        FormatCount(in.matched) + (filtered ? " matching events" : " events kept");
+    }
+    view.tooltip = view.retained + "\n" + view.evicted + "\n" + view.losses + "\n" + view.high_water;
     return view;
 }
 
@@ -161,6 +277,63 @@ std::vector<std::pair<std::string, std::string>> DetailFields(const RuntimeLogEv
     for (const auto &[key, value] : e.details)
         fields.emplace_back(key, value.empty() ? std::string("(empty)") : value);
     return fields;
+}
+
+std::vector<DetailGroup> DetailGroups(const RuntimeLogEvent &e) {
+    std::vector<DetailGroup> groups;
+    auto group = [&groups](const char *title) -> DetailGroup & {
+        groups.push_back({title, {}});
+        return groups.back();
+    };
+    auto add = [](DetailGroup &g, const char *key, const std::string &value) {
+        if (!value.empty()) g.fields.emplace_back(key, value);
+    };
+    auto &when = group("When");
+    add(when, "Local", FormatLocalTimestamp(e.timestamp_utc));
+    add(when, "UTC", FormatUtcTimestamp(e.timestamp_utc));
+    add(when, "Sequence", "#" + FormatCount(e.sequence));
+
+    auto &where = group("Where");
+    add(where, "Run", e.run_id);
+    add(where, "Task", e.task_id != 0 ? std::to_string(e.task_id) : std::string());
+    std::string device = DeviceLabel(e);
+    if (!e.device_name.empty()) device += (device.empty() ? "" : " \xC2\xB7 ") + e.device_name;
+    add(where, "Device", device);
+    add(where, "Node", e.node_id >= 0 ? std::to_string(e.node_id) : std::string());
+    add(where, "Dataset", e.dataset_name);
+    add(where, "Thread", e.thread_id);
+
+    auto &what = group("What");
+    add(what, "Level", LevelLabel(e.level));
+    add(what, "Category", e.category);
+    add(what, "Source", ShownSource(e));
+    add(what, "Event", e.event_name);
+    add(what, "Code", e.primary_error_code);
+    std::string issues;
+    for (const auto &code : e.issue_codes) issues += (issues.empty() ? "" : ", ") + code;
+    add(what, "Issue codes", issues);
+    add(what, "Phase", e.diagnostic_phase);
+    add(what, "Component", e.component);
+    std::string file, line, function;
+    for (const auto &[key, value] : e.details) {
+        if (key == "source_file") file = value;
+        else if (key == "source_line") line = value;
+        else if (key == "source_function") function = value;
+        else what.fields.emplace_back(key, value.empty() ? std::string("(empty)") : value);
+    }
+
+    auto &source = group("Source");
+    if (!file.empty()) {
+        const size_t slash = file.find_last_of("/\\");
+        add(source, "File", (slash == std::string::npos ? file : file.substr(slash + 1)) +
+                                (line.empty() ? "" : ":" + line));
+    }
+    add(source, "Function", function);
+
+    groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                [](const DetailGroup &g) { return g.fields.empty(); }),
+                 groups.end());
+    return groups;
 }
 
 std::string FormatRow(const RuntimeLogEvent &e) {

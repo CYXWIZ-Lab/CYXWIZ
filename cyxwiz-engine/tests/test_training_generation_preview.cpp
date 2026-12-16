@@ -166,6 +166,55 @@ void TestGenerationPreviewPresentation() {
     Require(GenerationPreviewStopLabel(loaded.samples[1],128)=="Stopped by itself · 114 tokens","eos label");
     Require(GenerationPreviewStopLabel(loaded.samples[0],128)=="Hit the 128-token limit","limit label");
     Require(GenerationPreviewCheckLabel(loaded.samples[0])=="No \"Psalm 34:13\"","check label");
+    // Words a reader can act on.
+    const std::string sentence=GenerationPreviewHowSentence(loaded);
+    Require(sentence=="After epoch 4 of 4, with the weights at that moment, the model wrote up to 128 new tokens "
+                      "for each of 2 prompts, taking the most likely token each time (greedy). It stopped at the "
+                      "end token. This took 13.7 s.",("how sentence: "+sentence).c_str());
+    Require(GenerationPreviewReproduceNote(loaded).rfind("Greedy decoding is deterministic",0)==0,"reproduce note");
+    const std::string open="[",close="]";
+    Require(GenerationPreviewEndMark(loaded.samples[0],128)==open+"cut at 128 tokens"+close&&
+            GenerationPreviewEndMark(loaded.samples[1],128)==open+"end"+close,"end marks");
+    Require(CountPhrase("A burden to your mouth, a burden to your mouth.","a burden to your mouth")==2,"phrase count");
+    const auto verdict=GenerationPreviewVerdict(loaded.samples[0],loaded);
+    Require(verdict.size()==4&&verdict[0].text=="Cut at the 128-token budget"&&
+            verdict[0].tone==GenerationPreviewVerdictLine::Tone::Caution&&
+            verdict[1].text=="Repeats \"a burden to your mouth\" 2 times"&&
+            verdict[2].text=="Check failed: no \"Psalm 34:13\" in the sample"&&
+            verdict[2].tone==GenerationPreviewVerdictLine::Tone::Bad&&
+            verdict[3].text.rfind("Repeating until the budget under greedy",0)==0,"verdict of the looping sample");
+    const auto clean=GenerationPreviewVerdict(loaded.samples[1],loaded);
+    Require(clean.size()==1&&clean[0].text=="Stopped by itself after 114 tokens"&&
+            clean[0].tone==GenerationPreviewVerdictLine::Tone::Good,"verdict of the clean sample");
+    auto base=loaded; base.point="baseline"; base.epoch=0; base.validation_loss.reset();
+    base.samples[1].stop_reason="max_tokens";
+    auto shown=loaded; shown.validation_loss=2.5;
+    auto earlier=loaded; earlier.epoch=3; earlier.validation_loss=2.9;
+    const std::vector<GenerationPreviewReport> three{base,earlier,shown};
+    const auto tiles=GenerationPreviewTiles(three,2);
+    Require(tiles.size()==4&&tiles[0].label=="Stopped by themselves"&&tiles[0].value=="1"&&tiles[0].unit=="of 2"&&
+            tiles[0].note=="The other 1 ran to the budget. The base model: 0 of 2.",("stopped tile: "+tiles[0].note).c_str());
+    Require(tiles[1].value=="0"&&tiles[1].unit=="of 1"&&
+            tiles[1].note=="A check passes when the sample contains its expected text. Epoch 3 of 4: 0 of 1.",
+            ("checks tile: "+tiles[1].note).c_str());
+    Require(tiles[2].value=="1"&&tiles[2].note.rfind("One sample repeats \"a burden to your mouth\" 2 times. Under greedy",0)==0,
+            ("repeating tile: "+tiles[2].note).c_str());
+    Require(tiles[3].value=="2.5000"&&tiles[3].unit=="per token"&&
+            tiles[3].note=="Mean loss per token on the validation split at this point. Down from 2.9000 epoch 3 of 4.",
+            ("loss tile: "+tiles[3].note).c_str());
+    Require(GenerationPreviewTiles(three,0)[3].value=="not run","baseline loss tile");
+    const auto markdown=GenerationPreviewMarkdown(three,2);
+    Require(markdown.rfind("# Generation previews \xC2\xB7 Epoch 4 of 4 \xC2\xB7 train-1\n\nAfter epoch 4",0)==0&&
+            markdown.find("## Prompt 2\n\n```text\nq2\n```")!=std::string::npos&&
+            markdown.find("- Stopped by itself after 114 tokens\n")!=std::string::npos,"markdown");
+    auto sampled=loaded; sampled.decoding="sampling"; sampled.temperature=0.8f; sampled.top_k=40; sampled.seed=7;
+    sampled.stop_texts={"END"}; sampled.context=128; sampled.elapsed_ms=0;
+    sampled.samples.push_back(sampled.samples[1]); sampled.samples.back().sample_index=1;
+    Require(GenerationPreviewHowSentence(sampled)=="After epoch 4 of 4, with the weights at that moment, the model wrote "
+            "up to 128 new tokens for each of 2 prompts, 2 times each, sampling at temperature 0.8 from the 40 most "
+            "likely tokens (seed 7). It stopped at the end token or at \"END\". The prompt and the text together fit "
+            "in 128 tokens.",("sampling sentence: "+GenerationPreviewHowSentence(sampled)).c_str());
+
     const auto lines=GenerationPreviewLogLines(loaded);
     Require(lines.size()==4,"header, two samples, summary");
     Require(lines[0]=="Generation · epoch 4/4 · chat (role lines) · greedy · up to 128 new tokens · current weights · "
