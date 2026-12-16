@@ -46,7 +46,7 @@ sounds, point the Data Input at a folder of class folders the same way.
 | **Train/Val Split** | 80 / 10 / 10 into training, validation and test clips (the name says Train/Val; it keeps a test part too). |
 | **DataLoader** | Batches of 16, shuffled, up to 60 epochs; it stops early when the validation loss has not improved for 15 checks. |
 | **Mel Spectrogram** | Cuts the clip into overlapping windows of 512 samples, 256 apart, and measures each window's energy in 40 pitch bands spaced as the ear hears them, on a log scale. |
-| **Normalize** | Keeps the values as they are here (mean 0, std 1); set it to your data's mean and spread when you change the data. |
+| **Normalize** | The audio batcher standardizes each clip's features first. This node then subtracts its configured mean and divides by its standard deviation. The starter's values of 0 and 1 leave the standardized features unchanged. Removing the node restores per-clip standardization alone. |
 | **Flatten** | Lines up the spectrogram (bands x windows) into one row. |
 | **BatchNorm** | Scales each of those values to a common range from batch to batch. Without it this network learns very slowly. |
 | **Dense 256**, **ReLU**, **Dropout 0.3**, **Dense 128**, **ReLU**, **Dropout 0.2** | Two hidden layers, with dropout against learning the 320 training clips by heart. |

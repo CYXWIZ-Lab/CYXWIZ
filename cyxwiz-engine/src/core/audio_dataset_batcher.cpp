@@ -193,17 +193,13 @@ std::vector<std::string> AudioDatasetBatcher::ClassNames() const { return datase
 Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_size, bool augment) {
     Batch batch;
 
-    size_t sample_dim = static_cast<size_t>(feature_rows_) *
-                        static_cast<size_t>(feature_cols_);
+    const size_t rows = static_cast<size_t>(feature_rows_);
+    const size_t cols = static_cast<size_t>(feature_cols_);
+    const size_t sample_dim = rows * cols;
 
-    std::vector<float> batch_data;
-    batch_data.reserve(actual_size * sample_dim);
     if (!targets_)
         throw std::runtime_error("AudioDatasetBatcher: the clips' labels have no target form: the run's role "
                                  "transform was not set before the first batch");
-    std::vector<int> classes;
-    classes.reserve(actual_size);
-
     std::vector<std::pair<std::vector<float>, int>> samples(actual_size);
 
     // A worker's exception is carried to this thread and rethrown after the
@@ -263,9 +259,18 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
                                  " clips of this batch could be read (see the log for each file)");
     }
 
-    for (size_t k = 0; k < kept.size(); ++k) {
+    // Only readable clips occupy rows. Write the normalized values directly
+    // into the tensor so there is no second batch-sized host buffer.
+    const size_t used = kept.size();
+    const auto shape = flatten_ ? std::vector<size_t>{used, sample_dim} : std::vector<size_t>{used, rows, cols};
+    batch.data = Tensor(shape, DataType::Float32);
+    float* output = batch.data.MutableData<float>();
+    std::vector<int> classes;
+    classes.reserve(used);
+    batch.row_ids.reserve(used);
+    for (size_t k = 0; k < used; ++k) {
         const size_t i = kept[k];
-        auto& [features, label] = samples[i];
+        const auto& [features, label] = samples[i];
 
         // Always apply per-sample z-score normalization for audio.
         // Mel spectrogram values live in the dB range (-80 to ~0) and
@@ -283,37 +288,19 @@ Batch AudioDatasetBatcher::AssembleBatch(const size_t* indices, size_t actual_si
             double var = sumsq / static_cast<double>(features.size()) - mean * mean;
             float stdev = (var > 1e-8) ? static_cast<float>(std::sqrt(var)) : 1.0f;
             float fmean = static_cast<float>(mean);
-            for (float& v : features) v = (v - fmean) / stdev;
-        }
-
-        // Optional explicit user normalization (rarely useful for audio
-        // since z-score above already centered/scaled, but kept for
-        // backward compatibility with the IBatcher interface).
-        if (do_normalize_) {
-            for (float& v : features) {
-                v = (v - norm_mean_) / norm_std_;
+            for (float value : features) {
+                const float z = (value - fmean) / stdev;
+                *output++ = do_normalize_ ? (z - norm_mean_) / norm_std_ : z;
             }
         }
 
-        batch_data.insert(batch_data.end(), features.begin(), features.end());
-
         classes.push_back(label);
+        batch.row_ids.push_back(static_cast<int64_t>(indices[i]));
     }
 
-    const size_t used = kept.size();
-    if (flatten_) {
-        batch.data = HostBatchTensor("AudioDatasetBatcher", "features", {used, sample_dim}, batch_data.data());
-    } else {
-        batch.data = HostBatchTensor("AudioDatasetBatcher", "features",
-                                     {used, static_cast<size_t>(feature_rows_), static_cast<size_t>(feature_cols_)},
-                                     batch_data.data());
-    }
-
+    RecordBatchUpload("AudioDatasetBatcher", "features", BatchUploadReason::Batch,
+                      batch.data.Shape(), batch.data.GetDataType());
     batch.labels = ItemTargets(*targets_, classes, "AudioDatasetBatcher");
-
-    // Clip numbers in the dataset: test results name the clips with them.
-    batch.row_ids.clear();
-    for (const size_t i : kept) batch.row_ids.push_back(static_cast<int64_t>(indices[i]));
     batch.size = used;
     return batch;
 }
@@ -367,10 +354,10 @@ const std::vector<size_t>& AudioDatasetBatcher::Part(BatcherPhase phase) const {
 
 void AudioDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     targets_ = transform;
-    if (!transform.normalize) return;
+    do_normalize_ = transform.normalize;
+    if (!do_normalize_) return;
     norm_mean_ = transform.norm_mean;
     norm_std_ = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
-    do_normalize_ = true;
 }
 
 void AudioDatasetBatcher::SetFlatten(bool flatten) {

@@ -3,6 +3,7 @@
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
+#include "../src/core/training_trace_collector.h"
 
 #include <algorithm>
 #include <cmath>
@@ -452,9 +453,14 @@ void TestAudioUnreadableClips(const fs::path& root) {
     mixed.target_sr = 8000;
     mixed.max_duration = 0.016f;
     mixed.num_classes = 2;
+    auto& trace = cyxwiz::TrainingTraceCollector::Instance();
+    auto settings = trace.GetSettings();
+    settings.persist_enabled = false;
+    trace.Configure(settings);
     for (const int workers : {0, 2}) {
         cyxwiz::AudioDatasetBatcher batcher(mixed, preprocessing, 4, all_train, false, workers, 19);
         batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
+        batcher.SetFlatten(true);
         batcher.Reset();
         const auto batch = batcher.GetNextBatch();
         bool corrupt_used = false;
@@ -465,6 +471,45 @@ void TestAudioUnreadableClips(const fs::path& root) {
                   std::to_string(batch.size) + ")");
         Check(batch.labels.Shape() == std::vector<size_t>({3, 2}) && batch.data.Shape().front() == 3,
               "workers " + std::to_string(workers) + ": data and labels hold the three readable clips");
+
+        const size_t bins = static_cast<size_t>(batcher.GetFeatureRows());
+        const size_t frames = static_cast<size_t>(batcher.GetFeatureCols());
+        Check(batch.data.Shape() == std::vector<size_t>{3, bins * frames}, "flattened clip width");
+        batcher.SetFlatten(false);
+        batcher.SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::OneHotTargets(2), 0.25f, 2.0f));
+        batcher.Reset();
+        trace.StartRun("audio-compact-batch");
+        const auto shaped = batcher.GetNextBatch();
+        trace.FinishRun("completed");
+        Check(shaped.data.Shape() == std::vector<size_t>{3, bins, frames} &&
+                  shaped.row_ids == batch.row_ids && shaped.labels.Shape() == batch.labels.Shape(),
+              "structured and flat audio batches retain the same rows");
+        const auto* flat = batch.data.ReadData<float>();
+        const auto* values = shaped.data.ReadData<float>();
+        for (size_t i = 0; i < shaped.data.NumElements(); ++i)
+            Check(std::abs(values[i] - (flat[i] - 0.25f) / 2.0f) < 1e-6f, "Normalize follows each clip's z-score");
+        const auto* labels = shaped.labels.ReadData<float>();
+        for (size_t i = 0; i < shaped.size; ++i) {
+            const auto name = batcher.SourceSampleName(static_cast<size_t>(shaped.row_ids[i]));
+            Check(labels[2 * i + (name == "b1.wav" ? 1 : 0)] == 1.0f, "each label follows its readable clip");
+        }
+        const auto summary = trace.Snapshot();
+        uint64_t uploads = 0;
+        for (const auto& group : summary.host_upload_groups) {
+            if (group.category != "AudioDatasetBatcher" || group.operation != "features") continue;
+            uploads += group.event_count;
+            Check(group.shape == shaped.data.Shape() && group.bytes == shaped.data.NumBytes() &&
+                      group.reason == "batch" && group.dtype == "float32" && group.layout == "row_major",
+                  "the trace counts exactly the readable float32 features");
+        }
+        Check(uploads == 1, "one feature upload per compacted audio batch");
+
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
+        batcher.Reset();
+        const auto restored = batcher.GetNextBatch();
+        Check(restored.row_ids == batch.row_ids && restored.data.NumElements() == batch.data.NumElements() &&
+                  std::equal(flat, flat + batch.data.NumElements(), restored.data.ReadData<float>()),
+              "removing Normalize restores the original standardized clip values");
     }
 
     // Items by number (Local Debug, layer snapshots) come back all or not at
@@ -486,7 +531,17 @@ void TestAudioUnreadableClips(const fs::path& root) {
     }
     Check(refusal.find("b0.wav") != std::string::npos,
           "items by number that include an unreadable clip are refused, naming it (got '" + refusal + "')");
-    const size_t good = corrupt == 0 ? 1 : 0;
+    Check(corrupt > 0, "a readable clip precedes the corrupt clip in the sorted fixture");
+    size_t taken = 99;
+    refusal.clear();
+    try {
+        (void)cyxwiz::GetSourceSampleRange(by_number, corrupt - 1, 2, &taken);
+    } catch (const std::runtime_error& e) {
+        refusal = e.what();
+    }
+    Check(taken == 0 && refusal.find("b0.wav") != std::string::npos,
+          "a range reports an unreadable second clip instead of silently returning the first");
+    const size_t good = 0;
     const auto one = by_number.GetSourceSamples({good});
     Check(one && one->size == 1, "a readable clip by number still comes back");
 }

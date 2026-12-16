@@ -8,6 +8,7 @@
 #include <atomic>
 #include <random>
 #include <stdexcept>
+#include <utility>
 #include <spdlog/spdlog.h>
 
 namespace fs = std::filesystem;
@@ -538,7 +539,7 @@ std::pair<std::vector<float>, int> AudioDataset::GetItem(size_t index, bool augm
         return {{}, labels_[index]};
     }
 
-    return {features.data, labels_[index]};
+    return {std::move(features.data), labels_[index]};
 }
 
 DatasetInfo AudioDataset::GetInfo() const {
