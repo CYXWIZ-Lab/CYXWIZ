@@ -30,6 +30,7 @@ namespace view = cyxwiz::audio_input_view;
 constexpr float kLabelWidth = 150.0f;  // the Source tab's label column
 constexpr size_t kFirstRows = 8;
 constexpr size_t kPreviewRows = 200;
+constexpr size_t kSpeakerChips = 60;  // a set of thousands of speakers names the first of them
 
 // A muted label in the left column carrying the field's docs sentence, the
 // control after it.
@@ -407,7 +408,11 @@ void DataInputDialog::RenderPairedSpeech() {
         const view::PairedChecks& checks = shown->checks;
         Section("Checked", view::PairedField::Checks);
         if (ImGui::BeginTable("##paired_checks", 2, ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("check", ImGuiTableColumnFlags_WidthFixed, kLabelWidth - ImGui::GetStyle().CellPadding.x * 2);
+            // Wider than the label column where a check's name is (never cut off).
+            float names = kLabelWidth - ImGui::GetStyle().CellPadding.x * 2;
+            for (const auto& row : checks.rows)
+                names = (std::max)(names, ImGui::CalcTextSize(row.label.c_str()).x + ImGui::GetStyle().ItemSpacing.x);
+            ImGui::TableSetupColumn("check", ImGuiTableColumnFlags_WidthFixed, names);
             ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch);
             for (const auto& row : checks.rows) {
                 ImGui::TableNextRow();
@@ -427,11 +432,14 @@ void DataInputDialog::RenderPairedSpeech() {
 
         const auto& speakers = shown->speakers;
         Section("Speakers", view::PairedField::Speakers);
-        for (size_t i = 0; i < speakers.size(); ++i) {
-            if (i) ImGui::SameLine();
+        cyxwiz::ui::FlowRow chips;
+        for (size_t i = 0; i < speakers.size() && i < kSpeakerChips; ++i) {
             const std::string chip = speakers[i].name + "  " + speakers[i].count;
+            chips.Next(cyxwiz::ui::ChipWidth(chip.c_str()));
             cyxwiz::ui::Chip(chip.c_str(), t.accent_text);
         }
+        if (speakers.size() > kSpeakerChips)
+            ImGui::TextColored(t.text_dim, "and %zu more speakers", speakers.size() - kSpeakerChips);
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "%s", shown->speakers_note.c_str());
         ImGui::PopTextWrapPos();

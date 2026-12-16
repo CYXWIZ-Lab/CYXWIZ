@@ -1065,8 +1065,9 @@ std::vector<SpeakerChip> PairedSpeakers(const AudioManifest& manifest) {
 
 std::string PairedSpeakersNote(size_t speakers) {
     if (speakers == 0) return "No speaker column: every recording is read as one voice.";
-    return "When training starts, the speakers of the Train rows get ids 0 to " + std::to_string(speakers - 1) +
-           " in this order; a speaker only in Validation or Test has none.";
+    // No count: how many of them Train holds is the split's (the parts say it).
+    return "When training starts, each speaker of the Train rows gets an id, from 0 in this order; a speaker only in "
+           "Validation or Test has none.";
 }
 
 std::string PairedPartsText(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase) {

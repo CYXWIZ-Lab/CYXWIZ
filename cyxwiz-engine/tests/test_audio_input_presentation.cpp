@@ -669,7 +669,8 @@ void TestPairedFacts() {
     const auto speakers = view::PairedSpeakers(m);
     Check(speakers.size() == 2 && speakers[0].name == "ann" && speakers[0].count == "10 \xC2\xB7 5.0 s",
           "speakers in name order, rows and seconds: " + (speakers.empty() ? std::string() : speakers[0].count));
-    Check(Has(view::PairedSpeakersNote(2), "ids 0 to 1") && Has(view::PairedSpeakersNote(0), "one voice"),
+    Check(Has(view::PairedSpeakersNote(2), "each speaker of the Train rows gets an id, from 0") &&
+              Has(view::PairedSpeakersNote(0), "one voice"),
           "the speakers note");
 
     cyxwiz::SampleSplitSettings split;  // 80 / 10 / 10, seed 42
