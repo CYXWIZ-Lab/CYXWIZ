@@ -46,6 +46,7 @@
 #include <arrow/csv/api.h>
 #include <arrow/scalar.h>
 #include <arrow/table.h>
+#include <arrow/visit_array_inline.h>
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -935,7 +936,9 @@ private:
                 return false;
             }
             const std::string literal = Consume().value;
-            expression = QuoteSqlIdentifier(column) + " " + op + " " + literal;
+            // DuckDB orders NaN above finite values. Keep missing numbers
+            // out of comparisons, just as for null cells and IS EMPTY.
+            expression = NanAsNullSql(QuoteSqlIdentifier(column), field->type()) + " " + op + " " + literal;
             return true;
         }
 
@@ -999,6 +1002,29 @@ enum class ArrowFilterRowsAttempt {
     Applied,
 };
 
+// Parse the literal once at the column's precision. Dispatch once per
+// chunk so the mask builder can read values without boxing every row.
+struct NumericEqualityMask {
+    const arrow::Scalar& literal;
+    arrow::BooleanBuilder& mask;
+
+    template <typename T>
+    arrow::Status Visit(const arrow::NumericArray<T>& values) {
+        using Scalar = typename arrow::TypeTraits<T>::ScalarType;
+        const auto wanted = static_cast<const Scalar&>(literal).value;
+        ARROW_RETURN_NOT_OK(mask.Reserve(values.length()));
+        for (int64_t row = 0; row < values.length(); ++row) {
+            if (values.IsNull(row)) mask.UnsafeAppendNull();
+            else mask.UnsafeAppend(values.Value(row) == wanted);
+        }
+        return arrow::Status::OK();
+    }
+
+    arrow::Status Visit(const arrow::Array&) {
+        return arrow::Status::NotImplemented("Expected a numeric array");
+    }
+};
+
 ArrowFilterRowsAttempt TryApplyArrowEqualityFilter(
     const std::shared_ptr<arrow::Table>& table,
     const std::vector<FilterConditionToken>& tokens,
@@ -1045,27 +1071,12 @@ ArrowFilterRowsAttempt TryApplyArrowEqualityFilter(
         static_cast<size_t>(table->column(column_index)->num_chunks()));
     for (const auto& chunk : table->column(column_index)->chunks()) {
         arrow::BooleanBuilder builder;
-        auto status = builder.Reserve(chunk->length());
-        if (!status.ok()) {
+        NumericEqualityMask visitor{*literal, builder};
+        if (!arrow::VisitArrayInline(*chunk, &visitor).ok()) {
             return ArrowFilterRowsAttempt::Unsupported;
         }
-        for (int64_t row = 0; row < chunk->length(); ++row) {
-            if (chunk->IsNull(row)) {
-                status = builder.AppendNull();
-            } else {
-                auto value_result = chunk->GetScalar(row);
-                if (!value_result.ok()) {
-                    return ArrowFilterRowsAttempt::Unsupported;
-                }
-                status = builder.Append((*value_result)->Equals(*literal));
-            }
-            if (!status.ok()) {
-                return ArrowFilterRowsAttempt::Unsupported;
-            }
-        }
         std::shared_ptr<arrow::Array> mask_chunk;
-        status = builder.Finish(&mask_chunk);
-        if (!status.ok()) {
+        if (!builder.Finish(&mask_chunk).ok()) {
             return ArrowFilterRowsAttempt::Unsupported;
         }
         mask_chunks.push_back(std::move(mask_chunk));

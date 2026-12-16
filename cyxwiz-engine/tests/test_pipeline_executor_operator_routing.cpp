@@ -6697,6 +6697,11 @@ int main(int argc, char** argv) {
         };
         Check(filter(93121, "score IS NOT EMPTY") == 3, "a NaN number is empty: IS NOT EMPTY keeps 3 of 5 rows");
         Check(filter(93123, "score IS EMPTY") == 2, "IS EMPTY finds the empty cell and the NaN");
+        Check(filter(93127, "score > 1") == 2, "a missing score cannot exceed a threshold");
+        Check(filter(93129, "score != 3") == 2, "neither NaN nor null counts as an unequal number");
+        Check(filter(93133, "score > 1 OR score IS EMPTY") == 4, "an explicit empty branch keeps missing scores");
+        Check(filter(93135, "score = 3") == 1, "numeric equality excludes NaN and null");
+        Check(filter(93137, "label = 1") == 2, "integer equality keeps every matching row");
         {
             nlohmann::json graph = {
                 {"nodes", nlohmann::json::array({input(93125), {{"id", 93126}, {"type", "FillMissing"}, {"name", "Fill"},
