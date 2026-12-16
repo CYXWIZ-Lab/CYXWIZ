@@ -40,6 +40,10 @@ public:
 
     // Dialog control
     void Open();
+    // Deploy > Model Serving: opens the dialog in Embedded mode, which serves
+    // on this machine and needs no account. With no path, the newest
+    // .cyxmodel in the project's exports folder is filled in.
+    void OpenEmbedded(const std::string& model_path = {});
     void Close();
 
     // "Change in Preferences" opens Preferences > Servers (TOFIX168 step 3b)

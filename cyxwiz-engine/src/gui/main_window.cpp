@@ -90,7 +90,6 @@
 #include "panels/feature_importance_panel.h"
 #include "panels/hyperparam_search_panel.h"
 #include "panels/nas_panel.h"
-#include "panels/serving_panel.h"
 #include "panels/linear_algebra_panel.h"
 #include "panels/optimization_panel.h"
 #include "data_studio/folds_view.h"
@@ -465,7 +464,13 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
                 artifact_path / "tree" / "model.json");
     } else if (probe.format == cyxwiz::ModelFormat::CyxModel &&
                std::filesystem::is_regular_file(artifact_path)) {
+        // A single-file package: the probe read its header, which lists the
+        // graph and tokenizer assets. Without this the export of a language
+        // model was reported as a mismatch for assets it does carry.
         observed.evidence_scope = "cyxw_binary_header";
+        observed.graph_present = probe.has_graph;
+        observed.tokenizer_config_present = probe.has_tokenizer;
+        observed.tokenizer_vocabulary_present = probe.has_vocabulary;
     } else if (probe.format == cyxwiz::ModelFormat::Safetensors) {
         observed.evidence_scope = "safetensors_header";
     } else {
@@ -664,7 +669,6 @@ MainWindow::MainWindow()
                 StartTrialsFromGraph(SearchRunner::Parameters, node_editor_->GetNodes(), node_editor_->GetLinks());
         },
                                                [this]() { return marked_launch_.has_value(); });
-    serving_panel_ = std::make_unique<cyxwiz::ServingPanel>();
 
     // Clustering panels (Phase 6A)
 
@@ -1679,6 +1683,10 @@ MainWindow::MainWindow()
                 input.expected.output_contract = bert_output_it->second;
             }
             RecordArtifactConsistencyTrace(input);
+            // The package just written is what Deploy > Model Serving offers next.
+            if (result.success && is_cyxmodel && deployment_dialog_) {
+                deployment_dialog_->SetModelPath(result.output_path);
+            }
         });
 
     // File > Open Model File...: reads a model file and opens its graph.
@@ -2032,10 +2040,13 @@ MainWindow::MainWindow()
     toolbar_->SetShowPluginNodesCallback([this](const std::string& plugin_id) {
         if (node_browser_panel_) node_browser_panel_->ShowPluginNodes(plugin_id);
     });
+    // Deploy > Model Serving: the embedded inference server, on this machine,
+    // no account needed. The Server Node tab of the same dialog still asks
+    // for a login before it connects.
     toolbar_->SetOpenServingCallback([this]() {
-        if (serving_panel_) {
-            serving_panel_->Toggle();
-            spdlog::info("Toggled Model Serving panel");
+        if (deployment_dialog_) {
+            deployment_dialog_->OpenEmbedded();
+            spdlog::info("Opened Model Serving (embedded server)");
         }
     });
 
@@ -2586,8 +2597,6 @@ MainWindow::~MainWindow() {
     optimization_panel_.reset();
     spdlog::info("~MainWindow: linear_algebra_panel_");
     linear_algebra_panel_.reset();
-    spdlog::info("~MainWindow: serving_panel_");
-    serving_panel_.reset();
     spdlog::info("~MainWindow: hyperparam_search_panel_");
     hyperparam_search_panel_.reset();
     spdlog::info("~MainWindow: nas_panel_");
@@ -2880,12 +2889,6 @@ void MainWindow::PrepareForShutdown() {
         }
     }
 
-    // Stop inference server if running
-    if (serving_panel_ && serving_panel_->GetServer()) {
-        spdlog::info("MainWindow: Stopping inference server...");
-        serving_panel_->GetServer()->Stop();
-    }
-
     spdlog::info("MainWindow: Shutdown preparation complete");
 }
 
@@ -3021,7 +3024,6 @@ void MainWindow::Render() {
     TimedRender("feature importance", feature_importance_panel_);
     TimedRender("nas", nas_panel_);
     TimedRender("hyperparam search", hyperparam_search_panel_);
-    TimedRender("serving", serving_panel_);
 
     TimedRender("linear algebra", linear_algebra_panel_);
 

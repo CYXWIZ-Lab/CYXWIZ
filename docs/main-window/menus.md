@@ -207,9 +207,11 @@ in the Script Editor), **Stop Script** (Shift+F5 in the Script Editor),
   signed in; signed out, **Login Required** asks you to sign in first.
   **Connect to Server...** reserves a node for remote training: see
   [Run a remote job](../distributed-training/run-a-remote-job.md).
-- **Model Serving** opens the Model Serving window. In this version it has
-  no way to load a model, so **Start Server** stays greyed out; see
-  [Known issues](../known-issues.md#model-serving-cannot-load-a-model).
+- **Model Serving** opens the **Deploy Model** window on its **Embedded**
+  tab: the Engine serves an exported package over HTTP on this machine, no
+  sign-in needed. See [Serve a model on this
+  machine](../user-guide/deployment/serve-a-model.md). The same window's
+  **Server Node** tab is **Deploy to Server Node...**.
 - **Export Model** (the same submenu as in File).
 - **Convert Model**: **Binary to Directory...**, **Directory to
   Binary...**, between a `.cyxmodel` file and the folder layout older

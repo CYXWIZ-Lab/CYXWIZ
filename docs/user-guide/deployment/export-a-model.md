@@ -10,6 +10,7 @@ owner: deployment
 last_reviewed: 2026-12-15
 related:
   - ../../concepts/model-formats.md
+  - serve-a-model.md
   - ../../tutorials/save-export-and-use.md
   - ../training/checkpoints-and-early-stopping.md
 redirect_from:

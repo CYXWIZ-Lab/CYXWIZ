@@ -5,6 +5,7 @@
 #include "../../core/engine_config.h"
 #include "../ui_buttons.h"
 #include "../../core/file_dialogs.h"
+#include "../../core/project_manager.h"
 #include "../ui_tokens.h"
 #include <imgui.h>
 #include <spdlog/spdlog.h>
@@ -53,6 +54,32 @@ void DeploymentDialog::Open() {
     if (deployment_client_ && deployment_client_->IsConnected()) {
         deployment_client_->ListDeployments(server_deployments_);
     }
+}
+
+void DeploymentDialog::OpenEmbedded(const std::string& model_path) {
+    mode_ = DeploymentMode::Embedded;
+    if (!model_path.empty()) {
+        SetModelPath(model_path);
+    } else if (model_path_[0] == '\0') {
+        // The newest package in <project>/exports, where Export Model writes.
+        const std::string root = ProjectManager::Instance().GetProjectRoot();
+        std::error_code ec;
+        const fs::path exports = fs::path(root) / "exports";
+        fs::path newest;
+        fs::file_time_type newest_time{};
+        if (!root.empty() && fs::is_directory(exports, ec)) {
+            for (const auto& entry : fs::directory_iterator(exports, ec)) {
+                if (!entry.is_regular_file(ec) || entry.path().extension() != ".cyxmodel") continue;
+                const auto written = entry.last_write_time(ec);
+                if (newest.empty() || written > newest_time) {
+                    newest = entry.path();
+                    newest_time = written;
+                }
+            }
+        }
+        if (!newest.empty()) SetModelPath(newest.string());
+    }
+    Open();
 }
 
 void DeploymentDialog::Close() {
