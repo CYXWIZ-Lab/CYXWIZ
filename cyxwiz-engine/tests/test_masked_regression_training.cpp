@@ -12,8 +12,7 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_pass.h"
-
-#include <cyxwiz/device.h>
+#include "oracle/training_oracle_test.h"
 
 #include <chrono>
 #include <cmath>
@@ -333,8 +332,7 @@ void CheckAccumulationIsOneBatch() {
 }  // namespace
 
 int main() {
-    const auto activation = cyxwiz::Device(cyxwiz::DeviceType::CPU, 0).ActivateExact(true);
-    Check(activation.success, "the ArrayFire CPU device activates");
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_masked_regression_training")) return 1;
     std::cout << "masked regression training\n";
     CheckPassOverRealElements();
     CheckAccumulationIsOneBatch();

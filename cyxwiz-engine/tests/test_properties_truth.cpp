@@ -1185,7 +1185,8 @@ int main() {
                   log1p->message.find("durations only") != std::string::npos,
               "log(1 + target) says it is for the durations only");
         loss.parameters["targets"] = "sqrt";
-        const auto* other = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "targets");
+        const auto other_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* other = FindProperty(other_truth, "targets");
         Check(other != nullptr && HasStatus(*other, gui::properties_truth::TruthStatus::Unsupported),
               "another Targets value is unsupported");
         const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
@@ -1196,13 +1197,15 @@ int main() {
     // above 0, on every built-in loss.
     {
         auto loss = MakeNode(2, gui::NodeType::MSELoss, "Durations loss");
-        const auto* weight = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        const auto weight_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* weight = FindProperty(weight_truth, "loss_weight");
         Check(weight != nullptr && weight->effective_value == "1" &&
                   HasStatus(*weight, gui::properties_truth::TruthStatus::Defaulted) &&
                   weight->message.find("sum of its losses") != std::string::npos,
               "a loss shows its Weight, 1 by default, and what it weighs");
         loss.parameters["loss_weight"] = "0";
-        const auto* zero = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        const auto zero_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* zero = FindProperty(zero_truth, "loss_weight");
         Check(zero != nullptr && HasStatus(*zero, gui::properties_truth::TruthStatus::Unsupported),
               "a Weight of 0 is unsupported");
         const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
