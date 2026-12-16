@@ -553,8 +553,7 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                             const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
-    if (node.type == ::gui::NodeType::DataInput && IsPairedSpeech(node.parameters))
-        return PairedPinRows(node, compiled, nodes, links);
+    if (::gui::IsPairedSpeechDataLoader(node)) return PairedPinRows(node, compiled, nodes, links);
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
@@ -975,21 +974,30 @@ PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings) {
         pin.line = pin.name + kDot + pin.contract;
         view.pins.push_back(std::move(pin));
     }
-    view.where = "On the Data Input's right edge, after Dataset, in this order.";
+    view.where = "On the right edge of the Data Loader this set reaches (through a Data Split, or linked straight), in "
+                 "this order.";
     return view;
 }
 
-std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node) {
+std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,
+                                            const std::vector<::gui::NodeLink>& links) {
     std::vector<CanvasPinLabel> labels;
-    if (!::gui::IsPairedSpeechDataInput(node)) return labels;
-    const PairedOutputPinsView view = PairedOutputPins(ReadPairedSpeechSettings(node.parameters));
+    if (!::gui::IsPairedSpeechDataLoader(node)) return labels;
+    // The durations' tone and note are the source's setting: none upstream,
+    // plain, and the hover says where the setting is.
+    const ::gui::MLNode* source = ::gui::PairedSpeechSourceOf(node, nodes, links);
+    const PairedOutputPinsView view =
+        PairedOutputPins(ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{}));
     for (const auto& output : node.outputs) {
         CanvasPinLabel label;
         label.text = output.name;
         for (const PairedPin& pin : view.pins) {
             if (pin.name != output.name) continue;
-            label.tone = pin.tone;
-            label.hover_note = pin.hover_note;
+            label.tone = source ? pin.tone : PinLabelTone::Text;
+            label.hover_note = source || pin.name != kSpeechDurationsField
+                                   ? pin.hover_note
+                                   : "Where the durations come from is the paired speech Data Input's setting; none "
+                                     "reaches this Data Loader";
         }
         labels.push_back(std::move(label));
     }
@@ -999,8 +1007,8 @@ std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node) {
 std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                                const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
-    // What the compiled graph says holds for this Data Input only.
-    const bool known = compiled && compiled->HasFields() && compiled->data_source_node_id == node.id;
+    // What the compiled graph says holds for the node that carries its parts only.
+    const bool known = compiled && compiled->HasFields() && compiled->field_node_id == node.id;
     const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
     const auto named = [&](int id) {
         if (nodes)
@@ -1014,7 +1022,12 @@ std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfigur
             text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
         return text;
     };
-    for (const PairedPin& pin : PairedOutputPins(ReadPairedSpeechSettings(node.parameters)).pins) {
+    // The contracts follow the settings of the paired speech Data Input
+    // upstream; without the canvas, or with none upstream, the defaults.
+    const ::gui::MLNode* source = nodes && links ? ::gui::PairedSpeechSourceOf(node, *nodes, *links) : nullptr;
+    const PairedSpeechSettings settings =
+        ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{});
+    for (const PairedPin& pin : PairedOutputPins(settings).pins) {
         std::string value = pin.contract;
         int pin_id = -1;
         for (const auto& output : node.outputs)
@@ -1341,8 +1354,9 @@ const char* PairedHover(PairedField field) {
         case PairedField::Speakers:
             return "The speakers of the usable rows, each with its rows and seconds of audio.";
         case PairedField::OutputPins:
-            return "The parts this node gives on its own pins, each with its type and shape: wire each into the model "
-                   "or to the loss's Targets; Dataset still goes to the Data Split.";
+            return "The parts this set gives on the pins of its Data Loader, each with its type and shape: wire each "
+                   "into the model or to the loss's Targets; Dataset goes to the Data Split, or straight to the Data "
+                   "Loader.";
         case PairedField::Parts:
             return "The rows each part of the linked Data Split gets, by its rule and seed; a group column keeps each "
                    "group in one part.";

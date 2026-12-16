@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 470 | 330 |
+| Engine tests | 471 | 331 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -330,6 +330,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
 | `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
+| `test_graph_compiler_multi_loss` | Several losses in one graph at Compile. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
@@ -359,7 +360,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_sparse_feature_dataset_batcher` | Checks `core/prefetch_batcher.h` *(no description in the source yet)* | yes |
 | `test_sparse_training_executor` | Checks `core/sparse_feature_dataset.h` *(no description in the source yet)* | yes |
 | `test_speech_batcher` | The paired speech batcher. | yes |
-| `test_speech_training` | A graph on a paired speech Data Input's named pins trains, resumes and is tested, through the Engine's own path. | yes |
+| `test_speech_training` | A graph on a paired speech Data Loader's named pins trains, resumes and is tested, through the Engine's own path. | yes |
 | `test_system_metrics` | What the machine and the process use, and the sampler that keeps a history. | yes |
 | `test_threshold_calibration` | Results &gt; Test &gt; Threshold and Calibration against scikit-learn / scipy (generate_threshold_calibration_fixtures.py, on the penguins predictions of fixtures/evaluation_sklearn.json). | yes |
 | `test_training_batcher_setup` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
@@ -403,8 +404,8 @@ its own program and exits with a non-zero code when a check fails.
 | `test_data_convert_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_data_convert_task` | Checks `core/data_convert_task.h` *(no description in the source yet)* | no |
 | `test_data_explore` | Data Studio Explore queries: incomplete rows, missing patterns, missing rows, outliers by three rules, correlation matrix. | yes |
-| `test_data_input_field_pins` | A paired speech Data Input's field pins. | yes |
 | `test_data_input_presentation` | The Data Input dialog's data strip, on the sentiment project's real numbers. | yes |
+| `test_data_loader_part_pins` | A paired speech set's parts leave by its Data Loader. | yes |
 | `test_data_preview_controls` | Checks `gui/data_preview_table_renderer.h` *(no description in the source yet)* | no |
 | `test_data_preview_service` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_data_studio_checks` | Data Studio &gt; Validate's model: the checks table and the "Add a check" form. | yes |
@@ -491,7 +492,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_example_graphs_compile` | The shipped examples compile: the text classifiers and the image ResNet. | yes |
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
 | `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
-| `test_graph_compiler_paired` | A paired speech Data Input's parts bound at Compile. | yes |
+| `test_graph_compiler_paired` | A paired speech set's parts bound at Compile. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |

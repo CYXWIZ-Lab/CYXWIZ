@@ -45,12 +45,24 @@ enum class FieldRole { Unwired, Input, Target };
 
 struct CompiledFieldPin {
     std::string name;  // the part's name, as Batch::fields names it
-    int pin_id = -1;   // the Data Input's output pin; -1: the node has no such pin
+    int pin_id = -1;   // the field node's output pin; -1: the node has no such pin
     FieldRole role = FieldRole::Unwired;
     bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
     DataType dtype = DataType::Float32;
 
     bool operator==(const CompiledFieldPin&) const = default;
+};
+
+// One loss node of the plan and its pins (TOFIX251 251.15): the model gives
+// a prediction on each head's Predictions pin, and its backward is seeded on
+// every head at once.
+struct CompiledLossHead {
+    int loss_node_id = -1;
+    int prediction_pin_id = -1;
+    int label_target_pin_id = -1;
+    int loss_output_pin_id = -1;
+
+    bool operator==(const CompiledLossHead&) const = default;
 };
 
 struct CompiledGraphPlan {
@@ -61,17 +73,27 @@ struct CompiledGraphPlan {
     // A source with named parts: each part's pin and role, in pin order
     // (TrainingConfiguration::fields). Empty: the batch is one input.
     std::vector<CompiledFieldPin> field_pins;
+    // The node whose output pins carry those parts (TrainingConfiguration::
+    // field_node_id); -1 without parts. A named forward gives each part on
+    // its pin there, and nothing runs at, or flows back through, that node.
+    int field_node_id = -1;
 
     int data_node_id = -1;
-    // -1 for a dataset.v2 Data Input (its only Tensor outputs are a paired
-    // speech set's parts, which field_pins names).
+    // -1 for a dataset.v2 Data Input (its one output is Dataset; a paired
+    // speech set's parts leave by its Data Loader, field_pins).
     int data_pin_id = -1;
     int label_pin_id = -1;
-    int prediction_pin_id = -1;
-    int label_target_pin_id = -1;
-    int loss_node_id = -1;
-    int loss_output_pin_id = -1;
+    // Every loss node, in the losses' order (TrainingConfiguration::losses):
+    // one for a one-loss graph. The first is the one a single-head reader
+    // (the code export, the prediction form check) takes.
+    std::vector<CompiledLossHead> heads;
     int optimizer_node_id = -1;
+
+    bool IsLossNode(int node_id) const {
+        for (const auto& head : heads)
+            if (head.loss_node_id == node_id) return true;
+        return false;
+    }
 };
 
 // Add, Multiply and Average broadcast as PyTorch does, on inputs of one rank:
@@ -101,7 +123,7 @@ CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<int>& sorted_node_ids,
     const std::unordered_set<int>& training_path_ids,
     int data_node_id,
-    int loss_node_id,
+    const std::vector<int>& loss_node_ids,
     int optimizer_node_id);
 
 } // namespace cyxwiz

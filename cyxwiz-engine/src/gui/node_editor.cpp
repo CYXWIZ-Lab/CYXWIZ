@@ -282,8 +282,8 @@ NodeEditor::~NodeEditor() {
     }
 }
 
-std::vector<std::string> NodeEditor::SyncParameterDrivenPins() {
-    const PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_);
+std::vector<std::string> NodeEditor::SyncParameterDrivenPins(int category_changed) {
+    const PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_, category_changed);
     for (const auto& removed : result.removed_links) spdlog::warn("{}", removed);
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
     // can reallocate it, so the lookup must be rebuilt before any hover query.
@@ -619,11 +619,11 @@ void NodeEditor::Render() {
                 } else {
                     ImGui::TextDisabled("Not connected");
                 }
-                // What the pin's hover adds for its node's settings (a paired
-                // speech Data Input's durations: where they come from).
+                // What the pin's hover adds for the settings upstream (a paired
+                // speech Data Loader's durations: where they come from).
                 std::string note;
                 if (!hovered_is_input) {
-                    const auto labels = cyxwiz::audio_input_view::CanvasPinLabels(*hovered_node);
+                    const auto labels = cyxwiz::audio_input_view::CanvasPinLabels(*hovered_node, nodes_, links_);
                     for (size_t i = 0; i < labels.size() && i < hovered_node->outputs.size(); ++i)
                         if (hovered_node->outputs[i].id == hovered_pin->id) note = labels[i].hover_note;
                 }
@@ -1844,12 +1844,12 @@ void NodeEditor::RenderNodes() {
             std::optional<task_node_canvas::Body> task_body;
             if (TaskNodeGroup(node.type) >= 0) task_body = task_node_canvas::Measure(nodes_, links_, node, zoom_);
             ImVec2 box = task_body ? task_body->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
-            // A node with named field pins (a paired speech Data Input, mockup
+            // A node with named field pins (a paired speech Data Loader, mockup
             // M2) labels each output pin inside its box, right-aligned beside
             // the pin in a small font, and the box widens by the longest label;
             // the icon keeps the square on the left.
             const auto pin_labels = task_body ? std::vector<cyxwiz::audio_input_view::CanvasPinLabel>{}
-                                              : cyxwiz::audio_input_view::CanvasPinLabels(node);
+                                              : cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
             const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), box.y, kOutputPinPitch * zoom_);
             const float label_size = (std::min)(label_rows.pitch, ImGui::GetFontSize() * 0.8f * zoom_);
             const float label_pad = 4.0f * zoom_;

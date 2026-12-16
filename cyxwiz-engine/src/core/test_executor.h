@@ -26,6 +26,8 @@
 
 namespace cyxwiz {
 
+class RunObjective;  // training_pass.h
+
 class ArrowDataset;
 class ParquetBackedDataset;
 
@@ -65,6 +67,14 @@ struct ConfusionMatrix {
 inline constexpr const char* kTestRowsNotKept =
     "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";
 
+// One loss of a graph with several (TOFIX251 251.15): its label, its weight
+// in the total and its test loss.
+struct TestLossPart {
+    std::string label;
+    float weight = 1.0f;
+    float loss = 0.0f;
+};
+
 /**
  * Testing metrics computed during evaluation
  */
@@ -78,7 +88,12 @@ struct TestingMetrics {
     int64_t correct_predictions = 0;
 
     // Overall metrics
-    float test_loss = 0.0f;
+    float test_loss = 0.0f;  // with several losses, their total (each times its weight)
+    // A graph with several losses: each loss's test loss, in the losses'
+    // order, and what the single figures and per-row results are (the first
+    // loss's). Empty with one loss.
+    std::vector<TestLossPart> loss_parts;
+    std::string loss_parts_note;
     float test_accuracy = 0.0f;
     float macro_precision = 0.0f;
     float macro_recall = 0.0f;
@@ -323,6 +338,8 @@ private:
     std::shared_ptr<IExecutableModel> model_;
     std::optional<ProcessDeviceSelection> model_device_;
     std::unique_ptr<Loss> loss_;
+    // Every loss of the graph with its weight (TOFIX251 251.15); loss_ is its first.
+    std::unique_ptr<RunObjective> objective_;
 
     // Internal methods
 

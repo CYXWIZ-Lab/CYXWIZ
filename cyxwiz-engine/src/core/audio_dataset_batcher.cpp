@@ -174,7 +174,7 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry) {
 std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry) {
     if (!entry.paired) return {};
     return "'" + dataset_name +
-           "' is paired speech (recordings with their text): it is read through its Data Input's named pins, not as "
+           "' is paired speech (recordings with their text): it is read through its Data Loader's named pins, not as "
            "labelled clips";
 }
 

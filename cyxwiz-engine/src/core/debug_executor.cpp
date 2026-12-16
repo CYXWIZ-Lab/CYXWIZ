@@ -250,6 +250,13 @@ DebugResult DebugExecutor::Run() {
                                      errors::Training::ModelBuildFailed});
             return result;
         }
+        // A graph with several losses (TOFIX251 251.15) steps in training.
+        if (std::string refusal = OneLossFeatureRefusal(config_, "Local Debug"); !refusal.empty()) {
+            result.failure_summary = std::move(refusal);
+            result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
+                                     errors::Training::ModelBuildFailed});
+            return result;
+        }
         spdlog::info("DebugExecutor: building model from config ({} layers)",
                      config_.layers.size());
         // The model training runs: a graph with branches (skips into Add,

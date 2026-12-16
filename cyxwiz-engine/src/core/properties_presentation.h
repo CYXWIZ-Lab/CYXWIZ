@@ -161,11 +161,11 @@ struct Inputs {
 
 View Build(const Inputs& inputs);
 
-// The settings note of a Data Loader whose source is a paired speech Data
-// Input (design 2.1: the batch leaves by the Data Input's pins).
+// The settings note of a Data Loader that gives the parts of the paired
+// speech Data Input upstream (TOFIX251 251.13b: the batch leaves by its pins).
 inline constexpr const char* kPairedSpeechLoaderNote =
-    "A paired speech set leaves by the Data Input's named pins; this Data Loader gives the batch size, epochs, "
-    "shuffle and drop-last.";
+    "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
+    "epochs, shuffle and drop-last are set here.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {

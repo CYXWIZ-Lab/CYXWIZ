@@ -92,6 +92,16 @@ checkpoint's preparation; a resume and Run Test give them back with
 `may_fit` false. With the speaker pin wired it refuses Validation or Test
 speakers the map lacks, in Compile's words (`UnseenSpeakersRefusal`).
 
+A graph with several losses has a head per loss in its plan
+(`CompiledGraphPlan::heads`, in node id order, one per entry of
+`TrainingConfiguration::losses`). The `GraphExecutableModel` makes every
+head's prediction in one forward (the forward returns the first;
+`Prediction(i)` gives head `i`'s) and takes one gradient per head in one
+backward (`BackwardHeads`): each seeds the pin its prediction leaves by, and
+the reverse walk sums what reaches a node from its consumers, so a layer the
+heads share runs its backward once. A model of one loss has one head, and
+`BackwardHeads({g})` is `Backward(g)`.
+
 ## An epoch
 
 A batcher serves one part at a time (`SetPhase`: Train, Validation or

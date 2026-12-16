@@ -297,7 +297,7 @@ int main() {
             bad = settings;
             bad.train_shares = {0.0};
             Check(!cyxwiz::RunCrossValidation(p.job.config, p.table, "species", 2, batch, bad).ok, "a share of 0 is refused");
-            // A graph on a paired speech Data Input's named pins: refused by
+            // A graph on a paired speech Data Loader's named pins: refused by
             // name, not as a table that is not in memory.
             cyxwiz::TrainingConfiguration paired = p.job.config;
             paired.dataset_name = "speech";
@@ -306,7 +306,7 @@ int main() {
             text.role = cyxwiz::FieldRole::Input;
             paired.fields = {text};
             const auto speech = cyxwiz::RunCrossValidation(paired, nullptr, "species", 2, batch, settings);
-            Check(!speech.ok && speech.error == "'speech' is paired speech, given on its Data Input's named pins, and "
+            Check(!speech.ok && speech.error == "'speech' is paired speech, given on its Data Loader's named pins, and "
                                                 "cross-validation folds the rows of a prepared table: train it with "
                                                 "Train and its Data Split",
                   "a paired speech graph is refused by name: " + speech.error);

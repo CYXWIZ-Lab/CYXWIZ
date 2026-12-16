@@ -1,7 +1,9 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
+#include "../src/core/graph_node_factory.h"
 #include "../src/core/paired_speech_text.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -679,18 +681,30 @@ int main() {
                   !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
                   durations->message.find("aligner") == std::string::npos,
               "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
-        // Align mode: Unsupported only while the durations pin is wired (until
-        // the aligner exists); unwired, a plain value saying what it will give.
+        // Align mode: Unsupported only while the durations pin of a Data
+        // Loader it reaches is wired (until the aligner exists); unwired, a
+        // plain value saying what it will give.
         auto align_input = input;
         align_input.parameters["audio_durations"] = "align";
-        for (const char* name : {"Dataset", "text", "speaker", "audio", "durations"}) {
+        gui::NodePin dataset;
+        dataset.id = 10;
+        dataset.name = "Dataset";
+        align_input.outputs.push_back(dataset);
+        auto loader = MakeNode(3, gui::NodeType::DataLoader, "Loader");
+        loader.parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+        gui::NodePin partitions;
+        partitions.id = 30;
+        partitions.name = "Partitions";
+        partitions.is_input = true;
+        loader.inputs.push_back(partitions);
+        for (const char* name : {"text", "speaker", "audio", "durations"}) {
             gui::NodePin pin;
-            pin.id = 10 + static_cast<int>(align_input.outputs.size());
+            pin.id = 11 + static_cast<int>(loader.outputs.size());
             pin.name = name;
-            align_input.outputs.push_back(pin);
+            loader.outputs.push_back(pin);
         }
-        const std::vector<gui::MLNode> canvas = {align_input, MakeNode(2, gui::NodeType::Dense, "Dense")};
-        const std::vector<gui::NodeLink> text_only = {{1, 1, 11, 2, 21}};
+        const std::vector<gui::MLNode> canvas = {align_input, MakeNode(2, gui::NodeType::Dense, "Dense"), loader};
+        const std::vector<gui::NodeLink> text_only = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}};
         const auto align = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
         const auto* aligned = FindProperty(align, "audio_durations");
@@ -704,7 +718,7 @@ int main() {
         Check(FindProperty(no_links, "audio_durations") &&
                   !HasStatus(*FindProperty(no_links, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
               "paired speech in Align mode with no links known: not Unsupported");
-        const std::vector<gui::NodeLink> durations_wired = {{1, 1, 11, 2, 21}, {2, 1, 14, 2, 21}};
+        const std::vector<gui::NodeLink> durations_wired = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
         const auto wired = gui::properties_truth::ResolveNodeTruth(
             align_input, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
         const auto* refused = FindProperty(wired, "audio_durations");
@@ -712,8 +726,23 @@ int main() {
                   HasStatus(*refused, gui::properties_truth::TruthStatus::Unsupported) &&
                   refused->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
                   refused->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
-              "paired speech in Align mode, durations pin wired: Unsupported, naming the missing aligner in Compile's "
-              "words");
+              "paired speech in Align mode, its Data Loader's durations pin wired: Unsupported, naming the missing "
+              "aligner in Compile's words");
+        // A Data Loader it does not reach does not count.
+        const std::vector<gui::NodeLink> other_loader = {{1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
+        const auto unreached = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &other_loader});
+        Check(FindProperty(unreached, "audio_durations") &&
+                  !HasStatus(*FindProperty(unreached, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
+              "the durations pin of a Data Loader the Data Input does not reach: not Unsupported");
+        // The Data Loader's batch_parts is current, not stale.
+        const auto loader_truth = gui::properties_truth::ResolveNodeTruth(
+            loader, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
+        const auto parts = std::find_if(loader_truth.raw_parameters.begin(), loader_truth.raw_parameters.end(),
+                                        [](const auto& raw) { return raw.key == gui::kBatchPartsParameter; });
+        Check(parts != loader_truth.raw_parameters.end() &&
+                  !HasStatus(*parts, gui::properties_truth::TruthStatus::Stale),
+              "a Data Loader's batch_parts is not stale");
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";
@@ -1161,6 +1190,23 @@ int main() {
               "another Targets value is unsupported");
         const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
         Check(FindProperty(ce, "targets") == nullptr, "Cross Entropy has no Targets row");
+    }
+
+    // A loss's Weight in the total (TOFIX251 251.15): 1 by default, a number
+    // above 0, on every built-in loss.
+    {
+        auto loss = MakeNode(2, gui::NodeType::MSELoss, "Durations loss");
+        const auto* weight = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        Check(weight != nullptr && weight->effective_value == "1" &&
+                  HasStatus(*weight, gui::properties_truth::TruthStatus::Defaulted) &&
+                  weight->message.find("sum of its losses") != std::string::npos,
+              "a loss shows its Weight, 1 by default, and what it weighs");
+        loss.parameters["loss_weight"] = "0";
+        const auto* zero = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        Check(zero != nullptr && HasStatus(*zero, gui::properties_truth::TruthStatus::Unsupported),
+              "a Weight of 0 is unsupported");
+        const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
+        Check(FindProperty(ce, "loss_weight") != nullptr, "Cross Entropy has a Weight row");
     }
 
     {

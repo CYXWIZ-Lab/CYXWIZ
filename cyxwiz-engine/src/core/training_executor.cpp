@@ -450,6 +450,7 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     module_provenance_ = std::move(built.module_provenance);
     // The loss is built once the run's data is known (Train, after its
     // batchers): its class weights come from the run's label policy.
+    objective_.reset();
     loss_.reset();
     label_policy_.reset();
     optimizer_ = std::move(built.optimizer);
@@ -1023,6 +1024,8 @@ void TrainingExecutor::Train(
                 "class_weight=balanced cannot be computed: this run reads no class labels from its data, so its "
                 "Train part has no class counts. Set the loss's class weight to none, or give manual weights.");
         loss_ = BuildLossFromConfig(config_, label_policy_.get());
+        // Every loss of the graph, the first being loss_ (TOFIX251 251.15).
+        objective_ = std::make_unique<RunObjective>(config_, *loss_, label_policy_.get());
     } catch (const std::exception& e) {
         spdlog::error("TrainingExecutor: {}", e.what());
         fail_run(std::string("class_weight_failed: ") + e.what());
@@ -2739,6 +2742,16 @@ void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
     run_plan_.learning_rate = config_.learning_rate;
     run_plan_.loss = loss_ ? loss_->GetName() : std::string();
     run_plan_.loss_parameters = config_.loss_params;
+    // A graph with several losses (TOFIX251 251.15): every loss by its node,
+    // so a resume names a change to any (`loss` above is the first's).
+    run_plan_.losses.clear();
+    if (objective_ && objective_->Count() > 1) {
+        for (size_t i = 0; i < objective_->Count(); ++i) {
+            const CompiledLoss& loss = objective_->At(i);
+            run_plan_.losses.push_back({loss.node_id, loss.label, objective_->LossAt(i).GetName(), loss.params,
+                                        static_cast<double>(loss.weight)});
+        }
+    }
     // The optimizer node's schedule is laid over the epochs when the first
     // epoch attaches it (AttachGraphScheduleIfPending).
     run_plan_.schedule_over_epochs = graph_schedule_pending_ ? config_.lr_schedule : std::string();
@@ -2785,6 +2798,12 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     RunIdentity& identity = state.identity;
     identity = resume_identity_;
     if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
+    // A graph with several losses (TOFIX251 251.15): the manifest names them all.
+    if (resume_identity_.loss_type.empty() && objective_ && objective_->Count() > 1) {
+        identity.loss_type.clear();
+        for (size_t i = 0; i < objective_->Count(); ++i)
+            identity.loss_type += (i == 0 ? "" : " + ") + objective_->LossAt(i).GetName();
+    }
     if (identity.optimizer_type.empty()) identity.optimizer_type = run_plan_.optimizer;  // its own name (K5)
     if (identity.partition_fingerprint.empty())
         identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
@@ -3060,9 +3079,9 @@ Tensor TrainingExecutor::StepForward(const TrainingStepInput& step) {
     return last_predictions_;
 }
 
-void TrainingExecutor::StepBackward(const Tensor& predictions, const TrainingStepInput& step) {
-    if (!model_ || !loss_) throw std::runtime_error("TrainingExecutor::StepBackward: the model or loss is not built");
-    BackwardStep(*model_, *loss_, predictions, step);
+void TrainingExecutor::StepBackward(const std::vector<Tensor>& predictions, const TrainingStepInput& step) {
+    if (!model_ || !objective_) throw std::runtime_error("TrainingExecutor::StepBackward: the model or loss is not built");
+    objective_->Backward(*model_, predictions, step);
 }
 
 size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoch, BatchCallback batch_cb) {
@@ -3070,20 +3089,24 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // batch waits for the device; they are read on a report batch, and after
     // the loop when its last batch was not one (a pass that ended on an
     // unmarked batch, 2.1c).
-    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    // Every loss's sums (TOFIX251 251.15): the epoch's loss is their total;
+    // accuracy, MAE and RMSE are the first loss's (`metrics`).
+    if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
+    ObjectivePass pass(*objective_, batchers_.sequence_labels, batches.Sequences());
+    PassMetrics& metrics = pass.First();
     int batch_num = 0;
     size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
     size_t pass_samples = 0;  // this pass's
     float current_loss = 0.0f;
     float current_acc = 0.0f;
-    ReportWindow report_window;
+    std::vector<ReportWindow> report_windows(pass.Count());  // one per loss
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
     bool last_batch_reported = false;
     int last_checked_batch = 0;
     const auto read_epoch_sums = [&]() {
-        metrics.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
-        current_loss = metrics.Loss(loss_->GetReduction());
+        pass.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
+        current_loss = pass.Total();
         current_acc = metrics.Accuracy();
     };
     // A NaN or infinite loss fails the run (TOFIX223 0.6) where the sums are
@@ -3091,12 +3114,13 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // 2026-11-27), naming the batches since the last check. A learning rate
     // range test ends on a non-finite loss itself (its Record, after the
     // step): that is its result, not a failure.
+    // With several losses the one that became so is named (TOFIX251 251.15).
     const auto check_finite = [&]() {
-        if (!range_test_ && !metrics.totals.finite) {
+        const std::string non_finite = range_test_ ? std::string() : pass.NonFiniteWords("the training loss");
+        if (!non_finite.empty()) {
             const int from = last_checked_batch + 1;
             throw std::runtime_error(
-                "the training loss became " +
-                std::string(std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite") + " in epoch " +
+                non_finite + " in epoch " +
                 std::to_string(epoch) + ", " +
                 (from == batch_num ? "batch " + std::to_string(batch_num)
                                    : "batches " + std::to_string(from) + "-" + std::to_string(batch_num)) +
@@ -3112,6 +3136,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         progress.epoch = epoch;
         progress.next_batch = batch_num;
         progress.totals = metrics.totals;
+        // The other losses' sums (TOFIX251 251.15).
+        for (size_t i = 1; i < pass.Count(); ++i) progress.loss_totals.push_back(pass.Part(i).totals);
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
         return progress;
@@ -3162,7 +3188,15 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         batches.Skip(static_cast<size_t>(resume_point.next_batch));
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
+        // Every loss's sums (TOFIX251 251.15): the plan check matched the
+        // losses, so a checkpoint without them is not this run's.
+        if (resume_point.loss_totals.size() + 1 != pass.Count()) {
+            throw std::runtime_error("the checkpoint holds the sums of " +
+                                     std::to_string(resume_point.loss_totals.size() + 1) + " losses; this run trains " +
+                                     std::to_string(pass.Count()));
+        }
         metrics.Restore(resume_point.totals, resume_point.metrics);
+        for (size_t i = 1; i < pass.Count(); ++i) pass.Part(i).Restore(resume_point.loss_totals[i - 1], {});
         sample_count = static_cast<size_t>(resume_point.sample_count);
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
@@ -3245,16 +3279,17 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
             const auto loss_start = std::chrono::steady_clock::now();
-            if (!loss_) throw std::runtime_error("TrainingExecutor: the loss is not built");
-            const Tensor loss_tensor = StepLossForward(*loss_, predictions, step);
-            // The batch's own loss: the range test reads every batch's (the run
-            // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
-            // read only while a plugin listens.
+            // Every loss's prediction (the model's heads) and loss on the device.
+            const std::vector<Tensor> heads = objective_->Predictions(*model_, std::move(predictions));
+            const std::vector<Tensor> batch_losses = pass.Forward(heads, step);
+            // The batch's own loss (the total): the range test reads every
+            // batch's (the run is short); a plugin's OnBatchEnd gets it (the
+            // plugin API's promise), read only while a plugin listens.
             if (range_test_ || PluginBatchHooksListen()) {
                 const ScopedArrayFireHostSyncAttribution own_loss_attribution(
                     ArrayFireHostSyncCategory::LossScalarReadback,
                     range_test_ ? "TrainingExecutor::RangeTestBatchLoss" : "TrainingExecutor::PluginBatchLoss");
-                own_loss = loss_tensor.ReadData<float>()[0];
+                own_loss = pass.BatchTotal(batch_losses).ReadData<float>()[0];
                 if (range_test_) range_batch_loss_ = *own_loss;
             }
             TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
@@ -3265,16 +3300,17 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
             // The batch's loss and metric sums, and below the report interval's
             // reads: the batch's metric work (timing only).
-            loss_weight = StepLossWeight(*loss_, step);
-            metrics.AddLoss(loss_tensor, loss_weight);
-            metrics.Add(step, predictions, should_report);
+            loss_weight = pass.Add(batch_losses, heads, step, should_report);
+            // A step of several losses goes to the optimizer as it is: their
+            // gradient accumulation is refused at Compile (ruling Q7).
+            if (pass.Count() > 1) loss_weight = LossAggregationWeightValue{};
             TrainingProfileStageFence();
             metrics_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
 
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
             const auto backward_start = std::chrono::steady_clock::now();
-            StepBackward(predictions, step);
+            StepBackward(heads, step);
             TrainingProfileStageFence();
             const auto backward_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
@@ -3289,9 +3325,16 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         if (should_report) {
             read_epoch_sums();
             if (ReportWindow::Ends(epoch, batch_num)) {
-                const float window_loss =
-                    report_window.Loss(loss_->GetReduction(), current_loss, metrics.totals.weight_sum);
-                const float window_acc = report_window.Accuracy(metrics.Correct(), metrics.Total(), current_acc);
+                // Each loss's window, times its weight: the total's window.
+                float window_loss = 0.0f;
+                for (size_t i = 0; i < pass.Count(); ++i) {
+                    const float part = report_windows[i].Loss(objective_->LossAt(i).GetReduction(), pass.Loss(i),
+                                                              pass.Part(i).totals.weight_sum);
+                    const float weight = objective_->At(i).weight;
+                    const float weighted = weight == 1.0f ? part : weight * part;
+                    window_loss = i == 0 ? weighted : window_loss + weighted;
+                }
+                const float window_acc = report_windows.front().Accuracy(metrics.Correct(), metrics.Total(), current_acc);
                 const bool regression = metrics.Regression();
                 UpdateMetrics([window_loss, window_acc, regression](TrainingMetrics& m) {
                     m.report_loss = window_loss;
@@ -3413,7 +3456,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batches) {
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
-    PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    if (!objective_) throw std::runtime_error("TrainingExecutor: the loss is not built");
+    ObjectivePass pass(*objective_, batchers_.sequence_labels, batches.Sequences());
+    PassMetrics& metrics = pass.First();
     ObjectiveEvaluationMetrics evaluation;
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
@@ -3434,7 +3479,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
         // (TOFIX242 2.3e). Its error named once with the batch (TOFIX251
         // 251.13), after the epoch whose model it evaluates.
         try {
-            last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
+            last_predictions_ = EvaluateStep(*model_, config_, step, pass);
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +
                                    std::to_string(GetLiveMetrics().current_epoch),
@@ -3443,14 +3488,13 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     }
     if (evaluation.batches == 0) return evaluation;
 
-    metrics.Read("TrainingExecutor::ReadValidationLoss", "TrainingExecutor::ReadValidationAccuracy");
-    if (!metrics.totals.finite) {
+    pass.Read("TrainingExecutor::ReadValidationLoss", "TrainingExecutor::ReadValidationAccuracy");
+    if (const std::string non_finite = pass.NonFiniteWords("the evaluation loss"); !non_finite.empty()) {
         // Early stopping and the best model cannot use a NaN or infinite loss (TOFIX223 0.6).
-        throw std::runtime_error("the evaluation loss became " +
-                                 std::string(std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite") +
-                                 " (NaN / infinite values in the evaluation data, or a diverged model)");
+        throw std::runtime_error(non_finite + " (NaN / infinite values in the evaluation data, or a diverged model)");
     }
-    evaluation.loss = metrics.Loss(loss_->GetReduction());
+    // The total: early stopping and the best checkpoint follow it (design section 17).
+    evaluation.loss = pass.Total();
     evaluation.accuracy = metrics.Accuracy();
     evaluation.mae = metrics.Mae();
     evaluation.rmse = metrics.Rmse();

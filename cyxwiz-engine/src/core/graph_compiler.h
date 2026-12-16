@@ -10,6 +10,7 @@
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
 #include "learning_rate_range_test.h"
+#include "loss_node_types.h"
 #include "model_decision.h"
 #include "training_scheduler_controller.h"
 #include "training_generation_preview_settings.h"
@@ -29,7 +30,9 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <cstdio>
 #include <string>
+#include <string_view>
 #include <optional>
 
 namespace cyxwiz {
@@ -461,6 +464,33 @@ struct PinMemoryTransferStatus {
     }
 };
 
+// One loss of the graph's objective (TOFIX251 251.15): the graph trains on
+// the sum of each loss times its weight, one forward, one backward through
+// the shared layers, one optimizer step. TrainingConfiguration::losses holds
+// every loss, in node id order, one for a one-loss graph.
+struct CompiledLoss {
+    int node_id = -1;
+    // The node's name, then the named part its targets read ("L1 Loss \xC2\xB7
+    // audio"); " (#id)" added when two losses would read alike.
+    std::string label;
+    gui::NodeType type = gui::NodeType::CrossEntropyLoss;
+    std::map<std::string, std::string> params;
+    float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
+    int prediction_pin_id = -1;   // the loss node's Predictions pin
+    // The named part its targets read (a paired speech set's); empty: the
+    // Data Input's labels.
+    std::string target_part;
+    bool target_padded = false;   // that part is padded after each row's steps
+    bool continuous = false;      // numeric targets (MAE, RMSE); else classes (accuracy)
+    size_t output_size = 0;       // the prediction's values per sample (its last axis)
+    // An extension loss (TOFIX125 P7): it trains alone.
+    std::string extension_type_id;
+    std::string extension_version;
+    std::string extension_name;
+
+    bool operator==(const CompiledLoss&) const = default;
+};
+
 /**
  * Complete training configuration extracted from graph
  */
@@ -488,11 +518,15 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
-    // A source with named parts (a paired speech Data Input, TOFIX251
-    // 251.13): each part's pin, what Compile bound it to, in pin order; also
-    // in graph_plan.field_pins. Empty: the batch is one input. Such a graph
-    // always runs on the graph runtime (RunsOnGraphRuntime).
+    // A source with named parts (a paired speech set on its Data Loader's
+    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
+    // input. Such a graph always runs on the graph runtime
+    // (RunsOnGraphRuntime).
     std::vector<CompiledFieldPin> fields;
+    // The node whose output pins carry those parts (the field node; also
+    // graph_plan.field_node_id); -1 without parts.
+    int field_node_id = -1;
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -643,6 +677,11 @@ struct TrainingConfiguration {
     // historical scalar `y`; wider outputs use `y`, `y_1`, ... in order.
     size_t time_series_target_width = 1;
 
+    // Every loss of the graph, in node id order (TOFIX251 251.15). The fields
+    // below are the first loss's (RunLosses reads a configuration made in
+    // code, which names its one loss there).
+    std::vector<CompiledLoss> losses;
+
     // Loss function
     int loss_node_id = -1;              // Selected loss node
     gui::NodeType loss_type = gui::NodeType::CrossEntropyLoss;
@@ -755,16 +794,18 @@ struct TrainingConfiguration {
 
     // The batch has named parts (fields above).
     bool HasFields() const { return !fields.empty(); }
-    // The part bound to the loss's targets; null when none is.
-    const CompiledFieldPin* TargetField() const {
+    // The named part called `name`; null when the batch has none.
+    const CompiledFieldPin* FieldNamed(const std::string& name) const {
         for (const auto& field : fields)
-            if (field.role == FieldRole::Target) return &field;
+            if (field.name == name) return &field;
         return nullptr;
     }
     // The model is a GraphExecutableModel, not a layer stack: graph
-    // operations, layers with several inputs, or a source with named parts.
+    // operations, layers with several inputs, a source with named parts, or
+    // several losses (a prediction per loss).
     bool RunsOnGraphRuntime() const {
-        return !graph_op_node_ids.empty() || !multi_input_layer_node_ids.empty() || HasFields();
+        return !graph_op_node_ids.empty() || !multi_input_layer_node_ids.empty() || HasFields() ||
+               losses.size() > 1;
     }
 
     BackendPlacementSummary SummarizeBackendPlacements() const {
@@ -801,7 +842,10 @@ struct TrainingConfiguration {
         }
     }
 
-    std::string GetLossName() const {
+    std::string GetLossName() const { return LossNameOf(loss_type, loss_extension_name); }
+    // A loss type's name (an extension loss: its extension's name); every
+    // loss of a graph with several (TOFIX251 251.15) is named by it.
+    static std::string LossNameOf(gui::NodeType loss_type, const std::string& loss_extension_name = {}) {
         switch (loss_type) {
             case gui::NodeType::MSELoss: return "MSE";
             case gui::NodeType::CrossEntropyLoss: return "CrossEntropy";
@@ -844,6 +888,65 @@ inline bool UsesContinuousTargetMetrics(
            config.loss_type == gui::NodeType::L1Loss ||
            config.loss_type == gui::NodeType::SmoothL1Loss ||
            config.loss_type == gui::NodeType::HuberLoss;
+}
+
+// The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
+// configuration made in code names its one loss in loss_type / loss_params:
+// that one, of the weight its parameters give, its targets the part bound as
+// the target (FieldRole::Target) when the batch has named parts.
+inline std::vector<CompiledLoss> RunLosses(const TrainingConfiguration& config) {
+    if (!config.losses.empty()) return config.losses;
+    CompiledLoss loss;
+    loss.node_id = config.loss_node_id;
+    loss.type = config.loss_type;
+    loss.params = config.loss_params;
+    loss.weight = LossWeightOf(config.loss_params).value_or(1.0f);
+    loss.continuous = UsesContinuousTargetMetrics(config);
+    loss.output_size = config.output_size;
+    loss.extension_type_id = config.loss_extension_type_id;
+    loss.extension_version = config.loss_extension_version;
+    loss.extension_name = config.loss_extension_name;
+    for (const auto& field : config.fields) {
+        if (field.role != FieldRole::Target) continue;
+        loss.target_part = field.name;
+        loss.target_padded = field.lengths_padded;
+        break;
+    }
+    loss.label = config.GetLossName();
+    return {loss};
+}
+
+// The run's loss by name: one loss's name as GetLossName gives it; a graph
+// with several (TOFIX251 251.15) their names joined, each weight other than 1
+// before its loss ("MSE + 0.5 x L1"). The record a run, a saved model and an
+// export keep.
+inline std::string RunLossName(const TrainingConfiguration& config) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return config.GetLossName();
+    std::string name;
+    for (size_t i = 0; i < losses.size(); ++i) {
+        if (i > 0) name += " + ";
+        if (losses[i].weight != 1.0f) {
+            char weight[32];
+            std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(losses[i].weight));
+            name += std::string(weight) + " x ";
+        }
+        name += TrainingConfiguration::LossNameOf(losses[i].type, losses[i].extension_name);
+    }
+    return name;
+}
+
+// A feature that runs one loss (Local Debug, Smoke Run, the loss explainer,
+// Explain), on a graph with several (TOFIX251 251.15, design section 21):
+// its refusal, which names the feature and the graph's losses; empty when the
+// graph has one loss.
+inline std::string OneLossFeatureRefusal(const TrainingConfiguration& config, std::string_view feature) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return {};
+    std::string names;
+    for (size_t i = 0; i < losses.size(); ++i) names += (i == 0 ? "'" : ", '") + losses[i].label + "'";
+    return std::string(feature) + " runs one loss; this graph has " + std::to_string(losses.size()) + " (" + names +
+           "). It trains and tests in training and Run Test";
 }
 
 // How many target columns a continuous target has (0 for a class target):
@@ -1034,20 +1137,23 @@ private:
         TrainingConfiguration& config
     ) const;
 
-    // A paired speech Data Input's parts (TOFIX251 251.13): each pin bound to
-    // a model input, the loss's targets or nothing (config.fields, in pin
-    // order), and what a run cannot read refused by name: a part the set
-    // lacks, durations in Align mode, a pin that is both input and target, a
-    // padded target, the Data Loader's Data or Labels wired, a wired
-    // Validation or Test Dataset, a wired speaker with speakers not in Train,
-    // an Embedding smaller than the text's vocabulary or the speaker count.
-    // Returns the text, durations and speaker pins' sample shapes (the audio
-    // pin's comes from its feature node). Nothing for any other source.
+    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
+    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
+    // 251.13b): each pin bound to a model input, a loss's targets or nothing
+    // (config.fields, in pin order; each loss's target part in
+    // config.losses, 251.15), and what a run cannot read refused by name: a
+    // part the set lacks, durations in Align mode, a loss whose prediction is
+    // made from its own target, a padded target into a loss that reads every
+    // position, a wired Validation or Test Dataset, a wired speaker with
+    // speakers not in Train, an Embedding smaller than the text's vocabulary
+    // or the speaker count. Returns the text, durations and
+    // speaker pins' sample shapes (the audio pin's comes from its feature
+    // node). Nothing for any other source.
     std::map<int, std::vector<size_t>> CompileFieldBinding(
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
         const gui::MLNode* dataset_node,
-        const gui::MLNode* loss_node,
+        const gui::MLNode* field_node,
         TrainingConfiguration& config
     ) const;
 

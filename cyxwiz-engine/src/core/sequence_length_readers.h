@@ -298,17 +298,19 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // read its own lengths (LayersSequenceLengthsInput); the text's are counted
 // from its pad id, every other part's are given beside it. A padded part as
 // the target of a loss that reads each row's length (TOFIX251 251.14) is
-// named in padded_target.
+// named in padded_targets, for every loss of the run (251.15).
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
     options.packed_layer_nodes.clear();
     options.named_inputs.clear();
-    options.padded_target.clear();
+    options.padded_targets.clear();
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
-        if (const CompiledFieldPin* target = config.TargetField();
-            target && target->lengths_padded && LossReadsTargetLengths(config.loss_type))
-            options.padded_target = target->name;
+        for (const CompiledLoss& loss : RunLosses(config))
+            if (loss.target_padded && LossReadsTargetLengths(loss.type) &&
+                std::find(options.padded_targets.begin(), options.padded_targets.end(), loss.target_part) ==
+                    options.padded_targets.end())
+                options.padded_targets.push_back(loss.target_part);
         const auto input = LayersSequenceLengthsInput(config);
         for (size_t f = 0; f < config.fields.size(); ++f) {
             const CompiledFieldPin& field = config.fields[f];

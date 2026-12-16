@@ -310,7 +310,7 @@ size_t PairedSpeechSetFactsWorkedOut() {
 
 std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation) {
     if (!has_feature_node)
-        return "paired speech counts its frames with a feature node: link the Data Input's audio pin to a Mel "
+        return "paired speech counts its frames with a feature node: link the Data Loader's audio pin to a Mel "
                "Spectrogram (or another feature node), whose frames count the durations. When the model does not "
                "read the audio, its output can stay unlinked; the raw waveform is not read for paired speech";
     if (has_augmentation)

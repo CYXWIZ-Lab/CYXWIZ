@@ -63,6 +63,23 @@ public:
         throw std::runtime_error("this model takes one input; the batch has named parts");
     }
     virtual Tensor Backward(const Tensor& grad_output) = 0;
+    // A graph with several losses (TOFIX251 251.15): one forward makes every
+    // loss's prediction (a head each, in the losses' order; the forward
+    // returns the first's), and one backward takes a gradient per head, the
+    // consumers' gradients summed where the heads share layers. A model of
+    // one loss has one head: BackwardHeads({g}) is Backward(g).
+    virtual size_t HeadCount() const { return 1; }
+    // Head `head`'s prediction from the last forward (head 0 is what the
+    // forward returned).
+    virtual Tensor Prediction(size_t /*head*/) const {
+        throw std::runtime_error("this model has one prediction: the forward's output");
+    }
+    // One gradient per head (fewer: the heads after them get none; an empty
+    // tensor: that head gets none). Returns the input gradient.
+    virtual Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) {
+        if (head_gradients.size() != 1) throw std::runtime_error("this model has one head and takes one gradient");
+        return Backward(head_gradients.front());
+    }
     virtual bool SupportsSparseCsrInput() const { return false; }
     virtual Tensor ForwardSparseCsr(
         const LinearSparseCsrBatchView& /*input*/) {

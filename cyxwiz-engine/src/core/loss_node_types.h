@@ -2,7 +2,10 @@
 
 #include "graph_model.h"
 
+#include <cmath>
 #include <map>
+#include <optional>
+#include <stdexcept>
 #include <string>
 
 namespace cyxwiz {
@@ -66,6 +69,33 @@ inline constexpr const char* kLossTargetsLog1p = "log1p";
 inline bool LossTargetsLog1p(const std::map<std::string, std::string>& loss_params) {
     const auto it = loss_params.find(kLossTargetsParameter);
     return it != loss_params.end() && it->second == kLossTargetsLog1p;
+}
+
+// A built-in loss node's weight in the graph's objective (TOFIX251 251.15):
+// the graph trains on the sum of each loss times its weight. The key is not
+// "weight", which Cross Entropy reads as its class weights (torch's weight=).
+// Read by the objective, never by the SDK loss.
+inline constexpr const char* kLossWeightParameter = "loss_weight";
+// The weight a loss node's parameters give: 1 when unset; empty when it is
+// not a finite number above 0 (Compile refuses it by name).
+inline std::optional<float> LossWeightOf(const std::map<std::string, std::string>& loss_params) {
+    const auto it = loss_params.find(kLossWeightParameter);
+    if (it == loss_params.end() || it->second.empty()) return 1.0f;
+    try {
+        size_t used = 0;
+        const float weight = std::stof(it->second, &used);
+        if (used != it->second.size() || !std::isfinite(weight) || !(weight > 0.0f)) return std::nullopt;
+        return weight;
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+
+// The metric-learning losses train on stacked pairs or triplets (the Pair /
+// Triplet Dataset Builder's batch): such a loss trains alone.
+inline bool IsMetricLearningLossType(gui::NodeType type) {
+    return type == gui::NodeType::TripletLoss || type == gui::NodeType::ContrastiveLoss ||
+           type == gui::NodeType::CosineEmbeddingLoss;
 }
 
 }  // namespace cyxwiz

@@ -4206,7 +4206,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
         {"adam", "optimizer", "optimization", "training"}, 0, false,
         "Adaptive moment estimation optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4225,7 +4225,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::SGD, NodeCategory::Training, "SGD", ICON_FA_GRADUATION_CAP,
         {"sgd", "stochastic gradient descent", "optimizer", "optimization", "training"},
         0, false, "Stochastic gradient descent with momentum, Nesterov and weight decay", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.01", "Positive parameter-update step size", {}, ""},
          {"momentum", "float", "0.9", "Momentum coefficient in [0, 1)", {}, ""},
@@ -4249,7 +4249,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::AdamW, NodeCategory::Training, "AdamW", ICON_FA_GRADUATION_CAP,
         {"adamw", "adam", "weight decay", "optimizer", "optimization", "training"},
         0, false, "Adam optimizer with decoupled weight decay", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4271,7 +4271,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::RMSprop, NodeCategory::Training, "RMSprop", ICON_FA_GRADUATION_CAP,
         {"rmsprop", "optimizer", "adaptive", "optimization", "training"},
         0, false, "Adaptive optimizer using a moving average of squared gradients", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"alpha", "float", "0.99", "Squared-gradient moving-average coefficient in [0, 1)", {}, ""},
@@ -4290,7 +4290,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::Adagrad, NodeCategory::Training, "Adagrad", ICON_FA_GRADUATION_CAP,
         {"adagrad", "ada grad", "optimizer", "adaptive", "optimization", "training"},
         0, false, "Per-parameter adaptive learning rates from accumulated squared gradients", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.01", "Positive initial parameter-update step size", {}, ""},
          {"epsilon", "float", "1e-10", "Positive denominator stability constant", {}, ""},
@@ -4307,7 +4307,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::NAdam, NodeCategory::Training, "NAdam", ICON_FA_GRADUATION_CAP,
         {"nadam", "nesterov adam", "adam", "optimizer", "optimization", "training"},
         0, false, "Nesterov-accelerated Adam optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.002", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4574,6 +4574,18 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"threshold", "float", "0.5", "Where same / different is decided (see the help)", {}, "", "Threshold",
           "Serving"}},
         NodeImplementationStatus::Implemented});
+
+    // Several losses in one graph (TOFIX251 251.15): every built-in loss has a
+    // weight, first in its settings; the graph trains on the sum of its losses,
+    // each times its weight. The optimizers' Loss pin takes a link from each.
+    ParameterDefinition loss_weight{
+        cyxwiz::kLossWeightParameter, "float", "1",
+        "What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, "
+        "with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains "
+        "as before, at another weight it trains and reports weight x loss. A resume refuses a changed weight",
+        {}, "", "Weight"};
+    for (auto& [type, metadata] : metadata_)
+        if (cyxwiz::IsBuiltInLossNodeType(type)) metadata.parameters.insert(metadata.parameters.begin(), loss_weight);
 }
 
 // =============================================================================

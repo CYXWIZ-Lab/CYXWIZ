@@ -1,8 +1,9 @@
 #pragma once
 
-// Graphs on a paired speech Data Input's named pins (TOFIX251 251.13), for the
-// tests that compile, train and resume them: the paired Data Input, its Data
-// Split and Data Loader, and the acceptance graph (the design's Q4 (b)): text
+// Graphs on a paired speech set's named pins (TOFIX251 251.13; on its Data
+// Loader since 251.13b), for the tests that compile, train and resume them:
+// the paired Data Input, its Data Split and Data Loader, and the acceptance
+// graph (the design's Q4 (b)): text
 // -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
 // Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin; and a
 // durations model (TOFIX251 251.14). Training core only: a test that links
@@ -31,7 +32,8 @@ struct Graph {
     int Add(T type, const std::string& name, const Params& params = {}) {
         ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
         for (const auto& [key, value] : params) node.parameters[key] = value;
-        if (type == T::DataInput) ::gui::SyncDataInputFieldPins(node, next_pin);
+        // A Data Loader's outputs follow its batch_parts, as a load builds them.
+        if (type == T::DataLoader) ::gui::BuildDataLoaderOutputs(node, next_pin);
         nodes.push_back(std::move(node));
         return nodes.back().id;
     }
@@ -50,16 +52,16 @@ struct Graph {
         LinkPins(from, Node(from).outputs.at(from_pin).id, to, Node(to).inputs.at(to_pin).id);
     }
     void LinkPins(int from, int from_pin, int to, int to_pin) { links.push_back({next_link++, from, from_pin, to, to_pin}); }
-    // A part of the paired Data Input to an input of `to`.
+    // A part of the paired set (a pin of its Data Loader) to an input of `to`.
     void Field(const std::string& part, int to, size_t to_pin = 0) {
-        LinkPins(speech, PinId(speech, part, false), to, Node(to).inputs.at(to_pin).id);
+        LinkPins(loader, PinId(loader, part, false), to, Node(to).inputs.at(to_pin).id);
     }
 };
 
 // The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
-// order) -> Data Loader (batches of 4, 2 epochs), its Data and Labels
-// unwired; a loss named "Loss" (Cross Entropy unless `loss_type` says) and
-// Adam. `speech_params` and `split_params` add to or replace the nodes'
+// order) -> Data Loader (batches of 4, 2 epochs) that gives the set's parts
+// (text, speaker, audio, durations); a loss named "Loss" (Cross Entropy
+// unless `loss_type` says) and Adam. `speech_params` and `split_params` add to or replace the nodes'
 // parameters.
 inline Graph PairedBase(const Params& speech_params = {}, const std::string& dataset = "speech",
                         const Params& split_params = {}, const Params& loader_params = {},
@@ -71,7 +73,7 @@ inline Graph PairedBase(const Params& speech_params = {}, const std::string& dat
     Params split = {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
                     {"shuffle", "false"},   {"stratified", "false"}};
     for (const auto& [key, value] : split_params) split[key] = value;
-    Params loader = {{"batch_size", "4"}, {"epochs", "2"}};
+    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {::gui::kBatchPartsParameter, ::gui::kPairedSpeechBatchParts}};
     for (const auto& [key, value] : loader_params) loader[key] = value;
     g.speech = g.Add(T::DataInput, "Speech", params);
     g.split = g.Add(T::DataSplit, "Split", split);

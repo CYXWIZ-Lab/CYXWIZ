@@ -1,7 +1,5 @@
 #include "compiled_graph_plan.h"
 
-#include "graph_node_factory.h"
-
 #include <unordered_map>
 
 namespace cyxwiz {
@@ -81,11 +79,11 @@ CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<int>& sorted_node_ids,
     const std::unordered_set<int>& training_path_ids,
     int data_node_id,
-    int loss_node_id,
+    const std::vector<int>& loss_node_ids,
     int optimizer_node_id) {
 
     CompiledGraphPlan plan;
-    if (training_path_ids.empty() || data_node_id < 0 || loss_node_id < 0) {
+    if (training_path_ids.empty() || data_node_id < 0 || loss_node_ids.empty()) {
         return plan;
     }
 
@@ -102,20 +100,21 @@ CompiledGraphPlan BuildCompiledGraphPlan(
 
     plan.available = true;
     plan.data_node_id = data_node_id;
-    plan.loss_node_id = loss_node_id;
     plan.optimizer_node_id = optimizer_node_id;
 
-    // A paired speech Data Input has no data pin: its parts leave by their
-    // own pins (field_pins, set by the compiler), and the first Tensor output
-    // would be the text's.
-    if (const gui::MLNode* data = FindNode(by_id, data_node_id); data && !gui::IsPairedSpeechDataInput(*data)) {
+    if (const gui::MLNode* data = FindNode(by_id, data_node_id)) {
         plan.data_pin_id = FindOutputPin(*data, gui::PinType::Tensor, "Data");
         plan.label_pin_id = FindOutputPin(*data, gui::PinType::Labels, "Labels");
     }
-    if (const gui::MLNode* loss = FindNode(by_id, loss_node_id)) {
-        plan.prediction_pin_id = FindInputPin(*loss, gui::PinType::Tensor, "Predictions");
-        plan.label_target_pin_id = FindInputPin(*loss, gui::PinType::Labels, "Targets");
-        plan.loss_output_pin_id = FindOutputPin(*loss, gui::PinType::Loss, "Loss");
+    for (const int loss_node_id : loss_node_ids) {
+        CompiledLossHead head;
+        head.loss_node_id = loss_node_id;
+        if (const gui::MLNode* loss = FindNode(by_id, loss_node_id)) {
+            head.prediction_pin_id = FindInputPin(*loss, gui::PinType::Tensor, "Predictions");
+            head.label_target_pin_id = FindInputPin(*loss, gui::PinType::Labels, "Targets");
+            head.loss_output_pin_id = FindOutputPin(*loss, gui::PinType::Loss, "Loss");
+        }
+        plan.heads.push_back(head);
     }
 
     for (int node_id : sorted_node_ids) {

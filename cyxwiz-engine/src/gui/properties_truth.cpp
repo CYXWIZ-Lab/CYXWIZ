@@ -10,6 +10,7 @@
 #include "../core/loss_node_types.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/paired_speech_text.h"
+#include "../core/graph_node_factory.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1173,6 +1174,20 @@ bool IsLossNode(NodeType type) {
 }
 
 void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
+    // The loss's weight in the total the graph trains on (TOFIX251 251.15).
+    auto weight = ResolveFloatProperty(node, "Weight", cyxwiz::kLossWeightParameter, "1", TruthOwner::Runtime, true,
+                                       false);
+    if (!cyxwiz::LossWeightOf(node.parameters)) {
+        weight.statuses.clear();
+        AddStatus(weight, TruthStatus::Unsupported);
+        weight.message = "Weight must be a number above 0 (it multiplies this loss in the total).";
+    } else {
+        weight.message = "The graph trains on the sum of its losses, each times its weight: one backward pass, one "
+                         "optimizer step. Each loss and the total are kept per epoch; a resume refuses a changed "
+                         "weight.";
+    }
+    report.properties.push_back(std::move(weight));
+
     auto reduction = ResolveStringProperty(
         node,
         "Reduction",
@@ -2720,7 +2735,10 @@ void AddRawParameters(NodeTruthReport& report, const MLNode& node, const NodeTru
                    !HasNonEmptyParameter(node, "dataset_name")) {
             raw.maps_to = "dataset_name";
             AddStatus(raw, TruthStatus::AliasUsed);
-        } else if (context.declared_parameters && context.declared_parameters->count(key) > 0) {
+        } else if ((context.declared_parameters && context.declared_parameters->count(key) > 0) ||
+                   (node.type == NodeType::DataLoader && key == kBatchPartsParameter)) {
+            // A Data Loader's batch_parts is current: its output pins are
+            // built from it (set by the editor from its source).
             raw.maps_to = key;
             AddStatus(raw, TruthStatus::OK);
         } else {
@@ -3012,8 +3030,9 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
 // A paired speech Data Input (a table file of recordings with their text): its
 // columns, durations and case, set in the Data Input dialog; no label column
 // and no classes. In Align mode the durations say, in Compile's words, that
-// this build has no aligner, when the durations pin is wired (Compile
-// refuses it); unwired, they say what the pin will give.
+// this build has no aligner, when the durations pin of a Data Loader it
+// reaches is wired (Compile refuses it); unwired, they say what the pin will
+// give.
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
                                           const DatasetTruthFact* fact, const NodeTruthContext& context) {
     namespace view = cyxwiz::audio_input_view;
@@ -3043,12 +3062,16 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
     column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
     column("Group column", "audio_group_col", settings.group_column, "none");
     // Until the aligner exists only a wired durations pin is refused.
+    // The parts leave by the Data Loaders it reaches (TOFIX251 251.13b).
     bool durations_wired = false;
-    for (const auto& pin : node.outputs) {
-        if (pin.name != cyxwiz::kSpeechDurationsField || !context.links) continue;
-        durations_wired = std::any_of(context.links->begin(), context.links->end(),
-                                      [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
-    }
+    if (context.nodes && context.links)
+        for (const MLNode* loader : DataLoadersOf(node, *context.nodes, *context.links))
+            for (const auto& pin : loader->outputs) {
+                if (pin.name != cyxwiz::kSpeechDurationsField) continue;
+                durations_wired = durations_wired ||
+                                  std::any_of(context.links->begin(), context.links->end(),
+                                              [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
+            }
     if (settings.durations == cyxwiz::AudioDurationsMode::Align && durations_wired)
         add("Durations", "audio_durations", "align in the Engine",
             std::string(cyxwiz::kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in this mode.",

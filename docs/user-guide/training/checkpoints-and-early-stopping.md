@@ -166,6 +166,9 @@ continued run then writes its own checkpoints and ends on its own best.
   checked when the run starts. A difference ends the run before it trains,
   and the Training Dashboard says "Not resumed:" with the reason (see
   [what a resumed run needs](../../concepts/seeds-and-reproducibility.md#what-a-resumed-run-needs)).
+  A changed setting is named first ("the learning rate is 0.02; the
+  checkpoint's run trained with 0.05"); "the checkpoint belongs to a
+  different graph" is the reason only when no named setting changed.
 - A folder of images or recordings is checked by the files the run read
   from it. A checkpoint saved before the Engine recorded them cannot
   continue a run that reads a folder: start the run again, or, for images,
@@ -176,6 +179,12 @@ continued run then writes its own checkpoints and ends on its own best.
   see [Padded targets](losses-and-optimizers.md#padded-targets)) keeps in
   the checkpoint how many real values the epoch had counted: the resumed
   epoch's loss, MAE and RMSE are the uninterrupted run's.
+- A graph with [several losses](losses-and-optimizers.md#several-losses)
+  keeps every loss's sums in the checkpoint, so a run resumed inside an
+  epoch ends with the uninterrupted run's total. Its resume names a changed
+  loss ("the loss 'L1' has weight 0.2; the checkpoint's run trained with
+  0.1") or a changed count of losses ("this graph has 2 losses; the
+  checkpoint's run trained with 1").
 - **Details** shows the checkpoint, its folder, the device it trained on,
   the planned epochs and the run's best so far.
 

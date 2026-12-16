@@ -136,7 +136,7 @@ void CheckLoaded() {
     s = BuildStrip(audio);
     Check(s.facts.size() == 2 && s.facts[0].label == "recordings with text" && s.facts[1].value == "2" &&
               s.detail == "as ds_speech (paired speech)" &&
-              s.note == "prepared once into cache/audio when training starts; it trains through the node's named pins",
+              s.note == "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins",
           "paired speech: recordings with text, no classes, prepared as audio and trained through its pins: " + s.note);
 
     StripInput disk = SentimentCsv();

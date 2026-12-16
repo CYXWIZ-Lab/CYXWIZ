@@ -406,7 +406,7 @@ DebugRunReplayCapsule MakeDebugRunReplayCapsule(
         compiled.test_ratio = config->test_ratio;
         compiled.stratified = config->stratified;
         compiled.split_shuffle = config->dataset_roles.policy.shuffle;
-        compiled.loss = config->GetLossName();
+        compiled.loss = RunLossName(*config);
         compiled.optimizer = config->GetOptimizerName();
         compiled.learning_rate = config->learning_rate;
         compiled.momentum = config->momentum;

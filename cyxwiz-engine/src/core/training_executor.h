@@ -195,6 +195,7 @@ struct ObjectiveEvaluationMetrics {
 // batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
 struct TrainingStepInput;
 class TrainingPassBatches;
+class RunObjective;
 
 /**
  * Callback types for training progress
@@ -508,6 +509,8 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    // Every loss of the graph with its weight (TOFIX251 251.15); loss_ is its first.
+    std::unique_ptr<RunObjective> objective_;
     std::shared_ptr<const LabelPolicy> label_policy_;  // the run's, from its data (GetLabelPolicy)
     std::optional<TrainingSchedulerSpec> scheduler_specification_;
     std::optional<TrainingSchedulerResumeState> scheduler_resume_state_;
@@ -600,7 +603,8 @@ private:
     bool RunValidation(TrainingPassBatches& batches);
     bool NoValidation();
     Tensor StepForward(const TrainingStepInput& step);
-    void StepBackward(const Tensor& predictions, const TrainingStepInput& step);
+    // Every loss's gradient times its weight, one backward (RunObjective).
+    void StepBackward(const std::vector<Tensor>& predictions, const TrainingStepInput& step);
     // The first training batch's values in the log (a debug aid, not under
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);

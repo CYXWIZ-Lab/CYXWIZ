@@ -955,13 +955,17 @@ int main() {
     const auto& plan = config.graph_plan;
     Check(plan.available, "valid selected training path should produce graph plan");
     Check(plan.data_node_id == 1, "graph plan should record selected data node");
-    Check(plan.loss_node_id == 4, "graph plan should record selected loss node");
+    Check(plan.heads.size() == 1 && plan.heads.front().loss_node_id == 4,
+          "graph plan should record selected loss node");
     Check(plan.optimizer_node_id == 5, "graph plan should record selected optimizer node");
     Check(plan.data_pin_id == 101, "graph plan should record data output pin");
     Check(plan.label_pin_id == 102, "graph plan should record label output pin");
-    Check(plan.prediction_pin_id == 401, "graph plan should record loss prediction pin");
-    Check(plan.label_target_pin_id == 402, "graph plan should record loss target pin");
-    Check(plan.loss_output_pin_id == 403, "graph plan should record loss output pin");
+    Check(!plan.heads.empty() && plan.heads.front().prediction_pin_id == 401,
+          "graph plan should record loss prediction pin");
+    Check(!plan.heads.empty() && plan.heads.front().label_target_pin_id == 402,
+          "graph plan should record loss target pin");
+    Check(!plan.heads.empty() && plan.heads.front().loss_output_pin_id == 403,
+          "graph plan should record loss output pin");
 
     Check(HasPlanNode(plan, 1), "graph plan should include data node");
     Check(HasPlanNode(plan, 2), "graph plan should include dense node");
@@ -2739,12 +2743,15 @@ int main() {
     };
 
     config = compiler.Compile(nodes, links, true);
+    // Several losses train on their weighted sum (TOFIX251 251.15); two on
+    // the same labels give them one width (test_graph_compiler_multi_loss).
     Check(!config.is_valid,
-          "multi-head graph with two dataset-reachable losses should be invalid");
-    Check(HasIssueText(config, "exactly one dataset-reachable loss node"),
-          "multi-loss graph should report single-loss training contract");
-    Check(HasIssueText(config, "loss aggregation"),
-          "multi-loss graph should point to missing aggregation contract");
+          "two losses on the labels at two widths should be invalid");
+    Check(HasIssueText(config, "The prediction of 'Auxiliary Loss' gives 1 values a row, and that of 'Loss' gives 2 "
+                               "for the same labels: give both the labels' width"),
+          "two losses on the labels at two widths should name both");
+    Check(!HasIssueText(config, "exactly one dataset-reachable loss node"),
+          "several losses are no longer refused as such");
 
     auto second_data = Node(23,
                             gui::NodeType::DataInput,

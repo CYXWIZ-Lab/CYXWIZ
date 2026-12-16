@@ -1,5 +1,6 @@
-// A paired speech Data Input's parts bound at Compile (TOFIX251 251.13 commit
-// 2): its text, speaker, audio and durations pins each an input of the model,
+// A paired speech set's parts bound at Compile (TOFIX251 251.13 commit 2; on
+// its Data Loader's pins since 251.13b): its text, speaker, audio and
+// durations pins each an input of the model,
 // the loss's target or unwired (TrainingConfiguration::fields and the graph
 // plan's field_pins, in pin order), the model forced onto the graph runtime,
 // the plan's data pin left unset, each input pin's sample shape (the text
@@ -8,8 +9,8 @@
 // The acceptance graph (the design's Q4 (b), with the audio pooled straight
 // from the Mel Spectrogram): text -> Embedding -> Global Avg Pool, audio ->
 // Mel Spectrogram -> Global Avg Pool, Concatenate -> Dense -> Cross Entropy
-// on the speaker pin; the Data Split and Data Loader give the split and the
-// batch settings, their Data and Labels unwired (paired_speech_graph_test_util.h).
+// on the speaker pin; the Data Split gives the split, the Data Loader the
+// batch settings and the parts (paired_speech_graph_test_util.h).
 // It compiles; ResolveRun takes the host's media recipe for it (the Engine's
 // speech recipe), and with none names the set, never reading a table in its
 // place.
@@ -18,8 +19,9 @@
 // of its own: the speaker pin wired while the set has no speakers; the
 // durations pin wired in Align mode; a padded target into a loss that reads
 // every position (durations into Cross Entropy, an extension loss); a pin both
-// input and target; the Data Loader's Labels, or its Data, wired from the
-// paired source; a wired Validation Dataset; a wired speaker with speakers
+// input and target; a Data Loader whose pins do not fit its source (Data and
+// Labels for paired speech, the parts for a table or for no source, the parts
+// of one set read from two Data Loaders); a wired Validation Dataset; a wired speaker with speakers
 // that have no Train rows; an Embedding smaller than the text's vocabulary or
 // the speaker count; a second loss (today's words); no feature node on the
 // audio, and an Audio Augmentation (the speech batcher's own words); metric
@@ -189,7 +191,7 @@ void CheckAcceptanceGraphCompiles() {
     Check(!config.HasErrors(), "it compiles: " + ErrorsOf(config));
     Check(Roles(config.fields) == "text input, speaker target, audio input, durations unwired",
           "each part bound by its pin, in pin order: " + Roles(config.fields));
-    Check(config.HasFields() && config.TargetField() && config.TargetField()->name == "speaker",
+    Check(config.HasFields() && config.losses.size() == 1 && config.losses.front().target_part == "speaker",
           "the target is the speaker pin, not the first part");
     bool kinds = config.fields.size() == 4;
     for (const auto& field : config.fields) {
@@ -198,8 +200,10 @@ void CheckAcceptanceGraphCompiles() {
                            : field.name == "durations" ? cyxwiz::DataType::Int32
                                                        : cyxwiz::DataType::Int64;
         kinds = kinds && field.lengths_padded == padded && field.dtype == dtype &&
-                field.pin_id == a.g.PinId(a.g.speech, field.name, false);
+                field.pin_id == a.g.PinId(a.g.loader, field.name, false);
     }
+    Check(config.field_node_id == a.g.loader && config.graph_plan.field_node_id == a.g.loader,
+          "the parts are on the Data Loader the run batches by");
     Check(kinds, "each part's pin, padding and type: text Int64 padded, speaker Int64, audio Float32 padded, "
                  "durations Int32 padded");
     Check(config.graph_plan.field_pins == config.fields, "the graph plan carries the same binding");
@@ -293,8 +297,8 @@ void CheckPaddedTargetIntoRegression() {
     Install(Manifest());
     const auto durations = Compile(PaddedTargetGraph("durations", 1, T::MSELoss));
     Check(!durations.HasErrors(), "durations into MSE Loss, a [tokens, 1] prediction: " + ErrorsOf(durations));
-    Check(durations.TargetField() && durations.TargetField()->name == "durations" &&
-              durations.TargetField()->lengths_padded,
+    Check(durations.losses.size() == 1 && durations.losses.front().target_part == "durations" &&
+              durations.losses.front().target_padded,
           "the target is the padded durations part");
     const auto logged = Compile(PaddedTargetGraph("durations", 1, T::HuberLoss, {{"targets", "log1p"}}));
     Check(!logged.HasErrors() && cyxwiz::LossTargetsLog1p(logged.loss_params),
@@ -380,9 +384,9 @@ void CheckBothInputAndTarget() {
         a.g.Link(speaker_embedding, join_speaker, 0, 1);
         a.g.Link(join_speaker, a.scores);
         const auto config = Compile(a.g);
-        Check(ErrorNode(config, "The speaker pin feeds both the model and the loss's targets: a model that reads its "
-                                "own target learns to copy it.") == "Speech",
-              "both input and target refused (" + rows + " rows): " + ErrorsOf(config));
+        Check(ErrorNode(config, "'Loss \xC2\xB7 speaker' reads the speaker as its target, and its prediction is made "
+                                "from the speaker: a model that reads its own target learns to copy it") == "Loss",
+              "both input and target refused on the loss (" + rows + " rows): " + ErrorsOf(config));
         const std::string small = "'Speaker embedding' has 2 rows (num_embeddings), and the Train rows have 3 "
                                   "speakers: set num_embeddings to at least 3";
         Check(Has(ErrorsOf(config), small) == (rows == "2"),
@@ -390,20 +394,22 @@ void CheckBothInputAndTarget() {
     }
 }
 
-// (e) The Data Loader's Labels wired to the loss's targets, or its Data into
-// the model, from the paired source.
-void CheckLoaderWired() {
-    std::cout << "the Data Loader's Data or Labels wired\n";
+// A Data Loader whose pins do not fit its source (TOFIX251 251.13b, design
+// 4.1), refused on that Data Loader by its words: C1 Data and Labels from a
+// paired speech set; C2 the parts from a table; C3 the parts, wired, with no
+// Data Input upstream; C4 the parts of one set read from a second Data
+// Loader. The acceptance graph compiles through a Data Split and with its
+// Data Input linked straight to the Data Loader, the parts on that Data
+// Loader either way.
+void CheckLoaderParts() {
+    std::cout << "a Data Loader's pins and its source\n";
     Install(Manifest());
-    const std::string words =
-        "A paired speech set leaves by the Data Input's named pins; unwire the Data Loader's Data and Labels";
-    Acceptance labels = AcceptanceGraph(/*target=*/"");
-    labels.g.Link(labels.g.loader, labels.g.loss, 1, 1);
-    const auto by_labels = Compile(labels.g);
-    Check(ErrorNode(by_labels, words) == "Loader", "the Loader's Labels as the target refused: " + ErrorsOf(by_labels));
-    Check(!by_labels.TargetField(), "the Loader's Labels bind no part as the target");
 
+    // C1: Data into the model and Labels as the target, from a paired set.
     Graph data = PairedBase();
+    auto& loader = data.Node(data.loader);
+    loader.parameters.erase(gui::kBatchPartsParameter);
+    gui::BuildDataLoaderOutputs(loader, data.next_pin);
     const int mel = data.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
     const int pool = data.Add(T::GlobalAvgPool, "Audio pool");
     const int scores = data.Add(T::Dense, "Scores", {{"units", "3"}});
@@ -411,9 +417,63 @@ void CheckLoaderWired() {
     data.Link(mel, pool);
     data.Link(pool, scores);
     data.Link(scores, data.loss, 0, 0);
-    data.Field("speaker", data.loss, 1);
-    const auto by_data = Compile(data);
-    Check(ErrorNode(by_data, words) == "Loader", "the Loader's Data into the model refused: " + ErrorsOf(by_data));
+    data.Link(data.loader, data.loss, 1, 1);
+    const auto c1 = Compile(data);
+    Check(ErrorNode(c1, "'Loader' gives Data and Labels, and 'Speech' is paired speech: its parts leave the Data "
+                        "Loader by the text, speaker, audio and durations pins. Unwire Data and Labels, and the Data "
+                        "Loader gives the four pins") == "Loader",
+          "C1: Data and Labels from a paired set refused on the Data Loader: " + ErrorsOf(c1));
+    Check(!c1.HasFields() && c1.field_node_id == -1, "C1: no part is bound");
+
+    // C2: the parts wired, and the source a table.
+    Acceptance table = AcceptanceGraph();
+    table.g.Node(table.g.speech).parameters["file_category"] = "tabular";
+    const auto c2 = Compile(table.g);
+    Check(ErrorNode(c2, "'Loader' gives the paired speech parts (text, speaker, audio and durations), and 'Speech' "
+                        "is not paired speech. Unwire the four pins, and the Data Loader gives Data and Labels "
+                        "again") == "Loader",
+          "C2: the parts from a table refused on the Data Loader: " + ErrorsOf(c2));
+
+    // C3: the parts wired, and no Data Input upstream.
+    Acceptance lone = AcceptanceGraph();
+    lone.g.links.erase(std::remove_if(lone.g.links.begin(), lone.g.links.end(),
+                                      [&](const gui::NodeLink& link) { return link.from_node == lone.g.speech; }),
+                       lone.g.links.end());
+    const auto c3 = Compile(lone.g);
+    Check(ErrorNode(c3, "'Loader' gives the paired speech parts, and no Data Input reaches it: link a paired speech "
+                        "Data Input to it, through a Data Split or straight") == "Loader",
+          "C3: the parts with no source refused on the Data Loader: " + ErrorsOf(c3));
+
+    // C4: a second Data Loader gives the same set's parts, one of them wired.
+    Acceptance two = AcceptanceGraph();
+    const int second = two.g.Add(T::DataLoader, "Loader 2",
+                                 {{"batch_size", "4"}, {gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}});
+    two.g.Link(two.g.split, second);
+    const int extra = two.g.Add(T::Dense, "Extra", {{"units", "3"}});
+    two.g.LinkPins(second, two.g.PinId(second, "speaker", false), extra, two.g.Node(extra).inputs.at(0).id);
+    const auto c4 = Compile(two.g);
+    Check(ErrorNode(c4, "'Loader 2' gives the parts of 'Speech' too, and the run batches by 'Loader': read the "
+                        "parts from one Data Loader") == "Loader 2",
+          "C4: the parts read from a second Data Loader refused on it: " + ErrorsOf(c4));
+    Check(c4.field_node_id == two.g.loader, "C4: the run's parts stay on the first Data Loader reached");
+
+    // Straight: Data Input -> Data Loader, no Data Split.
+    Acceptance straight = AcceptanceGraph();
+    straight.g.links.erase(std::remove_if(straight.g.links.begin(), straight.g.links.end(),
+                                          [&](const gui::NodeLink& link) {
+                                              return link.from_node == straight.g.speech ||
+                                                     link.from_node == straight.g.split;
+                                          }),
+                           straight.g.links.end());
+    straight.g.nodes.erase(std::remove_if(straight.g.nodes.begin(), straight.g.nodes.end(),
+                                          [&](const gui::MLNode& node) { return node.id == straight.g.split; }),
+                           straight.g.nodes.end());
+    straight.g.Link(straight.g.speech, straight.g.loader);
+    const auto direct = Compile(straight.g);
+    Check(!direct.HasErrors(), "the acceptance graph compiles with no Data Split: " + ErrorsOf(direct));
+    Check(direct.field_node_id == straight.g.loader && direct.fields.size() == 4 &&
+              direct.fields.front().pin_id == straight.g.PinId(straight.g.loader, "text", false),
+          "and its parts are on the Data Loader's pins");
 }
 
 // (h) A Validation Dataset wired to the Data Split.
@@ -491,7 +551,7 @@ void CheckFeaturesAsTheBatcherReads() {
     Check(ErrorNode(without, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
           "no feature node refused on the Data Input, in the batcher's words: " + ErrorsOf(without));
     Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false),
-              "link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count "
+              "link the Data Loader's audio pin to a Mel Spectrogram (or another feature node), whose frames count "
               "the durations. When the model does not read the audio, its output can stay unlinked"),
           "the words name the feature node to link, and that its output can stay unlinked");
 
@@ -549,10 +609,10 @@ void CheckUnreadFeatureNode() {
           "an Info issue on the Mel says so");
 
     const auto two = Compile(DurationsGraph({{T::MelSpectrogram, "Mel"}, {T::Spectrogram, "Spectrogram"}}));
-    Check(ErrorNode(two, "'Mel' and 'Spectrogram' are linked from the audio pin of 'Speech', and the model reads "
+    Check(ErrorNode(two, "'Mel' and 'Spectrogram' are linked from the audio pin of 'Loader', and the model reads "
                          "neither: which one gives the frames durations are counted in is not clear. Keep one") ==
-              "Speech",
-          "two unread feature nodes refused on the Data Input, by name: " + ErrorsOf(two));
+              "Loader",
+          "two unread feature nodes refused on the Data Loader, by name: " + ErrorsOf(two));
     Check(!Has(ErrorsOf(two), cyxwiz::PairedSpeechFeaturesRefusal(false, false)),
           "and not also as a graph without a feature node");
 
@@ -964,7 +1024,7 @@ void CheckMetricLearningRefused() {
     Install(Manifest());
     Acceptance a = AcceptanceGraph();
     a.g.links.erase(std::remove_if(a.g.links.begin(), a.g.links.end(), [&](const gui::NodeLink& link) {
-                        return link.from_node == a.g.speech && link.to_node == a.text_embedding;
+                        return link.from_node == a.g.loader && link.to_node == a.text_embedding;
                     }),
                     a.g.links.end());
     const int triplets = a.g.Add(T::TripletDatasetBuilder, "Triplets");
@@ -988,7 +1048,9 @@ void CheckSecondLoss() {
     a.g.Link(a.scores, second, 0, 0);
     a.g.Field("speaker", second, 1);
     const auto config = Compile(a.g);
-    Check(Has(ErrorsOf(config), "exactly one dataset-reachable loss node"), "refused: " + ErrorsOf(config));
+    Check(ErrorNode(config, "'Loss' and 'Second loss' read the same prediction ('Scores' Output): give each loss "
+                            "its own prediction pin") == "Second loss",
+          "a second loss on the same prediction refused: " + ErrorsOf(config));
 }
 
 }  // namespace
@@ -1000,7 +1062,7 @@ int main() {
     CheckDurationsAndPaddedTarget();
     CheckPaddedTargetIntoRegression();
     CheckBothInputAndTarget();
-    CheckLoaderWired();
+    CheckLoaderParts();
     CheckWiredValidationSet();
     CheckUnseenSpeakers();
     CheckTextEmbeddingSize();

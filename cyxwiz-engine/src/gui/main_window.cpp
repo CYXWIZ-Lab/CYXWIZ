@@ -3915,6 +3915,9 @@ cyxwiz::layer_view::OutputRule OutputRuleFor(const cyxwiz::TrainingConfiguration
     const T last = config.layers.empty() ? T::Dense : config.layers.back().type;
     if (last == T::Softmax) return Rule::Probabilities;
     if (last == T::Sigmoid) return Rule::Probability;
+    // A graph with several losses (TOFIX251 251.15): its last layer need not
+    // be the first loss's head, so the loss does not say what it gives.
+    if (cyxwiz::RunLosses(config).size() > 1) return Rule::Unknown;
     switch (config.loss_type) {
         case T::BCEWithLogits: return Rule::Sigmoid;
         case T::CrossEntropyLoss: return Rule::Softmax;
@@ -5895,7 +5898,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.validation_freq = static_cast<int>(config.validation_freq);
         facts.seed = static_cast<unsigned long long>(config.dataloader_seed);
         facts.grad_accum_steps = static_cast<int>(config.grad_accum_steps);
-        facts.loss = config.GetLossName();
+        facts.loss = cyxwiz::RunLossName(config);
         facts.optimizer = config.GetOptimizerName();
         facts.learning_rate = config.learning_rate;
         facts.normalize = config.preprocessing.has_normalization;

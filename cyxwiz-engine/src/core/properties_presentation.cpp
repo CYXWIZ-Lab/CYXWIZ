@@ -359,9 +359,9 @@ View Build(const Inputs& in) {
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
     }
-    // A Data Loader whose source is paired speech gives the run its batch
-    // settings only: the batch leaves by the Data Input's pins (TOFIX251 251.13).
-    if (node.type == gui::NodeType::DataLoader && in.nodes && in.links &&
+    // A Data Loader that gives a paired speech set's parts, with that set
+    // upstream: the batch leaves by its pins (TOFIX251 251.13, 251.13b).
+    if (gui::IsPairedSpeechDataLoader(node) && in.nodes && in.links &&
         gui::PairedSpeechSourceOf(node, *in.nodes, *in.links))
         v.settings_note = kPairedSpeechLoaderNote;
 

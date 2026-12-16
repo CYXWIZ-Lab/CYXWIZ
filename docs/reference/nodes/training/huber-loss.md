@@ -41,6 +41,7 @@ Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. A resume refuses a changed weight. |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | mean: the average of every value; on a padded target (a paired speech set's audio or durations) the average over each row's real steps only, as PyTorch's masked mean. sum: the sum of the same values. none: a value each, which training refuses (it needs one number). |
 | Targets | `targets` | Choice | `as_is` | `as_is` (As they are), `log1p` (log(1 + target)) | The run | What the loss compares the predictions with: the targets as they are, or log(1 + target), taken on the device when each batch is read. log(1 + target) is for a paired speech set's durations only (the durations as log frames, so long and short sounds weigh alike); Compile refuses it on any other target. MAE and RMSE are then in the same log units. |
 | beta | `beta` | Number | `1.0` |   | The run | Huber delta / Smooth L1 transition width. |
