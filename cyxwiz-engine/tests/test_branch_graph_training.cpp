@@ -1166,14 +1166,14 @@ void CheckLengthsReachEveryPool() {
     // Attention (query, key and value the tokens) or Multi-Head Attention ->
     // Global Avg Pool -> Dense. The tokenizer tells the compiler the rows are
     // padded (their lengths come with the batches).
-    const auto compiled = [](bool cross) {
+    const auto compiled = [](bool cross, const std::string& category = "text") {
         Graph g;
         gui::MLNode data;
         data.id = 1;
         data.type = gui::NodeType::DataInput;
         data.name = "Tokens";
         data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
-        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", "text"}};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", category}};
         gui::MLNode tokenizer = Node(2, gui::NodeType::TextTokenizer, "Tokenizer", 1, 1,
                                      {{"text_col", "text"}, {"max_length", "6"}, {"pad_value", "0"}});
         tokenizer.inputs[0].type = gui::PinType::Dataset;
@@ -1240,6 +1240,31 @@ void CheckLengthsReachEveryPool() {
             Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
                   "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
         }
+    }
+    // A table (JSON Lines, CSV, a SQL Query result) whose training path holds
+    // the Text Tokenizer is a text graph: the tokenizer decides what the model
+    // sees. The compiler used to refuse the tokenizer on a tabular Data Input
+    // ("is for text data, but the selected DataInput is tabular"), which kept
+    // prompt and response columns from becoming supervised windows in one graph.
+    cyxwiz::GraphCompilerDatasetHooks table_hooks;
+    table_hooks.is_dataset_registered = [](const std::string&) { return false; };
+    table_hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "text") return cyxwiz::PreprocessingDomain::Text;
+        if (category == "tabular") return cyxwiz::PreprocessingDomain::Tabular;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(table_hooks);
+    {
+        const auto config = compiled(false, "tabular");
+        bool refused_tokenizer = false;
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.message.find("is for text data") != std::string::npos)
+                refused_tokenizer = true;
+        Check(!refused_tokenizer, "a tabular Data Input may feed the Text Tokenizer");
+        Check(config.preprocessing_domain == cyxwiz::PreprocessingDomain::Text,
+              "a table tokenized on the training path compiles as a text graph");
+        Check(config.is_valid && config.token_padding.has_value(),
+              "the table's tokenizer rows reach the model as padded token rows");
     }
     // The test's own hooks again (main's).
     cyxwiz::GraphCompilerDatasetHooks hooks;
