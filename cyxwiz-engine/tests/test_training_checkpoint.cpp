@@ -410,6 +410,12 @@ void TestRunCheckpoint(const fs::path& work) {
               summary.can_resume && summary.completed_epoch == 2 && summary.run_id == "checkpoint-v2",
           "the summary: a resume checkpoint of runtime schema 2 after epoch 2");
     const auto& runtime = view->Runtime();
+    // One loss: runtime.json as before, without the several losses' fields.
+    {
+        const json written = json::parse(ReadText(*latest / "runtime.json"));
+        Check(!written.at("plan").contains("losses") && runtime.plan.losses.empty(),
+              "a one-loss runtime.json has no list of losses");
+    }
     Check(runtime.plan.epochs == 2 && runtime.plan.batch_size == 3 && runtime.plan.grad_accum_steps == 1 &&
               !runtime.plan.execution_device.empty(),
           "the plan: 2 epochs of batches of 3 on a named device (" + runtime.plan.execution_device + ")");
@@ -1019,6 +1025,37 @@ void TestResumePlan(const fs::path& work) {
         Check(named.refusal == "the learning rate is 0.02; the checkpoint's run trained with 0.05" &&
                   graph.refusal == "the checkpoint belongs to a different graph",
               "a named difference is refused before the graph's (" + named.refusal + " | " + graph.refusal + ")");
+    }
+    // A graph with several losses (251.15): its losses by node, each named.
+    {
+        cyxwiz::RunIdentity none_saved, none_now;
+        cyxwiz::TrainingRunPlan two;
+        two.losses = {{9, "MSE", "MSELoss", {{"loss_weight", "1"}}, 1.0},
+                      {12, "L1", "L1Loss", {{"loss_weight", "0.1"}, {"reduction", "mean"}}, 0.1}};
+        cyxwiz::TrainingRunPlan one;
+        const auto count = cyxwiz::CheckResumePlan(none_saved, one, none_now, two);
+        const auto fewer = cyxwiz::CheckResumePlan(none_saved, two, none_now, one);
+        auto weighted = two;
+        weighted.losses[1].weight = 0.2;
+        weighted.losses[1].parameters["loss_weight"] = "0.2";
+        const auto weight = cyxwiz::CheckResumePlan(none_saved, two, none_now, weighted);
+        auto summed = two;
+        summed.losses[1].parameters["reduction"] = "sum";
+        const auto setting = cyxwiz::CheckResumePlan(none_saved, two, none_now, summed);
+        auto other = two;
+        other.losses[1].node_id = 13;
+        const auto missing = cyxwiz::CheckResumePlan(none_saved, two, none_now, other);
+        const auto same = cyxwiz::CheckResumePlan(none_saved, two, none_now, two);
+        Check(count.refusal == "this graph has 2 losses; the checkpoint's run trained with 1 loss" &&
+                  fewer.refusal == "this graph has 1 loss; the checkpoint's run trained with 2 losses",
+              "another count of losses is refused, naming both (" + count.refusal + " | " + fewer.refusal + ")");
+        Check(weight.refusal == "the loss 'L1' has weight 0.2; the checkpoint's run trained with 0.1",
+              "a changed weight is named (" + weight.refusal + ")");
+        Check(setting.refusal == "the loss 'L1' has reduction 'sum'; the checkpoint's run trained with 'mean'",
+              "a changed loss setting is named (" + setting.refusal + ")");
+        Check(missing.refusal == "the loss 'L1' is not one of the checkpoint's run's losses",
+              "a loss of another node is named (" + missing.refusal + ")");
+        Check(same.refusal.empty(), "the same losses resume (" + same.refusal + ")");
     }
     std::cout << "PASS: the resume checks the plan\n";
 }

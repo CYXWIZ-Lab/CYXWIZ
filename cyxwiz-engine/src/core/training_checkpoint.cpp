@@ -1,6 +1,7 @@
 #include "training_checkpoint.h"
 
 #include "checkpoint_payload_io.h"
+#include "loss_node_types.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
 #include "tensor_file.h"
@@ -119,20 +120,36 @@ const CheckpointPayloadDescriptor* FindPayload(const CheckpointManifestV2& manif
 
 // ---- runtime.json (schema 2) ----
 
+json PlanLossesToJson(const std::vector<TrainingRunPlan::Loss>& losses);
+
 json PlanToJson(const TrainingRunPlan& p) {
-    return {{"epochs", p.epochs},
-            {"batch_size", p.batch_size},
-            {"grad_accum_steps", p.grad_accum_steps},
-            {"validation_freq", p.validation_freq},
-            {"patience", p.patience},
-            {"execution_device", p.execution_device},
-            {"strict", p.strict},
-            {"optimizer",
-             {{"type", p.optimizer},
-              {"learning_rate", p.learning_rate},
-              {"hyperparameters", p.optimizer_hyperparameters}}},
-            {"loss", {{"type", p.loss}, {"parameters", p.loss_parameters}}},
-            {"schedule_over_epochs", p.schedule_over_epochs}};
+    json out{{"epochs", p.epochs},
+             {"batch_size", p.batch_size},
+             {"grad_accum_steps", p.grad_accum_steps},
+             {"validation_freq", p.validation_freq},
+             {"patience", p.patience},
+             {"execution_device", p.execution_device},
+             {"strict", p.strict},
+             {"optimizer",
+              {{"type", p.optimizer},
+               {"learning_rate", p.learning_rate},
+               {"hyperparameters", p.optimizer_hyperparameters}}},
+             {"loss", {{"type", p.loss}, {"parameters", p.loss_parameters}}},
+             {"schedule_over_epochs", p.schedule_over_epochs}};
+    if (!p.losses.empty()) out["losses"] = PlanLossesToJson(p.losses);
+    return out;
+}
+
+// Every loss of a graph with several (TOFIX251 251.15): written only then.
+json PlanLossesToJson(const std::vector<TrainingRunPlan::Loss>& losses) {
+    json out = json::array();
+    for (const auto& loss : losses)
+        out.push_back({{"node_id", loss.node_id},
+                       {"label", loss.label},
+                       {"name", loss.name},
+                       {"parameters", loss.parameters},
+                       {"weight", loss.weight}});
+    return out;
 }
 
 TrainingRunPlan PlanFromJson(const json& j) {
@@ -151,7 +168,43 @@ TrainingRunPlan PlanFromJson(const json& j) {
     p.loss = j.at("loss").at("type").get<std::string>();
     p.loss_parameters = j.at("loss").at("parameters").get<std::map<std::string, std::string>>();
     p.schedule_over_epochs = j.at("schedule_over_epochs").get<std::string>();
+    if (j.contains("losses")) {
+        for (const auto& loss : j.at("losses")) {
+            TrainingRunPlan::Loss l;
+            l.node_id = loss.at("node_id").get<int>();
+            l.label = loss.at("label").get<std::string>();
+            l.name = loss.at("name").get<std::string>();
+            l.parameters = loss.at("parameters").get<std::map<std::string, std::string>>();
+            l.weight = loss.at("weight").get<double>();
+            p.losses.push_back(std::move(l));
+        }
+    }
     return p;
+}
+
+// An epoch's sums in runtime.json's "sums" form.
+json TotalsToJson(const MetricTotals& t) {
+    return {{"loss_sum", t.loss_sum},
+            {"weight_sum", t.weight_sum},
+            {"correct", t.correct},
+            {"total", t.total},
+            {"absolute_error_sum", t.absolute_error_sum},
+            {"squared_error_sum", t.squared_error_sum},
+            {"regression_values", t.regression_values},
+            {"batches", t.batches}};
+}
+
+MetricTotals TotalsFromJson(const json& sums) {
+    MetricTotals t;
+    t.loss_sum = sums.at("loss_sum").get<double>();
+    t.weight_sum = sums.at("weight_sum").get<double>();
+    t.correct = sums.at("correct").get<std::uint64_t>();
+    t.total = sums.at("total").get<std::uint64_t>();
+    t.absolute_error_sum = sums.at("absolute_error_sum").get<double>();
+    t.squared_error_sum = sums.at("squared_error_sum").get<double>();
+    t.regression_values = sums.at("regression_values").get<std::uint64_t>();
+    t.batches = sums.at("batches").get<std::uint64_t>();
+    return t;
 }
 
 // A number as a message shows it (0.01, not 0.010000).
@@ -268,16 +321,7 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
     }
     if (r.in_epoch) {
         const auto& e = *r.in_epoch;
-        const MetricTotals& t = e.totals;
-        j["in_epoch"] = {{"sums",
-                          {{"loss_sum", t.loss_sum},
-                           {"weight_sum", t.weight_sum},
-                           {"correct", t.correct},
-                           {"total", t.total},
-                           {"absolute_error_sum", t.absolute_error_sum},
-                           {"squared_error_sum", t.squared_error_sum},
-                           {"regression_values", t.regression_values},
-                           {"batches", t.batches}}},
+        j["in_epoch"] = {{"sums", TotalsToJson(e.totals)},
                          {"sample_count", e.sample_count},
                          {"correct_tokens", e.metrics.correct_tokens},
                          {"total_tokens", e.metrics.total_tokens},
@@ -288,6 +332,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                          {"entity_precision", e.metrics.entity_precision},
                          {"entity_recall", e.metrics.entity_recall},
                          {"entity_f1", e.metrics.entity_f1}};
+        if (!e.loss_totals.empty()) {
+            json more = json::array();
+            for (const MetricTotals& t : e.loss_totals) more.push_back(TotalsToJson(t));
+            j["in_epoch"]["loss_sums"] = std::move(more);
+        }
     } else {
         j["in_epoch"] = nullptr;
     }
@@ -340,15 +389,9 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         TrainingEpochProgress p;
         p.epoch = r.completed_epoch + 1;
         p.next_batch = next_batch;
-        const auto& sums = e.at("sums");
-        p.totals.loss_sum = sums.at("loss_sum").get<double>();
-        p.totals.weight_sum = sums.at("weight_sum").get<double>();
-        p.totals.correct = sums.at("correct").get<std::uint64_t>();
-        p.totals.total = sums.at("total").get<std::uint64_t>();
-        p.totals.absolute_error_sum = sums.at("absolute_error_sum").get<double>();
-        p.totals.squared_error_sum = sums.at("squared_error_sum").get<double>();
-        p.totals.regression_values = sums.at("regression_values").get<std::uint64_t>();
-        p.totals.batches = sums.at("batches").get<std::uint64_t>();
+        p.totals = TotalsFromJson(e.at("sums"));
+        if (e.contains("loss_sums"))
+            for (const auto& sums : e.at("loss_sums")) p.loss_totals.push_back(TotalsFromJson(sums));
         p.sample_count = e.at("sample_count").get<std::uint64_t>();
         p.metrics.correct_tokens = e.at("correct_tokens").get<size_t>();
         p.metrics.total_tokens = e.at("total_tokens").get<size_t>();
@@ -1180,7 +1223,42 @@ ResumePlanCheck CheckResumePlan(const RunIdentity& saved_identity, const Trainin
                        was_value);
         }
     }
-    if (plan.loss != was.loss) {
+    // Every loss of a graph with several (TOFIX251 251.15), by its node.
+    const size_t losses_now = std::max<size_t>(1, plan.losses.size());
+    const size_t losses_was = std::max<size_t>(1, was.losses.size());
+    const auto losses_words = [](size_t n) { return std::to_string(n) + (n == 1 ? " loss" : " losses"); };
+    if (losses_now != losses_was) {
+        refuse("this graph has " + losses_words(losses_now) + "; the checkpoint's run trained with " +
+               losses_words(losses_was));
+    } else if (losses_now > 1) {
+        for (const auto& loss : plan.losses) {
+            const auto saved = std::find_if(was.losses.begin(), was.losses.end(),
+                                            [&loss](const auto& l) { return l.node_id == loss.node_id; });
+            const std::string named = "the loss '" + loss.label + "'";
+            if (saved == was.losses.end()) {
+                refuse(named + " is not one of the checkpoint's run's losses");
+                continue;
+            }
+            if (loss.name != saved->name)
+                refuse(named + " is " + loss.name + "; the checkpoint's run trained with " + saved->name);
+            if (loss.weight != saved->weight)
+                refuse(named + " has weight " + Shown(loss.weight) + "; the checkpoint's run trained with " +
+                       Shown(saved->weight));
+            std::set<std::string> keys;
+            for (const auto& [key, value] : loss.parameters) keys.insert(key);
+            for (const auto& [key, value] : saved->parameters) keys.insert(key);
+            keys.erase(kLossWeightParameter);  // named above
+            for (const auto& key : keys) {
+                const auto now_it = loss.parameters.find(key);
+                const auto was_it = saved->parameters.find(key);
+                const std::string now_value = now_it == loss.parameters.end() ? "not set" : "'" + now_it->second + "'";
+                const std::string was_value =
+                    was_it == saved->parameters.end() ? "not set" : "'" + was_it->second + "'";
+                if (now_value != was_value)
+                    refuse(named + " has " + key + " " + now_value + "; the checkpoint's run trained with " + was_value);
+            }
+        }
+    } else if (plan.loss != was.loss) {
         refuse("the loss is " + plan.loss + "; the checkpoint's run trained with " + was.loss);
     } else {
         std::set<std::string> names;

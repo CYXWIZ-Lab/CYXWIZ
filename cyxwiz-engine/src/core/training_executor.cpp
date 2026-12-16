@@ -2742,15 +2742,14 @@ void TrainingExecutor::FillRunPlan(int epochs, int batch_size) {
     run_plan_.learning_rate = config_.learning_rate;
     run_plan_.loss = loss_ ? loss_->GetName() : std::string();
     run_plan_.loss_parameters = config_.loss_params;
-    // A graph with several losses (TOFIX251 251.15): every loss by name, and
-    // each one's settings under its label, so a resume sees a change to any.
+    // A graph with several losses (TOFIX251 251.15): every loss by its node,
+    // so a resume names a change to any (`loss` above is the first's).
+    run_plan_.losses.clear();
     if (objective_ && objective_->Count() > 1) {
-        run_plan_.loss.clear();
-        run_plan_.loss_parameters.clear();
         for (size_t i = 0; i < objective_->Count(); ++i) {
             const CompiledLoss& loss = objective_->At(i);
-            run_plan_.loss += (i == 0 ? "" : " + ") + objective_->LossAt(i).GetName() + " ('" + loss.label + "')";
-            for (const auto& [key, value] : loss.params) run_plan_.loss_parameters[loss.label + ": " + key] = value;
+            run_plan_.losses.push_back({loss.node_id, loss.label, objective_->LossAt(i).GetName(), loss.params,
+                                        static_cast<double>(loss.weight)});
         }
     }
     // The optimizer node's schedule is laid over the epochs when the first
@@ -2799,6 +2798,12 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     RunIdentity& identity = state.identity;
     identity = resume_identity_;
     if (identity.loss_type.empty() && loss_) identity.loss_type = loss_->GetName();
+    // A graph with several losses (TOFIX251 251.15): the manifest names them all.
+    if (resume_identity_.loss_type.empty() && objective_ && objective_->Count() > 1) {
+        identity.loss_type.clear();
+        for (size_t i = 0; i < objective_->Count(); ++i)
+            identity.loss_type += (i == 0 ? "" : " + ") + objective_->LossAt(i).GetName();
+    }
     if (identity.optimizer_type.empty()) identity.optimizer_type = run_plan_.optimizer;  // its own name (K5)
     if (identity.partition_fingerprint.empty())
         identity.partition_fingerprint = config_.dataset_roles.manifest.manifest_fingerprint;
@@ -3131,6 +3136,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         progress.epoch = epoch;
         progress.next_batch = batch_num;
         progress.totals = metrics.totals;
+        // The other losses' sums (TOFIX251 251.15).
+        for (size_t i = 1; i < pass.Count(); ++i) progress.loss_totals.push_back(pass.Part(i).totals);
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
         return progress;
@@ -3181,17 +3188,16 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         batches.Skip(static_cast<size_t>(resume_point.next_batch));
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
-        metrics.Restore(resume_point.totals, resume_point.metrics);
-        sample_count = static_cast<size_t>(resume_point.sample_count);
-        // The checkpoint holds the first loss's sums (TOFIX251 251.15: the
-        // others are owed to the checkpoint commit); the run says so.
-        if (pass.Count() > 1) {
-            const std::string message = "the resumed epoch " + std::to_string(epoch) +
-                                        " counts the losses after '" + objective_->At(0).label + "' from batch " +
-                                        std::to_string(batch_num + 1) + ": the checkpoint holds one loss's sums";
-            spdlog::warn("TrainingExecutor: {}", message);
-            TrainingTraceCollector::Instance().RecordRuntimeWarning("ResumeCheckpoint.LossSums", message);
+        // Every loss's sums (TOFIX251 251.15): the plan check matched the
+        // losses, so a checkpoint without them is not this run's.
+        if (resume_point.loss_totals.size() + 1 != pass.Count()) {
+            throw std::runtime_error("the checkpoint holds the sums of " +
+                                     std::to_string(resume_point.loss_totals.size() + 1) + " losses; this run trains " +
+                                     std::to_string(pass.Count()));
         }
+        metrics.Restore(resume_point.totals, resume_point.metrics);
+        for (size_t i = 1; i < pass.Count(); ++i) pass.Part(i).Restore(resume_point.loss_totals[i - 1], {});
+        sample_count = static_cast<size_t>(resume_point.sample_count);
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
 

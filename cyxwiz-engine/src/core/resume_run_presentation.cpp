@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "graph_run_identity.h"
+#include "loss_node_types.h"
 #include "language_model_checkpoints.h"
 #include "training_parameter_contract.h"
 
@@ -59,6 +60,9 @@ ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, c
             IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps));
         break;
     }
+    for (const auto& node : nodes)
+        if (IsBuiltInLossNodeType(node.type))
+            request.loss_weights[node.id] = LossWeightOf(node.parameters).value_or(1.0f);
     return request;
 }
 
@@ -97,6 +101,10 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
             plan.batch_size = now.batch_size;
             plan.grad_accum_steps = now.grad_accum_steps;
             plan.execution_device.clear();
+            for (auto& loss : plan.losses) {
+                const auto weight = now.loss_weights.find(loss.node_id);
+                if (weight != now.loss_weights.end()) loss.weight = static_cast<double>(weight->second);
+            }
             const ResumePlanCheck check = CheckResumePlan(saved_identity, summary.plan, run_identity, plan);
             row.refusal = check.refusal;
             if (!check.notes.empty()) row.note = check.notes.front();

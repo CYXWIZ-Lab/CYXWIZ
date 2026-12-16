@@ -70,6 +70,17 @@ struct TrainingRunPlan {
     std::map<std::string, double> optimizer_hyperparameters;  // its exported settings (betas, momentum ...)
     std::string loss;                                    // the loss's name
     std::map<std::string, std::string> loss_parameters;  // its settings (class_weight, label_smoothing ...)
+    // A graph with several losses (TOFIX251 251.15): every loss, by its node;
+    // `loss` and `loss_parameters` are the first's. Empty with one loss, so a
+    // one-loss runtime.json is as before.
+    struct Loss {
+        int node_id = -1;
+        std::string label;                              // as Compile names it ("MSE Loss · durations")
+        std::string name;                               // the loss's own name (MSE, L1 ...)
+        std::map<std::string, std::string> parameters;  // its node's settings, the weight's too
+        double weight = 1.0;
+    };
+    std::vector<Loss> losses;
     // A learning rate schedule laid over the run's epochs (the optimizer
     // node's one_cycle, warmup_cosine ...): its length is the epochs times the
     // steps an epoch. Empty: none (a scheduler node's own length does not
@@ -86,6 +97,10 @@ struct TrainingEpochProgress {
     int epoch = 0;        // the epoch in progress
     int next_batch = 0;   // batches of it already trained
     MetricTotals totals;  // the loss, weights, counts and regression errors so far
+    // A graph with several losses (TOFIX251 251.15): the sums of the losses
+    // after the first, in the losses' order (`totals` is the first's). Empty
+    // with one loss.
+    std::vector<MetricTotals> loss_totals;
     std::uint64_t sample_count = 0;
     SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
 };

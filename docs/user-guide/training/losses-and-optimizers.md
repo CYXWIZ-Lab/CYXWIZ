@@ -201,8 +201,6 @@ To find a good learning rate or other values automatically, see
 - One scheduler per optimizer and one regularization node per loss.
 - Sample weights (a weight per row) are not supported; Compile warns that
   such settings are ignored.
-- A graph with several losses resumed inside an epoch counts the losses
-  after the first from the batch it resumes at; the run log says so.
 
 ## Changes
 

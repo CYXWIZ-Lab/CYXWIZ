@@ -27,6 +27,10 @@
 #include "../src/core/code_export.h"
 #include "../src/core/debug_executor.h"
 #include "../src/core/smoke_run_executor.h"
+#include "../src/core/debug_loss_metric_explainer.h"
+#include "../src/core/model_explain.h"
+#include "../src/core/training_batcher_setup.h"
+#include "../src/core/training_recipe.h"
 #include <cyxwiz/optimizers/sgd.h>
 #include <cyxwiz/losses/regression.h>
 #include "../src/gui/node_import_guardrails.h"
@@ -1309,6 +1313,36 @@ void CheckTwoLossTraining() {
     Check(code.find("code export writes a graph with one loss, and this graph has 2 ('MSE', 'L1')") !=
               std::string::npos,
           "the code export refuses a graph with two losses by name");
+    const cyxwiz::DebugTraceRecord explained =
+        cyxwiz::DebugLossMetricExplainer{}.BuildTrace("two_loss", config, g.nodes, {});
+    Check(!explained.issues.empty() &&
+              explained.issues.front().message.rfind("The loss explanation runs one loss; " + names, 0) == 0,
+          "the loss explanation refuses a graph with two losses by name (" +
+              (explained.issues.empty() ? std::string("no issue") : explained.issues.front().message) + ")");
+
+    // The readers that hold for every loss: the balanced class weights of a
+    // later loss, and a change to any loss since a model trained.
+    {
+        cyxwiz::TrainingConfiguration classes = config;
+        classes.losses[1].type = gui::NodeType::CrossEntropyLoss;
+        Check(!cyxwiz::IsBalancedClassWeightRequest(classes), "no loss asks for balanced class weights");
+        classes.losses[1].params["class_weight"] = "balanced";
+        Check(cyxwiz::IsBalancedClassWeightRequest(classes),
+              "a later Cross Entropy's balanced class weights are asked for");
+        cyxwiz::TrainingConfiguration weighted = config;
+        weighted.losses[1].params["loss_weight"] = "0.3";
+        weighted.losses[1].weight = 0.3f;
+        const std::string changed = cyxwiz::TrainedGraphChange(config, weighted);
+        Check(changed == "the loss '" + config.losses[1].label +
+                             "': its 'loss_weight' is now '0.3'; the model trained with '0.5'",
+              "a changed weight of the second loss is named (" + changed + ")");
+        cyxwiz::TrainingConfiguration fewer = config;
+        fewer.losses.pop_back();
+        const std::string dropped = cyxwiz::TrainedGraphChange(config, fewer);
+        Check(dropped == "the graph now trains 1 loss; the model trained with 2 losses",
+              "a dropped loss is named (" + dropped + ")");
+        Check(cyxwiz::TrainedGraphChange(config, config).empty(), "the same losses are no change");
+    }
 
     const auto dir = std::filesystem::temp_directory_path() / "cyxwiz_two_loss_best";
     std::filesystem::remove_all(dir);
@@ -1337,6 +1371,13 @@ void CheckTwoLossTraining() {
     std::unique_ptr<cyxwiz::IExecutableModel> model = executor.ReleaseModel();
     Check(model && model->HeadCount() == 2, "the trained model has both heads");
     if (!model || model->HeadCount() != 2) return;
+    {
+        cyxwiz::ExplainRequest request;
+        request.sample.assign(row, row + kFeatures);
+        const cyxwiz::ExplainOutcome outcome = cyxwiz::ExplainSample(*model, config, request);
+        Check(!outcome.ok && outcome.error.rfind("Explain runs one loss; " + names, 0) == 0,
+              "Explain refuses a graph with two losses by name (" + outcome.error + ")");
+    }
 
     // One row's total, from the model: MSE over Head A + 0.5 x L1 over Head B.
     model->SetTraining(false);
@@ -1370,6 +1411,126 @@ void CheckTwoLossTraining() {
     std::filesystem::remove_all(dir);
     std::cout << "  two losses: training, validation and the best checkpoint read the total; Local Debug, Smoke "
                  "Run and the code export refuse by name\n";
+}
+
+// A run with two losses stopped inside an epoch and resumed (TOFIX251
+// 251.15, design section 18): the checkpoint keeps every loss's sums and the
+// plan's losses, so the resumed run's training and validation losses are the
+// uninterrupted run's, bit for bit.
+void CheckTwoLossResume() {
+    constexpr const char* kDataset = "two_loss_resume_rows";
+    constexpr size_t kRows = 16;
+    constexpr size_t kFeatures = 6;
+    std::vector<std::shared_ptr<arrow::Array>> columns;
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    const auto add_column = [&](const std::string& name, const std::function<float(size_t)>& value) {
+        arrow::FloatBuilder builder;
+        for (size_t r = 0; r < kRows; ++r) (void)builder.Append(value(r));
+        std::shared_ptr<arrow::Array> column;
+        (void)builder.Finish(&column);
+        columns.push_back(column);
+        fields.push_back(arrow::field(name, arrow::float32()));
+    };
+    for (size_t f = 0; f < kFeatures; ++f)
+        add_column("x" + std::to_string(f), [f](size_t r) { return std::sin(0.37f * static_cast<float>(r * 7 + f)); });
+    add_column("label", [](size_t r) { return std::cos(0.5f * static_cast<float>(r)); });
+    add_column("label_1", [](size_t r) { return 0.25f * static_cast<float>(r % 4) - 0.4f; });
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), columns),
+                                                          kDataset);
+
+    const Graph g = TwoHeadGraph(kDataset, kFeatures, "5", "2", "0.5");
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile(g.nodes, g.links, true);
+    if (!config.is_valid) PrintIssues(config);
+    Check(config.is_valid && config.losses.size() == 2, "the graph with two losses compiles for a resume");
+    config.dataset_name = kDataset;
+    config.epochs = 2;
+    config.batch_size = 4;
+    config.learning_rate = 0.05f;
+    config.validation_freq = 1;
+    config.save_best_checkpoint = false;
+    config.has_data_split = true;
+    config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
+    config.shuffle = true;
+    config.model_seed = 3;
+    config.dataloader_seed = 5;
+    config.num_workers = 0;
+    config.log_interval = 0;
+
+    const auto work = std::filesystem::temp_directory_path() / "cyxwiz_two_loss_resume";
+    std::filesystem::remove_all(work);
+    cyxwiz::test::PinTrainingDevice();
+    // Never interrupted; a resume checkpoint every 2 optimizer steps (inside
+    // the epochs of 3 batches).
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    straight.SetRunFolder(work / "run");
+    straight.EnableResumeCheckpoints({"two_loss"}, 100, 2);
+    cyxwiz::TrainingMetrics a;
+    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { a = m; });
+    Check(a.terminal_status == "completed" && a.loss_history.size() == 2,
+          "the run with two losses trains two epochs (" + a.terminal_status + ": " + a.terminal_reason + ")");
+
+    // The checkpoint taken inside epoch 2.
+    std::optional<std::filesystem::path> inside;
+    if (std::filesystem::exists(work / "run"))
+        for (const auto& entry : std::filesystem::directory_iterator(work / "run")) {
+            const std::string name = entry.path().filename().string();
+            if (name.rfind("resume-0002-", 0) == 0 && name != cyxwiz::TrainingResumeCheckpointName(2, 0))
+                inside = entry.path();
+        }
+    Check(inside.has_value(), "a resume checkpoint is taken inside epoch 2");
+    if (!inside) return;
+    {
+        const auto runtime = nlohmann::json::parse(std::ifstream(*inside / "runtime.json"));
+        const auto& plan = runtime.at("plan");
+        Check(plan.contains("losses") && plan.at("losses").size() == 2 &&
+                  plan.at("losses")[0].at("node_id") == 9 && plan.at("losses")[1].at("node_id") == 12 &&
+                  plan.at("losses")[1].at("label") == config.losses[1].label &&
+                  plan.at("losses")[1].at("weight") == 0.5 && plan.at("loss").at("type") == plan.at("losses")[0].at("name"),
+              "the run plan keeps both losses by node, label and weight; its loss is the first's: " + plan.dump());
+        Check(runtime.at("in_epoch").contains("loss_sums") && runtime.at("in_epoch").at("loss_sums").size() == 1,
+              "the checkpoint keeps the second loss's sums");
+    }
+
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "label"));
+    resumed.EnableResumeCheckpoints({"two_loss"}, 100, 2);
+    resumed.SetResumeFrom(*inside);
+    cyxwiz::TrainingMetrics b;
+    resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
+    Check(b.terminal_status == "completed", "the resumed run completes (" + b.terminal_status + ": " +
+                                                b.terminal_reason + ")");
+    Check(b.loss_history == a.loss_history && b.val_loss_history == a.val_loss_history,
+          "the resumed run's training and validation totals are the uninterrupted run's, bit for bit (" +
+              (b.loss_history.empty() ? std::string("none") : std::to_string(b.loss_history.back())) + " vs " +
+              (a.loss_history.empty() ? std::string("none") : std::to_string(a.loss_history.back())) + ")");
+
+    // The same checkpoint under another weight of the second loss: named.
+    {
+        Graph heavier = TwoHeadGraph(kDataset, kFeatures, "5", "2", "0.25");
+        // The run's settings, the second loss's weight aside.
+        cyxwiz::TrainingConfiguration other = config;
+        other.losses = compiler.Compile(heavier.nodes, heavier.links, true).losses;
+        other.loss_params = other.losses.front().params;
+        cyxwiz::TrainingExecutor reweighted(other, cyxwiz::RunBatchers::Table(dataset, "label"));
+        reweighted.EnableResumeCheckpoints({"two_loss"}, 100, 2);
+        reweighted.SetResumeFrom(*inside);
+        try {
+            reweighted.Train(other.epochs, other.batch_size, nullptr, nullptr, nullptr);
+        } catch (const std::exception&) {
+            // a refused resume records why (GetMetrics)
+        }
+        const auto m = reweighted.GetMetrics();
+        Check(m.terminal_status == "failed" &&
+                  m.terminal_reason.find("the loss '" + other.losses[1].label +
+                                         "' has weight 0.25; the checkpoint's run trained with 0.5") != std::string::npos,
+              "a resume under another weight names it (" + m.terminal_status + ": " + m.terminal_reason + ")");
+    }
+    std::filesystem::remove_all(work);
+    std::cout << "  two losses: a run resumed inside an epoch ends as the uninterrupted run; a changed weight is "
+                 "named\n";
 }
 
 void RunMultiHeadCase(const json& c) {
@@ -1999,6 +2160,11 @@ int main(int, char** argv) {
         CheckTwoLossTraining();
     } catch (const std::exception& e) {
         Check(false, std::string("the graph training with two losses threw: ") + e.what());
+    }
+    try {
+        CheckTwoLossResume();
+    } catch (const std::exception& e) {
+        Check(false, std::string("the resume of a graph with two losses threw: ") + e.what());
     }
     try {
         CheckGraphTrainingKeepsBestCheckpoint();

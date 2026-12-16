@@ -66,7 +66,7 @@ std::vector<gui::NodeLink> Links() {
 // A checkpoint of a run trained on the graph with `fingerprint`: 4 epochs
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
-          const std::string& fingerprint) {
+          const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {}) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -80,6 +80,7 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     runtime.plan.optimizer = "SGD";
     runtime.plan.learning_rate = 0.1;
     runtime.plan.execution_device = "arrayfire_cpu:0";
+    runtime.plan.losses = std::move(losses);
     runtime.completed_epoch = completed_epoch;
     runtime.model_seed = 7;
     runtime.dataloader_seed = 42;
@@ -192,6 +193,33 @@ int main() {
                   Contains(list.rows.front().status_tooltip, "The checkpoint belongs to a different graph."),
               "Resume of a changed graph shows the refusal text (" +
                   (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) + ")");
+    }
+    // A run with two losses, and the graph's second loss weighted 0.2 since
+    // (251.15): the weight is named, not "a different graph".
+    {
+        const fs::path two = work / "two_losses";
+        auto saved_graph = Graph("3", "4", "8");
+        saved_graph.push_back(Node(9, gui::NodeType::MSELoss, "MSE", {{"loss_weight", "1"}}));
+        saved_graph.push_back(Node(12, gui::NodeType::L1Loss, "L1", {{"loss_weight", "0.1"}}));
+        const auto saved_request = cyxwiz::ResumeRequestFromGraph(saved_graph, links);
+        Check(saved_request.loss_weights.size() == 2 && saved_request.loss_weights.at(12) == 0.1f &&
+                  saved_request.loss_weights.at(9) == 1.0f,
+              "the request holds every loss's weight by its node");
+        Save(two / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0,
+             saved_request.graph_fingerprint,
+             {{9, "MSE", "MSELoss", {{"loss_weight", "1"}}, 1.0},
+              {12, "L1", "L1Loss", {{"loss_weight", "0.1"}}, static_cast<double>(0.1f)}});
+        Save(two / "train-1" / "best-0002", cyxwiz::CheckpointKind::Best, 2, 0, saved_request.graph_fingerprint);
+        Check(cyxwiz::BuildResumeRunList(two, saved_request).rows.size() == 1 &&
+                  cyxwiz::BuildResumeRunList(two, saved_request).rows.front().refusal.empty(),
+              "the same two losses resume");
+        auto heavier = saved_graph;
+        heavier.back().parameters["loss_weight"] = "0.2";
+        const auto list = cyxwiz::BuildResumeRunList(two, cyxwiz::ResumeRequestFromGraph(heavier, links));
+        Check(list.rows.size() == 1 && !list.rows.front().can_resume &&
+                  list.rows.front().refusal == "the loss 'L1' has weight 0.2; the checkpoint's run trained with 0.1",
+              "a changed weight is named (" + (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) +
+                  ")");
     }
     // Another batch size; fewer epochs than the checkpoint's.
     {
