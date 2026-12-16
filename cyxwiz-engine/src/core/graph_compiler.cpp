@@ -962,6 +962,14 @@ const gui::NodePin* LossTargetsPin(const gui::MLNode& loss) {
     return nullptr;
 }
 
+// A loss node's Predictions input: the pin named so, or in an older graph its
+// first input; null when it has none.
+const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
+    for (const auto& pin : loss.inputs)
+        if (pin.name == "Predictions") return &pin;
+    return loss.inputs.empty() ? nullptr : &loss.inputs.front();
+}
+
 // A node's category as the node registry has it (the node's own when the
 // registry does not know its type).
 gui::NodeCategory RegisteredCategory(const gui::MLNode& node) {
@@ -3190,17 +3198,17 @@ bool ValidateTensorScalarMathParams(gui::NodeType type,
     return true;
 }
 
-const gui::MLNode* FindFirstLossNodeInSet(
+// Every loss node in `node_ids`, in node id order (TOFIX251 251.15): the
+// order the losses run, show and save in.
+std::vector<const gui::MLNode*> LossNodesInSet(
     const std::vector<gui::MLNode>& nodes,
     const std::unordered_set<int>& node_ids) {
-
-    for (const auto& node : nodes) {
-        if (IsLossNode(node) &&
-            node_ids.count(node.id) > 0) {
-            return &node;
-        }
-    }
-    return nullptr;
+    std::vector<const gui::MLNode*> losses;
+    for (const auto& node : nodes)
+        if (IsLossNode(node) && node_ids.count(node.id) > 0) losses.push_back(&node);
+    std::sort(losses.begin(), losses.end(),
+              [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
+    return losses;
 }
 
 const gui::MLNode* FindFirstOptimizerNodeInSet(
@@ -3214,45 +3222,6 @@ const gui::MLNode* FindFirstOptimizerNodeInSet(
         }
     }
     return nullptr;
-}
-
-void ValidateSingleDatasetReachableLossNode(
-    const std::vector<gui::MLNode>& nodes,
-    const std::unordered_set<int>& dataset_reachable,
-    TrainingConfiguration& config) {
-
-    if (dataset_reachable.empty()) {
-        return;
-    }
-
-    std::vector<const gui::MLNode*> reachable_losses;
-    for (const auto& node : nodes) {
-        if (IsLossNode(node) &&
-            dataset_reachable.count(node.id) > 0) {
-            reachable_losses.push_back(&node);
-        }
-    }
-
-    if (reachable_losses.size() <= 1) {
-        return;
-    }
-
-    std::ostringstream names;
-    for (size_t i = 0; i < reachable_losses.size(); ++i) {
-        if (i > 0) {
-            names << ", ";
-        }
-        names << "'" << reachable_losses[i]->name << "'";
-    }
-
-    AddIssue(
-        config,
-        IssueLevel::Error,
-        "Current Studio training supports exactly one dataset-reachable "
-        "loss node. Found " + std::to_string(reachable_losses.size()) +
-        " losses (" + names.str() + "). Multi-head/multi-task or "
-        "alternating-loss training needs a first-class loss aggregation "
-        "contract before it can compile truthfully.");
 }
 
 void ValidateSingleDatasetSourceForSelectedLoss(
@@ -3342,6 +3311,257 @@ void ValidateSingleDatasetSourceForSelectedLoss(
             "has one pin per part).",
         selected_loss->id,
         selected_loss->name);
+}
+
+// A loss node as the objective reads it (TOFIX251 251.15): its settings,
+// weight and pins. The target part, the prediction's width, whether its
+// targets are numbers and the label are set as Compile learns them.
+CompiledLoss CompiledLossOf(const gui::MLNode& node) {
+    CompiledLoss loss;
+    loss.node_id = node.id;
+    loss.type = node.type;
+    loss.params = node.parameters;
+    loss.weight = LossWeightOf(node.parameters).value_or(1.0f);
+    if (const gui::NodePin* predictions = LossPredictionsPin(node)) loss.prediction_pin_id = predictions->id;
+    loss.continuous = node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
+                      node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss;
+    if (IsExtensionLossNode(node)) {
+        if (const auto descriptor = ExtensionNodeRegistry::Instance().Find(node.extension_type_id)) {
+            loss.extension_type_id = node.extension_type_id;
+            loss.extension_version = descriptor->version;
+            loss.extension_name = descriptor->metadata.name;
+            loss.continuous = descriptor->loss_target == ExtensionLossTarget::Continuous;
+        }
+    }
+    return loss;
+}
+
+// The parameters of one loss node that it does not read, and its Targets
+// setting: every loss of the graph, each on its own node.
+void ValidateLossParameters(const gui::MLNode& loss_node, const CompiledLoss& loss, TrainingConfiguration& config) {
+    if (IsBuiltInLossNodeType(loss_node.type) && !LossWeightOf(loss_node.parameters)) {
+        AddIssue(config, IssueLevel::Error,
+                 "Weight must be a number above 0 (it multiplies this loss in the total)", loss_node.id,
+                 loss_node.name, errors::Compiler::InvalidParameter);
+    }
+    const auto unsupported_sample_weight_params = PresentUnsupportedParameters(
+        loss_node.parameters,
+        {"sample_weight", "sample_weights"},
+        true);
+    if (!unsupported_sample_weight_params.empty()) {
+        AddIssue(
+            config,
+            IssueLevel::Warning,
+            "Sample-weight loss parameters are present but not "
+            "implemented for graph training and will be ignored: " +
+                JoinNames(unsupported_sample_weight_params) + ".",
+            loss_node.id,
+            loss_node.name);
+    }
+    if (loss_node.type != gui::NodeType::CrossEntropyLoss) {
+        std::vector<const char*> cross_entropy_only = {
+            "weight", "class_weight", "class_weights", "weights"};
+        if (loss_node.type != gui::NodeType::BCEWithLogits) {
+            cross_entropy_only.push_back("label_smoothing");
+        }
+        const auto class_weight_params = PresentUnsupportedParameters(
+            loss_node.parameters, cross_entropy_only, true);
+        if (!class_weight_params.empty()) {
+            AddIssue(
+                config,
+                IssueLevel::Warning,
+                "CrossEntropy loss parameters are supported only on "
+                "CrossEntropyLoss and will be ignored here: " +
+                    JoinNames(class_weight_params) + ".",
+                loss_node.id,
+                loss_node.name);
+        }
+    }
+    // Targets log(1 + target) (TOFIX251 251.14, ruling Q4): the durations
+    // only, which inference inverts. The audio after Normalize has values
+    // below -1, where it is not a number; a table's labels would need the
+    // inverse in Run Test and in inference.
+    if (const auto targets = loss_node.parameters.find(kLossTargetsParameter);
+        LossReadsTargetLengths(loss_node.type) && targets != loss_node.parameters.end() &&
+        !targets->second.empty() && targets->second != "as_is") {
+        if (targets->second != kLossTargetsLog1p) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node.name + "' has Targets '" + targets->second +
+                         "': choose as_is (as they are) or log1p (log(1 + target))",
+                     loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
+        } else if (loss.target_part != "durations") {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node.name + "' takes log(1 + target) of a paired speech set's durations only, "
+                     "and its target is " +
+                         (!loss.target_part.empty() ? "the " + loss.target_part + " part"
+                                                    : std::string("the dataset's labels")) +
+                         ": set Targets to as they are",
+                     loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
+        }
+    }
+    if (loss_node.type != gui::NodeType::BCEWithLogits) {
+        const auto pos_weight_params = PresentUnsupportedParameters(
+            loss_node.parameters,
+            {"pos_weight"},
+            true);
+        if (!pos_weight_params.empty()) {
+            AddIssue(
+                config,
+                IssueLevel::Warning,
+                "pos_weight is supported only on BCEWithLogits and "
+                "will be ignored here.",
+                loss_node.id,
+                loss_node.name);
+        }
+    }
+}
+
+// Each loss's label (TOFIX251 251.15, Q8): its node's name, then the named
+// part its targets read ("L1 Loss \xC2\xB7 audio"); two that read alike get
+// their node numbers ("MSE Loss (#15)").
+void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
+    for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i) {
+        CompiledLoss& loss = config.losses[i];
+        loss.label = loss_nodes[i]->name + (loss.target_part.empty() ? std::string() : " \xC2\xB7 " + loss.target_part);
+    }
+    std::map<std::string, int> uses;
+    for (const auto& loss : config.losses) ++uses[loss.label];
+    for (auto& loss : config.losses)
+        if (uses[loss.label] > 1) loss.label += " (#" + std::to_string(loss.node_id) + ")";
+}
+
+// What a graph with several losses cannot train (TOFIX251 251.15), each by
+// name: an extension loss (no weight) or a metric-learning loss beside
+// another; two losses on one prediction; a loss that does not reach the
+// optimizer; gradient accumulation (ruling Q7); token batches; losses on the
+// labels that would read them two ways, or at two widths. A
+// last op a loss applies itself is not left out of a model with several
+// heads (CheckLossPredictionForm's Info becomes an Error there).
+void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const std::vector<const gui::MLNode*>& loss_nodes, const gui::MLNode* optimizer_node,
+                           bool reads_labels_continuous, TrainingConfiguration& config) {
+    if (loss_nodes.size() < 2 || config.losses.size() != loss_nodes.size()) return;
+    const auto quoted = [](const std::string& name) { return "'" + name + "'"; };
+    std::string names;
+    for (const gui::MLNode* loss : loss_nodes) names += (names.empty() ? "" : ", ") + quoted(loss->name);
+
+    for (const gui::MLNode* loss : loss_nodes) {
+        if (IsExtensionLossNode(*loss)) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " is an extension loss, which has no weight: a graph with several losses "
+                     "takes built-in losses",
+                     loss->id, loss->name, errors::Compiler::UnsupportedTrainingNode);
+        } else if (IsMetricLearningLossType(loss->type)) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " trains on stacked pairs or triplets: it trains alone", loss->id,
+                     loss->name, errors::Compiler::UnsupportedTrainingNode);
+        }
+    }
+
+    // Each loss on its own prediction pin.
+    std::map<int, const gui::MLNode*> by_prediction;  // the output pin feeding a Predictions pin -> its loss
+    for (const gui::MLNode* loss : loss_nodes) {
+        const gui::NodePin* predictions = LossPredictionsPin(*loss);
+        if (!predictions) continue;
+        for (const auto& link : links) {
+            if (link.to_node != loss->id || link.to_pin != predictions->id) continue;
+            const auto [first, inserted] = by_prediction.emplace(link.from_pin, loss);
+            if (inserted) continue;
+            const gui::MLNode* source = FindNodeById(nodes, link.from_node);
+            std::string pin_name = "output";
+            if (source)
+                for (const auto& pin : source->outputs)
+                    if (pin.id == link.from_pin) pin_name = pin.name;
+            AddIssue(config, IssueLevel::Error,
+                     quoted(first->second->name) + " and " + quoted(loss->name) + " read the same prediction (" +
+                         (source ? quoted(source->name) + " " : std::string()) + pin_name +
+                         "): give each loss its own prediction pin",
+                     loss->id, loss->name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
+    // Every loss into the optimizer, whose Loss pin takes each of them.
+    if (optimizer_node) {
+        for (const gui::MLNode* loss : loss_nodes) {
+            if (CollectReachableNodeIds(loss->id, links).count(optimizer_node->id) > 0) continue;
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " does not reach the optimizer " + quoted(optimizer_node->name) +
+                         ": link its Loss output to the optimizer's Loss pin, which takes every loss",
+                     loss->id, loss->name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
+    // Ruling Q7: a window weighs its batches by one loss's count.
+    if (config.grad_accum_steps > 1) {
+        const gui::MLNode* loader = nullptr;
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::DataLoader && !loader) loader = &node;
+        AddIssue(config, IssueLevel::Error,
+                 "Gradient accumulation sums batches by one loss's count, and this graph trains " +
+                     std::to_string(loss_nodes.size()) + " losses (" + names + "): set the Data Loader's " +
+                     training_contract::kGradientAccumulationStepsKey + " to 1",
+                 loader ? loader->id : loss_nodes.front()->id, loader ? loader->name : loss_nodes.front()->name,
+                 errors::Compiler::InvalidParameter);
+    }
+
+    // Token tagging and language models read one target per token from one loss.
+    if (config.sequence_batch.enabled) {
+        AddIssue(config, IssueLevel::Error,
+                 "Token tagging and language models train one loss, and this graph has " +
+                     std::to_string(loss_nodes.size()) + " (" + names + ")",
+                 loss_nodes[1]->id, loss_nodes[1]->name, errors::Compiler::UnsupportedTrainingNode);
+    }
+
+    // The labels are read one way per run (the first loss's).
+    const CompiledLoss* first_on_labels = nullptr;
+    bool first_continuous = false;
+    for (size_t i = 0; i < config.losses.size(); ++i) {
+        const CompiledLoss& loss = config.losses[i];
+        if (!loss.target_part.empty() || IsExtensionLossNode(*loss_nodes[i])) continue;
+        const bool continuous = i == 0 ? reads_labels_continuous : loss.continuous;
+        if (!first_on_labels) {
+            first_on_labels = &loss;
+            first_continuous = continuous;
+            continue;
+        }
+        const bool kind_differs = continuous != first_continuous ||
+                                  (!continuous && loss.type != first_on_labels->type);
+        if (kind_differs) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss_nodes[i]->name) + " and " +
+                         quoted(FindNodeById(nodes, first_on_labels->node_id)->name) +
+                         " both read the labels, which a run reads one way: give them the same kind of loss "
+                         "(regression losses, or the same class loss)",
+                     loss_nodes[i]->id, loss_nodes[i]->name, errors::Compiler::LabelOutputShapeMismatch);
+        } else if (loss.output_size > 0 && first_on_labels->output_size > 0 &&
+                   loss.output_size != first_on_labels->output_size) {
+            AddIssue(config, IssueLevel::Error,
+                     "The prediction of " + quoted(loss_nodes[i]->name) + " gives " +
+                         std::to_string(loss.output_size) + " values a row, and that of " +
+                         quoted(FindNodeById(nodes, first_on_labels->node_id)->name) + " gives " +
+                         std::to_string(first_on_labels->output_size) +
+                         " for the same labels: give both the labels' width",
+                     loss_nodes[i]->id, loss_nodes[i]->name, errors::Compiler::LabelOutputShapeMismatch);
+        }
+    }
+}
+
+// A loss linked to the training optimizer that the Data Input does not reach
+// (TOFIX251 251.15) would not train: refused by name, not left out.
+void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                               const gui::MLNode* dataset_node, const std::vector<const gui::MLNode*>& loss_nodes,
+                               const gui::MLNode* optimizer_node, TrainingConfiguration& config) {
+    if (!dataset_node || !optimizer_node) return;
+    for (const auto& node : nodes) {
+        if (!IsLossNode(node) ||
+            std::find(loss_nodes.begin(), loss_nodes.end(), &node) != loss_nodes.end() ||
+            CollectReachableNodeIds(node.id, links).count(optimizer_node->id) == 0)
+            continue;
+        AddIssue(config, IssueLevel::Error,
+                 "'" + node.name + "' is linked to the optimizer '" + optimizer_node->name + "', and '" +
+                     dataset_node->name + "' does not reach it: every loss of a graph trains on its one Data Input",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+    }
 }
 
 bool ContainsWhenFiltered(
@@ -4728,17 +4948,24 @@ TrainingConfiguration GraphCompiler::Compile(
         dataset_node
             ? CollectReachableNodeIds(dataset_node->id, links)
             : std::unordered_set<int>{};
-    const gui::MLNode* loss_node = FindFirstLossNodeInSet(nodes, dataset_reachable);
-    if (!loss_node) {
-        loss_node = FindLossNode(nodes);
+    // Every loss the Data Input reaches, in node id order (TOFIX251 251.15):
+    // the graph trains on their weighted sum. With none, the graph's first
+    // loss node, for the refusals that name it. `loss_node` is the first.
+    std::vector<const gui::MLNode*> loss_nodes = LossNodesInSet(nodes, dataset_reachable);
+    if (loss_nodes.empty()) {
+        if (const gui::MLNode* any_loss = FindLossNode(nodes)) loss_nodes.push_back(any_loss);
     }
+    const gui::MLNode* loss_node = loss_nodes.empty() ? nullptr : loss_nodes.front();
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
+    // The training path: what the Data Input reaches on the way to any loss.
     std::unordered_set<int> training_path_ids;
-    if (dataset_node && loss_node) {
-        const auto loss_ancestors = CollectAncestorNodeIds(loss_node->id, links);
-        for (int node_id : dataset_reachable) {
-            if (loss_ancestors.count(node_id) > 0) {
-                training_path_ids.insert(node_id);
+    if (dataset_node) {
+        for (const gui::MLNode* loss : loss_nodes) {
+            const auto loss_ancestors = CollectAncestorNodeIds(loss->id, links);
+            for (int node_id : dataset_reachable) {
+                if (loss_ancestors.count(node_id) > 0) {
+                    training_path_ids.insert(node_id);
+                }
             }
         }
     }
@@ -4814,8 +5041,7 @@ TrainingConfiguration GraphCompiler::Compile(
         ValidateLossPredictionsReachModel(nodes, links, config);
         ValidateLabelsStayOutOfModel(nodes, links, config);
         ValidateOptimizerReachesLoss(nodes, links, config);
-        ValidateSingleDatasetReachableLossNode(nodes, dataset_reachable, config);
-        ValidateSingleDatasetSourceForSelectedLoss(nodes, loss_node, links, config);
+        for (const gui::MLNode* loss : loss_nodes) ValidateSingleDatasetSourceForSelectedLoss(nodes, loss, links, config);
         ValidateExtensionNodes(nodes, training_path_ids, config);
 
         // A note, not a warning: Data Studio (Explore, Validate) checks the
@@ -5697,18 +5923,27 @@ TrainingConfiguration GraphCompiler::Compile(
             config.multi_input_layer_node_ids.push_back(id);
         }
     }
+    // Every loss, in node id order (TOFIX251 251.15): its settings now, its
+    // target part with the field binding, its prediction's width after the
+    // shape walk. One plan head per loss.
+    std::vector<int> loss_node_ids;
+    config.losses.clear();
+    for (const gui::MLNode* loss : loss_nodes) {
+        loss_node_ids.push_back(loss->id);
+        config.losses.push_back(CompiledLossOf(*loss));
+    }
     config.graph_plan = BuildCompiledGraphPlan(
         nodes,
         links,
         sorted_ids,
         training_path_ids,
         config.data_source_node_id,
-        config.loss_node_id,
+        loss_node_ids,
         config.optimizer_node_id);
     // A paired speech Data Input's parts, each bound by its pin (TOFIX251
     // 251.13); the text and durations pins' sample shapes for the walk below.
     const std::map<int, std::vector<size_t>> field_start_shapes =
-        CompileFieldBinding(nodes, links, dataset_node, loss_node, config);
+        CompileFieldBinding(nodes, links, dataset_node, config);
     config.graph_plan.field_pins = config.fields;
     config.metric_learning_graph =
         AnalyzeMetricLearningGraphContract(config.graph_plan);
@@ -5727,8 +5962,12 @@ TrainingConfiguration GraphCompiler::Compile(
     // TRN-18): an activation the loss applies itself (a Softmax before Cross
     // Entropy / Focal, a Sigmoid before BCE with Logits) is left out of the
     // trained model; only that node, so a Softmax inside the model stays.
-    const LastPredictionOp last_prediction_op = FindLastPredictionOp(config.graph_plan);
-    if (loss_node && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
+    // Several heads (TOFIX251 251.15): no node is left out (the check below
+    // refuses such a last op by name).
+    const LastPredictionOp last_prediction_op = config.graph_plan.heads.empty()
+        ? LastPredictionOp{}
+        : FindLastPredictionOp(config.graph_plan, config.graph_plan.heads.front());
+    if (loss_node && loss_nodes.size() == 1 && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
         config.output_activation_left_out_node_id = last_prediction_op.node_id;
     }
 
@@ -6362,40 +6601,44 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    // In a branched graph the model output is whatever feeds the loss.
-    if (branched) {
-        for (const auto& edge : config.graph_plan.edges) {
-            if (edge.to_node_id != config.graph_plan.loss_node_id ||
-                edge.to_pin_id != config.graph_plan.prediction_pin_id) continue;
-            const auto found = pin_shapes.find(edge.from_pin_id);
-            if (found != pin_shapes.end() && !found->second.empty()) {
-                config.output_size = found->second.back();
-            }
+    // In a branched graph the model output is whatever feeds the loss (the
+    // first loss's); each loss's own prediction width is its (TOFIX251 251.15).
+    for (size_t i = 0; i < config.losses.size(); ++i) {
+        CompiledLoss& compiled_loss = config.losses[i];
+        if (!branched || i >= config.graph_plan.heads.size()) {
+            if (i == 0) compiled_loss.output_size = config.output_size;
+            continue;
         }
-    }
-    // A padded target into a loss that reads each row's length (TOFIX251
-    // 251.14): the prediction gives the target's values a step.
-    const CompiledFieldPin* padded_target = config.TargetField();
-    if (branched && loss_node && padded_target && padded_target->lengths_padded &&
-        LossReadsTargetLengths(loss_node->type)) {
+        const CompiledLossHead& head = config.graph_plan.heads[i];
         const std::vector<size_t>* predicted = nullptr;
         const std::vector<size_t>* wanted = nullptr;
-        const gui::MLNode* head = nullptr;
+        const gui::MLNode* head_node = nullptr;
         for (const auto& edge : config.graph_plan.edges) {
-            if (edge.to_node_id != config.graph_plan.loss_node_id) continue;
+            if (edge.to_node_id != head.loss_node_id) continue;
             const auto found = pin_shapes.find(edge.from_pin_id);
             if (found == pin_shapes.end()) continue;
-            if (edge.to_pin_id == config.graph_plan.prediction_pin_id) {
+            if (edge.to_pin_id == head.prediction_pin_id) {
                 predicted = &found->second;
-                head = FindNodeById(edge.from_node_id, nodes);
-            } else if (edge.to_pin_id == config.graph_plan.label_target_pin_id) {
+                head_node = FindNodeById(edge.from_node_id, nodes);
+            } else if (edge.to_pin_id == head.label_target_pin_id) {
                 wanted = &found->second;
             }
         }
-        if (predicted && wanted && head) {
-            if (std::string refusal = PaddedTargetShapeRefusal(head->name, *predicted, padded_target->name, *wanted);
-                !refusal.empty())
-                AddIssue(config, IssueLevel::Error, std::move(refusal), loss_node->id, loss_node->name,
+        if (predicted && !predicted->empty()) {
+            compiled_loss.output_size = predicted->back();
+            if (i == 0) config.output_size = compiled_loss.output_size;
+        } else if (i == 0) {
+            compiled_loss.output_size = config.output_size;
+        }
+        // A padded target into a loss that reads each row's length (TOFIX251
+        // 251.14): the prediction gives the target's values a step.
+        if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
+            head_node) {
+            const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
+            if (std::string refusal =
+                    PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.target_part, *wanted);
+                loss && !refusal.empty())
+                AddIssue(config, IssueLevel::Error, std::move(refusal), loss->id, loss->name,
                          errors::Compiler::LabelOutputShapeMismatch);
         }
     }
@@ -6451,76 +6694,25 @@ TrainingConfiguration GraphCompiler::Compile(
                     break;
             }
         }
-
-        const auto unsupported_sample_weight_params = PresentUnsupportedParameters(
-            loss_node->parameters,
-            {"sample_weight", "sample_weights"},
-            true);
-        if (!unsupported_sample_weight_params.empty()) {
-            AddIssue(
-                config,
-                IssueLevel::Warning,
-                "Sample-weight loss parameters are present but not "
-                "implemented for graph training and will be ignored: " +
-                    JoinNames(unsupported_sample_weight_params) + ".",
-                loss_node->id,
-                loss_node->name);
-        }
-        if (loss_node->type != gui::NodeType::CrossEntropyLoss) {
-            std::vector<const char*> cross_entropy_only = {
-                "weight", "class_weight", "class_weights", "weights"};
-            if (loss_node->type != gui::NodeType::BCEWithLogits) {
-                cross_entropy_only.push_back("label_smoothing");
-            }
-            const auto class_weight_params = PresentUnsupportedParameters(
-                loss_node->parameters, cross_entropy_only, true);
-            if (!class_weight_params.empty()) {
-                AddIssue(
-                    config,
-                    IssueLevel::Warning,
-                    "CrossEntropy loss parameters are supported only on "
-                    "CrossEntropyLoss and will be ignored here: " +
-                        JoinNames(class_weight_params) + ".",
-                    loss_node->id,
-                    loss_node->name);
-            }
-        }
-        // Targets log(1 + target) (TOFIX251 251.14, ruling Q4): the durations
-        // only, which inference inverts. The audio after Normalize has values
-        // below -1, where it is not a number; a table's labels would need the
-        // inverse in Run Test and in inference.
-        if (const auto targets = loss_node->parameters.find(kLossTargetsParameter);
-            LossReadsTargetLengths(loss_node->type) && targets != loss_node->parameters.end() &&
-            !targets->second.empty() && targets->second != "as_is") {
-            const CompiledFieldPin* part = config.TargetField();
-            if (targets->second != kLossTargetsLog1p) {
-                AddIssue(config, IssueLevel::Error,
-                         "'" + loss_node->name + "' has Targets '" + targets->second +
-                             "': choose as_is (as they are) or log1p (log(1 + target))",
-                         loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
-            } else if (!part || part->name != "durations") {
-                AddIssue(config, IssueLevel::Error,
-                         "'" + loss_node->name + "' takes log(1 + target) of a paired speech set's durations only, "
-                         "and its target is " +
-                             (part ? "the " + part->name + " part" : std::string("the dataset's labels")) +
-                             ": set Targets to as they are",
-                         loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
-            }
-        }
-        if (loss_node->type != gui::NodeType::BCEWithLogits) {
-            const auto pos_weight_params = PresentUnsupportedParameters(
-                loss_node->parameters,
-                {"pos_weight"},
-                true);
-            if (!pos_weight_params.empty()) {
-                AddIssue(
-                    config,
-                    IssueLevel::Warning,
-                    "pos_weight is supported only on BCEWithLogits and "
-                    "will be ignored here.",
-                    loss_node->id,
-                    loss_node->name);
-            }
+    }
+    // Every loss (TOFIX251 251.15): the first one's targets are read as the
+    // run's target contract says; each loss's parameters on its own node; the
+    // labels; what several losses cannot train.
+    if (!config.losses.empty()) config.losses.front().continuous = UsesContinuousTargetMetrics(config);
+    for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i)
+        ValidateLossParameters(*loss_nodes[i], config.losses[i], config);
+    LabelLosses(loss_nodes, config);
+    ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
+    ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
+    // The class settings of a loss after the first, on its own node (the
+    // first's are checked below with the run's classes).
+    for (size_t i = 1; i < loss_nodes.size(); ++i) {
+        if (loss_nodes[i]->type == gui::NodeType::CrossEntropyLoss) {
+            ValidateCrossEntropyWeightParams(config, *loss_nodes[i]);
+            ValidateLabelSmoothing(config, *loss_nodes[i]);
+        } else if (loss_nodes[i]->type == gui::NodeType::BCEWithLogits) {
+            ValidateBCEWithLogitsPosWeight(config, *loss_nodes[i]);
+            ValidateLabelSmoothing(config, *loss_nodes[i]);
         }
     }
 
@@ -6630,18 +6822,31 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    // What the loss takes against what the last op gives (loss_prediction_form.h).
-    if (loss_node) {
-        const LossFormCheck form =
-            CheckLossPredictionForm(loss_node->type, last_prediction_op, config.output_size);
-        if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
-            form.verdict == LossFormVerdict::Error) {
+    // What each loss takes against what the last op before it gives
+    // (loss_prediction_form.h). With several losses a last op a loss applies
+    // itself stays in the model, so it is refused (TOFIX251 251.15).
+    for (size_t i = 0; i < loss_nodes.size(); ++i) {
+        const gui::MLNode& head_loss = *loss_nodes[i];
+        const LastPredictionOp last_op = i == 0 ? last_prediction_op
+                                         : i < config.graph_plan.heads.size()
+                                             ? FindLastPredictionOp(config.graph_plan, config.graph_plan.heads[i])
+                                             : LastPredictionOp{};
+        const size_t width = i == 0 ? config.output_size : config.losses.at(i).output_size;
+        const LossFormCheck form = CheckLossPredictionForm(head_loss.type, last_op, width);
+        if (form.verdict == LossFormVerdict::LeftOut && loss_nodes.size() > 1) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + head_loss.name + "' applies '" + last_op.node_name +
+                         "' itself, and a graph with several losses leaves no layer out of its model: remove '" +
+                         last_op.node_name + "'",
+                     last_op.node_id, last_op.node_name, errors::Compiler::LossPredictionForm);
+        } else if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
+                   form.verdict == LossFormVerdict::Error) {
             const IssueLevel level = form.verdict == LossFormVerdict::Error     ? IssueLevel::Error
                                      : form.verdict == LossFormVerdict::Warning ? IssueLevel::Warning
                                                                                 : IssueLevel::Info;
             AddIssue(config, level, form.message,
-                     form.on_last_op ? last_prediction_op.node_id : loss_node->id,
-                     form.on_last_op ? last_prediction_op.node_name : loss_node->name,
+                     form.on_last_op ? last_op.node_id : head_loss.id,
+                     form.on_last_op ? last_op.node_name : head_loss.name,
                      errors::Compiler::LossPredictionForm);
         }
     }
@@ -9578,15 +9783,15 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
     const gui::MLNode* dataset_node,
-    const gui::MLNode* loss_node,
     TrainingConfiguration& config) const
 {
     // A paired speech Data Input gives its parts on its own pins (TOFIX251
     // 251.13). From each pin, data and preprocessing steps are walked
     // through (for the audio, the feature node and Normalize, which the
-    // batcher applies); a node of the model makes the part an input, the
-    // loss's targets reached through steps only make it the target. What a
-    // run cannot read is refused here, each by name.
+    // batcher applies); a node of the model makes the part an input, a
+    // loss's targets reached through steps only make it that loss's target
+    // (a part may be both: an input of the model and another loss's target,
+    // 251.15). What a run cannot read is refused here, each by name.
     std::map<int, std::vector<size_t>> start_shapes;
     if (!dataset_node || !gui::IsPairedSpeechDataInput(*dataset_node)) return start_shapes;
     const gui::MLNode& source = *dataset_node;
@@ -9618,6 +9823,7 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
     struct Reach {
         bool input = false, target = false;
         std::vector<const gui::MLNode*> readers;  // the model's nodes it reaches first
+        std::vector<int> target_losses;           // the loss nodes whose targets it is
     };
     const auto walk = [&](int pin_id) {
         Reach reach;
@@ -9636,7 +9842,10 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
             const gui::MLNode& node = *found->second;
             if (IsLossNode(node)) {
                 const gui::NodePin* targets = LossTargetsPin(node);
-                if (targets && link->to_pin == targets->id) reach.target = true;
+                if (targets && link->to_pin == targets->id) {
+                    reach.target = true;
+                    reach.target_losses.push_back(node.id);
+                }
                 continue;
             }
             if (!visited.insert(node.id).second || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
@@ -9667,12 +9876,6 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         if (field.pin_id >= 0 && part != "audio")
             start_shapes[field.pin_id] = part == "speaker" ? std::vector<size_t>{} : std::vector<size_t>{tokens};
 
-        if (reach.input && reach.target) {
-            AddIssue(config, IssueLevel::Error,
-                     "The " + part + " pin feeds both the model and the loss's targets: a model that reads its own "
-                     "target learns to copy it.",
-                     source.id, source.name, errors::Compiler::InvalidConnectivity);
-        }
         if (wired && part == "speaker" && manifest && !has_speakers) {
             AddIssue(config, IssueLevel::Error,
                      "The speaker pin is wired, but the set has no speaker column: pick its speaker column on " +
@@ -9690,13 +9893,55 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         config.fields.push_back(std::move(field));
     }
 
+    // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
+    // made from its own target would learn to copy it (ruling Q12, per loss:
+    // the durations may feed the model and the duration loss's targets when
+    // that loss's prediction is not made from them).
+    for (const char* name : gui::kPairedSpeechFieldPins) {
+        const std::string part = name;
+        const Reach& reach = reached[part];
+        for (const int loss_id : reach.target_losses) {
+            const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
+                                               [loss_id](const CompiledLoss& loss) { return loss.node_id == loss_id; });
+            if (compiled != config.losses.end()) {
+                compiled->target_part = part;
+                const CompiledFieldPin* field = config.FieldNamed(part);
+                compiled->target_padded = field && field->lengths_padded;
+            }
+            if (!reach.input) continue;
+            const gui::MLNode& loss = *node_by_id.at(loss_id);
+            const gui::NodePin* predictions = LossPredictionsPin(loss);
+            std::unordered_set<int> made_from;
+            for (const auto& link : links) {
+                if (!predictions || link.to_node != loss_id || link.to_pin != predictions->id) continue;
+                const auto ancestors = CollectAncestorNodeIds(link.from_node, links);
+                made_from.insert(ancestors.begin(), ancestors.end());
+            }
+            if (std::none_of(reach.readers.begin(), reach.readers.end(),
+                             [&made_from](const gui::MLNode* reader) { return made_from.count(reader->id) > 0; }))
+                continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + part +
+                         " as its target, and its prediction is made from the " + part +
+                         ": a model that reads its own target learns to copy it",
+                     loss.id, loss.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
     // A padded target (TOFIX251 251.14): the audio and the durations train
     // into a loss that reads each row's length (LossReadsTargetLengths: MSE,
     // L1, Smooth L1 and Huber), which averages over the real steps only. Every
     // other loss, extension losses too, reads each position of its targets,
     // the padding too. The text holds token ids, classes: a class loss that
-    // reads each row's length is not in this version.
-    if (const CompiledFieldPin* target = config.TargetField(); target && target->lengths_padded && loss_node) {
+    // reads each row's length is not in this version. Each loss on its own
+    // target (251.15).
+    for (const CompiledLoss& compiled : config.losses) {
+        if (!compiled.target_padded) continue;
+        const auto found = node_by_id.find(compiled.node_id);
+        if (found == node_by_id.end()) continue;
+        const gui::MLNode* loss_node = found->second;
+        const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
+        if (!target) continue;
         const std::string after = target->name == "audio" ? "frames" : "text";
         const auto reduction = loss_node->parameters.find("reduction");
         if (!LossReadsTargetLengths(loss_node->type)) {

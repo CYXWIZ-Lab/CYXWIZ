@@ -1254,8 +1254,8 @@ void CheckNamedInputsTraining(const json& fixture) {
         for (auto& node : g.nodes)
             if (node.id == module.node_id) node.name = module.name;
     cyxwiz::TrainingConfiguration config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
-    Check(config.is_valid && !config.HasErrors() && config.TargetField() &&
-              config.TargetField()->name == cyxwiz::kSpeechDurationsField,
+    Check(config.is_valid && !config.HasErrors() && !config.losses.empty() &&
+              config.losses.front().target_part == cyxwiz::kSpeechDurationsField,
           name + ": the graph compiles, the durations its target: " + cyxwiz::test::paired_graph::ErrorsOf(config));
     if (!config.is_valid || config.HasErrors()) return;
 

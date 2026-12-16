@@ -41,6 +41,7 @@ Negative log-likelihood loss for log-probability inputs.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. A resume refuses a changed weight. |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | Reduction. |
 | ignore_index | `ignore_index` | Integer | `-100` |   | The run | Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index. |
 

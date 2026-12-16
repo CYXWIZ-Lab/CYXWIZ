@@ -260,8 +260,8 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
                            {{"batch_size", std::to_string(kBatch)}, {"epochs", std::to_string(kEpochs)}, {"shuffle", "true"}}));
     a.g.Node(a.adam).parameters["learning_rate"] = "0.01";
     const cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
-    Check(!config.HasErrors() && config.HasFields() && config.TargetField() &&
-              config.TargetField()->name == "speaker" && config.batch_size == kBatch && config.epochs == kEpochs,
+    Check(!config.HasErrors() && config.HasFields() && !config.losses.empty() &&
+              config.losses.front().target_part == "speaker" && config.batch_size == kBatch && config.epochs == kEpochs,
           "it compiles on the registered set: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
 
@@ -363,8 +363,8 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
     std::cout << "the durations fit the frames of a Mel the model does not read\n";
     const paired::Graph g = TimedGraph("timed");
     const cyxwiz::TrainingConfiguration config = paired::Compile(g);
-    Check(!config.HasErrors() && config.audio_preprocessing.has_feature_node && config.TargetField() &&
-              config.TargetField()->name == "durations",
+    Check(!config.HasErrors() && config.audio_preprocessing.has_feature_node && !config.losses.empty() &&
+              config.losses.front().target_part == "durations",
           "a durations model with an unread Mel compiles on the set: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;
     const std::string fitted = ThrownBy([&] {
@@ -392,7 +392,7 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
 void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     std::cout << "a durations model trains, resumes and is tested\n";
     const cyxwiz::TrainingConfiguration config = paired::Compile(TimedGraph("timed"));
-    Check(!config.HasErrors() && config.TargetField() && config.TargetField()->name == "durations" &&
+    Check(!config.HasErrors() && !config.losses.empty() && config.losses.front().target_part == "durations" &&
               cyxwiz::LossTargetsLog1p(config.loss_params) && config.batch_size == kBatch && config.epochs == kEpochs,
           "it compiles, log(1 + durations) its target: " + paired::ErrorsOf(config));
     if (config.HasErrors()) return;

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 470 | 330 |
+| Engine tests | 471 | 331 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -330,6 +330,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
 | `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
+| `test_graph_compiler_multi_loss` | Several losses in one graph at Compile. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |

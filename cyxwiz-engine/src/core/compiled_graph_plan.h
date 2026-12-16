@@ -53,6 +53,18 @@ struct CompiledFieldPin {
     bool operator==(const CompiledFieldPin&) const = default;
 };
 
+// One loss node of the plan and its pins (TOFIX251 251.15): the model gives
+// a prediction on each head's Predictions pin, and its backward is seeded on
+// every head at once.
+struct CompiledLossHead {
+    int loss_node_id = -1;
+    int prediction_pin_id = -1;
+    int label_target_pin_id = -1;
+    int loss_output_pin_id = -1;
+
+    bool operator==(const CompiledLossHead&) const = default;
+};
+
 struct CompiledGraphPlan {
     bool available = false;
     std::vector<CompiledGraphNode> nodes;
@@ -67,11 +79,17 @@ struct CompiledGraphPlan {
     // speech set's parts, which field_pins names).
     int data_pin_id = -1;
     int label_pin_id = -1;
-    int prediction_pin_id = -1;
-    int label_target_pin_id = -1;
-    int loss_node_id = -1;
-    int loss_output_pin_id = -1;
+    // Every loss node, in the losses' order (TrainingConfiguration::losses):
+    // one for a one-loss graph. The first is the one a single-head reader
+    // (the code export, the prediction form check) takes.
+    std::vector<CompiledLossHead> heads;
     int optimizer_node_id = -1;
+
+    bool IsLossNode(int node_id) const {
+        for (const auto& head : heads)
+            if (head.loss_node_id == node_id) return true;
+        return false;
+    }
 };
 
 // Add, Multiply and Average broadcast as PyTorch does, on inputs of one rank:
@@ -101,7 +119,7 @@ CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<int>& sorted_node_ids,
     const std::unordered_set<int>& training_path_ids,
     int data_node_id,
-    int loss_node_id,
+    const std::vector<int>& loss_node_ids,
     int optimizer_node_id);
 
 } // namespace cyxwiz

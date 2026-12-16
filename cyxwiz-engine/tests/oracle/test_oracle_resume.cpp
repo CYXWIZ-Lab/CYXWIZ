@@ -895,7 +895,7 @@ void RunSpeech() {
             config);
         CheckKindResumes("speech", config, speech_runs(entry));
     }
-    Check(!timed_config.HasErrors() && timed_config.TargetField() && timed_config.TargetField()->name == "durations",
+    Check(!timed_config.HasErrors() && !timed_config.losses.empty() && timed_config.losses.front().target_part == "durations",
           "speech, durations: the graph compiles: " + paired::ErrorsOf(timed_config));
     if (!timed_config.HasErrors()) {
         cyxwiz::ApplyAudioInputShape(cyxwiz::MakeSpeechTrainingBatcher(timed_entry, timed_config, timed_config.batch_size,

@@ -29,10 +29,10 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& t
 TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config)
     : batcher_(&batcher) {
     if (!config.HasFields()) return;
-    const CompiledFieldPin* target = config.TargetField();
-    target_part_ = target ? target->name : std::string();
-    float_targets_ = UsesContinuousTargetMetrics(config);
-    log1p_targets_ = float_targets_ && LossTargetsLog1p(config.loss_params);
+    const CompiledLoss loss = RunLosses(config).front();
+    target_part_ = loss.target_part;
+    float_targets_ = loss.continuous;
+    log1p_targets_ = float_targets_ && LossTargetsLog1p(loss.params);
 }
 
 bool TrainingPassBatches::Next(TrainingStepInput& step) {

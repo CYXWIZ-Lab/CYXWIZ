@@ -18,16 +18,24 @@ namespace cyxwiz {
 
 namespace {
 
+// The plan's first loss (plan.heads; a model needs one).
+const CompiledLossHead& FirstHead(const CompiledGraphPlan& plan) {
+    if (plan.heads.empty()) throw std::invalid_argument("GraphExecutableModel requires a loss head in its plan");
+    return plan.heads.front();
+}
+
 bool IsLabelEdge(const CompiledGraphPlan& plan, const CompiledGraphEdge& edge) {
+    const CompiledLossHead& head = FirstHead(plan);
     return edge.from_node_id == plan.data_node_id &&
            edge.from_pin_id == plan.label_pin_id &&
-           edge.to_node_id == plan.loss_node_id &&
-           edge.to_pin_id == plan.label_target_pin_id;
+           edge.to_node_id == head.loss_node_id &&
+           edge.to_pin_id == head.label_target_pin_id;
 }
 
 // The labels a data step hands to the loss's Targets pin.
 bool FeedsLossTargets(const CompiledGraphPlan& plan, const CompiledGraphEdge& edge) {
-    return edge.to_node_id == plan.loss_node_id && edge.to_pin_id == plan.label_target_pin_id;
+    const CompiledLossHead& head = FirstHead(plan);
+    return edge.to_node_id == head.loss_node_id && edge.to_pin_id == head.label_target_pin_id;
 }
 
 // "text, speaker": the parts the model reads as inputs.
@@ -40,9 +48,10 @@ std::string FieldPinNames(const CompiledGraphPlan& plan) {
 
 bool IsLossToOptimizerEdge(const CompiledGraphPlan& plan,
                            const CompiledGraphEdge& edge) {
+    const CompiledLossHead& head = FirstHead(plan);
     return plan.optimizer_node_id >= 0 &&
-           edge.from_node_id == plan.loss_node_id &&
-           edge.from_pin_id == plan.loss_output_pin_id &&
+           edge.from_node_id == head.loss_node_id &&
+           edge.from_pin_id == head.loss_output_pin_id &&
            edge.to_node_id == plan.optimizer_node_id;
 }
 
@@ -87,9 +96,10 @@ void RequireLayerInputs(const std::vector<CompiledGraphEdge>& incoming, int node
 }
 
 const CompiledGraphEdge* PredictionEdge(const CompiledGraphPlan& plan) {
+    const CompiledLossHead& head = FirstHead(plan);
     for (const auto& edge : plan.edges) {
-        if (edge.to_node_id == plan.loss_node_id &&
-            edge.to_pin_id == plan.prediction_pin_id) {
+        if (edge.to_node_id == head.loss_node_id &&
+            edge.to_pin_id == head.prediction_pin_id) {
             return &edge;
         }
     }
@@ -445,7 +455,7 @@ GraphExecutableModel::GraphExecutableModel(std::unique_ptr<SequentialModel> mode
         throw std::invalid_argument(
             "GraphExecutableModel module count does not match layer node ids");
     }
-    if (!plan_.available || plan_.data_node_id < 0 || plan_.loss_node_id < 0) {
+    if (!plan_.available || plan_.data_node_id < 0 || plan_.heads.empty() || plan_.heads.front().loss_node_id < 0) {
         throw std::invalid_argument(
             "GraphExecutableModel requires an available data-to-loss graph plan");
     }
@@ -515,10 +525,11 @@ bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
         SetReason(reason, "plan is not available");
         return false;
     }
-    if (plan.data_node_id < 0 || plan.loss_node_id < 0) {
-        SetReason(reason, "data or loss node is missing");
+    if (plan.data_node_id < 0 || plan.heads.size() != 1 || plan.heads.front().loss_node_id < 0) {
+        SetReason(reason, "data or loss node is missing, or the plan has several losses");
         return false;
     }
+    const int loss_node_id = plan.heads.front().loss_node_id;
     if (layer_node_ids.empty()) {
         SetReason(reason, "no executable model layers");
         return false;
@@ -530,7 +541,7 @@ bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
         plan_node_ids.insert(node.node_id);
     }
     if (plan_node_ids.count(plan.data_node_id) == 0 ||
-        plan_node_ids.count(plan.loss_node_id) == 0) {
+        plan_node_ids.count(loss_node_id) == 0) {
         SetReason(reason, "data or loss node is not present in plan nodes");
         return false;
     }
@@ -547,7 +558,7 @@ bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
     for (size_t i = 0; i + 1 < layer_node_ids.size(); ++i) {
         expected_next[layer_node_ids[i]] = layer_node_ids[i + 1];
     }
-    expected_next[layer_node_ids.back()] = plan.loss_node_id;
+    expected_next[layer_node_ids.back()] = loss_node_id;
 
     std::unordered_map<int, int> incoming_count;
     std::unordered_map<int, int> outgoing_count;
@@ -583,7 +594,7 @@ bool GraphExecutableModel::CanRunLinearPlan(const CompiledGraphPlan& plan,
         SetReason(reason, "data node does not feed exactly one model input");
         return false;
     }
-    if (incoming_count[plan.loss_node_id] != 1) {
+    if (incoming_count[loss_node_id] != 1) {
         SetReason(reason, "loss node does not receive exactly one prediction input");
         return false;
     }
@@ -669,7 +680,7 @@ Tensor GraphExecutableModel::RunPlan() {
         const auto& node = plan_.nodes[pos];
         const auto& incoming = node_edges_[pos].incoming;
         if (node.node_id == plan_.data_node_id ||
-            node.node_id == plan_.loss_node_id ||
+            node.node_id == FirstHead(plan_).loss_node_id ||
             node.node_id == plan_.optimizer_node_id) {
             continue;
         }
@@ -787,7 +798,7 @@ Tensor GraphExecutableModel::RunPlan() {
         throw std::runtime_error("GraphExecutableModel missing prediction tensor");
     }
 
-    ShareTensor(plan_.loss_node_id, plan_.prediction_pin_id, prediction);
+    ShareTensor(FirstHead(plan_).loss_node_id, FirstHead(plan_).prediction_pin_id, prediction);
     return prediction->Clone();
 }
 

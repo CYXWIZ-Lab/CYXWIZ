@@ -111,10 +111,7 @@ cyxwiz::CompiledGraphPlan LinearPlan() {
     plan.data_node_id = 1;
     plan.data_pin_id = 101;
     plan.label_pin_id = 102;
-    plan.prediction_pin_id = 401;
-    plan.label_target_pin_id = 402;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 403;
+    plan.heads = {{4, 401, 402, 403}};
     plan.optimizer_node_id = 5;
     plan.nodes = {
         PlanNode(gui::NodeType::DataInput, 1, "Data"),
@@ -139,10 +136,7 @@ cyxwiz::CompiledGraphPlan MergePlan(gui::NodeType merge_type) {
     plan.data_node_id = 1;
     plan.data_pin_id = 101;
     plan.label_pin_id = 102;
-    plan.prediction_pin_id = 401;
-    plan.label_target_pin_id = 402;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 403;
+    plan.heads = {{4, 401, 402, 403}};
     plan.optimizer_node_id = 5;
     plan.nodes = {
         PlanNode(gui::NodeType::DataInput, 1, "Data"),
@@ -172,10 +166,7 @@ cyxwiz::CompiledGraphPlan IndependentMergePlan(gui::NodeType merge_type) {
     plan.data_node_id = 1;
     plan.data_pin_id = 101;
     plan.label_pin_id = 102;
-    plan.prediction_pin_id = 401;
-    plan.label_target_pin_id = 402;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 403;
+    plan.heads = {{4, 401, 402, 403}};
     plan.optimizer_node_id = 5;
     plan.nodes = {
         PlanNode(gui::NodeType::DataInput, 1, "Data"),
@@ -205,10 +196,7 @@ cyxwiz::CompiledGraphPlan DotPlan() {
     plan.data_node_id = 1;
     plan.data_pin_id = 101;
     plan.label_pin_id = 102;
-    plan.prediction_pin_id = 401;
-    plan.label_target_pin_id = 402;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 403;
+    plan.heads = {{4, 401, 402, 403}};
     plan.optimizer_node_id = 5;
     plan.nodes = {
         PlanNode(gui::NodeType::DataInput, 1, "Data"),
@@ -874,10 +862,7 @@ cyxwiz::TrainingConfiguration PairedConfig(gui::NodeType loss) {
     auto& plan = config.graph_plan;
     plan.available = true;
     plan.data_node_id = 1;
-    plan.prediction_pin_id = 41;
-    plan.label_target_pin_id = 42;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 43;
+    plan.heads = {{4, 41, 42, 43}};
     plan.optimizer_node_id = 5;
     plan.field_pins = config.fields;
     return config;

@@ -1173,6 +1173,20 @@ bool IsLossNode(NodeType type) {
 }
 
 void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
+    // The loss's weight in the total the graph trains on (TOFIX251 251.15).
+    auto weight = ResolveFloatProperty(node, "Weight", cyxwiz::kLossWeightParameter, "1", TruthOwner::Runtime, true,
+                                       false);
+    if (!cyxwiz::LossWeightOf(node.parameters)) {
+        weight.statuses.clear();
+        AddStatus(weight, TruthStatus::Unsupported);
+        weight.message = "Weight must be a number above 0 (it multiplies this loss in the total).";
+    } else {
+        weight.message = "The graph trains on the sum of its losses, each times its weight: one backward pass, one "
+                         "optimizer step. Each loss and the total are kept per epoch; a resume refuses a changed "
+                         "weight.";
+    }
+    report.properties.push_back(std::move(weight));
+
     auto reduction = ResolveStringProperty(
         node,
         "Reduction",

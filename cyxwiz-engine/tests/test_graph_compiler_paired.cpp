@@ -189,7 +189,7 @@ void CheckAcceptanceGraphCompiles() {
     Check(!config.HasErrors(), "it compiles: " + ErrorsOf(config));
     Check(Roles(config.fields) == "text input, speaker target, audio input, durations unwired",
           "each part bound by its pin, in pin order: " + Roles(config.fields));
-    Check(config.HasFields() && config.TargetField() && config.TargetField()->name == "speaker",
+    Check(config.HasFields() && config.losses.size() == 1 && config.losses.front().target_part == "speaker",
           "the target is the speaker pin, not the first part");
     bool kinds = config.fields.size() == 4;
     for (const auto& field : config.fields) {
@@ -293,8 +293,8 @@ void CheckPaddedTargetIntoRegression() {
     Install(Manifest());
     const auto durations = Compile(PaddedTargetGraph("durations", 1, T::MSELoss));
     Check(!durations.HasErrors(), "durations into MSE Loss, a [tokens, 1] prediction: " + ErrorsOf(durations));
-    Check(durations.TargetField() && durations.TargetField()->name == "durations" &&
-              durations.TargetField()->lengths_padded,
+    Check(durations.losses.size() == 1 && durations.losses.front().target_part == "durations" &&
+              durations.losses.front().target_padded,
           "the target is the padded durations part");
     const auto logged = Compile(PaddedTargetGraph("durations", 1, T::HuberLoss, {{"targets", "log1p"}}));
     Check(!logged.HasErrors() && cyxwiz::LossTargetsLog1p(logged.loss_params),
@@ -380,9 +380,9 @@ void CheckBothInputAndTarget() {
         a.g.Link(speaker_embedding, join_speaker, 0, 1);
         a.g.Link(join_speaker, a.scores);
         const auto config = Compile(a.g);
-        Check(ErrorNode(config, "The speaker pin feeds both the model and the loss's targets: a model that reads its "
-                                "own target learns to copy it.") == "Speech",
-              "both input and target refused (" + rows + " rows): " + ErrorsOf(config));
+        Check(ErrorNode(config, "'Loss \xC2\xB7 speaker' reads the speaker as its target, and its prediction is made "
+                                "from the speaker: a model that reads its own target learns to copy it") == "Loss",
+              "both input and target refused on the loss (" + rows + " rows): " + ErrorsOf(config));
         const std::string small = "'Speaker embedding' has 2 rows (num_embeddings), and the Train rows have 3 "
                                   "speakers: set num_embeddings to at least 3";
         Check(Has(ErrorsOf(config), small) == (rows == "2"),
@@ -401,7 +401,7 @@ void CheckLoaderWired() {
     labels.g.Link(labels.g.loader, labels.g.loss, 1, 1);
     const auto by_labels = Compile(labels.g);
     Check(ErrorNode(by_labels, words) == "Loader", "the Loader's Labels as the target refused: " + ErrorsOf(by_labels));
-    Check(!by_labels.TargetField(), "the Loader's Labels bind no part as the target");
+    Check(by_labels.losses.empty() || by_labels.losses.front().target_part.empty(), "the Loader's Labels bind no part as the target");
 
     Graph data = PairedBase();
     const int mel = data.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
@@ -988,7 +988,9 @@ void CheckSecondLoss() {
     a.g.Link(a.scores, second, 0, 0);
     a.g.Field("speaker", second, 1);
     const auto config = Compile(a.g);
-    Check(Has(ErrorsOf(config), "exactly one dataset-reachable loss node"), "refused: " + ErrorsOf(config));
+    Check(ErrorNode(config, "'Loss' and 'Second loss' read the same prediction ('Scores' Output): give each loss "
+                            "its own prediction pin") == "Second loss",
+          "a second loss on the same prediction refused: " + ErrorsOf(config));
 }
 
 }  // namespace

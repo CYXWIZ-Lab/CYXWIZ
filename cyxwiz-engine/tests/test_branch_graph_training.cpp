@@ -1352,10 +1352,7 @@ void CheckRunTestOnNamedParts() {
     auto& plan = config.graph_plan;
     plan.available = true;
     plan.data_node_id = 1;
-    plan.prediction_pin_id = 41;
-    plan.label_target_pin_id = 42;
-    plan.loss_node_id = 4;
-    plan.loss_output_pin_id = 43;
+    plan.heads = {{4, 41, 42, 43}};
     plan.optimizer_node_id = 5;
     plan.field_pins = config.fields;
     const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {

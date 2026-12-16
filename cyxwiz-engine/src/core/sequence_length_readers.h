@@ -306,9 +306,9 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
-        if (const CompiledFieldPin* target = config.TargetField();
-            target && target->lengths_padded && LossReadsTargetLengths(config.loss_type))
-            options.padded_target = target->name;
+        if (const CompiledLoss target = RunLosses(config).front();
+            target.target_padded && LossReadsTargetLengths(target.type))
+            options.padded_target = target.target_part;
         const auto input = LayersSequenceLengthsInput(config);
         for (size_t f = 0; f < config.fields.size(); ++f) {
             const CompiledFieldPin& field = config.fields[f];

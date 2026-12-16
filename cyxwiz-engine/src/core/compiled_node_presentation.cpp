@@ -310,6 +310,8 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             fused_index = i;
         }
     }
+    // Every loss of the graph has a loss card (TOFIX251 251.15).
+    const std::vector<CompiledLoss> run_losses = RunLosses(*config);
     std::string fused_role;  // "word" / "POS" for an Embedding inside the fused layer
     if (fused && node->type == gui::NodeType::Embedding) {
         for (const auto& verdict : AnalyzeSequenceFusion(nodes, links, {}, true)) {
@@ -404,11 +406,14 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
             card.input_note = "Output: one model input per sample.";
             SetParameters(card, inputs, true, 0);
         }
-    } else if (node_id == config->loss_node_id) {
+    } else if (const auto loss = std::find_if(run_losses.begin(), run_losses.end(),
+                                              [node_id](const CompiledLoss& l) { return l.node_id == node_id; });
+               loss != run_losses.end()) {
         card.role = "Loss: " + (inputs.type_label.empty() ? node->name : inputs.type_label);
         // A loss on a named part of a paired speech set (TOFIX251 251.14):
-        // what it averages over, and what it compares with.
-        if (const CompiledFieldPin* target = config->TargetField(); target && config->HasFields()) {
+        // what it averages over, and what it compares with. Each loss of the
+        // graph has its own card (251.15).
+        if (const CompiledFieldPin* target = config->FieldNamed(loss->target_part); target && config->HasFields()) {
             const std::string reduction = Param(node->parameters, "reduction");
             const std::string over =
                 target->lengths_padded && LossReadsTargetLengths(node->type)

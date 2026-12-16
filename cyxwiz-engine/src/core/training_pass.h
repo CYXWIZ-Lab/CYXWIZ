@@ -67,7 +67,7 @@ public:
     explicit TrainingPassBatches(IBatcher& batcher) : batcher_(&batcher) {}
     // A row pass of the run `config`: a source with named parts (TOFIX251
     // 251.13) takes its targets from the part bound to the loss's targets
-    // (TrainingConfiguration::TargetField), an integer part cast to Float32 on
+    // (CompiledLoss::target_part, RunLosses), an integer part cast to Float32 on
     // the device for a regression loss, then log(1 + target) when the loss's
     // `targets` is log1p (251.14); every other run from Batch::labels.
     TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);

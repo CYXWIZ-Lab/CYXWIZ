@@ -1163,6 +1163,23 @@ int main() {
         Check(FindProperty(ce, "targets") == nullptr, "Cross Entropy has no Targets row");
     }
 
+    // A loss's Weight in the total (TOFIX251 251.15): 1 by default, a number
+    // above 0, on every built-in loss.
+    {
+        auto loss = MakeNode(2, gui::NodeType::MSELoss, "Durations loss");
+        const auto* weight = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        Check(weight != nullptr && weight->effective_value == "1" &&
+                  HasStatus(*weight, gui::properties_truth::TruthStatus::Defaulted) &&
+                  weight->message.find("sum of its losses") != std::string::npos,
+              "a loss shows its Weight, 1 by default, and what it weighs");
+        loss.parameters["loss_weight"] = "0";
+        const auto* zero = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "loss_weight");
+        Check(zero != nullptr && HasStatus(*zero, gui::properties_truth::TruthStatus::Unsupported),
+              "a Weight of 0 is unsupported");
+        const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
+        Check(FindProperty(ce, "loss_weight") != nullptr, "Cross Entropy has a Weight row");
+    }
+
     {
         auto loss = MakeNode(2, gui::NodeType::BCEWithLogits, "BCE logits");
         loss.parameters["pos_weight"] = "0";
