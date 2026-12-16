@@ -1616,6 +1616,13 @@ bool IsPairedSpeechDataInput(const MLNode& node) {
     return category != node.parameters.end() && category->second == "paired_speech";
 }
 
+bool IsPinContractParameter(const MLNode& node, const std::string& key) {
+    const bool data_node =
+        node.type == NodeType::DataInput || node.type == NodeType::DataSplit || node.type == NodeType::DataLoader;
+    if (data_node && (key == "data_boundary_pin_contract" || key == "data_boundary_migration_required")) return true;
+    return node.type == NodeType::DataLoader && key == kBatchPartsParameter;
+}
+
 bool IsPairedSpeechDataLoader(const MLNode& node) {
     if (node.type != NodeType::DataLoader) return false;
     const auto parts = node.parameters.find(kBatchPartsParameter);

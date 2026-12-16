@@ -40,6 +40,10 @@ inline constexpr const char* kPairedSpeechFieldPins[] = {"text", "speaker", "aud
 inline constexpr const char* kBatchPartsParameter = "batch_parts";
 inline constexpr const char* kPairedSpeechBatchParts = "paired_speech";
 bool IsPairedSpeechDataInput(const MLNode& node);
+// A saved parameter the node's own pins are built from (the data nodes' pin
+// contract and migration mark, a Data Loader's batch_parts): current state,
+// though no metadata declares it.
+bool IsPinContractParameter(const MLNode& node, const std::string& key);
 // A Data Loader that gives a paired speech set's parts (its batch_parts).
 bool IsPairedSpeechDataLoader(const MLNode& node);
 // The Data Input upstream of `node`: the paired speech one when one is, else
