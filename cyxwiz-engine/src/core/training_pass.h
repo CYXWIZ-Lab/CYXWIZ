@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,9 @@ struct TrainingStepInput {
     const Batch* batch = nullptr;
     StepKind kind = StepKind::Rows;
     const Tensor* targets = nullptr;
+    // A batch with named parts (TOFIX251 251.13): the target part's lengths
+    // when it is padded, else null (for a loss that reads them, 251.14).
+    const Tensor* target_lengths = nullptr;
     size_t size = 0;
     bool last = false;
     int64_t ignore_index = -100;  // a token step's padded targets (the run's label policy)
@@ -57,6 +61,11 @@ struct TrainingStepInput {
 class TrainingPassBatches {
 public:
     explicit TrainingPassBatches(IBatcher& batcher) : batcher_(&batcher) {}
+    // A row pass of the run `config`: a source with named parts (TOFIX251
+    // 251.13) takes its targets from the part bound to the loss's targets
+    // (TrainingConfiguration::TargetField), an integer part cast to Float32 on
+    // the device for a regression loss; every other run from Batch::labels.
+    TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);
     // A token tagging or causal LM pass: the run's label policy gives the
     // step kind and its ignore_index, the id its padded targets hold; the
     // loss weight and the metrics skip it.
@@ -77,7 +86,25 @@ private:
     StepKind kind_ = StepKind::Rows;
     int64_t ignore_index_ = -100;
     Batch batch_;
+    // A source with named parts: the target part's name (empty: none is
+    // bound), whether the loss is a regression, and the cast targets.
+    std::optional<std::string> target_part_;
+    bool float_targets_ = false;
+    Tensor cast_targets_;
 };
+
+// A step's error, named once with its batch (TOFIX251 251.13, design section
+// 7): "Batch 3 of epoch 1 (text Int64 [4, 37], speaker Int64 [4], audio
+// Float32 [4, 412, 40]): <the error>".
+class BatchStepError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+// In a catch block: the exception in flight thrown again as a BatchStepError
+// that names `where` ("Batch 3 of epoch 1") and the batch's shapes
+// (BatchShapesText). One that already names its batch, or that is not a
+// std::exception, goes on as it is.
+[[noreturn]] void RethrowNamingBatch(const std::string& where, const Batch& batch);
 
 // What one batch's loss weighs in its pass: the loss's mean denominator on the
 // device (`device`), else `host` (a Mean loss's observations; 1 under Sum).

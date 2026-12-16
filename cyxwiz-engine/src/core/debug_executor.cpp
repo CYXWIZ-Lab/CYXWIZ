@@ -242,6 +242,14 @@ DebugResult DebugExecutor::Run() {
     try {
         // ---- Stage: BuildModel --------------------------------------------
         result.reached = DebugStage::BuildModel;
+        // A graph on named pins has no one input to step (its sample and a
+        // synthetic one are both one tensor).
+        if (config_.HasFields()) {
+            result.failure_summary = kLocalDebugOneInput;
+            result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
+                                     errors::Training::ModelBuildFailed});
+            return result;
+        }
         spdlog::info("DebugExecutor: building model from config ({} layers)",
                      config_.layers.size());
         // The model training runs: a graph with branches (skips into Add,

@@ -19,6 +19,8 @@
 
 namespace cyxwiz {
 
+struct Batch;  // dataset_batcher.h
+
 // A layer module that reads a padded batch's lengths, and the input they come
 // from (TOFIX251 251.13): 0 for the one input of a run; a part's index in
 // TrainingConfiguration::fields for a source with named parts.
@@ -53,6 +55,13 @@ public:
     virtual ~IExecutableModel() = default;
 
     virtual Tensor Forward(const Tensor& input) = 0;
+    // A batch from a source with several named parts (Batch::fields, a
+    // paired speech set; TOFIX251 251.13): each part bound as an input on its
+    // own pin. A model that takes one input refuses it (Compile builds a graph
+    // model for such a source).
+    virtual Tensor ForwardFields(const Batch& /*batch*/) {
+        throw std::runtime_error("this model takes one input; the batch has named parts");
+    }
     virtual Tensor Backward(const Tensor& grad_output) = 0;
     virtual bool SupportsSparseCsrInput() const { return false; }
     virtual Tensor ForwardSparseCsr(

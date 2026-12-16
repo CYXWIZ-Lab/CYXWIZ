@@ -8,6 +8,8 @@
 #include "spatial_sequential_head.h"
 #include "training_trace_collector.h"
 
+#include <arrayfire.h>
+
 #include <stdexcept>
 #include <string>
 
@@ -22,6 +24,14 @@ StepKind StepKindOf(const LabelPolicy& policy) {
 TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& tokens)
     : batcher_(&batcher), kind_(StepKindOf(tokens)), ignore_index_(tokens.ignore_index) {}
 
+TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config)
+    : batcher_(&batcher) {
+    if (!config.HasFields()) return;
+    const CompiledFieldPin* target = config.TargetField();
+    target_part_ = target ? target->name : std::string();
+    float_targets_ = UsesContinuousTargetMetrics(config);
+}
+
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
     batch_ = batcher_->GetNextBatch();
@@ -31,7 +41,31 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
-    step.targets = &batch_.labels;
+    if (target_part_) {
+        // The part bound to the loss's targets, found by its compiled name.
+        const BatchField* part = batch_.FindField(*target_part_);
+        if (!part) {
+            throw std::runtime_error(
+                target_part_->empty()
+                    ? "the batch has named parts (" + BatchShapesText(batch_) + "), and none is the loss's targets"
+                    : "the batch has no '" + *target_part_ + "' part, which the loss's targets read (the batch has " +
+                          BatchShapesText(batch_) + ")");
+        }
+        // A regression loss reads Float32: an integer part is cast on the
+        // device, once per batch. A classification loss takes the integer
+        // ids as they are, as it takes a class label's.
+        const DataType type = part->values.GetDataType();
+        if (float_targets_ && type != DataType::Float32 && type != DataType::Float64) {
+            cast_targets_ = Tensor::FromRowMajorFlatArray(af::flat(part->values.GetRowMajorFlatArray()).as(f32),
+                                                          part->values.Shape());
+            step.targets = &cast_targets_;
+        } else {
+            step.targets = &part->values;
+        }
+        step.target_lengths = part->HasLengths() ? &part->lengths : nullptr;
+    } else {
+        step.targets = &batch_.labels;
+    }
     step.ignore_index = ignore_index_;
     step.size = batch_.size;
     step.last = batch_.last;
@@ -85,6 +119,8 @@ std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& 
 }
 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch) {
+    // A source with named parts: each part on its own pin (TOFIX251 251.13).
+    if (batch.HasFields()) return model.ForwardFields(batch);
     if (!batch.HasSparseFeatures()) {
         // Batchers hand out batch-first rows, prefetch included; the layout
         // change happens here, on the thread that runs the model.
@@ -153,6 +189,16 @@ void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions
                                               std::to_string(sparse_view.columns) +
                                               " nnz=" + std::to_string(sparse_view.nnz) +
                                               " input_gradient=not_materialized");
+}
+
+void RethrowNamingBatch(const std::string& where, const Batch& batch) {
+    try {
+        throw;
+    } catch (const BatchStepError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw BatchStepError(where + " (" + BatchShapesText(batch) + "): " + error.what());
+    }
 }
 
 OptimizerStepSettings OptimizerStepSettingsFor(const TrainingConfiguration& config) {

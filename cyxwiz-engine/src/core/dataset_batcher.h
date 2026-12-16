@@ -132,6 +132,54 @@ struct Batch {
     }
 };
 
+// The tensor holds values: a shape with no 0 in it. A default Tensor has no
+// shape, and NumElements() counts 1 for it (an empty product), so a
+// NumElements() == 0 test takes it for data (TOFIX251 251.13).
+inline bool TensorHasValues(const Tensor& tensor) {
+    return !tensor.Shape().empty() && tensor.NumElements() > 0;
+}
+
+// "[4, 412, 40]"
+inline std::string TensorShapeText(const std::vector<size_t>& shape) {
+    std::string text = "[";
+    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
+    return text + "]";
+}
+
+// "Float32 [4, 412, 40]"
+inline std::string TensorText(const Tensor& tensor) {
+    const char* type = "Float32";
+    switch (tensor.GetDataType()) {
+        case DataType::Float32: type = "Float32"; break;
+        case DataType::Float64: type = "Float64"; break;
+        case DataType::Int32: type = "Int32"; break;
+        case DataType::Int64: type = "Int64"; break;
+        case DataType::UInt8: type = "UInt8"; break;
+    }
+    return std::string(type) + " " + TensorShapeText(tensor.Shape());
+}
+
+// What a batch holds, for a message about it (TOFIX251 251.13, the named
+// error): each named part in the batch's order, "text Int64 [4, 37],
+// speaker Int64 [4], audio Float32 [4, 412, 40]"; a batch of one input
+// "data Float32 [32, 98, 40], labels Int64 [32]" (no labels: none named).
+inline std::string BatchShapesText(const Batch& batch) {
+    std::string text;
+    const auto add = [&text](const std::string& name, const std::string& what) {
+        text += (text.empty() ? "" : ", ") + name + " " + what;
+    };
+    if (batch.HasFields()) {
+        for (const BatchField& field : batch.fields) add(field.name, TensorText(field.values));
+        return text;
+    }
+    if (batch.HasSparseFeatures())
+        add("data", "sparse " + TensorShapeText({batch.sparse_features->rows, batch.sparse_features->columns}));
+    else
+        add("data", TensorText(batch.data));
+    if (!batch.labels.Shape().empty()) add("labels", TensorText(batch.labels));
+    return text;
+}
+
 /**
  * IBatcher - Abstract interface shared by every training batcher.
  *

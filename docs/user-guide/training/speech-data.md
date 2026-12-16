@@ -180,7 +180,10 @@ the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
 unwired. Compile binds each pin to what it reaches: an input of the model,
 the target of the loss, or nothing. The model is built as a graph with
 several inputs. Train and Run Test refuse a graph on the pins in this
-build.
+build. Local Debug (F6) refuses it too, before it builds the model: *Local
+Debug runs one input; a graph with several runs in training*. Each input
+part reaches only its own pin: the text's branch reads the text and the
+audio's branch the audio, never one tensor on every pin.
 
 Compile refuses, each by name:
 

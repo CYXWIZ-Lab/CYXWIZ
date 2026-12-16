@@ -1,11 +1,13 @@
 #include "../src/core/graph_executable_model.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/training_pass.h"
 
 #include <cyxwiz/memory_manager.h>
 #include <cyxwiz/tensor.h>
 
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -842,6 +844,367 @@ void CheckBatchIsCachedOnce() {
     }
 }
 
+
+// ---- A source with named parts (TOFIX251 251.13: the named forward) --------
+
+cyxwiz::CompiledFieldPin FieldPin(const char* name, int pin, cyxwiz::FieldRole role, bool padded,
+                                  cyxwiz::DataType dtype) {
+    cyxwiz::CompiledFieldPin field;
+    field.name = name;
+    field.pin_id = pin;
+    field.role = role;
+    field.lengths_padded = padded;
+    field.dtype = dtype;
+    return field;
+}
+
+// The paired speech Data Input (1): Dataset pin 11, text 12, speaker 13,
+// audio 14, durations 15, in pin order. A plan from the data node to `loss`
+// (4, predictions on pin 41, targets on 42) and SGD (5); the speaker is the
+// loss's targets.
+cyxwiz::TrainingConfiguration PairedConfig(gui::NodeType loss) {
+    cyxwiz::TrainingConfiguration config;
+    config.loss_type = loss;
+    config.optimizer_type = gui::NodeType::SGD;
+    config.learning_rate = 0.01f;
+    config.fields = {FieldPin("text", 12, cyxwiz::FieldRole::Input, false, cyxwiz::DataType::Float32),
+                     FieldPin("speaker", 13, cyxwiz::FieldRole::Target, false, cyxwiz::DataType::Int64),
+                     FieldPin("audio", 14, cyxwiz::FieldRole::Input, false, cyxwiz::DataType::Float32),
+                     FieldPin("durations", 15, cyxwiz::FieldRole::Unwired, true, cyxwiz::DataType::Int32)};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.prediction_pin_id = 41;
+    plan.label_target_pin_id = 42;
+    plan.loss_node_id = 4;
+    plan.loss_output_pin_id = 43;
+    plan.optimizer_node_id = 5;
+    plan.field_pins = config.fields;
+    return config;
+}
+
+// text -> Tensor Abs (2), audio -> Tensor Pow (3), both into Add (6) -> MSE.
+cyxwiz::TrainingConfiguration TwoPinConfig() {
+    cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+    config.input_size = 3;
+    config.output_size = 3;
+    config.input_shape = {3};
+    config.layers = {TensorAbsLayer(), TensorPowLayer()};
+    config.graph_op_node_ids = {6};
+    config.graph_plan.nodes = {
+        PlanNode(gui::NodeType::DataInput, 1, "Data Input"),
+        PlanNode(gui::NodeType::TensorAbs, 2, "Tensor Abs"),
+        PlanNode(gui::NodeType::TensorPow, 3, "Tensor Pow", {{"exponent", "2"}}),
+        PlanNode(gui::NodeType::Add, 6, "Add"),
+        PlanNode(gui::NodeType::MSELoss, 4, "Loss"),
+        PlanNode(gui::NodeType::SGD, 5, "SGD"),
+    };
+    config.graph_plan.edges = {
+        PlanEdge(1, 12, 2, 21), PlanEdge(1, 14, 3, 31), PlanEdge(2, 22, 6, 61), PlanEdge(3, 32, 6, 62),
+        PlanEdge(6, 63, 4, 41), PlanEdge(1, 13, 4, 42), PlanEdge(4, 43, 5, 51),
+    };
+    return config;
+}
+
+cyxwiz::Tensor Ints64(const std::vector<int64_t>& values, std::vector<size_t> shape) {
+    return cyxwiz::Tensor(std::move(shape), values.data(), cyxwiz::DataType::Int64);
+}
+
+cyxwiz::Tensor Ints32(const std::vector<int32_t>& values, std::vector<size_t> shape) {
+    return cyxwiz::Tensor(std::move(shape), values.data(), cyxwiz::DataType::Int32);
+}
+
+// One row, the parts in the speech batcher's order (text, speaker,
+// durations, audio): not the pins' order, so a part is found by its name.
+cyxwiz::Batch PairedBatch() {
+    cyxwiz::Batch batch;
+    batch.size = 1;
+    batch.fields = {{"text", MakeTensor({-2.0f, 3.0f, -4.0f}), cyxwiz::Tensor()},
+                    {"speaker", Ints64({2}, {1}), cyxwiz::Tensor()},
+                    {"durations", Ints32({4, 1, 0}, {1, 3}), Ints32({2}, {1})},
+                    {"audio", MakeTensor({1.5f, -2.0f, 0.5f}), cyxwiz::Tensor()}};
+    // Labels a run without named parts would read: never the targets here.
+    batch.labels = MakeTensor({9.0f, 9.0f, 9.0f});
+    return batch;
+}
+
+std::string ThrownBy(const std::function<void()>& run) {
+    try {
+        run();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+bool Says(const std::string& text, const std::string& words) { return text.find(words) != std::string::npos; }
+
+// Each input part on its own pin: the text's branch reads the text, the
+// audio's the audio; the Dataset pin and the target part carry nothing.
+void CheckEachPinGetsItsPart() {
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(TwoPinConfig());
+    Check(built.ok(), "a graph on two named pins builds: " + built.error_message);
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "a source with named parts builds a GraphExecutableModel");
+
+    const cyxwiz::Batch batch = PairedBatch();
+    const cyxwiz::Tensor output = graph->ForwardFields(batch);
+    const cyxwiz::Tensor* text_branch = graph->FindCachedTensor(2, 22);
+    const cyxwiz::Tensor* audio_branch = graph->FindCachedTensor(3, 32);
+    Check(text_branch && audio_branch, "both branches ran");
+    const std::vector<float> abs_text = {2.0f, 3.0f, 4.0f}, audio_squared = {2.25f, 4.0f, 0.25f};
+    for (size_t col = 0; col < 3; ++col) {
+        CheckNear(text_branch->At(0, col), abs_text[col], 1e-4f, "the text pin's branch reads the text");
+        CheckNear(audio_branch->At(0, col), audio_squared[col], 1e-4f,
+                  "the audio pin's branch reads the audio, not the text");
+        CheckNear(output.At(0, col), abs_text[col] + audio_squared[col], 1e-4f, "the two branches add");
+    }
+    Check(graph->FindCachedTensor(1, 11) == nullptr && graph->FindCachedTensor(1, 13) == nullptr &&
+              graph->FindCachedTensor(1, 15) == nullptr,
+          "the Dataset pin, the target part and an unwired part carry nothing into the model");
+
+    // A part the model reads that the batch lacks: refused by name.
+    cyxwiz::Batch no_audio = batch;
+    no_audio.fields.pop_back();
+    const std::string missing = ThrownBy([&] { graph->ForwardFields(no_audio); });
+    Check(Says(missing, "no 'audio' part") && Says(missing, "audio pin"),
+          "a missing input part is refused by name (" + missing + ")");
+
+    // One tensor would reach every pin: a forward outside the run's batches
+    // is refused, naming the parts.
+    const std::string one_tensor = ThrownBy([&] { graph->Forward(MakeTensor({1.0f, 2.0f, 3.0f})); });
+    Check(Says(one_tensor, "(text, audio)"), "Forward with one tensor is refused naming the parts (" + one_tensor + ")");
+
+    // A model of one input refuses a batch with named parts in its words.
+    cyxwiz::BuiltExecutableModel stack = cyxwiz::BuildExecutableFromConfig(LinearConfig());
+    Check(stack.ok() && stack.model->AsSequentialModel() != nullptr, "a layer stack builds");
+    const std::string refused = ThrownBy([&] { stack.model->ForwardFields(batch); });
+    Check(refused == "this model takes one input; the batch has named parts",
+          "the default named forward refuses in its words (" + refused + ")");
+    std::cout << "  each named part reaches its own pin\n";
+}
+
+// text -> Embedding (2) -> Transformer Encoder (3), the text padded: the
+// encoder's output at the real tokens does not depend on the padding after
+// them, because the step gives the encoder the text's lengths.
+void CheckPaddingIsMaskedPerPart() {
+    cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+    config.fields[0] = FieldPin("text", 12, cyxwiz::FieldRole::Input, true, cyxwiz::DataType::Int64);
+    config.fields[2].role = cyxwiz::FieldRole::Unwired;
+    config.graph_plan.field_pins = config.fields;
+    config.input_shape = {3};
+    config.output_size = 4;
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    embedding.node_id = 2;
+    embedding.name = "Text Embedding";
+    embedding.parameters = {{"num_embeddings", "10"}, {"embedding_dim", "4"}};
+    embedding.input_shape = {3};
+    embedding.output_shape = {3, 4};
+    cyxwiz::CompiledLayer encoder;
+    encoder.type = gui::NodeType::TransformerEncoder;
+    encoder.node_id = 3;
+    encoder.name = "Text Encoder";
+    encoder.parameters = {{"d_model", "4"}, {"num_heads", "2"}, {"dim_feedforward", "8"}, {"dropout", "0"}};
+    encoder.input_shape = {3, 4};
+    encoder.output_shape = {3, 4};
+    config.layers = {embedding, encoder};
+    config.graph_plan.nodes = {
+        PlanNode(gui::NodeType::DataInput, 1, "Data Input"),
+        PlanNode(gui::NodeType::Embedding, 2, "Text Embedding"),
+        PlanNode(gui::NodeType::TransformerEncoder, 3, "Text Encoder"),
+        PlanNode(gui::NodeType::MSELoss, 4, "Loss"),
+        PlanNode(gui::NodeType::SGD, 5, "SGD"),
+    };
+    config.graph_plan.edges = {PlanEdge(1, 12, 2, 21), PlanEdge(2, 22, 3, 31), PlanEdge(3, 32, 4, 41),
+                               PlanEdge(1, 13, 4, 42), PlanEdge(4, 43, 5, 51)};
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "text -> Embedding -> Transformer Encoder builds: " + built.error_message);
+    Check(built.model->ReadsSequenceLengths(), "the encoder reads the text's lengths");
+    built.model->SetTraining(false);
+
+    const auto encoded = [&](size_t pads) {
+        std::vector<int64_t> ids = {1, 2, 3};
+        ids.resize(3 + pads, 0);
+        cyxwiz::Batch batch;
+        batch.size = 1;
+        batch.fields = {{"text", Ints64(ids, {1, ids.size()}), Ints32({3}, {1})},
+                        {"speaker", Ints64({0}, {1}), cyxwiz::Tensor()}};
+        cyxwiz::TrainingStepInput step;
+        step.batch = &batch;
+        step.size = 1;
+        const cyxwiz::Tensor out = cyxwiz::ForwardStep(*built.model, config, step);
+        Check(out.Shape() == std::vector<size_t>({1, 3 + pads, 4}), "the encoder gives a row per token");
+        const float* values = out.ReadData<float>();
+        return std::vector<float>(values, values + 3 * 4);
+    };
+    const std::vector<float> unpadded = encoded(0), padded = encoded(9);
+    for (size_t i = 0; i < unpadded.size(); ++i)
+        CheckNear(padded[i], unpadded[i], 1e-4f, "the encoder's output at the real tokens ignores 9 pad tokens");
+
+    // A forward given no lengths cannot run a model that reads them.
+    cyxwiz::Batch batch;
+    batch.size = 1;
+    batch.fields = {{"text", Ints64({1, 2, 3}, {1, 3}), Ints32({3}, {1})}};
+    const std::string none = ThrownBy([&] { built.model->ForwardFields(batch); });
+    Check(Says(none, "given none"), "a named forward without lengths is refused (" + none + ")");
+    std::cout << "  each padded part's lengths reach the layers it feeds\n";
+}
+
+class OnePairedBatch final : public cyxwiz::IBatcher {
+public:
+    explicit OnePairedBatch(cyxwiz::Batch batch) : batch_(std::move(batch)) {}
+    cyxwiz::Batch GetNextBatch() override {
+        if (done_) return cyxwiz::Batch{};
+        done_ = true;
+        return batch_;
+    }
+    void Reset() override { done_ = false; }
+    bool IsEpochComplete() const override { return done_; }
+    size_t GetNumBatches() const override { return 1; }
+    size_t GetNumSamples() const override { return batch_.size; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    cyxwiz::Batch batch_;
+    bool done_ = false;
+};
+
+// The step's targets are the part bound to the loss's targets: as it is for
+// a classification loss, cast to Float32 for a regression loss; with its
+// lengths when it has them.
+void CheckTargetsAreTheBoundPart() {
+    {
+        cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::CrossEntropyLoss);
+        OnePairedBatch rows(PairedBatch());
+        cyxwiz::TrainingPassBatches batches(rows, config);
+        cyxwiz::TrainingStepInput step;
+        Check(batches.Next(step), "the pass gives its batch");
+        const cyxwiz::BatchField* speaker = step.batch->FindField("speaker");
+        Check(step.targets == &speaker->values,
+              "a classification loss's targets are the speaker part, not the labels or the first part");
+        Check(step.targets->GetDataType() == cyxwiz::DataType::Int64 && step.targets->ReadData<int64_t>()[0] == 2,
+              "the speaker ids stay integers");
+        Check(step.target_lengths == nullptr, "the speaker part has no lengths");
+    }
+    {
+        cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+        OnePairedBatch rows(PairedBatch());
+        cyxwiz::TrainingPassBatches batches(rows, config);
+        cyxwiz::TrainingStepInput step;
+        Check(batches.Next(step), "the pass gives its batch");
+        Check(step.targets && step.targets->GetDataType() == cyxwiz::DataType::Float32 &&
+                  step.targets->Shape() == std::vector<size_t>({1}),
+              "an integer part to a regression loss arrives as Float32, in its shape");
+        CheckNear(step.targets->ReadData<float>()[0], 2.0f, 0.0f, "the cast keeps the speaker's value");
+    }
+    {
+        // The durations bound to the targets: its lengths come with it.
+        cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+        config.fields[1].role = cyxwiz::FieldRole::Unwired;
+        config.fields[3].role = cyxwiz::FieldRole::Target;
+        OnePairedBatch rows(PairedBatch());
+        cyxwiz::TrainingPassBatches batches(rows, config);
+        cyxwiz::TrainingStepInput step;
+        Check(batches.Next(step), "the pass gives its batch");
+        const cyxwiz::BatchField* durations = step.batch->FindField("durations");
+        Check(step.target_lengths == &durations->lengths, "target_lengths points at the target part's lengths");
+        const float* values = step.targets->ReadData<float>();
+        Check(step.targets->Shape() == std::vector<size_t>({1, 3}) && values[0] == 4.0f && values[1] == 1.0f &&
+                  values[2] == 0.0f,
+              "the durations arrive as Float32 with their values");
+    }
+    {
+        // A run without named parts reads its labels as before.
+        cyxwiz::Batch batch;
+        batch.size = 1;
+        batch.data = MakeTensor({1.0f, 2.0f, 3.0f});
+        batch.labels = MakeTensor({4.0f, 5.0f, 6.0f});
+        OnePairedBatch rows(batch);
+        cyxwiz::TrainingPassBatches batches(rows, LinearConfig());
+        cyxwiz::TrainingStepInput step;
+        Check(batches.Next(step) && step.targets == &step.batch->labels && step.target_lengths == nullptr,
+              "a one-input run's targets are its labels");
+    }
+    std::cout << "  the step's targets are the bound part\n";
+}
+
+// A step's error names its batch and the batch's parts, once.
+void CheckStepErrorNamesTheBatch() {
+    // audio -> Dense (2) of 7 inputs: the audio has 40 bins per frame.
+    cyxwiz::TrainingConfiguration config = PairedConfig(gui::NodeType::MSELoss);
+    config.fields[0].role = cyxwiz::FieldRole::Unwired;
+    config.graph_plan.field_pins = config.fields;
+    config.input_shape = {7};
+    config.output_size = 2;
+    cyxwiz::CompiledLayer dense;
+    dense.type = gui::NodeType::Dense;
+    dense.node_id = 2;
+    dense.name = "Dense";
+    dense.parameters = {{"units", "2"}};
+    dense.input_shape = {7};
+    dense.output_shape = {2};
+    config.layers = {dense};
+    config.graph_plan.nodes = {
+        PlanNode(gui::NodeType::DataInput, 1, "Data Input"),
+        PlanNode(gui::NodeType::Dense, 2, "Dense"),
+        PlanNode(gui::NodeType::MSELoss, 4, "Loss"),
+        PlanNode(gui::NodeType::SGD, 5, "SGD"),
+    };
+    config.graph_plan.edges = {PlanEdge(1, 14, 2, 21), PlanEdge(2, 22, 4, 41), PlanEdge(1, 13, 4, 42),
+                               PlanEdge(4, 43, 5, 51)};
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "audio -> Dense builds: " + built.error_message);
+
+    cyxwiz::Batch batch;
+    batch.size = 4;
+    const std::vector<float> audio(4 * 5 * 40, 0.25f);
+    batch.fields = {{"speaker", Ints64({0, 1, 0, 1}, {4}), cyxwiz::Tensor()},
+                    {"audio", cyxwiz::Tensor(std::vector<size_t>{4, 5, 40}, audio.data()), Ints32({5, 5, 3, 2}, {4})}};
+    cyxwiz::TrainingStepInput step;
+    step.batch = &batch;
+    step.size = 4;
+    // As RunTrainingEpoch and Evaluate wrap a step.
+    const auto step_once = [&] {
+        try {
+            cyxwiz::ForwardStep(*built.model, config, step);
+        } catch (...) {
+            cyxwiz::RethrowNamingBatch("Batch 3 of epoch 1", batch);
+        }
+    };
+    const std::string named = ThrownBy(step_once);
+    Check(Says(named, "Batch 3 of epoch 1 (speaker Int64 [4], audio Float32 [4, ") && Says(named, "Linear"),
+          "the error names the batch, its parts' shapes and the layer (" + named + ")");
+    // Wrapped again by an outer step: named once.
+    const std::string twice = ThrownBy([&] {
+        try {
+            step_once();
+        } catch (...) {
+            cyxwiz::RethrowNamingBatch("Batch 9 of epoch 9", batch);
+        }
+    });
+    Check(twice == named, "an error that names its batch is not named again (" + twice + ")");
+
+    // A batch of one input: its data and labels.
+    cyxwiz::Batch rows;
+    rows.size = 32;
+    rows.data = cyxwiz::Tensor(std::vector<size_t>{32, 98, 40});
+    rows.labels = cyxwiz::Tensor(std::vector<size_t>{32}, cyxwiz::DataType::Int64);
+    Check(cyxwiz::BatchShapesText(rows) == "data Float32 [32, 98, 40], labels Int64 [32]",
+          "a one-input batch reads 'data Float32 [32, 98, 40], labels Int64 [32]' (" +
+              cyxwiz::BatchShapesText(rows) + ")");
+    std::cout << "  a step's error names its batch\n";
+}
+
+// A default Tensor counts one element (an empty product): it holds no values.
+void CheckDefaultTensorHoldsNoValues() {
+    const cyxwiz::Tensor none;
+    Check(none.NumElements() == 1, "a default Tensor counts one element, so a count of 0 does not find it");
+    Check(!cyxwiz::TensorHasValues(none), "a default Tensor holds no values");
+    Check(cyxwiz::TensorHasValues(MakeTensor({1.0f})), "a tensor of one value holds values");
+    std::cout << "  a default tensor is not data\n";
+}
 } // namespace
 
 int main() {
@@ -937,6 +1300,14 @@ int main() {
     CheckDotOp();
     CheckDotOpArrayFireResidency();
     CheckBatchIsCachedOnce();
+
+    // A source with named parts (TOFIX251 251.13)
+    std::cout << "Named parts\n";
+    CheckEachPinGetsItsPart();
+    CheckPaddingIsMaskedPerPart();
+    CheckTargetsAreTheBoundPart();
+    CheckStepErrorNamesTheBatch();
+    CheckDefaultTensorHoldsNoValues();
 
     std::cout << "Graph executable model parity passed\n";
     return 0;

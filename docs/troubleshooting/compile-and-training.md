@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/graph-editor/compile-and-run.md
   - ../user-guide/training/studio-debugger.md
@@ -111,6 +111,31 @@ fails and why, fix it, then train. A step stopped by the memory guard is in
 
 **Fix:** wait for the running pipeline to end, or connect the Data Input
 (through its steps) to the Data Split.
+
+## "Training failed: Batch 3 of epoch 1 (data Float32 [32, 98, 40], labels Int64 [32]): ..."
+
+Code `[CW-T-0501]`.
+
+**Cause:** a training or validation step failed. The words before the
+colon name the batch (*Batch 3 of epoch 1*, or *Batch 2 of the evaluation
+after epoch 1* for the validation rows) and what it held: each part's
+name, type and shape. A graph on a paired speech Data Input's pins lists
+its parts (*text Int64 [4, 37], speaker Int64 [4], audio Float32 [4, 412,
+40]*). The error after the colon names the layer.
+
+**Fix:** compare the shapes with what the named layer expects. A Dense
+whose input size is not the audio's bins per frame (the last number of
+the audio's shape) is the common case: set its input to that size, or end
+the frames first with an LSTM, GRU or RNN or a pool.
+
+## "Local Debug runs one input; a graph with several runs in training"
+
+**Cause:** the graph reads several named parts of one Data Input (a
+paired speech set's text, speaker and audio pins). Local Debug runs one
+sample through one input.
+
+**Fix:** train the graph; see
+[Load recordings with their text](../user-guide/training/speech-data.md).
 
 ## "Local Debug did not run: ..."
 

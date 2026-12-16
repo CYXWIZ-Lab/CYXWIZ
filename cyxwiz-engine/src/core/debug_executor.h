@@ -21,6 +21,10 @@ namespace cyxwiz {
 
 struct LabelPolicy;  // label_policy.h
 
+// What Local Debug says of a graph on named pins (a paired speech Data
+// Input's parts, TOFIX251 251.13): it steps one input through the model.
+inline constexpr const char* kLocalDebugOneInput = "Local Debug runs one input; a graph with several runs in training";
+
 // Stage reached inside DebugExecutor::Run. Used for failure localization —
 // e.g. a crash in Backward surfaces as `reached == DebugStage::Backward`
 // with a non-empty `failure_summary`.

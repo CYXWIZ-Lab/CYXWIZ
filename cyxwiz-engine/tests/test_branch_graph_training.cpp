@@ -26,6 +26,7 @@
 #include "../src/gui/node_import_guardrails.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/test_executor.h"
+#include "../src/core/test_results_presentation.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <arrow/api.h>
@@ -37,6 +38,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <set>
 #include <iostream>
@@ -1195,6 +1197,8 @@ class ModulesOnly final : public cyxwiz::IExecutableModel {
 public:
     std::vector<std::unique_ptr<cyxwiz::Module>> modules;
     cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    // The step's named forward (TOFIX251 251.13): the lengths are what is seen.
+    cyxwiz::Tensor ForwardFields(const cyxwiz::Batch&) override { return {}; }
     cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
     void SetTraining(bool) override {}
     std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
@@ -1300,6 +1304,113 @@ void CheckLengthsPerPartAtRunTime() {
     Check(text_reader.seen && text_reader.seen->MaxLength() == 4 && !audio_reader.seen,
           "the one-input form reaches the modules of input 0 only");
     std::cout << "  each part's lengths reach the modules routed to it\n";
+}
+
+// One batch with named parts: what Run Test reads from a paired speech set
+// (TOFIX251 251.13).
+class OneNamedBatch final : public cyxwiz::IBatcher {
+public:
+    explicit OneNamedBatch(cyxwiz::Batch batch) : batch_(std::move(batch)) {}
+    cyxwiz::Batch GetNextBatch() override {
+        if (done_) return cyxwiz::Batch{};
+        done_ = true;
+        return batch_;
+    }
+    void Reset() override { done_ = false; }
+    bool IsEpochComplete() const override { return done_; }
+    size_t GetNumBatches() const override { return 1; }
+    size_t GetNumSamples() const override { return batch_.size; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    cyxwiz::Batch batch_;
+    bool done_ = false;
+};
+
+// Run Test on a graph that reads named parts (ruling Q6): the pass's loss is
+// reported, its rows are counted but no per-row result is kept, and the
+// result says so. text (pin 12) -> Dense (2) -> Cross Entropy (4), the
+// speaker (pin 13) its targets.
+void CheckRunTestOnNamedParts() {
+    cyxwiz::TrainingConfiguration config;
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.optimizer_type = gui::NodeType::SGD;
+    config.learning_rate = 0.01f;
+    config.input_size = 3;
+    config.output_size = 3;
+    config.input_shape = {3};
+    cyxwiz::CompiledFieldPin text, speaker;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = cyxwiz::FieldRole::Input;
+    speaker.name = "speaker";
+    speaker.pin_id = 13;
+    speaker.role = cyxwiz::FieldRole::Target;
+    speaker.dtype = cyxwiz::DataType::Int64;
+    config.fields = {text, speaker};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.prediction_pin_id = 41;
+    plan.label_target_pin_id = 42;
+    plan.loss_node_id = 4;
+    plan.loss_output_pin_id = 43;
+    plan.optimizer_node_id = 5;
+    plan.field_pins = config.fields;
+    const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        return compiled;
+    };
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13}),
+                  plan_node(2, gui::NodeType::Dense, {21}, {22}),
+                  plan_node(4, gui::NodeType::CrossEntropyLoss, {41, 42}, {43}),
+                  plan_node(5, gui::NodeType::SGD, {51}, {})};
+    plan.edges = {{1, 12, 2, 21}, {2, 22, 4, 41}, {1, 13, 4, 42}, {4, 43, 5, 51}};
+    cyxwiz::CompiledLayer dense;
+    dense.node_id = 2;
+    dense.type = gui::NodeType::Dense;
+    dense.name = "Dense";
+    dense.parameters = {{"units", "3"}};
+    dense.input_shape = {3};
+    dense.output_shape = {3};
+    config.layers = {dense};
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "text -> Dense -> Cross Entropy on named pins builds: " + built.error_message);
+    std::shared_ptr<cyxwiz::IExecutableModel> model = std::move(built.model);
+
+    const std::vector<float> rows = {0.5f, -1.0f, 2.0f, 1.0f, 0.0f, -0.5f};
+    const std::vector<int64_t> speakers = {0, 2};
+    cyxwiz::Batch batch;
+    batch.size = 2;
+    batch.fields = {{"text", cyxwiz::Tensor(std::vector<size_t>{2, 3}, rows.data()), cyxwiz::Tensor()},
+                    {"speaker", cyxwiz::Tensor(std::vector<size_t>{2}, speakers.data(), cyxwiz::DataType::Int64),
+                     cyxwiz::Tensor()}};
+    cyxwiz::TestRoleBuilder source = [batch](cyxwiz::TrainingConfiguration&, int, const cyxwiz::TrainedRun*,
+                                             const std::function<bool()>&) {
+        cyxwiz::TestRoleBatcher role;
+        role.rows = std::make_shared<OneNamedBatch>(batch);
+        return role;
+    };
+    cyxwiz::TestExecutor test(config, source);
+    test.SetModel(model);
+    test.Test(2);
+    const auto m = test.GetMetrics();
+    Check(m.is_complete && m.total_samples == 2, "Run Test on named parts completes over both rows (" +
+                                                     m.status_message + ")");
+    Check(std::isfinite(m.test_loss) && m.test_loss > 0.0f, "Run Test reports the test loss");
+    Check(m.predictions.empty() && m.ground_truth.empty() && m.confidences.empty() && m.kept_inputs.empty() &&
+              m.row_ids.empty(),
+          "no per-row result is kept for a graph that reads several inputs");
+    Check(m.rows_note == cyxwiz::kTestRowsNotKept, "the result says the rows are not kept (" + m.rows_note + ")");
+    const auto view = cyxwiz::test_report::BuildView(m, nullptr);
+    Check(view.note.find(cyxwiz::kTestRowsNotKept) != std::string::npos,
+          "Results > Test shows the words (" + view.note + ")");
+    std::cout << "  Run Test on named parts: the loss, no rows, and the words\n";
 }
 
 void CheckLengthsReachEveryPool() {
@@ -1497,6 +1608,11 @@ int main(int, char** argv) {
         CheckLengthsPerPartAtRunTime();
     } catch (const std::exception& e) {
         Check(false, std::string("per-part lengths at run time threw: ") + e.what());
+    }
+    try {
+        CheckRunTestOnNamedParts();
+    } catch (const std::exception& e) {
+        Check(false, std::string("Run Test on named parts threw: ") + e.what());
     }
     try {
         CheckPooledTokenRows();

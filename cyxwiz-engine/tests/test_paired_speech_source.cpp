@@ -53,6 +53,7 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_audit.h"
 #include "../src/core/dataset_catalog.h"
+#include "../src/core/debug_executor.h"
 #include "../src/core/debug_sample_source.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_run_identity.h"
@@ -393,6 +394,15 @@ void TestRefusals(const fs::path& root) {
     sampled.dataset_name = "paired_refusals";
     const auto sample = cyxwiz::MakeDebugSample(sampled, {});
     Check(Has(sample.unavailable, "'paired_refusals' is paired speech"), "Local Debug: " + sample.unavailable);
+    // Compiled on the set's named pins (TOFIX251 251.13): Local Debug runs one
+    // input, and says so in its own words.
+    cyxwiz::CompiledFieldPin text_pin;
+    text_pin.name = "text";
+    text_pin.pin_id = 12;
+    text_pin.role = cyxwiz::FieldRole::Input;
+    sampled.fields = {text_pin};
+    const auto fielded = cyxwiz::MakeDebugSample(sampled, {});
+    Check(fielded.unavailable == cyxwiz::kLocalDebugOneInput, "Local Debug on named pins: " + fielded.unavailable);
 
     // Wired as the Test set of a set of classes.
     const fs::path classes = root / "refusal_classes";

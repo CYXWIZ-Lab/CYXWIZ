@@ -128,14 +128,19 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
             v.note = v.note.empty() ? nn : nn + " " + v.note;
         }
         if (std::isfinite(m.test_loss)) v.chips.push_back({"loss " + Fixed(m.test_loss, 4), Tone::Neutral});
-        v.chips.push_back({"macro F1 " + Fixed(m.macro_f1, 4), Tone::Neutral});
-        v.chips.push_back({"weighted F1 " + Fixed(m.weighted_f1, 4), Tone::Neutral});
-        if (m.roc && m.roc->success) v.chips.push_back({"AUC " + Fixed(m.roc->auc, 4), Tone::Neutral});
-        v.tiles = {{Fixed(m.macro_precision, 4), "macro precision"},
-                   {Fixed(m.macro_recall, 4), "macro recall"},
-                   {Fixed(m.macro_f1, 4), "macro F1"},
-                   {Fixed(m.weighted_f1, 4), "weighted F1"}};
+        // The F1s, AUC and the per-class tiles come from the kept rows.
+        if (m.rows_note.empty()) {
+            v.chips.push_back({"macro F1 " + Fixed(m.macro_f1, 4), Tone::Neutral});
+            v.chips.push_back({"weighted F1 " + Fixed(m.weighted_f1, 4), Tone::Neutral});
+            if (m.roc && m.roc->success) v.chips.push_back({"AUC " + Fixed(m.roc->auc, 4), Tone::Neutral});
+            v.tiles = {{Fixed(m.macro_precision, 4), "macro precision"},
+                       {Fixed(m.macro_recall, 4), "macro recall"},
+                       {Fixed(m.macro_f1, 4), "macro F1"},
+                       {Fixed(m.weighted_f1, 4), "weighted F1"}};
+        }
     }
+    // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
+    if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
     if (m.samples_per_second > 0.0f)
         v.chips.push_back({Count(static_cast<long long>(m.samples_per_second + 0.5f)) + " samples/s", Tone::Neutral});
 
