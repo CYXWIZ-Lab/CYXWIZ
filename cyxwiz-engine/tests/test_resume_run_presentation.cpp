@@ -275,6 +275,34 @@ int main() {
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(!every[0].has_margin && !every[0].has_val_margin, "no margin for a run without the preference loss");
+        // A preference (DPO) run's margin and reward accuracy, a margin below 0 included
+        restored.plan.validation_freq = 2;
+        restored.val_loss_history = {0.9f, 0.55f};
+        restored.margin_history = {0.0f, -0.5f, 0.25f, 1.0f};
+        restored.reward_accuracy_history = {0.0f, 0.25f, 0.5f, 0.75f};
+        restored.val_margin_history = {-0.25f, 1.5f};
+        restored.val_reward_accuracy_history = {0.5f, 1.0f};
+        const auto pairs = cyxwiz::ResumedEpochs(restored);
+        Check(pairs.size() == 4 && pairs[1].has_margin && pairs[1].train_margin == -0.5 &&
+                  pairs[1].has_val_margin && pairs[1].val_margin == -0.25 && !pairs[2].has_val_margin &&
+                  pairs[3].val_reward_accuracy == 1.0 && pairs[3].train_reward_accuracy == 0.75,
+              "the restored epochs draw the margin and reward accuracy on the epochs that measured them");
+        // Two epochs predate preference metrics. Only the last validation had them.
+        restored.margin_history = {-1.0f, 0.25f};
+        restored.reward_accuracy_history = {0.25f, 0.75f};
+        restored.val_margin_history = {-0.5f};
+        restored.val_reward_accuracy_history = {0.5f};
+        const auto continued = cyxwiz::ResumedEpochs(restored);
+        Check(continued.size() == 4 && !continued[0].has_margin && !continued[1].has_margin &&
+                  !continued[1].has_val_margin && continued[2].has_margin && continued[2].train_margin == -1.0 &&
+                  continued[3].train_reward_accuracy == 0.75 && continued[3].has_val_margin &&
+                  continued[3].val_margin == -0.5 && continued[3].val_reward_accuracy == 0.5,
+              "short preference histories cover the latest training and validation epochs");
+        restored.val_reward_accuracy_history.clear();
+        const auto incomplete = cyxwiz::ResumedEpochs(restored);
+        Check(incomplete.size() == 4 && incomplete[3].has_margin && !incomplete[3].has_val_margin,
+              "an incomplete validation pair cannot plot a missing reward as negative accuracy");
     }
 
     fs::remove_all(work);

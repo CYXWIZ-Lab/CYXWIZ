@@ -97,8 +97,15 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    // Preference pairs (DPO): the rejected half of every row, the same shapes
+    // and padding as data, labels and lengths. Empty when the batch holds no
+    // pairs; a batch never mixes paired and unpaired rows.
+    Tensor paired_data;
+    Tensor paired_labels;
+    Tensor paired_lengths;
 
     bool IsValid() const { return size > 0; }
+    bool HasPair() const { return !paired_data.Shape().empty(); }
     bool HasLengths() const { return !lengths.Shape().empty(); }
     bool HasSparseFeatures() const {
         return sparse_features.has_value();

@@ -110,7 +110,8 @@ private:
     arrow::Status ValidateWindowInput(const std::shared_ptr<arrow::Table>& input) const;
     arrow::Result<std::shared_ptr<arrow::Table>> BuildTokenWindows(
         const std::shared_ptr<arrow::Table>& input, const std::vector<std::string>& texts, Tokenizer& tokenizer,
-        const std::vector<std::string>* targets = nullptr);
+        const std::vector<std::string>* targets = nullptr,
+        const std::vector<std::string>* rejected = nullptr);
     arrow::Result<std::shared_ptr<arrow::Table>> DecodeTokenRows(
         const std::shared_ptr<arrow::Table>& input, Tokenizer& tokenizer);
     arrow::Result<std::shared_ptr<arrow::Table>> RoundTripTextRows(
@@ -120,6 +121,8 @@ private:
     std::string split_col_ = "split";
     std::string text_col_;
     std::string target_text_col_;
+    // Preference pairs: the rejected answer column (needs target_text_col_).
+    std::string rejected_text_col_;
     std::string token_ids_col_ = "token_ids";
     std::string label_col_;
     int max_length_ = 256;

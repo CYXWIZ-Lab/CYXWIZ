@@ -261,7 +261,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
              {"val_accuracy", r.val_accuracy_history},
              {"val_mae", r.val_mae_history},
              {"val_rmse", r.val_rmse_history},
-             {"learning_rate", r.learning_rate_history}}}};
+             {"learning_rate", r.learning_rate_history},
+             {"margin", r.margin_history},
+             {"reward_accuracy", r.reward_accuracy_history},
+             {"val_margin", r.val_margin_history},
+             {"val_reward_accuracy", r.val_reward_accuracy_history}}}};
     if (!r.compute_path_json.empty()) {
         const json record = json::parse(r.compute_path_json, nullptr, false);
         if (record.is_object()) j["compute_path"] = record;
@@ -288,6 +292,11 @@ json RuntimeToJson(const TrainingResumeRuntime& r) {
                          {"entity_precision", e.metrics.entity_precision},
                          {"entity_recall", e.metrics.entity_recall},
                          {"entity_f1", e.metrics.entity_f1}};
+        if (e.margins.pairs > 0) {
+            j["in_epoch"]["preference"] = {{"margin_sum", e.margins.margin_sum},
+                                           {"preferred", e.margins.preferred},
+                                           {"pairs", e.margins.pairs}};
+        }
     } else {
         j["in_epoch"] = nullptr;
     }
@@ -335,6 +344,14 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
     r.val_mae_history = h.at("val_mae").get<std::vector<float>>();
     r.val_rmse_history = h.at("val_rmse").get<std::vector<float>>();
     r.learning_rate_history = h.at("learning_rate").get<std::vector<double>>();
+    // Kept since the preference metrics: absent in older checkpoints.
+    const auto optional_series = [&h](const char* key, std::vector<float>& out) {
+        if (h.contains(key)) out = h.at(key).get<std::vector<float>>();
+    };
+    optional_series("margin", r.margin_history);
+    optional_series("reward_accuracy", r.reward_accuracy_history);
+    optional_series("val_margin", r.val_margin_history);
+    optional_series("val_reward_accuracy", r.val_reward_accuracy_history);
     if (!j.at("in_epoch").is_null()) {
         const auto& e = j.at("in_epoch");
         TrainingEpochProgress p;
@@ -359,6 +376,12 @@ TrainingResumeRuntime RuntimeFromJson(const json& j) {
         p.metrics.entity_precision = e.at("entity_precision").get<double>();
         p.metrics.entity_recall = e.at("entity_recall").get<double>();
         p.metrics.entity_f1 = e.at("entity_f1").get<double>();
+        if (e.contains("preference")) {
+            const auto& pairs = e.at("preference");
+            p.margins.margin_sum = pairs.at("margin_sum").get<double>();
+            p.margins.preferred = pairs.at("preferred").get<std::uint64_t>();
+            p.margins.pairs = pairs.at("pairs").get<std::uint64_t>();
+        }
         r.in_epoch = p;
     }
     return r;
@@ -1383,14 +1406,20 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
     }
     const auto view = OpenCheckpoint(folder, error);
     if (!view) return std::nullopt;
-    error = CheckpointAudioRefusal(view->Preparation().audio, run);
+    return view->WarmStart(model, expected_tokenizer_sha256, run, error);
+}
+
+std::optional<CheckpointMetadata> CheckpointView::WarmStart(IExecutableModel& model,
+                                                            const std::string& expected_tokenizer_sha256,
+                                                            const TrainingConfiguration& run, std::string& error) const {
+    error = CheckpointAudioRefusal(Preparation().audio, run);
     if (!error.empty()) return std::nullopt;
     if (!expected_tokenizer_sha256.empty()) {
         // Before the model is touched: a tokenizer mismatch leaves it as it is.
-        std::string recorded = view->Record().tokenizer_sha256;
-        std::string origin = view->Summary().format == 1 ? "metadata.json" : "the checkpoint's tokenizer";
-        if (recorded.empty() && view->Summary().format == 1) {
-            recorded = TokenizerFromRunPreviews(folder, error);
+        std::string recorded = Record().tokenizer_sha256;
+        std::string origin = Summary().format == 1 ? "metadata.json" : "the checkpoint's tokenizer";
+        if (recorded.empty() && Summary().format == 1) {
+            recorded = TokenizerFromRunPreviews(Path(), error);
             if (!error.empty()) return std::nullopt;
             origin = "the run's generation previews";
         }
@@ -1406,8 +1435,8 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
         }
     }
     // The weights alone: the optimizer, schedule and data order start fresh.
-    if (!view->LoadModel(model, error)) return std::nullopt;
-    return view->Record();
+    if (!LoadModel(model, error)) return std::nullopt;
+    return Record();
 }
 
 void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {

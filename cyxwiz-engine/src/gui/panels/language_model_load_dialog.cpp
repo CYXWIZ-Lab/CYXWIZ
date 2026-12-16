@@ -51,11 +51,10 @@ bool SourceRow(const char* id, const char* title, const char* description, const
     return clicked;
 }
 
-std::string SessionStatus() {
-    auto& training = TrainingManager::Instance();
-    if (training.IsTrainingActive()) return "Training is running";
-    if (!training.GetActiveModel()) return "None in this session";
-    const auto info = training.GetActiveModelInfo();
+std::string SessionStatus(const ActiveModelSnapshot& active) {
+    if (TrainingManager::Instance().IsTrainingActive()) return "Training is running";
+    if (!active.model) return "None in this session";
+    const auto& info = *active.info;
     if (info.origin == ActiveModelOrigin::LoadedCheckpoint) {
         const std::filesystem::path path = info.checkpoint_path;
         return "Loaded checkpoint " + path.parent_path().filename().string() + " \xC2\xB7 " + path.filename().string();
@@ -222,7 +221,7 @@ std::shared_ptr<LoadedLanguageModel> LanguageModelLoadDialog::Render() {
 }
 
 void LanguageModelLoadDialog::RenderSources() {
-    const std::string session = SessionStatus();
+    const std::string session = SessionStatus(TrainingManager::Instance().GetActiveModelSnapshot());
     using Source = LanguageModelLoadRequest::Source;
     ImGui::BeginDisabled(load_ != nullptr);
     if (SourceRow("session", "This session's model", "The model trained now, or opened with Load checkpoint.",
@@ -244,13 +243,13 @@ void LanguageModelLoadDialog::RenderSources() {
 void LanguageModelLoadDialog::RenderSession() {
     const auto& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_bright, "This session's model");
-    auto& training = TrainingManager::Instance();
-    if (!training.GetActiveModel()) {
+    const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
+    if (!active.model) {
         ui::EmptyState("", "No model in this session", "Train a graph, or use Train > Test > Load Checkpoint.");
         return;
     }
-    const auto info = training.GetActiveModelInfo();
-    std::vector<ui::KeyValue> facts = {{"Model", SessionStatus()},
+    const auto& info = *active.info;
+    std::vector<ui::KeyValue> facts = {{"Model", SessionStatus(active)},
                                        {"Data", info.effective_dataset_name},
                                        {"Checkpoint", info.checkpoint_path}};
     if (info.checkpoint_metadata.epoch > 0) facts.push_back({"Epoch", std::to_string(info.checkpoint_metadata.epoch)});

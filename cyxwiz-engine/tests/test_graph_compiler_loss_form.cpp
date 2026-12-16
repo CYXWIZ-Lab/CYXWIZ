@@ -194,9 +194,10 @@ void CheckCell(const std::string& what, gui::NodeType loss_type, size_t width,
 using T = gui::NodeType;
 
 void CheckTable() {
-    // Cross Entropy and Focal: raw scores; Softmax left out; Sigmoid warned.
-    for (const T loss : {T::CrossEntropyLoss, T::FocalLoss}) {
-        const std::string n = loss == T::CrossEntropyLoss ? "CE" : "Focal";
+    // Cross Entropy, Focal and the Preference Loss: raw scores; Softmax left
+    // out; Sigmoid warned.
+    for (const T loss : {T::CrossEntropyLoss, T::FocalLoss, T::PreferencePairLoss}) {
+        const std::string n = loss == T::CrossEntropyLoss ? "CE" : loss == T::FocalLoss ? "Focal" : "Preference";
         CheckCell(n + " after Dense", loss, 3, {}, Expect::Nothing, false, "");
         CheckCell(n + " after Tanh", loss, 3, {T::Tanh}, Expect::Nothing, false, "");
         CheckCell(n + " after ReLU", loss, 3, {T::ReLU}, Expect::Nothing, false, "");

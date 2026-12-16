@@ -3259,6 +3259,22 @@ bool ContainsWhenFiltered(
     return node_ids.empty() || node_ids.count(node_id) > 0;
 }
 
+// A table whose training path runs a Text Tokenizer is a text graph: the
+// tokenizer decides what the model sees, so the Data Input's category (a
+// JSON Lines or CSV table with a text column, and for supervised windows a
+// response column too) must not make the compiler refuse the tokenizer or
+// size the input as a feature table. Found by fine-tuning on prompt and
+// response rows read straight from JSON Lines (CyxScout gap 10).
+bool TableTokenizedOnTrainingPath(PreprocessingDomain domain,
+                                  const std::vector<gui::MLNode>& nodes,
+                                  const std::unordered_set<int>& training_path_ids) {
+    if (domain != PreprocessingDomain::Tabular) return false;
+    return std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+        return node.type == gui::NodeType::TextTokenizer &&
+               ContainsWhenFiltered(training_path_ids, node.id);
+    });
+}
+
 // No Spectrogram, Mel Spectrogram or MFCC on the training path (TOFIX251
 // 251.10d): the model reads the raw waveform, [samples, 1] for clips of the
 // loaded set's length (in Whole clip mode the longest recording's), so the
@@ -5378,14 +5394,15 @@ TrainingConfiguration GraphCompiler::Compile(
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
     // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
-    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
-    // the batcher fills the padded tags and the positions without a next token
-    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL,
+    // Preference Loss), so the batcher fills the padded tags and the positions
+    // without a next token with that id, and the metrics leave it out. The NER Sequence Builder's
     // or the Data Loader's own value gives way to the loss's: two values left
     // the padding a target of the loss (-1 against -100 was refused at the
     // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss ||
+         loss_node->type == gui::NodeType::PreferencePairLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
@@ -5515,6 +5532,9 @@ TrainingConfiguration GraphCompiler::Compile(
 
         if (const auto domain = GraphCategoryPreprocessingDomain(cat)) {
             config.preprocessing_domain = *domain;
+        }
+        if (TableTokenizedOnTrainingPath(config.preprocessing_domain, nodes, training_path_ids)) {
+            config.preprocessing_domain = PreprocessingDomain::Text;
         }
     }
 
@@ -6314,8 +6334,8 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // The class-index losses (Cross Entropy, Focal, NLL): at least two
-    // outputs, and the Output node's class count is the output width.
+    // The class-index losses (Cross Entropy, Focal, NLL, Preference): at
+    // least two outputs, and the Output node's class count is the output width.
     if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
@@ -6586,6 +6606,9 @@ TrainingConfiguration GraphCompiler::Compile(
 
         if (const auto domain = GraphCategoryPreprocessingDomain(cat)) {
             config.preprocessing_domain = *domain;
+        }
+        if (TableTokenizedOnTrainingPath(config.preprocessing_domain, nodes, training_path_ids)) {
+            config.preprocessing_domain = PreprocessingDomain::Text;
         }
 
         for (const auto& node : nodes) {

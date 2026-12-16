@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <algorithm>
 #include <limits>
+#include <string>
 #include <utility>
 
 namespace cyxwiz {
@@ -222,7 +223,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         ImportOptions options;
         // Default options will load weights during import
 
-        auto result = importer.ImportCyxModel(model_path, *new_model, options);
+        formats::CyxModelServingAssets assets;
+        auto result = importer.ImportCyxModel(model_path, *new_model, options, nullptr, &assets);
 
         if (!result.success) {
             last_error_ = "Failed to import model: " + result.error_message;
@@ -252,21 +254,13 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         std::vector<std::string> new_sequence_pos_vocabulary;
         std::vector<std::string> new_sequence_tag_vocabulary;
 
-        formats::CyxModelFormat cyxmodel_format;
-        std::string tokenizer_config_json;
-        std::string tokenizer_vocab_text;
-        std::string tokenizer_model_data;
         TextTokenizerPackage new_tokenizer_package;
         bool new_has_tokenizer_package = false;
-        if (cyxmodel_format.ExtractTextTokenizerAssets(
-                model_path,
-                tokenizer_config_json,
-                tokenizer_vocab_text,
-                tokenizer_model_data)) {
+        if (!assets.tokenizer_config.empty() || !assets.tokenizer_vocab.empty() || !assets.tokenizer_model.empty()) {
             std::string tokenizer_error;
-            if (!LoadTextTokenizerPackage(tokenizer_config_json,
-                                          tokenizer_vocab_text,
-                                          tokenizer_model_data,
+            if (!LoadTextTokenizerPackage(assets.tokenizer_config,
+                                          assets.tokenizer_vocab,
+                                          assets.tokenizer_model,
                                           new_tokenizer_package,
                                           tokenizer_error)) {
                 last_error_ = "Failed to load tokenizer assets: " +
@@ -279,7 +273,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
                                       new_tokenizer_package.has_model_artifact;
         }
 
-        const auto probe = cyxmodel_format.Probe(model_path);
+        const auto& probe = assets.metadata;
         LanguageModelPackageContract new_language_model_contract =
             ValidateLanguageModelPackageContract(
                 probe,
@@ -310,14 +304,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         if (probe.has_sequence_token_vocabulary ||
             probe.has_sequence_pos_vocabulary ||
             probe.has_sequence_tag_vocabulary) {
-            std::string token_vocab_text;
-            std::string pos_vocab_text;
-            std::string tag_vocab_text;
-            if (cyxmodel_format.ExtractSequenceVocabularyAssets(
-                    model_path,
-                    token_vocab_text,
-                    pos_vocab_text,
-                    tag_vocab_text)) {
+            const auto& token_vocab_text = assets.token_vocab;
+            const auto& pos_vocab_text = assets.pos_vocab;
+            const auto& tag_vocab_text = assets.tag_vocab;
+            if (!token_vocab_text.empty() || !pos_vocab_text.empty() || !tag_vocab_text.empty()) {
                 if (!token_vocab_text.empty()) {
                     new_sequence_token_vocabulary = ParseVocabularyWords(token_vocab_text);
                     new_has_sequence_token_vocabulary =
@@ -334,8 +324,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
                         !new_sequence_tag_vocabulary.empty();
                 }
             } else {
-                last_error_ = "Failed to load sequence vocabulary assets: " +
-                              cyxmodel_format.GetLastError();
+                last_error_ = "Failed to load sequence vocabulary assets: No sequence vocabulary assets found";
                 spdlog::error("{}", last_error_);
                 return false;
             }
@@ -1398,13 +1387,94 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
         generation_config.eos_token_id = eos_token_id;
         generation_config.include_prompt = true;
 
-        const std::vector<int64_t> generated_ids =
-            GenerateTokenIdsWithConfig(*model_,
-                                       prompt_ids,
-                                       generation_config);
-        const std::vector<int64_t> new_token_ids(
-            generated_ids.begin() + static_cast<std::ptrdiff_t>(prompt_ids.size()),
-            generated_ids.end());
+        // Decoding options: the same knobs the training previews have. Greedy
+        // stays the default. A tool-calling model that ends its turn under
+        // sampling can loop under greedy ("pattern: fn fn fn ..."), so a client
+        // must be able to ask for sampling, a repetition penalty and stop texts.
+        std::string decoding = "greedy";
+        std::vector<std::string> stop_texts;
+        uint32_t seed = 5489u;
+        {
+            std::string problem;
+            const auto number = [&](const char* key, float& out, float low, float high) {
+                if (!request_body.contains(key) || !problem.empty()) return;
+                if (!request_body[key].is_number()) { problem = std::string(key) + " must be a number"; return; }
+                const float value = request_body[key].get<float>();
+                if (value < low || value > high) {
+                    problem = std::string(key) + " must be between " + std::to_string(low) + " and " + std::to_string(high);
+                    return;
+                }
+                out = value;
+            };
+            const auto count = [&](const char* key, size_t& out) {
+                if (!request_body.contains(key) || !problem.empty()) return;
+                if (!request_body[key].is_number_unsigned()) { problem = std::string(key) + " must be an unsigned integer"; return; }
+                out = request_body[key].get<size_t>();
+            };
+            if (request_body.contains("decoding")) {
+                if (!request_body["decoding"].is_string()) problem = "decoding must be \"greedy\" or \"sampling\"";
+                else decoding = request_body["decoding"].get<std::string>();
+                if (decoding != "greedy" && decoding != "sampling") problem = "decoding must be \"greedy\" or \"sampling\"";
+            }
+            number("temperature", generation_config.temperature, 0.01f, 10.0f);
+            number("top_p", generation_config.top_p, 0.01f, 1.0f);
+            number("min_p", generation_config.min_p, 0.0f, 1.0f);
+            number("repetition_penalty", generation_config.repetition_penalty, 1.0f, 5.0f);
+            number("frequency_penalty", generation_config.frequency_penalty, 0.0f, 2.0f);
+            number("presence_penalty", generation_config.presence_penalty, 0.0f, 2.0f);
+            count("top_k", generation_config.top_k);
+            count("no_repeat_ngram_size", generation_config.no_repeat_ngram_size);
+            if (request_body.contains("seed") && problem.empty()) {
+                if (!request_body["seed"].is_number_unsigned()) problem = "seed must be an unsigned integer";
+                else seed = static_cast<uint32_t>(request_body["seed"].get<uint64_t>());
+            }
+            if (request_body.contains("stop") && problem.empty()) {
+                if (!request_body["stop"].is_array() || request_body["stop"].size() > 8) {
+                    problem = "stop must be an array of at most 8 strings";
+                } else {
+                    for (const auto& item : request_body["stop"]) {
+                        if (!item.is_string() || item.get<std::string>().empty()) { problem = "stop must hold non-empty strings"; break; }
+                        stop_texts.push_back(item.get<std::string>());
+                    }
+                }
+            }
+            if (problem.empty()) {
+                generation_config.sampling_mode = decoding == "sampling"
+                    ? LanguageModelSamplingMode::Multinomial
+                    : LanguageModelSamplingMode::Greedy;
+                const auto config_problems = ValidateLanguageModelGenerationConfig(generation_config);
+                for (const auto& message : config_problems) problem += (problem.empty() ? "" : "; ") + message;
+            }
+            if (!problem.empty()) {
+                json error = {
+                    {"error", {
+                        {"message", problem},
+                        {"type", "invalid_request_error"},
+                        {"code", "invalid_parameter"}
+                    }}
+                };
+                res.status = 400;
+                res.set_content(error.dump(), "application/json");
+                return;
+            }
+        }
+        if (!stop_texts.empty()) {
+            // Checked on the new tokens after each step: the decoded text
+            // holds a stop text. The reply keeps the text up to and including
+            // it; the client trims.
+            const auto* tokenizer = text_tokenizer_.get();
+            generation_config.stop_check = [tokenizer, stop_texts](const std::vector<int64_t>& new_tokens) {
+                const std::string text = DecodeGeneratedTokenIds(*tokenizer, new_tokens);
+                for (const auto& stop : stop_texts)
+                    if (text.find(stop) != std::string::npos) return true;
+                return false;
+            };
+        }
+
+        const LanguageModelGenerationResult generation =
+            GenerateTokenIdsWithReport(*model_, prompt_ids, generation_config, seed);
+        const std::vector<int64_t>& generated_ids = generation.token_ids;
+        const std::vector<int64_t>& new_token_ids = generation.new_token_ids;
 
         request_count_++;
 
@@ -1414,11 +1484,14 @@ void LocalInferenceServer::HandleGenerate(const httplib::Request& req, httplib::
 
         json response = {
             {"text", DecodeGeneratedTokenIds(*text_tokenizer_, generated_ids)},
+            {"new_text", DecodeGeneratedTokenIds(*text_tokenizer_, new_token_ids)},
             {"prompt_token_ids", prompt_ids},
             {"generated_token_ids", generated_ids},
             {"new_token_ids", new_token_ids},
             {"eos_token_id", eos_token_id},
             {"max_new_tokens", max_new_tokens},
+            {"decoding", decoding},
+            {"stop_reason", LanguageModelGenerationStopReasonName(generation.stop_reason)},
             {"latency_ms", latency_ms}
         };
 

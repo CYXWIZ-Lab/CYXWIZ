@@ -370,6 +370,41 @@ void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
           "a warm start naming the run folder takes its best checkpoint's statistics " +
               folder_warm.metrics.terminal_reason);
 
+    // Publish a valid newer best after fitting, then change the original
+    // archive without changing its size. Resolving the folder a second time
+    // would silently switch weights. Trusting the old hash would miss the edit.
+    if (best_checkpoint) {
+        struct SwitchingBatcher final : cyxwiz::AudioDatasetBatcher {
+            using AudioDatasetBatcher::AudioDatasetBatcher;
+            fs::path original;
+            std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given,
+                                                              bool may_fit, const std::function<bool()>& stopped) override {
+                auto steps = AudioDatasetBatcher::PrepareFittedSteps(given, may_fit, stopped);
+                fs::copy(original, original.parent_path() / "best-9999", fs::copy_options::recursive);
+                std::fstream weights(original / "model/parameters.bin", std::ios::binary | std::ios::in | std::ios::out);
+                const int first = weights.get();
+                weights.seekp(0);
+                weights.put(static_cast<char>(first ^ 1));
+                return steps;
+            }
+        };
+        cyxwiz::test::PinTrainingDevice();
+        auto switching_batcher = std::make_shared<SwitchingBatcher>(entry, MelSettings(), 4, kSplit, true, 5);
+        switching_batcher->original = *best_checkpoint;
+        auto transform = cyxwiz::test::ClassIndexTargets();
+        transform.normalize = true;
+        transform.statistics = "per_bin";
+        switching_batcher->SetRoleTransform(transform);
+        cyxwiz::RoleBatchers roles;
+        roles.train = switching_batcher;
+        cyxwiz::TrainingExecutor run(folder_warm_config, cyxwiz::RunBatchers::Roles(std::move(roles)));
+        run.Train(1, 4);
+        const auto metrics = run.GetMetrics();
+        Check(metrics.terminal_status == "failed" && Has(metrics.terminal_reason, "warm_start_failed: ") &&
+                  Has(metrics.terminal_reason, "SHA-256 mismatch") && Has(metrics.terminal_reason, "parameters.bin"),
+              "warm start checks the original weights even after a newer best appears: " + metrics.terminal_reason);
+    }
+
     const auto other = Train(entry, Config("per_clip"), root, [&](cyxwiz::TrainingExecutor& run) {
         run.SetResumeFrom(*checkpoint);
         run.EnableResumeCheckpoints(cyxwiz::RunIdentity{}, 100);

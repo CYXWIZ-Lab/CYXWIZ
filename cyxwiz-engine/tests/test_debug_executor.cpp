@@ -1907,6 +1907,31 @@ void TestWeightedLossConfigParams() {
                "JaccardLoss should preserve reduction");
     ExpectNear(jaccard_loss->GetSmooth(), 0.5f, 1e-6f,
                "JaccardLoss should preserve smooth");
+
+    // The Preference Loss: the token cross-entropy loss object for its
+    // per-token terms, one mean, beta and ignore_index resolved.
+    auto preference_cfg = MakeTabularConfig();
+    preference_cfg.loss_type = gui::NodeType::PreferencePairLoss;
+    preference_cfg.loss_params["beta"] = "0.25";
+    preference_cfg.loss_params["ignore_index"] = "-7";
+    const ResolvedLossConfiguration preference_resolved =
+        ResolveLossConfiguration(preference_cfg);
+    ExpectTrue(preference_resolved.reduction == Reduction::Mean,
+               "PreferencePairLoss should resolve a mean");
+    ExpectTrue(preference_resolved.beta.has_value(),
+               "PreferencePairLoss should resolve beta");
+    ExpectNear(*preference_resolved.beta, 0.25f, 1e-6f,
+               "PreferencePairLoss should preserve beta");
+    ExpectTrue(preference_resolved.ignore_index_applicable &&
+                   preference_resolved.ignore_index == -7,
+               "PreferencePairLoss should preserve ignore_index");
+    auto preference_built = BuildSequentialFromConfig(preference_cfg);
+    ExpectTrue(preference_built.ok(), "PreferencePairLoss config should build");
+    auto* preference_loss = dynamic_cast<CrossEntropyLoss*>(preference_built.loss.get());
+    ExpectTrue(preference_loss != nullptr,
+               "PreferencePairLoss config should construct the token CrossEntropyLoss");
+    ExpectTrue(preference_loss && preference_loss->GetReduction() == Reduction::Mean,
+               "PreferencePairLoss's cross-entropy should take the mean");
 }
 
 void TestCrossEntropyTokenShapeIgnoreIndex() {

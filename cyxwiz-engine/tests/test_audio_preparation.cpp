@@ -278,7 +278,13 @@ void TestLoadedCheckpoint(const fs::path& checkpoint, const fs::path& older) {
     };
     const auto same = load({}, checkpoint);
     Check(same.success, "with the graph it trained on " + same.error_message);
+    const auto snapshot = manager.GetActiveModelSnapshot();
     const auto info = manager.GetActiveModelInfo();
+    Check(snapshot.model && snapshot.model == manager.GetActiveModel() &&
+              snapshot.info == manager.GetActiveModelSnapshot().info &&
+              snapshot.info->checkpoint_path == info.checkpoint_path &&
+              snapshot.metrics->checkpoint_used == info.checkpoint_path && !snapshot.optimizer,
+          "readers share the active checkpoint and its metadata");
     const auto recorded = info.evaluation_config ? cyxwiz::RunAudioPreparation(*info.evaluation_config) : std::nullopt;
     Check(recorded && recorded->clip_samples == 2000 && recorded->spec.sample_rate == kRate,
           "the model in use keeps the checkpoint's record");
@@ -289,6 +295,24 @@ void TestLoadedCheckpoint(const fs::path& checkpoint, const fs::path& older) {
     Check(!unrecorded.success && Has(unrecorded.error_message, "does not record how recordings became its features") &&
               Has(unrecorded.error_message, "train again"),
           "without the record it is refused: " + unrecorded.error_message);
+    Check(manager.GetActiveModelSnapshot().info == snapshot.info, "failed loads leave the published metadata intact");
+    if (snapshot.info->evaluation_config) {
+        const auto original = snapshot.info->evaluation_config->decision;
+        auto edited = original;
+        edited.has_threshold = !original.has_threshold;
+        Check(manager.SetActiveModelDecision(edited).empty(), "update the checkpoint decision");
+        const auto changed = manager.GetActiveModelSnapshot();
+        Check(changed.model == snapshot.model && changed.info != snapshot.info &&
+                  changed.info->evaluation_config->decision.has_threshold == edited.has_threshold &&
+                  snapshot.info->evaluation_config->decision.has_threshold == original.has_threshold,
+              "changing a decision leaves earlier readers intact");
+        Check(manager.SetActiveModelDecision(original).empty(), "restore the original decision");
+    }
+    manager.ClearTrainedModel();
+    const auto cleared = manager.GetActiveModelSnapshot();
+    Check(!cleared.model && !cleared.info->evaluation_config && snapshot.model && snapshot.info->evaluation_config &&
+              cleared.metrics->checkpoint_used.empty() && snapshot.metrics->checkpoint_used == info.checkpoint_path,
+          "clearing the live model preserves the reader's snapshot");
 }
 
 void TestWarmStart(const Entry& entry, const fs::path& work, const fs::path& checkpoint, const fs::path& older) {

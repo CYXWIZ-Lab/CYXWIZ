@@ -5,8 +5,11 @@
 #include "../../core/engine_config.h"
 #include "../ui_buttons.h"
 #include "../../core/file_dialogs.h"
+#include "../../core/project_manager.h"
 #include "../ui_tokens.h"
 #include <imgui.h>
+#include <imgui_stdlib.h>
+#include <cctype>
 #include <spdlog/spdlog.h>
 #include <filesystem>
 #include <cstring>
@@ -38,10 +41,7 @@ DeploymentDialog::~DeploymentDialog() {
         central_server_client_->Disconnect();
     }
 
-    // Wait for any async operations
-    if (operation_thread_ && operation_thread_->joinable()) {
-        operation_thread_->join();
-    }
+    if (deployment_.valid()) deployment_.wait();
 }
 
 void DeploymentDialog::Open() {
@@ -50,9 +50,16 @@ void DeploymentDialog::Open() {
     status_message_.clear();
 
     // Refresh server node deployments if connected
-    if (deployment_client_ && deployment_client_->IsConnected()) {
+    if (!deployment_.valid() && deployment_client_ && deployment_client_->IsConnected()) {
         deployment_client_->ListDeployments(server_deployments_);
     }
+}
+
+void DeploymentDialog::OpenEmbedded(const std::string& model_path) {
+    mode_ = DeploymentMode::Embedded;
+    if (!model_path.empty()) SetModelPath(model_path);
+    selection_.Suggest(ProjectManager::Instance().GetProjectRoot(), true);
+    Open();
 }
 
 void DeploymentDialog::Close() {
@@ -60,8 +67,7 @@ void DeploymentDialog::Close() {
 }
 
 void DeploymentDialog::SetModelPath(const std::string& path) {
-    strncpy(model_path_, path.c_str(), sizeof(model_path_) - 1);
-    model_path_[sizeof(model_path_) - 1] = '\0';
+    selection_.Select(path);
 }
 
 bool DeploymentDialog::HasActiveDeployment() const {
@@ -75,6 +81,19 @@ bool DeploymentDialog::HasActiveDeployment() const {
 }
 
 void DeploymentDialog::Render() {
+    if (deployment_.valid() && deployment_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            const auto result = deployment_.get();
+            if (result.success) {
+                active_server_deployment_id_ = result.deployment_id;
+                status_message_ = "Deployed: " + result.endpoint_url;
+            } else {
+                error_message_ = "Deployment failed: " + result.error_message;
+            }
+        } catch (const std::exception& error) {
+            error_message_ = std::string("Deployment failed: ") + error.what();
+        }
+    }
     if (!is_open_) return;
 
     // Taller window when GGUF options are shown
@@ -158,7 +177,8 @@ void DeploymentDialog::RenderModelSection() {
     ImGui::Spacing();
 
     ImGui::SetNextItemWidth(300);
-    ImGui::InputText("##ModelPath", model_path_, sizeof(model_path_));
+    if (mode_ == DeploymentMode::Embedded) selection_.Suggest(ProjectManager::Instance().GetProjectRoot());
+    if (ImGui::InputText("##ModelPath", &selection_.path)) selection_.Edited();
 
     ImGui::SameLine();
     if (ImGui::Button(ICON_FA_FILE " File")) {
@@ -182,40 +202,25 @@ void DeploymentDialog::RenderModelSection() {
         ImGui::SetTooltip("Select a legacy .cyxmodel directory package\n(or convert from the native single-file package)");
     }
 
-    // Show model info if valid path
-    if (strlen(model_path_) > 0 && fs::exists(model_path_)) {
-        // Detect model format from extension
-        std::string ext = fs::path(model_path_).extension().string();
-        std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-        is_gguf_model_ = (ext == ".gguf");
-
-        if (fs::is_directory(model_path_)) {
-            ImGui::TextColored(t.success, "%s Directory format", ICON_FA_CHECK);
-            // Count files in directory
-            size_t file_count = 0;
-            for (const auto& entry : fs::directory_iterator(model_path_)) {
-                if (entry.is_regular_file()) file_count++;
-            }
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%zu files)", file_count);
-        } else if (is_gguf_model_) {
-            ImGui::TextColored(t.info, "%s GGUF/LLM Model", ICON_FA_BRAIN);
-            auto file_size = fs::file_size(model_path_);
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%.2f GB)", file_size / (1024.0 * 1024.0 * 1024.0));
-        } else {
-            ImGui::TextColored(t.success, "%s Binary format", ICON_FA_CHECK);
-            auto file_size = fs::file_size(model_path_);
-            ImGui::SameLine();
-            ImGui::TextDisabled("(%.2f MB)", file_size / (1024.0 * 1024.0));
-        }
-    } else if (strlen(model_path_) > 0) {
-        ImGui::TextColored(t.error, "%s Path not found", ICON_FA_TRIANGLE_EXCLAMATION);
-        is_gguf_model_ = false;
-    } else {
-        is_gguf_model_ = false;
+    const auto& details = selection_.Inspect();
+    is_gguf_model_ = false;
+    if (details.valid && details.folder) {
+        ImGui::TextColored(t.success, "%s Directory format", ICON_FA_CHECK);
+        ImGui::SameLine();
+        ImGui::TextDisabled("(%zu files)", details.files);
+    } else if (details.valid) {
+        auto ext = PathText(PathFromText(selection_.path).extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+        is_gguf_model_ = ext == ".gguf";
+        ImGui::TextColored(is_gguf_model_ ? t.info : t.success, "%s",
+                           is_gguf_model_ ? ICON_FA_BRAIN " GGUF/LLM Model" : ICON_FA_CHECK " Binary format");
+        ImGui::SameLine();
+        const double mb = details.bytes / (1024.0 * 1024.0);
+        if (is_gguf_model_) ImGui::TextDisabled("(%.2f GB)", mb / 1024.0);
+        else ImGui::TextDisabled("(%.2f MB)", mb);
+    } else if (!selection_.path.empty()) {
+        ImGui::TextColored(t.error, "%s Path not found or unreadable", ICON_FA_TRIANGLE_EXCLAMATION);
     }
-
     ImGui::Spacing();
 }
 
@@ -302,6 +307,7 @@ void DeploymentDialog::RenderServerNodeConfig() {
 
         bool node_connected = deployment_client_ && deployment_client_->IsConnected();
 
+        ImGui::BeginDisabled(deployment_.valid());
         if (node_connected) {
             if (ImGui::Button(ICON_FA_LINK_SLASH " Disconnect##Node")) {
                 DisconnectFromServerNode();
@@ -311,6 +317,8 @@ void DeploymentDialog::RenderServerNodeConfig() {
                 ConnectToServerNode();
             }
         }
+
+        ImGui::EndDisabled();
 
         // Node connection status
         if (node_connected) {
@@ -449,11 +457,11 @@ void DeploymentDialog::RenderGGUFConfig() {
 }
 
 void DeploymentDialog::RenderDeployButton() {
-    bool is_deploying = is_deploying_.load();
+    const bool is_deploying = deployment_.valid();
 
     // Determine if we can deploy
     bool can_deploy = false;
-    bool model_valid = strlen(model_path_) > 0 && fs::exists(model_path_);
+    const bool model_valid = selection_.Inspect().valid;
 
     if (mode_ == DeploymentMode::Embedded) {
         bool server_running = embedded_server_ && embedded_server_->IsRunning();
@@ -522,7 +530,7 @@ void DeploymentDialog::RenderActiveDeployments() {
     }
 
     // Server Node deployments
-    if (mode_ == DeploymentMode::ServerNode && deployment_client_ && deployment_client_->IsConnected()) {
+    if (mode_ == DeploymentMode::ServerNode && !deployment_.valid() && deployment_client_ && deployment_client_->IsConnected()) {
         // Throttled refresh - only poll every refresh_interval_seconds_
         auto now = std::chrono::steady_clock::now();
         float elapsed = std::chrono::duration<float>(now - last_refresh_time_).count();
@@ -631,15 +639,16 @@ void DeploymentDialog::StartEmbeddedDeployment() {
     error_message_.clear();
     status_message_.clear();
 
-    if (!fs::exists(model_path_)) {
+    std::error_code ec;
+    if (!fs::exists(PathFromText(selection_.path), ec)) {
         error_message_ = "Model file not found";
         return;
     }
 
-    spdlog::info("Starting embedded deployment: {} on port {}", model_path_, embedded_port_);
+    spdlog::info("Starting embedded deployment: {} on port {}", selection_.path, embedded_port_);
 
     // Load model
-    if (!embedded_server_->LoadModel(model_path_)) {
+    if (!embedded_server_->LoadModel(selection_.path)) {
         error_message_ = "Failed to load model: " + embedded_server_->GetLastError();
         spdlog::error("{}", error_message_);
         return;
@@ -674,33 +683,19 @@ void DeploymentDialog::StartServerNodeDeployment() {
         return;
     }
 
-    is_deploying_ = true;
-
-    // Run deployment in background
-    if (operation_thread_ && operation_thread_->joinable()) {
-        operation_thread_->join();
+    network::DeploymentConfig config;
+    config.model_path = selection_.path;
+    config.port = server_port_;
+    config.gpu_layers = n_gpu_layers_;
+    config.context_size = context_size_;
+    config.enable_terminal = enable_terminal_;
+    try {
+        deployment_ = std::async(std::launch::async, [client = deployment_client_.get(), config = std::move(config)] {
+            return client->Deploy(config);
+        });
+    } catch (const std::exception& error) {
+        error_message_ = std::string("Deployment failed: ") + error.what();
     }
-
-    operation_thread_ = std::make_unique<std::thread>([this]() {
-        network::DeploymentConfig config;
-        config.model_path = model_path_;
-        config.port = server_port_;
-        config.gpu_layers = n_gpu_layers_;
-        config.context_size = context_size_;
-        config.enable_terminal = enable_terminal_;
-
-        auto result = deployment_client_->Deploy(config);
-
-        std::lock_guard<std::mutex> lock(state_mutex_);
-        is_deploying_ = false;
-
-        if (result.success) {
-            active_server_deployment_id_ = result.deployment_id;
-            status_message_ = "Deployed: " + result.endpoint_url;
-        } else {
-            error_message_ = "Deployment failed: " + result.error_message;
-        }
-    });
 }
 
 void DeploymentDialog::StopServerNodeDeployment(const std::string& deployment_id) {

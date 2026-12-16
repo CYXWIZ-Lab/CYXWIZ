@@ -421,6 +421,9 @@ private:
     float test_loss_ = 0.0f;
     float test_accuracy_ = 0.0f;
     float test_mae_ = 0.0f;
+    bool test_preference_ = false;  // the held-out test's margin and reward accuracy apply
+    float test_margin_ = 0.0f;
+    float test_reward_accuracy_ = 0.0f;
     bool run_details_open_ = false;
     std::vector<float> epoch_times_;  // For averaging
     bool last_render_visible_ = false;

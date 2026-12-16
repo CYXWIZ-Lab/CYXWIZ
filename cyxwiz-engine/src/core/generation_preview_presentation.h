@@ -129,4 +129,46 @@ std::vector<std::string> GenerationPreviewLogLines(const GenerationPreviewReport
 // "..." when cut.
 std::string GenerationPreviewExcerpt(const std::string& text, size_t max_chars);
 
+// ---- Words a reader can act on (the Generations view, 2026-12-16) -----------
+
+// One sentence on how the pass was made: "After epoch 1 of 3, with the
+// weights at that moment, the model wrote up to 64 new tokens for each of 3
+// prompts, 3 times each, sampling at temperature 0.8 from the 40 most likely
+// tokens (seed 7). It stopped at the end token or at "END"."
+std::string GenerationPreviewHowSentence(const GenerationPreviewReport& report);
+// Whether and how a sample can be reproduced on the served model.
+std::string GenerationPreviewReproduceNote(const GenerationPreviewReport& report);
+
+// "[end]", "[stopped at "END"]", "[cut at 64 tokens]", "[cancelled]", "[failed]".
+std::string GenerationPreviewEndMark(const GenerationPreviewSample& sample, int max_new_tokens);
+
+// How many times `phrase` occurs in `text`, letter case ignored.
+int CountPhrase(const std::string& text, const std::string& phrase);
+
+// A sample's verdict in words: how it stopped, whether it repeats and how
+// often, whether it passed its check and why, and one muted reading of what
+// that means for the run.
+struct GenerationPreviewVerdictLine {
+    enum class Tone { Good, Caution, Bad, Muted } tone = Tone::Muted;
+    std::string text;
+};
+std::vector<GenerationPreviewVerdictLine> GenerationPreviewVerdict(const GenerationPreviewSample& sample,
+                                                                   const GenerationPreviewReport& report);
+
+// The four tiles of a pass and what each number means for this run; the notes
+// compare with the pass before and with the base model (the first report when
+// it is the baseline).
+struct GenerationPreviewTile {
+    std::string label;  // "Stopped by themselves"
+    std::string value;  // "9"
+    std::string unit;   // "of 9"
+    std::string note;   // "Every sample ended before the budget. The base model: 0 of 9."
+};
+std::vector<GenerationPreviewTile> GenerationPreviewTiles(const std::vector<GenerationPreviewReport>& reports,
+                                                          size_t index);
+
+// The pass as Markdown: the sentence, the tiles, each prompt with its samples
+// verbatim and their verdicts.
+std::string GenerationPreviewMarkdown(const std::vector<GenerationPreviewReport>& reports, size_t index);
+
 }  // namespace cyxwiz

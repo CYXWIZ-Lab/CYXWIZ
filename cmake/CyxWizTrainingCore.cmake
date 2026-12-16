@@ -100,6 +100,7 @@ endif()
 add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/training_executor.cpp
     ${_cyxwiz_engine_src}/core/training_pass.cpp
+    ${_cyxwiz_engine_src}/core/preference_step.cpp
     ${_cyxwiz_engine_src}/core/metric_accumulator.cpp
     ${_cyxwiz_engine_src}/core/run_execution_device.cpp
     ${_cyxwiz_engine_src}/core/optimizer_step.cpp
@@ -171,6 +172,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/compute_path_evidence.cpp
     ${_cyxwiz_engine_src}/core/route_qualification_snapshot.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_store.cpp
+    ${_cyxwiz_engine_src}/core/runtime_log_run_context.cpp
     ${_cyxwiz_engine_src}/core/runtime_log_category.cpp
     ${_cyxwiz_engine_src}/core/graph_compiler.cpp
     ${_cyxwiz_engine_src}/core/image_cv_steps.cpp

@@ -424,6 +424,15 @@ DebugResult DebugExecutor::Run() {
             return result;
         }
 
+        // Preference Loss (DPO): the step has no reference model or pairs,
+        // so its loss is not the graph's; it says so.
+        if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+            result.issues.push_back({IssueLevel::Info, -1, "",
+                                     "The debug step scores the chosen window with cross-entropy; the preference "
+                                     "loss needs a full run",
+                                     ""});
+        }
+
         // ---- Stage: Backward ----------------------------------------------
         result.reached = DebugStage::Backward;
         auto bstart = std::chrono::steady_clock::now();

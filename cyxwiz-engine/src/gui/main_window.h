@@ -71,7 +71,6 @@ class FeatureImportancePanel;
 class HyperparamSearchPanel;
 class NASPanel;
 struct TrialSetup;
-class ServingPanel;
 // Model Evaluation panels (Phase 6B)
 // Linear Algebra panels (Phase 7)
 class LinearAlgebraPanel;
@@ -499,7 +498,6 @@ private:
     std::unique_ptr<cyxwiz::FeatureImportancePanel> feature_importance_panel_;
     std::unique_ptr<cyxwiz::HyperparamSearchPanel> hyperparam_search_panel_;
     std::unique_ptr<cyxwiz::NASPanel> nas_panel_;
-    std::unique_ptr<cyxwiz::ServingPanel> serving_panel_;
 
     // Clustering panels (Phase 6A)
 

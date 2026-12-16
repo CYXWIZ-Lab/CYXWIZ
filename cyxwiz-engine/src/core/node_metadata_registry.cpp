@@ -705,6 +705,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "multiclass_classification",
         "Use for class labels when the model outputs log probabilities.");
     apply_task_type_guidance(
+        NodeType::PreferencePairLoss,
+        "language_model",
+        "Use for chosen and rejected answer pairs on a language model.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -4169,6 +4173,19 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::PreferencePairLoss, NodeCategory::Training, "Preference Loss (DPO)", ICON_FA_CHART_PIE,
+        {"preference", "dpo", "rlhf", "pairs", "chosen", "rejected",
+         "language model", "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Preference tuning (DPO) for language models: trains on token-window pairs from the Tokenizer's Rejected column, scoring the chosen answer against the rejected one, each relative to a frozen reference model.", "", "",
+        {{"Logits", PinType::Tensor, true, "Token scores [N,T,C] of the chosen window; the rejected window is read from the same batch"},
+         {"Labels", PinType::Labels, true, "Next-token targets [N,T] of the chosen window; the batch carries the rejected half"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
+         {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
         {"adam", "optimizer", "optimization", "training"}, 0, false,
         "Adaptive moment estimation optimizer", "", "",
@@ -4599,6 +4616,9 @@ void NodeMetadataRegistry::InitializeTextNodes() {
          {"target_text_col", "string", "",
           "Supervised fine-tuning (causal_windows output only). Each row becomes one training window: the Text column (the prompt), then this column (the answer) plus EOS. The loss counts only the answer's tokens, so the model learns to answer the prompt instead of learning to repeat it. Needs an existing vocabulary file; a row longer than one window stops the run with its document id. Empty = ordinary windows where every token is a target.",
           {}, "", "Response column"},
+         {"rejected_text_col", "string", "",
+          "Preference tuning (with the Response column). Each row becomes one pair: the prompt with the Response column as the chosen answer, and the prompt with this column as the rejected answer, kept together in one row. A preference loss then scores the two against each other. Empty = ordinary supervised windows.",
+          {}, "", "Rejected column"},
          {"token_ids_col", "string", "token_ids", "Token ID list column (decode)", {}, "String column containing IDs separated by spaces or commas; decode mode falls back to tok_0..tok_n when absent."},
          {"label_col", "string", "", "Label column", {}, ""},
          {"max_length", "int", "256", "Max sequence length", {}, ""},

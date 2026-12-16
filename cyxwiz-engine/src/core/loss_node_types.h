@@ -24,6 +24,7 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         case gui::NodeType::TripletLoss:
         case gui::NodeType::ContrastiveLoss:
         case gui::NodeType::CosineEmbeddingLoss:
+        case gui::NodeType::PreferencePairLoss:
             return true;
         default:
             return false;

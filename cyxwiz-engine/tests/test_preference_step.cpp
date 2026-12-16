@@ -1,0 +1,358 @@
+// The preference-tuning step (DPO): the pair step the training executor runs,
+// on a tiny Embedding -> TimeDistributed language model. With the policy equal
+// to the reference the loss is log 2 and every margin 0; training on one batch
+// raises the margin and lowers the loss; the summed gradient of both halves
+// agrees with a finite difference of the loss; and the run's refusals. Also
+// the epoch's margin and reward accuracy summed over batches, the reference
+// Run Test builds, and the metrics a resume checkpoint keeps.
+#include "core/preference_step.h"
+#include "core/model_builder.h"
+#include "core/optimizer_step.h"
+#include "core/training_checkpoint.h"
+
+#include <cyxwiz/optimizers/sgd.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace cyxwiz;
+namespace fs = std::filesystem;
+
+namespace {
+
+int failures = 0;
+int checks = 0;
+
+void Require(bool ok, const std::string& what) {
+    ++checks;
+    if (!ok) {
+        std::cerr << "FAIL: " << what << "\n";
+        ++failures;
+    }
+}
+
+constexpr size_t kVocabulary = 6;
+constexpr size_t kTokens = 4;
+constexpr float kBeta = 0.5f;
+
+TrainingConfiguration LanguageModelConfig() {
+    TrainingConfiguration cfg;
+    cfg.sequence_batch.enabled = true;
+    cfg.sequence_batch.create_causal_lm_targets = true;
+    cfg.input_size = kTokens;
+    cfg.output_size = kVocabulary;
+    cfg.loss_type = gui::NodeType::PreferencePairLoss;
+    cfg.optimizer_type = gui::NodeType::SGD;
+    cfg.learning_rate = 0.02f;
+    CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    embedding.parameters["num_embeddings"] = std::to_string(kVocabulary);
+    embedding.parameters["embedding_dim"] = "5";
+    CompiledLayer head;
+    head.type = gui::NodeType::TimeDistributed;
+    head.units = static_cast<int>(kVocabulary);
+    head.parameters["units"] = std::to_string(kVocabulary);
+    cfg.layers = {embedding, head};
+    return cfg;
+}
+
+Tensor Ids(const std::vector<int64_t>& values) {
+    return Tensor({values.size() / kTokens, kTokens}, values.data(), DataType::Int64);
+}
+
+// Two pairs; prompt positions and padding are -100 in the targets.
+Batch PairBatch() {
+    Batch batch;
+    batch.size = 2;
+    batch.data = Ids({1, 2, 3, 0, 4, 5, 0, 0});
+    batch.labels = Ids({-100, 3, 0, -100, 5, -100, -100, -100});
+    batch.paired_data = Ids({1, 2, 4, 0, 4, 1, 2, 0});
+    batch.paired_labels = Ids({-100, 4, 0, -100, 1, 2, -100, -100});
+    return batch;
+}
+
+std::unique_ptr<IExecutableModel> BuildPolicy(const TrainingConfiguration& cfg) {
+    BuiltExecutableModel built = BuildExecutableFromConfig(cfg);
+    if (!built.ok()) throw std::runtime_error("model build: " + built.error_message);
+    return std::move(built.model);
+}
+
+float LossOf(IExecutableModel& policy, IExecutableModel& reference, const Batch& batch) {
+    return RunPreferenceBatch(policy, reference, batch, kBeta, -100, false).loss.ReadData<float>()[0];
+}
+
+std::vector<float> HostValues(const Tensor& tensor) {
+    const float* values = tensor.ReadData<float>();
+    return std::vector<float>(values, values + tensor.NumElements());
+}
+
+void SetEntry(IExecutableModel& model, const std::string& name, size_t index, float value) {
+    auto params = model.GetParameters();
+    std::vector<float> values = HostValues(params.at(name));
+    values[index] = value;
+    params[name] = Tensor(params.at(name).Shape(), values.data(), DataType::Float32);
+    model.SetParameters(params);
+}
+
+}  // namespace
+
+int main() {
+    try {
+        const TrainingConfiguration cfg = LanguageModelConfig();
+        const Batch batch = PairBatch();
+        auto policy = BuildPolicy(cfg);
+        std::string error;
+        auto reference = BuildPreferenceReference(cfg, *policy, true, "", error);
+        Require(reference != nullptr, "the reference is a copy of the start weights: " + error);
+        if (!reference) throw std::runtime_error("no reference");
+        const auto start_reference = DeepCopyTensors(reference->GetParameters());
+
+        // (1) Policy == reference: every margin is 0 and the loss is log 2.
+        policy->SetTraining(true);
+        {
+            PreferenceStepResult first = RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, true);
+            Require(first.pairs == 2, "two pairs");
+            const float loss = first.loss.ReadData<float>()[0];
+            Require(std::fabs(loss - std::log(2.0f)) < 1e-5f, "the first loss is log 2 (got " + std::to_string(loss) + ")");
+            for (float m : HostValues(first.margins)) Require(std::fabs(m) < 1e-5f, "a margin of 0 at the start");
+            Require(first.chosen_logits.Shape() == std::vector<size_t>({2, kTokens, kVocabulary}),
+                    "the chosen window's logits for the token metrics");
+            Require(!first.gradients.empty(), "the training step returns gradients");
+        }
+
+        // (2) Steps on the batch through the run's optimizer step: the margin
+        // rises, the loss falls below log 2 and the reference stays as it was.
+        BuiltExecutableModel built = BuildExecutableFromConfig(cfg);
+        std::unique_ptr<Optimizer> optimizer = std::move(built.optimizer);
+        if (!optimizer) throw std::runtime_error("no optimizer");
+        OptimizerStepSettings settings;
+        float previous_margin = 0.0f;
+        bool rising = true;
+        float last_loss = 0.0f;
+        PreferenceMarginSummary summary;
+        for (int step = 0; step < 30; ++step) {
+            PreferenceStepResult result = RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, true);
+            last_loss = result.loss.ReadData<float>()[0];
+            summary = SummarizePreferenceMargins(result.margins);
+            if (step > 0 && summary.mean_margin < previous_margin - 1e-6f) rising = false;
+            previous_margin = summary.mean_margin;
+            ApplyOptimizerStep(*policy, *optimizer, result.gradients, settings);
+        }
+        const float trained_loss = LossOf(*policy, *reference, batch);
+        Require(rising, "the mean margin rises step after step");
+        Require(summary.mean_margin > 0.5f, "the mean margin grew (" + std::to_string(summary.mean_margin) + ")");
+        Require(summary.reward_accuracy == 1.0f, "every pair prefers its chosen answer after training");
+        Require(trained_loss < std::log(2.0f) - 0.1f, "the loss fell below log 2 (" + std::to_string(trained_loss) + ")");
+        Require(trained_loss <= last_loss + 1e-6f, "the last step lowered the loss again");
+        for (const auto& [name, tensor] : reference->GetParameters()) {
+            const std::vector<float> now = HostValues(tensor);
+            const std::vector<float> before = HostValues(start_reference.at(name));
+            Require(now == before, "the reference's " + name + " is never stepped");
+        }
+
+        // (3) The summed gradient against a finite difference of the loss, on
+        // the largest entry of every parameter, away from the start point.
+        {
+            PreferenceStepResult result = RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, true);
+            const auto params = policy->GetParameters();
+            for (const auto& [name, gradient] : result.gradients) {
+                Require(params.count(name) == 1, "the gradient " + name + " names a parameter");
+                if (!params.count(name)) continue;
+                const std::vector<float> g = HostValues(gradient);
+                size_t index = 0;
+                for (size_t i = 1; i < g.size(); ++i)
+                    if (std::fabs(g[i]) > std::fabs(g[index])) index = i;
+                const float value = HostValues(params.at(name))[index];
+                const float eps = 1e-2f;
+                SetEntry(*policy, name, index, value + eps);
+                const float up = LossOf(*policy, *reference, batch);
+                SetEntry(*policy, name, index, value - eps);
+                const float down = LossOf(*policy, *reference, batch);
+                SetEntry(*policy, name, index, value);
+                const float numeric = (up - down) / (2.0f * eps);
+                const bool gradient_matches = std::fabs(numeric - g[index]) <= 2e-3f * (1.0f + std::fabs(g[index])) + 1e-4f;
+                Require(gradient_matches, name + "[" + std::to_string(index) + "]: gradient " + std::to_string(g[index]) +
+                                  " vs finite difference " + std::to_string(numeric));
+                Require(std::fabs(g[index]) > 1e-4f, name + " has a gradient that is not 0");
+            }
+        }
+
+        // (4) An epoch's margins summed over its batches: the mean margin and
+        // reward accuracy of every pair seen, as the host would count them;
+        // a resumed epoch continues from the saved totals.
+        {
+            const std::vector<std::vector<float>> batches = {{0.5f, -1.0f, 2.0f}, {0.0f, 3.0f}, {-0.25f}};
+            PreferenceMarginAccumulator epoch;
+            double sum = 0.0;
+            uint64_t above = 0, pairs = 0;
+            for (const auto& values : batches) {
+                epoch.Add(Tensor({values.size()}, values.data(), DataType::Float32));
+                for (float v : values) {
+                    sum += v;
+                    above += v > 0.0f ? 1 : 0;
+                    ++pairs;
+                }
+            }
+            const PreferenceMarginTotals read = epoch.Read("test::ReadMargins");
+            Require(read.pairs == pairs, "the epoch counts every pair (" + std::to_string(read.pairs) + ")");
+            Require(read.preferred == above, "pairs with a margin above 0 (0 is not) are counted: " +
+                                                 std::to_string(read.preferred));
+            Require(std::fabs(read.MeanMargin() - sum / static_cast<double>(pairs)) < 1e-6,
+                    "the mean margin is over the epoch's pairs (" + std::to_string(read.MeanMargin()) + ")");
+            Require(std::fabs(read.RewardAccuracy() - 3.0 / 6.0) < 1e-9, "reward accuracy 3 of 6");
+            Require(PreferenceMarginAccumulator{}.Read("test::Empty").pairs == 0, "an empty pass reads no pairs");
+
+            PreferenceMarginAccumulator resumed;
+            PreferenceMarginTotals saved;
+            saved.margin_sum = 1.5;
+            saved.preferred = 1;
+            saved.pairs = 3;
+            resumed.Restore(saved);
+            const std::vector<float> rest = {0.0f, 3.0f, -0.25f};
+            resumed.Add(Tensor({rest.size()}, rest.data(), DataType::Float32));
+            const PreferenceMarginTotals continued = resumed.Read("test::ReadResumed");
+            Require(continued.pairs == 6 && continued.preferred == 2 &&
+                        std::fabs(continued.margin_sum - 4.25) < 1e-6,
+                    "a resumed epoch adds to its saved totals");
+
+            // The pair step's margins feed it as the training loop does
+            PreferenceMarginAccumulator steps;
+            PreferenceStepResult result = RunPreferenceBatch(*policy, *reference, batch, kBeta, -100, false);
+            steps.Add(result.margins);
+            const PreferenceMarginSummary host = SummarizePreferenceMargins(result.margins);
+            const PreferenceMarginTotals device = steps.Read("test::ReadStepMargins");
+            Require(std::fabs(device.MeanMargin() - host.mean_margin) < 1e-5 &&
+                        std::fabs(device.RewardAccuracy() - host.reward_accuracy) < 1e-6,
+                    "the summed margins agree with the batch's own summary");
+        }
+
+        // (5) The refusals.
+        {
+            Batch unpaired = PairBatch();
+            unpaired.paired_data = Tensor();
+            unpaired.paired_labels = Tensor();
+            std::string message;
+            try {
+                RunPreferenceBatch(*policy, *reference, unpaired, kBeta, -100, true);
+            } catch (const std::exception& e) {
+                message = e.what();
+            }
+            Require(message == kPreferencePairsMissing, "a batch without pairs is refused: " + message);
+
+            std::string none_error;
+            auto none = BuildPreferenceReference(cfg, *policy, false, "", none_error);
+            Require(!none && none_error.find("needs a reference model") != std::string::npos,
+                    "no reference checkpoint and no start weights is refused: " + none_error);
+
+            TrainingConfiguration missing = cfg;
+            missing.loss_params["reference_checkpoint"] = "  /nonexistent/cyxwiz_preference_reference  ";
+            Require(PreferenceReferenceCheckpoint(missing) == "/nonexistent/cyxwiz_preference_reference",
+                    "the reference checkpoint is read trimmed");
+            std::string missing_error;
+            auto absent = BuildPreferenceReference(missing, *policy, true, "", missing_error);
+            Require(!absent && missing_error.find("could not be loaded") != std::string::npos,
+                    "a reference checkpoint that cannot be opened is refused: " + missing_error);
+
+            Require(PreferenceRunRefusal(cfg, true).empty(), "a causal token-window run can tune preferences");
+            Require(!PreferenceRunRefusal(cfg, false).empty(), "a run without token windows is refused");
+            TrainingConfiguration tagging = cfg;
+            tagging.sequence_batch.create_causal_lm_targets = false;
+            Require(!PreferenceRunRefusal(tagging, true).empty(), "a token tagging run is refused");
+
+            // Run Test has no start weights of its own: a copy of the tested
+            // model would make every margin 0, so it needs a checkpoint.
+            std::string test_error;
+            auto test_none = BuildPreferenceTestReference(cfg, *policy, "", test_error);
+            Require(!test_none && test_error.find("needs a reference model") != std::string::npos,
+                    "Run Test without a Reference checkpoint or Initialize from checkpoint is refused: " + test_error);
+        }
+
+        // A reference loaded from a checkpoint folder: the saved policy.
+        {
+            const fs::path folder = fs::temp_directory_path() / "cyxwiz_preference_reference_test";
+            fs::remove_all(folder);
+            TrainingCheckpointState state;
+            state.identity.run_id = "preference-reference";
+            // The metrics history a reopened run shows
+            state.runtime.completed_epoch = 2;
+            state.runtime.plan.validation_freq = 1;
+            state.runtime.loss_history = {0.69f, 0.6f};
+            state.runtime.val_loss_history = {0.68f, 0.62f};
+            state.runtime.margin_history = {0.25f, -0.5f};
+            state.runtime.reward_accuracy_history = {0.5f, 0.75f};
+            state.runtime.val_margin_history = {0.125f, 1.5f};
+            state.runtime.val_reward_accuracy_history = {0.25f, 1.0f};
+            std::string save_error;
+            Require(SaveTrainingCheckpoint(folder, CheckpointKind::Best, *policy, *optimizer, state, save_error),
+                    "save the policy as a checkpoint: " + save_error);
+            TrainingConfiguration from_folder = cfg;
+            from_folder.loss_params["reference_checkpoint"] = folder.string();
+            std::string load_error;
+            auto loaded = BuildPreferenceReference(from_folder, *policy, false, "", load_error);
+            Require(loaded != nullptr, "the reference loads from its checkpoint folder: " + load_error);
+            if (loaded) {
+                PreferenceStepResult same = RunPreferenceBatch(*policy, *loaded, batch, kBeta, -100, false);
+                Require(std::fabs(same.loss.ReadData<float>()[0] - std::log(2.0f)) < 1e-5f,
+                        "against a reference saved from the policy the loss is log 2 again");
+            }
+            std::string open_error;
+            const auto opened = OpenCheckpoint(folder, open_error);
+            Require(opened.has_value(), "the checkpoint opens: " + open_error);
+            if (opened) {
+                const TrainingResumeRuntime& runtime = opened->Runtime();
+                Require(runtime.margin_history == state.runtime.margin_history &&
+                            runtime.reward_accuracy_history == state.runtime.reward_accuracy_history &&
+                            runtime.val_margin_history == state.runtime.val_margin_history &&
+                            runtime.val_reward_accuracy_history == state.runtime.val_reward_accuracy_history,
+                        "the margin and reward accuracy histories come back from runtime.json");
+            }
+
+            // Run Test's reference: the Data Loader's Initialize from checkpoint
+            TrainingConfiguration started = cfg;
+            started.initialize_from_checkpoint = folder.string();
+            std::string start_error;
+            auto start_reference_model = BuildPreferenceTestReference(started, *policy, "", start_error);
+            Require(start_reference_model != nullptr,
+                    "Run Test's reference loads from Initialize from checkpoint: " + start_error);
+            fs::remove_all(folder);
+
+            // A checkpoint taken inside an epoch keeps the epoch's margins so far
+            const fs::path inside = fs::temp_directory_path() / "cyxwiz_preference_in_epoch_test";
+            fs::remove_all(inside);
+            TrainingCheckpointState in_epoch_state = state;
+            TrainingEpochProgress progress;
+            progress.epoch = 3;
+            progress.next_batch = 1;
+            progress.margins.margin_sum = 2.5;
+            progress.margins.preferred = 3;
+            progress.margins.pairs = 4;
+            in_epoch_state.runtime.in_epoch = progress;
+            std::string inside_error;
+            Require(SaveTrainingCheckpoint(inside, CheckpointKind::Resume, *policy, *optimizer, in_epoch_state,
+                                           inside_error),
+                    "save a checkpoint inside an epoch: " + inside_error);
+            const auto reopened = OpenCheckpoint(inside, inside_error);
+            Require(reopened && reopened->Runtime().in_epoch &&
+                        reopened->Runtime().in_epoch->margins.pairs == 4 &&
+                        reopened->Runtime().in_epoch->margins.preferred == 3 &&
+                        reopened->Runtime().in_epoch->margins.margin_sum == 2.5,
+                    "the epoch's margins so far come back: " + inside_error);
+            fs::remove_all(inside);
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << "\n";
+        return EXIT_FAILURE;
+    }
+    if (failures == 0) {
+        std::cout << "Preference step test passed: " << checks << " checks\n";
+        return EXIT_SUCCESS;
+    }
+    std::cerr << failures << " failure(s) of " << checks << " checks\n";
+    return EXIT_FAILURE;
+}

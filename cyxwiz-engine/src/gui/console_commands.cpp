@@ -151,6 +151,15 @@ void Console::FinishPipBlock(uint64_t block, bool success) {
   found->second.running = false;
   found->second.success = success && !found->second.cancelled;
   found->second.task_id = 0;
+  found->second.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - found->second.started).count();
+}
+
+void Console::PutInPrompt(const std::string &text) {
+  std::strncpy(input_buf_, text.c_str(), sizeof(input_buf_) - 1);
+  input_buf_[sizeof(input_buf_) - 1] = '\0';
+  command_input_focus_pending_ = true;
+  command_cursor_to_end_ = 2;
 }
 
 void Console::ExecCommand(const char *command) {
@@ -177,6 +186,9 @@ void Console::ExecCommand(const char *command) {
   current_command_block_ = block;
   const auto result = command_service_->Execute(command);
   command_blocks_[block].success = result.success;
+  if (result.action != cyxwiz::RuntimeConsoleAction::ExecutePip)
+    command_blocks_[block].seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - state.started).count();
   switch (result.action) {
   case cyxwiz::RuntimeConsoleAction::Clear:
     current_command_block_ = 0;
@@ -209,6 +221,11 @@ void Console::ExecCommand(const char *command) {
 void Console::RenderCommandsSession(bool request_focus) {
   RefreshPalette();
   EnsureCommandForms();
+  if (!command_run_pending_.empty()) {
+    const std::string run = std::move(command_run_pending_);
+    command_run_pending_.clear();
+    ExecCommand(run.c_str());
+  }
   RenderCommandsHeader();
   RenderCommandQuickRow();
 
@@ -373,7 +390,7 @@ void Console::RenderCommandLine(const LogEntry &entry, bool in_block) {
   ImGui::PushID(static_cast<int>(entry.sequence));
 
   if (entry.event) {
-    RenderEventRow(entry);
+    RenderEventMessageCell(entry);  // an event row outside a block (rare)
   } else if (const auto summary = cmd::PrettySummary(entry.message)) {
     ImGui::PushFont(nullptr);
     ImGui::TextColored(kMuted, "%s", summary->c_str());
@@ -436,27 +453,145 @@ void Console::RenderCommandLine(const LogEntry &entry, bool in_block) {
     ImGui::Unindent(indent);
 }
 
-// One "show logs" event (TOFIX159 B2): number, time, level and category in
-// fixed columns; the message in its own column, wrapped (or one line); its
-// fields under it; a JSON payload folded behind Show JSON; click the message
-// to open it as selectable text.
-void Console::RenderEventRow(const LogEntry &entry) {
-  const cyxwiz::RuntimeLogEvent &event = *entry.event;
-  const float ch = ImGui::CalcTextSize("0").x;
-  const float x0 = ImGui::GetCursorPosX();
-  const size_t level = std::min<size_t>(static_cast<size_t>(event.level), kLevelNames.size() - 1);
-  ImGui::TextColored(kFaint, "#%llu", static_cast<unsigned long long>(event.sequence));
-  ImGui::SameLine(x0 + ch * 8.0f);
-  ImGui::TextColored(kMuted, "%s", cyxwiz::logs::FormatLocalTime(event.timestamp_utc).c_str());
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-    ImGui::SetTooltip("%s UTC", cyxwiz::logs::FormatLocalTimestamp(event.timestamp_utc).c_str());
-  ImGui::SameLine(x0 + ch * 22.0f);
-  ImGui::TextColored(kLevelColors[level], "%s", kLevelNames[level]);
-  ImGui::SameLine(x0 + ch * 31.0f);
-  ImGui::TextColored(kMuted, "%s", FitOneLine(event.category, ch * 9.0f).c_str());
-  const float message_x = x0 + ch * 42.0f;
-  ImGui::SameLine(message_x);
+namespace {
 
+std::string WithThousands(unsigned long long value) {
+  std::string digits = std::to_string(value);
+  std::string out;
+  for (size_t i = 0; i < digits.size(); ++i) {
+    if (i > 0 && (digits.size() - i) % 3 == 0)
+      out.push_back(',');
+    out.push_back(digits[i]);
+  }
+  return out;
+}
+
+}  // namespace
+
+// A "show logs" result as a table: number, time, level and category, then
+// source, code and run when any row has one, and the message. Only the newest
+// rows show when there are many; a line above says how many are folded.
+void Console::RenderEventTable(uint64_t block, const std::vector<const LogEntry *> &rows,
+                               const std::string &filter) {
+  constexpr size_t kRowsShown = 25;
+  std::vector<const cyxwiz::RuntimeLogEvent *> events;
+  events.reserve(rows.size());
+  for (const auto *row : rows)
+    events.push_back(row->event.get());
+  const auto columns = cmd::ColumnsForEvents(events);
+  const bool expanded = expanded_command_blocks_.count(block) > 0;
+  const size_t first = (!expanded && rows.size() > kRowsShown) ? rows.size() - kRowsShown : 0;
+  const float indent = ImGui::CalcTextSize("> ").x + 8.0f;
+  ImGui::Indent(indent);
+
+  if (first > 0) {
+    ImGui::PushFont(nullptr);
+    ImGui::TextColored(kMuted, "\xE2\x80\xA6 %zu older %s folded", first, first == 1 ? "row" : "rows");
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton("Show all here"))
+      expanded_command_blocks_.insert(block);
+    ImGui::SameLine(0.0f, 12.0f);
+    const std::string open = "Open in Logs shows all " + WithThousands(rows.size());
+    if (ui::LinkButton(open.c_str()))
+      OpenLogsWithFilter(filter);
+    ImGui::PopFont();
+  }
+
+  const int count = 5 + (columns.source ? 1 : 0) + (columns.code ? 1 : 0) + (columns.run ? 1 : 0);
+  const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit |
+                                ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_PadOuterX;
+  ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(10.0f, 3.0f));
+  ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, ImVec4(0, 0, 0, 0));
+  const std::string id = "events" + std::to_string(block);
+  if (ImGui::BeginTable(id.c_str(), count, flags)) {
+    ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Time", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Level", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Category", ImGuiTableColumnFlags_WidthFixed);
+    if (columns.source)
+      ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthFixed);
+    if (columns.code)
+      ImGui::TableSetupColumn("Code", ImGuiTableColumnFlags_WidthFixed);
+    if (columns.run)
+      ImGui::TableSetupColumn("Run", ImGuiTableColumnFlags_WidthFixed);
+    ImGui::TableSetupColumn("Message", ImGuiTableColumnFlags_WidthStretch);
+
+    ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+    ImGui::PushFont(nullptr);
+    for (int c = 0; c < count; ++c) {
+      ImGui::TableSetColumnIndex(c);
+      ImGui::TextColored(kFaint, "%s", ImGui::TableGetColumnName(c));
+    }
+    ImGui::PopFont();
+
+    for (size_t i = first; i < rows.size(); ++i) {
+      const LogEntry &entry = *rows[i];
+      const cyxwiz::RuntimeLogEvent &event = *entry.event;
+      const size_t level =
+          std::min<size_t>(static_cast<size_t>(event.level), kLevelNames.size() - 1);
+      ImGui::PushID(static_cast<int>(entry.sequence));
+      ImGui::TableNextRow();
+      ImGui::TableNextColumn();
+      // The whole row is the click target, as in the Logs tab: it opens the
+      // message under the row (RenderEventMessageCell) and closes it again.
+      const bool row_open = open_event_text_.count(entry.sequence) > 0;
+      if (ImGui::Selectable("##row", row_open,
+                            ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                            ImVec2(0.0f, ImGui::GetTextLineHeight()))) {
+        if (row_open)
+          open_event_text_.erase(entry.sequence);
+        else
+          open_event_text_[entry.sequence] = event.message;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      if (row_open) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(min, ImVec2(min.x + 2.0f, max.y), ImGui::GetColorU32(kAccent));
+      }
+      ImGui::SameLine(0.0f, 0.0f);
+      ImGui::TextColored(kFaint, "%s", WithThousands(event.sequence).c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextColored(kMuted, "%s", cyxwiz::logs::FormatLocalTime(event.timestamp_utc).c_str());
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+        ImGui::SetTooltip("%s UTC", cyxwiz::logs::FormatLocalTimestamp(event.timestamp_utc).c_str());
+      ImGui::TableNextColumn();
+      ImGui::TextColored(kLevelColors[level], "%s", kLevelNames[level]);
+      ImGui::TableNextColumn();
+      ImGui::TextColored(kMuted, "%s", event.category.c_str());
+      if (columns.source) {
+        ImGui::TableNextColumn();
+        if (const std::string source = cyxwiz::logs::ShownSource(event); !source.empty())
+          ImGui::TextColored(kMuted, "%s", source.c_str());
+      }
+      if (columns.code) {
+        ImGui::TableNextColumn();
+        if (!event.primary_error_code.empty())
+          ImGui::TextColored(kAccent, "%s", event.primary_error_code.c_str());
+      }
+      if (columns.run) {
+        ImGui::TableNextColumn();
+        if (!event.run_id.empty())
+          ImGui::TextColored(kMuted, "%s", event.run_id.c_str());
+      }
+      ImGui::TableNextColumn();
+      RenderEventMessageCell(entry);
+      ImGui::PopID();
+    }
+    ImGui::EndTable();
+  }
+  ImGui::PopStyleColor();
+  ImGui::PopStyleVar();
+  ImGui::Unindent(indent);
+}
+
+// The message: wrapped in its column or one line (cut with ...). A click
+// opens it as selectable text with the event's other fields under it; a
+// JSON payload folds behind Show JSON; right-click copies.
+void Console::RenderEventMessageCell(const LogEntry &entry) {
+  const cyxwiz::RuntimeLogEvent &event = *entry.event;
+  const size_t level = std::min<size_t>(static_cast<size_t>(event.level), kLevelNames.size() - 1);
   auto cached = json_cache_.find(entry.sequence);
   if (cached == json_cache_.end())
     cached = json_cache_.emplace(entry.sequence, cmd::FindJsonPayload(event.message)).first;
@@ -471,8 +606,11 @@ void Console::RenderEventRow(const LogEntry &entry) {
     ImGui::TextColored(colour, "%s", FitOneLine(text, ImGui::GetContentRegionAvail().x).c_str());
   }
   const bool open = open_event_text_.count(entry.sequence) > 0;
-  if (ImGui::IsItemHovered())
+  if (ImGui::IsItemHovered()) {
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    if (!open && !commands_wrap_ && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+      ImGui::SetTooltip("%s", text.c_str());
+  }
   if (ImGui::IsItemClicked()) {
     if (open)
       open_event_text_.erase(entry.sequence);
@@ -493,19 +631,7 @@ void Console::RenderEventRow(const LogEntry &entry) {
     ImGui::EndPopup();
   }
 
-  const std::string fields = cmd::EventFieldsLine(event);
-  if (!fields.empty()) {
-    ImGui::SetCursorPosX(message_x);
-    if (commands_wrap_) {
-      ImGui::PushTextWrapPos(0.0f);
-      ImGui::TextColored(kFaint, "%s", fields.c_str());
-      ImGui::PopTextWrapPos();
-    } else {
-      ImGui::TextColored(kFaint, "%s", FitOneLine(fields, ImGui::GetContentRegionAvail().x).c_str());
-    }
-  }
   if (json) {
-    ImGui::SetCursorPosX(message_x);
     const bool json_open = open_json_text_.count(entry.sequence) > 0;
     ImGui::PushFont(nullptr);
     if (ui::LinkButton(json_open ? "Hide JSON" : "Show JSON")) {
@@ -519,7 +645,6 @@ void Console::RenderEventRow(const LogEntry &entry) {
                        json->entries, json->entries == 1 ? "entry" : "entries");
     ImGui::PopFont();
     if (auto found = open_json_text_.find(entry.sequence); found != open_json_text_.end()) {
-      ImGui::SetCursorPosX(message_x);
       const int lines = static_cast<int>(std::count(found->second.begin(), found->second.end(), '\n')) + 1;
       ImGui::InputTextMultiline("##json", &found->second,
                                 ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() *
@@ -528,10 +653,37 @@ void Console::RenderEventRow(const LogEntry &entry) {
     }
   }
   if (auto found = open_event_text_.find(entry.sequence); found != open_event_text_.end()) {
-    ImGui::SetCursorPosX(message_x);
-    ImGui::InputTextMultiline("##message", &found->second,
-                              ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 3.0f + 8.0f),
-                              ImGuiInputTextFlags_ReadOnly);
+    // As the Logs details: the whole message, wrapped to the column, in a
+    // field as tall as it needs (up to 12 lines, then it scrolls).
+    const float field_w = ImGui::GetContentRegionAvail().x;
+    std::string wrapped =
+        WrapForWidth(cyxwiz::gui::DrawableText(ImGui::GetFont(), found->second), field_w - 20.0f);
+    const int lines = 1 + static_cast<int>(std::count(wrapped.begin(), wrapped.end(), '\n'));
+    const float field_h = static_cast<float>(std::clamp(lines, 1, 12)) * ImGui::GetTextLineHeight() +
+                          ImGui::GetStyle().FramePadding.y * 2.0f + 2.0f;
+    ImGui::InputTextMultiline("##message", &wrapped, ImVec2(-1.0f, field_h), ImGuiInputTextFlags_ReadOnly);
+    ImGui::PushFont(nullptr);
+    if (ui::LinkButton("Copy message")) {
+      ImGui::SetClipboardText(event.message.c_str());
+      SetCommandsNotice("Copied message");
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton("Copy row")) {
+      ImGui::SetClipboardText(entry.message.c_str());
+      SetCommandsNotice("Copied row");
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton("Close"))
+      open_event_text_.erase(entry.sequence);
+    ImGui::PopFont();
+    const std::string fields = cmd::EventFieldsLine(event);
+    if (!fields.empty()) {
+      ImGui::PushFont(nullptr);
+      ImGui::PushTextWrapPos(0.0f);
+      ImGui::TextColored(kFaint, "%s", fields.c_str());
+      ImGui::PopTextWrapPos();
+      ImGui::PopFont();
+    }
   }
 }
 
@@ -540,15 +692,26 @@ void Console::RenderCommandBlock(const LogEntry &command,
   const auto found = command_blocks_.find(command.block);
   const CommandBlockState fallback;
   const CommandBlockState &state = found == command_blocks_.end() ? fallback : found->second;
-  size_t rows = 0;
-  for (const auto *line : lines)
-    if (line->event)
-      ++rows;
+  std::vector<const LogEntry *> text_lines;
+  std::vector<const LogEntry *> event_rows;
+  std::vector<const cyxwiz::RuntimeLogEvent *> events;
+  for (const auto *line : lines) {
+    if (line->event) {
+      event_rows.push_back(line);
+      events.push_back(line->event.get());
+    } else {
+      text_lines.push_back(line);
+    }
+  }
   const auto logs_filter = block_logs_filters_.find(command.block);
+  const bool unknown = !state.running && !state.success && !text_lines.empty() &&
+                       cmd::IsUnknownCommandLine(text_lines.front()->message);
   const double seconds =
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - state.started).count();
-  const auto status =
-      cmd::BuildBlockStatus(state.running, state.success, state.cancelled, seconds, rows);
+      state.running
+          ? std::chrono::duration<double>(std::chrono::steady_clock::now() - state.started).count()
+          : state.seconds;
+  const auto status = cmd::BuildBlockStatus(state.running, state.success, state.cancelled, seconds,
+                                            event_rows.size(), unknown);
 
   ImDrawList *dl = ImGui::GetWindowDrawList();
   ImDrawListSplitter splitter;
@@ -559,77 +722,118 @@ void Console::RenderCommandBlock(const LogEntry &command,
   ImGui::PushID(static_cast<int>(command.block));
   ImGui::BeginGroup();
 
-  // Header: prompt, command, status, time.
-  ImGui::TextColored(kPrompt, ">");
+  // Header: prompt and command; at the right the outcome (a dot and a word,
+  // the rows, the duration), the time, and the way to the Logs tab.
+  ImGui::TextColored(kPrompt, "\xE2\x80\xBA");
   ImGui::SameLine();
   ImGui::TextColored(kBright, "%s", command.message.c_str());
   const std::string when = LocalClock(command.timestamp);
   ImVec4 status_color = kGreen;
-  std::string status_text = status.text;
   switch (status.kind) {
   case cmd::BlockStatus::Kind::Ok:
-    status_text = std::string(ICON_FA_CIRCLE_CHECK) + (status.text.empty() ? "" : " ") +
-                  status.text;
     break;
   case cmd::BlockStatus::Kind::Error:
     status_color = kRed;
-    status_text = std::string(ICON_FA_CIRCLE_XMARK) + " " + status.text;
     break;
   case cmd::BlockStatus::Kind::Running:
     status_color = kAccent;
-    status_text = std::string(ICON_FA_SPINNER) + " " + status.text;
     break;
   case cmd::BlockStatus::Kind::Cancelled:
     status_color = kAmber;
     break;
   }
+  std::vector<std::pair<std::string, std::string>> links;  // label, filter
+  if (logs_filter != block_logs_filters_.end()) {
+    links.emplace_back("Open in Logs", logs_filter->second);
+    const std::string run = cmd::SharedRunId(events);
+    if (!run.empty() && logs_filter->second.find(run) == std::string::npos)
+      links.emplace_back("Open in Logs with this run", cmd::FilterWithRun(logs_filter->second, run));
+  }
   ImGui::PushFont(nullptr);
-  const bool can_open_logs = logs_filter != block_logs_filters_.end();
-  const float open_w = can_open_logs ? ImGui::CalcTextSize("Open in Logs").x + 16.0f : 0.0f;
-  const float status_w = ImGui::CalcTextSize(status_text.c_str()).x +
-                         ImGui::CalcTextSize(when.c_str()).x + 16.0f + open_w;
+  const float line_h = ImGui::GetTextLineHeight();
+  const float dot = 7.0f;
+  const std::string when_text = " \xC2\xB7 " + when;
+  float width = dot + 6.0f + ImGui::CalcTextSize(status.text.c_str()).x +
+                ImGui::CalcTextSize(when_text.c_str()).x;
+  for (const auto &[label, filter] : links)
+    width += 12.0f + ImGui::CalcTextSize(label.c_str()).x;
   ImGui::SameLine();
-  const float x = start.x + full_w - status_w - 8.0f;
+  const float x = start.x + full_w - width - 8.0f;
   if (x > ImGui::GetCursorScreenPos().x)
     ImGui::SetCursorScreenPos(ImVec2(x, ImGui::GetCursorScreenPos().y));
-  if (can_open_logs) {
-    const std::string filter = logs_filter->second;
-    if (ui::LinkButton("Open in Logs"))
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  dl->AddCircleFilled(ImVec2(at.x + dot * 0.5f, at.y + line_h * 0.5f + 1.0f), dot * 0.5f,
+                      ImGui::GetColorU32(status_color));
+  ImGui::Dummy(ImVec2(dot, line_h));
+  ImGui::SameLine(0.0f, 6.0f);
+  ImGui::TextColored(status_color, "%s", status.text.c_str());
+  ImGui::SameLine(0.0f, 0.0f);
+  ImGui::TextColored(kFaint, "%s", when_text.c_str());
+  for (const auto &[label, filter] : links) {
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton(label.c_str()))
       OpenLogsWithFilter(filter);
     Tooltip(filter.empty() ? "Show these events in the Logs session."
                            : ("Show these events in the Logs session, filtered by: " + filter).c_str());
-    ImGui::SameLine();
   }
-  ImGui::TextColored(status_color, "%s", status_text.c_str());
-  ImGui::SameLine();
-  ImGui::TextColored(kFaint, "%s", when.c_str());
   ImGui::PopFont();
 
-  for (const auto *line : lines)
-    RenderCommandLine(*line, true);
+  if (unknown) {
+    // What to type instead, from the forms the command help publishes.
+    const auto hint = cmd::HintForUnknownCommand(command_forms_, command.message);
+    ImGui::Indent(ImGui::CalcTextSize("> ").x + 8.0f);
+    ImGui::PushFont(nullptr);
+    ImGui::TextColored(kBright, "No command \"%s\".", hint.missing.c_str());
+    if (!hint.suggestion.empty()) {
+      ImGui::SameLine();
+      ImGui::TextColored(kMuted, "Did you mean");
+      ImGui::SameLine();
+      if (ui::LinkButton(hint.suggestion.c_str()))
+        PutInPrompt(hint.suggestion_insert);
+      Tooltip("Put this form in the prompt.");
+      ImGui::SameLine(0.0f, 0.0f);
+      ImGui::TextColored(kMuted, "?");
+    }
+    ImGui::SameLine();
+    ImGui::TextColored(kMuted, "Type");
+    ImGui::SameLine();
+    if (ui::LinkButton(hint.help_command.c_str()))
+      command_run_pending_ = hint.help_command;
+    ImGui::SameLine();
+    if (hint.help_command == "help")
+      ImGui::TextColored(kMuted, "for the list of commands.");
+    else
+      ImGui::TextColored(kMuted, "for the %s commands.", hint.help_command.substr(5).c_str());
+    ImGui::PopFont();
+    ImGui::Unindent(ImGui::CalcTextSize("> ").x + 8.0f);
+  } else {
+    for (const auto *line : text_lines)
+      RenderCommandLine(*line, true);
+  }
+  if (!event_rows.empty())
+    RenderEventTable(command.block, event_rows,
+                     logs_filter == block_logs_filters_.end() ? std::string() : logs_filter->second);
 
-  // An error names where to find the right form.
-  if (status.kind == cmd::BlockStatus::Kind::Error) {
+  // A wrong form of a known command names the right one.
+  if (status.kind == cmd::BlockStatus::Kind::Error && !unknown) {
     const std::string name = cmd::CommandName(command.message);
     const auto usage = std::find_if(command_usages_.begin(), command_usages_.end(),
                                     [&name](const auto &item) { return item.first == name; });
     const bool has_usage_line = std::any_of(lines.begin(), lines.end(), [](const auto *line) {
       return line->message.rfind("Usage:", 0) == 0;
     });
-    ImGui::Indent(ImGui::CalcTextSize("> ").x + 8.0f);
-    ImGui::PushFont(nullptr);
     if (usage != command_usages_.end()) {
+      ImGui::Indent(ImGui::CalcTextSize("> ").x + 8.0f);
+      ImGui::PushFont(nullptr);
       if (!has_usage_line) {
         ImGui::TextColored(kMuted, "Usage:");
         ImGui::SameLine();
         ImGui::TextColored(kAccent, "%s", usage->second.c_str());
       }
       ImGui::TextColored(kMuted, "help %s lists every form and example.", name.c_str());
-    } else {
-      ImGui::TextColored(kMuted, "Unknown command. help lists every command.");
+      ImGui::PopFont();
+      ImGui::Unindent(ImGui::CalcTextSize("> ").x + 8.0f);
     }
-    ImGui::PopFont();
-    ImGui::Unindent(ImGui::CalcTextSize("> ").x + 8.0f);
   }
   ImGui::EndGroup();
 
@@ -668,21 +872,10 @@ void Console::RenderCommandBlock(const LogEntry &command,
       SetCommandsNotice("Copied command");
     }
     ImGui::Separator();
-    if (ImGui::MenuItem("Run again", nullptr, false, !state.running)) {
-      const std::string again = command.message;
-      ImGui::PopFont();
-      ImGui::EndPopup();
-      ImGui::PopID();
-      ExecCommand(again.c_str());
-      ImGui::Dummy(ImVec2(0.0f, 6.0f));
-      return;
-    }
-    if (ImGui::MenuItem("Edit in prompt")) {
-      std::strncpy(input_buf_, command.message.c_str(), sizeof(input_buf_) - 1);
-      input_buf_[sizeof(input_buf_) - 1] = '\0';
-      command_input_focus_pending_ = true;
-      command_cursor_to_end_ = 2;
-    }
+    if (ImGui::MenuItem("Run again", nullptr, false, !state.running))
+      command_run_pending_ = command.message;
+    if (ImGui::MenuItem("Edit in prompt"))
+      PutInPrompt(command.message);
     ImGui::PopFont();
     ImGui::EndPopup();
   }

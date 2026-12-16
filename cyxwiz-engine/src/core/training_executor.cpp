@@ -3,6 +3,7 @@
 #include "training_report_window.h"
 #include "metric_accumulator.h"
 #include "training_pass.h"
+#include "preference_step.h"
 #include <set>
 #include <cyxwiz/optimizers/adam.h>
 #include "optimizer_step.h"
@@ -35,6 +36,7 @@
 #include "backend_placement_capabilities.h"
 #include "model_builder.h"
 #include "run_execution_device.h"
+#include "runtime_log_run_context.h"
 #include "sequence_tag_metrics.h"
 #include "training_batcher_setup.h"
 #include "training_parameter_contract.h"
@@ -554,6 +556,9 @@ void TrainingExecutor::Train(
     // gets an id of its own: its run folder must not be another run's.
     const std::string training_run_id =
         started_run ? started_run->run_id : CrashRunRecorder::NewTrainingRunId();
+    // Every line this thread logs from here on carries the run (the Logs tab
+    // groups them under it); the device joins once it is bound below.
+    ScopedRuntimeLogRunContext log_run_context(training_run_id);
     auto& training_trace = TrainingTraceCollector::Instance();
     if (!training_trace.ContinueRun(training_run_id)) {
         training_trace.StartRun(training_run_id);
@@ -674,6 +679,7 @@ void TrainingExecutor::Train(
     CrashRunRecorder::Instance().MarkBackendEvent(
         "ExecutionDeviceContext.Bind", execution_context.Describe());
     RecordRunExecutionDeviceBind(execution_context, training_run_id, "TrainingExecutor");
+    log_run_context.SetDevice(execution_context);
     run_plan_ = TrainingRunPlan{};
     run_plan_.execution_device =
         execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
@@ -819,7 +825,8 @@ void TrainingExecutor::Train(
     const double initial_learning_rate = optimizer_
         ? optimizer_->GetLearningRate()
         : static_cast<double>(config_.learning_rate);
-    UpdateMetrics([epochs, initial_learning_rate](TrainingMetrics& m) {
+    const bool preference = config_.loss_type == gui::NodeType::PreferencePairLoss;
+    UpdateMetrics([epochs, initial_learning_rate, preference](TrainingMetrics& m) {
         m.total_epochs = epochs;
         m.current_epoch = 0;
         m.last_executed_epoch = 0;
@@ -836,6 +843,10 @@ void TrainingExecutor::Train(
         m.accuracy_history.clear();
         m.val_loss_history.clear();
         m.val_accuracy_history.clear();
+        m.margin_history.clear();
+        m.reward_accuracy_history.clear();
+        m.val_margin_history.clear();
+        m.val_reward_accuracy_history.clear();
         m.has_validation_metrics = false;
         m.optimizer_step_count = 0;
         m.scheduler_step_count = 0;
@@ -848,6 +859,13 @@ void TrainingExecutor::Train(
         m.val_entity_f1 = 0.0f;
         m.test_token_accuracy = 0.0f;
         m.test_entity_f1 = 0.0f;
+        m.preference_metrics = preference;
+        m.train_margin = 0.0f;
+        m.val_margin = 0.0f;
+        m.test_margin = 0.0f;
+        m.train_reward_accuracy = 0.0f;
+        m.val_reward_accuracy = 0.0f;
+        m.test_reward_accuracy = 0.0f;
         m.train_token_count = 0;
         m.val_token_count = 0;
         m.test_token_count = 0;
@@ -947,6 +965,10 @@ void TrainingExecutor::Train(
         }
     }
 
+    // Pin the verified v2 manifest through restore. A run folder may publish
+    // a newer best while we build the model. Archive reads still verify
+    // their bytes against the descriptors that supplied these fitted steps.
+    std::optional<CheckpointView> checkpoint;
     // The steps fitted on the Train rows (fitted_step.h; Normalize's per-bin
     // statistics of audio features, TOFIX251 251.7), before any batch: a
     // resumed or warm-started run takes its checkpoint's (the model's input),
@@ -955,7 +977,7 @@ void TrainingExecutor::Train(
     // checkpoints and a Run Test after it read the same.
     if (active_train_ibatcher) {
         try {
-            std::vector<FittedStep> given;
+            const std::vector<FittedStep> no_steps;
             // The checkpoint found as its loader finds it (a warm start may
             // name a run folder: its best checkpoint). One that cannot be
             // opened stops the run with the reason its loader would give,
@@ -973,18 +995,20 @@ void TrainingExecutor::Train(
             }
             if (!source.empty()) {
                 std::string open_error;
-                const auto checkpoint = OpenCheckpoint(source, open_error);
+                checkpoint = OpenCheckpoint(source, open_error);
                 if (!checkpoint) {
                     fail_run(failure + open_error);
                     return;
                 }
-                given = checkpoint->Preparation().fitted_steps;
+                // Legacy checkpoints have no fitted steps or immutable manifest.
+                if (checkpoint->Summary().format == 1) checkpoint.reset();
             }
             // Only a run without a source checkpoint fits: a resume or a warm
             // start whose checkpoint lacks the steps is refused, as Run Test
             // is (weights trained on other statistics).
             config_.fitted_steps = active_train_ibatcher->PrepareFittedSteps(
-                given, source.empty(), [this] { return stop_requested_.load(); });
+                checkpoint ? checkpoint->Preparation().fitted_steps : no_steps, source.empty(),
+                [this] { return stop_requested_.load(); });
             for (FittedStep& step : config_.fitted_steps)
                 if (step.node.empty() && step.kind == kAudioBinStatistics) step.node = config_.preprocessing.norm_node_name;
             for (IBatcher* other : {active_val_ibatcher, active_test_ibatcher})
@@ -1015,6 +1039,24 @@ void TrainingExecutor::Train(
     if (active_train_ibatcher) {
         if (const RoleTransform* transform = active_train_ibatcher->GetRoleTransform()) {
             train_role_transform_ = *transform;
+        }
+    }
+    // The preference (DPO) step trains on chosen / rejected token windows:
+    // any other run is refused here. Its reference model is made after the
+    // warm start below (a copy of the weights the run starts from).
+    preference_reference_.reset();
+    if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+        const std::string refusal = PreferenceRunRefusal(config_, batchers_.sequences != nullptr);
+        if (!refusal.empty()) {
+            spdlog::error("TrainingExecutor: {}", refusal);
+            fail_run("preference_setup_failed: " + refusal);
+            return;
+        }
+        try {
+            preference_beta_ = ResolveLossConfiguration(config_, label_policy_.get()).beta.value_or(0.1f);
+        } catch (const std::exception& e) {
+            fail_run(std::string("preference_setup_failed: ") + e.what());
+            return;
         }
     }
     try {
@@ -1323,7 +1365,10 @@ void TrainingExecutor::Train(
         // Any executable model: a layer stack or a graph with branches.
         const std::filesystem::path source = std::filesystem::absolute(config_.initialize_from_checkpoint);
         std::string warm_error;
-        const auto loaded = LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        const auto loaded = checkpoint
+            ? checkpoint->WarmStart(*model_, tokenizer_sha256, config_, warm_error)
+            : LoadWarmStartCheckpoint(source, *model_, tokenizer_sha256, config_, warm_error);
+        checkpoint.reset();
         if (!loaded) {
             fail_run("warm_start_failed: " + warm_error);
             return;
@@ -1359,6 +1404,34 @@ void TrainingExecutor::Train(
         }
         TrainingTraceCollector::Instance().RecordRuntimeEvent("WeightsFile", initialized_from + ": " + summary);
     }
+    // Preference Loss (DPO): the frozen reference, from the loss's Reference
+    // checkpoint or a copy of the weights this run starts from. A resumed run
+    // has no start weights of its own here, so it needs the checkpoint.
+    if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+        if (!resume_from_.empty() && PreferenceReferenceCheckpoint(config_).empty()) {
+            fail_run("preference_setup_failed: a resumed Preference Loss (DPO) run needs the loss's Reference "
+                     "checkpoint (the model the run started from)");
+            return;
+        }
+        std::string reference_error;
+        try {
+            preference_reference_ = BuildPreferenceReference(config_, *model_, !initialized_from.empty(),
+                                                             tokenizer_sha256, reference_error);
+        } catch (const std::exception& e) {
+            reference_error = e.what();
+        }
+        if (!preference_reference_) {
+            spdlog::error("TrainingExecutor: {}", reference_error);
+            fail_run("preference_setup_failed: " + reference_error);
+            return;
+        }
+        const std::string folder = PreferenceReferenceCheckpoint(config_);
+        spdlog::info("TrainingExecutor: Preference Loss (DPO) beta={} against the reference {}; three policy "
+                     "forwards per batch", preference_beta_,
+                     folder.empty() ? std::string("copied from the run's start weights") : folder);
+        TrainingTraceCollector::Instance().RecordRuntimeEvent(
+            "PreferenceReference", folder.empty() ? std::string("start weights") : folder);
+    }
     generation_preview_.reset();
     last_generation_preview_step_ = -1;
     if (config_.generation_preview.enabled) {
@@ -1389,7 +1462,7 @@ void TrainingExecutor::Train(
         // One reader (TOFIX242 2.6b): a checkpoint of runtime schema 1 is
         // refused here with the reason (it opens for testing only).
         std::string resume_error;
-        const auto checkpoint = OpenCheckpoint(resume_from_, resume_error);
+        if (!checkpoint) checkpoint = OpenCheckpoint(resume_from_, resume_error);
         // The plan first (TOFIX242 2.6f, D6-11), before anything is loaded:
         // a difference that changes the run's course refuses it by name.
         ResumePlanCheck plan_check;
@@ -1410,6 +1483,7 @@ void TrainingExecutor::Train(
             fail_run("resume_failed: " + resume_error);
             return;
         }
+        checkpoint.reset();
         for (const auto& note : plan_check.notes) spdlog::info("TrainingExecutor: the resumed run's plan changed: {}", note);
         const TrainingResumeRuntime& restored = resumed_state.runtime;
         // The run's best (TRN-06): the very checkpoint the first part saved,
@@ -1524,6 +1598,10 @@ void TrainingExecutor::Train(
             m.val_mae_history = restored.val_mae_history;
             m.val_rmse_history = restored.val_rmse_history;
             m.learning_rate_history = restored.learning_rate_history;
+            m.margin_history = restored.margin_history;
+            m.reward_accuracy_history = restored.reward_accuracy_history;
+            m.val_margin_history = restored.val_margin_history;
+            m.val_reward_accuracy_history = restored.val_reward_accuracy_history;
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -1742,6 +1820,14 @@ void TrainingExecutor::Train(
                 m.rmse_history.push_back(m.train_rmse);
             } else {
                 m.accuracy_history.push_back(m.train_accuracy);
+            }
+            if (preference_reference_) {
+                m.margin_history.push_back(m.train_margin);
+                m.reward_accuracy_history.push_back(m.train_reward_accuracy);
+                if (validation_ran_this_epoch) {
+                    m.val_margin_history.push_back(m.val_margin);
+                    m.val_reward_accuracy_history.push_back(m.val_reward_accuracy);
+                }
             }
             if (validation_ran_this_epoch) {
                 m.val_loss_history.push_back(m.val_loss);
@@ -2110,6 +2196,8 @@ void TrainingExecutor::Train(
                 m.test_token_accuracy = test_evaluation.accuracy;
                 m.test_entity_f1 = test_evaluation.entity_f1;
                 m.test_token_count = test_evaluation.token_count;
+                m.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+                m.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
                 m.has_test_metrics = true;
             });
             final_metrics.test_loss = test_evaluation.loss;
@@ -2117,6 +2205,8 @@ void TrainingExecutor::Train(
             final_metrics.test_token_accuracy = test_evaluation.accuracy;
             final_metrics.test_entity_f1 = test_evaluation.entity_f1;
             final_metrics.test_token_count = test_evaluation.token_count;
+            final_metrics.test_margin = static_cast<float>(test_evaluation.margins.MeanMargin());
+            final_metrics.test_reward_accuracy = static_cast<float>(test_evaluation.margins.RewardAccuracy());
             final_metrics.has_test_metrics = true;
             TrainingTraceCollector::Instance().RecordHeldOutTestMetrics(
                 final_metrics.last_executed_epoch,
@@ -2130,7 +2220,10 @@ void TrainingExecutor::Train(
                 "({} samples, {} tokens)",
                 test_evaluation.loss,
                 test_evaluation.accuracy * 100.0f,
-                config_.sequence_batch.create_causal_lm_targets
+                preference_reference_
+                    ? fmt::format(", margin={:.4f}, reward_acc={:.2f}%", test_evaluation.margins.MeanMargin(),
+                                  test_evaluation.margins.RewardAccuracy() * 100.0)
+                : config_.sequence_batch.create_causal_lm_targets
                     ? std::string()
                     : fmt::format(", entity_f1={:.2f}%", test_evaluation.entity_f1 * 100.0f),
                 active_sequence_batcher->GetNumSamples(),
@@ -2338,7 +2431,8 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
     float gradient_weight,
     const Tensor* device_gradient_weight,
     bool force_step,
-    bool report) {
+    bool report,
+    std::map<std::string, Tensor>* gradients) {
     if (!model_ || !optimizer_) {
         return false;
     }
@@ -2351,7 +2445,7 @@ bool TrainingExecutor::AccumulateGradientsAndMaybeStep(
             std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - accumulation_start).count());
     };
-    auto grads = model_->GetGradients();
+    auto grads = gradients ? std::move(*gradients) : model_->GetGradients();
     if (grads.empty()) {
         return false;
     }
@@ -2768,6 +2862,10 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.val_mae_history = snapshot.val_mae_history;
     runtime.val_rmse_history = snapshot.val_rmse_history;
     runtime.learning_rate_history = snapshot.learning_rate_history;
+    runtime.margin_history = snapshot.margin_history;
+    runtime.reward_accuracy_history = snapshot.reward_accuracy_history;
+    runtime.val_margin_history = snapshot.val_margin_history;
+    runtime.val_reward_accuracy_history = snapshot.val_reward_accuracy_history;
     runtime.in_epoch = in_epoch;
     runtime.best = best_record_;
     if (scheduler_controller_) {
@@ -3067,6 +3165,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // the loop when its last batch was not one (a pass that ended on an
     // unmarked batch, 2.1c).
     PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    // A preference run's margins, read with the loss
+    PreferenceMarginAccumulator pair_margins;
+    PreferenceMarginTotals margin_totals;
     int batch_num = 0;
     size_t sample_count = 0;  // the epoch's (a resumed epoch's continue the checkpoint's)
     size_t pass_samples = 0;  // this pass's
@@ -3081,6 +3182,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         metrics.Read("TrainingExecutor::ReadAccumulatedLoss", "TrainingExecutor::ReadAccumulatedAccuracy");
         current_loss = metrics.Loss(loss_->GetReduction());
         current_acc = metrics.Accuracy();
+        if (preference_reference_) margin_totals = pair_margins.Read("TrainingExecutor::ReadPreferenceMargins");
     };
     // A NaN or infinite loss fails the run (TOFIX223 0.6) where the sums are
     // read: on the report cadence and at the pass's end (owner decision Q6,
@@ -3110,6 +3212,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         progress.totals = metrics.totals;
         progress.sample_count = sample_count;
         progress.metrics = metrics.tags;
+        progress.margins = margin_totals;
         return progress;
     };
     const auto progress_now = [&]() {
@@ -3124,6 +3227,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             m.train_token_accuracy = current_acc;
             m.train_entity_f1 = metrics.EntityF1();
             m.train_token_count = metrics.tags.total_tokens;
+            if (preference_reference_) {
+                m.train_margin = static_cast<float>(margin_totals.MeanMargin());
+                m.train_reward_accuracy = static_cast<float>(margin_totals.RewardAccuracy());
+            }
         } else {
             m.train_mae = metrics.Mae();
             m.train_rmse = metrics.Rmse();
@@ -3159,6 +3266,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         batch_num = resume_point.next_batch;
         last_checked_batch = batch_num;
         metrics.Restore(resume_point.totals, resume_point.metrics);
+        pair_margins.Restore(resume_point.margins);
+        margin_totals = resume_point.margins;
         sample_count = static_cast<size_t>(resume_point.sample_count);
     }
     const int run_model_seed = GetLiveMetrics().randomness.model_seed;
@@ -3222,7 +3331,25 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
         const auto forward_start = std::chrono::steady_clock::now();
-        Tensor predictions = StepForward(step);
+        // Preference Loss (DPO): the pair step runs its three policy forwards
+        // and both backwards here (its timing is the Forward stage's); the
+        // loss is the pairs' mean and the token metrics read the chosen window.
+        std::optional<PreferenceStepResult> pair_step;
+        Tensor predictions;
+        if (preference_reference_) {
+            const auto reseed_chosen = [&] {
+                SeedCurrentArrayFireRandomEngine(
+                    TrainingStepSeed(static_cast<std::uint64_t>(run_model_seed), epoch, batch_num));
+            };
+            pair_step = RunPreferenceBatch(*model_, *preference_reference_, *step.batch, preference_beta_,
+                                           static_cast<int>(step.ignore_index), true,
+                                           run_model_seed >= 0 ? std::function<void()>(reseed_chosen)
+                                                               : std::function<void()>());
+            predictions = last_predictions_ = pair_step->chosen_logits;
+            pair_margins.Add(pair_step->margins);
+        } else {
+            predictions = StepForward(step);
+        }
         TrainingProfileStageFence();
         const auto forward_ms =
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
@@ -3234,7 +3361,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
         const auto loss_start = std::chrono::steady_clock::now();
-        const Tensor loss_tensor = ComputeLossTensor(predictions, *step.targets);
+        const Tensor loss_tensor = pair_step ? pair_step->loss : ComputeLossTensor(predictions, *step.targets);
         // The batch's own loss: the range test reads every batch's (the run
         // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
         // read only while a plugin listens.
@@ -3254,7 +3381,10 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
         // The batch's loss and metric sums, and below the report interval's
         // reads: the batch's metric work (timing only).
-        const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
+        // A pair batch weighs its pairs (the loss is their mean).
+        const LossAggregationWeightValue loss_weight =
+            pair_step ? LossAggregationWeightValue{static_cast<float>(pair_step->pairs), nullptr}
+                      : StepLossWeight(*loss_, step);
         metrics.AddLoss(loss_tensor, loss_weight);
         metrics.Add(step, predictions, should_report);
         TrainingProfileStageFence();
@@ -3263,7 +3393,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
 
         CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
         const auto backward_start = std::chrono::steady_clock::now();
-        StepBackward(predictions, step);
+        if (!pair_step) StepBackward(predictions, step);
         TrainingProfileStageFence();
         const auto backward_ms =
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
@@ -3294,7 +3424,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         TrainingTraceCollector::Instance().RecordStageTiming(TrainingTraceStage::Metrics, metrics_ms);
 
         AccumulateGradientsAndMaybeStep(epoch, batch_num, total, current_loss, current_acc, loss_weight.host,
-                                        loss_weight.device, step.last, should_report);
+                                        loss_weight.device, step.last, should_report,
+                                        pair_step ? &pair_step->gradients : nullptr);
 
         UpdateMetrics([&](TrainingMetrics& m) {
             m.current_batch = batch_num;
@@ -3312,8 +3443,17 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             if (metrics.Sequences()) {
                 const auto snapshot = GetLiveMetrics();
                 // Entity F1 is a token-tagging metric; a language model has no entities.
-                const std::string entity_f1 =
+                std::string entity_f1 =
                     metrics.Tagging() ? fmt::format(" entity_f1={:.2f}%", metrics.EntityF1() * 100.0f) : std::string();
+                // A pair batch: this batch's mean margin and the share of its
+                // pairs the policy prefers the chosen answer in (log only).
+                if (pair_step) {
+                    const ScopedArrayFireHostSyncAttribution margin_attribution(
+                        ArrayFireHostSyncCategory::MetricScalarReadback, "TrainingExecutor::PreferenceMargins");
+                    const PreferenceMarginSummary pairs = SummarizePreferenceMargins(pair_step->margins);
+                    entity_f1 += fmt::format(" margin={:.4f} reward_acc={:.2f}%", pairs.mean_margin,
+                                             pairs.reward_accuracy * 100.0f);
+                }
                 spdlog::info("Epoch {} [{}/{}] seq_loss={:.4f} token_acc={:.2f}%{} ({:.1f}s, {:.1f} batches/s) lr={:.3g}{}",
                              epoch, batch_num, total_batches, current_loss, current_acc * 100.0f, entity_f1,
                              elapsed_s, rate,
@@ -3400,6 +3540,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     // The pass's loss and metrics summed on the device, read once at its end
     // (TOFIX242 2.2a); one pass for every kind of data (2.2c).
     PassMetrics metrics(config_, batchers_.sequence_labels, batches.Sequences());
+    PreferenceMarginAccumulator pair_margins;
     ObjectiveEvaluationMetrics evaluation;
     double fetch_total_ms = 0.0;
     double fetch_max_ms = 0.0;
@@ -3417,7 +3558,18 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
 
         // Forward pass only (no backprop): the step Run Test takes too
-        // (TOFIX242 2.3e)
+        // (TOFIX242 2.3e). A pair batch's loss is the DPO loss over its pairs
+        // (no gradients); its token metrics read the chosen window.
+        if (preference_reference_) {
+            PreferenceStepResult pairs = RunPreferenceBatch(*model_, *preference_reference_, *step.batch,
+                                                            preference_beta_, static_cast<int>(step.ignore_index),
+                                                            false);
+            metrics.AddLoss(pairs.loss, LossAggregationWeightValue{static_cast<float>(pairs.pairs), nullptr});
+            metrics.Add(step, pairs.chosen_logits, true);
+            pair_margins.Add(pairs.margins);
+            last_predictions_ = std::move(pairs.chosen_logits);
+            continue;
+        }
         last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
     }
     if (evaluation.batches == 0) return evaluation;
@@ -3435,6 +3587,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     evaluation.rmse = metrics.Rmse();
     evaluation.entity_f1 = metrics.EntityF1();
     evaluation.token_count = metrics.tags.total_tokens;
+    if (preference_reference_) evaluation.margins = pair_margins.Read("TrainingExecutor::ReadValidationMargins");
     spdlog::info("Loader timing evaluation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", evaluation.batches,
                  fetch_total_ms / static_cast<double>(evaluation.batches), fetch_max_ms);
     return evaluation;
@@ -3466,6 +3619,8 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
             m.val_token_accuracy = evaluation.accuracy;
             m.val_entity_f1 = evaluation.entity_f1;
             m.val_token_count = evaluation.token_count;
+            m.val_margin = static_cast<float>(evaluation.margins.MeanMargin());
+            m.val_reward_accuracy = static_cast<float>(evaluation.margins.RewardAccuracy());
         } else {
             m.val_mae = evaluation.mae;
             m.val_rmse = evaluation.rmse;
