@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -27,6 +28,9 @@ struct DoctorFacts {
     bool route_evidence_loaded = false;
     std::string route_evidence_message;
     MachineCapability capability;
+    // Verified routes the machine no longer matches (a new driver, another card):
+    // backend:id and why. Training on them is refused.
+    std::map<std::string, std::string> outdated_routes;
     // Preferences > Devices: the saved preferred route, if any.
     bool preference_file_loaded = false;
     std::optional<std::pair<std::string, int>> preferred_route;  // backend, device id

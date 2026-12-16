@@ -97,6 +97,8 @@ set(DAEMON_SOURCES
     src/cloud_dataset_fetcher.cpp
     src/group_worker.cpp
     src/node_doctor.cpp
+    src/device_verification.cpp
+    ${CMAKE_SOURCE_DIR}/cyxwiz-engine/src/core/route_qualification_service.cpp
     # API layer
     src/api/api_key_manager.cpp
     src/api/rate_limiter.cpp

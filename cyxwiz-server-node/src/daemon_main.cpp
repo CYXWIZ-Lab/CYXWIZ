@@ -43,6 +43,7 @@
 #include "core/machine_compute_preference.h"
 #include "core/training_benchmark.h"
 #include "group_worker.h"
+#include "device_verification.h"
 #include "node_doctor.h"
 #include "node_service.h"
 #include "job_execution_service.h"
@@ -90,6 +91,8 @@ void PrintUsage(const char* program) {
               << "  --tls-ca=PATH        Path to CA certificate (enables mutual TLS)\n"
               << "  --tls-auto           Auto-generate self-signed certificate if none exists\n"
               << "  --benchmark          Measure training throughput on each verified route, save it, exit\n"
+              << "  --verify-devices     Check which devices train correctly, save the result, exit\n"
+              << "                       (needed once, and again after a graphics driver update)\n"
               << "  --doctor             Check whether this node can take training jobs, then exit\n"
               << "  --help               Show this help message\n"
               << "\nThe daemon provides:\n"
@@ -105,6 +108,7 @@ void PrintUsage(const char* program) {
 struct DaemonConfig {
     bool run_benchmark = false;  // one-shot: measure, save, exit
     bool run_doctor = false;     // one-shot: readiness report, exit
+    bool verify_devices = false;  // one-shot: verify the devices, save, exit
     std::string benchmark_route;  // child of --benchmark: one route
     std::string benchmark_out;
     std::string ipc_address;
@@ -234,7 +238,7 @@ bool LoadVerifiedRoutes(cyxwiz::RouteQualificationSnapshot& snapshot) {
     const auto installed = cyxwiz::GetRouteQualificationSnapshot();
     if (!qualification.loaded || !installed) {
         std::cerr << "No verified routes: " << qualification.message
-                  << "\nVerify this machine's devices first (Engine Preferences > Devices, or the installer).\n";
+                  << "\nVerify this machine's devices first: cyxwiz-server-daemon --verify-devices\n";
         return false;
     }
     snapshot = *installed;
@@ -402,6 +406,8 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.run_benchmark = true;
         } else if (std::strcmp(argv[i], "--doctor") == 0) {
             config.run_doctor = true;
+        } else if (std::strcmp(argv[i], "--verify-devices") == 0) {
+            config.verify_devices = true;
         } else if (std::strncmp(argv[i], "--benchmark-route=", 18) == 0) {
             config.benchmark_route = argv[i] + 18;
         } else if (std::strncmp(argv[i], "--benchmark-out=", 16) == 0) {
@@ -485,6 +491,7 @@ int main(int argc, char** argv) {
     if (cli_config.tls_auto) daemon_config.tls_auto = true;
     daemon_config.run_benchmark = cli_config.run_benchmark;
     daemon_config.run_doctor = cli_config.run_doctor;
+    daemon_config.verify_devices = cli_config.verify_devices;
     daemon_config.benchmark_route = cli_config.benchmark_route;
     daemon_config.benchmark_out = cli_config.benchmark_out;
 
@@ -500,6 +507,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (daemon_config.verify_devices) {
+        const int code = cyxwiz::servernode::VerifyDevices(CurrentExecutablePath(argv[0]).parent_path(), std::cout,
+                                                           [] { return g_shutdown.load(); });
+        cyxwiz::Shutdown();
+        return code;
+    }
     if (daemon_config.run_doctor) {
         const int code = RunDoctorCommand(daemon_config);
         cyxwiz::Shutdown();

@@ -1303,6 +1303,26 @@ TEST_CASE("Doctor judges whether the node can take training jobs", "[doctor]") {
         CHECK(status_of(result, "Verified routes") == DoctorStatus::Fail);
         CHECK_FALSE(cyxwiz::servernode::NodeIsReady(result));
     }
+    SECTION("a route verified with another driver fails, and so does preferring it") {
+        auto facts = ready;
+        facts.outdated_routes["arrayfire_opencl:0"] = "the driver changed";
+        const auto result = cyxwiz::servernode::EvaluateNodeReadiness(facts);
+        CHECK(status_of(result, "Verified routes") == DoctorStatus::Fail);
+        CHECK(status_of(result, "Compute preference") == DoctorStatus::Fail);
+        CHECK_FALSE(cyxwiz::servernode::NodeIsReady(result));
+    }
+    SECTION("an outdated route beside a current one is a warning") {
+        auto facts = ready;
+        auto both = snapshot;
+        both.routes.emplace_back();
+        both.routes.back().type = cyxwiz::DeviceType::CPU;
+        both.routes.back().certified = true;
+        facts.capability = cyxwiz::BuildMachineCapability(both, {measured}, "1.0.0");
+        facts.outdated_routes["arrayfire_cpu:0"] = "the runtime changed";
+        const auto result = cyxwiz::servernode::EvaluateNodeReadiness(facts);
+        CHECK(status_of(result, "Verified routes") == DoctorStatus::Warn);
+        CHECK(cyxwiz::servernode::NodeIsReady(result));
+    }
     SECTION("a benchmark from another build is a warning, not a failure") {
         auto facts = ready;
         facts.capability = cyxwiz::BuildMachineCapability(snapshot, {measured}, "1.0.1");

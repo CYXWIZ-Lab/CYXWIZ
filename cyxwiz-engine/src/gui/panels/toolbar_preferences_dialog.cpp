@@ -1324,43 +1324,21 @@ void ToolbarPanel::RenderPreferencesDialog() {
                                 training_active) {
                                 return;
                             }
-                            std::filesystem::path probe_path =
-                                cyxwiz::core::WindowManager::GetExecutablePath();
-#ifdef _WIN32
-                            probe_path.replace_filename(
-                                "cyxwiz-route-probe.exe");
-#else
-                            probe_path.replace_filename("cyxwiz-route-probe");
-#endif
-                            if (!std::filesystem::is_regular_file(probe_path)) {
-                                device_selection_error_ =
-                                    "Qualification helper is missing: " +
-                                    probe_path.string();
+                            std::string options_error;
+                            auto installed_options =
+                                cyxwiz::InstalledRouteQualificationOptions(
+                                    std::filesystem::path(
+                                        cyxwiz::core::WindowManager::GetExecutablePath())
+                                        .parent_path(),
+                                    options_error);
+                            if (!installed_options) {
+                                device_selection_error_ = options_error;
                                 return;
                             }
-                            cyxwiz::RouteQualificationOptions options;
-                            options.probe_executable = probe_path;
-                            options.cache_path =
-                                cyxwiz::GetRouteQualificationCachePath();
-                            options.matrix_id =
-                                cyxwiz::kRouteQualificationMatrixId;
-                            std::string runtime_identity_error;
-                            options.runtime_identity =
-                                cyxwiz::ReadActiveRuntimeQualificationIdentity(
-                                    runtime_identity_error);
-                            if (!runtime_identity_error.empty()) {
-                                device_selection_error_ =
-                                    runtime_identity_error;
-                                return;
-                            }
-                            if (!options.runtime_identity.has_value()) {
-                                options.pack_id =
-                                    "local-arrayfire-installation";
-                            }
+                            cyxwiz::RouteQualificationOptions options =
+                                std::move(*installed_options);
                             const bool verify_all = !selected_only;
                             options.benchmark_verified_routes = verify_all;
-                            // One isolated process per route (backend loads once).
-                            options.batch_operations = true;
                             const bool with_recovery =
                                 selected_only && routes.size() > 1;
                             const auto service =

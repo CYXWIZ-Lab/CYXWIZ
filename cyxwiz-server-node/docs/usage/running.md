@@ -27,9 +27,15 @@ then `build\windows-release\bin\Release\test_job_execution_service.exe`.
 
 ```powershell
 cd build\windows-release\bin\Release
+.\cyxwiz-server-daemon.exe --verify-devices  # which devices train correctly? (a few minutes)
 .\cyxwiz-server-daemon.exe --doctor      # can this node take training jobs?
 .\cyxwiz-server-daemon.exe --benchmark   # measure throughput on each verified device, save it
 ```
+
+`--verify-devices` needs no window and saves the same evidence as the Engine's
+**Preferences > Devices > Verify all**. It needs `cyxwiz-route-probe` beside the
+daemon. Run it once on a new machine, and again after every graphics driver
+update: jobs on a device whose driver changed are refused until then.
 
 `--doctor` prints OK / WARN / FAIL per check and exits 0 when the node is ready.
 The benchmark result is reported to the central server at registration, so
@@ -84,7 +90,7 @@ the Windows firewall.
 | `--inference-addr=ADDR` | `0.0.0.0:50057` | gRPC inference service |
 | `--config=PATH` | the first of `./config/server_config.yaml`, `./server_config.yaml`, `../config/server_config.yaml`, `%APPDATA%\CyxWiz\server_config.yaml` (`~/.config/cyxwiz/` elsewhere) | config file; the options above override it. A `--config` file that does not exist stops the daemon |
 | `--tls`, `--tls-cert=`, `--tls-key=`, `--tls-ca=`, `--tls-auto` | off | TLS for the gRPC servers |
-| `--doctor`, `--benchmark` | | one-shot checks (section 2) |
+| `--verify-devices`, `--doctor`, `--benchmark` | | one-shot checks (section 2) |
 
 Ports the daemon opens (from the config file):
 
@@ -151,7 +157,7 @@ $env:CYXWIZ_TEST_CENTRAL_JWT_SECRET = '<central server jwt.secret>'
 |---|---|
 | Engine: "Invalid or expired auth token" | the secret in `--p2p-secret-file` differs from the central server's `jwt.p2p_secret`, or the node registered under another id (restart the GUI and Apply again) |
 | Node never appears in the Engine's list | not registered yet (Apply in the GUI), or it cannot reach the central server address |
-| `--doctor` FAIL on a device route | the device's compute route is not verified on this machine; see the Engine's Compute Devices preferences |
+| `--doctor` FAIL on a device route | the device's compute route is not verified on this machine, or its driver changed since: run `--verify-devices` |
 | Job refused "Device problem" / "Out of memory" | the node's admission check: the job does not fit or the route is not verified |
 | Job refused "compute route arrayfire_oneapi:0 is not verified" while `--doctor` lists another verified route (for example `arrayfire_opencl:0`) | a daemon older than 2026-11-11 checked the wrong route on Intel-only machines; update the node. Jobs are checked against, and train on, the route the daemon activated at startup (or the saved compute preference) |
 | Deployed model not loaded, log "the Server Node cannot run extension nodes yet" | the model has an extension node (a user's C++ plugin or Python node) whose code the node does not have; serve it from the Engine for now |

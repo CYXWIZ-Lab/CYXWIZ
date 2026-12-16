@@ -22,7 +22,8 @@ Being placed in a group by the CyxWiz platform is not built yet.
   the node's data folder (`CYXWIZ_NODE_DATA_DIR`, under `groups\<group>`)
   while the node is in the group, fetched once each, checked against the
   hash the job gives, and deleted when the node leaves the group.
-- A verified compute device, as for any training job (`--doctor`).
+- A verified compute device, as for any training job (`--verify-devices`, then
+  `--doctor`).
 
 ## Start
 
