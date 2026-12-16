@@ -124,7 +124,7 @@ add-on is not loaded and gets its own card, before the plugins:
 A plugin declares what it needs in its `plugin.json`. Low-risk permissions
 (GPU compute, dataset access, training hooks, UI changes) are allowed
 without a question: the card shows *Allowed (low risk, not asked)*. For the
-others (files on your computer, the network, system commands, Python) the
+others (files on your computer, the network, starting programs, Python) the
 Engine asks when the plugin first starts:
 
 - The request names the plugin, its id, version and author, and lists what
@@ -134,6 +134,16 @@ Engine asks when the plugin first starts:
 - The plugin starts either way: without a permission, the parts that need
   it stay off. One request is shown per plugin; pressing **Start** or
   **Refresh** again while it asks does not open another.
+
+Hover a permission, in the request or on the card, for what it lets through
+and what happens without it.
+
+**Start Programs** is for a plugin that brings a program of its own, such as
+an editor with its own window. The request names each program and says
+whether it closes with the Engine or stays open. The Engine starts only the
+programs the plugin lists, and the log has a line for each start and end. If
+you deny it, the rest of the plugin still works. Unlike the other answers, a
+change to this one counts at once.
 
 On the card, each permission that needs an answer has **Allowed**,
 **Denied** and **Ask again** (asks at the next start). Answers are kept per

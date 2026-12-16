@@ -58,6 +58,8 @@ public:
     // Permission name for display
     static const char* PermissionDisplayName(PluginPermission perm);
     static const char* PermissionDescription(PluginPermission perm);
+    // For a hover: what the permission lets through and what happens without it.
+    static const char* PermissionHelp(PluginPermission perm);
 
 private:
     PermissionStore() = default;

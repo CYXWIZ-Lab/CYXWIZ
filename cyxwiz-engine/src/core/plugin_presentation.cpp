@@ -282,12 +282,30 @@ std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& c
     return lines;
 }
 
+std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs) {
+    std::string text;
+    for (const bool stays_open : {true, false}) {
+        std::string names;
+        size_t count = 0;
+        for (const PluginProgramFacts& program : programs) {
+            if (program.stays_open != stays_open) continue;
+            names += (count++ ? ", " : "") + program.name;
+        }
+        if (!count) continue;
+        text += (text.empty() ? "It brings " : " It also brings ") + names + (count == 1 ? ", which " : ", which all ") +
+                (stays_open ? (count == 1 ? "stays open when the Engine closes." : "stay open when the Engine closes.")
+                            : (count == 1 ? "closes with the Engine." : "close with the Engine."));
+    }
+    return text;
+}
+
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions) {
     std::vector<PluginPermissionRow> rows;
     for (const PluginPermissionFacts& p : permissions) {
         PluginPermissionRow row;
         row.name = p.name;
         row.description = p.description;
+        row.help = p.help;
         row.can_change = p.needs_answer;
         if (!p.needs_answer) {
             row.answer = "Allowed (low risk, not asked)";

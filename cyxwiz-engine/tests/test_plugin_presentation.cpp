@@ -242,6 +242,14 @@ int main() {
         Check(rows[2].answer == "Allowed (low risk, not asked)" && !rows[2].can_change,
               "a low-risk one is allowed without a question and has nothing to change");
         Check(cyxwiz::PluginPermissionsLink({}).empty(), "no permissions: no link");
+        perms[0].help = "What it lets through";
+        Equal(cyxwiz::PluginPermissionRows(perms)[0].help, "What it lets through", "the hover text reaches the row");
+        Check(cyxwiz::PluginProgramsSentence({}).empty(), "no programs: nothing said");
+        Equal(cyxwiz::PluginProgramsSentence({{"Scan Viewer", true}}),
+              "It brings Scan Viewer, which stays open when the Engine closes.", "an application");
+        Equal(cyxwiz::PluginProgramsSentence({{"A", false}, {"B", false}, {"Scan Viewer", true}}),
+              "It brings Scan Viewer, which stays open when the Engine closes. It also brings A, B, which all close with "
+              "the Engine.", "an application and two helpers");
     }
     // The Unload question names what goes
     {

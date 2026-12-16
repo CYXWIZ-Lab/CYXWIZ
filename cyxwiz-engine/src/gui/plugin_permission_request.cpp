@@ -1,11 +1,13 @@
 #include "plugin_permission_request.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/plugin_presentation.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/security/permission_store.h"
 #include <imgui.h>
 #include <algorithm>
 #include <string>
+#include <vector>
 
 namespace gui {
 
@@ -34,11 +36,19 @@ void RenderPluginPermissionRequest() {
     ImGui::Spacing();
     ImGui::TextUnformatted("To work fully it wants to:");
     ImGui::Spacing();
+    // The programs it would start, by name
+    std::string brings;
+    if (const auto* plugin = cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(shown->plugin_id)) {
+        std::vector<cyxwiz::PluginProgramFacts> programs;
+        for (const auto& program : plugin->programs) programs.push_back({program.name, program.stays_open});
+        brings = cyxwiz::PluginProgramsSentence(programs);
+    }
     bool changed = false;
     const float indent = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
     for (size_t i = 0; i < shown->permissions.size(); ++i) {
         const auto perm = shown->permissions[i];
         ImGui::PushID(static_cast<int>(static_cast<uint32_t>(perm)));
+        ImGui::BeginGroup();
         bool checked = shown->allowed[i];  // std::vector<bool> hands out proxies
         if (ImGui::Checkbox(PermissionStore::PermissionDisplayName(perm), &checked)) {
             shown->allowed[i] = checked;
@@ -46,7 +56,14 @@ void RenderPluginPermissionRequest() {
         }
         ImGui::Indent(indent);
         ImGui::TextColored(t.text_dim, "%s", PermissionStore::PermissionDescription(perm));
+        if (perm == cyxwiz::plugin::PluginPermission::SystemCommands && !brings.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(t.text_dim, "%s", brings.c_str());
+            ImGui::PopTextWrapPos();
+        }
         ImGui::Unindent(indent);
+        ImGui::EndGroup();
+        ui::Tooltip(PermissionStore::PermissionHelp(perm));
         ImGui::PopID();
     }
     ImGui::Spacing();

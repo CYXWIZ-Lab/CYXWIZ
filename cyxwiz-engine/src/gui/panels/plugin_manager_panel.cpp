@@ -222,6 +222,13 @@ std::vector<PluginPermissionFacts> PermissionFactsOf(const plugin::LoadedPlugin&
         PluginPermissionFacts f;
         f.name = PermissionStore::PermissionDisplayName(perm);
         f.description = PermissionStore::PermissionDescription(perm);
+        f.help = PermissionStore::PermissionHelp(perm);
+        if (perm == plugin::PluginPermission::SystemCommands) {
+            std::vector<PluginProgramFacts> programs;
+            for (const auto& program : p.programs) programs.push_back({program.name, program.stays_open});
+            if (const std::string brings = PluginProgramsSentence(programs); !brings.empty())
+                f.help += "\n\n" + brings;
+        }
         f.needs_answer = PermissionStore::IsDangerousPermission(perm);
         const auto decision = store.GetDecision(p.manifest.id, version, perm);
         f.answer = decision == plugin::security::PermissionDecision::Allowed  ? PermissionAnswer::Allowed
@@ -684,10 +691,13 @@ void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p, bool a
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
+            ImGui::BeginGroup();
             ImGui::TextUnformatted(rows[i].name.c_str());
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(t.text_dim, "%s", rows[i].description.c_str());
             ImGui::PopTextWrapPos();
+            ImGui::EndGroup();
+            ui::Tooltip(rows[i].help.c_str());
             ImGui::TableNextColumn();
             if (!rows[i].can_change) {
                 ImGui::TextColored(t.text_dim, "%s", rows[i].answer.c_str());

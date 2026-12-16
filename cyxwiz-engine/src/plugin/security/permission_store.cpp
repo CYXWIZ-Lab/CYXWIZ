@@ -220,4 +220,34 @@ const char* PermissionStore::PermissionDescription(PluginPermission perm) {
     }
 }
 
+const char* PermissionStore::PermissionHelp(PluginPermission perm) {
+    // The Engine does not sandbox a plugin's own code: the first three are
+    // the plugin's statement, and say so.
+    switch (perm) {
+        case PluginPermission::FileSystem:
+            return "The plugin says it reads or writes files. The Engine passes on your answer but cannot stop a "
+                   "plugin's own code from using files: install only plugins you trust.";
+        case PluginPermission::Network:
+            return "The plugin says it connects to other computers. The Engine passes on your answer but cannot stop "
+                   "a plugin's own code from using the network: install only plugins you trust.";
+        case PluginPermission::Python:
+            return "The plugin says it runs Python code. The Engine passes on your answer but cannot stop a plugin's "
+                   "own code from doing so: install only plugins you trust.";
+        case PluginPermission::SystemCommands:
+            return "Lets the Engine start the programs this plugin lists, such as an editor with its own window. Each "
+                   "start is in the log. Without it the Engine starts none for the plugin, and the rest of the plugin "
+                   "still works.";
+        case PluginPermission::GPU:
+            return "The plugin says it computes on your graphics card. Allowed without asking.";
+        case PluginPermission::DataRegistry:
+            return "Lets the plugin add dataset formats and analyses. Allowed without asking.";
+        case PluginPermission::Training:
+            return "Lets the plugin add trainable layers, environments and training hooks. Allowed without asking.";
+        case PluginPermission::UIModify:
+            return "Lets the plugin add its own panels, nodes, menu commands and preferences. Allowed without asking.";
+        default:
+            return "";
+    }
+}
+
 } // namespace cyxwiz::plugin::security
