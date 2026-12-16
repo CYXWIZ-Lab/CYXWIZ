@@ -211,9 +211,12 @@ example:
   shows its text and a **Show JSON** link with the size and number of
   entries. The JSON opens formatted, arrays of numbers on one line, in a
   field you can select and copy from;
-- click a message to open it in a field you can select from, with the
-  event's other fields (a task, a node, a backend, a device, its details)
-  under it; right-click for **Copy message** and **Copy row**.
+- click a row to open its message under it, as in the Logs tab: the whole
+  message, wrapped, in a field as tall as it needs that you can select
+  from, with **Copy message**, **Copy row** and **Close** and the event's
+  other fields (a task, a node, a backend, a device, its details) under it.
+  Click the row again to close it. Right-click a message for **Copy
+  message** and **Copy row**.
 
 **Open in Logs** on the command's line shows the same events in the Logs
 session, with the command's filter in its structured filter. When every

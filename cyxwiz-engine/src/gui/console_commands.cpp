@@ -532,6 +532,25 @@ void Console::RenderEventTable(uint64_t block, const std::vector<const LogEntry 
       ImGui::PushID(static_cast<int>(entry.sequence));
       ImGui::TableNextRow();
       ImGui::TableNextColumn();
+      // The whole row is the click target, as in the Logs tab: it opens the
+      // message under the row (RenderEventMessageCell) and closes it again.
+      const bool row_open = open_event_text_.count(entry.sequence) > 0;
+      if (ImGui::Selectable("##row", row_open,
+                            ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                            ImVec2(0.0f, ImGui::GetTextLineHeight()))) {
+        if (row_open)
+          open_event_text_.erase(entry.sequence);
+        else
+          open_event_text_[entry.sequence] = event.message;
+      }
+      if (ImGui::IsItemHovered())
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+      if (row_open) {
+        const ImVec2 min = ImGui::GetItemRectMin();
+        const ImVec2 max = ImGui::GetItemRectMax();
+        ImGui::GetWindowDrawList()->AddRectFilled(min, ImVec2(min.x + 2.0f, max.y), ImGui::GetColorU32(kAccent));
+      }
+      ImGui::SameLine(0.0f, 0.0f);
       ImGui::TextColored(kFaint, "%s", WithThousands(event.sequence).c_str());
       ImGui::TableNextColumn();
       ImGui::TextColored(kMuted, "%s", cyxwiz::logs::FormatLocalTime(event.timestamp_utc).c_str());
@@ -634,9 +653,29 @@ void Console::RenderEventMessageCell(const LogEntry &entry) {
     }
   }
   if (auto found = open_event_text_.find(entry.sequence); found != open_event_text_.end()) {
-    ImGui::InputTextMultiline("##message", &found->second,
-                              ImVec2(-1.0f, ImGui::GetTextLineHeightWithSpacing() * 3.0f + 8.0f),
-                              ImGuiInputTextFlags_ReadOnly);
+    // As the Logs details: the whole message, wrapped to the column, in a
+    // field as tall as it needs (up to 12 lines, then it scrolls).
+    const float field_w = ImGui::GetContentRegionAvail().x;
+    std::string wrapped =
+        WrapForWidth(cyxwiz::gui::DrawableText(ImGui::GetFont(), found->second), field_w - 20.0f);
+    const int lines = 1 + static_cast<int>(std::count(wrapped.begin(), wrapped.end(), '\n'));
+    const float field_h = static_cast<float>(std::clamp(lines, 1, 12)) * ImGui::GetTextLineHeight() +
+                          ImGui::GetStyle().FramePadding.y * 2.0f + 2.0f;
+    ImGui::InputTextMultiline("##message", &wrapped, ImVec2(-1.0f, field_h), ImGuiInputTextFlags_ReadOnly);
+    ImGui::PushFont(nullptr);
+    if (ui::LinkButton("Copy message")) {
+      ImGui::SetClipboardText(event.message.c_str());
+      SetCommandsNotice("Copied message");
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton("Copy row")) {
+      ImGui::SetClipboardText(entry.message.c_str());
+      SetCommandsNotice("Copied row");
+    }
+    ImGui::SameLine(0.0f, 12.0f);
+    if (ui::LinkButton("Close"))
+      open_event_text_.erase(entry.sequence);
+    ImGui::PopFont();
     const std::string fields = cmd::EventFieldsLine(event);
     if (!fields.empty()) {
       ImGui::PushFont(nullptr);

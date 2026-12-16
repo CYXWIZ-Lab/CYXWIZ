@@ -47,6 +47,10 @@ namespace gui {
 // `reveal` is set. Returns false when the launch failed.
 bool OpenPathWithSystem(const std::filesystem::path &path, bool reveal);
 
+// `text` with newlines inserted where the current font would wrap it at
+// `width` pixels (a read-only text field does not wrap by itself).
+std::string WrapForWidth(const std::string &text, float width);
+
 class Console : public scripting::IScriptOutputSink {
   // Lifetime token for background work this console owns (pip commands);
   // its output reaches the console only through the UI thread while alive.

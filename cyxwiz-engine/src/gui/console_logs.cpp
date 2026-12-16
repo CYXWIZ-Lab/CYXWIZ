@@ -117,6 +117,11 @@ void Flow(float width, float right, bool first) {
     ImGui::SameLine();
 }
 
+
+} // namespace
+
+namespace gui {
+
 std::string WrapForWidth(const std::string &text, float width) {
   if (width <= 0.0f)
     return text;
@@ -151,9 +156,6 @@ std::string WrapForWidth(const std::string &text, float width) {
   return out;
 }
 
-} // namespace
-
-namespace gui {
 
 bool OpenPathWithSystem(const std::filesystem::path &path, bool reveal) {
   if (path.empty())
