@@ -6514,6 +6514,44 @@ set_target_properties(test_computation_truth_sequence_pool PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: the Length Regulator (TOFIX251 251.16) =====
+# LengthRegulatorModule (cyxwiz/sequential.h): token vectors repeated by their
+# durations in frames, against torch.repeat_interleave per row and its
+# autograd, and the Speak rule on a duration head's prediction
+# (reference/generate_length_regulator_fixtures.py).
+set(CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/length_regulator_pytorch.json"
+)
+add_executable(test_computation_truth_length_regulator
+    tests/computation_truth/test_computation_truth_length_regulator.cpp
+)
+target_include_directories(test_computation_truth_length_regulator PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_length_regulator PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_length_regulator PRIVATE
+    CYXWIZ_LENGTH_REGULATOR_FIXTURE="${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_length_regulator_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_length_regulator>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_length_regulator>/computation_truth_fixtures/length_regulator_pytorch.json"
+    SOURCES "${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_length_regulator copy_test_computation_truth_length_regulator_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_length_regulator PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_length_regulator PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
 # Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
 # section's closing SequencePoolModule on padded [L,C,N] batches, against
@@ -9526,6 +9564,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_recurrent_dropout
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
+    test_computation_truth_length_regulator
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr

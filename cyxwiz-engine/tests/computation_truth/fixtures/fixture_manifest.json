@@ -195,6 +195,11 @@
    "generator": "reference/generate_learning_rate_range_fixtures.py",
    "generator_sha256": "6bdb07fe363223b46413b876c00d11cada81a511a0a53e8132f722d2e9f7c5b9"
   },
+  "length_regulator_pytorch.json": {
+   "fixture_sha256": "70c783b8fecf5b744b69a04406479b4cd0f4c19381f3af5fc3cd2832abcf9157",
+   "generator": "reference/generate_length_regulator_fixtures.py",
+   "generator_sha256": "e161ae91a8d8f506eac6822e5d8d29ca40d7615c0eff240130db193d9c8d48b8"
+  },
   "linear_algebra_pytorch.json": {
    "fixture_sha256": "646ad2d93e6a02008da36b647eb6ed47676a7676977d7b223286873b6f38a2de",
    "generator": "reference/generate_linear_algebra_fixtures.py",

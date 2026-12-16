@@ -93,4 +93,29 @@ public:
     virtual void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) = 0;
 };
 
+// A module whose inputs carry the lengths of different sequences (the
+// Length Regulator: its tokens', and the frames' it expands them to): the
+// model gives slot `slot`'s lengths before each forward, each slot from its
+// own padded input; null: that sequence is not padded this forward. Like
+// SequenceLengthReader they serve the next forward only. Found with
+// dynamic_cast; a module is either this or a SequenceLengthReader.
+class CYXWIZ_API SequenceLengthsBySlotReader {
+public:
+    virtual ~SequenceLengthsBySlotReader() = default;
+    virtual size_t SequenceLengthSlots() const = 0;
+    // Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+    virtual void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) = 0;
+};
+
+// A module that makes its output's lengths in its forward, on the device
+// (the Length Regulator: each row's frames are the sum of its durations).
+// The model hands them to the modules after it that read lengths, before they
+// run: its output starts a sequence of its own. Null before the first
+// forward.
+class CYXWIZ_API SequenceLengthsMaker {
+public:
+    virtual ~SequenceLengthsMaker() = default;
+    virtual std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const = 0;
+};
+
 }  // namespace cyxwiz
