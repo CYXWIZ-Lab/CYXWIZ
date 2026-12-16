@@ -1,14 +1,19 @@
 // Dataset profiler (TOFIX134 P3.5): known numbers on a small table through
 // the real query engine.
 
+#include "../src/core/async_task_manager.h"
 #include "../src/core/data_budget.h"
+#include "../src/core/data_registry.h"
 #include "../src/core/dataset_profiler.h"
+#include "../src/gui/data_studio/profile_view.h"
 
 #include <arrow/api.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <string>
 
@@ -55,6 +60,51 @@ std::shared_ptr<arrow::Table> Tracks() {
     auto t = arrow::Table::Make(schema, {a, b, c, d, e, f});
     auto extra = t->Slice(0, 1);
     return *arrow::ConcatenateTables({t, extra});
+}
+
+void CheckProfileSelection() {
+    auto& registry = DataRegistry::Instance();
+    Check(registry.RegisterArrowTable(Tracks(), "profile_tracks") != nullptr, "register profile selection fixture");
+    auto& tasks = AsyncTaskManager::Instance();
+    tasks.Initialize(1);
+    // On one worker, this lower-priority task runs only after the normal
+    // profile job has enqueued its delivery. Keep UI callbacks pending.
+    const auto wait_for_profile = [&] {
+        auto signal = std::make_shared<std::promise<void>>();
+        auto ready = signal->get_future();
+        tasks.Submit(std::make_shared<LambdaTask>("Profile delivery barrier",
+            [signal](LambdaTask& task) {
+                task.MarkCompleted();
+                signal->set_value();
+            }), TaskPriority::Low);
+        Check(ready.wait_for(std::chrono::seconds(30)) == std::future_status::ready, "profile worker did not finish");
+    };
+    {
+        ProfileView view;
+        view.SetActiveDataset("profile_tracks");
+        Check(view.IsRunning(), "valid table starts a profile");
+        wait_for_profile();
+        bool checked_between_deliveries = false;
+        tasks.PostToMainThread([&] {
+            Check(view.IsRunning() && !view.Current() && view.Error().empty(),
+                  "an older completion must leave the newer request pending");
+            checked_between_deliveries = true;
+        });
+        view.Reprofile();
+        wait_for_profile();
+        tasks.ProcessCompletedCallbacks();
+        Check(checked_between_deliveries && !view.IsRunning() && view.Current() && view.Current()->rows == 11,
+              "latest request publishes its profile: " + view.Error());
+
+        view.Reprofile();
+        wait_for_profile();
+        view.SetActiveDataset("");
+        tasks.ProcessCompletedCallbacks();
+        Check(!view.IsRunning() && !view.Current() && view.Shown().empty() && view.Error().empty(),
+              "clearing the selection retires an already queued profile");
+    }
+    tasks.Shutdown();
+    registry.UnregisterTabularDataset("profile_tracks");
 }
 }  // namespace
 
@@ -136,9 +186,11 @@ int main() {
         std::shared_ptr<arrow::Array> n;
         (void)notes.Finish(&n);
         const auto t = arrow::Table::Make(arrow::schema({arrow::field("note", arrow::utf8())}), {n});
-        const ProfiledColumn* note = ProfileArrow(t).Find("note");
+        const auto notes_profile = ProfileArrow(t);
+        const ProfiledColumn* note = notes_profile.Find("note");
         Check(note && note->empty_text == 2 && note->missing == 1 && note->facts.distinct == 3, "two empty texts, one null");
     }
+    CheckProfileSelection();
     fs::remove_all(root, ec);
     std::cout << "dataset profiler: counts, missing texts, distinct, quartiles, outliers, histogram, top values, dates, booleans, "
                  "duplicates, correlations, contract from the profile, cancellation, tables in memory, empty texts. OK\n";

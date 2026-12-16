@@ -93,6 +93,7 @@ private:
     std::shared_ptr<DatasetProfile> profile_;
     DatasetContract contract_;
     uint64_t task_id_ = 0;
+    uint64_t profile_ticket_ = 0;   // identifies a request even on the same dataset generation
     float progress_ = 0;
     std::string progress_text_;
     std::string error_;
