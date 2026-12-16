@@ -188,7 +188,10 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                         }
                     } else {
                         state->success = false;
-                        state->message = external
+                        std::error_code exists_error;
+                        state->message = !fs::exists(fs::path(path), exists_error)
+                            ? "The file is not there: " + path
+                            : external
                             ? (load_status.empty() ? "Failed to load the file" : load_status)
                             : parquet
                             ? "Failed to load Parquet. Check that the file is a Parquet file "
