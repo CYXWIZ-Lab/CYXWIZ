@@ -74,6 +74,7 @@ class Component:
     size: int
     sha256: str
     source: str
+    executable: bool = False  # declared a program; libraries and .exe files are known by suffix
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -1273,8 +1274,8 @@ def payload_documents(
             "size": component.size,
             "sha256": component.sha256,
             "source": component.source,
-            "executable": Path(component.path).suffix.lower()
-            in (".exe", ".dll", ".pyd", ".so", ".dylib"),
+            "executable": component.executable
+            or Path(component.path).suffix.lower() in (".exe", ".dll", ".pyd", ".so", ".dylib"),
         }
         for component in components
     ]
@@ -1603,6 +1604,49 @@ def plugin_license_file(plugin_dir: Path) -> Path:
     )
 
 
+def plugin_program_entries(plugin_dir: Path, plugin_manifest: dict, system: str) -> dict[str, str]:
+    """The programs plugin.json lists for this system: id -> entry file.
+
+    The Engine reads the same list (ReadPluginPrograms in plugin_programs.cpp)
+    and refuses a plugin whose list is wrong: packaging refuses it first.
+    """
+    programs = plugin_manifest.get("programs", [])
+    if not isinstance(programs, list):
+        raise PackageError('plugin.json "programs" is not a list')
+    entries: dict[str, str] = {}
+    seen: set[str] = set()
+    for program in programs:
+        program_id = program.get("id") if isinstance(program, dict) else None
+        if not isinstance(program_id, str) or not re.fullmatch(
+            r"[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?", program_id
+        ):
+            raise PackageError(f"plugin.json program id {program_id!r} is not a plain name")
+        if program_id in seen:
+            raise PackageError(f"plugin.json lists the program {program_id} twice")
+        seen.add(program_id)
+        name = program.get("name")
+        if not isinstance(name, str) or not name:
+            raise PackageError(f"plugin.json program {program_id} has no name")
+        listed = program.get("entry")
+        if not isinstance(listed, dict):
+            raise PackageError(f"plugin.json program {program_id} has no entry")
+        for where, entry in listed.items():
+            parts = entry.split("/") if isinstance(entry, str) else []
+            if (
+                len(parts) < 3 or parts[:2] != ["programs", program_id]
+                or any(part in ("", ".", "..") for part in parts) or re.search(r"[\\:]", entry)
+            ):
+                raise PackageError(
+                    f"plugin.json program {program_id}: {entry!r} is not a file under programs/{program_id}/"
+                )
+            if where == system:
+                file = require_file(plugin_dir / entry, f"program {program_id}").resolve()
+                if not file.is_relative_to(plugin_dir / "programs" / program_id):
+                    raise PackageError(f"plugin.json program {program_id}: {entry} is a link to elsewhere")
+                entries[program_id] = entry
+    return entries
+
+
 def build_plugin_pack(
     args: argparse.Namespace,
     paths: PackagePaths,
@@ -1616,7 +1660,8 @@ def build_plugin_pack(
     """Package one built Engine plugin as a schema-2 plugin pack.
 
     The pack folder is the plugin folder the Engine loads: plugin.json, the
-    plugin library and the shared libraries beside it, assets/, the plugin's
+    plugin library and the shared libraries beside it, assets/, the programs
+    plugin.json lists for this system (programs/<id>/, whole), the plugin's
     own LICENSE (plugin_license_file) and the named third-party notices. The
     vcpkg runtime libraries the CPU base ships are left out
     (base_shared_libraries): the plugin uses the base's copies.
@@ -1657,6 +1702,7 @@ def build_plugin_pack(
     library = plugin_dir / library_relative
     require_file(library, "plugin library")
     plugin_license = plugin_license_file(plugin_dir)
+    program_entries = plugin_program_entries(plugin_dir, plugin_manifest, system)
     pack_version = validate_release_version(args.pack_version, "pack")
     companion_base_id = args.base_pack_id or (
         f"cyxwiz-base-{version}-{pack_version}-{artifact_suffix}"
@@ -1685,6 +1731,13 @@ def build_plugin_pack(
         copy_file(item, stage / library_folder.relative_to(plugin_dir) / item.name)
     if (plugin_dir / "assets").is_dir():
         copy_tree(plugin_dir / "assets", stage / "assets")
+    # A program runs on its own: it keeps every library beside it, also one the base has.
+    for program_id in program_entries:
+        program_dir = plugin_dir / "programs" / program_id
+        for item in program_dir.rglob("*"):
+            if item.is_symlink():
+                raise PackageError(f"The program {program_id} holds a link, which a pack cannot carry: {item}")
+        copy_tree(program_dir, stage / "programs" / program_id)
     copy_file(plugin_license, stage / "LICENSE")
     license_sources: dict[str, str] = {}
     for entry in args.third_party_license:
@@ -1708,6 +1761,8 @@ def build_plugin_pack(
             source = license_sources[component.path]
         elif component.path == "LICENSE":
             source = "plugin-license"
+        elif component.path.startswith("programs/"):
+            source = "plugin-program"
         elif (
             component.path.startswith(library_stage_relative + "/")
             and component.path != Path(library_relative).as_posix()
@@ -1715,7 +1770,10 @@ def build_plugin_pack(
             source = "plugin-runtime"
         else:
             source = "cyxwiz-plugin"
-        components.append(Component(component.path, component.size, component.sha256, source))
+        components.append(Component(
+            component.path, component.size, component.sha256, source,
+            executable=component.path in program_entries.values(),
+        ))
     if dropped:
         print(f"[OK] Left to the CPU base: {', '.join(dropped)}")
     # Missing notices fail packaging (BACKEND_PACK_CONTRACT.md): a pack with a
@@ -1724,6 +1782,15 @@ def build_plugin_pack(
     if has_runtime and not license_sources:
         raise PackageError(
             "The plugin ships third-party runtime libraries but no notice: pass "
+            "--third-party-license NAME=PATH for each (see BACKEND_PACK_CONTRACT.md, Plugin Packs)"
+        )
+    extra = [
+        component.path for component in components
+        if component.source == "plugin-program" and not component.executable
+    ]
+    if extra and not license_sources:
+        raise PackageError(
+            f"The plugin's programs bring files of their own ({extra[0]}) but no notice: pass "
             "--third-party-license NAME=PATH for each (see BACKEND_PACK_CONTRACT.md, Plugin Packs)"
         )
 
