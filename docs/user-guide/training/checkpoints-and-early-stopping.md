@@ -172,6 +172,10 @@ continued run then writes its own checkpoints and ends on its own best.
   warm start from the checkpoint to keep its weights.
 - A resumed run does not use the Data Loader's **Start from**: the checkpoint
   holds the weights.
+- A run whose target is padded (a paired speech set's durations or audio,
+  see [Padded targets](losses-and-optimizers.md#padded-targets)) keeps in
+  the checkpoint how many real values the epoch had counted: the resumed
+  epoch's loss, MAE and RMSE are the uninterrupted run's.
 - **Details** shows the checkpoint, its folder, the device it trained on,
   the planned epochs and the run's best so far.
 

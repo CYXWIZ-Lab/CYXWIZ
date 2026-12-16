@@ -25,6 +25,11 @@
 // model reads the text, and a Mel Spectrogram linked from the audio pin, its
 // output unlinked, gives the frames the durations are counted in. Durations
 // made with its settings fit; with its hop changed, the batcher refuses them.
+// The model (text -> Embedding -> Transformer Encoder -> Time Distributed 1,
+// a masked MSE on log(1 + durations)) trains its 20 steps and its loss falls,
+// each epoch's loss the square of its RMSE; resumed inside epoch 3 it ends
+// with the straight run's parameters and its epochs' loss, MAE and RMSE, bit
+// for bit on the CPU; Run Test counts the test rows' real tokens only.
 // Prints "test_speech_training: N ms". Runs on the device
 // CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
@@ -184,6 +189,56 @@ Run TrainSpeech(const Entry& entry, cyxwiz::TrainingConfiguration config, const 
     return out;
 }
 
+// The straight run's first checkpoint inside epoch 3 (after its second
+// step), as the run kept it; empty when it kept none.
+std::string CheckpointInsideEpoch3(const fs::path& straight) {
+    std::string inside;
+    std::error_code ec;
+    for (const auto& item : fs::directory_iterator(straight, ec)) {
+        const std::string name = item.path().filename().string();
+        if (name.rfind("resume-0003-", 0) == 0 && name != cyxwiz::TrainingResumeCheckpointName(3, 0) &&
+            (inside.empty() || name < inside))
+            inside = name;
+    }
+    return inside;
+}
+
+// A run resumed from the straight run's checkpoint `inside`, in work/resumed.
+Run ResumeInside(const Entry& entry, const cyxwiz::TrainingConfiguration& config, const fs::path& work,
+                 const std::string& inside) {
+    fs::create_directories(work / "resumed");
+    fs::copy(work / "straight" / inside, work / "resumed" / inside, fs::copy_options::recursive);
+    return TrainSpeech(entry, config, work / "resumed", work / "resumed" / inside);
+}
+
+// The same on the CPU bit for bit; on another device within 1e-6 + 1e-5 |v|.
+bool Same(float resumed, float straight) {
+    return cyxwiz::test::TrainingTestDevice().name == "cpu"
+               ? resumed == straight
+               : std::fabs(resumed - straight) <= 1e-6 + 1e-5 * std::fabs(straight);
+}
+
+struct Gap {
+    size_t compared = 0, differ = 0;
+};
+
+// Each named series of `straight` against `resumed`'s; a missing series or one
+// of another length counts as one that differs.
+Gap Compare(const std::map<std::string, std::vector<float>>& straight,
+            const std::map<std::string, std::vector<float>>& resumed) {
+    Gap gap;
+    for (const auto& [name, values] : straight) {
+        const auto it = resumed.find(name);
+        if (it == resumed.end() || it->second.size() != values.size()) {
+            ++gap.differ;
+            continue;
+        }
+        for (size_t i = 0; i < values.size(); ++i, ++gap.compared)
+            if (!Same(it->second[i], values[i])) ++gap.differ;
+    }
+    return gap;
+}
+
 // The steps' kinds and the Train rows each was fitted on.
 std::string StepsText(const std::vector<cyxwiz::FittedStep>& steps) {
     std::string text;
@@ -225,42 +280,19 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
     Check(KeepsTextSteps(steps), "the vocabulary and the speaker map, fitted on the 8 Train rows, are kept with the run: " +
                                      StepsText(steps));
 
-    // A checkpoint inside epoch 3 (after its second step), as the run kept it.
-    std::string inside;
-    std::error_code ec;
-    for (const auto& item : fs::directory_iterator(work / "straight", ec)) {
-        const std::string name = item.path().filename().string();
-        if (name.rfind("resume-0003-", 0) == 0 && name != cyxwiz::TrainingResumeCheckpointName(3, 0) &&
-            (inside.empty() || name < inside))
-            inside = name;
-    }
+    const std::string inside = CheckpointInsideEpoch3(work / "straight");
     Check(!inside.empty(), "the straight run kept a checkpoint inside epoch 3");
     if (inside.empty()) return;
     std::string open_error;
     const auto checkpoint = cyxwiz::OpenCheckpoint(work / "straight" / inside, open_error);
     Check(checkpoint && KeepsTextSteps(checkpoint->Preparation().fitted_steps),
           "the checkpoint keeps the vocabulary and the speaker map" + open_error);
-    fs::create_directories(work / "resumed");
-    fs::copy(work / "straight" / inside, work / "resumed" / inside, fs::copy_options::recursive);
-    const Run resumed = TrainSpeech(entry, config, work / "resumed", work / "resumed" / inside);
-    size_t compared = 0, differ = 0;
-    for (const auto& [name, values] : straight.parameters) {
-        const auto it = resumed.parameters.find(name);
-        if (it == resumed.parameters.end() || it->second.size() != values.size()) {
-            ++differ;
-            continue;
-        }
-        for (size_t i = 0; i < values.size(); ++i, ++compared) {
-            const bool same = cyxwiz::test::TrainingTestDevice().name == "cpu"
-                                  ? it->second[i] == values[i]
-                                  : std::fabs(it->second[i] - values[i]) <= 1e-6 + 1e-5 * std::fabs(values[i]);
-            if (!same) ++differ;
-        }
-    }
+    const Run resumed = ResumeInside(entry, config, work, inside);
+    const Gap gap = Compare(straight.parameters, resumed.parameters);
     Check(resumed.error.empty() && resumed.metrics.terminal_status == "completed" && resumed.metrics.resume_exact &&
-              compared > 0 && differ == 0,
-          "resumed from " + inside + ", it ends with the straight run's parameters (" + std::to_string(compared) +
-              " values, " + std::to_string(differ) + " differ" + resumed.error +
+              gap.compared > 0 && gap.differ == 0,
+          "resumed from " + inside + ", it ends with the straight run's parameters (" + std::to_string(gap.compared) +
+              " values, " + std::to_string(gap.differ) + " differ" + resumed.error +
               (resumed.metrics.resume_exact ? "" : ", not exact: " + resumed.metrics.resume_not_exact_reason) + ")");
 
     // Run Test: the 4 test recordings, read with the model's vocabulary and map.
@@ -292,9 +324,11 @@ void TestTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
           "Run Test reads the model's vocabulary, never fitting one on the test rows: " + why);
 }
 
-// The graph's unread Mel Spectrogram (n_fft 256, hop 128) on the durations
-// set `name`, batches of 2 for 5 epochs, shuffled: a durations model, the
-// durations as log(1 + target) into a masked MSE Loss.
+// A durations model on the durations set `name`: text -> Embedding ->
+// Transformer Encoder (d 8, 2 heads, ff 16, no dropout; the text's pad keys
+// hidden) -> Time Distributed 1, the durations as log(1 + target) into a
+// masked MSE Loss; the audio pin to a Mel Spectrogram (n_fft 256, hop 128)
+// the model does not read. Batches of 2 for 5 epochs, shuffled.
 paired::Graph TimedGraph(const std::string& name) {
     paired::Graph g = paired::DurationsGraph(
         {{gui::NodeType::MelSpectrogram, "Mel"}},
@@ -302,6 +336,20 @@ paired::Graph TimedGraph(const std::string& name) {
                            {{"batch_size", std::to_string(kBatch)}, {"epochs", std::to_string(kEpochs)}, {"shuffle", "true"}},
                            gui::NodeType::MSELoss));
     g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    int embedding = -1, head = -1;
+    for (const auto& node : g.nodes) {
+        if (node.name == "Text embedding") embedding = node.id;
+        if (node.name == "Head") head = node.id;
+    }
+    const int encoder = g.Add(gui::NodeType::TransformerEncoder, "Text encoder",
+                              {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
+                               {"ffn_dropout", "0.0"}});
+    for (auto& link : g.links)
+        if (link.from_node == embedding && link.to_node == head) {
+            link.to_node = encoder;
+            link.to_pin = g.Node(encoder).inputs.at(0).id;
+        }
+    g.Link(encoder, head);
     return g;
 }
 
@@ -333,6 +381,73 @@ void TestDurationsFitUnreadFeatureNode(const Entry& entry) {
           "with its hop at 64 they do not, and the batcher says so: " + refused);
 }
 
+// The durations model trains, resumes and is tested (TOFIX251 251.14): 20
+// steps whose loss falls; each epoch's loss is the square of its RMSE (both
+// over the real tokens only); a run resumed inside epoch 3 ends with the
+// straight run's parameters and epochs (the loss, MAE and RMSE: the real
+// tokens counted before the stop are kept with the checkpoint); Run Test
+// reports the loss, MAE and RMSE over the 23 real tokens of the 4 test rows.
+void TestDurationsTrainResumeAndRunTest(const Entry& entry, const fs::path& work) {
+    std::cout << "a durations model trains, resumes and is tested\n";
+    const cyxwiz::TrainingConfiguration config = paired::Compile(TimedGraph("timed"));
+    Check(!config.HasErrors() && config.TargetField() && config.TargetField()->name == "durations" &&
+              cyxwiz::LossTargetsLog1p(config.loss_params) && config.batch_size == kBatch && config.epochs == kEpochs,
+          "it compiles, log(1 + durations) its target: " + paired::ErrorsOf(config));
+    if (config.HasErrors()) return;
+    // The square of an RMSE against its loss (float sums in two orders).
+    const auto squares = [](float loss, float rmse) {
+        return std::isfinite(loss) && loss > 0.0f && std::fabs(loss - rmse * rmse) <= 1e-4f * loss;
+    };
+
+    const Run straight = TrainSpeech(entry, config, work / "straight");
+    const auto& s = straight.metrics;
+    Check(straight.error.empty() && s.terminal_status == "completed" && straight.batches == 20,
+          "it trains its 20 steps (" + std::to_string(straight.batches) + ", " + s.terminal_status + ": " +
+              s.terminal_reason + straight.error + ")");
+    Check(s.loss_history.size() == static_cast<size_t>(kEpochs) && s.mae_history.size() == s.loss_history.size() &&
+              s.rmse_history.size() == s.loss_history.size() && s.loss_history.back() < s.loss_history.front(),
+          "the loss falls, with an MAE and an RMSE each epoch (" +
+              (s.loss_history.empty() ? std::string("none")
+                                      : std::to_string(s.loss_history.front()) + " to " +
+                                            std::to_string(s.loss_history.back())) +
+              ")");
+    bool squared = !s.loss_history.empty() && s.rmse_history.size() == s.loss_history.size();
+    for (size_t e = 0; squared && e < s.loss_history.size(); ++e) squared = squares(s.loss_history[e], s.rmse_history[e]);
+    Check(squared, "each epoch's loss is its RMSE squared: both over the real tokens");
+
+    const std::string inside = CheckpointInsideEpoch3(work / "straight");
+    Check(!inside.empty(), "the straight run kept a checkpoint inside epoch 3");
+    if (inside.empty()) return;
+    const Run resumed = ResumeInside(entry, config, work, inside);
+    const auto& r = resumed.metrics;
+    const Gap parameters = Compare(straight.parameters, resumed.parameters);
+    const Gap epochs = Compare({{"loss", s.loss_history}, {"MAE", s.mae_history}, {"RMSE", s.rmse_history}},
+                               {{"loss", r.loss_history}, {"MAE", r.mae_history}, {"RMSE", r.rmse_history}});
+    Check(resumed.error.empty() && r.terminal_status == "completed" && r.resume_exact && parameters.compared > 0 &&
+              parameters.differ == 0 && epochs.compared == 15 && epochs.differ == 0,
+          "resumed from " + inside + ", it ends with the straight run's parameters (" +
+              std::to_string(parameters.differ) + " of " + std::to_string(parameters.compared) +
+              " differ) and epochs (" + std::to_string(epochs.differ) + " of " + std::to_string(epochs.compared) +
+              " differ)" + resumed.error + (r.resume_exact ? "" : ", not exact: " + r.resume_not_exact_reason));
+
+    if (!straight.model || !straight.trained) return;
+    const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
+    cyxwiz::TestExecutor tester(config, recipe.make_test);
+    tester.SetModel(straight.model);
+    tester.SetTrainedRun(*straight.trained);
+    const std::string failed = ThrownBy([&] { tester.Test(kBatch); });
+    const cyxwiz::TestingMetrics tested = tester.GetMetrics();
+    size_t tokens = 0;
+    for (size_t row = 12; row < kTexts.size(); ++row) tokens += kTexts[row].size();
+    Check(failed.empty() && tested.is_complete && tested.regression_mode && tested.total_samples == 4 &&
+              tested.total_target_values == tokens && std::isfinite(tested.test_mae) && tested.test_mae > 0.0f &&
+              squares(tested.test_loss, tested.test_rmse),
+          "Run Test reports the loss " + std::to_string(tested.test_loss) + ", MAE " +
+              std::to_string(tested.test_mae) + " and RMSE " + std::to_string(tested.test_rmse) + " over the " +
+              std::to_string(tested.total_target_values) + " real tokens of the 4 test rows (" +
+              std::to_string(tokens) + ")" + failed);
+}
+
 }  // namespace
 
 int main() {
@@ -357,6 +472,7 @@ int main() {
         const Entry timed = WriteSet(root / "timed", &spec);
         cyxwiz::DataRegistry::Instance().RegisterAudioDataset("timed", timed);
         TestDurationsFitUnreadFeatureNode(timed);
+        TestDurationsTrainResumeAndRunTest(timed, root / "timed_runs");
         cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("timed");
     } catch (const std::exception& e) {
         Check(false, std::string("threw: ") + e.what());

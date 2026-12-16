@@ -266,10 +266,35 @@ run stops in Compile's words.
 
 **Run Test** reads the Data Split's Test rows with the model's vocabulary
 and speaker map, never fitting new ones, and reports the test loss and
-accuracy. It keeps no per-row results: *Per-row results are not kept for a
+accuracy (the loss, MAE and RMSE for a padded target: see
+[Train a durations model](#train-a-durations-model)). It keeps no per-row results: *Per-row results are not kept for a
 graph that reads several inputs*. Cross-validation and learning curves
 refuse the set by name: they fold the rows of a prepared table. A Server
 Node does not train paired speech.
+
+### Train a durations model
+
+A durations model predicts how many Mel frames each character lasts, from
+the text. Load the set with **Durations** set to **From a column**, then
+wire:
+
+1. The **text** pin into an **Embedding**, then a **Transformer Encoder**
+   (it reads each row up to its text length), then a **Time Distributed**
+   with 1 unit: one value per character.
+2. The Time Distributed into an **MSE Loss** (or L1, Smooth L1 or Huber
+   Loss), and the **durations** pin into the loss's **Targets**. Set the
+   loss's **Targets** to log(1 + target): durations are counts, and the log
+   keeps long ones from ruling the loss.
+3. The **audio** pin into a **Mel Spectrogram** with the settings the
+   durations were made with, its output unlinked (see
+   [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
+
+The loss counts each row's real characters only, and so do the
+Training Dashboard's MAE and RMSE: with MSE Loss, an epoch's loss is its
+RMSE squared. A resumed run keeps what the epoch counted before the stop,
+so its figures are the uninterrupted run's. **Run Test** reports the test
+loss, MAE and RMSE over the test rows' real characters. They are in log(1 +
+frames) units when **Targets** is log(1 + target).
 
 ## Export the graph's code
 
