@@ -42,6 +42,10 @@ inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
 // splits again from it): with a group column, not by class.
 CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config);
 
+// Which pass a run is in: training batches, or scoring the validation or
+// test part (the canvas shows the data going forward only).
+enum class TrainingRunPass { Train, Validation, Test };
+
 // A training run's state as it goes (TOFIX242 2.2d, TRN-17): counters,
 // current values and the outcome. Small: the loop reads it per batch and the
 // GUI per frame (GetLiveMetrics), without the series.
@@ -139,6 +143,7 @@ struct TrainingRunLive {
     bool is_training = false;
     bool is_paused = false;
     bool is_complete = false;
+    TrainingRunPass pass = TrainingRunPass::Train;
     std::string status_message;
     std::string waiting_for_gpu;  // why, while the run waits for another run's GPU (else empty)
     // The run's compute path record in one line, once the run has ended

@@ -218,6 +218,20 @@ Tensor ApplyDeviceScalar(const Tensor& value,
     return Tensor::FromSemanticArray(result, value.Shape());
 }
 
+// Marks the run's pass for as long as it lives, and back to training when
+// it ends (an exception included). `mark` sets the pass in the live metrics.
+template <typename Mark>
+class PassMark {
+public:
+    PassMark(Mark mark, TrainingRunPass pass) : mark_(std::move(mark)) { mark_(pass); }
+    ~PassMark() { mark_(TrainingRunPass::Train); }
+    PassMark(const PassMark&) = delete;
+    PassMark& operator=(const PassMark&) = delete;
+
+private:
+    Mark mark_;
+};
+
 bool ShouldRunValidationEpoch(const TrainingConfiguration& config,
                               int epoch,
                               int total_epochs) {
@@ -2130,6 +2144,12 @@ void TrainingExecutor::Train(
         }
     }
 
+    // The test pass, marked while it runs
+    const auto evaluate_test = [this](TrainingPassBatches& test_batches) {
+        const PassMark testing([this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
+                               TrainingRunPass::Test);
+        return Evaluate(test_batches);
+    };
     if (after_training && active_sequence_batcher) {
         if (!active_sequence_batcher->HasPhase(BatcherPhase::Test)) {
             spdlog::debug(
@@ -2142,7 +2162,7 @@ void TrainingExecutor::Train(
             active_sequence_batcher->GetNumSamples() > 0) {
             model_->SetTraining(false);
             TrainingPassBatches test_batches(*active_sequence_batcher, *label_policy_);
-            const auto test_evaluation = Evaluate(test_batches);
+            const auto test_evaluation = evaluate_test(test_batches);
             UpdateMetrics([test_evaluation](TrainingMetrics& m) {
                 m.test_loss = test_evaluation.loss;
                 m.test_accuracy = test_evaluation.accuracy;
@@ -2187,7 +2207,7 @@ void TrainingExecutor::Train(
         const auto test_evaluation = [&] {
             try {
                 TrainingPassBatches test_batches(*active_test_ibatcher, config_);
-                return Evaluate(test_batches);
+                return evaluate_test(test_batches);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.test)) e.SetSuppliedRole("Test");
                 throw;
@@ -3559,7 +3579,12 @@ bool TrainingExecutor::NoValidation() {
 }
 
 bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
-    const auto evaluation = Evaluate(batches);
+    const auto evaluation = [&] {
+        const PassMark validating(
+            [this](TrainingRunPass pass) { UpdateMetrics([pass](TrainingMetrics& m) { m.pass = pass; }); },
+            TrainingRunPass::Validation);
+        return Evaluate(batches);
+    }();
     const bool sequences = batches.Sequences();
     if (evaluation.batches == 0 || (sequences && evaluation.token_count == 0)) return NoValidation();
     UpdateMetrics([&evaluation, sequences](TrainingMetrics& m) {

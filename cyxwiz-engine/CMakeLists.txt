@@ -489,6 +489,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_save_pattern.cpp
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
+    src/gui/training_flow_canvas.cpp  # the node canvas during a run
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
@@ -539,6 +540,7 @@ set(ENGINE_SOURCES
     src/core/compile_report_presentation.cpp
     src/core/missing_values_presentation.cpp  # one-click fix for missing values (TOFIX223 0.3)
     src/core/studio_toolbar_presentation.cpp
+    src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
@@ -4999,6 +5001,29 @@ if(WIN32)
 endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
+
+# The node canvas during a training run: the wires' motion, tags, readout and cycle.
+add_executable(test_training_flow_presentation
+    tests/test_training_flow_presentation.cpp
+)
+target_link_libraries(test_training_flow_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_training_flow_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_training_flow_presentation PRIVATE
+    cyxwiz-training-core
+    OpenSSL::Crypto
+    Arrow::arrow_shared
+    Parquet::parquet_shared
+    imgui::imgui
+    spdlog::spdlog
+    fmt::fmt
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_training_flow_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_training_flow_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME training_flow_presentation COMMAND test_training_flow_presentation)
 
 # ===== Test: Test Results wording and exports (TOFIX129 B5) =====
 add_executable(test_test_results_presentation

@@ -136,6 +136,9 @@ public:
     void Stop() { stop_ = true; }
     void Pause() { paused_ = true; }
     void Resume() { paused_ = false; }
+    // Where Train says which part of an update it is in: false while it
+    // collects the rollout, true while it learns from it (the canvas).
+    void ReportPartTo(std::atomic<bool>* learning) { learning_ = learning; }
 
     // Moves out what Train left (once, after Train). False with the reason
     // when Train never started or an optimizer's state cannot be exported.
@@ -162,6 +165,7 @@ private:
     NetworkRoute network_route_;  // the worker's own; each update carries its words (compute_path)
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
+    std::atomic<bool>* learning_ = nullptr;  // ReportPartTo
     bool ended_on_nonfinite_gradient_ = false;
 };
 

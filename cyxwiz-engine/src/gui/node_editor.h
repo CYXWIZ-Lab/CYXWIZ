@@ -66,6 +66,7 @@ class PlotWindow;
 
 namespace gui {
 class Properties;
+class TrainingFlowCanvas;
 
 // Icon pack selection for node icons
 enum class IconPack {
@@ -1356,12 +1357,15 @@ private:
     };
     DeferredFocus deferred_focus_;
 
-    // Training animation state
+    // A training run: the canvas shows it (training_flow_canvas)
     std::atomic<bool> is_training_{false};
     std::function<bool()> graph_preparation_busy_callback_;
     std::function<bool()> training_data_loading_callback_;
 
-    float training_animation_time_ = 0.0f;
+    std::unique_ptr<TrainingFlowCanvas> training_flow_;
+    // The run and the graph onto the canvas, once a frame before it draws
+    // (defined in training_flow_canvas.cpp)
+    void UpdateTrainingFlow();
 
     // Zoom state
     float zoom_ = 1.0f;
