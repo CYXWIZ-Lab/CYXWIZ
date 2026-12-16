@@ -41,11 +41,12 @@ void DataInputDialog::Apply() {
         class_names_changed_ = false;
     }
 
-    // Apply also acts as confirmation. Reuse a valid registration when no
-    // setting changed instead of parsing the same source again.
+    // Apply also acts as confirmation. Reuse a valid registration when neither
+    // a setting nor the files changed instead of parsing the same source again.
     if (!has_changes_ && !is_loading_async_) {
         const auto existing = node_->parameters.find("dataset_name");
-        if (existing != node_->parameters.end() && !existing->second.empty()) {
+        if (existing != node_->parameters.end() && !existing->second.empty() &&
+            !cyxwiz::DataRegistry::Instance().DatasetSourceChanged(existing->second)) {
             auto* existing_loader =
                 cyxwiz::loaders::GetByRegisteredDataset(existing->second);
             cyxwiz::loaders::RestoreState restored;
@@ -818,7 +819,7 @@ void DataInputDialog::PollAsyncLoadResult() {
             apply_status_message_ += " " + state->audit_message;
             node_->parameters["audit_errors"] = std::to_string(state->audit_errors);
             node_->parameters["audit_warnings"] = std::to_string(state->audit_warnings);
-            audit_issue_lines_ = state->audit_issue_lines;
+            audit_issues_ = state->audit_issues;
             if (state->audit_errors > 0) {
                 if (loader) {
                     loader->Unregister(state->dataset_name);
@@ -848,7 +849,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         } else {
             node_->parameters.erase("audit_errors");
             node_->parameters.erase("audit_warnings");
-            audit_issue_lines_.clear();
+            audit_issues_.clear();
         }
 
         // A renamed replacement owns the node only after it has loaded and

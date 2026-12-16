@@ -3,6 +3,7 @@
 #include "cache_prune.h"
 #include "datasets/image_csv_dataset.h"
 #include "datasets/image_folder_dataset.h"
+#include "path_text.h"
 #include "project_cache_dir.h"
 #include "sha256_digest.h"
 
@@ -74,19 +75,6 @@ std::string Hex(uint64_t value) {
     char text[17];
     std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(value));
     return text;
-}
-
-std::string DirectorySignature(const std::string& folder) {
-    std::error_code ec;
-    std::ostringstream out;
-    out << static_cast<long long>(fs::last_write_time(folder, ec).time_since_epoch().count());
-    for (const auto& entry : fs::directory_iterator(folder, ec)) {
-        if (entry.is_directory(ec)) {
-            out << '|' << entry.path().filename().string() << ':'
-                << static_cast<long long>(fs::last_write_time(entry.path(), ec).time_since_epoch().count());
-        }
-    }
-    return out.str();
 }
 
 const char* ModeName(ResizeMode mode) {
@@ -200,7 +188,7 @@ std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
 }
 
 std::string ImageSetSignature(const DataRegistry::ImageDatasetEntry& entry) {
-    std::string signature = DirectorySignature(entry.folder_path);
+    std::string signature = FolderStamp(PathFromText(entry.folder_path));
     if (!entry.labels_csv.empty()) {
         std::error_code ec;
         signature += '|' + std::to_string(static_cast<long long>(

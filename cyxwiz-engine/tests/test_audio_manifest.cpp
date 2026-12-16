@@ -542,11 +542,13 @@ void TestApply(const fs::path& root) {
     Check(state->done.load() && state->success && state->rows == 4 &&
               state->message == "Loaded unusable (4 audio files, 2 classes; 5 more cannot be used and are left out)",
           "the status line: " + state->message);
-    const auto unusable = std::find_if(state->audit_issue_lines.begin(), state->audit_issue_lines.end(),
-                                       [](const std::string& line) { return Has(line, "unusable_audio_files"); });
-    Check(unusable != state->audit_issue_lines.end() && Has(*unusable, "5 of 9 recordings cannot be used") &&
-              Has(*unusable, "a/empty.wav (the file is empty (0 bytes))"),
-          "the Audit tab names them: " + (unusable == state->audit_issue_lines.end() ? std::string("no line") : *unusable));
+    const auto unusable = std::find_if(state->audit_issues.begin(), state->audit_issues.end(),
+                                       [](const auto& issue) { return issue.code == "unusable_audio_files"; });
+    Check(unusable != state->audit_issues.end() && Has(unusable->message, "5 of 9 recordings cannot be used") &&
+              std::count(unusable->examples.begin(), unusable->examples.end(),
+                         "a/empty.wav (the file is empty (0 bytes))") == 1,
+          "the Audit tab names them: " +
+              (unusable == state->audit_issues.end() ? std::string("no issue") : unusable->message));
     auto& registry = cyxwiz::DataRegistry::Instance();
     const auto entry = registry.CopyAudioDatasetEntry("manifest_apply");
     Check(entry && entry->manifest && Batcher(*entry)->GetNumSamples() == 4, "and the registered dataset trains");
@@ -562,6 +564,15 @@ void TestApply(const fs::path& root) {
     const auto kept = registry.CopyAudioDatasetEntry("manifest_apply");
     Check(failed->done.load() && !failed->success && kept && entry && kept->manifest == entry->manifest,
           "a failed Apply under the same name keeps the earlier set: " + failed->message);
+
+    // What lets Apply use the set again without reading it: the check a run
+    // makes, so a run that asks for Apply always gets one that reads.
+    Check(!registry.DatasetSourceChanged("manifest_apply"), "the same recordings need no second read");
+    const fs::path added = root / "unusable" / "a" / "added.wav";
+    WriteAudio(added, kWav, 8000, Tone(1500, 700.0, 8000));
+    Check(registry.DatasetSourceChanged("manifest_apply") && Has(ThrownBy([&] { Batcher(*kept); }), "select Apply"),
+          "a recording added stops a run and makes Apply read again");
+    fs::remove(added);
     registry.UnregisterAudioDataset("manifest_apply");
 }
 

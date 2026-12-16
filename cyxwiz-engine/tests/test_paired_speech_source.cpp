@@ -206,6 +206,13 @@ void TestRows(const fs::path& root) {
     reason(7, "line 9: the row gives no speaker (the speaker column)");
     reason(8, "listed again on line 10; its first row (line 2) is used");
     reason(9, "line 11: the row is not UTF-8 text");
+    // What the dialog shows: each reason with its line, once.
+    cyxwiz::AudioManifestRow undecoded;
+    undecoded.line = 5;
+    undecoded.unusable = "the file cannot be opened as audio";
+    Check(undecoded.WhyLeftOut() == "line 5: the file cannot be opened as audio" && rows[4].WhyLeftOut() == rows[4].unusable &&
+              rows[8].WhyLeftOut() == rows[8].unusable && rows[0].WhyLeftOut().empty(),
+          "a file that does not decode is named with its line too: " + undecoded.WhyLeftOut());
     // The Data Input's checks count each reason by its kind.
     using P = cyxwiz::PairedSpeechProblem;
     const std::vector<P> kinds = {P::None, P::None, P::None, P::None, P::Audio, P::EmptyText, P::Unreadable,

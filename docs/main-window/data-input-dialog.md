@@ -170,6 +170,13 @@ every tab:
 When an Apply fails while an earlier load stays, the strip keeps the
 earlier load and says the last Apply failed.
 
+**Apply** and **OK** reuse the loaded data when neither a setting nor the
+source changed. They read the source again when the file was written since
+it was loaded, or a file was added to, removed from or renamed in the
+folder or one of its class folders. For recordings, a file written again in
+place counts too. For images and text folders it does not: change a setting,
+or use **Unload from memory** first.
+
 ## Rows and columns
 
 - **Include all columns**, or pick the columns to load.
@@ -183,10 +190,10 @@ or with a [Row Filter](row-filter-dialog.md) or SQL Query node.
 ## Memory and Audit
 
 - **Memory** shows **Current Status:** (*In Memory*, *On disk (Parquet)*,
-  *Lazy-loaded*, *On Disk (streaming)* or *Not Loaded*), the rows and
-  columns, and **Unload from memory**. Under **Advanced**, **Force
-  disk-backed cache** keeps even a small table on disk instead of in
-  memory. See [Loaded data](../concepts/loaded-data.md) and
+  *Lazy-loaded*, *On Disk (streaming)* or *Not Loaded*), the rows, a
+  table's columns, and **Unload from memory**. For a table, **Force
+  disk-backed cache** under **Advanced** keeps even a small one on disk
+  instead of in memory. See [Loaded data](../concepts/loaded-data.md) and
   [Data bigger than memory](../concepts/data-bigger-than-memory.md).
 - **Audit** (**Dataset audit**) checks the loaded dataset: *Failed*,
   *Warnings* or *Passed*, with the dataset name, rows, columns, what read

@@ -978,7 +978,7 @@ PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechS
             ++usable;
             continue;
         }
-        if (count[problem]++ == 0) example[problem] = row.path + ": " + row.unusable;
+        if (count[problem]++ == 0) example[problem] = row.path + ": " + row.WhyLeftOut();
     }
     checks.headline = "Checked: " + std::to_string(usable) + " of " + std::to_string(manifest.rows.size()) +
                       (manifest.rows.size() == 1 ? " row usable" : " rows usable");
@@ -997,8 +997,8 @@ PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechS
     if (settings.durations == AudioDurationsMode::Column) add("Durations", P::Durations);
     else checks.rows.push_back({"Durations", "aligned in the Engine; none read", "", Tone::Plain});
     if (count.count(P::ListedAgain)) add("Listed again", P::ListedAgain);
-    checks.note = "A row that fails a check is listed under Audit with its line number and left out; the run says "
-                  "how many.";
+    checks.note = "A row that fails a check is left out, and the run says how many. Audit names the first five with "
+                  "their line numbers; the Console's Debug messages name every one.";
     return checks;
 }
 
@@ -1152,7 +1152,7 @@ FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettin
             const auto& row = manifest->rows[i];
             std::vector<std::string> cells = {row.path, row.text};
             if (speakers) cells.push_back(row.speaker);
-            cells.push_back(row.Usable() ? Seconds(row.Seconds()) + " s" : "left out: " + row.unusable);
+            cells.push_back(row.Usable() ? Seconds(row.Seconds()) + " s" : "left out: " + row.WhyLeftOut());
             view.rows.push_back(std::move(cells));
         }
         return view;

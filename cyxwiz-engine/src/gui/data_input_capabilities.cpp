@@ -227,9 +227,9 @@ const char* BackendSummary(int loaded_backend) {
     switch (loaded_backend) {
         case 1: return "Arrow in-memory";
         case 2: return "Parquet disk-backed";
-        case 3: return "Image folder lazy loader";
-        case 4: return "Audio folder lazy loader";
-        case 5: return "Text lazy loader";
+        case 3: return "Image files, decoded once when training starts";
+        case 4: return "Recordings, prepared once when training starts";
+        case 5: return "Text table in memory";
         default: return "Not loaded";
     }
 }

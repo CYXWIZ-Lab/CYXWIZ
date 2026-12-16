@@ -205,10 +205,10 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
                  manifest->rows.size(), manifest->class_names.size(),
                  kept ? "checked before (cache/audio)" : "each decoded once", seconds);
     for (const auto& row : manifest->rows)
-        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.unusable);
+        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.WhyLeftOut());
     if (usable == 0)
         throw std::runtime_error("none of the " + std::to_string(manifest->rows.size()) +
-                                 " recordings can be used, the first because: " + manifest->rows.front().unusable);
+                                 " recordings can be used, the first because: " + manifest->rows.front().WhyLeftOut());
     entry.num_samples = usable;
     entry.num_classes = manifest->class_names.size();
     entry.class_names = manifest->class_names;
