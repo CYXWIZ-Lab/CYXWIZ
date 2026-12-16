@@ -11,6 +11,7 @@
 #include "core/graph_model.h"
 #include "core/model_builder.h"
 #include "core/model_exporter.h"
+#include "core/model_importer.h"
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
 #include "inference/local_inference_server.h"
@@ -172,6 +173,36 @@ struct ModelFixture {
         std::filesystem::remove(root, error);
     }
 };
+
+void TestServingAssetsSnapshot() {
+    using cyxwiz::formats::CyxModelArchive;
+    ModelFixture tagger(true, false);
+    auto files = CyxModelArchive::Read(tagger.path);
+    const auto& tags = files.at("sequence/tag_vocab.txt");
+    files["tokenizer/model.spm.fb"] = {'a', 0, 'b'};
+    CyxModelArchive::WriteBinary(tagger.path, files);
+
+    cyxwiz::ModelImporter importer;
+    cyxwiz::SequentialModel model;
+    cyxwiz::formats::CyxModelServingAssets assets;
+    const auto loaded = importer.ImportCyxModel(tagger.path.string(), model, {},
+        [&](int step, int, const std::string&) {
+            // Extraction is complete. Loading the model must no longer need the source file.
+            if (step == 1) std::filesystem::remove(tagger.path);
+        }, &assets);
+    Check(loaded.success && !std::filesystem::exists(tagger.path), "import captured package: " + loaded.error_message);
+    Check(assets.metadata.valid && assets.metadata.has_sequence_tag_vocabulary &&
+              !assets.metadata.sequence_batch_first && assets.tag_vocab == std::string(tags.begin(), tags.end()),
+          "the captured tagger retains its own layout and tag vocabulary");
+    Check(assets.tokenizer_model == std::string("a\0b", 3), "capture fallback tokenizer bytes including NUL");
+
+    ModelFixture plain;
+    cyxwiz::SequentialModel replacement;
+    const auto next = importer.ImportCyxModel(plain.path.string(), replacement, {}, nullptr, &assets);
+    Check(next.success && !assets.metadata.has_sequence_tag_vocabulary &&
+              assets.tag_vocab.empty() && assets.tokenizer_model.empty(),
+          "a later model does not inherit deployment assets");
+}
 
 void TestSequenceRequests(bool batch_first) {
     using json = nlohmann::json;
@@ -552,6 +583,7 @@ int main() {
         TestLocal(occupied.port, model.path);
         TestServingModel(model.path);
         TestLengthsContract();
+        TestServingAssetsSnapshot();
         TestSequenceRequests(true);
         TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";

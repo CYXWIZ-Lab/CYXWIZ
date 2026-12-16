@@ -648,8 +648,10 @@ ImportResult ModelImporter::ImportCyxModel(
     const std::string& input_path,
     SequentialModel& model,
     const ImportOptions& options,
-    ProgressCallback progress_cb
+    ProgressCallback progress_cb,
+    formats::CyxModelServingAssets* serving
 ) {
+    if (serving) *serving = {};
     // Check if this is binary format
     if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(input_path)) {
         spdlog::info("Detected binary CYXW format: {}", input_path);
@@ -686,7 +688,8 @@ ImportResult ModelImporter::ImportCyxModel(
             weight_shapes,
             opt_state_ptr,
             options,
-            &weight_dtypes
+            &weight_dtypes,
+            serving
         );
 
         if (!success) {

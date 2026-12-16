@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: deployment
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-16
 related:
   - ../../concepts/model-formats.md
   - serve-a-model.md
@@ -78,7 +78,12 @@ IDs and labels always follow request row order.
 
 ## Serve a package in the Engine
 
-1. Sign in and choose **Deploy > Deploy to Server Node... > Embedded**.
+When loading a package, the local server reads the weights, tokenizer and
+sequence vocabularies together. To use a newer export, stop the server and
+load the updated package.
+
+1. Choose **Deploy > Model Serving**. **Embedded** opens without a sign-in.
+   See [Serve a model](serve-a-model.md) for package and port settings.
 2. Choose **File**, open a `.cyxmodel` package with its graph, and select
    **Start Server**. **Active Deployments** shows the prediction endpoint.
 3. To change the model or device, choose **Stop** under **Active Deployments**.

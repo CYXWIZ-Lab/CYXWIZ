@@ -66,7 +66,8 @@ public:
         const std::string& input_path,
         SequentialModel& model,
         const ImportOptions& options,
-        ProgressCallback progress_cb = nullptr
+        ProgressCallback progress_cb = nullptr,
+        formats::CyxModelServingAssets* serving = nullptr
     );
 
     /**

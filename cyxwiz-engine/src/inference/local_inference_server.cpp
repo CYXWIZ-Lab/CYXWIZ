@@ -222,7 +222,8 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         ImportOptions options;
         // Default options will load weights during import
 
-        auto result = importer.ImportCyxModel(model_path, *new_model, options);
+        formats::CyxModelServingAssets assets;
+        auto result = importer.ImportCyxModel(model_path, *new_model, options, nullptr, &assets);
 
         if (!result.success) {
             last_error_ = "Failed to import model: " + result.error_message;
@@ -252,21 +253,13 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         std::vector<std::string> new_sequence_pos_vocabulary;
         std::vector<std::string> new_sequence_tag_vocabulary;
 
-        formats::CyxModelFormat cyxmodel_format;
-        std::string tokenizer_config_json;
-        std::string tokenizer_vocab_text;
-        std::string tokenizer_model_data;
         TextTokenizerPackage new_tokenizer_package;
         bool new_has_tokenizer_package = false;
-        if (cyxmodel_format.ExtractTextTokenizerAssets(
-                model_path,
-                tokenizer_config_json,
-                tokenizer_vocab_text,
-                tokenizer_model_data)) {
+        if (!assets.tokenizer_config.empty() || !assets.tokenizer_vocab.empty() || !assets.tokenizer_model.empty()) {
             std::string tokenizer_error;
-            if (!LoadTextTokenizerPackage(tokenizer_config_json,
-                                          tokenizer_vocab_text,
-                                          tokenizer_model_data,
+            if (!LoadTextTokenizerPackage(assets.tokenizer_config,
+                                          assets.tokenizer_vocab,
+                                          assets.tokenizer_model,
                                           new_tokenizer_package,
                                           tokenizer_error)) {
                 last_error_ = "Failed to load tokenizer assets: " +
@@ -279,7 +272,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
                                       new_tokenizer_package.has_model_artifact;
         }
 
-        const auto probe = cyxmodel_format.Probe(model_path);
+        const auto& probe = assets.metadata;
         LanguageModelPackageContract new_language_model_contract =
             ValidateLanguageModelPackageContract(
                 probe,
@@ -310,14 +303,10 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
         if (probe.has_sequence_token_vocabulary ||
             probe.has_sequence_pos_vocabulary ||
             probe.has_sequence_tag_vocabulary) {
-            std::string token_vocab_text;
-            std::string pos_vocab_text;
-            std::string tag_vocab_text;
-            if (cyxmodel_format.ExtractSequenceVocabularyAssets(
-                    model_path,
-                    token_vocab_text,
-                    pos_vocab_text,
-                    tag_vocab_text)) {
+            const auto& token_vocab_text = assets.token_vocab;
+            const auto& pos_vocab_text = assets.pos_vocab;
+            const auto& tag_vocab_text = assets.tag_vocab;
+            if (!token_vocab_text.empty() || !pos_vocab_text.empty() || !tag_vocab_text.empty()) {
                 if (!token_vocab_text.empty()) {
                     new_sequence_token_vocabulary = ParseVocabularyWords(token_vocab_text);
                     new_has_sequence_token_vocabulary =
@@ -334,8 +323,7 @@ bool LocalInferenceServer::LoadModel(const std::string& model_path) {
                         !new_sequence_tag_vocabulary.empty();
                 }
             } else {
-                last_error_ = "Failed to load sequence vocabulary assets: " +
-                              cyxmodel_format.GetLastError();
+                last_error_ = "Failed to load sequence vocabulary assets: No sequence vocabulary assets found";
                 spdlog::error("{}", last_error_);
                 return false;
             }
