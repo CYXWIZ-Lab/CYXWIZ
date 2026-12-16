@@ -4,6 +4,7 @@
 #include <cctype>
 #include <ctime>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 namespace cyxwiz::logs {
@@ -50,6 +51,12 @@ size_t LevelIndex(RuntimeLogLevel level) {
 }
 
 const char *LevelLabel(RuntimeLogLevel level) { return kLevelLabels[LevelIndex(level)]; }
+
+uint32_t ProblemBadge::Update(uint64_t accepted, bool visible) {
+    if (visible || !seen_ || accepted < *seen_) seen_ = accepted;
+    return static_cast<uint32_t>(std::min<uint64_t>(
+        accepted - *seen_, (std::numeric_limits<uint32_t>::max)()));
+}
 
 bool IsProblemLevel(RuntimeLogLevel level) {
     return level == RuntimeLogLevel::Error || level == RuntimeLogLevel::Critical;

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -20,6 +21,7 @@ struct RuntimeLogStoreStats {
     uint64_t dropped_count = 0;
     uint64_t rejected_count = 0;
     uint64_t suppressed_count = 0;
+    uint64_t problem_count = 0;  // Accepted errors and critical events, including evicted rows.
 };
 
 struct RuntimeLogSnapshotRequest {
@@ -55,16 +57,26 @@ public:
     static RuntimeLogStore& Instance();
 
 private:
+    // Readers keep the selected rows alive after the ring wraps. Only copy
+    // payloads that will actually be returned, after releasing the store lock.
+    friend class RuntimeLogQueryService;
+    struct Window {
+        RuntimeLogStoreStats stats;
+        std::vector<std::shared_ptr<const RuntimeLogEvent>> rows;
+        bool truncated = false;
+    };
+    Window Capture(const RuntimeLogSnapshotRequest& request) const;
     bool Validate(const RuntimeLogEvent& event) const noexcept;
     RuntimeLogStoreStats GetStatsLocked() const;
 
     const size_t capacity_;
     mutable std::mutex mutex_;
-    std::vector<RuntimeLogEvent> slots_;
+    std::vector<std::shared_ptr<const RuntimeLogEvent>> slots_;
     size_t head_ = 0;
     size_t size_ = 0;
     uint64_t next_sequence_ = 1;
     uint64_t evicted_count_ = 0;
+    uint64_t problem_count_ = 0;
     std::atomic<uint64_t> dropped_count_{0};
     std::atomic<uint64_t> rejected_count_{0};
     std::atomic<uint64_t> suppressed_count_{0};

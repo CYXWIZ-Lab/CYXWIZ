@@ -199,6 +199,19 @@ void TestBoundedQueryService() {
     Check(result.truncated && result.high_water_sequence == 5,
           "limited queries should expose truncation and high-water sequence");
 
+    request.keep_newest = true;
+    request.collect_facets = true;
+    request.limit = 2;
+    const auto latest = service.Query(request);
+    Check(latest.events.size() == 2 && latest.events.front().sequence == 4 &&
+              latest.events.back().sequence == 5 && latest.truncated &&
+              latest.matched_count == 3 && latest.facets.categories.size() == 3,
+          "newest matches retain insertion order and full-window facets");
+    request.limit = 0;
+    const auto counts = service.Query(request);
+    Check(counts.events.empty() && counts.truncated && counts.matched_count == 3,
+          "zero limit still counts all matches");
+
     request.after_sequence = 2;
     request.through_sequence = 4;
     request.limit = 10;

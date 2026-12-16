@@ -2,6 +2,7 @@
 
 #include "../core/runtime_log_export.h"
 #include "../core/runtime_log_inspector.h"
+#include "../core/runtime_log_presentation.h"
 #include "../plugin/interfaces/i_assistant_provider.h"
 #include "../scripting/script_output_sink.h"
 #include "../core/console_commands_presentation.h"
@@ -122,7 +123,7 @@ private:
   void RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *result);
   void RenderInspectorDetails(const cyxwiz::RuntimeLogInspectorResult *result);
   void RenderLogsStatus(const cyxwiz::RuntimeLogInspectorResult *result);
-  void UpdateLogsProblemBadge();
+  void UpdateLogsProblemBadge(bool expanded);
   void SetLogsNotice(std::string message);
   void RenderCommandsHeader();
   void RenderCommandQuickRow();
@@ -203,8 +204,8 @@ private:
   bool logs_auto_scroll_ = true;
   std::string logs_notice_;
   double logs_notice_until_ = 0.0;
-  uint64_t logs_badge_checked_sequence_ = 0;
-  std::uint32_t logs_problem_badge_ = 0;
+  cyxwiz::logs::ProblemBadge logs_problem_badge_;
+  bool logs_were_visible_ = false;
   double logs_badge_next_check_ = 0.0;
   std::filesystem::path log_file_path_;
 
