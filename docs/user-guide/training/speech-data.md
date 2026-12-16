@@ -272,6 +272,15 @@ enumerate(train_loader):`, then `output = model(text, speaker)`.
 TensorFlow, Keras and PyCyxWiz refuse such a graph by name, and so does
 PyTorch when none of the pins reaches a model layer.
 
+When the audio or the durations is the target of MSE, L1, Smooth L1 or Huber
+Loss, the export writes a `masked_loss` helper at the top of the file and
+the criterion with `reduction='none'`. The loop unpacks the target and its
+lengths after the inputs, named after the part: `for batch_idx, (text,
+durations, durations_lengths) in enumerate(train_loader):`. With **Targets**
+log(1 + target) it takes `durations = torch.log1p(durations.float())`, then
+`loss = masked_loss(criterion, output, durations, durations_lengths,
+'mean')`: the loss over each row's real steps, as the Engine trains it.
+
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.

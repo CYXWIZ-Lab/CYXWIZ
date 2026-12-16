@@ -1286,6 +1286,72 @@ void CheckNamedInputsFromRun() {
     }
 }
 
+// A padded target (TOFIX251 251.14): text -> Embedding -> TimeDistributed 1
+// -> MSE Loss, the durations (log(1 + target)) to its Targets. The export
+// writes the masked_loss helper once, the criterion with reduction='none',
+// and the loop unpacks the durations and their lengths after the text, takes
+// log(1 + durations) and calls masked_loss with the node's reduction. A graph
+// without one writes none of it. A compiled run names the padded target for
+// a loss that reads each row's length only.
+void CheckMaskedTarget() {
+    using T = gui::NodeType;
+    auto g = cyxwiz::test::paired_graph::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    g.Node(g.loss).parameters["targets"] = "log1p";
+    g.Node(g.loss).parameters["reduction"] = "sum";
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Durations out", {{"units", "1"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+    options.padded_target = "durations";
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(Contains(code, "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n") &&
+              Contains(code, "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n") &&
+              Contains(code, "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n") &&
+              Contains(code, "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n"),
+          "padded target: the masked_loss helper divides by the real elements");
+    Check(Contains(code, "    criterion = nn.MSELoss(reduction='none')\n"),
+          "padded target: the criterion gives a value per element");
+    Check(Contains(code, "    #     for batch_idx, (text, durations, durations_lengths) in enumerate(train_loader):\n"),
+          "padded target: the loop unpacks the durations and their lengths after the text");
+    Check(Contains(code, "    #         durations = torch.log1p(durations.float())  # Targets: log(1 + target)\n"),
+          "padded target: log(1 + durations) before the loss");
+    Check(Contains(code, "    #         loss = masked_loss(criterion, output, durations, durations_lengths, 'sum')\n") &&
+              !Contains(code, "loss = criterion("),
+          "padded target: the loss is masked_loss with the node's reduction");
+
+    NamedGraph plain = NamedPinsGraph(false);
+    const std::string unmasked = cyxwiz::ExportGraphCode(plain.g.nodes, plain.g.links, cyxwiz::CodeFramework::PyTorch,
+                                                         NamedOptions(plain, false)).code;
+    Check(!Contains(unmasked, "masked_loss") && Contains(unmasked, "loss = criterion("),
+          "no padded target: no masked_loss");
+
+    cyxwiz::TrainingConfiguration config;
+    cyxwiz::CompiledFieldPin text;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = cyxwiz::FieldRole::Input;
+    text.lengths_padded = true;
+    cyxwiz::CompiledFieldPin durations;
+    durations.name = "durations";
+    durations.pin_id = 15;
+    durations.role = cyxwiz::FieldRole::Target;
+    durations.lengths_padded = true;
+    config.fields = {text, durations};
+    config.loss_type = T::HuberLoss;
+    cyxwiz::CodeExportOptions from_run;
+    cyxwiz::AddSequenceLengthsToExport(config, from_run);
+    Check(from_run.padded_target == "durations", "a run's padded target into Huber Loss is named for the export");
+    config.loss_type = T::CrossEntropyLoss;
+    cyxwiz::AddSequenceLengthsToExport(config, from_run);
+    Check(from_run.padded_target.empty(), "a loss that reads every position names no padded target");
+}
+
 }  // namespace
 
 int main() {
@@ -1306,6 +1372,7 @@ int main() {
         CheckCyxTransformerDecoder();
         CheckNamedInputs();
         CheckNamedInputsFromRun();
+        CheckMaskedTarget();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;

@@ -37,6 +37,7 @@
 #include "code_export.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
+#include "loss_node_types.h"
 #include "paired_speech_text.h"
 #include "sequence_pool_layers.h"
 
@@ -295,13 +296,19 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // (CodeExportOptions::lengths_argument). A source with named parts (TOFIX251
 // 251.13): each part bound as an input is one argument, with the layers that
 // read its own lengths (LayersSequenceLengthsInput); the text's are counted
-// from its pad id, every other part's are given beside it.
+// from its pad id, every other part's are given beside it. A padded part as
+// the target of a loss that reads each row's length (TOFIX251 251.14) is
+// named in padded_target.
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
     options.packed_layer_nodes.clear();
     options.named_inputs.clear();
+    options.padded_target.clear();
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
+        if (const CompiledFieldPin* target = config.TargetField();
+            target && target->lengths_padded && LossReadsTargetLengths(config.loss_type))
+            options.padded_target = target->name;
         const auto input = LayersSequenceLengthsInput(config);
         for (size_t f = 0; f < config.fields.size(); ++f) {
             const CompiledFieldPin& field = config.fields[f];
