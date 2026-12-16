@@ -75,6 +75,12 @@ public:
         order_.BeginEpoch(seed);
         return true;
     }
+    // A run resumed inside an epoch: the cursor moves past the batches and no
+    // clip is read. What a batch draws (a Random window, the Audio
+    // Augmentation's numbers) is keyed by the epoch's round and the row alone
+    // (audio_clip_policy.h, audio_augmentation.h), never by the batches
+    // before it, so the rest of the epoch draws as the straight run did.
+    void SkipBatches(size_t batches) override { order_.Skip(batches); }
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override;

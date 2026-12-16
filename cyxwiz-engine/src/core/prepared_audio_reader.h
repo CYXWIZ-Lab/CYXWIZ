@@ -7,6 +7,7 @@
 #include "audio_features.h"
 #include "audio_manifest.h"
 #include "prepared_audio_set.h"
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -158,6 +159,11 @@ public:
     const size_t* Cursor() const { return epoch_order_.data() + current_idx_; }
     size_t Left() const { return epoch_order_.size() - current_idx_; }
     void Advance(size_t n) { current_idx_ += n; }
+    // Past the next `batches` batches, up to the pass's end, without reading
+    // them: for a pass whose batches draw nothing.
+    void Skip(size_t batches) {
+        current_idx_ = std::min(epoch_order_.size(), current_idx_ + batches * static_cast<size_t>(std::max(0, batch_size_)));
+    }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
     // The epoch's draw round: the run's augmentation seed and the epoch
     // (Random windows and the Audio Augmentation's draws).

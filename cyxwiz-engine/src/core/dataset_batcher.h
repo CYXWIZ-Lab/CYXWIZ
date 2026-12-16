@@ -187,8 +187,9 @@ public:
     // run resumed inside an epoch continues where its checkpoint was taken,
     // TOFIX242 2.6e). By default they are read and discarded, so every draw
     // they make (augmentation, balancing, metric picks) is consumed as in the
-    // uninterrupted epoch; a batcher whose batches draw nothing moves its
-    // cursor instead.
+    // uninterrupted epoch; a batcher whose batches draw nothing, or draw only
+    // what is keyed by the epoch and the row (audio's windows and
+    // augmentation), moves its cursor instead.
     virtual void SkipBatches(size_t batches) {
         for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) {
             if (!GetNextBatch().IsValid()) break;
