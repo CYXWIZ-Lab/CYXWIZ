@@ -340,6 +340,50 @@ void TestBertTokenClassificationGraphContract() {
     // capable ArrayFire tensor layer rather than an explicit unknown.
 }
 
+// Embedding (2) -> Encoder (4), no positions -> a per-token head (5) and a
+// mean over the steps (6), each into its own loss (10, 11).
+cyxwiz::CompiledGraphPlan TwoHeadPlan(gui::NodeType per_token_loss, gui::NodeType pooled_loss) {
+    cyxwiz::CompiledGraphPlan plan;
+    plan.available = true;
+    const auto node = [&plan](int id, gui::NodeType type) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        if (type == gui::NodeType::TensorMean) compiled.parameters["dim"] = "0";
+        plan.nodes.push_back(compiled);
+    };
+    node(2, gui::NodeType::Embedding);
+    node(4, gui::NodeType::TransformerEncoder);
+    node(5, gui::NodeType::TimeDistributed);
+    node(6, gui::NodeType::TensorMean);
+    node(7, gui::NodeType::Dense);
+    node(10, per_token_loss);
+    node(11, pooled_loss);
+    plan.edges = {{2, 20, 4, 40}, {4, 41, 5, 50}, {4, 41, 6, 60}, {5, 51, 10, 100}, {6, 61, 7, 70}, {7, 71, 11, 110}};
+    plan.heads.resize(2);
+    plan.heads[0].loss_node_id = 10;
+    plan.heads[1].loss_node_id = 11;
+    return plan;
+}
+
+// An encoder whose heads learn numbers (a duration a token) is no BERT-style
+// classifier, so it needs no positions; one class loss beside them keeps the
+// rule for the head that leads to it.
+void TestRegressionHeadsAreNoClassifier() {
+    using T = gui::NodeType;
+    const auto numbers = cyxwiz::AnalyzeBertEncoderGraphContract(TwoHeadPlan(T::MSELoss, T::HuberLoss));
+    Check(!numbers.detected && numbers.blockers.empty(), "an encoder with regression losses only is no classifier");
+    const auto tokens = cyxwiz::AnalyzeBertEncoderGraphContract(TwoHeadPlan(T::CrossEntropyLoss, T::L1Loss));
+    Check(tokens.detected && tokens.task == cyxwiz::BertEncoderTask::TokenClassification && !tokens.blockers.empty(),
+          "a per-token head into Cross Entropy stays a token classifier");
+    const auto pooled = cyxwiz::AnalyzeBertEncoderGraphContract(TwoHeadPlan(T::SmoothL1Loss, T::CrossEntropyLoss));
+    Check(pooled.detected && pooled.task == cyxwiz::BertEncoderTask::SequenceClassification,
+          "a pooled head into Cross Entropy stays a sequence classifier beside a per-token regression");
+    auto declared = TwoHeadPlan(T::MSELoss, T::MSELoss);
+    declared.nodes[0].parameters["model_family"] = "bert_encoder";
+    Check(cyxwiz::AnalyzeBertEncoderGraphContract(declared).detected, "a graph that says it is BERT is read as BERT");
+}
+
 void TestBertGraphRejectsUnsupportedSegmentIds() {
     cyxwiz::GraphCompiler compiler;
 
@@ -503,6 +547,7 @@ void TestBertRuntimeOutputContract() {
 int main() {
     TestBertSequenceClassificationGraphContract();
     TestBertTokenClassificationGraphContract();
+    TestRegressionHeadsAreNoClassifier();
     TestBertGraphRejectsUnsupportedSegmentIds();
     TestBertTokenInputContract();
     TestBertRuntimeOutputContract();

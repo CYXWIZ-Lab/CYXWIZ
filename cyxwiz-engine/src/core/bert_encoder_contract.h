@@ -1,6 +1,7 @@
 #pragma once
 
 #include "compiled_graph_plan.h"
+#include "loss_node_types.h"
 
 #include <cyxwiz/tensor.h>
 
@@ -11,6 +12,7 @@
 #include <map>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace cyxwiz {
@@ -241,6 +243,33 @@ inline bool PoolsSequence(const CompiledGraphNode& node) {
     return ParseIntParam(node.parameters, "dim", -1) == 0;
 }
 
+// True when every loss `node_id` leads to learns numbers (MSE, L1, Smooth L1,
+// Huber): a per-step head or a pool there classifies nothing, such as one
+// duration a token. Each loss on its own: a class loss beside it keeps the
+// heads that lead to it. False with no loss after the node.
+inline bool FeedsOnlyRegressionLosses(const CompiledGraphPlan& plan, int node_id) {
+    std::unordered_set<int> seen{node_id};
+    std::vector<int> pending{node_id};
+    bool regression = false;
+    while (!pending.empty()) {
+        const int from = pending.back();
+        pending.pop_back();
+        for (const auto& edge : plan.edges) {
+            if (edge.from_node_id != from || !seen.insert(edge.to_node_id).second) continue;
+            if (!plan.IsLossNode(edge.to_node_id)) {
+                pending.push_back(edge.to_node_id);
+                continue;
+            }
+            for (const auto& loss : plan.nodes) {
+                if (loss.node_id != edge.to_node_id) continue;
+                if (!LossReadsTargetLengths(loss.type)) return false;
+                regression = true;
+            }
+        }
+    }
+    return regression;
+}
+
 inline void AddBlocker(BertEncoderGraphContract& contract,
                        std::string blocker) {
     for (const auto& existing : contract.blockers) {
@@ -314,12 +343,14 @@ inline BertEncoderGraphContract AnalyzeBertEncoderGraphContract(
                 break;
             case gui::NodeType::TensorIndexSelect:
                 contract.has_cls_extraction =
-                    contract.has_cls_extraction || SelectsClsToken(node);
+                    contract.has_cls_extraction ||
+                    (SelectsClsToken(node) && !FeedsOnlyRegressionLosses(plan, node.node_id));
                 break;
             case gui::NodeType::TensorMean:
             case gui::NodeType::TensorMax:
                 contract.has_sequence_pooling =
-                    contract.has_sequence_pooling || PoolsSequence(node);
+                    contract.has_sequence_pooling ||
+                    (PoolsSequence(node) && !FeedsOnlyRegressionLosses(plan, node.node_id));
                 break;
             case gui::NodeType::Flatten:
                 contract.has_flattened_sequence_head = true;
@@ -329,7 +360,8 @@ inline BertEncoderGraphContract AnalyzeBertEncoderGraphContract(
                 contract.head_node_ids.push_back(node.node_id);
                 break;
             case gui::NodeType::TimeDistributed:
-                has_time_distributed_head = true;
+                has_time_distributed_head =
+                    has_time_distributed_head || !FeedsOnlyRegressionLosses(plan, node.node_id);
                 contract.head_node_ids.push_back(node.node_id);
                 break;
             case gui::NodeType::Output:
