@@ -135,6 +135,12 @@ and the split carried, or the input with Float64 columns beside it
 (**keep_columns**, null on rows missing a feature). Each direction is
 signed so its largest weight is positive.
 
+If all complete rows are Train rows, fitting reuses the feature matrix.
+The compact output keeps the label's type and missing values. Rows with
+no split assignment stay unassigned, so a later step cannot train on them
+by mistake. If all rows stay in order, the output shares the original label
+and split buffers.
+
 - **PCA**: centred (and with **scale**, standardised) directions of the
   covariance, `pc_0` ... See
   [Dimensionality reduction](../user-guide/data-studio/dimensionality-reduction.md#pca).

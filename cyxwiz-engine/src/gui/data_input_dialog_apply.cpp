@@ -548,11 +548,10 @@ void DataInputDialog::Apply() {
         return;
     } else if ((strlen(folder_path_) > 0 || (paired_speech_ && strlen(file_path_) > 0)) &&
                file_category_ == FileCategory::Audio) {
-        // Audio folder load — routes through AudioLoader. The audio is
-        // decoded per batch at training time; the loader lists the clips to
-        // report a folder that cannot load and put their number and classes
-        // in the registry. Paired speech: the table file of recordings with
-        // their text, read and checked on the worker as a folder is.
+        // Apply validates the manifest. Training prepares or reopens a
+        // cached set of features or recordings before the first batch.
+        // Paired speech: the table file of recordings with their text, read
+        // and checked on the worker as a folder is.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;

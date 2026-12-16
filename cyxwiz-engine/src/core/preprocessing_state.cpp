@@ -4,11 +4,14 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <mutex>
 #include <sstream>
 #include <system_error>
 #include <unordered_set>
@@ -377,8 +380,16 @@ bool SaveFittedPreprocessingState(
         }
     }
 
+    // Concurrent workers write separate siblings. Publish only a fully closed
+    // file and never unlink the previous state before a replacement succeeds.
+    static std::atomic<uint64_t> sequence{0};
     auto temporary = path;
-    temporary += ".tmp";
+    temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                 "." + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+    const auto discard = [&] {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+    };
     {
         std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
         if (!output) {
@@ -386,27 +397,36 @@ bool SaveFittedPreprocessingState(
                     AbsolutePathForMessage(temporary) + "' for writing";
             return false;
         }
-        output << ToJson(state).dump(2) << '\n';
-        output.flush();
+        try {
+            output << std::setw(2) << ToJson(state) << '\n';
+        } catch (const json::exception& e) {
+            output.close();
+            discard();
+            error = "could not serialize state artifact '" + AbsolutePathForMessage(path) + "': " + e.what();
+            return false;
+        }
+        output.close();
         if (!output) {
+            discard();
             error = "failed while writing temporary state artifact '" +
                     AbsolutePathForMessage(temporary) + "'";
             return false;
         }
     }
 
-    if (overwrite && std::filesystem::exists(path, ec)) {
-        std::filesystem::remove(path, ec);
-        if (ec) {
-            std::filesystem::remove(temporary);
-            error = "could not replace state artifact '" +
-                    AbsolutePathForMessage(path) + "': " + ec.message();
-            return false;
-        }
+    // Check again within the publish lock in case a second Engine worker
+    // completed its first save while this worker was serializing.
+    static std::mutex publish_mutex;
+    const std::lock_guard<std::mutex> lock(publish_mutex);
+    if (!overwrite && std::filesystem::exists(path, ec)) {
+        discard();
+        error = "state artifact already exists at '" + AbsolutePathForMessage(path) +
+                "'. Enable 'Allow state overwrite' or choose a new path.";
+        return false;
     }
-    std::filesystem::rename(temporary, path, ec);
+    if (!ec) std::filesystem::rename(temporary, path, ec);
     if (ec) {
-        std::filesystem::remove(temporary);
+        discard();
         error = "could not finalize state artifact '" +
                 AbsolutePathForMessage(path) + "': " + ec.message();
         return false;

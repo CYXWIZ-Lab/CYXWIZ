@@ -9,9 +9,11 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <utility>
 
 namespace cyxwiz {
@@ -24,7 +26,10 @@ bool ReadInt(const std::map<std::string, std::string>& params, const char* key, 
     out = fallback;
     if (it == params.end() || it->second.empty()) return true;
     char* end = nullptr;
+    errno = 0;
     const long v = std::strtol(it->second.c_str(), &end, 10);
+    if (errno == ERANGE || v > (std::numeric_limits<int>::max)() || v < (std::numeric_limits<int>::min)())
+        return error = op_name + ": " + key + " is outside the supported integer range", false;
     if (!end || *end != '\0') return error = op_name + ": '" + key + "' is not a whole number: " + it->second, false;
     if (v < min) return error = op_name + ": " + key + " must be >= " + std::to_string(min) + " (got " + it->second + ")", false;
     out = static_cast<int>(v);
@@ -77,7 +82,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
         fit_rows = state.fit_rows;
     } else {
         // Fitted on the Train rows (all rows when the run marks none).
-        const NumberColumns train = TrainColumns(input, rows);
+        const auto subset = TrainSubset(input, rows);
+        const auto& train = subset ? *subset : rows;
         if (train.rows.size() < 2) return arrow::Status::Invalid(name + ": fewer than 2 Train rows have every feature");
         progress("Fitting", "Fitting on " + std::to_string(train.rows.size()) + " Train rows", 0.4f);
         ARROW_RETURN_NOT_OK(Fit(train, features, map));
@@ -408,14 +414,17 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearSolveOperator::Apply(const st
                                           (ar.rows.size() != static_cast<size_t>(ar.total) ? "A" : "b") +
                                           " has rows with a missing value: the rows cannot be lined up with one side left out. Fill or remove them first.");
         // A's split chooses the Train rows of both (row r of b goes with row r of A).
-        a = TrainColumns(input, ar);
-        b = TrainColumns(input, br);
+        auto train_a = TrainSubset(input, ar);
+        auto train_b = TrainSubset(input, br);
+        a = train_a ? std::move(*train_a) : std::move(ar);
+        b = train_b ? std::move(*train_b) : std::move(br);
     } else {
         std::vector<std::string> both = a_cols;
         both.insert(both.end(), b_cols.begin(), b_cols.end());
         NumberColumns rows;
         ARROW_RETURN_NOT_OK(ReadNumberColumns(input, both, GetName(), rows, GetCancellationQuery()));
-        const NumberColumns train = TrainColumns(input, rows);
+        const auto subset = TrainSubset(input, rows);
+        const auto& train = subset ? *subset : rows;
         // The first columns are A's, the rest b's (column-major: a split of the buffer).
         const size_t n = train.rows.size(), split = a_cols.size() * n;
         a.rows = b.rows = train.rows;

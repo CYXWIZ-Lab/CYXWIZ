@@ -9,6 +9,7 @@
 
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace gui {
 
@@ -22,10 +23,10 @@ cyxwiz::TrainingRecipe GraphTrainingRecipe(cyxwiz::DataRegistry& registry,
     // that has more than one kind of entry.
     data.media = [&registry](const cyxwiz::TrainingConfiguration& run,
                              const std::string& name) -> std::optional<cyxwiz::TrainingRecipe> {
-        if (const auto* image = registry.GetImageDatasetEntry(name)) {
+        if (auto image = registry.CopyImageDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: image training: dataset={}, {} images, {} classes", name,
                          image->num_images, image->num_classes);
-            return cyxwiz::ImageTrainingRecipe(*image);
+            return cyxwiz::ImageTrainingRecipe(std::move(*image));
         }
         if (const auto audio = registry.CopyAudioDatasetEntry(name)) {
             spdlog::info("GraphTrainingRecipe: audio training: dataset={}, {} samples, {} classes, feature_type={}",

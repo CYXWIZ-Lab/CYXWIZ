@@ -701,8 +701,8 @@ const bool kGraphDatasetCatalogInstalled = [] {
     catalog.audio_clips = [](const std::string& name) -> std::optional<GraphAudioClips> {
         const auto entry = DataRegistry::Instance().CopyAudioDatasetEntry(name);
         if (!entry) return std::nullopt;
-        return GraphAudioClips{entry->target_sr, AudioSetClipSamples(*entry), entry->clip_mode,
-                               AudioSetShortestSamples(*entry), entry->manifest};
+        const auto bounds = AudioSetClipBounds(*entry);
+        return GraphAudioClips{entry->target_sr, bounds.samples, entry->clip_mode, bounds.shortest, entry->manifest};
     };
     catalog.source_path = [](const std::string& name) {
         return DataRegistry::Instance().GetTabularSourcePath(name);

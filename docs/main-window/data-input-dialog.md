@@ -151,7 +151,11 @@ per class (its label in the CSV, or its folder) with a name to type and a
 **Use suggested** fills them in. Apply saves them with the node (an empty
 name keeps the label), and every screen and the index's `label_name` use
 them at once, without loading the images again. Class indices do not
-change: they follow the labels, sorted (numbers as numbers).
+change. They follow the labels, sorted numerically for numbers.
+
+For image and audio classification with a class-index loss, each batch
+carries one Int32 class ID per example. The target tensor owns those IDs
+even after the batcher starts preparing the next batch.
 
 ## The data strip
 

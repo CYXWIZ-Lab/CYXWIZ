@@ -98,8 +98,18 @@ void RenderCard(const readiness::Card& card, int index) {
 
 }  // namespace
 
-ReadinessView::~ReadinessView() {
+ReadinessView::~ReadinessView() { RetireMeasurement(); }
+
+void ReadinessView::RetireMeasurement() {
+    // Cancel cannot retract a completion already queued on the UI thread.
+    // Expire its owner even when we are about to compare the same set again.
+    request_.reset();
     if (task_id_) AsyncTaskManager::Instance().Cancel(task_id_);
+    task_id_ = 0;
+    measured_.clear();
+    error_.clear();
+    view_ = {};
+    elapsed_ms_ = 0.0;
 }
 
 void ReadinessView::SetSplitSets(const std::vector<studio::SplitSet>& sets, const std::string& balance) {
@@ -110,36 +120,49 @@ void ReadinessView::SetSplitSets(const std::vector<studio::SplitSet>& sets, cons
     chosen_ = 0;
     for (size_t i = 0; i < sets_.size(); ++i)
         if (sets_[i].name == chosen) chosen_ = i;
+    // The job tab reads Caption immediately, including while this view is hidden.
+    if (!measured_.empty() && (IsImageSet() || Signature() != measured_)) RetireMeasurement();
 }
 
-void ReadinessView::Activate() { measured_.clear(); }
+bool ReadinessView::IsImageSet() const {
+    return chosen_ < sets_.size() && !sets_[chosen_].parts.empty() &&
+           DataRegistry::Instance().IsImageDataset(sets_[chosen_].parts.front().dataset);
+}
+
+void ReadinessView::Activate() {
+    if (IsImageSet()) RetireMeasurement();
+    else Measure();
+}
 
 std::string ReadinessView::Signature() const {
     if (chosen_ >= sets_.size()) return "";
-    std::string sig = sets_[chosen_].name + "|" + balance_;
-    for (const auto& p : sets_[chosen_].parts) {
-        const auto entry = DatasetCatalog::Instance().Resolve(p.dataset);
-        sig += "|" + p.split + "=" + p.dataset + "@" + std::to_string(entry ? entry->generation : 0);
+    const auto& set = sets_[chosen_];
+    std::string sig = set.name + "|" + balance_;
+    if (set.parts.empty()) return sig;
+    // Resolve rebuilds the entire catalog. Use one snapshot for all splits and
+    // distinguish a missing table from a new table awaiting its first generation.
+    const auto entries = DatasetCatalog::Instance().List();
+    for (const auto& p : set.parts) {
+        const auto entry = std::find_if(entries.begin(), entries.end(),
+                                        [&](const auto& e) { return e.name == p.dataset; });
+        sig += "|" + p.split + "=" + p.dataset + "@" +
+               (entry == entries.end() ? "missing" : std::to_string(entry->generation));
     }
     return sig;
 }
 
 void ReadinessView::Measure() {
+    RetireMeasurement();
     if (chosen_ >= sets_.size()) return;
     const studio::SplitSet& set = sets_[chosen_];
     measured_ = Signature();
-    error_.clear();
-    if (set.parts.empty()) {
-        result_.reset();
-        return;
-    }
+    if (set.parts.empty()) return;
     // Roles come from the train split (the first part): read on the UI thread.
     std::vector<readiness::SplitTable> tables;
     for (const auto& p : set.parts) tables.push_back({p.split, p.dataset, p.label});
     const auto entry = DatasetCatalog::Instance().Resolve(set.parts.front().dataset);
     if (!entry) {
         error_ = "'" + set.parts.front().label + "' is no longer loaded.";
-        result_.reset();
         return;
     }
     const std::string key = RoleSourceKey(entry->source_path, entry->Shown());
@@ -150,8 +173,8 @@ void ReadinessView::Measure() {
     if (const auto* s = ProjectColumnRoles().Find(key)) options.missing_text = s->missing_text;
     const std::string name = set.name, balance = balance_;
 
-    if (task_id_) AsyncTaskManager::Instance().Cancel(task_id_);
-    std::weak_ptr<int> alive = alive_;
+    request_ = std::make_shared<int>(0);
+    std::weak_ptr<int> request = request_;
     auto facts = std::make_shared<readiness::Facts>();
     task_id_ = AsyncTaskManager::Instance().RunAsync(
         "ML readiness: " + name,
@@ -167,26 +190,31 @@ void ReadinessView::Measure() {
                 task.MarkFailed(profile.error);
                 return;
             }
-            const DatasetContract contract = BuildContract(key, profile.Facts(), contract_roles, user_roles);
+            const auto columns = profile.Facts();
+            const DatasetContract contract = BuildContract(key, columns, contract_roles, user_roles);
             task.ReportProgress(0.5f, "Comparing the splits");
-            *facts = readiness::Measure(name, tables, readiness::PickRoles(contract, profile.Facts()), run, stop);
+            *facts = readiness::Measure(name, tables, readiness::PickRoles(contract, columns), run, stop);
             facts->balance = balance;
             if (!facts->error.empty()) task.MarkFailed(facts->error);
         },
         nullptr,
-        [this, alive, facts](bool, const std::string&) {
-            if (alive.expired()) return;
+        [this, request, facts](bool success, const std::string& message) {
+            if (request.expired()) return;
             task_id_ = 0;
-            if (!facts->error.empty()) {
-                error_ = facts->error == "Cancelled." ? std::string() : facts->error;
-                if (!error_.empty()) result_.reset();
+            if (IsImageSet() || Signature() != measured_) {
+                RetireMeasurement();
                 return;
             }
-            result_ = facts;
+            if (!success || !facts->error.empty()) {
+                const auto& error = facts->error.empty() ? message : facts->error;
+                if (error != "Cancelled.") error_ = error;
+                return;
+            }
+            elapsed_ms_ = facts->elapsed_ms;
             view_ = readiness::Build(*facts);
             spdlog::info("ML readiness '{}': {} in {:.0f} ms", facts->name, view_.verdict, facts->elapsed_ms);
         },
-        alive_);
+        request_);
 }
 
 void ReadinessView::RenderImages(const studio::SplitSet& set) {
@@ -310,9 +338,6 @@ void ReadinessView::Render() {
         return;
     }
     if (chosen_ >= sets_.size()) chosen_ = 0;
-    const bool images = !sets_[chosen_].parts.empty() &&
-                        DataRegistry::Instance().GetImageDatasetEntry(sets_[chosen_].parts.front().dataset);
-    if (!images && !IsRunning() && Signature() != measured_) Measure();
 
     // Which set, when there are several.
     if (sets_.size() > 1) {
@@ -322,17 +347,20 @@ void ReadinessView::Render() {
             const std::string count = std::to_string(sets_[i].parts.size());
             if (ui::FilterChip("##set", sets_[i].name.c_str(), count.c_str(), i == chosen_) && i != chosen_) {
                 chosen_ = i;
-                measured_.clear();
+                RetireMeasurement();
             }
             ImGui::PopID();
         }
         ImGui::Spacing();
     }
     const studio::SplitSet& set = sets_[chosen_];
-    if (images) {
+    // Choose the renderer after the chips have updated the selection.
+    if (IsImageSet()) {
+        if (!measured_.empty()) RetireMeasurement();
         RenderImages(set);
         return;
     }
+    if (Signature() != measured_) Measure();
 
     // Header: the set, its splits, the verdict, actions.
     ImGui::AlignTextToFramePadding();
@@ -343,7 +371,7 @@ void ReadinessView::Render() {
         ImGui::SameLine(0.0f, 10.0f);
         ImGui::TextColored(t.text_dim, "%s", splits.c_str());
     }
-    if (result_ && !IsRunning()) {
+    if (!view_.verdict.empty()) {
         ImGui::SameLine(0.0f, 12.0f);
         VerdictChip(view_.verdict, view_.verdict_tone, view_.verdict_tip);
     }
@@ -362,7 +390,7 @@ void ReadinessView::Render() {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Roles (Text, ID, Group, Target) are read from the train split; set them in Explore > Profile.");
     ImGui::SameLine();
     if (ui::SecondaryButton(ICON_FA_ROTATE " Check again", !IsRunning() && !set.parts.empty(), "Checking now", ui::ButtonSize::Small))
-        measured_.clear();
+        Measure();
 
     ImGui::PushTextWrapPos(0.0f);
     if (!set.note.empty()) ImGui::TextColored(t.warning, ICON_FA_TRIANGLE_EXCLAMATION " %s", set.note.c_str());
@@ -381,7 +409,7 @@ void ReadinessView::Render() {
         ImGui::PopTextWrapPos();
         return;
     }
-    if (!result_) return;
+    if (view_.verdict.empty()) return;
     ImGui::Spacing();
 
     // The cards, as many per row as fit (at least 280 px each).
@@ -398,7 +426,7 @@ void ReadinessView::Render() {
     }
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextColored(t.text_faint, "Compared in %.1f s on the whole tables.", result_->elapsed_ms / 1000.0);
+    ImGui::TextColored(t.text_faint, "Compared in %.1f s on the whole tables.", elapsed_ms_ / 1000.0);
     ImGui::PopTextWrapPos();
     ImGui::EndChild();
 }
