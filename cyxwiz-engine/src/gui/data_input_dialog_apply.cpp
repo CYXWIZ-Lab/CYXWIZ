@@ -562,7 +562,8 @@ void DataInputDialog::Apply() {
         ctx.source_path            = cyxwiz::ResolveProjectDataPath(
             folder_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.previous_dataset_name  = previous_dataset_name;
-        ctx.audio_labels_csv       = audio_labels_csv_;
+        ctx.audio_labels_csv       = cyxwiz::ResolveProjectDataPath(
+            audio_labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.audio_filename_col     = audio_filename_col_;
         ctx.audio_label_col        = audio_label_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
@@ -642,7 +643,8 @@ void DataInputDialog::Apply() {
         ctx.source_path           = cyxwiz::ResolveProjectDataPath(
             folder_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.previous_dataset_name = previous_dataset_name;
-        ctx.image_labels_csv      = labels_csv_;
+        ctx.image_labels_csv      = cyxwiz::ResolveProjectDataPath(
+            labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.image_layout          = static_cast<int>(image_layout_);
         ctx.image_class_names     = class_names_edit_;
 
