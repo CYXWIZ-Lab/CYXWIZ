@@ -7675,9 +7675,13 @@ cyxwiz::image::ImageShape CurrentImageShape(const TrainingConfiguration& config)
 std::vector<std::string> CurrentImageChannelNames(const TrainingConfiguration& config);
 
 static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration& config) {
-    // Every batcher takes mean / std through SetNormalization; the image
-    // batcher applies them, or one pair per channel (TOFIX178 1.4), on the
-    // device after the image steps.
+    // What this reads into config.preprocessing reaches every batcher through
+    // the run's role transform (BuildRoleTransform, role_transform.h): one
+    // mean / std, or one pair per image channel (TOFIX178 1.4) that the image
+    // batcher applies on the device after the image steps. "training" values
+    // are measured at the run's start and put on the same transform
+    // (normalize_from_training.h); audio's per bin / per clip are the audio
+    // batcher's own.
     auto& pre = config.preprocessing;
     pre.has_normalization = true;
     pre.norm_node_id = node.id;
@@ -8437,7 +8441,7 @@ static void ExtractTextVectorizerShape(
 // --- The table ---
 
 static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
-    // Normalize works on every batcher (SetNormalization), tabular or image.
+    // Normalize works on every batcher (its role transform), tabular, image or audio.
     // Tabular (existing, migrated from switch)
     {gui::NodeType::Normalize,          PreprocessingDomain::General,     ExtractImageNormalize},
     {gui::NodeType::OneHotEncode,       PreprocessingDomain::Tabular,     ExtractOneHot},
