@@ -19,10 +19,12 @@
 #include "sequence_tag_metrics.h"
 
 #include <cyxwiz/loss.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/tensor.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -48,8 +50,10 @@ struct TrainingStepInput {
     StepKind kind = StepKind::Rows;
     const Tensor* targets = nullptr;
     // A batch with named parts (TOFIX251 251.13): the target part's lengths
-    // when it is padded, else null (for a loss that reads them, 251.14).
-    const Tensor* target_lengths = nullptr;
+    // when it is padded, else null. One object per batch: a loss that reads
+    // them (251.14) gets it for its forward and backward, and the mask is made
+    // on the device once, when the loss first asks.
+    std::shared_ptr<const SequenceLengths> target_lengths;
     size_t size = 0;
     bool last = false;
     int64_t ignore_index = -100;  // a token step's padded targets (the run's label policy)
@@ -64,7 +68,8 @@ public:
     // A row pass of the run `config`: a source with named parts (TOFIX251
     // 251.13) takes its targets from the part bound to the loss's targets
     // (TrainingConfiguration::TargetField), an integer part cast to Float32 on
-    // the device for a regression loss; every other run from Batch::labels.
+    // the device for a regression loss, then log(1 + target) when the loss's
+    // `targets` is log1p (251.14); every other run from Batch::labels.
     TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);
     // A token tagging or causal LM pass: the run's label policy gives the
     // step kind and its ignore_index, the id its padded targets hold; the
@@ -90,6 +95,7 @@ private:
     // bound), whether the loss is a regression, and the cast targets.
     std::optional<std::string> target_part_;
     bool float_targets_ = false;
+    bool log1p_targets_ = false;
     Tensor cast_targets_;
 };
 
@@ -129,8 +135,21 @@ std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch);
 // The model's output for any step (a token batch's ids as they are).
 Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step);
+// The step's target lengths to the loss (TOFIX251 251.14), on every step: a
+// loss that reads them (SequenceLengthReader: the regression losses) gets the
+// step's, or null for a step without them, so no step inherits another's
+// (lead's ruling on Q2). A padded target into a loss that cannot read them is
+// refused (Compile refuses it first).
+void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step);
+// The step's loss on the device: the target lengths given, then the loss's
+// forward on the step's targets, a padded [B, T] target seen as [B, T, 1]
+// against a [B, T, 1] prediction (exactly one trailing axis of size 1, ruling
+// Q5; the export's target.view_as(output)). Training, validation, Run Test
+// and the Smoke Run take their loss through it.
+Tensor StepLossForward(Loss& loss, const Tensor& predictions, const TrainingStepInput& step);
 // The loss's gradient through the model (sparse rows through the first
-// projection's own backward).
+// projection's own backward), with the target lengths and view of
+// StepLossForward.
 void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step);
 // The penalty and the clip a run's optimizer step applies.
 OptimizerStepSettings OptimizerStepSettingsFor(const TrainingConfiguration& config);

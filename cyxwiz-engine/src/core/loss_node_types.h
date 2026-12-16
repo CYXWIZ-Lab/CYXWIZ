@@ -2,6 +2,9 @@
 
 #include "graph_model.h"
 
+#include <map>
+#include <string>
+
 namespace cyxwiz {
 
 // The built-in loss nodes: one list for the compiler, the code export and the
@@ -28,6 +31,41 @@ inline bool IsBuiltInLossNodeType(gui::NodeType type) {
         default:
             return false;
     }
+}
+
+// The loss nodes that read each row's length (TOFIX251 251.14): MSE, L1,
+// Smooth L1 and Huber Loss take a padded target (a paired speech set's audio
+// or durations) and average over its real steps only. One list for Compile,
+// Properties and the code export; every other loss, extension losses too,
+// reads each position of its targets, the padding too. The run finds the same
+// four by their SDK class (SequenceLengthReader).
+inline bool LossReadsTargetLengths(gui::NodeType type) {
+    switch (type) {
+        case gui::NodeType::MSELoss:
+        case gui::NodeType::L1Loss:
+        case gui::NodeType::SmoothL1Loss:
+        case gui::NodeType::HuberLoss:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The words for a padded part's real steps: the audio's frames, the text's
+// and the durations' tokens (the durations carry the text's lengths).
+inline const char* PaddedPartStepsWord(const std::string& part) {
+    return part == "audio" ? "frames" : "tokens";
+}
+
+// A regression loss node's `targets` parameter (TOFIX251 251.14, ruling Q4):
+// "as_is" (the default) or "log1p", log(1 + target) applied on the device in
+// the step's target cast (the durations as log frames; Compile accepts it on
+// the durations part only).
+inline constexpr const char* kLossTargetsParameter = "targets";
+inline constexpr const char* kLossTargetsLog1p = "log1p";
+inline bool LossTargetsLog1p(const std::map<std::string, std::string>& loss_params) {
+    const auto it = loss_params.find(kLossTargetsParameter);
+    return it != loss_params.end() && it->second == kLossTargetsLog1p;
 }
 
 }  // namespace cyxwiz

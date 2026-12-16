@@ -209,6 +209,17 @@ std::string SpeechBatcher::SourceSampleName(size_t index) const {
     return path.substr(path.find_last_of('/') + 1);
 }
 
+void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* rows,
+                                  const std::vector<int32_t>& lengths, const char* what) {
+    for (size_t i = 0; i < lengths.size(); ++i) {
+        if (lengths[i] > 0) continue;
+        const size_t row = rows[i];
+        const std::string path = row < manifest.rows.size() ? manifest.rows[row].path : std::string();
+        throw std::runtime_error("recording " + std::to_string(row) + " ('" + path.substr(path.find_last_of('/') + 1) +
+                                 "') has 0 " + what + ": every row of a batch needs at least one real step");
+    }
+}
+
 Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
     if (!vocabulary_)
         throw std::runtime_error("SpeechBatcher: the character vocabulary was not prepared before the first batch");
@@ -226,6 +237,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
         text_lengths[i] = text_length_[rows[i]];
         width = std::max(width, static_cast<size_t>(text_lengths[i]));
     }
+    RefuseSpeechRowsWithoutSteps(*manifest_, rows, text_lengths, "text characters");
     std::vector<int64_t> text(n * width, kSpeechTextPadId);
     for (size_t i = 0; i < n; ++i)
         std::copy_n(text_ids_.begin() + text_start_[rows[i]], text_lengths[i], text.begin() + i * width);
@@ -257,6 +269,7 @@ Batch SpeechBatcher::AssembleBatch(const size_t* rows, size_t n) {
     af::array features = reader_.Scale(reader_.ClipFeatures(rows, n, false, order_.AugmentationRound(), own_frames),
                                        own_frames);
     features.eval();
+    RefuseSpeechRowsWithoutSteps(*manifest_, rows, own_frames, "audio frames");
     const auto frames = static_cast<size_t>(features.dims(1));
     batch.fields.push_back({kSpeechAudioField,
                             Tensor::FromRowMajorFlatArray(af::flat(features), {n, frames, reader_.FeatureShape().bins}),

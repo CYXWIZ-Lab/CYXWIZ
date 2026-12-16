@@ -1,5 +1,6 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
+#include "loss_node_types.h"
 #include "rl_graph_compile.h"
 #include "rl_graph_task.h"
 #include "normalize_statistics.h"
@@ -405,6 +406,21 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         }
     } else if (node_id == config->loss_node_id) {
         card.role = "Loss: " + (inputs.type_label.empty() ? node->name : inputs.type_label);
+        // A loss on a named part of a paired speech set (TOFIX251 251.14):
+        // what it averages over, and what it compares with.
+        if (const CompiledFieldPin* target = config->TargetField(); target && config->HasFields()) {
+            const std::string reduction = Param(node->parameters, "reduction");
+            const std::string over =
+                target->lengths_padded && LossReadsTargetLengths(node->type)
+                    ? std::string(" over real ") + PaddedPartStepsWord(target->name) + " (the " +
+                          (target->name == "audio" ? "audio" : "text") + " lengths)"
+                    : std::string(" over every row");
+            card.details.emplace_back("Reduction", (reduction.empty() ? std::string("mean") : reduction) + over);
+            const gui::MLNode* source = NodeById(nodes, config->data_source_node_id);
+            card.details.emplace_back("Target", "'" + target->name + "' of '" +
+                                                    (source ? source->name : std::string("the Data Input")) + "'" +
+                                                    (LossTargetsLog1p(node->parameters) ? ", as log(1 + target)" : ""));
+        }
     } else if (node_id == config->optimizer_node_id) {
         card.role = "Optimizer: " + (inputs.type_label.empty() ? node->name : inputs.type_label);
     } else if (node->type == gui::NodeType::Concatenate &&
@@ -509,7 +525,14 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
     } else {
         const bool on_path = std::any_of(config->graph_plan.nodes.begin(), config->graph_plan.nodes.end(),
                                          [&](const CompiledGraphNode& n) { return n.node_id == node_id; });
-        card.role = on_path ? "On the training path; not a model layer" : "Not on the training path";
+        // A paired speech feature node the model does not read (TOFIX251
+        // 251.14): Compile reads its settings for the frames all the same.
+        const bool gives_frames = !on_path && config->audio_preprocessing.has_feature_node &&
+                                  config->audio_preprocessing.feature_node_id == node_id;
+        card.role = on_path        ? "On the training path; not a model layer"
+                    : gives_frames ? "Gives each recording's frames, which durations are counted in; the model does "
+                                     "not read them"
+                                   : "Not on the training path";
     }
 
     if (errors > 0) {

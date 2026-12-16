@@ -4,8 +4,9 @@
 // tests that compile, train and resume them: the paired Data Input, its Data
 // Split and Data Loader, and the acceptance graph (the design's Q4 (b)): text
 // -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
-// Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin. Training
-// core only: a test that links nothing else can use it.
+// Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin; and a
+// durations model (TOFIX251 251.14). Training core only: a test that links
+// nothing else can use it.
 
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::test::paired_graph {
@@ -56,10 +58,12 @@ struct Graph {
 
 // The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
 // order) -> Data Loader (batches of 4, 2 epochs), its Data and Labels
-// unwired; a Cross Entropy and Adam. `speech_params` and `split_params` add to
-// or replace the nodes' parameters.
+// unwired; a loss named "Loss" (Cross Entropy unless `loss_type` says) and
+// Adam. `speech_params` and `split_params` add to or replace the nodes'
+// parameters.
 inline Graph PairedBase(const Params& speech_params = {}, const std::string& dataset = "speech",
-                        const Params& split_params = {}, const Params& loader_params = {}) {
+                        const Params& split_params = {}, const Params& loader_params = {},
+                        T loss_type = T::CrossEntropyLoss) {
     Graph g;
     Params params = {{"file_category", "paired_speech"}, {"dataset_name", dataset},
                      {"data_loaded", "true"},            {"configured", "true"}};
@@ -74,7 +78,7 @@ inline Graph PairedBase(const Params& speech_params = {}, const std::string& dat
     g.loader = g.Add(T::DataLoader, "Loader", loader);
     g.Link(g.speech, g.split);
     g.Link(g.split, g.loader);
-    g.loss = g.Add(T::CrossEntropyLoss, "Loss");
+    g.loss = g.Add(loss_type, "Loss");
     const int adam = g.Add(T::Adam, "Adam");
     g.Link(g.loss, adam);
     return g;
@@ -111,6 +115,28 @@ inline Acceptance AcceptanceGraph(const std::string& target = "speaker", const P
     for (const auto& node : g.nodes)
         if (node.type == T::Adam) a.adam = node.id;
     return a;
+}
+
+// A durations model (TOFIX251 251.14): text -> Embedding (64 rows of 8) ->
+// TimeDistributed 1 ('Head') -> the loss of `base` (MSE Loss by default),
+// the durations from a column on its Targets. The audio pin is linked to each
+// of `features` (a type and a name; n_fft 256, hop 128, a Mel's 12 bands),
+// whose output stays unlinked: the model does not read them, and one gives
+// the frames the durations are counted in.
+inline Graph DurationsGraph(const std::vector<std::pair<T, std::string>>& features,
+                            Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss)) {
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Head", {{"units", "1"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    for (const auto& [type, name] : features) {
+        Params params = {{"n_fft", "256"}, {"hop_length", "128"}};
+        if (type == T::MelSpectrogram) params["n_mels"] = "12";
+        g.Field("audio", g.Add(type, name, params));
+    }
+    return g;
 }
 
 inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {

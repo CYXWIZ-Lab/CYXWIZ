@@ -129,6 +129,20 @@ writes), so the export is tested too:
   rows (RMSprop, momentum, clipping) and a bidirectional LSTM classifier on
   token ids after an embedding (Adam, clipping; torch gets the ids as integers). Image rows are height, width, channel for
   the Engine; the generator gives torch the same rows channels first.
+- `speech_named_inputs`, a model on a paired speech Data Input's named pins
+  with a padded target: text -> Embedding -> Transformer Encoder (its pad
+  keys hidden), the speaker's Embedding added to every token (Unsqueeze), a
+  per-token head, MSE on the durations with Targets log(1 + target), the mean
+  over each row's real tokens (Adam, clipping). The audio pin goes to a Mel
+  Spectrogram whose output stays unlinked: the model does not read it, and
+  the export leaves it out. Its export takes
+  `forward(self, text, speaker)` and its loop `masked_loss`. The generator
+  also holds the export against a model of torch's own modules and the
+  masked mean written in Python (1e-5), and records the first step; the test
+  feeds the Engine the fixture's parts as the speech batcher's batches,
+  checks that first step (the output, the loss and every gradient, before
+  clipping and the optimizer) within 1e-5, then the five steps as above. The
+  running loss weighs each batch by its real tokens on both sides.
 
 After changing a zoo model or the export:
 
@@ -137,6 +151,10 @@ build/bin/Release/test_oracle_train --write-exports <repo>/cyxwiz-engine/tests/c
 py -3.12 cyxwiz-engine/tests/computation_truth/reference/generate_train_trajectory_fixtures.py
 py -3.12 scripts/checks/check_oracle_fixtures.py . --update train_trajectory_pytorch.json
 ```
+
+The generator rewrites every model's record, and torch's results move in the
+last bits with the number of threads it runs on. Keep the records of the
+models you did not change as they were committed, and say so in the commit.
 
 ## Level 3: a file through the Engine's data path against Python
 

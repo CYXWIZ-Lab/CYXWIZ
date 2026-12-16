@@ -141,6 +141,15 @@ private:
     bool durations_fitted_ = false;
 };
 
+// Refuses a batch row with no real step (TOFIX251 251.14, ruling Q3): a
+// loss masked by the lengths divides by the batch's real steps on the device
+// and reads nothing back, so every row brings at least one. `lengths` are the
+// rows' steps (`rows`, numbered in `manifest`), `what` the part's steps
+// ("text characters", "audio frames"). Throws "recording 7 ('a.wav') has 0
+// audio frames: every row of a batch needs at least one real step".
+void RefuseSpeechRowsWithoutSteps(const AudioManifest& manifest, const size_t* rows,
+                                  const std::vector<int32_t>& lengths, const char* what);
+
 // The speech batcher training and Run Test read for a paired speech entry:
 // the graph's feature node, `split`'s parts (with the entry's group column),
 // drop-last, the dataloader's shuffle and seed, the run's Normalize, and

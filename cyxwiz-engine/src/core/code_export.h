@@ -63,6 +63,12 @@ struct CodeExportOptions {
     // compiles it once to find them. PyTorch writes it; TensorFlow, Keras and
     // PyCyxWiz refuse it by name.
     std::vector<ExportNamedInput> named_inputs;
+    // The padded part that is the target of a loss that reads each row's
+    // length (TOFIX251 251.14: "audio", "durations"); empty for none. The
+    // export writes the criterion with reduction='none', a masked_loss helper
+    // over each row's real steps, and the example loop unpacks the part and
+    // its lengths after the inputs. Filled with named_inputs.
+    std::string padded_target;
     // The activation the compiler leaves out of the trained model
     // (TrainingConfiguration::output_activation_left_out_node_id, -1 for
     // none), from a compile the caller already ran. Unset: the export

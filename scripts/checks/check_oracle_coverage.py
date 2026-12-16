@@ -28,7 +28,8 @@ import re
 import sys
 from pathlib import Path
 
-BACKEND_BASES = ("Module", "Layer", "Activation", "Loss", "Optimizer", "LRScheduler", "AdamOptimizer")
+BACKEND_BASES = ("Module", "Layer", "Activation", "Loss", "Optimizer", "LRScheduler", "AdamOptimizer",
+                 "RegressionLoss")
 KIND_OF_BASE = {
     "Module": "module",
     "Layer": "layer",
@@ -36,6 +37,7 @@ KIND_OF_BASE = {
     "Loss": "loss",
     "Optimizer": "optimizer",
     "AdamOptimizer": "optimizer",
+    "RegressionLoss": "loss",
     "LRScheduler": "scheduler",
 }
 BATCHER_BASES = ("IBatcher",)

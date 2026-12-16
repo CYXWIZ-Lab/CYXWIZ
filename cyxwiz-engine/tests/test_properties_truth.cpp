@@ -1138,6 +1138,31 @@ int main() {
               "balanced CrossEntropy class_weight is supported and says where it comes from");
     }
 
+    // A regression loss's Targets (TOFIX251 251.14): as they are by default,
+    // log(1 + target) says where it applies, another value is unsupported;
+    // a loss that does not read lengths has no such row.
+    {
+        auto loss = MakeNode(2, gui::NodeType::HuberLoss, "Durations loss");
+        const auto plain = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* as_is = FindProperty(plain, "targets");
+        Check(as_is != nullptr && as_is->effective_value == "as_is" &&
+                  HasStatus(*as_is, gui::properties_truth::TruthStatus::Defaulted),
+              "Huber Loss shows Targets, as they are by default");
+        Check(FindProperty(plain, "beta") != nullptr, "Huber Loss keeps its beta row after Targets");
+        loss.parameters["targets"] = "log1p";
+        const auto logged = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* log1p = FindProperty(logged, "targets");
+        Check(log1p != nullptr && !HasStatus(*log1p, gui::properties_truth::TruthStatus::Unsupported) &&
+                  log1p->message.find("durations only") != std::string::npos,
+              "log(1 + target) says it is for the durations only");
+        loss.parameters["targets"] = "sqrt";
+        const auto* other = FindProperty(gui::properties_truth::ResolveNodeTruth(loss), "targets");
+        Check(other != nullptr && HasStatus(*other, gui::properties_truth::TruthStatus::Unsupported),
+              "another Targets value is unsupported");
+        const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
+        Check(FindProperty(ce, "targets") == nullptr, "Cross Entropy has no Targets row");
+    }
+
     {
         auto loss = MakeNode(2, gui::NodeType::BCEWithLogits, "BCE logits");
         loss.parameters["pos_weight"] = "0";

@@ -16,7 +16,8 @@
 //
 // What a run cannot read is refused at Compile, each by its words, in a case
 // of its own: the speaker pin wired while the set has no speakers; the
-// durations pin wired in Align mode; a padded target (durations); a pin both
+// durations pin wired in Align mode; a padded target into a loss that reads
+// every position (durations into Cross Entropy, an extension loss); a pin both
 // input and target; the Data Loader's Labels, or its Data, wired from the
 // paired source; a wired Validation Dataset; a wired speaker with speakers
 // that have no Train rows; an Embedding smaller than the text's vocabulary or
@@ -29,6 +30,17 @@
 // a pool after its Mel Spectrogram; the speaker (no padding) starts no walk,
 // and a branch of one step broadcast over another's steps passes none on; a
 // layer that reads lengths and that two parts reach is refused, naming both.
+//
+// A padded target into the four regression losses (TOFIX251 251.14): the
+// durations and the audio compile, the durations with log(1 + target) too;
+// refused by name: a prediction with other values a step than the target, a
+// none reduction, log(1 + target) of the audio, the text as numbers.
+//
+// A model that does not read the audio (TOFIX251 251.14, Q15 R1): the
+// feature node linked straight from the audio pin, its output unlinked, gives
+// the frames and joins neither the plan nor the layers, with an Info issue
+// on it; two such nodes are refused by name; none keeps the refusal; one the
+// model reads is used, and an unread one beside it named as not read.
 //
 // The set's facts (longest text, speakers, the Train rows' fits, unseen
 // counts) are kept between compiles by the manifest's fingerprint, its
@@ -44,9 +56,12 @@
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/audio_manifest.h"
+#include "../src/core/extension_node_contract.h"
+#include "../src/core/extension_node_registry.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/loss_node_types.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/run_resolver.h"
 #include "../src/core/sequence_length_readers.h"
@@ -66,6 +81,7 @@ namespace {
 using cyxwiz::test::paired_graph::Acceptance;
 using cyxwiz::test::paired_graph::AcceptanceGraph;
 using cyxwiz::test::paired_graph::Compile;
+using cyxwiz::test::paired_graph::DurationsGraph;
 using cyxwiz::test::paired_graph::ErrorsOf;
 using cyxwiz::test::paired_graph::Graph;
 using cyxwiz::test::paired_graph::PairedBase;
@@ -231,9 +247,116 @@ void CheckDurationsAndPaddedTarget() {
           "durations in Align mode refused on the Data Input: " + ErrorsOf(align));
     const auto column = Compile(AcceptanceGraph("durations", {{"audio_durations", "column"}}).g);
     Check(!Has(ErrorsOf(column), "Durations in Align mode"), "from a column, durations are read");
-    Check(ErrorNode(column, "The durations target is padded after each row's text, and 'Loss' averages over the "
-                            "padding too: use a part without padding (the speaker) as the target") == "Loss",
-          "a padded target refused on the loss: " + ErrorsOf(column));
+    Check(ErrorNode(column, "'Loss' reads every position of its targets, and the durations target is padded after "
+                            "each row's text. Losses that read each row's length: MSE, L1, Smooth L1 and Huber "
+                            "Loss") == "Loss",
+          "a padded target into Cross Entropy refused on the loss: " + ErrorsOf(column));
+}
+
+// text -> Embedding -> TimeDistributed `units` ('Head') -> the loss
+// (`loss_type`, "Loss"), and `target` to its Targets: the durations from a
+// column straight from their pin (with a Mel the model does not read, whose
+// frames they are counted in), the audio through a Mel Spectrogram of 12
+// bins (the batcher's features).
+Graph PaddedTargetGraph(const std::string& target, size_t units, T loss_type, const Params& loss_params = {}) {
+    Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, loss_type);
+    for (const auto& [key, value] : loss_params) g.Node(g.loss).parameters[key] = value;
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Head", {{"units", std::to_string(units)}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    if (target == "audio") {
+        const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+        g.Field("audio", mel);
+        g.Link(mel, g.loss, 0, 1);
+    } else {
+        g.Field(target, g.loss, 1);
+        if (target == "durations")
+            g.Field("audio", g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
+    }
+    return g;
+}
+
+class NoLossFactory final : public cyxwiz::ITensorLossFactory {
+public:
+    std::unique_ptr<cyxwiz::Loss> CreateLoss(const std::map<std::string, std::string>&,
+                                             std::string& error) const override {
+        error = "not built in this test";
+        return nullptr;
+    }
+};
+
+// A padded target into a loss that reads each row's length (TOFIX251 251.14).
+void CheckPaddedTargetIntoRegression() {
+    std::cout << "a padded target into a loss that reads each row's length\n";
+    Install(Manifest());
+    const auto durations = Compile(PaddedTargetGraph("durations", 1, T::MSELoss));
+    Check(!durations.HasErrors(), "durations into MSE Loss, a [tokens, 1] prediction: " + ErrorsOf(durations));
+    Check(durations.TargetField() && durations.TargetField()->name == "durations" &&
+              durations.TargetField()->lengths_padded,
+          "the target is the padded durations part");
+    const auto logged = Compile(PaddedTargetGraph("durations", 1, T::HuberLoss, {{"targets", "log1p"}}));
+    Check(!logged.HasErrors() && cyxwiz::LossTargetsLog1p(logged.loss_params),
+          "durations as log(1 + target) into Huber Loss: " + ErrorsOf(logged));
+    const auto audio = Compile(PaddedTargetGraph("audio", 12, T::L1Loss, {{"reduction", "sum"}}));
+    Check(!audio.HasErrors(), "the audio's 12 bins into L1 Loss, summed: " + ErrorsOf(audio));
+
+    const auto wide = Compile(PaddedTargetGraph("audio", 80, T::MSELoss));
+    Check(ErrorNode(wide, "'Head' gives 80 values a step, and the audio target has 12 bins") == "Loss",
+          "80 values a step against 12 bins refused: " + ErrorsOf(wide));
+    const auto three = Compile(PaddedTargetGraph("durations", 3, T::SmoothL1Loss));
+    Check(ErrorNode(three, "'Head' gives 3 values a step, and the durations target has 1 value a step") == "Loss",
+          "3 values a step against the durations refused: " + ErrorsOf(three));
+    const auto none = Compile(PaddedTargetGraph("durations", 1, T::MSELoss, {{"reduction", "none"}}));
+    Check(ErrorNode(none, "Reduction none gives a value per step; training needs one number: choose mean or sum") ==
+              "Loss",
+          "reduction none on a padded target refused: " + ErrorsOf(none));
+    const auto audio_log = Compile(PaddedTargetGraph("audio", 12, T::MSELoss, {{"targets", "log1p"}}));
+    Check(ErrorNode(audio_log, "'Loss' takes log(1 + target) of a paired speech set's durations only, and its target "
+                               "is the audio part: set Targets to as they are") == "Loss",
+          "log(1 + target) of the audio refused: " + ErrorsOf(audio_log));
+    const auto text = Compile(AcceptanceGraph("text", {}, "64", PairedBase({}, "speech", {}, {}, T::MSELoss)).g);
+    Check(ErrorNode(text, "The text target holds token ids, which are classes, and 'Loss' would learn them as "
+                          "numbers") == "Loss",
+          "the text into MSE Loss refused: " + ErrorsOf(text));
+
+    // An extension loss reads every position of its targets.
+    std::string error;
+    auto registration = cyxwiz::ExtensionNodeRegistry::Registration{};
+    registration.descriptor.provider_id = "test.paired";
+    registration.descriptor.type_name = "Masked";
+    registration.descriptor.kind = cyxwiz::ExtensionNodeKind::Loss;
+    registration.descriptor.loss_target = cyxwiz::ExtensionLossTarget::Continuous;
+    registration.descriptor.metadata.name = "Masked";
+    cyxwiz::SetExtensionLossPorts(registration.descriptor.metadata);
+    registration.descriptor.source_path = "test://test.paired";
+    registration.loss_factory = std::make_shared<NoLossFactory>();
+    Check(cyxwiz::ExtensionNodeRegistry::Instance().Register(std::move(registration), error),
+          "the extension loss registers: " + error);
+    Graph g = PaddedTargetGraph("durations", 1, T::MSELoss);
+    ::gui::MLNode extension = ::gui::CreateExtensionGraphNode("test.paired:Masked", g.next_node, g.next_pin);
+    extension.name = "Masked";
+    for (auto& link : g.links) {
+        if (link.to_node == g.loss) {
+            const size_t index = link.to_pin == g.Node(g.loss).inputs.at(0).id ? 0 : 1;
+            link.to_node = extension.id;
+            link.to_pin = extension.inputs.at(index).id;
+        }
+        if (link.from_node == g.loss) {
+            link.from_node = extension.id;
+            link.from_pin = extension.outputs.at(0).id;
+        }
+    }
+    g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(), [&](const ::gui::MLNode& n) { return n.id == g.loss; }),
+                  g.nodes.end());
+    g.loss = extension.id;
+    g.nodes.push_back(std::move(extension));
+    const auto masked = Compile(g);
+    Check(ErrorNode(masked, "'Masked' reads every position of its targets, and the durations target is padded after "
+                            "each row's text") == "Masked",
+          "a padded target into an extension loss refused: " + ErrorsOf(masked));
+    cyxwiz::ExtensionNodeRegistry::Instance().RemoveByProvider("test.paired");
 }
 
 // (d) A pin both input and target: the speaker through an Embedding into the
@@ -367,8 +490,10 @@ void CheckFeaturesAsTheBatcherReads() {
     const auto without = Compile(raw.g);
     Check(ErrorNode(without, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
           "no feature node refused on the Data Input, in the batcher's words: " + ErrorsOf(without));
-    Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false), "put a Mel Spectrogram"),
-          "the words name the feature node to add");
+    Check(Has(cyxwiz::PairedSpeechFeaturesRefusal(false, false),
+              "link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count "
+              "the durations. When the model does not read the audio, its output can stay unlinked"),
+          "the words name the feature node to link, and that its output can stay unlinked");
 
     Acceptance augmented = AcceptanceGraph();
     for (const auto& node : augmented.g.nodes)
@@ -382,6 +507,92 @@ void CheckFeaturesAsTheBatcherReads() {
     const auto with = Compile(augmented.g);
     Check(ErrorNode(with, "'Augment': " + cyxwiz::PairedSpeechFeaturesRefusal(true, true)) == "Augment",
           "an Audio Augmentation refused on its node, in the batcher's words: " + ErrorsOf(with));
+}
+
+// The node an issue of `level` with these words is on ("" when there is none).
+std::string IssueNode(const cyxwiz::TrainingConfiguration& config, cyxwiz::IssueLevel level, const std::string& words) {
+    for (const auto& issue : config.issues)
+        if (issue.level == level && Has(issue.message, words)) return issue.node_name;
+    return {};
+}
+
+// A model that does not read the audio (TOFIX251 251.14, Q15 R1): the
+// feature node linked straight from the audio pin, its output unlinked, gives
+// the frames the durations are counted in. It is read as a path node's, joins
+// neither the path nor the model, and is named in an Info issue. Two such
+// nodes are refused by name; none keeps the refusal, in words that say what
+// to link; a feature node the model reads is used, and an unread one beside
+// it named as not read. A Normalize after the unread node is not applied.
+void CheckUnreadFeatureNode() {
+    std::cout << "a feature node the model does not read\n";
+    Install(Manifest());
+    Graph one = DurationsGraph({{T::MelSpectrogram, "Mel"}});
+    const int mel = one.nodes.back().id;
+    const auto config = Compile(one);
+    Check(!config.HasErrors(), "a durations model with an unread Mel compiles: " + ErrorsOf(config));
+    const auto& sound = config.audio_preprocessing;
+    Check(sound.has_feature_node && sound.feature_node_id == mel &&
+              sound.feature_type == cyxwiz::AudioFeatureType::MelSpectrogram && sound.spec.n_mels == 12,
+          "the Mel's settings give the frames");
+    Check(config.input_shape.size() == 2 && config.input_shape[1] == 12,
+          "the run's features are the Mel's 12 bins a frame");
+    const bool in_plan = std::any_of(config.graph_plan.nodes.begin(), config.graph_plan.nodes.end(),
+                                     [&](const cyxwiz::CompiledGraphNode& n) { return n.node_id == mel; });
+    const bool in_layers = std::any_of(config.layers.begin(), config.layers.end(),
+                                       [&](const cyxwiz::CompiledLayer& l) { return l.node_id == mel; });
+    Check(!in_plan && !in_layers, "the Mel joins neither the plan nor the layers");
+    Check(Roles(config.fields) == "text input, speaker unwired, audio unwired, durations target",
+          "the audio stays unwired: " + Roles(config.fields));
+    Check(IssueNode(config, cyxwiz::IssueLevel::Info,
+                    "The model does not read 'Mel': its settings give each recording's frames, which durations are "
+                    "counted in. Its output can stay unlinked") == "Mel",
+          "an Info issue on the Mel says so");
+
+    const auto two = Compile(DurationsGraph({{T::MelSpectrogram, "Mel"}, {T::Spectrogram, "Spectrogram"}}));
+    Check(ErrorNode(two, "'Mel' and 'Spectrogram' are linked from the audio pin of 'Speech', and the model reads "
+                         "neither: which one gives the frames durations are counted in is not clear. Keep one") ==
+              "Speech",
+          "two unread feature nodes refused on the Data Input, by name: " + ErrorsOf(two));
+    Check(!Has(ErrorsOf(two), cyxwiz::PairedSpeechFeaturesRefusal(false, false)),
+          "and not also as a graph without a feature node");
+
+    const auto none = Compile(DurationsGraph({}));
+    Check(ErrorNode(none, "'Speech': " + cyxwiz::PairedSpeechFeaturesRefusal(false, false)) == "Speech",
+          "no feature node at all is still refused, in words that say what to link: " + ErrorsOf(none));
+
+    Acceptance read = AcceptanceGraph();
+    read.g.Field("audio", read.g.Add(T::MelSpectrogram, "Spare mel",
+                                     {{"n_fft", "512"}, {"hop_length", "256"}, {"n_mels", "20"}}));
+    int path_mel = -1;
+    for (const auto& node : read.g.nodes)
+        if (node.name == "Mel") path_mel = node.id;
+    const auto beside = Compile(read.g);
+    Check(!beside.HasErrors() && beside.audio_preprocessing.feature_node_id == path_mel &&
+              beside.audio_preprocessing.spec.n_mels == 12,
+          "the Mel the model reads gives the frames: " + ErrorsOf(beside));
+    Check(IssueNode(beside, cyxwiz::IssueLevel::Warning,
+                    "'Spare mel' is not read: the frames come from 'Mel', which the model reads. Remove it") ==
+              "Spare mel",
+          "the unread one beside it is named as not read");
+
+    // The model's first layer reads the text, not the features: a Dense on
+    // the text ids is not told to put a Flatten before it.
+    Graph dense = PairedBase();
+    const int scores = dense.Add(T::Dense, "Scores", {{"units", "3"}});
+    dense.Field("text", scores);
+    dense.Link(scores, dense.loss, 0, 0);
+    dense.Field("speaker", dense.loss, 1);
+    dense.Field("audio", dense.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
+    const auto text_first = Compile(dense);
+    Check(text_first.audio_preprocessing.has_feature_node && !Has(ErrorsOf(text_first), "reads one row of values per"),
+          "a layer on the text is not checked as one on the features: " + ErrorsOf(text_first));
+
+    Graph normalized = DurationsGraph({{T::MelSpectrogram, "Mel"}});
+    const int unread = normalized.nodes.back().id;
+    normalized.Link(unread, normalized.Add(T::Normalize, "Scale"));
+    const auto after = Compile(normalized);
+    Check(after.audio_preprocessing.has_feature_node && !after.preprocessing.has_normalization,
+          "a Normalize after the unread Mel is not applied");
 }
 
 // A paired speech batch is as long as its longest recording, and a paired
@@ -787,6 +998,7 @@ int main() {
     CheckAcceptanceGraphCompiles();
     CheckSpeakerWithoutSpeakers();
     CheckDurationsAndPaddedTarget();
+    CheckPaddedTargetIntoRegression();
     CheckBothInputAndTarget();
     CheckLoaderWired();
     CheckWiredValidationSet();
@@ -795,6 +1007,7 @@ int main() {
     CheckSecondLoss();
     CheckMetricLearningRefused();
     CheckFeaturesAsTheBatcherReads();
+    CheckUnreadFeatureNode();
     CheckSetFactsKept();
     CheckWholeRecordingWords();
     CheckLengthsPerPart();

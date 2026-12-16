@@ -298,6 +298,31 @@ void CheckBroadcastingAdd() {
     Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
+// Unsqueeze: the node's dim counts a sample's axes (the compiler's rule),
+// torch's the batch first, so a dim of 0 or more is one more in the export.
+void CheckUnsqueeze() {
+    const auto with_dim = [](const std::string& dim) {
+        Graph g;
+        const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+        const int hidden = g.Add(gui::NodeType::Dense, "Hidden", {{"units", "4"}});
+        const int axis = g.Add(gui::NodeType::Unsqueeze, "Axis", {{"dim", dim}});
+        const int head = g.Add(gui::NodeType::TimeDistributed, "Head", {{"units", "1"}});
+        g.Connect(data, hidden);
+        g.Connect(hidden, axis);
+        g.Connect(axis, head);
+        return PyTorchOf(g);
+    };
+    const std::string first = with_dim("0");
+    Check(Contains(first, "        x = self.layer0(x)\n        x = x.unsqueeze(1)  # the node's dim 0, counted after "
+                          "the batch\n        x = self.layer1(x)\n") &&
+              !Contains(first, "does not write"),
+          "Unsqueeze dim 0: written as unsqueeze(1), between the layers it joins");
+    Check(Contains(with_dim("-1"), "        x = x.unsqueeze(-1)  # the node's dim -1, counted after the batch\n"),
+          "Unsqueeze dim -1: the same axis in torch");
+    Check(Contains(with_dim("one"), "Axis: dim must be a whole number, not \\'one\\'"),
+          "a dim that is not a number: refused, naming the node");
+}
+
 // The committed graphs' export (TOFIX233 A): the width a layer reads comes
 // from the graph, the frameworks' own spellings, and a graph with no model.
 void CheckWidthsAndNoModel() {
@@ -1294,6 +1319,90 @@ void CheckNamedInputsFromRun() {
     }
 }
 
+// A padded target (TOFIX251 251.14): text -> Embedding -> TimeDistributed 1
+// -> MSE Loss, the durations (log(1 + target)) to its Targets. The export
+// writes the masked_loss helper once, the criterion with reduction='none',
+// and the loop unpacks the durations and their lengths after the text, takes
+// log(1 + durations) and calls masked_loss with the node's reduction. A graph
+// without one writes none of it. A compiled run names the padded target for
+// a loss that reads each row's length only.
+void CheckMaskedTarget() {
+    using T = gui::NodeType;
+    auto g = cyxwiz::test::paired_graph::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    g.Node(g.loss).parameters["targets"] = "log1p";
+    g.Node(g.loss).parameters["reduction"] = "sum";
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Durations out", {{"units", "1"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    options.output_activation_left_out_node_id = -1;
+    options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+    options.padded_target = "durations";
+    const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    Check(Contains(code, "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n") &&
+              Contains(code, "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n") &&
+              Contains(code, "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n") &&
+              Contains(code, "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n"),
+          "padded target: the masked_loss helper divides by the real elements");
+    Check(Contains(code, "    criterion = nn.MSELoss(reduction='none')\n"),
+          "padded target: the criterion gives a value per element");
+    Check(Contains(code, "    #     for batch_idx, (text, durations, durations_lengths) in enumerate(train_loader):\n"),
+          "padded target: the loop unpacks the durations and their lengths after the text");
+    Check(Contains(code, "    #         durations = torch.log1p(durations.float())  # Targets: log(1 + target)\n"),
+          "padded target: log(1 + durations) before the loss");
+    Check(Contains(code, "    #         loss = masked_loss(criterion, output, durations, durations_lengths, 'sum')\n") &&
+              !Contains(code, "loss = criterion("),
+          "padded target: the loss is masked_loss with the node's reduction");
+
+    NamedGraph plain = NamedPinsGraph(false);
+    const std::string unmasked = cyxwiz::ExportGraphCode(plain.g.nodes, plain.g.links, cyxwiz::CodeFramework::PyTorch,
+                                                         NamedOptions(plain, false)).code;
+    Check(!Contains(unmasked, "masked_loss") && Contains(unmasked, "loss = criterion("),
+          "no padded target: no masked_loss");
+
+    cyxwiz::TrainingConfiguration config;
+    cyxwiz::CompiledFieldPin text;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = cyxwiz::FieldRole::Input;
+    text.lengths_padded = true;
+    cyxwiz::CompiledFieldPin durations;
+    durations.name = "durations";
+    durations.pin_id = 15;
+    durations.role = cyxwiz::FieldRole::Target;
+    durations.lengths_padded = true;
+    config.fields = {text, durations};
+    config.loss_type = T::HuberLoss;
+    cyxwiz::CodeExportOptions from_run;
+    cyxwiz::AddSequenceLengthsToExport(config, from_run);
+    Check(from_run.padded_target == "durations", "a run's padded target into Huber Loss is named for the export");
+    config.loss_type = T::CrossEntropyLoss;
+    cyxwiz::AddSequenceLengthsToExport(config, from_run);
+    Check(from_run.padded_target.empty(), "a loss that reads every position names no padded target");
+}
+
+// A feature node the model does not read (TOFIX251 251.14): linked from the
+// audio pin with its output unlinked, it gives a run's frames only, and the
+// export is the same as without it: not in the forward, not in the loop.
+void CheckUnreadFeatureNode() {
+    using T = gui::NodeType;
+    const auto code_of = [](const cyxwiz::test::paired_graph::Graph& g) {
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        options.output_activation_left_out_node_id = -1;
+        options.named_inputs = {{"text", g.PinId(g.speech, "text", false), 0, {}}};
+        options.padded_target = "durations";
+        return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
+    };
+    const std::string with = code_of(cyxwiz::test::paired_graph::DurationsGraph({{T::MelSpectrogram, "Mel"}}));
+    const std::string without = code_of(cyxwiz::test::paired_graph::DurationsGraph({}));
+    Check(!with.empty() && with == without, "an unread Mel leaves the PyTorch export as it is without it");
+}
+
 }  // namespace
 
 int main() {
@@ -1306,6 +1415,7 @@ int main() {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckBroadcastingAdd();
+        CheckUnsqueeze();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
         CheckConv1DSection();
@@ -1314,6 +1424,8 @@ int main() {
         CheckCyxTransformerDecoder();
         CheckNamedInputs();
         CheckNamedInputsFromRun();
+        CheckMaskedTarget();
+    CheckUnreadFeatureNode();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;

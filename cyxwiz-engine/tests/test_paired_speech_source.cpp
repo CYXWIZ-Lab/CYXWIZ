@@ -835,6 +835,26 @@ std::string BatchFault(const cyxwiz::Batch& b, const nlohmann::json& want, const
 }
 
 // SpeechBatcher on the fixture's file, against the batches Python works out.
+// A batch row with no real step is refused by name (TOFIX251 251.14, ruling
+// Q3): a loss masked by the lengths divides by the batch's real steps on the
+// device, so every row brings at least one.
+void TestRowWithoutSteps() {
+    std::cout << "a row without steps is refused by name\n";
+    cyxwiz::AudioManifest manifest;
+    manifest.rows.resize(3);
+    manifest.rows[2].path = "speaker_b/b.wav";
+    const size_t rows[] = {0, 2};
+    const std::string said = ThrownBy([&] {
+        cyxwiz::RefuseSpeechRowsWithoutSteps(manifest, rows, std::vector<int32_t>{4, 0}, "audio frames");
+    });
+    Check(said == "recording 2 ('b.wav') has 0 audio frames: every row of a batch needs at least one real step",
+          "a row of 0 frames is refused, naming its recording (" + said + ")");
+    Check(ThrownBy([&] {
+              cyxwiz::RefuseSpeechRowsWithoutSteps(manifest, rows, std::vector<int32_t>{4, 1}, "text characters");
+          }).empty(),
+          "rows with at least one step pass");
+}
+
 void TestBatchesAgainstPython() {
     const fs::path fixtures = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
     std::ifstream in(fixtures / "data_parity_speech.json");
@@ -954,6 +974,7 @@ int main() {
         TestDurationsSum();
         TestAgainstPython();
         TestBatchesAgainstPython();
+        TestRowWithoutSteps();
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

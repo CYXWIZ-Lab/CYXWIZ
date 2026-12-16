@@ -184,14 +184,17 @@ struct PyTorchCriterion {
 // per_token: the model ends in a per-token head (TimeDistributed), its output
 // [batch, seq, classes] against [batch, seq] targets; the loss is over every
 // token, so both are flattened (torch's class axis is the last one then).
-PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token) {
+// masked: a padded target (TOFIX251 251.14), so a regression criterion gives
+// a value per element (reduction='none') and masked_loss reduces it.
+PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool masked) {
     PyTorchCriterion out;
     const std::string token_arguments = "output.flatten(0, -2), target.flatten()";
     if (!node) {
         out.setup = "    criterion = nn.CrossEntropyLoss()  # no loss node in the graph\n";
         return out;
     }
-    const std::string reduction = "reduction='" + GetParamOrDefault(*node, "reduction", "mean") + "'";
+    const std::string reduction =
+        "reduction='" + (masked ? std::string("none") : GetParamOrDefault(*node, "reduction", "mean")) + "'";
     // Regression losses compare like shapes: a [batch, 1] output with a
     // [batch] target would broadcast to [batch, batch].
     const std::string regression = "output, target.view_as(output)";
@@ -491,6 +494,9 @@ private:
     // order (CodeExportOptions::named_inputs, else from one compile here).
     const MLNode* named_source_ = nullptr;
     std::vector<ExportNamedInput> named_inputs_;
+    // The padded part the loss reads by each row's length (TOFIX251 251.14,
+    // CodeExportOptions::padded_target); empty for none.
+    std::string padded_target_;
     // The part a model node's input reads straight from the Data Input's pin,
     // or null.
     const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
@@ -571,6 +577,7 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     // the caller's compile or from one here.
     named_source_ = nullptr;
     named_inputs_.clear();
+    padded_target_.clear();
     for (const int id : sorted_ids)
         if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataInput(*node)) {
             named_source_ = node;
@@ -578,10 +585,12 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
         }
     if (named_source_ && framework == CodeFramework::PyTorch) {
         named_inputs_ = options_.named_inputs;
+        padded_target_ = options_.padded_target;
         if (named_inputs_.empty()) {
             CodeExportOptions found;
             AddSequenceLengthsToExport(compiled(), found);
             named_inputs_ = std::move(found.named_inputs);
+            padded_target_ = std::move(found.padded_target);
         }
     }
     modules_.clear();
@@ -1141,6 +1150,20 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "import torch.optim as optim\n";
     code += "import math\n";
     code += "import numpy as np\n\n";
+
+    // A padded target (TOFIX251 251.14): the loss over each row's real steps,
+    // as the Engine trains it.
+    if (!padded_target_.empty()) {
+        code += "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n";
+        code += "    \"\"\"criterion with reduction='none'; only each row's first lengths[b] steps count.\"\"\"\n";
+        code += "    steps = torch.arange(target.shape[1], device=target.device)\n";
+        code += "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n";
+        code += "    mask = mask.view(mask.shape + (1,) * (output.dim() - 2))\n";
+        code += "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n";
+        code += "    if reduction == 'sum':\n";
+        code += "        return per_element.sum()\n";
+        code += "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n\n";
+    }
 
     code += "class PositionalEncoding(nn.Module):\n";
     code += "    def __init__(self, d_model, max_len=5000):\n";
@@ -1761,6 +1784,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 break;
             }
 
+            // The node's dim counts a sample's axes, as the compiler reads it;
+            // torch counts the batch first.
+            case NodeType::Unsqueeze: {
+                try {
+                    const int dim = spatial::ParseIntParam(node->parameters, "dim", 0);
+                    code += "        x = x.unsqueeze(" + std::to_string(dim >= 0 ? dim + 1 : dim) +
+                            ")  # the node's dim " + std::to_string(dim) + ", counted after the batch\n";
+                } catch (const std::exception& error) {
+                    if (unwritten_layer.empty()) unwritten_layer = EffectiveNodeName(*node) + ": " + error.what();
+                }
+                break;
+            }
+
             case NodeType::Output:
             case NodeType::SequenceTagOutput:
                 code += "        # Output layer\n";
@@ -1944,7 +1980,12 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
     const bool per_token = std::any_of(nodes_.begin(), nodes_.end(),
                                        [](const MLNode& n) { return n.type == NodeType::TimeDistributed; });
-    const PyTorchCriterion criterion = PyTorchCriterionFor(FindExportLossNode(), per_token);
+    const MLNode* loss_node = FindExportLossNode();
+    // A padded target into a loss that reads each row's length (TOFIX251
+    // 251.14): the criterion gives a value per element, and masked_loss
+    // averages (or sums) each row's real steps.
+    const bool masked = !padded_target_.empty() && loss_node && LossReadsTargetLengths(loss_node->type);
+    const PyTorchCriterion criterion = PyTorchCriterionFor(loss_node, per_token, masked);
     code += "    # Loss (from the graph's loss node) and optimizer (from its optimizer node)\n";
     code += criterion.setup;
     code += PyTorchOptimizerSetup();
@@ -1954,11 +1995,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "    # for epoch in range(num_epochs):\n";
     // Each batch: the forward's arguments (data, or the named parts in pin
     // order and the lengths given beside them), then the target.
+    // A padded target comes after the inputs, named after its part, with
+    // its lengths.
     const std::string batch = named ? arguments : std::string("data");
-    code += "    #     for batch_idx, (" + batch + ", target) in enumerate(train_loader):\n";
+    const std::string target = masked ? padded_target_ : std::string("target");
+    const std::string unpacked = batch + ", " + target + (masked ? ", " + target + "_lengths" : std::string());
+    code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
     code += "    #         optimizer.zero_grad()\n";
     code += "    #         output = model(" + batch + ")\n";
-    code += "    #         loss = criterion(" + criterion.arguments + ")\n";
+    if (masked && LossTargetsLog1p(loss_node->parameters))
+        code += "    #         " + target + " = torch.log1p(" + target + ".float())  # Targets: log(1 + target)\n";
+    code += masked ? "    #         loss = masked_loss(criterion, output, " + target + ", " + target + "_lengths, '" +
+                         GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
+                   : "    #         loss = criterion(" + criterion.arguments + ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
     code += PyTorchStepLines();

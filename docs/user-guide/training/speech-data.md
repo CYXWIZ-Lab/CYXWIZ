@@ -103,7 +103,9 @@ Durations say how many Mel frames each character of the text lasts.
   character's frames are to be found by alignment while training.
 - **From a column**: the column holds one whole number per character,
   separated by spaces. A row's numbers must add up to its recording's Mel
-  frames, within 2.
+  frames, within 2: the frames of the feature node on the audio pin, whether
+  the model reads it or not (see
+  [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
 
 Durations in Align mode come from the aligner, which this build does not
 have: the dialog says so, the **durations** pin's label on the node is
@@ -196,19 +198,38 @@ joining the branches). Local Debug (F6) refuses it before it builds the model:
 part reaches only its own pin: the text's branch reads the text and the
 audio's branch the audio, never one tensor on every pin.
 
+### A model that does not read the audio
+
+A durations model reads the text only, and still needs the frames its
+durations are counted in. Link the audio pin to a Mel Spectrogram (or a
+Spectrogram or MFCC) and leave its output unlinked. Compile reads its
+settings for the frames, and says so in an Info line on the node: *The model
+does not read 'Mel': its settings give each recording's frames, which
+durations are counted in. Its output can stay unlinked*. The node's card in
+Properties says it gives the frames. The node joins neither the model nor
+its code export, and a Normalize after it is not applied. Two such nodes are
+refused by name; beside a feature node the model reads, an unread one is
+named in a warning as not read. The run still computes the unread node's
+features with the set.
+
 Compile refuses, each by name:
 
 | What | What to do |
 | --- | --- |
 | The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
 | The **durations** pin wired in Align mode | Choose **From a column**, or unwire the pin |
-| A padded part (text, audio, durations) as the loss's target | Use the speaker as the target: the loss would average over the padding too |
+| The audio or durations as the target of a loss other than MSE, L1, Smooth L1 or Huber Loss (an extension loss too) | Use one of those four: they read each row's length and average over its real frames or tokens only; other losses would read the padding too |
+| The text as the loss's target | Use another part: the text's token ids are classes, and a class loss that reads each row's length is not in this version |
+| A prediction with other values a step than its padded target ("'Mel out' gives 80 values a step, and the audio target has 40 bins") | Give the prediction the target's values a step (one more axis of size 1 is accepted) |
+| Reduction none on a padded target | Choose mean or sum: training needs one number |
+| **Targets** log(1 + target) on a target other than the durations | Set **Targets** to as they are |
 | One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
 | The Data Loader's **Data** or **Labels** wired | Unwire them: the set leaves by the pins |
 | A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
 | The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
 | An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
-| No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
+| No Mel Spectrogram, Spectrogram or MFCC on the audio pin | Link the Data Input's audio pin to a Mel Spectrogram (or another feature node), whose frames count the durations; when the model does not read the audio, its output can stay unlinked. The raw waveform is not read for paired speech |
+| Two feature nodes linked from the audio pin, and the model reads neither | Keep one: Compile cannot tell which one counts the frames |
 | An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
@@ -245,10 +266,35 @@ run stops in Compile's words.
 
 **Run Test** reads the Data Split's Test rows with the model's vocabulary
 and speaker map, never fitting new ones, and reports the test loss and
-accuracy. It keeps no per-row results: *Per-row results are not kept for a
+accuracy (the loss, MAE and RMSE for a padded target: see
+[Train a durations model](#train-a-durations-model)). It keeps no per-row results: *Per-row results are not kept for a
 graph that reads several inputs*. Cross-validation and learning curves
 refuse the set by name: they fold the rows of a prepared table. A Server
 Node does not train paired speech.
+
+### Train a durations model
+
+A durations model predicts how many Mel frames each character lasts, from
+the text. Load the set with **Durations** set to **From a column**, then
+wire:
+
+1. The **text** pin into an **Embedding**, then a **Transformer Encoder**
+   (it reads each row up to its text length), then a **Time Distributed**
+   with 1 unit: one value per character.
+2. The Time Distributed into an **MSE Loss** (or L1, Smooth L1 or Huber
+   Loss), and the **durations** pin into the loss's **Targets**. Set the
+   loss's **Targets** to log(1 + target): durations are counts, and the log
+   keeps long ones from ruling the loss.
+3. The **audio** pin into a **Mel Spectrogram** with the settings the
+   durations were made with, its output unlinked (see
+   [A model that does not read the audio](#a-model-that-does-not-read-the-audio)).
+
+The loss counts each row's real characters only, and so do the
+Training Dashboard's MAE and RMSE: with MSE Loss, an epoch's loss is its
+RMSE squared. A resumed run keeps what the epoch counted before the stop,
+so its figures are the uninterrupted run's. **Run Test** reports the test
+loss, MAE and RMSE over the test rows' real characters. They are in log(1 +
+frames) units when **Targets** is log(1 + target).
 
 ## Export the graph's code
 
@@ -267,6 +313,15 @@ same order: `for batch_idx, (text, speaker, target) in
 enumerate(train_loader):`, then `output = model(text, speaker)`.
 TensorFlow, Keras and PyCyxWiz refuse such a graph by name, and so does
 PyTorch when none of the pins reaches a model layer.
+
+When the audio or the durations is the target of MSE, L1, Smooth L1 or Huber
+Loss, the export writes a `masked_loss` helper at the top of the file and
+the criterion with `reduction='none'`. The loop unpacks the target and its
+lengths after the inputs, named after the part: `for batch_idx, (text,
+durations, durations_lengths) in enumerate(train_loader):`. With **Targets**
+log(1 + target) it takes `durations = torch.log1p(durations.float())`, then
+`loss = masked_loss(criterion, output, durations, durations_lengths,
+'mean')`: the loss over each row's real steps, as the Engine trains it.
 
 ## Where else it shows
 

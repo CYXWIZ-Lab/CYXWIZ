@@ -2201,6 +2201,15 @@ target_compile_definitions(test_metric_accumulator PRIVATE NOMINMAX _CRT_SECURE_
 set_target_properties(test_metric_accumulator PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME metric_accumulator COMMAND test_metric_accumulator)
 
+# ===== Test: a padded target trains as the masked mean (TOFIX251 251.14), training-core only =====
+add_executable(test_masked_regression_training tests/test_masked_regression_training.cpp)
+target_link_libraries(test_masked_regression_training PRIVATE cyxwiz-training-core cyxwiz-backend)
+target_compile_features(test_masked_regression_training PRIVATE cxx_std_20)
+target_include_directories(test_masked_regression_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_masked_regression_training PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(test_masked_regression_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME masked_regression_training COMMAND test_masked_regression_training)
+
 # ===== Test: typed document token windows and Parquet/causal ingress =====
 add_executable(test_document_token_windows
     tests/test_document_token_windows.cpp)

@@ -81,7 +81,22 @@ settings that matter most:
 | BCE with Logits | **Pos Weight** | 1.0 | Weight of the positive class. |
 | BCE with Logits | **Label Smoothing** | 0 | Targets become `t x (1 - e) + e / 2`. |
 | Smooth L1, Huber | `beta` | 1.0 | Where the loss changes from squared to linear. |
+| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; for a paired speech set's durations only. See [Padded targets](#padded-targets). |
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
+
+## Padded targets
+
+A paired speech set's **audio** or **durations** pin can be the target of
+MSE, L1, Smooth L1 or Huber Loss. Its rows are padded after their own
+frames or characters; these four losses read each row's length and count
+its real steps only, as a masked mean in PyTorch. With **Reduction** mean,
+the loss is the mean over the real values; with sum, their sum; none is
+refused at Compile. The Training Dashboard's MAE and RMSE and **Run Test**
+count the same values, and a resumed run keeps what an epoch counted before
+the stop. Every other loss reads every position of its targets, the padding
+too, and Compile refuses a padded target into it by name. How to wire a
+durations model is in
+[Train a durations model](speech-data.md#train-a-durations-model).
 
 ## The loss and the last activation
 

@@ -84,7 +84,9 @@ CYXWIZ_API std::shared_ptr<const SequenceLengths> SequenceLengthsAfterWindows(
 // A module that reads the batch's lengths (the built-in recurrent layers'
 // modules): the model gives them before every forward; null clears them
 // (the batch is not padded). Found with dynamic_cast, so Module itself and
-// plugin modules keep their interface.
+// plugin modules keep their interface. A loss that reads them (the regression
+// losses, RegressionLoss) keeps a padded target's lengths for its next
+// forwards and backwards, until the next call.
 class CYXWIZ_API SequenceLengthReader {
 public:
     virtual ~SequenceLengthReader() = default;

@@ -1,6 +1,5 @@
 {
   "batch_size": 8,
-  "classes": 3,
   "model": "speech_named_inputs",
   "modules": [
     {
@@ -17,7 +16,7 @@
     },
     {
       "module": "layer3",
-      "node": "Scores"
+      "node": "Duration head"
     }
   ],
   "parts": [
@@ -34,6 +33,14 @@
     }
   ],
   "rows": 40,
-  "summary": "a paired speech Data Input's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden), Global Avg Pool over each row's own tokens; speaker -> Embedding 3 x 8, added; Dense 3; cross-entropy; Adam clip",
-  "task": "classification"
+  "summary": "a paired speech Data Input's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); speaker -> Embedding 3 x 8 -> Unsqueeze, added to every token; a per-token head (1 unit); MSE on the padded durations (1-5, log(1 + target)), the mean over the real tokens; Adam clip",
+  "target": {
+    "kind": "durations",
+    "log1p": true,
+    "name": "durations",
+    "of": "text",
+    "reduction": "mean",
+    "top": 5
+  },
+  "task": "regression"
 }
