@@ -45,7 +45,8 @@ public:
     void TakeRLWaiting(bool waiting) { rl_.waiting = waiting; }
     void TakeRLReport(bool learned, float mean_return);
     // `device_known`: the run's preflight is done and it steps.
-    cyxwiz::training_flow::RunSnapshot RLSnapshot(bool paused, bool device_known) const;
+    // `learning`: the run's own part now, where it says (PPO).
+    cyxwiz::training_flow::RunSnapshot RLSnapshot(bool paused, bool device_known, std::optional<bool> learning) const;
 
     // ----- The graph
 
@@ -103,6 +104,7 @@ private:
 
     struct ModelLive {
         bool active = false, paused = false, waiting = false, started = false, reported = false;
+        cyxwiz::training_flow::Pass pass = cyxwiz::training_flow::Pass::Train;
         float loss = 0.0f, accuracy = 0.0f, mean_absolute_error = 0.0f;
     } model_;
     struct RLLive {
@@ -118,6 +120,7 @@ private:
     Settings settings_;
     cyxwiz::training_flow::Frame frame_;
     cyxwiz::training_flow::Moment moment_;
+    cyxwiz::training_flow::PhaseFollower follower_;  // an RL run's own parts
     double clock_ = 0.0;  // the cycle's seconds; stops while the run holds still
 
     // This frame

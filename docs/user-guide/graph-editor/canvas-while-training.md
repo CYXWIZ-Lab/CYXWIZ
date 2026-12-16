@@ -45,6 +45,12 @@ The cycle is about 4.4 seconds for a model and 6 seconds for RL. It is not
 the run's own speed: a run does many batches a second, far too fast to
 follow. The lights show the direction; the tags show the run's numbers.
 
+A PPO run whose updates are slow enough to see (a collect and a learn
+taking two seconds or more) is followed as it goes: the lights run forward
+while it collects its rollout and back while it learns from it. SAC, TD3
+and DQN learn between their steps, too often to show, so they keep the
+cycle.
+
 ## Nothing false
 
 The canvas shows gradients only where something learns:
@@ -54,6 +60,10 @@ The canvas shows gradients only where something learns:
   forward only. See [Freeze layers](../training/freeze-layers.md).
 - SAC, TD3 and DQN collect steps before they learn. Until the run reports
   its first gradient step, their links show data going forward only.
+- While a model run scores its validation part after an epoch, or its test
+  part after training, the links show the data going forward only, and the
+  Data Split's link to the Data Loader reads `Validation part` or
+  `Test part`.
 - While the run is paused, waits for another run's GPU, or prepares its data
   before the first batch, everything holds still.
 
@@ -61,7 +71,10 @@ The canvas shows gradients only where something learns:
 
 | Link | Tag |
 | --- | --- |
-| Into or out of a layer | The batch shape the latest compile gives it, in the Properties panel's words, such as `[64, 784]` |
+| Data Input to the next step | The rows the Data Input loaded, such as `56,000 rows` |
+| Data Split to the Data Loader | The part the run reads: `Train part`, `Validation part` or `Test part` |
+| Into or out of a layer | The batch shape the latest compile gives it, such as `64 x 784` |
+| Between the Data Loader and the first layer | The batch the model takes, such as `64 x 784`, when no step on the way changes its shape |
 | Labels to the loss | The labels in a batch, such as `64 labels` |
 | Loss to the optimizer | The run's latest loss, such as `loss 0.0879` |
 | Environment to the networks | Copies by observation size, such as `16 x 17` |
@@ -72,8 +85,9 @@ The canvas shows gradients only where something learns:
 Under the loss, a readout gives the run's accuracy as the Training Dashboard
 does, or its mean absolute error for a regression loss. Under the RL
 learner, it gives the mean return over the last 100 episodes once an episode
-has ended. A link whose fact the Engine does not know has no tag; a graph
-with more than one loss, or with a loss from an extension, has no readout.
+has ended. A link whose fact the Engine does not know has no tag (a Data
+Input not loaded yet has no rows); a graph with more than one loss, or with
+a loss from an extension, has no readout.
 
 A tag on a link too short for it sits under the link. When you zoom out so
 far that the tags would be too small to read, they hide.
@@ -96,10 +110,7 @@ its stage under it. The minimap's links take the running colour.
 
 ## Limits
 
-- The canvas does not show a validation or test pass: the run does not yet
-  report when it validates.
-- An RL run's collecting and learning are the cycle, not the run's own
-  phases.
+- The rows are the Data Input's as loaded, before any step after it.
 - The tags follow the latest compile: after an edit they show what that
   compile knew.
 

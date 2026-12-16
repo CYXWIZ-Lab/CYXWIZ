@@ -162,16 +162,21 @@ void TestModelPath() {
 }
 
 void TestTags() {
-    const auto nodes = MnistNodes();
+    auto nodes = MnistNodes();
     const auto links = MnistLinks();
     const auto config = MnistCompile();
-    const FlowGraph graph = Build(nodes, links, &config);
-    Check(FlowOf(graph, 101).tag.empty() && FlowOf(graph, 102).tag.empty() && FlowOf(graph, 103).tag.empty(),
-          "no shape before the model's first layer: not known, so no tag");
-    Check(FlowOf(graph, 104).tag == "[64, 784]", "into the first Dense: its input batch, as Properties words it");
-    Check(FlowOf(graph, 105).tag == "[64, 128]", "out of a layer: its output batch");
-    Check(FlowOf(graph, 106).tag == "[64, 128]", "ReLU -> Dense");
-    Check(FlowOf(graph, 107).tag == "[64, 10]", "the logits");
+    FlowGraph graph = Build(nodes, links, &config);
+    Check(FlowOf(graph, 101).tag.empty(), "a Data Input not loaded yet: its rows are not known, no tag");
+    nodes[0].parameters["loaded_rows"] = "56000";
+    graph = Build(nodes, links, &config);
+    Check(FlowOf(graph, 101).tag == "56,000 rows", "the Data Input's rows, as its loading recorded them");
+    Check(FlowOf(graph, 102).split_part && FlowOf(graph, 102).tag.empty(), "the Data Split to the Loader: a part");
+    Check(FlowOf(graph, 103).tag == "64 x 784",
+          "before the first layer: the batch the compile feeds the model, the first layer taking it as it is");
+    Check(FlowOf(graph, 104).tag == "64 x 784", "into the first Dense: its input batch, in the mockup's words");
+    Check(FlowOf(graph, 105).tag == "64 x 128", "out of a layer: its output batch");
+    Check(FlowOf(graph, 106).tag == "64 x 128", "ReLU -> Dense");
+    Check(FlowOf(graph, 107).tag == "64 x 10", "the logits");
     Check(FlowOf(graph, 108).tag == "64 labels", "the labels wire: the batch's labels");
     Check(FlowOf(graph, 109).tag.empty(), "the loss wire's tag is the run's loss, each frame");
     Check(FlowOf(graph, 110).tag.empty(), "a still wire has no tag");
@@ -179,6 +184,22 @@ void TestTags() {
     auto frame = cyxwiz::training_flow::Present(graph, ModelRun());
     Check(frame.active && frame.moving && frame.gradients, "a running model run moves, with gradients");
     Check(cyxwiz::training_flow::TagText(FlowOf(graph, 109), frame) == "loss 0.0879", "the loss tag is the run's loss");
+    Check(cyxwiz::training_flow::TagText(FlowOf(graph, 102), frame) == "Train part", "training reads the Train part");
+    RunSnapshot validating = ModelRun();
+    validating.pass = cyxwiz::training_flow::Pass::Validation;
+    Check(cyxwiz::training_flow::TagText(FlowOf(graph, 102), cyxwiz::training_flow::Present(graph, validating)) ==
+              "Validation part",
+          "validating reads the Validation part");
+    validating.pass = cyxwiz::training_flow::Pass::Test;
+    Check(cyxwiz::training_flow::TagText(FlowOf(graph, 102), cyxwiz::training_flow::Present(graph, validating)) ==
+              "Test part",
+          "testing reads the Test part");
+
+    // A step that changes the shape before the first layer: unknown there.
+    auto reshaped = config;
+    reshaped.layers[0].input_shape = {28, 28};
+    const FlowGraph changed = Build(nodes, links, &reshaped);
+    Check(FlowOf(changed, 103).tag.empty(), "the first layer takes another shape: no tag before it");
     Check(frame.readout == "accuracy 97.43%", "the readout is the run's accuracy");
     RunSnapshot early = ModelRun();
     early.loss.reset();
@@ -260,7 +281,7 @@ void TestStates() {
         Check(frame.active && !frame.moving, "paused, waiting for the GPU or preparing: everything holds still");
     }
     run.state = RunState::Running;
-    run.evaluating = true;
+    run.pass = cyxwiz::training_flow::Pass::Validation;
     const auto evaluating = cyxwiz::training_flow::Present(graph, run);
     Check(evaluating.moving && !evaluating.gradients, "validating or testing: data forward only");
     Check(cyxwiz::training_flow::EffectiveMotion(FlowOf(graph, 105), evaluating) == Motion::Forward,
@@ -407,6 +428,24 @@ void TestCycle() {
     const float back_later = MomentAt(RunKind::Model, 3.1, true).offset;
     Check(std::abs(std::fmod(back - back_later + 30.0f, 30.0f) - 9.5f) < 1e-2f,
           "backward: the lights move toward the wire's start");
+    // An RL run's own parts: followed when a collect and a learn take long
+    // enough to see, else the steady cycle.
+    cyxwiz::training_flow::PhaseFollower follower;
+    for (int k = 0; k < 20; ++k) follower.Observe(k % 2 == 1, k * 0.1);  // ten updates a second
+    Check(!follower.Follows(), "parts that change faster than the eye: the steady cycle");
+    follower.Reset();
+    double clock = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        follower.Observe(false, clock);        // collect 3 s
+        follower.Observe(true, clock + 3.0);   // learn 1 s
+        clock += 4.0;
+    }
+    Check(follower.Follows() && follower.Learning(), "slow parts are followed");
+    Check(!MomentAt(RunKind::RL, 0.1, true, &follower).forward, "while the run learns, the gradients come back");
+    follower.Observe(false, clock);
+    Check(MomentAt(RunKind::RL, 3.7, true, &follower).forward,
+          "while it collects, the data goes forward (the steady cycle would be learning at 3.7 s)");
+    Check(MomentAt(RunKind::RL, 0.1, false, &follower).forward, "nothing learns: forward only");
     for (double t : {0.0, 0.33, 2.5, 7.77, 100.1}) {
         const float offset = MomentAt(RunKind::RL, t, true).offset;
         Check(offset >= 0.0f && offset < cyxwiz::training_flow::kLightGap, "the offset stays within one gap");

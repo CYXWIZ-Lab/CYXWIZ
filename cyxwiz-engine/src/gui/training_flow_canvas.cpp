@@ -52,6 +52,9 @@ void TrainingFlowCanvas::TakeModelRun(bool active, bool paused, const cyxwiz::Tr
     model_.active = true;
     model_.paused = paused;
     model_.waiting = !live.waiting_for_gpu.empty();
+    model_.pass = live.pass == cyxwiz::TrainingRunPass::Validation ? tf::Pass::Validation
+                  : live.pass == cyxwiz::TrainingRunPass::Test     ? tf::Pass::Test
+                                                                   : tf::Pass::Train;
     model_.started = live.samples_trained > 0;
     // The Dashboard's first point sets the loss; until then nothing is reported.
     model_.reported = live.report_loss != 0.0f;
@@ -67,6 +70,7 @@ tf::RunSnapshot TrainingFlowCanvas::ModelSnapshot(bool preparing) const {
                 : model_.waiting                                    ? tf::RunState::WaitingForGpu
                 : preparing || !model_.active || !model_.started    ? tf::RunState::Preparing
                                                                     : tf::RunState::Running;
+    run.pass = model_.pass;
     if (model_.reported) {
         run.loss = model_.loss;
         run.accuracy = model_.accuracy;
@@ -75,14 +79,17 @@ tf::RunSnapshot TrainingFlowCanvas::ModelSnapshot(bool preparing) const {
     return run;
 }
 
-void TrainingFlowCanvas::StartRLRun() { rl_ = {}; }
+void TrainingFlowCanvas::StartRLRun() {
+    rl_ = {};
+    follower_.Reset();
+}
 
 void TrainingFlowCanvas::TakeRLReport(bool learned, float mean_return) {
     rl_.learned = rl_.learned || learned;
     if (std::isfinite(mean_return)) rl_.mean_return = mean_return;
 }
 
-tf::RunSnapshot TrainingFlowCanvas::RLSnapshot(bool paused, bool device_known) const {
+tf::RunSnapshot TrainingFlowCanvas::RLSnapshot(bool paused, bool device_known, std::optional<bool> learning) const {
     tf::RunSnapshot run;
     run.kind = tf::RunKind::RL;
     run.state = paused          ? tf::RunState::Paused
@@ -91,6 +98,7 @@ tf::RunSnapshot TrainingFlowCanvas::RLSnapshot(bool paused, bool device_known) c
                                 : tf::RunState::Preparing;
     run.learned = rl_.learned;
     run.mean_return = rl_.mean_return;
+    run.learning = learning;
     return run;
 }
 
@@ -129,12 +137,16 @@ bool TrainingFlowCanvas::Update(const tf::RunSnapshot& run, const Settings& sett
         }
         frame_ = {};
         clock_ = 0.0;  // the next run starts with its data going forward
+        follower_.Reset();
         return false;
     }
     frame_ = tf::Present(graph_, run);
     const bool moving = frame_.active && frame_.moving && settings_.animate;
     if (moving) clock_ += std::min(static_cast<double>(delta_seconds), 0.05);
-    moment_ = tf::MomentAt(graph_.kind, clock_, frame_.gradients);
+    // The run's own parts where it says and they last long enough to see
+    if (!run.learning) follower_.Reset();
+    else if (frame_.active && frame_.moving) follower_.Observe(*run.learning, clock_);
+    moment_ = tf::MomentAt(graph_.kind, clock_, frame_.gradients, &follower_);
     return moving;
 }
 
@@ -359,7 +371,12 @@ void NodeEditor::UpdateTrainingFlow() {
     const bool model_run = is_training_ || training_flow_->ModelRunActive();
     tf::RunSnapshot run;
     if (model_run) run = training_flow_->ModelSnapshot(!training_flow_->ModelRunActive());
-    else if (rl_run) run = training_flow_->RLSnapshot(rl_run_->Paused(), rl_device_shown_);
+    else if (rl_run) {
+        const auto* rl_config = rl_run_->Config();
+        const bool ppo = rl_config && rl_config->algorithm == cyxwiz::RLAlgorithm::PPO;
+        run = training_flow_->RLSnapshot(rl_run_->Paused(), rl_device_shown_,
+                                         ppo ? std::optional<bool>(rl_run_->Learning()) : std::nullopt);
+    }
 
     TrainingFlowCanvas::Settings settings;
     if (run.kind != tf::RunKind::None) {

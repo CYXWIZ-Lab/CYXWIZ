@@ -1,6 +1,7 @@
 #include "training_flow_presentation.h"
 
 #include "compiled_node_presentation.h"
+#include "data_input_presentation.h"
 #include "execution_placement_plan.h"
 #include "freeze_actions.h"
 #include "frozen_layers.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <unordered_map>
@@ -78,6 +80,30 @@ IdSet Reach(const std::vector<int>& start, const std::unordered_map<int, std::ve
 }
 
 bool In(const IdSet& set, int id) { return set.count(id) > 0; }
+
+// A compiled shape in the canvas's words: "[64, 784]" -> "64 x 784"
+std::string ShapeWords(const std::string& compiled) {
+    std::string words;
+    for (size_t i = 0; i < compiled.size(); ++i) {
+        const char c = compiled[i];
+        if (c == '[' || c == ']') continue;
+        if (c == ',') {
+            words += " x";
+            continue;
+        }
+        words += c;
+    }
+    return words;
+}
+
+// The rows a Data Input holds, as its loading recorded them (no read)
+long long LoadedRows(const MLNode& node) {
+    const auto rows = node.parameters.find("loaded_rows");
+    if (rows == node.parameters.end()) return 0;
+    char* end = nullptr;
+    const long long value = std::strtoll(rows->second.c_str(), &end, 10);
+    return end != rows->second.c_str() && *end == '\0' ? value : 0;
+}
 
 }  // namespace
 
@@ -235,6 +261,38 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
     std::unordered_map<int, int> links_in;
     for (const auto& link : links) ++links_in[link.to_node];
 
+    // Before the model's first layers (a Data Loader, a Normalize): the
+    // batch the compile feeds the model, where every first layer takes it as
+    // it is. A step that changes the shape on the way makes it unknown.
+    IdSet after_layers;
+    std::string model_input_batch;
+    if (in.config && in.config->batch_size > 0 && !in.config->input_shape.empty()) {
+        std::vector<int> on_path;
+        for (int id : layers)
+            if (const int s = shown(id); s >= 0 && In(path, s)) on_path.push_back(s);
+        after_layers = Reach(on_path, next_on_path);
+        std::unordered_map<int, std::vector<int>> previous_on_path;
+        for (const auto& [from, tos] : next_on_path)
+            for (int to : tos) previous_on_path[to].push_back(from);
+        bool any = false, keeps = true;
+        for (const auto& layer : in.config->layers) {
+            const int s = shown(layer.node_id);
+            if (s < 0 || !In(path, s)) continue;
+            const auto before = previous_on_path.find(s);
+            const bool first = before != previous_on_path.end() &&
+                               std::any_of(before->second.begin(), before->second.end(),
+                                           [&](int id) { return !In(after_layers, id); });
+            if (!first) continue;
+            any = true;
+            keeps = keeps && layer.input_shape == in.config->input_shape;
+        }
+        if (any && keeps) {
+            std::vector<size_t> batch_shape{static_cast<size_t>(in.config->batch_size)};
+            batch_shape.insert(batch_shape.end(), in.config->input_shape.begin(), in.config->input_shape.end());
+            model_input_batch = ShapeWords(FormatCompiledShape(batch_shape));
+        }
+    }
+
     int environment = rl ? shown(rl->environment_node_id) : -1;
     if (environment < 0)
         for (const auto& node : nodes)
@@ -252,17 +310,33 @@ FlowGraph BuildFlowGraph(const GraphInputs& in) {
 
         if (graph.kind == RunKind::Model) {
             flow.loss = losses.size() == 1 && link.from_node == losses.front();
+            // The data's way in: the Data Input's rows (as its loading
+            // recorded them), and the part of the Data Split the Loader reads
+            const auto from = by_id.find(link.from_node);
+            const auto to = by_id.find(link.to_node);
+            if (from != by_id.end() && pin_is(link.from_pin, PinType::Dataset)) {
+                if (from->second->type == NodeType::DataInput) {
+                    if (const long long rows = LoadedRows(*from->second); rows > 0)
+                        flow.tag = data_input_view::FormatCount(rows) + " rows";
+                } else if (from->second->type == NodeType::DataSplit && to != by_id.end() &&
+                           to->second->type == NodeType::DataLoader) {
+                    flow.split_part = true;
+                }
+                continue;
+            }
             if (!in.config) continue;
             if (flow.labels) {
                 if (in.config->batch_size > 0) flow.tag = std::to_string(in.config->batch_size) + " labels";
                 continue;
             }
-            const auto from = by_id.find(link.from_node);
             if (In(layers, link.from_node) && from != by_id.end() && from->second->outputs.size() == 1 &&
                 known(card(link.from_node).output_batch)) {
-                flow.tag = card(link.from_node).output_batch;
+                flow.tag = ShapeWords(card(link.from_node).output_batch);
             } else if (In(layers, link.to_node) && links_in[link.to_node] == 1 && known(card(link.to_node).input_batch)) {
-                flow.tag = card(link.to_node).input_batch;
+                flow.tag = ShapeWords(card(link.to_node).input_batch);
+            } else if (!model_input_batch.empty() && !In(after_layers, link.from_node) &&
+                       pin_is(link.from_pin, PinType::Tensor)) {
+                flow.tag = model_input_batch;
             }
             continue;
         }
@@ -298,8 +372,11 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run) {
     frame.moving = run.state == RunState::Running;
     // Nothing false: no gradients while nothing learns (a frozen model, an
     // off-policy run before its first gradient step, a validation pass).
-    frame.gradients = graph.any_gradients && !run.evaluating && (graph.kind == RunKind::Model || !graph.off_policy ||
-                                                                 run.learned);
+    frame.gradients = graph.any_gradients && run.pass == Pass::Train &&
+                      (graph.kind == RunKind::Model || !graph.off_policy || run.learned);
+    frame.part_tag = run.pass == Pass::Validation ? "Validation part"
+                     : run.pass == Pass::Test     ? "Test part"
+                                                  : "Train part";
     if (run.loss && std::isfinite(*run.loss)) frame.loss_tag = Format("loss %.4f", *run.loss);
     switch (graph.readout) {
         case Readout::Accuracy:
@@ -327,7 +404,7 @@ Motion EffectiveMotion(const LinkFlow& link, const Frame& frame) {
 }
 
 const std::string& TagText(const LinkFlow& link, const Frame& frame) {
-    return link.loss ? frame.loss_tag : link.tag;
+    return link.loss ? frame.loss_tag : link.split_part ? frame.part_tag : link.tag;
 }
 
 std::string HoverLine(const FlowGraph& graph, const LinkFlow& link, const Frame& frame) {
@@ -341,17 +418,33 @@ std::string HoverLine(const FlowGraph& graph, const LinkFlow& link, const Frame&
     return std::string(what) + (motion == Motion::ForwardAndBack ? ", then its gradients coming back" : "");
 }
 
-Moment MomentAt(RunKind kind, double seconds, bool gradients) {
+Moment MomentAt(RunKind kind, double seconds, bool gradients, const PhaseFollower* follower) {
     Moment moment;
     const double period = kind == RunKind::RL ? kRLCycleSeconds : kModelCycleSeconds;
     const double share = kind == RunKind::RL ? kRLForwardShare : kModelForwardShare;
     const double t = std::max(0.0, seconds);
     moment.cycle = static_cast<int64_t>(std::floor(t / period));
-    if (gradients) moment.forward = std::fmod(t, period) / period < share;
+    if (gradients) moment.forward = follower && follower->Follows() ? !follower->Learning()
+                                                                    : std::fmod(t, period) / period < share;
     const double travelled = std::fmod(t * kLightSpeed, static_cast<double>(kLightGap));
     moment.offset = static_cast<float>(moment.forward ? travelled : kLightGap - travelled);
     if (moment.offset >= kLightGap) moment.offset -= kLightGap;
     return moment;
+}
+
+void PhaseFollower::Observe(bool learning, double seconds) {
+    if (seen_ && learning == learning_) return;
+    if (!learning) {  // a collect starts: one cycle since the last
+        if (collect_seen_) {
+            const double cycle = seconds - collect_started_;
+            cycle_seconds_ = cycles_ == 0 ? cycle : 0.5 * cycle_seconds_ + 0.5 * cycle;
+            ++cycles_;
+        }
+        collect_seen_ = true;
+        collect_started_ = seconds;
+    }
+    seen_ = true;
+    learning_ = learning;
 }
 
 }  // namespace cyxwiz::training_flow

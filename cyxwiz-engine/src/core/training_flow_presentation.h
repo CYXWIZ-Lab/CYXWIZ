@@ -51,7 +51,10 @@ struct LinkFlow {
     bool loss = false;       // from the loss to the optimizer: carries the loss tag
     bool rewards = false;    // RL: the Environment's rewards and episode ends to the learner
     bool observations = false;  // RL: the Environment's observations to the networks
-    std::string tag;         // the batch shape, "64 labels", "32 x 46" ...; empty: not known
+    bool split_part = false;    // Data Split to the Data Loader: the part the run reads now
+    // "56,000 rows", the batch shape "64 x 784", "64 labels", "32 x 46" ...;
+    // empty: not known
+    std::string tag;
 };
 
 struct FlowGraph {
@@ -91,11 +94,14 @@ std::vector<int> CompiledLossNodes(const TrainingConfiguration& config);
 
 enum class RunState { Running, Paused, WaitingForGpu, Preparing };
 
+// A model run's pass: training, or scoring the validation or test part (the
+// data goes forward only).
+enum class Pass { Train, Validation, Test };
+
 struct RunSnapshot {
     RunKind kind = RunKind::None;  // None: no run, nothing is drawn
     RunState state = RunState::Running;
-    // The run says it validates or tests: data goes forward only.
-    bool evaluating = false;
+    Pass pass = Pass::Train;
     // A model run's latest figures (unset: not reported yet)
     std::optional<float> loss;
     std::optional<float> accuracy;             // 0 to 1
@@ -104,6 +110,9 @@ struct RunSnapshot {
     // run learns only after its first one), and the mean return
     bool learned = false;
     std::optional<float> mean_return;
+    // An RL run's own part now, where it says (PPO: collecting or learning);
+    // unset: it does not (SAC, TD3 and DQN learn between steps)
+    std::optional<bool> learning;
 };
 
 struct Frame {
@@ -112,6 +121,7 @@ struct Frame {
     bool gradients = false;  // the backward part shows gradients
     std::string loss_tag;    // "loss 0.0879"
     std::string readout;     // "accuracy 97.43%", "mean return 973.7"
+    std::string part_tag;    // "Train part", "Validation part", "Test part"
 };
 
 Frame Present(const FlowGraph& graph, const RunSnapshot& run);
@@ -120,7 +130,8 @@ Frame Present(const FlowGraph& graph, const RunSnapshot& run);
 // while the run shows no gradients.
 Motion EffectiveMotion(const LinkFlow& link, const Frame& frame);
 
-// The wire's text this frame: its tag, or the loss on the loss wire.
+// The wire's text this frame: its tag, the loss on the loss wire, or the
+// part the Data Loader reads.
 const std::string& TagText(const LinkFlow& link, const Frame& frame);
 
 // One line on what moves on a wire, for its hover ("Data going forward, then
@@ -146,7 +157,34 @@ struct Moment {
     int64_t cycle = 0;    // the cycles completed
 };
 
-// The moment `seconds` into the run's clock (it stops while the run holds still).
-Moment MomentAt(RunKind kind, double seconds, bool gradients);
+class PhaseFollower;
+
+// The moment `seconds` into the run's clock (it stops while the run holds
+// still). With `follower` following the run's own parts, the forward part is
+// the run collecting and the backward part the run learning.
+Moment MomentAt(RunKind kind, double seconds, bool gradients, const PhaseFollower* follower = nullptr);
+
+// Follows a run's own parts (an RL run collecting, then learning) where
+// they last long enough to see; the canvas keeps the steady cycle where they
+// change faster (a small environment does several updates a second).
+inline constexpr double kMinRealCycleSeconds = 2.0;
+
+class PhaseFollower {
+public:
+    void Reset() { *this = PhaseFollower(); }
+    // The run's part now, at `seconds` on the canvas's clock.
+    void Observe(bool learning, double seconds);
+    // The run's own cycles (collect, then learn) take long enough to follow.
+    bool Follows() const { return cycles_ >= 2 && cycle_seconds_ >= kMinRealCycleSeconds; }
+    bool Learning() const { return learning_; }
+
+private:
+    bool seen_ = false;
+    bool learning_ = false;
+    bool collect_seen_ = false;
+    double collect_started_ = 0.0;
+    double cycle_seconds_ = 0.0;  // smoothed, from one collect start to the next
+    int cycles_ = 0;
+};
 
 }  // namespace cyxwiz::training_flow
