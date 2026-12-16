@@ -164,6 +164,17 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     const auto at = [](const std::vector<float>& series, size_t index) {
         return index < series.size() ? static_cast<double>(series[index]) : -1.0;
     };
+    // Earlier checkpoints have losses but no preference series. Continuing
+    // appends one metric pair per new loss, so a short series covers the tail.
+    const auto preference_at = [](size_t i, size_t losses, const std::vector<float>& margins,
+                                  const std::vector<float>& rewards, double& margin, double& reward) {
+        if (margins.size() != rewards.size() || margins.size() > losses || i >= losses) return false;
+        const size_t first = losses - margins.size();
+        if (i < first) return false;
+        margin = margins[i - first];
+        reward = rewards[i - first];
+        return true;
+    };
     for (int epoch = 1; epoch <= completed; ++epoch) {
         const size_t i = static_cast<size_t>(epoch - 1);
         if (i >= restored.loss_history.size()) break;
@@ -173,9 +184,8 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         e.train_accuracy = at(restored.accuracy_history, i);
         e.train_mae = at(restored.mae_history, i);
         e.train_rmse = at(restored.rmse_history, i);
-        e.has_margin = i < restored.margin_history.size();
-        e.train_margin = at(restored.margin_history, i);
-        e.train_reward_accuracy = at(restored.reward_accuracy_history, i);
+        e.has_margin = preference_at(i, restored.loss_history.size(), restored.margin_history,
+                                     restored.reward_accuracy_history, e.train_margin, e.train_reward_accuracy);
         out.push_back(e);
     }
     // The validation series: one entry for each epoch that validated.
@@ -193,9 +203,8 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         e.val_accuracy = at(restored.val_accuracy_history, v);
         e.val_mae = at(restored.val_mae_history, v);
         e.val_rmse = at(restored.val_rmse_history, v);
-        e.has_val_margin = v < restored.val_margin_history.size();
-        e.val_margin = at(restored.val_margin_history, v);
-        e.val_reward_accuracy = at(restored.val_reward_accuracy_history, v);
+        e.has_val_margin = preference_at(v, restored.val_loss_history.size(), restored.val_margin_history,
+                                         restored.val_reward_accuracy_history, e.val_margin, e.val_reward_accuracy);
     }
     return out;
 }

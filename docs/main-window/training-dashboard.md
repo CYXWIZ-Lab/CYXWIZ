@@ -140,7 +140,9 @@ token tagging. A run with the **Preference Loss (DPO)** adds two rows
 The same figures are on the **Metrics** chart, one point an epoch
 (**Train Margin**, **Val Margin**, **Train Reward Accuracy**, **Val Reward
 Accuracy**), and they are kept in the run's resume checkpoints, so a run
-continued with **Train > Resume a run...** draws them again.
+continued with **Train > Resume a run...** draws them again. If you continue
+an older checkpoint that predates these metrics, the chart starts each
+series at the first training or validation epoch that recorded it.
 
 ## The charts
 
