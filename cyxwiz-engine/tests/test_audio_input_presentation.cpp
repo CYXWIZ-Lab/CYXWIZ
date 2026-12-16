@@ -918,7 +918,7 @@ void TestPairedPinRows() {
               value(rows, "text"));
     Check(value(rows, "speaker") == "Int64 [batch] \xC2\xB7 wired to Loss (#7) \xC2\xB7 feeds the loss's targets",
           "the speaker: no lengths, and it feeds the loss's targets: " + value(rows, "speaker"));
-    Check(value(rows, "audio") == "Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node \xC2\xB7 wired to Mel (#5) "
+    Check(value(rows, "audio") == "Float32 [batch, frames, bins] + lengths, from the Mel node after it \xC2\xB7 wired to Mel (#5) "
                                    "\xC2\xB7 its lengths read by Audio pool (#6)",
           "the audio names its pool: " + value(rows, "audio"));
     Check(value(rows, "durations") ==
@@ -962,7 +962,7 @@ void TestPairedOutputPins() {
     for (const auto& pin : align.pins) lines.push_back(pin.line);
     Check(lines == std::vector<std::string>{"text \xC2\xB7 Int64 [batch, tokens] + lengths",
                                             "speaker \xC2\xB7 Int64 [batch]",
-                                            "audio \xC2\xB7 Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node",
+                                            "audio \xC2\xB7 Float32 [batch, frames, bins] + lengths, from the Mel node after it",
                                             "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 from the aligner while "
                                             "training"},
           "Align: M2's four lines, in pin order");

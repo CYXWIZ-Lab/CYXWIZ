@@ -958,7 +958,7 @@ PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings) {
         } else if (pin.name == kSpeechSpeakerField) {
             pin.contract = "Int64 [batch]";
         } else if (pin.name == kSpeechAudioField) {
-            pin.contract = "Float32 [batch, samples] + lengths \xE2\x86\x92 Mel node";
+            pin.contract = "Float32 [batch, frames, bins] + lengths, from the Mel node after it";
         } else {
             pin.contract = std::string("Int32 [batch, tokens]") + kDot +
                            (align ? "from the aligner while training" : "from the column");

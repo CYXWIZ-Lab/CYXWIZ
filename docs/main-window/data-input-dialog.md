@@ -138,7 +138,7 @@ columns), **Durations** (**Align in the Engine** or **From a column**),
 **Parts**. **First rows** ends it. **Output pins** lists the node's four
 pins after Dataset, on its right edge, with their types: *text · Int64
 [batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
-[batch, samples] + lengths → Mel node*, *durations · Int32 [batch, tokens]*
+[batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
 from the aligner while training (greyed: this build has no aligner) or
 from the column; before Apply it follows **Mel targets**. A file shaped as
 LJSpeech's `metadata.csv` gets a line naming it and **Use these
