@@ -59,6 +59,15 @@ void Trim(std::string& text) {
     text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
 
+// A line of a labels CSV or paired speech file with its line end ("\r" of
+// CRLF) taken off, and nothing else: a tab at either end is an empty cell of
+// a tab-separated file (the cells are trimmed one by one). False when the
+// line holds nothing but blanks, a line the readers skip.
+bool CsvLineHasCells(std::string& line) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    return line.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
 // The clip of a file in the folder, with its size and write time as a file
 // opened now has them (a directory listing's can be older).
 AudioClip ClipOf(const fs::path& folder, fs::path file, int label) {
@@ -239,8 +248,8 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     while (std::getline(file, line)) {
         ++line_number;
         if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
-        Trim(line);
-        if (!line.empty()) break;
+        if (CsvLineHasCells(line)) break;
+        line.clear();
     }
     if (line.empty()) throw std::runtime_error("Labels CSV '" + csv + "' is empty");
 
@@ -274,8 +283,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
     };
     while (std::getline(file, line)) {
         ++line_number;
-        Trim(line);
-        if (line.empty()) continue;
+        if (!CsvLineHasCells(line)) continue;
         std::vector<std::string> row = ParseCsvLine(line, delimiter);
         row.resize(std::max(row.size(), header.size()));
         std::string& name = row[name_column];
@@ -349,7 +357,7 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
 
 // A paired speech file (TOFIX251 251.11): recordings with their transcripts.
 // The rows' order is the file's; read in binary, so a UTF-16 file is seen and
-// CRLF line ends are trimmed off.
+// CRLF line ends are taken off (CsvLineHasCells).
 void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList& list) {
     const fs::path& folder = entry.folder_path;
     const std::string source = "Paired speech file '" + PathText(entry.csv_path) + "'";
@@ -365,8 +373,8 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
                 throw std::runtime_error(source + " is UTF-16 text: save the file as UTF-8");
             if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
         }
-        Trim(line);
-        if (!line.empty()) break;
+        if (CsvLineHasCells(line)) break;
+        line.clear();
     }
     if (line.empty()) throw std::runtime_error(source + " is empty");
     if (!IsUtf8(line)) throw std::runtime_error(source + " is not UTF-8 text: save the file as UTF-8");
@@ -491,8 +499,7 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
     if (!first_data.empty()) read_row(first_data);
     while (std::getline(file, line)) {
         ++line_number;
-        Trim(line);
-        if (!line.empty()) read_row(line);
+        if (CsvLineHasCells(line)) read_row(line);
     }
     if (ambiguous > 0)
         throw std::runtime_error(source + ": " + std::to_string(ambiguous) +

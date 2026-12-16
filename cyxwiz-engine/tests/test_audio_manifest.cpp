@@ -5,6 +5,7 @@
 // files that changed since, naming the change; a second load decodes nothing.
 // A labels CSV's group column (a speaker) keeps its rows in one part through
 // the batcher, Compile and the recipe; a set without one keeps its fingerprint.
+// A tab-separated labels CSV keeps an empty first or last cell in its column.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -271,6 +272,24 @@ void TestCsvRows(const fs::path& root) {
           "a missing file, a row without a label and one without a name are unusable rows with their reason");
     Check(entry.class_names == std::vector<std::string>{"x"} && entry.num_samples == 1,
           "a label only a missing file has is not a class");
+}
+
+// Only the line end comes off a line: an empty first cell of a tab-separated
+// labels CSV keeps the other cells in their columns (a whole-line trim read
+// the file name from the notes column and the label from the file's).
+void TestTabCells(const fs::path& root) {
+    std::cout << "a tab-separated labels CSV with empty cells at the ends of its lines\n";
+    const fs::path folder = root / "tabs";
+    WriteAudio(folder / "0.wav", kWav, 8000, Tone(1000, 300.0, 8000));
+    WriteAudio(folder / "1.wav", kWav, 8000, Tone(1200, 300.0, 8000));
+    const fs::path tsv = root / "tabs.tsv";
+    std::ofstream(tsv, std::ios::binary) << "notes\tfile\tlabel\r\n\t0.wav\tx\r\n\r\n\t\t\r\nloud\t1.wav\ty\t\r\n";
+    const Entry entry = Load(folder, tsv);
+    const auto& rows = entry.manifest->rows;
+    const auto* first = RowOf(entry, "0.wav");
+    Check(rows.size() == 2 && first && first->Usable() && entry.class_names == std::vector<std::string>{"x", "y"},
+          "an empty first cell keeps the file and label in their columns; blank lines and tabs alone are skipped (" +
+              std::to_string(rows.size()) + " rows)");
 }
 
 void TestKeptCheck(const fs::path& root) {
@@ -548,6 +567,7 @@ int main() {
         TestChangedFiles(root);
         TestOneOrder(root);
         TestCsvRows(root);
+        TestTabCells(root);
         TestKeptCheck(root);
         TestGroups(root);
     } catch (const std::exception& e) {

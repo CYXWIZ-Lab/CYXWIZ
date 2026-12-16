@@ -5,7 +5,9 @@
 // are relative to the file's folder, with names outside ASCII; LJSpeech's
 // metadata.csv (pipe, no header, quotes as text) loads as it is. A row that
 // cannot be used says why with its line; a file given another text, speaker
-// or durations is refused; every other set keeps its fingerprint.
+// or durations is refused; every other set keeps its fingerprint. In a
+// tab-separated file an empty first or last cell is a cell (only the line
+// end comes off a line); blank lines and lines of tabs alone are skipped.
 //
 // Until its batcher exists every place that takes an audio entry refuses a
 // paired one by name: Compile, the training recipe and Run Test, the batcher,
@@ -523,6 +525,46 @@ void TestDurationsSum() {
 
 }  // namespace
 
+// Tab-separated: only the line end comes off a line, so an empty cell at
+// either end stays a cell; the cells are trimmed one by one.
+void TestTabCells(const fs::path& root) {
+    std::cout << "a tab-separated file with empty cells at the ends of its lines\n";
+    const fs::path folder = root / "tabs";
+    WriteClip(folder / "wavs" / "0.wav", 0);
+    WriteClip(folder / "wavs" / "1.wav", 1);
+    const auto load = [&](const std::string& name, const std::vector<std::string>& lines) {
+        const fs::path tsv = folder / name;
+        WriteBytes(tsv, Lines(lines, "\r\n"));
+        return Loaded(Paired(tsv));
+    };
+    const auto why = [](const Entry& entry, size_t row) {
+        return row < entry.manifest->rows.size() ? entry.manifest->rows[row].unusable : std::string("no such row");
+    };
+    // An unread notes column, empty in the last cell; a blank line and a line of tabs alone.
+    const Entry notes = load("notes.tsv", {"file\ttext\tspeaker\tnotes", "wavs/0.wav\thello\tann\t", "", "\t\t\t",
+                                          "wavs/1.wav\tworld\tben\tread twice"});
+    const auto& rows = notes.manifest->rows;
+    Check(rows.size() == 2 && rows[0].Usable() && rows[0].text == "hello" && rows[0].speaker == "ann" && rows[1].Usable() &&
+              rows[1].line == 5,
+          "an empty last cell of an unread column is a cell; a blank line and a line of tabs are skipped (CRLF): " +
+              why(notes, 0));
+    // An empty first cell keeps every cell in its column.
+    const Entry first = load("first.tsv", {"notes\tfile\ttext\tspeaker", "\twavs/0.wav\thello\tann"});
+    Check(first.manifest->rows.size() == 1 && first.manifest->rows[0].Usable() &&
+              first.manifest->rows[0].path == "wavs/0.wav" && first.manifest->rows[0].text == "hello",
+          "an empty first cell keeps the columns: " + why(first, 0));
+    // The speaker column last and empty: the speaker is missing, not a field.
+    WriteBytes(folder / "speaker.tsv", Lines({"file\ttext\tspeaker", "wavs/0.wav\thello\tann", "wavs/1.wav\tworld\t"}, "\r\n"));
+    const Entry speaker = Loaded(Paired(folder / "speaker.tsv"));
+    Check(speaker.manifest->rows.size() == 2 &&
+              speaker.manifest->rows[1].unusable == "line 3: the row gives no speaker (the speaker column)",
+          "an empty last speaker cell: " + why(speaker, 1));
+    // A header whose last name is empty still has that column.
+    const Entry header = load("header.tsv", {"file\ttext\t", "wavs/0.wav\thello\tx"});
+    Check(header.manifest->rows.size() == 1 && header.manifest->rows[0].Usable() && header.manifest->rows[0].text == "hello",
+          "a header whose last name is empty keeps the column: " + why(header, 0));
+}
+
 // The fixture's file as the Engine reads it, against Python on the same file.
 void TestAgainstPython() {
     const fs::path fixtures = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
@@ -634,6 +676,7 @@ int main() {
         TestDurations(root);
         TestFileShapes(root);
         TestRefusals(root);
+        TestTabCells(root);
         TestVocabulary();
         TestSpeakers();
         TestDurationsSum();
