@@ -165,28 +165,6 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
 
 }  // namespace
 
-std::vector<size_t> AudioManifest::UsableRows() const {
-    std::vector<size_t> usable;
-    for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].Usable()) usable.push_back(i);
-    return usable;
-}
-
-std::vector<int64_t> AudioManifest::Groups() const {
-    if (group_column.empty()) return {};
-    std::vector<int64_t> groups;
-    groups.reserve(rows.size());
-    for (const auto& row : rows) groups.push_back(row.group);
-    return groups;
-}
-
-std::vector<int> AudioManifest::Labels() const {
-    std::vector<int> labels;
-    labels.reserve(rows.size());
-    for (const auto& row : rows) labels.push_back(row.label);
-    return labels;
-}
-
 void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress) {
     const auto started = std::chrono::steady_clock::now();
     AudioClipList list = ListAudioClips(entry);

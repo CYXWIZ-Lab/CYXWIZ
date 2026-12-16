@@ -44,7 +44,12 @@ inline constexpr const char* kPairedSpeechCannotTrain =
 std::string NormalizeSpeechText(std::string_view cell, bool lowercase);
 
 // The Unicode code points of UTF-8 text: its character tokens.
-size_t SpeechCharacterCount(std::string_view text);
+inline size_t SpeechCharacterCount(std::string_view text) {
+    size_t count = 0;
+    for (const char c : text)
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++count;  // not a continuation byte
+    return count;
+}
 
 // A durations cell: whole numbers of 0 or more (Mel frames) separated by
 // spaces; nullopt when a part is not one (a sign, a fraction, a letter).

@@ -51,11 +51,29 @@ struct AudioManifest {
     // every row's text, speaker and durations.
     std::string fingerprint;
 
-    std::vector<size_t> UsableRows() const;  // ascending
-    std::vector<int> Labels() const;         // one per row
+    // Read by the graph compiler, so here and not in audio_manifest.cpp (the
+    // Engine's: it decodes; the compiler's library links no decoder).
+    std::vector<size_t> UsableRows() const {  // ascending
+        std::vector<size_t> usable;
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].Usable()) usable.push_back(i);
+        return usable;
+    }
+    std::vector<int> Labels() const {  // one per row
+        std::vector<int> labels;
+        labels.reserve(rows.size());
+        for (const auto& row : rows) labels.push_back(row.label);
+        return labels;
+    }
     // One per row, the row's index in group_names (-1: none); empty without a
     // group column. What SplitSamples keeps together.
-    std::vector<int64_t> Groups() const;
+    std::vector<int64_t> Groups() const {
+        if (group_column.empty()) return {};
+        std::vector<int64_t> groups;
+        groups.reserve(rows.size());
+        for (const auto& row : rows) groups.push_back(row.group);
+        return groups;
+    }
 };
 
 // Recordings checked of total; return false to stop.

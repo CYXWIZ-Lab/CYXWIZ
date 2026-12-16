@@ -23,13 +23,6 @@ std::string NormalizeSpeechText(std::string_view cell, bool lowercase) {
     return lowercase ? TextProcessing::ToLowercase(text) : text;
 }
 
-size_t SpeechCharacterCount(std::string_view text) {
-    size_t count = 0;
-    for (const char c : text)
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++count;  // not a continuation byte
-    return count;
-}
-
 std::optional<std::vector<int32_t>> ParseSpeechDurations(std::string_view cell) {
     std::vector<int32_t> durations;
     size_t i = 0;
