@@ -10,6 +10,7 @@
 #include "../src/core/tsne_learning_rate.h"
 #include "../src/core/groups_presentation.h"
 #include "../src/core/node_executors/clustering_operators.h"
+#include "../src/core/node_executors/feature_rows.h"
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/projection_operators.h"
 #include "../src/core/session_query_engine.h"
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -88,11 +90,47 @@ std::map<int, int> SamePartition(const std::vector<int>& ours, const std::vector
     return to;
 }
 
+void CheckChunkedFeatures() {
+    arrow::DoubleBuilder a;
+    Check(a.AppendValues({-1.0, 10.0, 20.0, std::numeric_limits<double>::quiet_NaN(), 40.0, 50.0}).ok(),
+          "build sliced feature");
+    auto x = a.Finish().ValueOrDie();
+    arrow::Int32Builder b;
+    Check(b.AppendValues({-1, 1}).ok() && b.AppendNull().ok() && b.AppendValues({3, 4, 5}).ok(),
+          "build cast feature");
+    auto y = b.Finish().ValueOrDie();
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::int32())}),
+        arrow::ChunkedArrayVector{
+            std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{x->Slice(1, 2), x->Slice(3, 0), x->Slice(3)}),
+            std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{y->Slice(1, 1), y->Slice(2)})});
+    FeatureRows fit;
+    Check(ReadFeatureRows(table, {"y", "x"}, "groups", false, fit).ok() && fit.total == 5 &&
+              fit.rows == std::vector<int64_t>({0, 3, 4}) &&
+              fit.data == std::vector<std::vector<double>>({{1, 10}, {4, 40}, {5, 50}}),
+          "independent chunk offsets, nulls, NaN, selected feature order and original row positions");
+    Check(ReadFeatureRows(table, {"x", "y"}, "groups", true, fit).ok(), "standardise complete rows across chunks");
+    Near(fit.data[0][0], -7.0 / std::sqrt(26.0), 1e-12, "global mean and population deviation");
+    Check(ReadFeatureRows(table, {"x", "y"}, "groups", false, fit, [] { return true; }).IsCancelled() &&
+              fit.rows.empty(), "cancellation before casting the first feature block");
+
+    arrow::Int32Builder many;
+    for (int i = 0; i < 4100; ++i) Check(many.Append(i).ok(), "build long feature");
+    auto wide = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::int32())}),
+                                   arrow::ArrayVector{many.Finish().ValueOrDie()});
+    Check(ReadFeatureRows(wide, {"x"}, "groups", false, fit).ok() && fit.rows.size() == 4100 &&
+              fit.rows.back() == 4099 && fit.data.back()[0] == 4099.0, "short final feature block");
+    int polls = 0;
+    Check(ReadFeatureRows(wide, {"x"}, "groups", false, fit, [&] { return ++polls == 2; }).IsCancelled(),
+          "a single large chunk polls cancellation between blocks");
+}
+
 std::vector<int> Ints(const json& j) { return j.get<std::vector<int>>(); }
 std::vector<double> Doubles(const json& j) { return j.get<std::vector<double>>(); }
 }  // namespace
 
 int main() {
+    CheckChunkedFeatures();
     std::ifstream in(CYXWIZ_GROUPS_FIXTURE);
     Check(in.good(), std::string("cannot open ") + CYXWIZ_GROUPS_FIXTURE);
     const json f = json::parse(in);
