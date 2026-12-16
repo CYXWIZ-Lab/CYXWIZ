@@ -30,6 +30,7 @@
 #include "audio_clip_policy.h"
 #include "audio_shortest_clip.h"
 #include "audio_manifest.h"
+#include "paired_speech_text.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
@@ -4575,6 +4576,23 @@ CompiledLayer MakeSequenceFeatureFusionLayer(const gui::MLNode& word,
 }
 } // anonymous namespace
 
+void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config) {
+    try {
+        if (split_node.parameters.count("train_ratio")) config.train_ratio = std::stof(split_node.parameters.at("train_ratio"));
+        if (split_node.parameters.count("val_ratio")) config.val_ratio = std::stof(split_node.parameters.at("val_ratio"));
+        if (split_node.parameters.count("test_ratio")) config.test_ratio = std::stof(split_node.parameters.at("test_ratio"));
+        if (split_node.parameters.count("seed")) config.split_seed = std::stoi(split_node.parameters.at("seed"));
+        if (split_node.parameters.count("stratified"))
+            config.stratified = IsTruthyParameterValue(split_node.parameters.at("stratified"));
+        // The split's own Shuffle (SplitPolicy::shuffle): the Data Loader's
+        // shuffle orders the batches and no longer decides this.
+        if (split_node.parameters.count("shuffle"))
+            config.dataset_roles.policy.shuffle = IsTruthyParameterValue(split_node.parameters.at("shuffle"));
+    } catch (const std::exception& e) {
+        spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
+    }
+}
+
 TrainingConfiguration GraphCompiler::Compile(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -5196,26 +5214,7 @@ TrainingConfiguration GraphCompiler::Compile(
                  "Train/Validation/Test partition contract for Data Loader.",
                  split_node->id,
                  split_node->name);
-        try {
-            if (split_node->parameters.count("train_ratio"))
-                config.train_ratio = std::stof(split_node->parameters.at("train_ratio"));
-            if (split_node->parameters.count("val_ratio"))
-                config.val_ratio = std::stof(split_node->parameters.at("val_ratio"));
-            if (split_node->parameters.count("test_ratio"))
-                config.test_ratio = std::stof(split_node->parameters.at("test_ratio"));
-            if (split_node->parameters.count("seed"))
-                config.split_seed = std::stoi(split_node->parameters.at("seed"));
-            if (split_node->parameters.count("stratified"))
-                config.stratified =
-                    IsTruthyParameterValue(split_node->parameters.at("stratified"));
-            // The split's own Shuffle (SplitPolicy::shuffle): the Data
-            // Loader's shuffle orders the batches and no longer decides this.
-            if (split_node->parameters.count("shuffle"))
-                config.dataset_roles.policy.shuffle =
-                    IsTruthyParameterValue(split_node->parameters.at("shuffle"));
-        } catch (const std::exception& e) {
-            spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
-        }
+        ReadDataSplitParameters(*split_node, config);
     }
     if (config.has_data_split &&
         (config.dataset_roles.dev.IsSupplied() ||
@@ -6597,10 +6596,8 @@ TrainingConfiguration GraphCompiler::Compile(
         // Until its batcher and pins exist (TOFIX251 251.12 / 251.13): read as
         // clips it would train as one class with no labels.
         if (DatasetModalityFromNode(*dataset_node) == DatasetModality::PairedSpeech) {
-            AddIssue(config, IssueLevel::Error,
-                     "A paired speech Data Input gives text, speaker and audio together; this build cannot train a "
-                     "graph on it yet",
-                     dataset_node->id, dataset_node->name, errors::Compiler::UnsupportedTrainingNode);
+            AddIssue(config, IssueLevel::Error, kPairedSpeechCannotTrain, dataset_node->id, dataset_node->name,
+                     errors::Compiler::UnsupportedTrainingNode);
         }
 
         for (const auto& node : nodes) {

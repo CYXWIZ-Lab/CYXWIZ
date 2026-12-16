@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <stdexcept>
@@ -185,6 +186,19 @@ private:
     std::map<std::string, std::vector<fs::path>> by_name_;
 };
 
+// A paired speech row's reasons (after "line N: "), read back by
+// PairedSpeechProblemOf: one text each, so the two never part.
+const char* const kRowNotUtf8 = "the row is not UTF-8 text";
+const char* const kRowNoFile = "the row gives no audio file";
+const char* const kRowNoText = "the row gives no text";
+const char* const kRowFileMissing = "the file is not in the paired speech file's folder";
+const char* const kRowDurationsNotWhole = "the durations are not whole numbers of 0 or more";
+const char* const kRowDurationsFor = " durations for ";
+const char* const kRowFields = "it has ";
+const char* const kSpeakerColumnTail = " (the speaker column)";
+const char* const kGroupColumnTail = " (the group column)";
+const char* const kListedAgain = "listed again on line ";
+
 // Each file's first row, by its resolved path, with the cells that say what
 // the file is (its label, group, ...): a file listed twice would be two rows,
 // and could land in Train and in Test. A later row with the same cells is
@@ -209,7 +223,7 @@ public:
         size_t differ = 0;
         while (differ < names_.size() && was.cells[differ] == now[differ]) ++differ;
         if (differ == names_.size()) {
-            listed_again = "listed again on line " + std::to_string(line) + "; its first row (line " +
+            listed_again = kListedAgain + std::to_string(line) + "; its first row (line " +
                            std::to_string(was.line) + ") is used";
         } else if (++conflicts_ <= 3) {
             examples_ += (examples_.empty() ? "'" : "; '") + shown + "' (" + names_[differ] + " on line " +
@@ -355,16 +369,12 @@ void ListCsvRows(const fs::path& folder, const DataRegistry::AudioDatasetEntry& 
         if (!label_of[i].empty()) list.clips[i].label = class_of.at(label_of[i]);
 }
 
-// A paired speech file (TOFIX251 251.11): recordings with their transcripts.
-// The rows' order is the file's; read in binary, so a UTF-16 file is seen and
-// CRLF line ends are taken off (CsvLineHasCells).
-void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList& list) {
-    const fs::path& folder = entry.folder_path;
-    const std::string source = "Paired speech file '" + PathText(entry.csv_path) + "'";
-    std::ifstream file(entry.csv_path, std::ios::binary);
-    if (!file.is_open()) throw std::runtime_error(source + " cannot be opened");
+// The first line of a paired speech file with cells, read in binary (a BOM
+// skipped, a UTF-16 file refused); `line_number` its line. Throws with the
+// reason when there is none or it is not UTF-8.
+std::string PairedFirstLine(std::istream& file, const std::string& source, size_t& line_number) {
     std::string line;
-    size_t line_number = 0;
+    line_number = 0;
     while (std::getline(file, line)) {
         ++line_number;
         if (line_number == 1) {
@@ -378,30 +388,47 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
     }
     if (line.empty()) throw std::runtime_error(source + " is empty");
     if (!IsUtf8(line)) throw std::runtime_error(source + " is not UTF-8 text: save the file as UTF-8");
+    return line;
+}
+
+// The header of a paired speech file: its names trimmed, or "column 1", ...
+std::vector<std::string> PairedHeader(const std::string& line, char delimiter, bool has_header, char quote) {
+    std::vector<std::string> header = ParseCsvLine(line, delimiter, quote);
+    for (size_t i = 0; i < header.size(); ++i) {
+        if (has_header) Trim(header[i]);
+        else header[i] = "column " + std::to_string(i + 1);
+    }
+    return header;
+}
+
+// A paired speech file (TOFIX251 251.11): recordings with their transcripts.
+// The rows' order is the file's; read in binary, so a UTF-16 file is seen and
+// CRLF line ends are taken off (CsvLineHasCells).
+void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList& list) {
+    const fs::path& folder = entry.folder_path;
+    const std::string source = "Paired speech file '" + PathText(entry.csv_path) + "'";
+    std::ifstream file(entry.csv_path, std::ios::binary);
+    if (!file.is_open()) throw std::runtime_error(source + " cannot be opened");
+    std::string line;
+    size_t line_number = 0;
+    line = PairedFirstLine(file, source, line_number);
 
     const char delimiter = entry.delimiter != '\0' ? entry.delimiter : DetectDelimiter(line);
-    std::vector<std::string> header = ParseCsvLine(line, delimiter, entry.quote);
-    std::string first_data;  // with no header, the first line is a row
-    if (entry.has_header) {
-        for (auto& name : header) Trim(name);
-    } else {
-        for (size_t i = 0; i < header.size(); ++i) header[i] = "column " + std::to_string(i + 1);
-        first_data = line;
-    }
+    const std::vector<std::string> header = PairedHeader(line, delimiter, entry.has_header, entry.quote);
+    const std::string first_data = entry.has_header ? std::string() : line;  // with no header, the first line is a row
     const size_t none = header.size();
-    const size_t audio_column = FindColumn(header, entry.filename_col, "audio", kFileColumnNames, 0, source);
-    const size_t text_column = FindColumn(header, entry.text_col, "text",
-                                          {"text", "transcript", "transcription", "normalized_text", "sentence"},
-                                          none, source);
+    const auto names = [](PairedSpeechRole role) { return PairedSpeechColumnNames(role); };
+    const size_t audio_column = FindColumn(header, entry.filename_col, "audio", names(PairedSpeechRole::Audio), 0, source);
+    const size_t text_column = FindColumn(header, entry.text_col, "text", names(PairedSpeechRole::Text), none, source);
     if (text_column == none)
         throw std::runtime_error(source + ": no text column (none is named text, transcript, transcription, "
                                           "normalized_text or sentence): pick the column of the transcripts");
     const size_t speaker_column =
-        FindColumn(header, entry.speaker_col, "speaker", {"speaker", "speaker_id", "voice"}, none, source);
+        FindColumn(header, entry.speaker_col, "speaker", names(PairedSpeechRole::Speaker), none, source);
     const size_t group_column = entry.group_col.empty() ? none : FindColumn(header, entry.group_col, "group", {}, 0, source);
     size_t durations_column = none;
     if (entry.durations_mode == AudioDurationsMode::Column) {
-        durations_column = FindColumn(header, entry.durations_col, "durations", {"durations"}, none, source);
+        durations_column = FindColumn(header, entry.durations_col, "durations", names(PairedSpeechRole::Durations), none, source);
         if (durations_column == none)
             throw std::runtime_error(source + ": durations are read from a column, and none is named durations: "
                                               "pick the column, or let the Engine align them");
@@ -426,17 +453,17 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
             clip.unusable = at + why;
             list.clips.push_back(std::move(clip));
         };
-        if (!IsUtf8(text_line)) return unusable({}, "the row is not UTF-8 text");
+        if (!IsUtf8(text_line)) return unusable({}, kRowNotUtf8);
         std::vector<std::string> row = ParseCsvLine(text_line, delimiter, entry.quote);
         if (row.size() != header.size())
-            return unusable({}, "it has " + std::to_string(row.size()) + " fields, " + fields_of + std::to_string(header.size()) +
+            return unusable({}, kRowFields + std::to_string(row.size()) + " fields, " + fields_of + std::to_string(header.size()) +
                                     (row.size() < header.size() ? " (a quoted field over several lines is not read)"
                                                                 : " (a delimiter inside a cell needs quotes)"));
         std::string name = row[audio_column];
         Trim(name);
-        if (name.empty()) return unusable({}, "the row gives no audio file");
+        if (name.empty()) return unusable({}, kRowNoFile);
         const std::string text = NormalizeSpeechText(row[text_column], false);
-        if (text.empty()) return unusable(name, "the row gives no text");
+        if (text.empty()) return unusable(name, kRowNoText);
         const auto cell = [&row](size_t column) {
             std::string value = row[column];
             Trim(value);
@@ -444,17 +471,17 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
         };
         const std::string speaker = speaker_column == none ? std::string() : cell(speaker_column);
         if (speaker_column != none && speaker.empty())
-            return unusable(name, "the row gives no " + header[speaker_column] + " (the speaker column)");
+            return unusable(name, "the row gives no " + header[speaker_column] + kSpeakerColumnTail);
         const std::string group = group_column == none ? std::string() : cell(group_column);
         if (group_column != none && group.empty())
-            return unusable(name, "the row gives no " + entry.group_col + " (the group column)");
+            return unusable(name, "the row gives no " + entry.group_col + kGroupColumnTail);
         std::vector<int32_t> durations;
         if (durations_column != none) {
             const auto parsed = ParseSpeechDurations(row[durations_column]);
-            if (!parsed) return unusable(name, "the durations are not whole numbers of 0 or more");
+            if (!parsed) return unusable(name, kRowDurationsNotWhole);
             const size_t characters = SpeechCharacterCount(text);
             if (parsed->size() != characters)
-                return unusable(name, std::to_string(parsed->size()) + " durations for " + std::to_string(characters) +
+                return unusable(name, std::to_string(parsed->size()) + kRowDurationsFor + std::to_string(characters) +
                                           " characters");
             durations = *parsed;
         }
@@ -468,7 +495,7 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
             }
             return;
         }
-        if (fits.empty()) return unusable(name, "the file is not in the paired speech file's folder");
+        if (fits.empty()) return unusable(name, kRowFileMissing);
         std::error_code ec;
         fs::path resolved = fs::weakly_canonical(fits.front(), ec);
         if (ec) resolved = fits.front().lexically_normal();
@@ -510,6 +537,76 @@ void ListPairedRows(const DataRegistry::AudioDatasetEntry& entry, AudioClipList&
 }
 
 }  // namespace
+
+const std::vector<std::string>& PairedSpeechColumnNames(PairedSpeechRole role) {
+    static const std::vector<std::string> kText = {"text", "transcript", "transcription", "normalized_text", "sentence"};
+    static const std::vector<std::string> kSpeaker = {"speaker", "speaker_id", "voice"};
+    static const std::vector<std::string> kDurations = {"durations"};
+    static const std::vector<std::string> kNone;
+    switch (role) {
+        case PairedSpeechRole::Audio: return kFileColumnNames;
+        case PairedSpeechRole::Text: return kText;
+        case PairedSpeechRole::Speaker: return kSpeaker;
+        case PairedSpeechRole::Durations: return kDurations;
+        case PairedSpeechRole::Group: return kNone;
+    }
+    return kNone;
+}
+
+int FindPairedSpeechColumn(const std::vector<std::string>& columns, PairedSpeechRole role, const std::string& picked) {
+    if (!picked.empty()) {
+        const auto it = std::find(columns.begin(), columns.end(), picked);
+        return it == columns.end() ? -1 : static_cast<int>(it - columns.begin());
+    }
+    const size_t none = columns.size();
+    const size_t found = FindColumn(columns, {}, "", PairedSpeechColumnNames(role),
+                                    role == PairedSpeechRole::Audio && !columns.empty() ? 0 : none, {});
+    return found == none ? -1 : static_cast<int>(found);
+}
+
+PairedSpeechProblem PairedSpeechProblemOf(const std::string& unusable) {
+    if (unusable.empty()) return PairedSpeechProblem::None;
+    if (unusable.rfind(kListedAgain, 0) == 0) return PairedSpeechProblem::ListedAgain;
+    // A listing reason starts "line N: "; any other is the decoder's or the rate's.
+    size_t at = 0;
+    if (unusable.rfind("line ", 0) == 0) at = unusable.find(": ");
+    if (unusable.rfind("line ", 0) != 0 || at == std::string::npos) return PairedSpeechProblem::Audio;
+    const std::string why = unusable.substr(at + 2);
+    const auto ends = [&](const char* tail) {
+        const size_t n = std::strlen(tail);
+        return why.size() >= n && why.compare(why.size() - n, n, tail) == 0;
+    };
+    if (why == kRowNoText) return PairedSpeechProblem::EmptyText;
+    if (why == kRowFileMissing) return PairedSpeechProblem::Audio;
+    if (ends(kSpeakerColumnTail)) return PairedSpeechProblem::NoSpeaker;
+    if (ends(kGroupColumnTail)) return PairedSpeechProblem::NoGroup;
+    if (why == kRowDurationsNotWhole || why.find(kRowDurationsFor) != std::string::npos) return PairedSpeechProblem::Durations;
+    return PairedSpeechProblem::Unreadable;  // not UTF-8, fields, no file named
+}
+
+PairedSpeechHead ReadPairedSpeechHead(const std::filesystem::path& path, char delimiter, bool has_header, char quote,
+                                      size_t rows) {
+    PairedSpeechHead head;
+    try {
+        const std::string source = "The file";
+        std::ifstream file(path, std::ios::binary);
+        if (!file.is_open()) throw std::runtime_error(source + " cannot be opened");
+        size_t line_number = 0;
+        const std::string line = PairedFirstLine(file, source, line_number);
+        head.first_line = line;
+        head.delimiter = delimiter != '\0' ? delimiter : DetectDelimiter(line);
+        head.columns = PairedHeader(line, head.delimiter, has_header, quote);
+        if (!has_header) head.rows.push_back(ParseCsvLine(line, head.delimiter, quote));
+        std::string next;
+        while (head.rows.size() < rows && std::getline(file, next))
+            if (CsvLineHasCells(next)) head.rows.push_back(ParseCsvLine(next, head.delimiter, quote));
+        for (auto& row : head.rows)
+            for (auto& cell : row) Trim(cell);
+    } catch (const std::exception& e) {
+        head.error = e.what();
+    }
+    return head;
+}
 
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry) {
     const fs::path& folder = entry.folder_path;

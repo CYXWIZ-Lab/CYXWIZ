@@ -4,20 +4,29 @@
 // Data Input's audio options (the format table, the set's summary, the clip
 // mode's text and the frames the feature node gives), the "What it does" rows
 // of a Spectrogram, Mel Spectrogram, MFCC or Normalize node in Properties, and
-// Normalize's statistics with the state of its per-bin statistics. The screens
+// Normalize's statistics with the state of its per-bin statistics, and the
+// paired speech use of a table file (TOFIX251 251.11, mockup M2): its saved
+// settings, column pickers, checks, speakers, vocabulary and parts. The screens
 // draw these strings; tests/test_audio_input_presentation checks them.
 
+#include "audio_clip_list.h"
 #include "audio_clip_mode.h"
+#include "audio_manifest.h"
 #include "fitted_step.h"
 #include "graph_compiler.h"
 
 #include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace gui {
 struct MLNode;
 struct NodeLink;
+}
+
+namespace cyxwiz {
+struct SampleSplitSettings;
 }
 
 namespace cyxwiz::audio_input_view {
@@ -58,10 +67,11 @@ inline constexpr const char* kClipModeLabels[] = {"Head", "Centre", "Random (Tra
 
 // The first Spectrogram, Mel Spectrogram or MFCC after the input, read as the
 // compiler reads it: none (the model reads the raw waveform), a feature node
-// (`feature` filled), or a feature node whose settings are wrong.
+// (`feature` filled), or a feature node whose settings are wrong. `node_id`
+// (may be null): that node's id, -1 for none.
 enum class FeatureAfterInput { None, Feature, Invalid };
 FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
-                                        int input_id, AudioPreprocessingConfig& feature);
+                                        int input_id, AudioPreprocessingConfig& feature, int* node_id = nullptr);
 
 // "Mel Spectrogram \xC2\xB7 40 mel bins, n_fft 512, hop 256, dB": the Data Input's
 // Features row.
@@ -91,5 +101,139 @@ struct Row {
     std::string value;
 };
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled);
+
+// --- Paired speech: a table file of recordings with their text ----------
+
+// What the Data Input saves for it. Empty column names: found by their names
+// (ListAudioClips), the group: none. delimiter '\0': the file's own.
+struct PairedSpeechSettings {
+    std::string audio_column, text_column, speaker_column, group_column, durations_column;
+    AudioDurationsMode durations = AudioDurationsMode::Align;
+    bool lowercase = true;
+    char delimiter = '\0';
+    bool has_header = true;
+    char quote = '"';
+    bool operator==(const PairedSpeechSettings&) const = default;
+};
+using Parameters = std::map<std::string, std::string>;
+// The node's file_category is "paired_speech".
+bool IsPairedSpeech(const Parameters& params);
+// The node's keys: audio_filename_col, audio_text_col, audio_speaker_col,
+// audio_group_col, audio_durations ("align" or "column"), audio_durations_col,
+// audio_lowercase, delimiter ("": the file's own), has_header, quote_char
+// ("": none). A key that is not there keeps the default; Write then Read
+// gives the same settings.
+PairedSpeechSettings ReadPairedSpeechSettings(const Parameters& params);
+void WritePairedSpeechSettings(const PairedSpeechSettings& settings, Parameters& params);
+// The keys only paired speech writes: erased when the node is used another way.
+const std::vector<std::string>& PairedSpeechOnlyKeys();
+
+// The delimiter choices, in order, and the delimiter of each.
+inline constexpr const char* kPairedDelimiterLabels[] = {"From the file", "Comma", "Tab", "Semicolon", "Pipe"};
+int PairedDelimiterIndex(char delimiter);
+char PairedDelimiterAt(int index);
+inline constexpr const char* kPairedDurationsLabels[] = {"Align in the Engine", "From a column"};
+
+enum class Tone { Plain, Ok, Warning, Error };
+
+// One column picker: the label, what the picker shows, its choices (the
+// file's columns, without a header "column 2 \xC2\xB7 <its first cell>"; the
+// first choice, value "", is "Find by name" or, for the group, "None"), and
+// the line under it.
+struct ColumnChoice {
+    std::string value;
+    std::string label;
+};
+struct PairedColumnRow {
+    PairedSpeechRole role = PairedSpeechRole::Audio;
+    std::string label;
+    std::string shown;
+    std::vector<ColumnChoice> choices;
+    std::string note;
+    Tone tone = Tone::Plain;
+};
+// Audio, Text, Speaker, Group and Durations, from the file's start as read
+// with the settings.
+std::vector<PairedColumnRow> PairedColumnRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
+
+// A file whose first line, split at its pipes, is 2 or 3 cells (an id without
+// spaces first) and names no text column: LJSpeech's metadata.csv (no header,
+// quotes are text, the text in its last column), whatever delimiter its first
+// line suggests (its commas can outnumber its pipes). The number of its
+// columns (0: not that shape, or already read so) and the hint naming it; the
+// settings are only changed when the user takes them.
+size_t PairedLjSpeechColumns(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
+std::string PairedLjSpeechHint(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
+PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t columns);
+
+// Durations: what the chosen way means. Both say that this build cannot
+// train on paired speech yet, in Compile's words.
+std::string PairedDurationsText(const PairedSpeechSettings& settings);
+
+// After Apply: "Checked: 398 of 400 rows usable", the checks with their
+// counts (and the first row each one left out), and the note under them.
+struct CheckRow {
+    std::string label;
+    std::string value;
+    std::string example;  // the first row it left out, with its reason
+    Tone tone = Tone::Plain;
+};
+struct PairedChecks {
+    std::string headline;
+    std::vector<CheckRow> rows;
+    std::string note;
+};
+PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechSettings& settings);
+inline constexpr const char* kPairedNotChecked =
+    "Not checked yet: Apply reads every row and opens each recording.";
+
+// "400 utterances \xC2\xB7 4 speakers \xC2\xB7 193.5 s of audio \xC2\xB7 8000 Hz mono"
+std::string PairedFactsText(const AudioManifest& manifest, int sample_rate);
+// "15 characters, plus padding, unknown, start and end \xC2\xB7 texts of 3 to 5
+// characters \xC2\xB7 fitted on the Train rows when training starts"; the
+// characters by count for its hover.
+std::string PairedVocabularyText(const AudioManifest& manifest, bool lowercase);
+std::string PairedCharactersText(const AudioManifest& manifest, bool lowercase);
+
+// The usable rows' speakers in name order: rows and seconds ("100 \xC2\xB7 51.5 s").
+struct SpeakerChip {
+    std::string name;
+    std::string count;
+};
+std::vector<SpeakerChip> PairedSpeakers(const AudioManifest& manifest);
+std::string PairedSpeakersNote(size_t speakers);
+
+// The parts a linked Data Split gives the usable rows (its rule, its seed;
+// a group column keeps a group in one part): rows and speakers each, and what
+// Validation and Test hold that Train does not.
+std::string PairedPartsText(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase);
+
+// The Mel targets: the node that makes them and the frames each recording
+// gives; `warning` when there is no Mel Spectrogram after the input, or it
+// is another feature node or has wrong settings.
+struct MelTargets {
+    std::string made_by;
+    std::string frames;
+    std::string warning;
+};
+MelTargets PairedMelTargets(FeatureAfterInput found, const AudioPreprocessingConfig& feature, const AudioManifest* manifest,
+                            int sample_rate);
+
+// The first rows: from the file's start before Apply (the picked columns),
+// from the checked rows after it (file, text, speaker, length; a left-out
+// row's length is its reason).
+struct FirstRows {
+    std::vector<std::string> columns;
+    std::vector<std::vector<std::string>> rows;
+};
+FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings, const AudioManifest* manifest,
+                          size_t count);
+
+// One docs sentence for the hover of each field.
+enum class PairedField {
+    Use, Delimiter, Header, Quote, Audio, Text, Speaker, Group, Durations, Tokenizer, LowerCase, Vocabulary,
+    MelTargets, Checks, Speakers, Parts, FirstRows
+};
+const char* PairedHover(PairedField field);
 
 }  // namespace cyxwiz::audio_input_view

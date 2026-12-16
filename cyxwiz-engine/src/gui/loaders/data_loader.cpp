@@ -143,6 +143,7 @@ const std::vector<DataLoader*>& All() {
 FileCategory FileCategoryFromString(const std::string& s) {
     if (s == "image")      return FileCategory::Image;
     if (s == "audio")      return FileCategory::Audio;
+    if (s == "paired_speech") return FileCategory::Audio;  // recordings with their text, the audio loader's
     if (s == "text")       return FileCategory::Text;
     if (s == "timeseries") return FileCategory::TimeSeries;
     return FileCategory::Tabular;  // "tabular" + unknown default

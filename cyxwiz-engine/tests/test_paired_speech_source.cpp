@@ -206,6 +206,16 @@ void TestRows(const fs::path& root) {
     reason(7, "line 9: the row gives no speaker (the speaker column)");
     reason(8, "listed again on line 10; its first row (line 2) is used");
     reason(9, "line 11: the row is not UTF-8 text");
+    // The Data Input's checks count each reason by its kind.
+    using P = cyxwiz::PairedSpeechProblem;
+    const std::vector<P> kinds = {P::None, P::None, P::None, P::None, P::Audio, P::EmptyText, P::Unreadable,
+                                  P::NoSpeaker, P::ListedAgain, P::Unreadable, P::None};
+    bool kinds_match = true;
+    for (size_t i = 0; i < kinds.size() && i < rows.size(); ++i)
+        kinds_match = kinds_match && cyxwiz::PairedSpeechProblemOf(rows[i].unusable) == kinds[i];
+    Check(kinds_match, "each reason read back as its kind (missing file, empty text, fields, speaker, listed again, UTF-8)");
+    Check(cyxwiz::PairedSpeechProblemOf("the file has no audio stream") == P::Audio,
+          "a reason without a line (the decoder's) is the audio's");
 
     // The cells are in the fingerprint: another text is a change, named.
     auto edited = lines;
@@ -259,6 +269,9 @@ void TestDurations(const fs::path& root) {
           "one whole number per character; a letter outside ASCII is one character");
     Check(rows[1].unusable == "line 3: 3 durations for 4 characters", "count: " + rows[1].unusable);
     Check(rows[2].unusable == "line 4: the durations are not whole numbers of 0 or more", "sign: " + rows[2].unusable);
+    Check(cyxwiz::PairedSpeechProblemOf(rows[1].unusable) == cyxwiz::PairedSpeechProblem::Durations &&
+              cyxwiz::PairedSpeechProblemOf(rows[2].unusable) == cyxwiz::PairedSpeechProblem::Durations,
+          "both durations reasons are read back as durations");
     Check(rows[4].unusable == "line 6: the durations are not whole numbers of 0 or more", "fraction: " + rows[4].unusable);
     Check(cyxwiz::SpeechDurationsText(rows[0].durations) == "1 2 3" && !cyxwiz::ParseSpeechDurations("1 x") &&
               cyxwiz::ParseSpeechDurations("")->empty() && !cyxwiz::ParseSpeechDurations("99999999999"),
@@ -523,7 +536,51 @@ void TestDurationsSum() {
           "3 off: refused naming the line, both numbers and the hop: " + refused);
 }
 
-}  // namespace
+// The start of a file as the Data Input's pickers read it, and the columns
+// the roles are found in, as the listing finds them.
+void TestHead(const fs::path& root) {
+    std::cout << "the start of a paired speech file, for the column pickers\n";
+    const fs::path folder = root / "head";
+    using R = cyxwiz::PairedSpeechRole;
+    // LJSpeech's shape: pipes, no header, a quote character inside a text.
+    WriteBytes(folder / "metadata.csv", Lines({"LJ001-0001|Printing, in the \"only\" sense|printing in the only sense",
+                                               "LJ001-0002|in being comparatively modern.|in being comparatively modern."},
+                                              "\n"));
+    const auto plain = cyxwiz::ReadPairedSpeechHead(folder / "metadata.csv", '\0', true, '"', 5);
+    Check(plain.error.empty() && plain.delimiter == '|' && plain.columns.size() == 3 && plain.rows.size() == 1 &&
+              plain.first_line.rfind("LJ001-0001|Printing", 0) == 0,
+          "the pipe is found; read with a header, its first line is the header: " + std::string(1, plain.delimiter));
+    const auto lj = cyxwiz::ReadPairedSpeechHead(folder / "metadata.csv", '|', false, '\0', 5);
+    Check(lj.error.empty() && lj.columns == std::vector<std::string>{"column 1", "column 2", "column 3"} &&
+              lj.rows.size() == 2 && lj.rows[0].size() == 3 && lj.rows[0][1] == "Printing, in the \"only\" sense",
+          "no header, no quote: columns 1 to 3, the first line a row, a quote kept as text");
+    Check(cyxwiz::FindPairedSpeechColumn(lj.columns, R::Audio, {}) == 0 &&
+              cyxwiz::FindPairedSpeechColumn(lj.columns, R::Text, {}) == -1 &&
+              cyxwiz::FindPairedSpeechColumn(lj.columns, R::Text, "column 3") == 2,
+          "no header: the audio from column 1, the text only when picked");
+    const auto two = cyxwiz::ReadPairedSpeechHead(folder / "metadata.csv", '|', false, '\0', 1);
+    Check(two.rows.size() == 1, "rows: at most the count asked");
+
+    WriteBytes(folder / "named.csv", Lines({"Speaker_ID,Transcription,Path,notes", "ann,hello,wavs/0.wav,x"}, "\r\n"));
+    const auto named = cyxwiz::ReadPairedSpeechHead(folder / "named.csv", '\0', true, '"', 5);
+    Check(named.delimiter == ',' && named.columns == std::vector<std::string>{"Speaker_ID", "Transcription", "Path", "notes"},
+          "a header's names, as written");
+    Check(cyxwiz::FindPairedSpeechColumn(named.columns, R::Audio, {}) == 2 &&
+              cyxwiz::FindPairedSpeechColumn(named.columns, R::Text, {}) == 1 &&
+              cyxwiz::FindPairedSpeechColumn(named.columns, R::Speaker, {}) == 0 &&
+              cyxwiz::FindPairedSpeechColumn(named.columns, R::Durations, {}) == -1 &&
+              cyxwiz::FindPairedSpeechColumn(named.columns, R::Group, {}) == -1,
+          "found by name in any case: path, transcription, speaker_id; no durations; a group only when picked");
+    Check(cyxwiz::FindPairedSpeechColumn(named.columns, R::Text, "sentence") == -1 &&
+              cyxwiz::FindPairedSpeechColumn(named.columns, R::Group, "notes") == 3,
+          "a picked name: its column, or -1 when the file has none");
+
+    WriteBytes(folder / "wide.csv", std::string("\xFF\xFE" "f\0i\0l\0e\0", 10));
+    Check(Has(cyxwiz::ReadPairedSpeechHead(folder / "wide.csv", '\0', true, '"', 5).error, "UTF-16"),
+          "a UTF-16 file: the reason, as the listing says it");
+    Check(Has(cyxwiz::ReadPairedSpeechHead(folder / "none.csv", '\0', true, '"', 5).error, "cannot be opened"),
+          "a file that is not there: the reason");
+}
 
 // Tab-separated: only the line end comes off a line, so an empty cell at
 // either end stays a cell; the cells are trimmed one by one.
@@ -664,6 +721,8 @@ void TestAgainstPython() {
     Check(shapes && worst <= tolerance, "the Mel set's values are torchaudio's");
 }
 
+}  // namespace
+
 int main() {
     if (!cyxwiz::test::BeginOracleTest("test_paired_speech_source")) return 1;
     const fs::path root = fs::temp_directory_path() / ("cyxwiz_paired_speech_" +
@@ -677,6 +736,7 @@ int main() {
         TestFileShapes(root);
         TestRefusals(root);
         TestTabCells(root);
+        TestHead(root);
         TestVocabulary();
         TestSpeakers();
         TestDurationsSum();

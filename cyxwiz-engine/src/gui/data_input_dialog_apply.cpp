@@ -222,6 +222,15 @@ void DataInputDialog::Apply() {
         }
         node_->parameters["label_column"] = effective_label_column;
         ApplySequenceSettings();
+        // Paired speech writes its own columns, durations, case and reading
+        // (after the table's delimiter, header and quote, which it replaces);
+        // used another way, the node drops them.
+        if (paired_speech_) {
+            cyxwiz::audio_input_view::WritePairedSpeechSettings(paired_, node_->parameters);
+            node_->parameters["label_column"].clear();
+        } else {
+            for (const auto& key : cyxwiz::audio_input_view::PairedSpeechOnlyKeys()) node_->parameters.erase(key);
+        }
 
         // Description under the node: the source it names, not a status
         // ("Reading helix.csv" read like a load still running).
@@ -528,12 +537,13 @@ void DataInputDialog::Apply() {
         apply_in_progress_ = false;
         has_changes_ = false;
         return;
-    } else if (strlen(folder_path_) > 0 &&
+    } else if ((strlen(folder_path_) > 0 || (paired_speech_ && strlen(file_path_) > 0)) &&
                file_category_ == FileCategory::Audio) {
         // Audio folder load — routes through AudioLoader. The audio is
         // decoded per batch at training time; the loader lists the clips to
         // report a folder that cannot load and put their number and classes
-        // in the registry.
+        // in the registry. Paired speech: the table file of recordings with
+        // their text, read and checked on the worker as a folder is.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;
@@ -572,6 +582,26 @@ void DataInputDialog::Apply() {
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
         ctx.audio_clip_mode        = clip_mode_;
+        if (paired_speech_) {
+            // '\0' lets the file choose its delimiter, as the listing does.
+            ctx.source_path          = cyxwiz::ResolveProjectDataPath(
+                file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
+            ctx.audio_paired         = true;
+            ctx.audio_labeled_subdirs = false;
+            ctx.audio_labels_csv.clear();
+            ctx.audio_label_col.clear();
+            ctx.audio_filename_col   = paired_.audio_column;
+            ctx.audio_text_col       = paired_.text_column;
+            ctx.audio_speaker_col    = paired_.speaker_column;
+            ctx.audio_group_col      = paired_.group_column;
+            ctx.audio_durations_col  = paired_.durations_column;
+            ctx.audio_durations_mode = paired_.durations;
+            ctx.audio_lowercase      = paired_.lowercase;
+            ctx.delimiter            = paired_.delimiter;
+            ctx.has_header           = paired_.has_header;
+            ctx.quote_char           = paired_.quote;
+            ctx.audio_clip_mode      = cyxwiz::AudioClipMode::Whole;
+        }
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {
@@ -593,8 +623,8 @@ void DataInputDialog::Apply() {
         node_->parameters["dataset_name"] = loaded_dataset_name_;
         node_->parameters["data_loaded"]  = "false";
 
-        apply_status_message_ = std::string("Scanning ") +
-            fs::path(folder_path_).filename().string() + "...";
+        apply_status_message_ = std::string(paired_speech_ ? "Checking " : "Scanning ") +
+            fs::path(paired_speech_ ? file_path_ : folder_path_).filename().string() + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 

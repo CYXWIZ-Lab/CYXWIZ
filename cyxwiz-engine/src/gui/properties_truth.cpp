@@ -7,6 +7,8 @@
 #include "../core/transformer_configuration_policy.h"
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
+#include "../core/audio_input_presentation.h"
+#include "../core/paired_speech_text.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2990,11 +2992,58 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(std::move(lengths));
 }
 
+// A paired speech Data Input (a table file of recordings with their text): its
+// columns, durations and case, set in the Data Input dialog; no label column
+// and no classes. It says, in Compile's words, that no graph trains on it yet.
+static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
+                                          const DatasetTruthFact* fact) {
+    namespace view = cyxwiz::audio_input_view;
+    const view::PairedSpeechSettings settings = view::ReadPairedSpeechSettings(node.parameters);
+    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
+                         TruthStatus status = TruthStatus::OK) {
+        PropertyTruth truth;
+        truth.label = label;
+        truth.canonical_key = key;
+        truth.source_key = key;
+        truth.effective_value = std::move(value);
+        truth.owner = TruthOwner::Loader;
+        truth.requires_dialog = true;
+        truth.message = std::move(message);
+        AddStatus(truth, status);
+        report.properties.push_back(std::move(truth));
+    };
+    add("Category", "file_category", "Paired speech", "Recordings with their text; set in the Data Input dialog.");
+    if (fact) {
+        if (!fact->found)
+            add("Recordings", "dataset_rows", "0", fact->message.empty() ? "Dataset is not loaded." : fact->message,
+                TruthStatus::Missing);
+        else
+            add("Recordings", "dataset_rows", std::to_string(fact->rows), "Usable recordings with their text.");
+    }
+    const auto column = [&](const char* label, const char* key, const std::string& picked, const char* empty) {
+        add(label, key, picked.empty() ? empty : picked, {}, picked.empty() ? TruthStatus::Defaulted : TruthStatus::OK);
+    };
+    column("Audio column", "audio_filename_col", settings.audio_column, "found by its name");
+    column("Text column", "audio_text_col", settings.text_column, "found by its name");
+    column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
+    column("Group column", "audio_group_col", settings.group_column, "none");
+    add("Durations", "audio_durations",
+        settings.durations == cyxwiz::AudioDurationsMode::Align
+            ? std::string("align in the Engine")
+            : "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
+        {});
+    add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
+    add("Training", "paired_speech_training", "not yet", std::string(cyxwiz::kPairedSpeechCannotTrain) + ".",
+        TruthStatus::Unsupported);
+}
+
 NodeTruthReport ResolveNodeTruth(const MLNode& node,
                                  const NodeTruthContext& context) {
     NodeTruthReport report;
 
-    if (node.type == NodeType::DataInput &&
+    if (node.type == NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters)) {
+        AddPairedSpeechDataInputTruth(report, node, FindDatasetFact(node, context));
+    } else if (node.type == NodeType::DataInput &&
         cyxwiz::ReadSequenceTaggingContract(node).is_sequence) {
         const DatasetTruthFact* fact = FindDatasetFact(node, context);
         if (fact) report.properties.push_back(BuildDatasetClassesTruth(*fact));

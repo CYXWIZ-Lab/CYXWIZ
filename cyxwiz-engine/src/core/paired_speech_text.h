@@ -33,6 +33,10 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
+// What Compile says of a graph that reads a paired speech Data Input until
+// its batcher exists; the Data Input dialog says it in the same words.
+inline constexpr const char* kPairedSpeechCannotTrain =
+    "A paired speech Data Input gives text, speaker and audio together; this build cannot train a graph on it yet";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the

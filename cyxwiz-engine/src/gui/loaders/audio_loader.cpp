@@ -202,6 +202,12 @@ std::vector<ParamSchema> AudioLoader::NodeParams() const {
         {"sample_rate",         "16000", "Target sample rate (Hz)"},
         {"max_duration",        "5",     "Length cap (seconds) of Head, Centre and Random"},
         {"audio_clip_mode",     "head",  "head, centre, random or whole"},
+        // Paired speech (a table file of recordings with their text).
+        {"audio_text_col",      "",      "Paired speech: the text column (found by name if empty)"},
+        {"audio_speaker_col",   "",      "Paired speech: the speaker column (found by name if empty)"},
+        {"audio_durations",     "align", "Paired speech: align (found while training) or column"},
+        {"audio_durations_col", "",      "Paired speech: the durations column (mode column)"},
+        {"audio_lowercase",     "true",  "Paired speech: read the texts in lower case"},
     };
 }
 

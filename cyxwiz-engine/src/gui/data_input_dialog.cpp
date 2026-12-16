@@ -219,6 +219,14 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 node_->parameters["file_category"],
                 file_category_);
         }
+        // Paired speech: its settings as saved (the audio loader reads it).
+        // Train loads a reopened project through this dialog unseen, so the
+        // same read restores what Apply then loads.
+        paired_speech_ = cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters);
+        if (paired_speech_) {
+            paired_ = cyxwiz::audio_input_view::ReadPairedSpeechSettings(node_->parameters);
+            file_category_ = FileCategory::Audio;
+        }
         // A Text file (TOFIX248): its cut settings; it is always text.
         if (IsTextFileSource()) {
             cyxwiz::PlainTextOptions text_options;

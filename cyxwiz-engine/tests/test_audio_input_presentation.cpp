@@ -1,13 +1,17 @@
 // What the audio screens say (mockup M1): the Data Input's format table, set
 // summary, clip mode text and frames; Normalize's statistics and their state;
-// the "What it does" rows of the feature nodes and Normalize. Pure strings, no
-// device.
+// the "What it does" rows of the feature nodes and Normalize; the paired speech
+// use (mockup M2): saved settings, column pickers, checks, speakers, parts.
+// Pure strings, no device.
 
 #include "../src/core/audio_input_presentation.h"
+#include "../src/core/paired_speech_text.h"
+#include "../src/core/sample_split.h"
 #include "../src/gui/node_editor.h"
 
 #include <cstdio>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -130,10 +134,14 @@ void TestFeatureAfterInput() {
                   view::FeatureAfterInput::Feature &&
               feature.feature_type == cyxwiz::AudioFeatureType::MelSpectrogram && feature.spec.n_mels == 40,
           "a Mel Spectrogram after the Data Split is the input's feature node");
+    int found_id = 0;
+    view::FindFeatureAfterInput({input, split, mel, conv}, through_mel, 1, feature, &found_id);
+    Check(found_id == 3, "the feature node's id, for Show on canvas: " + std::to_string(found_id));
     cyxwiz::AudioPreprocessingConfig none;
-    Check(view::FindFeatureAfterInput({input, split, mel, conv}, straight, 1, none) == view::FeatureAfterInput::None &&
-              !none.has_feature_node,
-          "no feature node on the path: the raw waveform");
+    Check(view::FindFeatureAfterInput({input, split, mel, conv}, straight, 1, none, &found_id) ==
+                  view::FeatureAfterInput::None &&
+              !none.has_feature_node && found_id == -1,
+          "no feature node on the path: the raw waveform, no id");
     gui::MLNode wrong = mel;
     wrong.parameters["n_fft"] = "0";
     cyxwiz::AudioPreprocessingConfig bad;
@@ -397,6 +405,312 @@ void TestWhatItDoes() {
     Check(view::WhatItDoes(dense, nullptr).empty(), "another node has no rows");
 }
 
+// --- Paired speech ------------------------------------------------------
+
+// The settings a node saves are the ones it reads back: the dialog that opens
+// again, and Train loading a reopened project without opening it.
+void TestPairedSettings() {
+    std::cout << "paired speech: saved settings\n";
+    const view::PairedSpeechSettings fresh = view::ReadPairedSpeechSettings({});
+    Check(fresh == view::PairedSpeechSettings{} && fresh.delimiter == '\0' && fresh.has_header && fresh.quote == '"' &&
+              fresh.lowercase && fresh.durations == cyxwiz::AudioDurationsMode::Align,
+          "no keys: the file's own delimiter, a header, double quotes, lower case, aligned durations");
+
+    view::PairedSpeechSettings s;
+    s.audio_column = "column 1";
+    s.text_column = "column 3";
+    s.speaker_column = "voice";
+    s.group_column = "voice";
+    s.durations_column = "frames";
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    s.lowercase = false;
+    s.delimiter = '\t';
+    s.has_header = false;
+    s.quote = '\0';
+    view::Parameters params = {{"file_category", "audio"}, {"audio_clip_mode", "head"}};
+    view::WritePairedSpeechSettings(s, params);
+    Check(view::IsPairedSpeech(params) && params.at("file_category") == "paired_speech",
+          "saved as paired speech: " + params.at("file_category"));
+    Check(params.at("audio_clip_mode") == "whole", "read whole: " + params.at("audio_clip_mode"));
+    Check(view::ReadPairedSpeechSettings(params) == s, "every setting read back as written");
+    Check(params.at("delimiter") == "\t" && params.at("quote_char").empty() && params.at("has_header") == "false" &&
+              params.at("audio_durations") == "column" && params.at("audio_lowercase") == "false",
+          "the keys hold the delimiter, no quote, no header, the durations' way and the case");
+
+    view::PairedSpeechSettings own;
+    own.text_column = "sentence";
+    view::Parameters again;
+    view::WritePairedSpeechSettings(own, again);
+    Check(again.at("delimiter").empty() && view::ReadPairedSpeechSettings(again).delimiter == '\0' &&
+              view::ReadPairedSpeechSettings(again) == own,
+          "the file's own delimiter is saved empty and read back as the file's own");
+    Check(view::ReadPairedSpeechSettings({{"delimiter", "\\t"}}).delimiter == '\t' &&
+              view::ReadPairedSpeechSettings({{"delimiter", "|"}}).delimiter == '|',
+          "a tab saved as \\t is a tab; a pipe is a pipe");
+    Check(!view::IsPairedSpeech({{"file_category", "audio"}}) && !view::IsPairedSpeech({}), "an audio folder is not paired");
+    for (const auto& key : view::PairedSpeechOnlyKeys())
+        Check(again.count(key) == 1, "written, and erased when the node is used another way: " + key);
+
+    bool delimiters = true;
+    for (int i = 0; i < 5; ++i) delimiters = delimiters && view::PairedDelimiterIndex(view::PairedDelimiterAt(i)) == i;
+    Check(delimiters && view::PairedDelimiterAt(0) == '\0' && view::PairedDelimiterAt(4) == '|',
+          "the delimiter choices: From the file, comma, tab, semicolon, pipe");
+}
+
+const view::PairedColumnRow& RowOf(const std::vector<view::PairedColumnRow>& rows, cyxwiz::PairedSpeechRole role) {
+    for (const auto& row : rows)
+        if (row.role == role) return row;
+    throw std::runtime_error("no row");
+}
+
+void TestPairedColumns() {
+    std::cout << "paired speech: column pickers\n";
+    using R = cyxwiz::PairedSpeechRole;
+    cyxwiz::PairedSpeechHead named;
+    named.delimiter = ',';
+    named.columns = {"Path", "Transcription", "Speaker_ID", "notes"};
+    named.rows = {{"wavs/0.wav", "zero", "ann", ""}};
+    view::PairedSpeechSettings s;
+    auto rows = view::PairedColumnRows(named, s);
+    Check(rows.size() == 5, "audio, text, speaker, group and durations");
+    Check(RowOf(rows, R::Audio).shown == "Path (by its name)" && RowOf(rows, R::Audio).tone == view::Tone::Ok,
+          "the audio found by its name: " + RowOf(rows, R::Audio).shown);
+    Check(RowOf(rows, R::Text).shown == "Transcription (by its name)" && RowOf(rows, R::Speaker).tone == view::Tone::Ok,
+          "the text and the speaker found by their names");
+    Check(RowOf(rows, R::Group).shown == "None" && Has(RowOf(rows, R::Group).note, "stay in one part"),
+          "no group unless picked: " + RowOf(rows, R::Group).note);
+    Check(RowOf(rows, R::Durations).tone == view::Tone::Warning && Has(RowOf(rows, R::Durations).note, "named durations"),
+          "no durations column: said, as a warning");
+    const auto& choices = RowOf(rows, R::Text).choices;
+    Check(choices.size() == 5 && choices[0].value.empty() && choices[0].label == "Find by name" &&
+              choices[2].value == "Transcription" && choices[2].label == "Transcription",
+          "the file's own columns, after Find by name");
+    Check(RowOf(rows, R::Group).choices[0].label == "None", "the group's first choice is None");
+
+    s.text_column = "sentence";
+    s.group_column = "Speaker_ID";
+    rows = view::PairedColumnRows(named, s);
+    Check(RowOf(rows, R::Text).tone == view::Tone::Error &&
+              RowOf(rows, R::Text).note == "'sentence' is not a column of this file." && RowOf(rows, R::Text).shown == "sentence",
+          "a saved column the file no longer has: said, and kept: " + RowOf(rows, R::Text).note);
+    Check(RowOf(rows, R::Group).shown == "Speaker_ID" && RowOf(rows, R::Group).tone == view::Tone::Plain,
+          "a picked group shown");
+
+    cyxwiz::PairedSpeechHead bare;
+    bare.delimiter = ',';
+    bare.columns = {"x", "y"};
+    rows = view::PairedColumnRows(bare, {});
+    Check(RowOf(rows, R::Text).tone == view::Tone::Warning && Has(RowOf(rows, R::Text).note, "pick the column of the transcripts"),
+          "no text column by name: pick one");
+    Check(RowOf(rows, R::Audio).shown == "x (the first column)", "the audio falls back to the first column: " + RowOf(rows, R::Audio).shown);
+    Check(Has(RowOf(rows, R::Speaker).note, "one voice"), "no speaker: one voice");
+
+    // Without a header: column N, with the first row's cell as the help.
+    cyxwiz::PairedSpeechHead lj;
+    lj.delimiter = '|';
+    lj.columns = {"column 1", "column 2", "column 3"};
+    lj.rows = {{"LJ001-0001", "Printing, in the only sense", "printing, in the only sense"}};
+    view::PairedSpeechSettings no_header;
+    no_header.has_header = false;
+    no_header.text_column = "column 3";
+    rows = view::PairedColumnRows(lj, no_header);
+    Check(RowOf(rows, R::Text).choices[1].label == "column 1 \xC2\xB7 LJ001-0001" &&
+              RowOf(rows, R::Text).note == "first row: 'printing, in the only sense'",
+          "no header: each column with its first cell; the picked one's first cell: " + RowOf(rows, R::Text).note);
+    Check(Has(RowOf(rows, R::Text).choices[2].label, "...") || RowOf(rows, R::Text).choices[2].label.size() < 60,
+          "a long cell is cut in the picker");
+    Check(Has(RowOf(rows, R::Text).note, "first row") && RowOf(rows, R::Text).tone == view::Tone::Plain,
+          "a picked column in the file: no warning");
+
+    cyxwiz::PairedSpeechHead broken;
+    broken.error = "The file is UTF-16 text: save the file as UTF-8";
+    rows = view::PairedColumnRows(broken, s);
+    Check(RowOf(rows, R::Text).note.empty(), "a file that cannot be read: its own error says why, not each picker");
+}
+
+void TestLjSpeechHint() {
+    std::cout << "paired speech: LJSpeech's file is named, not switched\n";
+    // Its first line has more commas than pipes: the file's own delimiter reads commas.
+    cyxwiz::PairedSpeechHead read;
+    read.first_line = "LJ001-0001|Printing, in the \"only\" sense, concerned,|printing, in the only sense, concerned,";
+    read.delimiter = ',';
+    read.columns = {"LJ001-0001|Printing", "in the \"only\" sense", "concerned", "|printing", "in the only sense",
+                    "concerned", ""};
+    const std::string hint = view::PairedLjSpeechHint(read, {});
+    Check(Has(hint, "LJSpeech") && Has(hint, "no header line") && Has(hint, "column 3"),
+          "the hint, though the commas outnumber the pipes: " + hint);
+    Check(view::PairedLjSpeechColumns(read, {}) == 3, "its three columns");
+    const auto taken = view::WithLjSpeechSettings({}, view::PairedLjSpeechColumns(read, {}));
+    Check(taken.delimiter == '|' && !taken.has_header && taken.quote == '\0' && taken.audio_column == "column 1" &&
+              taken.text_column == "column 3",
+          "taken: pipe, no header, no quote, the audio in column 1, the text in column 3");
+    Check(view::PairedLjSpeechHint(read, taken).empty(), "once taken: no hint");
+    cyxwiz::PairedSpeechHead two = read;
+    two.first_line = "LJ001-0001|Printing, in the only sense";
+    Check(Has(view::PairedLjSpeechHint(two, {}), "column 2"), "two cells: the text in column 2");
+    cyxwiz::PairedSpeechHead comma = read;
+    comma.first_line = "file,text,speaker";
+    Check(view::PairedLjSpeechHint(comma, {}).empty(), "a comma file: no hint");
+    cyxwiz::PairedSpeechHead named = read;
+    named.first_line = "file|text|normalized_text";
+    Check(view::PairedLjSpeechHint(named, {}).empty(), "a pipe file whose header names the text: no hint");
+    cyxwiz::PairedSpeechHead wide = read;
+    wide.first_line = "a|b|c|d|e";
+    Check(view::PairedLjSpeechHint(wide, {}).empty(), "five pipe cells: not LJSpeech's shape");
+    cyxwiz::PairedSpeechHead spaced = read;
+    spaced.first_line = "some words|more words";
+    Check(view::PairedLjSpeechHint(spaced, {}).empty(), "a first cell with spaces is not an id: no hint");
+    cyxwiz::PairedSpeechHead broken = read;
+    broken.error = "The file is empty";
+    Check(view::PairedLjSpeechHint(broken, {}).empty(), "a file that cannot be read: no hint");
+}
+
+void TestPairedDurations() {
+    std::cout << "paired speech: durations say that training cannot use them yet\n";
+    view::PairedSpeechSettings s;
+    const std::string align = view::PairedDurationsText(s);
+    Check(Has(align, cyxwiz::kPairedSpeechCannotTrain) && Has(align, "alignment"),
+          "Align: Compile's words: " + align);
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    s.durations_column = "frames";
+    const std::string column = view::PairedDurationsText(s);
+    Check(Has(column, "'frames'") && Has(column, "within 2") && Has(column, cyxwiz::kPairedSpeechCannotTrain),
+          "From a column: the column, the tolerance and Compile's words: " + column);
+}
+
+cyxwiz::AudioManifestRow SpeechRow(const std::string& path, const std::string& text, const std::string& speaker,
+                                   double seconds, const std::string& unusable = {}) {
+    cyxwiz::AudioManifestRow row;
+    row.path = path;
+    row.text = text;
+    row.speaker = speaker;
+    row.sample_rate = 8000;
+    row.frames = static_cast<int64_t>(seconds * 8000.0);
+    row.unusable = unusable;
+    return row;
+}
+
+cyxwiz::AudioManifest SpeechSet() {
+    cyxwiz::AudioManifest m;
+    m.paired = true;
+    for (int i = 0; i < 20; ++i)
+        m.rows.push_back(SpeechRow("wavs/" + std::to_string(i) + ".wav", i % 2 ? "Zero" : "zones", i % 4 < 2 ? "ann" : "ben",
+                                   0.5));
+    m.rows.push_back(SpeechRow("wavs/gone.wav", "", "", 0, "line 22: the file is not in the paired speech file's folder"));
+    m.rows.push_back(SpeechRow("wavs/x.wav", "", "", 0, "line 23: the row gives no text"));
+    m.rows.push_back(SpeechRow("line 24 of the paired speech file", "", "", 0, "line 24: it has 2 fields, the header 3"));
+    m.rows.push_back(SpeechRow("wavs/bad.wav", "", "", 0, "the file has no audio stream"));
+    m.rows.push_back(SpeechRow("wavs/0.wav", "", "", 0, "listed again on line 26; its first row (line 2) is used"));
+    return m;
+}
+
+void TestPairedChecks() {
+    std::cout << "paired speech: the checks after Apply\n";
+    const cyxwiz::AudioManifest m = SpeechSet();
+    view::PairedSpeechSettings s;
+    s.speaker_column = "speaker";
+    const view::PairedChecks checks = view::MakePairedChecks(m, s);
+    Check(checks.headline == "Checked: 20 of 25 rows usable", "the headline: " + checks.headline);
+    const auto value = [&](const std::string& label) -> std::string {
+        for (const auto& row : checks.rows)
+            if (row.label == label) return row.value;
+        return "(none)";
+    };
+    Check(value("Rows") == "25" && value("Usable") == "20", "rows and usable");
+    Check(value("Missing or unreadable audio") == "2", "a missing file and one that does not decode: " + value("Missing or unreadable audio"));
+    Check(value("Empty text") == "1" && value("Rows that cannot be read") == "1" && value("Listed again") == "1",
+          "empty text, a row of the wrong fields, a file listed again");
+    Check(value("No speaker") == "0" && value("No group") == "(none)", "a speaker column: its check; no group: none");
+    Check(value("Durations") == "aligned in the Engine; none read", "aligned: no durations read");
+    bool example = false;
+    for (const auto& row : checks.rows)
+        example = example || (row.label == "Missing or unreadable audio" && row.tone == view::Tone::Warning &&
+                               Has(row.example, "wavs/gone.wav") && Has(row.example, "line 22"));
+    Check(example, "the first row a check left out, with its line");
+    Check(Has(checks.note, "Audit") && Has(checks.note, "line number"), "the note: " + checks.note);
+    s.durations = cyxwiz::AudioDurationsMode::Column;
+    Check(view::MakePairedChecks(m, s).rows.size() == checks.rows.size(), "From a column: the durations count instead");
+}
+
+void TestPairedFacts() {
+    std::cout << "paired speech: facts, vocabulary, speakers, parts\n";
+    const cyxwiz::AudioManifest m = SpeechSet();
+    Check(view::PairedFactsText(m, 8000) ==
+              "20 utterances \xC2\xB7 2 speakers \xC2\xB7 10.0 s of audio \xC2\xB7 8000 Hz mono",
+          "facts: " + view::PairedFactsText(m, 8000));
+    // "zero", "zones": z e r o n s, 6 characters; the case kept: Z also.
+    const std::string lower = view::PairedVocabularyText(m, true);
+    Check(Has(lower, "6 characters, plus padding, unknown, start and end") && Has(lower, "texts of 4 to 5 characters") &&
+              Has(lower, "fitted on the Train rows when training starts"),
+          "vocabulary: " + lower);
+    Check(Has(view::PairedVocabularyText(m, false), "7 characters"), "case kept: Z and z are two");
+    // e, o, z 20 times each, then n, r, s 10 times; ties by their bytes.
+    Check(view::PairedCharactersText(m, true) == "By count: e o z n r s",
+          "the characters by count, as the fit orders them: " + view::PairedCharactersText(m, true));
+
+    const auto speakers = view::PairedSpeakers(m);
+    Check(speakers.size() == 2 && speakers[0].name == "ann" && speakers[0].count == "10 \xC2\xB7 5.0 s",
+          "speakers in name order, rows and seconds: " + (speakers.empty() ? std::string() : speakers[0].count));
+    Check(Has(view::PairedSpeakersNote(2), "ids 0 to 1") && Has(view::PairedSpeakersNote(0), "one voice"),
+          "the speakers note");
+
+    cyxwiz::SampleSplitSettings split;  // 80 / 10 / 10, seed 42
+    const std::string parts = view::PairedPartsText(m, split, true);
+    Check(Has(parts, "Train 16 rows, 2 speakers") && Has(parts, "Validation 2 rows") && Has(parts, "Test 2 rows"),
+          "the parts: " + parts);
+    cyxwiz::AudioManifest odd = m;
+    odd.rows[19].text = "\xC3\xA9t\xC3\xA9";
+    odd.rows[19].speaker = "cy";
+    odd.group_column = "speaker";
+    odd.group_names = {"ann", "ben", "cy"};
+    for (size_t i = 0; i < 20; ++i)
+        odd.rows[i].group = odd.rows[i].speaker == "ann" ? 0 : odd.rows[i].speaker == "ben" ? 1 : 2;
+    // Unshuffled, groups by their first row: ann fills Train, cy goes to
+    // Validation, and Train gives its smaller group (ben) to the empty Test.
+    split.shuffle = false;
+    const std::string grouped = view::PairedPartsText(odd, split, true);
+    Check(Has(grouped, "Train 10 rows, 1 speaker \xC2\xB7 Validation 1 row, 1 speaker \xC2\xB7 Test 9 rows, 1 speaker"),
+          "the speaker as the group: whole voices per part: " + grouped);
+    Check(Has(grouped, "Validation has 1 speaker and 2 characters the Train rows do not have; Test has 1 speaker the "
+                       "Train rows do not have.") &&
+              Has(grouped, "read as unknown"),
+          "the voices and characters only outside Train, named: " + grouped);
+}
+
+void TestPairedMelAndRows() {
+    std::cout << "paired speech: Mel targets and first rows\n";
+    const cyxwiz::AudioManifest m = SpeechSet();
+    const auto none = view::PairedMelTargets(view::FeatureAfterInput::None, {}, &m, 8000);
+    Check(Has(none.warning, "No Mel Spectrogram") && none.made_by.empty(), "no Mel node: said");
+    const auto mel = view::PairedMelTargets(view::FeatureAfterInput::Feature, Mel(), &m, 8000);
+    Check(mel.warning.empty() && Has(mel.made_by, "Made by the Mel Spectrogram node \xC2\xB7 40 mel bins") &&
+              Has(mel.frames, "each clip's own"),
+          "a Mel node: its settings and frames: " + mel.made_by + " / " + mel.frames);
+    auto mfcc = Mel();
+    mfcc.feature_type = cyxwiz::AudioFeatureType::MFCC;
+    Check(Has(view::PairedMelTargets(view::FeatureAfterInput::Feature, mfcc, &m, 8000).warning, "Mel frames"),
+          "an MFCC node: not the targets");
+
+    const auto after = view::PairedFirstRows({}, {}, &m, 30);
+    Check(after.columns == std::vector<std::string>{"file", "text", "speaker", "length"} && after.rows.size() == 25 &&
+              after.rows[0][3] == "0.5 s" && Has(after.rows[20][3], "left out: line 22"),
+          "after Apply: file, text, speaker, length; a left-out row says why");
+    cyxwiz::PairedSpeechHead head;
+    head.columns = {"file", "text"};
+    head.rows = {{"a.wav", "hi"}, {"b.wav", "yo"}, {"c.wav", "no"}};
+    const auto before = view::PairedFirstRows(head, {}, nullptr, 2);
+    Check(before.columns == std::vector<std::string>{"file", "text"} && before.rows.size() == 2 && before.rows[1][1] == "yo",
+          "before Apply: the found columns of the file's first rows");
+}
+
+void TestPairedHovers() {
+    std::cout << "paired speech: a hover on every field\n";
+    bool all = true;
+    for (int f = 0; f <= static_cast<int>(view::PairedField::FirstRows); ++f)
+        all = all && std::string(view::PairedHover(static_cast<view::PairedField>(f))).size() > 20;
+    Check(all, "every field has its sentence");
+}
+
 }  // namespace
 
 int main() {
@@ -406,6 +720,19 @@ int main() {
     TestWaveformNormalize();
     TestNormalize();
     TestWhatItDoes();
+    try {
+        TestPairedSettings();
+        TestPairedColumns();
+        TestLjSpeechHint();
+        TestPairedDurations();
+        TestPairedChecks();
+        TestPairedFacts();
+        TestPairedMelAndRows();
+        TestPairedHovers();
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << '\n';
+        ++failures;
+    }
     if (failures > 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

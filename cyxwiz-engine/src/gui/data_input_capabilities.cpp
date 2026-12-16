@@ -41,6 +41,9 @@ FileCategory FileCategoryFromParam(const std::string& value, FileCategory fallba
     if (value == "tabular") return FileCategory::Tabular;
     if (value == "image") return FileCategory::Image;
     if (value == "audio") return FileCategory::Audio;
+    // A table file of recordings with their text: the audio loader reads it
+    // (the dialog keeps it apart by its paired speech settings).
+    if (value == "paired_speech") return FileCategory::Audio;
     if (value == "text") return FileCategory::Text;
     if (value == "timeseries") return FileCategory::TimeSeries;
     return fallback;

@@ -394,6 +394,16 @@ private:
     void RenderSequenceColumns();
     void RenderSequenceSummary();
     void ApplySequenceSettings();
+    // Paired speech: a table file of recordings with their text, the fifth
+    // use (data_input_dialog_paired_speech.cpp, mockup M2). The audio loader
+    // reads it; the words are audio_input_presentation's.
+    void RenderPairedSpeech();
+    void RenderPairedSpeechPreview();
+    // The file's start as the pickers read it, again only when the file or
+    // its delimiter, header or quote change.
+    const cyxwiz::PairedSpeechHead& PairedHead();
+    // The loaded set's recordings (a copy, with its manifest); null: none.
+    std::shared_ptr<const cyxwiz::AudioManifest> PairedManifest();
     // "Preprocessing (done by nodes)": the nodes after this input that do
     // its preprocessing (text: tokenizer / vectorizers / Word Embeddings;
     // images: Resize, Normalize; audio: Spectrogram / Mel / MFCC), with Open
@@ -510,6 +520,18 @@ private:
     std::vector<bool> selected_columns_;
     int label_column_idx_ = -1;  // Index of label/target column (-1 = none selected)
     bool sequence_tagging_ = false;  // "Sequence (token tagging)" category chosen
+    // Paired speech chosen (file_category_ is then Audio: the audio loader
+    // reads it), its settings, the file's start and the loaded set's rows.
+    bool paired_speech_ = false;
+    cyxwiz::audio_input_view::PairedSpeechSettings paired_;
+    cyxwiz::PairedSpeechHead paired_head_;
+    std::string paired_head_for_ = kFactsNotWorkedOut;
+    std::shared_ptr<const cyxwiz::AudioManifest> paired_manifest_;
+    std::string paired_manifest_for_ = kFactsNotWorkedOut;
+    // The loaded set's words, worked out again only when the set or a
+    // setting they read changes (a set can hold thousands of rows).
+    struct PairedViewCache;
+    std::shared_ptr<PairedViewCache> paired_view_;
     bool sequence_loaded_ = false;   // the node carried the sequence contract
     std::string sequence_token_column_;
     std::string sequence_pos_column_;

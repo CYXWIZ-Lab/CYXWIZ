@@ -56,4 +56,40 @@ struct AudioClipList {
 // file given another text, speaker, group or durations on a later line.
 AudioClipList ListAudioClips(const DataRegistry::AudioDatasetEntry& entry);
 
+// What a paired speech file's column gives, and the header names it is found
+// by when none is picked (lower case): Audio (filename, file, path, ...; the
+// first column when none is named), Text (text, transcript, transcription,
+// normalized_text, sentence), Speaker (speaker, speaker_id, voice), Durations
+// (durations); a Group column only when picked.
+enum class PairedSpeechRole { Audio, Text, Speaker, Durations, Group };
+const std::vector<std::string>& PairedSpeechColumnNames(PairedSpeechRole role);
+// The column of `columns` the role is read from, as ListAudioClips finds it:
+// `picked` when given (-1 when the file has no such column), else the first
+// named as above; -1: none.
+int FindPairedSpeechColumn(const std::vector<std::string>& columns, PairedSpeechRole role, const std::string& picked);
+
+// What keeps a paired speech row out, read from its `unusable` reason:
+// Unreadable (not UTF-8, the wrong number of fields, no file named), Audio
+// (the file is not there, or does not decode at the rate asked), EmptyText,
+// NoSpeaker, NoGroup (an empty cell of a column that is read), Durations, or
+// ListedAgain (the same file on an earlier line); None: the row is usable.
+enum class PairedSpeechProblem { None, Unreadable, Audio, EmptyText, NoSpeaker, NoGroup, Durations, ListedAgain };
+PairedSpeechProblem PairedSpeechProblemOf(const std::string& unusable);
+
+// The start of a paired speech file as ListAudioClips reads it, for the Data
+// Input's column pickers and first rows: the delimiter (`delimiter` '\0': the
+// first line's most common of , ; tab |), the columns (the header's names, or
+// "column 1", ... without one), up to `rows` rows of trimmed cells, and the
+// first line as written. `error`: why it cannot be read (not there, empty,
+// UTF-16, not UTF-8).
+struct PairedSpeechHead {
+    std::string first_line;
+    char delimiter = ',';
+    std::vector<std::string> columns;
+    std::vector<std::vector<std::string>> rows;
+    std::string error;
+};
+PairedSpeechHead ReadPairedSpeechHead(const std::filesystem::path& path, char delimiter, bool has_header, char quote,
+                                      size_t rows);
+
 }  // namespace cyxwiz
