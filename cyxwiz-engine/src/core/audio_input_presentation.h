@@ -102,7 +102,9 @@ std::string NormalizeState(const std::string& statistics, const std::string& nod
 // or Global Max Pool (what it pools and whether it reads each row's length),
 // the Conv1D section's layers, a Batch Norm inside that section (none
 // elsewhere), a Data Loader that gives a paired speech set's parts (one row
-// per part pin, labelled by the pin: PairedPinRows); empty for any other node. `compiled`: the graph's
+// per part pin, labelled by the pin: PairedPinRows), a paired speech Data
+// Input with the canvas (one row, Parts: the Data Loader its parts leave by,
+// or how to get one); empty for any other node. `compiled`: the graph's
 // configuration when it compiles (frames at the clips' length, the rate).
 // `nodes` and `links`: the canvas, for what a pin is wired to (null: not
 // said).
@@ -280,7 +282,10 @@ struct PairedOutputPinsView {
 };
 // The four pins as M2's card has them; the durations' source follows the
 // chosen way (Align: from the aligner while training, its label disabled).
-PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings);
+// `loaders`: the names of the Data Loaders the set reaches, which `where`
+// names (none: "None is linked yet"); null when the canvas is not known.
+PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings,
+                                      const std::vector<std::string>* loaders = nullptr);
 
 // The labels a node's output pins carry inside its box on the canvas, in pin
 // order: a Data Loader that gives a paired speech set's parts labels each
@@ -305,6 +310,13 @@ std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std
 // targets.
 std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
                                const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links);
+
+// A paired speech Data Input's Parts row: the Data Loaders its parts leave
+// by ("text, speaker, audio and durations leave by 'Loader' (#3)"), a Data
+// Loader it reaches that still gives Data and Labels and how it gives the
+// parts, or, with none linked, how to link one.
+Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLNode>& nodes,
+                   const std::vector<::gui::NodeLink>& links);
 
 // One docs sentence for the hover of each field.
 enum class PairedField {

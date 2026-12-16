@@ -132,6 +132,7 @@ struct View {
     std::vector<Truth> truths;               // every truth of the node
     std::vector<const Truth*> loose_truths;  // truths no metadata row matched (listed read-only)
     std::string settings_note;               // under the rows; "" when none
+    bool settings_note_warns = false;        // the note says what Compile refuses (the warning colour)
     std::optional<DataFact> data;
 
     LayerInside inside;                      // inside.applies when the node has steps inside

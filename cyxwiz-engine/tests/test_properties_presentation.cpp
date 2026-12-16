@@ -194,16 +194,37 @@ int main() {
                   "batch size, epochs, shuffle and drop-last are set here.",
               "a Data Loader that gives a paired set's parts says the set leaves by its pins: " +
                   Build(in).settings_note);
+        Check(!Build(in).settings_note_warns, "that note in the dim text colour");
+        // Pins that do not fit the source: Compile's words (C1-C3).
         nodes[2].parameters.erase(gui::kBatchPartsParameter);
-        Check(Build(in).settings_note.empty(),
-              "a Data Loader that gives Data and Labels under paired speech: not that note (its mismatch is "
-              "Compile's)");
+        Check(Build(in).settings_note ==
+                  "'Loader' gives Data and Labels, and 'Speech' is paired speech: its parts leave the Data Loader by "
+                  "the text, speaker, audio and durations pins. Unwire Data and Labels, and the Data Loader gives the "
+                  "four pins",
+              "a Data Loader that gives Data and Labels under paired speech: Compile's words: " +
+                  Build(in).settings_note);
         nodes[2].parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
         nodes[0].parameters["file_category"] = "table";
-        Check(Build(in).settings_note.empty(), "the same Data Loader under a table: no note");
+        Check(Build(in).settings_note ==
+                  "'Loader' gives the paired speech parts (text, speaker, audio and durations), and 'Speech' is not "
+                  "paired speech. Unwire the four pins, and the Data Loader gives Data and Labels again",
+              "the same Data Loader under a table: Compile's words: " + Build(in).settings_note);
+        Check(Build(in).settings_note_warns, "Compile's words in the warning colour");
         nodes[0].parameters["file_category"] = "paired_speech";
         links.clear();
-        Check(Build(in).settings_note.empty(), "a Data Loader with no paired speech source upstream: no note");
+        Check(Build(in).settings_note.empty(), "a Data Loader with no source upstream, its pins unwired: no note");
+        int next_pin = 100;
+        gui::BuildDataLoaderOutputs(nodes[2], next_pin);
+        links.push_back({3, 3, nodes[2].outputs.front().id, 4, 40});
+        Check(Build(in).settings_note ==
+                  "'Loader' gives the paired speech parts, and no Data Input reaches it: link a paired speech Data "
+                  "Input to it, through a Data Split or straight",
+              "the same with its text pin wired: Compile's words: " + Build(in).settings_note);
+        // A Data Loader under a table that gives Data and Labels: no note.
+        nodes[2].parameters.erase(gui::kBatchPartsParameter);
+        nodes[0].parameters["file_category"] = "table";
+        links = {{1, 1, 10, 2, 20}, {2, 2, 25, 3, 30}};
+        Check(Build(in).settings_note.empty(), "Data and Labels under a table: no note: " + Build(in).settings_note);
     }
 
     // ---- Data Input: dialog-only, data fact ---------------------------------

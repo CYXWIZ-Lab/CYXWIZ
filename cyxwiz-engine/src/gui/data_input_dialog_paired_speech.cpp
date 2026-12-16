@@ -12,6 +12,7 @@
 #include "../core/audio_dataset_batcher.h"
 #include "../core/data_registry.h"
 #include "../core/graph_compiler.h"
+#include "../core/graph_node_factory.h"
 #include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
@@ -111,10 +112,11 @@ bool ColumnCombo(const char* id, const view::PairedColumnRow& row, std::string& 
 
 // The Output pins card (mockup M2): the four pins as the canvas has them,
 // each on its line (a pin nothing gives in this build in the disabled text
-// colour), and where they are.
-void OutputPinsCard(const view::PairedSpeechSettings& settings) {
+// colour), and where they are: on the Data Loaders named in `loaders` (null:
+// the canvas is not known).
+void OutputPinsCard(const view::PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    const view::PairedOutputPinsView pins = view::PairedOutputPins(settings);
+    const view::PairedOutputPinsView pins = view::PairedOutputPins(settings, loaders);
     Section("Output pins", view::PairedField::OutputPins);
     cyxwiz::ui::BeginCard("##paired_output_pins");
     for (const auto& pin : pins.pins) {
@@ -153,11 +155,16 @@ struct PairedGraph {
     int feature_id = -1;
     view::FeatureAfterInput after = view::FeatureAfterInput::None;
     std::string key;
+    bool canvas = false;               // read from the canvas (the editor is known)
+    std::vector<std::string> loaders;  // the Data Loaders the input reaches, by name
 };
 
 PairedGraph ReadPairedGraph(NodeEditor* editor, const MLNode* node) {
     PairedGraph graph;
     if (!editor || !node) return graph;
+    graph.canvas = true;
+    for (const MLNode* loader : DataLoadersOf(*node, editor->GetNodes(), editor->GetLinks()))
+        graph.loaders.push_back(loader->name);
     graph.split = SplitAfter(editor->GetNodes(), editor->GetLinks(), node->id);
     if (graph.split) {
         cyxwiz::TrainingConfiguration config;
@@ -463,7 +470,7 @@ void DataInputDialog::RenderPairedSpeech() {
         ImGui::PopTextWrapPos();
 
         // Under Speakers, as M2 has it.
-        OutputPinsCard(paired_);
+        OutputPinsCard(paired_, graph.canvas ? &graph.loaders : nullptr);
 
         if (graph.split) {
             Section("Parts", view::PairedField::Parts);
@@ -473,7 +480,7 @@ void DataInputDialog::RenderPairedSpeech() {
         }
     } else {
         // Before Apply the pins are there all the same.
-        OutputPinsCard(paired_);
+        OutputPinsCard(paired_, graph.canvas ? &graph.loaders : nullptr);
     }
 
     Section("First rows", view::PairedField::FirstRows);

@@ -563,6 +563,10 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                             const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
     if (::gui::IsPairedSpeechDataLoader(node)) return PairedPinRows(node, compiled, nodes, links);
+    if (::gui::IsPairedSpeechDataInput(node)) {
+        if (nodes && links) rows.push_back(PairedPartsRow(node, *nodes, *links));
+        return rows;
+    }
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
@@ -953,7 +957,7 @@ std::string PairedDurationsText(const PairedSpeechSettings& settings) {
            ".";
 }
 
-PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings) {
+PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
     PairedOutputPinsView view;
     const bool align = settings.durations == AudioDurationsMode::Align;
     // The pins' order is the node's (gui::kPairedSpeechFieldPins); the words are M2's card.
@@ -983,9 +987,42 @@ PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings) {
         pin.line = pin.name + kDot + pin.contract;
         view.pins.push_back(std::move(pin));
     }
-    view.where = "On the right edge of the Data Loader this set reaches (through a Data Split, or linked straight), in "
-                 "this order.";
+    if (loaders && !loaders->empty()) {
+        std::string names;
+        for (size_t i = 0; i < loaders->size(); ++i)
+            names += (i == 0 ? "" : i + 1 == loaders->size() ? " and " : ", ") + Quoted((*loaders)[i]);
+        view.where = "On the right edge of " + names +
+                     (loaders->size() == 1 ? ", the Data Loader" : ", the Data Loaders") + " this set reaches, in this order.";
+    } else {
+        view.where = "On the right edge of the Data Loader this set reaches (through a Data Split, or linked "
+                     "straight), in this order.";
+        if (loaders) view.where += " None is linked yet.";
+    }
     return view;
+}
+
+Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLNode>& nodes,
+                   const std::vector<::gui::NodeLink>& links) {
+    const auto named = [](const ::gui::MLNode* node) {
+        return Quoted(node->name) + " (#" + std::to_string(node->id) + ")";
+    };
+    std::vector<std::string> giving, plain;
+    for (const ::gui::MLNode* loader : ::gui::DataLoadersOf(data_input, nodes, links))
+        (::gui::IsPairedSpeechDataLoader(*loader) ? giving : plain).push_back(named(loader));
+    const auto joined = [](const std::vector<std::string>& names) {
+        std::string text;
+        for (size_t i = 0; i < names.size(); ++i)
+            text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return text;
+    };
+    std::string value;
+    if (!giving.empty()) value = "text, speaker, audio and durations leave by " + joined(giving);
+    for (const auto& name : plain)
+        value += (value.empty() ? "" : "; ") + name + " gives Data and Labels: unwire them, and it gives the four parts";
+    if (value.empty())
+        value = "text, speaker, audio and durations leave by the Data Loader it reaches: none is linked yet; link a "
+                "Data Split, then a Data Loader";
+    return {"Parts", value};
 }
 
 std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,

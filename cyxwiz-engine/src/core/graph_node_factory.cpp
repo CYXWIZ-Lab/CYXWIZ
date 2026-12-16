@@ -1649,6 +1649,31 @@ std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::ve
     return loaders;
 }
 
+std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
+                                    const std::vector<NodeLink>& links) {
+    if (loader.type != NodeType::DataLoader) return {};
+    const auto quoted = [](const MLNode& node) { return "'" + node.name + "'"; };
+    const MLNode* source = DataInputUpstreamOf(loader, nodes, links);
+    if (!IsPairedSpeechDataLoader(loader)) {
+        if (!source || !IsPairedSpeechDataInput(*source)) return {};
+        return quoted(loader) + " gives Data and Labels, and " + quoted(*source) +
+               " is paired speech: its parts leave the Data Loader by the text, speaker, audio and durations pins. "
+               "Unwire Data and Labels, and the Data Loader gives the four pins";
+    }
+    if (source && !IsPairedSpeechDataInput(*source))
+        return quoted(loader) + " gives the paired speech parts (text, speaker, audio and durations), and " +
+               quoted(*source) + " is not paired speech. Unwire the four pins, and the Data Loader gives Data and "
+               "Labels again";
+    if (source) return {};
+    const bool wired = std::any_of(links.begin(), links.end(), [&](const NodeLink& link) {
+        return std::any_of(loader.outputs.begin(), loader.outputs.end(),
+                           [&](const NodePin& pin) { return pin.id == link.from_pin; });
+    });
+    if (!wired) return {};
+    return quoted(loader) + " gives the paired speech parts, and no Data Input reaches it: link a paired speech Data "
+                            "Input to it, through a Data Split or straight";
+}
+
 void BuildDataLoaderOutputs(MLNode& node, int& next_pin_id) {
     node.outputs.clear();
     if (IsPairedSpeechDataLoader(node)) {

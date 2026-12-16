@@ -156,6 +156,27 @@ void Install(std::shared_ptr<const cyxwiz::AudioManifest> manifest) {
     cyxwiz::SetGraphDatasetCatalog(catalog);
 }
 
+// A host where nothing is loaded yet: no dataset is registered and no
+// recordings are read.
+void InstallNotLoaded() {
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return false; };
+    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
+        return category == "audio" || category == "paired_speech";
+    };
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "audio" || category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    cyxwiz::GraphDatasetCatalog catalog;
+    catalog.is_kind = [](const std::string&, cyxwiz::GraphDatasetKind kind) {
+        return kind == cyxwiz::GraphDatasetKind::Audio;
+    };
+    catalog.audio_clips = [](const std::string&) -> std::optional<cyxwiz::GraphAudioClips> { return std::nullopt; };
+    cyxwiz::SetGraphDatasetCatalog(catalog);
+}
+
 // The node an Error with these words is on ("" when there is none).
 std::string ErrorNode(const cyxwiz::TrainingConfiguration& config, const std::string& words) {
     for (const auto& issue : config.issues)
@@ -474,6 +495,59 @@ void CheckLoaderParts() {
     Check(direct.field_node_id == straight.g.loader && direct.fields.size() == 4 &&
               direct.fields.front().pin_id == straight.g.PinId(straight.g.loader, "text", false),
           "and its parts are on the Data Loader's pins");
+}
+
+// C5: a paired speech Data Input that no Data Loader reaches is refused by
+// name, on the Data Input, through a Data Split or with nothing after it.
+void CheckNoDataLoader() {
+    std::cout << "a paired speech Data Input that no Data Loader reaches\n";
+    Install(Manifest());
+    const std::string words = "'Speech' is paired speech, and no Data Loader reaches it: its parts leave by a Data "
+                              "Loader. Link it to a Data Split and then a Data Loader, or straight to a Data Loader";
+    Graph split_only = PairedBase();
+    split_only.links.erase(std::remove_if(split_only.links.begin(), split_only.links.end(),
+                                          [&](const gui::NodeLink& link) { return link.to_node == split_only.loader; }),
+                           split_only.links.end());
+    split_only.nodes.erase(std::remove_if(split_only.nodes.begin(), split_only.nodes.end(),
+                                          [&](const gui::MLNode& node) { return node.id == split_only.loader; }),
+                           split_only.nodes.end());
+    const auto through_split = Compile(split_only);
+    Check(ErrorNode(through_split, words) == "Speech",
+          "C5: a Data Split and no Data Loader, refused on the Data Input: " + ErrorsOf(through_split));
+    Graph alone = split_only;
+    alone.links.erase(std::remove_if(alone.links.begin(), alone.links.end(),
+                                     [&](const gui::NodeLink& link) { return link.from_node == alone.speech; }),
+                      alone.links.end());
+    const auto nothing_after = Compile(alone);
+    Check(ErrorNode(nothing_after, words) == "Speech",
+          "C5: nothing after the Data Input, refused on it: " + ErrorsOf(nothing_after));
+    const auto with_loader = Compile(AcceptanceGraph().g);
+    Check(ErrorNode(with_loader, "no Data Loader reaches it").empty(), "a Data Loader reached: no such refusal");
+}
+
+// Before the recordings are loaded the audio's frames (and the text's
+// length) are unknown: Compile says on the Data Input, in the words every
+// kind of data has, that it is not loaded, and reports no shape error that
+// follows from it (the Join of the text and audio branches). The canvas's
+// compile, which allows data not loaded, reports nothing.
+void CheckNotLoaded() {
+    std::cout << "the recordings not loaded yet\n";
+    InstallNotLoaded();
+    const auto never_applied = Compile(AcceptanceGraph("speaker", {{"data_loaded", "false"}}).g);
+    Check(ErrorNode(never_applied, "Data is not loaded - open the node and click Apply") == "Speech",
+          "not loaded: the Data Input's words, on it: " + ErrorsOf(never_applied));
+    for (const auto& issue : never_applied.issues)
+        Check(issue.level != cyxwiz::IssueLevel::Error || issue.node_name == "Speech",
+              "not loaded: no follow-on error elsewhere: [" + issue.node_name + "] " + issue.message);
+    const auto wiped = Compile(AcceptanceGraph().g);
+    Check(ErrorNode(wiped, "is marked loaded but missing from registry") == "Speech" &&
+              ErrorNode(wiped, "Concatenate").empty(),
+          "marked loaded, gone from the registry: the Data Input's words, no Concatenate error: " + ErrorsOf(wiped));
+    const auto canvas = cyxwiz::GraphCompiler{}.Compile(AcceptanceGraph().g.nodes, AcceptanceGraph().g.links, true);
+    Check(!canvas.HasErrors(), "the canvas's compile with the data not loaded: no error: " + ErrorsOf(canvas));
+    Install(Manifest());
+    const auto loaded = Compile(AcceptanceGraph().g);
+    Check(!loaded.HasErrors(), "loaded again: it compiles: " + ErrorsOf(loaded));
 }
 
 // (h) A Validation Dataset wired to the Data Split.
@@ -1063,6 +1137,8 @@ int main() {
     CheckPaddedTargetIntoRegression();
     CheckBothInputAndTarget();
     CheckLoaderParts();
+    CheckNoDataLoader();
+    CheckNotLoaded();
     CheckWiredValidationSet();
     CheckUnseenSpeakers();
     CheckTextEmbeddingSize();

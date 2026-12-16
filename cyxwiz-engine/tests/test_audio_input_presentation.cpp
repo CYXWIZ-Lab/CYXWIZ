@@ -1022,6 +1022,63 @@ void TestPairedOutputPins() {
               column.pins[3].tone == view::PinLabelTone::Text && column.pins[3].hover_note == "From the column 'frames'.",
           "From a column: M2's line, the theme's text colour, the column in the hover: " + column.pins[3].line);
     Check(column.pins[0].line == lines[0] && column.pins[2].line == lines[2], "the other lines do not change with it");
+    // From the dialog, which knows the canvas: the Data Loaders it reaches, by name.
+    const std::vector<std::string> one = {"Loader"};
+    Check(view::PairedOutputPins(s, &one).where ==
+              "On the right edge of 'Loader', the Data Loader this set reaches, in this order.",
+          "one Data Loader reached: named: " + view::PairedOutputPins(s, &one).where);
+    const std::vector<std::string> two = {"Loader", "Loader 2"};
+    Check(view::PairedOutputPins(s, &two).where ==
+              "On the right edge of 'Loader' and 'Loader 2', the Data Loaders this set reaches, in this order.",
+          "two reached: both named: " + view::PairedOutputPins(s, &two).where);
+    const std::vector<std::string> none;
+    Check(view::PairedOutputPins(s, &none).where ==
+              "On the right edge of the Data Loader this set reaches (through a Data Split, or linked straight), in "
+              "this order. None is linked yet.",
+          "none reached: none is linked yet: " + view::PairedOutputPins(s, &none).where);
+}
+
+// A paired speech Data Input's "What it does": one row, Parts, naming the
+// Data Loader its parts leave by; none linked: how to link one; a Data
+// Loader that still gives Data and Labels: how it gives the parts. Without
+// the canvas, and for a Data Input of another kind: no row.
+void TestPartsRow() {
+    std::cout << "paired speech: the Data Input's Parts row\n";
+    gui::MLNode speech;
+    speech.id = 1;
+    speech.name = "Speech";
+    speech.type = gui::NodeType::DataInput;
+    speech.parameters = {{"file_category", "paired_speech"}};
+    gui::MLNode split;
+    split.id = 2;
+    split.name = "Split";
+    split.type = gui::NodeType::DataSplit;
+    gui::MLNode loader;
+    loader.id = 3;
+    loader.name = "Loader";
+    loader.type = gui::NodeType::DataLoader;
+    loader.parameters = {{gui::kBatchPartsParameter, gui::kPairedSpeechBatchParts}};
+    std::vector<gui::MLNode> nodes = {speech, split, loader};
+    std::vector<gui::NodeLink> links = {{1, 1, 11, 2, 21}, {2, 2, 22, 3, 31}};
+    const auto value = [&]() {
+        const auto rows = view::WhatItDoes(nodes[0], nullptr, &nodes, &links);
+        std::string text;
+        for (const auto& row : rows) text += row.label + ": " + row.value + "; ";
+        return text;
+    };
+    Check(value() == "Parts: text, speaker, audio and durations leave by 'Loader' (#3); ",
+          "the Data Loader the parts leave by, named: " + value());
+    nodes[2].parameters.clear();
+    Check(value() == "Parts: 'Loader' (#3) gives Data and Labels: unwire them, and it gives the four parts; ",
+          "a Data Loader that still gives Data and Labels: " + value());
+    links.pop_back();
+    Check(value() == "Parts: text, speaker, audio and durations leave by the Data Loader it reaches: none is linked "
+                     "yet; link a Data Split, then a Data Loader; ",
+          "none linked: how to link one: " + value());
+    Check(view::WhatItDoes(nodes[0], nullptr).empty(), "without the canvas: no row");
+    nodes[0].parameters["file_category"] = "audio";
+    links.push_back({2, 2, 22, 3, 31});
+    Check(value().empty(), "a Data Input of another kind: no row: " + value());
 }
 
 // The canvas labels the part pins of a Data Loader that gives them, the
@@ -1108,6 +1165,7 @@ int main() {
         TestPairedMelAndRows();
         TestPairedHovers();
         TestPairedPinRows();
+        TestPartsRow();
         TestPairedOutputPins();
         TestCanvasPinLabels();
         TestPairedLoadedSet();

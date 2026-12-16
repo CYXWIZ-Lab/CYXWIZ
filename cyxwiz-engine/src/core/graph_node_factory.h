@@ -58,6 +58,13 @@ const MLNode* PairedSpeechSourceOf(const MLNode& node, const std::vector<MLNode>
 // in node order.
 std::vector<const MLNode*> DataLoadersOf(const MLNode& data_input, const std::vector<MLNode>& nodes,
                                          const std::vector<NodeLink>& links);
+// Why a Data Loader's pins do not fit its source, in Compile's words, or ""
+// when they do: Data and Labels from paired speech, the four parts from a
+// Data Input that is not paired speech, or the parts wired with no Data
+// Input upstream. Compile refuses it on the Data Loader; its Properties say
+// the same.
+std::string DataLoaderPartsMismatch(const MLNode& loader, const std::vector<MLNode>& nodes,
+                                    const std::vector<NodeLink>& links);
 // A dataset.v2 Data Loader's outputs from its batch_parts: the four parts, or
 // Data and Labels. Outputs only, with new ids: its Partitions input and the
 // link into it stay.
