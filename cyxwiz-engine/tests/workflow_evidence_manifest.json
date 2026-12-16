@@ -117,7 +117,7 @@
       "id": "audio_drone_sound_detector",
       "path": "examples/cyxgraph/drone_sound_detector.cyxgraph",
       "workflow_lane": "audio",
-      "objective": "Detect drone sound in one-second clips, with Train, Validation and Test sets split by recording.",
+      "objective": "Detect drone sound in one-second clips of your own recordings, one folder per class.",
       "validation_level": "authored_graph_only"
     },
     {
