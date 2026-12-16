@@ -212,6 +212,7 @@ void TestDeviceWork(const Entry& entry, const fs::path& work) {
     batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto batch = batcher.GetNextBatch();
     Check(batch.data.Shape() == std::vector<size_t>({4, kFrames, kMels}), "a batch is [clips, frames, bands]");
+    Check(!batch.HasFields() && batch.HasLengths(), "a batch of labelled clips has one input and no named fields");
 }
 
 // The feature node alone, as it is dropped on the canvas, with `changed`.

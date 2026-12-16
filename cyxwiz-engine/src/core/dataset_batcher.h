@@ -62,6 +62,22 @@ struct BatchInspectionMetadata {
 };
 
 /**
+ * A named part of a batch from a source with several (TOFIX251 251.12, D7):
+ * a paired speech set's "text", "speaker", "durations" and "audio". Its rows
+ * are the batch's rows, in order; which field a graph reads as a model input
+ * and which as a target is the graph's (its pins), not the batcher's.
+ */
+struct BatchField {
+    std::string name;
+    // Batch-first ([B, ...]), padded at the end to the batch's longest row.
+    Tensor values;
+    // Int32 [B]: each row's real steps along axis 1. Empty: not padded.
+    Tensor lengths;
+
+    bool HasLengths() const { return !lengths.Shape().empty(); }
+};
+
+/**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind
  * (TOFIX242 2.5a, owner Q4): what a step does with it is the run's step
@@ -97,8 +113,19 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    // A source with several named parts (paired speech) puts each here, with
+    // its own lengths, and leaves data, labels and lengths empty. Empty for
+    // every other batch, whose one input stays `data`.
+    std::vector<BatchField> fields;
 
     bool IsValid() const { return size > 0; }
+    bool HasFields() const { return !fields.empty(); }
+    // The field named `name`, or null.
+    const BatchField* FindField(const std::string& name) const {
+        for (const auto& field : fields)
+            if (field.name == name) return &field;
+        return nullptr;
+    }
     bool HasLengths() const { return !lengths.Shape().empty(); }
     bool HasSparseFeatures() const {
         return sparse_features.has_value();
