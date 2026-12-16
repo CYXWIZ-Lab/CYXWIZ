@@ -9389,24 +9389,33 @@ void GraphCompiler::ValidateLabelsStayOutOfModel(
     // features; and a model given its labels learns to copy them. Downstream
     // of each Labels output: data and preprocessing steps are walked through,
     // a loss or a metric (Training) ends the walk, a node of the model is
-    // refused by name.
+    // refused by name. Labels that enter a step by its Labels input leave by
+    // its Labels output, which starts its own walk (a Data Split's or a Data
+    // Loader's other outputs carry the data); a step without one (One Hot
+    // Encode) gives them on what it has.
     std::unordered_map<int, const gui::MLNode*> node_by_id;
     for (const auto& node : nodes) node_by_id[node.id] = &node;
-    std::unordered_map<int, std::vector<int>> next_nodes;  // output pin id -> nodes it feeds
-    for (const auto& link : links) next_nodes[link.from_pin].push_back(link.to_node);
+    std::unordered_map<int, std::vector<const gui::NodeLink*>> next_links;  // output pin id -> its links
+    for (const auto& link : links) next_links[link.from_pin].push_back(&link);
+    const auto keeps_labels_apart = [](const gui::MLNode& node, int input_pin) {
+        const auto is_labels = [](const gui::NodePin& pin) { return pin.type == gui::PinType::Labels; };
+        return std::any_of(node.outputs.begin(), node.outputs.end(), is_labels) &&
+               std::any_of(node.inputs.begin(), node.inputs.end(),
+                           [&](const gui::NodePin& pin) { return pin.id == input_pin && is_labels(pin); });
+    };
     std::unordered_set<int> refused;
     for (const auto& source : nodes) {
         for (const auto& pin : source.outputs) {
             if (pin.type != gui::PinType::Labels) continue;
-            std::queue<int> queue;
-            std::unordered_set<int> visited;
-            if (const auto it = next_nodes.find(pin.id); it != next_nodes.end())
-                for (const int id : it->second) queue.push(id);
+            std::queue<const gui::NodeLink*> queue;
+            std::unordered_set<int> visited;  // input pins
+            if (const auto it = next_links.find(pin.id); it != next_links.end())
+                for (const auto* link : it->second) queue.push(link);
             while (!queue.empty()) {
-                const int id = queue.front();
+                const gui::NodeLink& link = *queue.front();
                 queue.pop();
-                if (!visited.insert(id).second) continue;
-                const auto found = node_by_id.find(id);
+                if (!visited.insert(link.to_pin).second) continue;
+                const auto found = node_by_id.find(link.to_node);
                 if (found == node_by_id.end()) continue;
                 const gui::MLNode& node = *found->second;
                 if (IsLossNode(node) || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
@@ -9419,9 +9428,10 @@ void GraphCompiler::ValidateLabelsStayOutOfModel(
                                  node.id, node.name, errors::Compiler::InvalidConnectivity);
                     continue;
                 }
+                if (keeps_labels_apart(node, link.to_pin)) continue;
                 for (const auto& out : node.outputs)
-                    if (const auto it = next_nodes.find(out.id); it != next_nodes.end())
-                        for (const int next : it->second) queue.push(next);
+                    if (const auto it = next_links.find(out.id); it != next_links.end())
+                        for (const auto* next : it->second) queue.push(next);
             }
         }
     }

@@ -26,10 +26,10 @@ namespace detail {
 
 template <class Engine>
 constexpr int EngineBits() {
-    using R = typename Engine::result_type;
+    using Result = typename Engine::result_type;
     static_assert(Engine::min() == 0, "portable draws need an engine whose output starts at 0");
     static_assert(Engine::max() == std::numeric_limits<uint32_t>::max() ||
-                      (sizeof(R) >= 8 && Engine::max() == std::numeric_limits<uint64_t>::max()),
+                      (sizeof(Result) >= 8 && Engine::max() == std::numeric_limits<uint64_t>::max()),
                   "portable draws need a full 32- or 64-bit engine (std::mt19937, std::mt19937_64)");
     return Engine::max() == std::numeric_limits<uint32_t>::max() ? 32 : 64;
 }

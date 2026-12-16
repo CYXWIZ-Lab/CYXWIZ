@@ -3135,8 +3135,14 @@ int main() {
     };
 
     config = compiler.Compile(nodes, links, true);
-    Check(config.is_valid,
-          "supported imbalance parameters should compile");
+    Check(config.is_valid && !HasIssueText(config, "reads the labels"),
+          "supported imbalance parameters should compile (labels through a Split and a Loader stay on their Labels pins)");
+    auto labels_into_dense = links;
+    labels_into_dense[4] = Link(5, 31, 3104, 2, 201);
+    config = compiler.Compile(nodes, labels_into_dense, true);
+    Check(!config.is_valid && HasIssueText(config, "'Dense' reads the labels ('Balanced Loader' Labels)"),
+          "the same Loader's Labels into the Dense are refused");
+    config = compiler.Compile(nodes, links, true);
     Check(config.stratified,
           "compiler should preserve DataSplit.stratified=true in training config");
     Check(HasIssueText(config,
