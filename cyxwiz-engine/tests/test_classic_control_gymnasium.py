@@ -5,7 +5,8 @@
 Through pycyxwiz.rl: Gymnasium's environment checker; then over several
 episodes of random pushes, each step is replayed in Gymnasium's CartPole
 from the observation before it, and the next observation, reward and ending
-must match. Needs numpy and gymnasium.
+must match. Then what the environment says of itself: its quantities, and
+no reward terms or endings, which it does not name. Needs numpy and gymnasium.
 """
 
 import os
@@ -55,6 +56,15 @@ def main():
             obs, _ = ours.reset()
     if worst > TOLERANCE:
         print(f"FAIL largest difference {worst:.3g}")
+        failures += 1
+    about = ours.environment_info
+    angle = [q for q in about["quantities"] if q["name"] == "pole.angle"]
+    if not (len(angle) == 1 and angle[0]["size"] == 1 and angle[0]["unit"] == "rad" and angle[0]["label"]):
+        print(f"FAIL its quantities: {about['quantities']}")
+        failures += 1
+    ours.reset(seed=1)
+    if about["reward_terms"] != [] or about["endings"] != [] or ours.step(0)[4] != {}:
+        print(f"FAIL it names no reward terms or endings: {about['reward_terms']} {about['endings']}")
         failures += 1
     print(f"{'FAIL' if failures else 'ok  '} CartPole-v1: {steps} steps over {episodes} episodes "
           f"(lengths {min(lengths)}-{max(lengths)}), largest difference {worst:.3g}")

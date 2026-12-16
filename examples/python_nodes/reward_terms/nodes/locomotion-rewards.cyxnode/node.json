@@ -1,0 +1,100 @@
+{
+  "bundle_format": 1,
+  "id": "cyxwiz.examples.locomotion_rewards",
+  "nodes": [
+    {
+      "name": "TargetHeight",
+      "version": "1.0.0",
+      "entry": "node.py:TargetHeight",
+      "tier": "term",
+      "display_name": "Target height",
+      "role": "reward",
+      "description": "1 at the target height, less the further the body is from it",
+      "parameters": [
+        {
+          "name": "body",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "Position of the body whose height counts",
+          "choices": [],
+          "size": 3
+        },
+        {
+          "name": "target",
+          "type": "float",
+          "default": "1.25",
+          "validation": "0.0-",
+          "description": "Target height (m)",
+          "choices": []
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "SpeedMatch",
+      "version": "1.0.0",
+      "entry": "node.py:SpeedMatch",
+      "tier": "term",
+      "display_name": "Speed match",
+      "role": "reward",
+      "description": "1 at the target speed, falling smoothly to 0 the further the speed is from it",
+      "parameters": [
+        {
+          "name": "velocity",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "Linear velocity of the body",
+          "choices": [],
+          "size": 3
+        },
+        {
+          "name": "target",
+          "type": "float",
+          "default": "1.0",
+          "validation": "",
+          "description": "Target speed along x (m/s)",
+          "choices": []
+        },
+        {
+          "name": "width",
+          "type": "float",
+          "default": "0.5",
+          "validation": "0.01-",
+          "description": "How far off still earns a good part (m/s)",
+          "choices": []
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "ActionCost",
+      "version": "1.0.0",
+      "entry": "node.py:ActionCost",
+      "tier": "term",
+      "display_name": "Action cost",
+      "role": "reward",
+      "description": "The mean squared action; give it a negative weight",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "passed",
+        "where": ""
+      }
+    }
+  ],
+  "requires": {
+    "pycyxwiz": ">=0.2.0",
+    "python_packages": []
+  },
+  "content_hash": "sha256:08ef168656f7b3079d867ae37b2cb9d76cc645b9860b9576854d47d31167dcb0"
+}

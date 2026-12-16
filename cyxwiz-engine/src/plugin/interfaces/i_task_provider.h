@@ -42,6 +42,20 @@
 // gives with a task; the Engine keeps them with the graph and hands them
 // back unchanged, and leaves the key out when there are none.
 //
+// A task can also have terms the Engine runs itself, from the user's Python
+// bundles. They are not in the document's lists. "engine_terms": {"rewards":
+// 2, "observations": 1} says how many there are, by group (a group without
+// any, and the key when there are none, is left out). After your step the
+// Engine adds the rewards' numbers to each copy's reward, so a task with no
+// reward term of yours still rewards something: accept it. The observations'
+// numbers follow your own in what the policy sees: your rows and the
+// observation size you give stay yours alone, and the Engine refuses a task
+// with no observation of yours. The "ends" end a copy's episode after your
+// step, so a task with no ending of yours can still end early: accept it. The
+// Engine then starts the copy again through IEnvironmentBatch::RestartCopies,
+// and refuses such a task for an environment that does not set
+// PluginEnvironmentInfo::restarts_copies.
+//
 // Text is UTF-8 everywhere in this interface: the document, a model's
 // reference and label, a part's name, a message, and the path of a task file
 // (make a path of it with std::filesystem::path(std::u8string(...)), not with

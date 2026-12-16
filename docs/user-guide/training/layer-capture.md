@@ -60,6 +60,11 @@ running statistics, no dropout). Training therefore comes out exactly the
 same with capture on or off. The snapshot's gradients are those of that
 evaluation pass, not of a training batch.
 
+When a numbered batch would run past the end of the dataset, the snapshot
+uses the picked item alone. If a requested item within the dataset cannot
+be read, the Engine logs the reason and disables snapshots for that run.
+Training can continue. Local Debug also reports the read error.
+
 ## Where captures are kept
 
 A capture stays on the compute device while the run is open, up to 256 MB

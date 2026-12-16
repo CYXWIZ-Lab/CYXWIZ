@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <string>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -40,7 +41,7 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         }
     }
     size_t taken = 0;
-    const auto batch = GetSourceSampleRange(source, index, count, &taken, stride);
+    auto batch = GetSourceSampleRange(source, index, count, &taken, stride);
     if (!batch) {
         sample.unavailable = "this data's batcher cannot reach an item by number yet";
         return sample;
@@ -52,8 +53,8 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
     std::optional<BatcherPhase> part;
     for (const IBatcher* batcher : parts)
         if (batcher && !part) part = batcher->SourceSamplePart(index);
-    sample.features = batch->data;
-    sample.labels = batch->labels;
+    sample.features = std::move(batch->data);
+    sample.labels = std::move(batch->labels);
     for (size_t i = 0; i < taken; ++i) {
         sample.item_indices.push_back(index + i * stride);
         sample.item_names.push_back(source.SourceSampleName(index + i * stride));

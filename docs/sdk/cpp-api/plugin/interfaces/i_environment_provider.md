@@ -121,6 +121,7 @@ Something the environment can measure, by name (plugin API 1.7): a joint's posit
 - `std::vector<std::string> endings`: Optional (plugin API 1.7): the reasons an episode can end before its step limit, by name ("tipped_over"). An environment that names them fills PluginEnvironmentStepBuffers::ended_by when the Engine gives that buffer, and its batch says how many there are (IEnvironmentBatch::EndingCount); the dashboard then shows how episodes ended. A name is never empty.
 - `std::string task_setting {}`: Optional (plugin API 1.7): this environment runs a task built in the graph (i_task_provider.h). The key of the setting that takes the task document; the Engine fills it from the task nodes wired into the Environment node and never draws it as a field. As GetEnvironments lists such an environment it has no task yet, so its sizes may be 0; DescribeEnvironment with the task gives them. The key need not be in `settings` (it is never drawn), and no other setting may use it. Empty: an ordinary environment.
 - `std::vector<PluginEnvironmentQuantity> quantities {}`: Optional (plugin API 1.7): what the environment can measure, by name. The Engine reads the list from DescribeEnvironment. A name is never empty and is there once; a size is 1 or more. An environment that lists quantities implements IEnvironmentBatch::SelectQuantities, QuantityWidth and ReadQuantities. Empty: nothing can be read by name (the observation and the reward still can).
+- `bool restarts_copies = false`: Optional (plugin API 1.7): the batch implements IEnvironmentBatch::RestartCopies, so the Engine can end a copy's episode itself: a task can then have endings written in Python. False: the Engine refuses a task with one.
 
 ## PluginEnvironmentStepBuffers
 
@@ -175,6 +176,8 @@ Copies of one environment. It is the plugin's object but stands alone: it must n
 - `virtual int QuantityWidth() const`: The numbers per copy of the selection: the sizes of the selected quantities, added up. The Engine refuses a batch whose width is not the description's, so ReadQuantities never writes past its buffers.
 
 - `virtual bool ReadQuantities(float*, float*)`: After a Reset or a Step that returned true. `values` is [count x QuantityWidth()]: each copy's values now (for a copy whose episode ended in the last Step: its new episode's start). `final_values` (may be null), the same shape: for each copy whose episode ended in the last Step, the values that episode ended on; the rows of the other copies are left as they were (the rule of final_observations).
+
+- `virtual bool RestartCopies(const uint8_t*, float*)`: Plugin API 1.7 (PluginEnvironmentInfo::restarts_copies): ends the episode of each copy with which[i] != 0 and starts its next one, as Step does for an episode that reached a terminal state: your counts and your view see an episode that ended, and the copy's randomness stays its own. Called at most once after a Step that returned true, by the thread that steps, only for copies whose episode went on in that Step. `which` is [count]; `observations` is [count x observation_size]: write the marked copies' first observations and leave the other rows. ReadQuantities then gives the marked copies' new start and, as final values, what they ended on. False: LastError says why. Declared last, like ReadQuantities.
 
 ## PluginEnvironmentCreateResult
 

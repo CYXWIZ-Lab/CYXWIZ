@@ -35,10 +35,14 @@ import pycyxwiz as cyx
 from pycyxwiz import nodes
 ```
 
-There are three decorators: `@nodes.activation` (an elementwise function
+Three decorators make a node: `@nodes.activation` (an elementwise function
 from `f` and its derivative), `@nodes.node` (any module with `forward` and
 `backward`) and `@nodes.loss`. There is no `@nodes.layer`: a layer is
-`@nodes.node` with `role="layer"`, the default.
+`@nodes.node` with `role="layer"`, the default. Three more make a part of a
+reinforcement learning task instead of a node: `@nodes.reward_term`
+([Write a reward term in Python](reward-terms.md)), `@nodes.observation_term`
+([Write an observation term in Python](observation-terms.md)) and
+`@nodes.ending_term` ([Write an ending term in Python](ending-terms.md)).
 
 ## 1. Tier 1: an activation from f and its derivative
 

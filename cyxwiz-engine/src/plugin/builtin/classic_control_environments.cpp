@@ -148,6 +148,18 @@ public:
         return true;
     }
 
+    bool RestartCopies(const uint8_t* which, float* observations) override {
+        for (int i = 0; i < count_; ++i) {
+            if (!which[i]) continue;
+            ended_last_[i] = 1;
+            ended_state_[i] = state_[i];
+            ended_steps_[i] = steps_[i];
+            Start(i, observations + 4 * i);
+        }
+        error_.clear();
+        return true;
+    }
+
 private:
     static float Quantity(int which, const std::array<double, 4>& state, int steps) {
         return which < 4 ? static_cast<float>(state[static_cast<size_t>(which)]) : static_cast<float>(steps);
@@ -198,6 +210,7 @@ public:
             {kCartPoleQuantities[2], "Pole angle", "Pole", "How far the pole leans from upright", 1, "rad"},
             {kCartPoleQuantities[3], "Pole speed", "Pole", "How fast the pole turns", 1, "rad/s"},
             {kCartPoleQuantities[4], "Episode steps", "Episode", "The steps the copy's episode has taken", 1, "1"}};
+        cartpole.restarts_copies = true;
         return {cartpole};
     }
 

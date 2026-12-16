@@ -4,11 +4,13 @@
 #include "node_editor.h"
 #include "node_editor_task_nodes.h"
 #include "properties_rows.h"
+#include "python_bundle_ui.h"
 #include "rl_task_view.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
 #include "../core/file_dialogs.h"
+#include "../core/rl/engine_terms.h"
 #include "../core/rl_graph_task.h"
 #include "../core/rl_task_presentation.h"
 #include "../plugin/registries/plugin_panel_registry.h"
@@ -39,6 +41,9 @@ using cyxwiz::rl::TaskValue;
 
 constexpr float kGap = 6.0f;
 constexpr const char* kTimes = "\xC3\x97";  // the multiplication sign
+constexpr int kObservationGroup = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Observations);
+constexpr int kRewardGroup = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Rewards);
+constexpr int kEndGroup = static_cast<int>(cyxwiz::plugin::PluginTaskGroup::Ends);
 
 std::string Param(const MLNode& node, const char* key) {
     const auto it = node.parameters.find(key);
@@ -394,6 +399,131 @@ bool FieldEditor(const model::FieldRow& row, TaskValue& value, const std::vector
     return changed;
 }
 
+// The quantity a Python term reads: the environment's own list, by group, with a search. A quantity
+// with another number of values than the term needs is listed but cannot be picked.
+bool QuantityEditor(const model::FieldRow& row, TaskValue& value,
+                    const std::vector<cyxwiz::plugin::PluginEnvironmentQuantity>& quantities) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    static char search[128] = "";  // of the one list that is open
+    const std::string current = value.kind == TaskValue::Kind::Text ? value.text : std::string();
+    const std::string shown = !current.empty() ? current : row.default_text.empty() ? std::string("Pick one") : row.default_text;
+    const bool lost = !current.empty() && !row.parts.empty() &&
+                      std::find(row.parts.begin(), row.parts.end(), current) == row.parts.end();
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(360.0f, 0.0f), ImVec2(560.0f, 420.0f));
+    if (lost) ImGui::PushStyleColor(ImGuiCol_Text, t.caution);
+    const bool open = ImGui::BeginCombo("##quantity", shown.c_str(), ImGuiComboFlags_HeightLargest);
+    if (lost) ImGui::PopStyleColor();
+    if (!open) {
+        // The name is often longer than the panel is wide
+        if (!current.empty()) cyxwiz::ui::Tooltip(current.c_str());
+        return false;
+    }
+    bool changed = false;
+    if (ImGui::IsWindowAppearing()) {
+        search[0] = 0;
+        ImGui::SetKeyboardFocusHere();
+    }
+    cyxwiz::ui::SearchField("##search", search, sizeof(search), "Search the quantities");
+    const auto choices = model::QuantityChoices(quantities, row.count, search);
+    if (ImGui::BeginChild("##quantities", ImVec2(0.0f, 300.0f))) {
+        const std::string* group = nullptr;
+        for (const auto& choice : choices) {
+            if (!group || *group != choice.group) {
+                if (group) ImGui::Spacing();
+                ImGui::TextColored(t.text_dim, "%s", choice.group.c_str());
+                group = &choice.group;
+            }
+            ImGui::PushID(choice.name.c_str());
+            // The row's own rectangle reaches past what the list shows
+            const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            if (ImGui::Selectable("##pick", choice.name == current, choice.fits ? 0 : ImGuiSelectableFlags_Disabled) &&
+                choice.name != current) {
+                value = TaskValue::Text(choice.name);
+                changed = true;
+                ImGui::CloseCurrentPopup();
+            }
+            if (!choice.hover.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", choice.hover.c_str());
+            const ImVec2 from = ImGui::GetItemRectMin();
+            const ImVec2 to = ImGui::GetItemRectMax();
+            const float facts = ImGui::CalcTextSize(choice.facts.c_str()).x;
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->PushClipRect(from, ImVec2(right - facts - kGap, to.y), true);
+            dl->AddText(ImVec2(from.x + 12.0f, from.y), cyxwiz::ui::ToU32(choice.fits ? t.text : t.text_faint),
+                        choice.name.c_str());
+            dl->PopClipRect();
+            dl->AddText(ImVec2(right - facts, from.y), cyxwiz::ui::ToU32(t.text_dim), choice.facts.c_str());
+            ImGui::PopID();
+        }
+        if (choices.empty())
+            ImGui::TextColored(t.text_dim, "%s", quantities.empty() ? "Nothing to pick from yet" : "No quantity matches");
+    }
+    ImGui::EndChild();
+    ImGui::EndCombo();
+    return changed;
+}
+
+// The kinds a term can have, the plugin's first, then the Python bundles' with the bundle each is
+// from, and a way to make one. The kind that was clicked, or null.
+const cyxwiz::plugin::PluginTaskTermKind* KindList(
+    const std::vector<const cyxwiz::plugin::PluginTaskTermKind*>& kinds, const std::string& current, int group,
+    NodeEditor& editor) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    const cyxwiz::plugin::PluginTaskTermKind* picked = nullptr;
+    const auto own = [](const auto* kind) { return cyxwiz::rl::IsEngineTermKind(kind->kind); };
+    const bool bundles = std::any_of(kinds.begin(), kinds.end(), own);
+    for (const bool python : {false, true}) {
+        if (python && !bundles) break;
+        if (bundles) {
+            if (python) ImGui::Spacing();
+            ImGui::TextColored(t.text_dim, python ? "From Python bundles" : "From the environment's plugin");
+        }
+        for (const auto* kind : kinds) {
+            if (own(kind) != python) continue;
+            ImGui::PushID(kind->kind.c_str());  // two kinds may share a label
+            if (ImGui::Selectable(kind->label.c_str(), kind->kind == current) && kind->kind != current) picked = kind;
+            if (!kind->description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+                ImGui::TextUnformatted(kind->description.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            ImGui::PopID();
+        }
+    }
+    if ((group == kObservationGroup || group == kRewardGroup || group == kEndGroup) && editor.CanMakePythonTerm()) {
+        ImGui::Spacing();
+        if (cyxwiz::ui::LinkButton("Make a Python term...")) {
+            editor.MakePythonTerm(group);
+            ImGui::CloseCurrentPopup();
+        }
+    }
+    return picked;
+}
+
+// Whether a Python term's code may run here, and the buttons for it
+void RenderTermCode(const model::TermCode& code) {
+    if (!code.shown) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    std::string line = code.line;
+    if (code.ok) {
+        const auto state = cyxwiz::python_ui::StateOf(code.provider);
+        if (!state.approved_on.empty()) line = "Its code is approved on this PC (" + state.approved_on + ").";
+        StatusLine(true, line);
+    } else {
+        cyxwiz::ui::NoticeLine(line, t.caution);
+    }
+    if (code.can_approve) {
+        if (cyxwiz::ui::PrimaryButton("Approve code...", true, nullptr, cyxwiz::ui::ButtonSize::Small))
+            cyxwiz::python_ui::RequestApproval(code.provider);
+        ImGui::SameLine(0.0f, kGap);
+    }
+    if (code.can_view && cyxwiz::ui::LinkButton("View code"))
+        if (const auto* bundle = cyxwiz::python_ui::FindBundle(code.provider)) cyxwiz::python_ui::OpenCode(*bundle);
+}
+
 // Whether the row's value can go back to the term's default with the reset
 // arrow (a Number has "Default" in its own list)
 bool Resettable(const model::FieldRow& row) {
@@ -404,7 +534,9 @@ bool Resettable(const model::FieldRow& row) {
 // `terms` changed; `kind_changed`: its kind was (the old kind's values are gone).
 bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const cyxwiz::plugin::PluginTaskCheck* check,
                 const cyxwiz::rl::TaskDocument& document, int group, int index, std::vector<TaskTerm>& terms,
-                const std::string& engine_problem, bool& kind_changed) {
+                const std::string& engine_problem,
+                const std::vector<cyxwiz::plugin::PluginEnvironmentQuantity>& quantities, NodeEditor& editor,
+                bool& kind_changed) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     const model::TermEditor shown = model::BuildTermEditor(description, check, document, group, index);
     if (!shown.found) return false;
@@ -426,17 +558,9 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
             const bool open = ImGui::BeginCombo("##kind", kind_shown.c_str());
             if (!shown.kind_known) ImGui::PopStyleColor();
             if (open) {
-                for (const auto* kind : model::KindsOf(description, group)) {
-                    ImGui::PushID(kind->kind.c_str());  // two kinds may share a label
-                    if (ImGui::Selectable(kind->label.c_str(), kind->kind == term.kind) && kind->kind != term.kind &&
-                        !kind_changed) {
-                        model::SetKind(term, *kind, terms);
-                        edited = true;
-                        kind_changed = true;
-                    }
-                    if (!kind->description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
-                        ImGui::SetTooltip("%s", kind->description.c_str());
-                    ImGui::PopID();
+                if (const auto* kind = KindList(model::KindsOf(description, group), term.kind, group, editor)) {
+                    model::SetKind(term, *kind, terms);
+                    edited = kind_changed = true;
                 }
                 ImGui::EndCombo();
             }
@@ -453,7 +577,8 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
                 } else {
                     rows::Label(row.label.c_str(), row.required, row.description.c_str());
                 }
-                bool changed = FieldEditor(row, value, document.settings);
+                bool changed = row.quantity ? QuantityEditor(row, value, quantities)
+                                            : FieldEditor(row, value, document.settings);
                 if (Resettable(row) && !reset_drawn) {
                     ImGui::SameLine(0.0f, kGap);
                     reset = cyxwiz::ui::LinkButton(ICON_FA_ROTATE_LEFT "##reset");
@@ -465,10 +590,15 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
                 }
                 if (changed && model::SetValue(term, row.key, value)) edited = true;
                 if (row.at_fault && !shown.problem.empty()) ColouredNote(shown.problem, t.caution);
-                std::string note = row.now;
-                for (const std::string* more : {&row.description, &row.parts_note})
-                    if (!more->empty()) note += (note.empty() ? "" : " ") + *more;
-                rows::Note(note.c_str());
+                rows::Note(model::FieldNote(row).c_str());
+                ImGui::PopID();
+            }
+            for (const std::string& key : shown.leftover) {
+                ImGui::PushID(key.c_str());
+                rows::Label(key.c_str());
+                if (cyxwiz::ui::LinkButton("Remove") && model::SetValue(term, key, TaskValue{})) edited = true;
+                cyxwiz::ui::Tooltip("Takes this setting off the term");
+                ColouredNote("The term's code has no setting of this name now.", t.caution);
                 ImGui::PopID();
             }
         }
@@ -477,8 +607,12 @@ bool RenderTerm(const cyxwiz::plugin::PluginTaskDescription& description, const 
     // A fault that is the whole term's (or its name's or kind's), then what a step of it gives
     const bool on_a_field = std::any_of(shown.fields.begin(), shown.fields.end(), [](const model::FieldRow& r) { return r.at_fault; });
     if (!shown.problem.empty() && !on_a_field) cyxwiz::ui::NoticeLine(shown.problem, t.caution);
-    if (!engine_problem.empty()) cyxwiz::ui::NoticeLine(engine_problem, t.caution);
+    // Code that may not run has its own notice, which says what to do about it
+    const model::TermCode code = model::BuildTermCode(term.kind, cyxwiz::rl::EngineTermRegistry::Instance().Kinds());
+    const bool code_notice = code.shown && !code.ok;
+    if (!engine_problem.empty() && !code_notice) cyxwiz::ui::NoticeLine(engine_problem, t.caution);
     DetailLine(shown.detail);
+    RenderTermCode(code);
     return edited;
 }
 
@@ -602,7 +736,8 @@ void RenderTaskFileButtons(const MLNode& environment, NodeEditor& editor, const 
             if (!EndsWith(file, dotted)) file += dotted;
             std::string error;
             const bool ok = tasks.WriteFile(view.plugin_id, view.written, file, error);
-            say(ok, ok ? "Saved as " + FileName(file) + "." : error);
+            const std::string left_out = model::LeftOutOfTaskFile(view.split.engine_term_count);
+            say(ok, ok ? "Saved as " + FileName(file) + "." + (left_out.empty() ? "" : " " + left_out) : error);
         }
     }
     cyxwiz::ui::Tooltip("Writes the task as one of the plugin's task files, for the plugin to read as a task of its own");
@@ -698,7 +833,7 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
     } else if (description) {
         const bool engine_fault = in_task && view.engine_group == group && view.engine_term == index;
         edited |= RenderTerm(*description, in_task ? view.Check() : nullptr, document, group, index, terms,
-                             engine_fault ? view.engine_problem : std::string(), structural);
+                             engine_fault ? view.engine_problem : std::string(), view.quantities, editor, structural);
     } else {
         // No plugin says what the kinds are: the term by its own words
         ImGui::Spacing();
@@ -720,21 +855,10 @@ bool RenderTaskNode(MLNode& node, NodeEditor& editor) {
         (add_wanted && !kinds.empty()))
         ImGui::OpenPopup("##add_term");
     if (ImGui::BeginPopup("##add_term")) {
-        for (const auto* kind : kinds) {
-            ImGui::PushID(kind->kind.c_str());  // two kinds may share a label
-            if (ImGui::MenuItem(kind->label.c_str()) && !structural) {
-                terms.push_back(model::NewTerm(*kind, terms));
-                editor.SelectTaskTerm(node.id, static_cast<int>(terms.size()) - 1);
-                edited = structural = true;
-            }
-            if (!kind->description.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-                ImGui::BeginTooltip();
-                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
-                ImGui::TextUnformatted(kind->description.c_str());
-                ImGui::PopTextWrapPos();
-                ImGui::EndTooltip();
-            }
-            ImGui::PopID();
+        if (const auto* kind = KindList(kinds, std::string(), group, editor); kind && !structural) {
+            terms.push_back(model::NewTerm(*kind, terms));
+            editor.SelectTaskTerm(node.id, static_cast<int>(terms.size()) - 1);
+            edited = structural = true;
         }
         ImGui::EndPopup();
     }

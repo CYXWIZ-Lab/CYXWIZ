@@ -79,6 +79,9 @@ add_library(cyxwiz-training-hooks STATIC
     ${_cyxwiz_engine_src}/core/extension_node_registry.cpp
     ${_cyxwiz_engine_src}/core/python_node_bundle.cpp
     ${_cyxwiz_engine_src}/core/python_node_approvals.cpp
+    # The plugin host's environment batch runs a task's Python terms
+    ${_cyxwiz_engine_src}/core/rl/task_document.cpp
+    ${_cyxwiz_engine_src}/core/rl/engine_terms.cpp
     # Here, not in training-core: python_node_bundle hashes the bundle code, and
     # GNU ld resolves a static library only from the libraries after it.
     ${_cyxwiz_engine_src}/core/sha256_digest.cpp
@@ -103,7 +106,6 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/compute_path_part.cpp
     ${_cyxwiz_engine_src}/core/rl/ppo_trainer.cpp
     ${_cyxwiz_engine_src}/core/rl/episode_terms.cpp
-    ${_cyxwiz_engine_src}/core/rl/task_document.cpp
     ${_cyxwiz_engine_src}/core/rl/vec_normalize.cpp
     ${_cyxwiz_engine_src}/core/rl/replay_buffer.cpp
     ${_cyxwiz_engine_src}/core/rl/rl_common.cpp

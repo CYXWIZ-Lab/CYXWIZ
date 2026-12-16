@@ -387,7 +387,11 @@ std::map<std::string, std::string> GraphSettings(const MLNode& env_node, const s
         // As rl_graph::EnvironmentSettings makes them, from the task the view has read already (this
         // runs every frame): the task goes in when the Engine sees nothing wrong with it
         const TaskView& view = TaskViewOf(editor->GetNodes(), editor->GetLinks(), env_node, true);
-        if (view.read && view.engine_problem.empty()) settings[task_setting] = view.written;
+        if (view.read && view.engine_problem.empty()) {
+            settings[task_setting] = view.written;
+            if (!view.split.engine_terms.empty())
+                settings[cyxwiz::rl::kEngineTermsSetting] = view.split.engine_terms;
+        }
     }
     return settings;
 }

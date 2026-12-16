@@ -1034,33 +1034,36 @@ void TrainingExecutor::Train(
     if (layer_snapshot_schedule_) snapshot_run_record_ = {};
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
-        std::optional<Batch> items;
         std::string off;
+        bool found = false;
         for (IBatcher* source : {active_val_ibatcher, active_train_ibatcher, active_test_ibatcher}) {
-            if (!source || items || !off.empty()) continue;
+            if (!source) continue;
             try {
-                items = GetSourceSampleRange(*source, schedule.source_index, schedule.source_count);
-            } catch (const std::exception& e) {
-                off = "item " + std::to_string(schedule.source_index) + " is not in the data (" + e.what() + ")";
-            }
-        }
-        if (off.empty() && !items) off = "this data's batchers cannot reach an item by number";
-        if (off.empty() && items->data.NumElements() == 0) off = "this data's batches carry sparse (CSR) features";
-        if (off.empty()) {
-            schedule.features = items->data;
-            schedule.labels = items->labels;
-            // The items' names and classes, saved with the run's epochs.
-            for (IBatcher* source : {active_val_ibatcher, active_train_ibatcher, active_test_ibatcher}) {
-                if (!source || !snapshot_run_record_.class_names.empty() || !snapshot_run_record_.item_names.empty())
-                    continue;
-                for (size_t i = 0; i < schedule.source_count; ++i)
-                    snapshot_run_record_.item_names.push_back(source->SourceSampleName(schedule.source_index + i));
-                if (std::all_of(snapshot_run_record_.item_names.begin(), snapshot_run_record_.item_names.end(),
-                                [](const std::string& n) { return n.empty(); }))
-                    snapshot_run_record_.item_names.clear();
+                size_t taken = 0;
+                auto items = GetSourceSampleRange(*source, schedule.source_index, schedule.source_count, &taken);
+                if (!items) continue;
+                if (items->data.NumElements() == 0) {
+                    off = "this data's batches carry sparse (CSR) features";
+                    break;
+                }
+                schedule.features = std::move(items->data);
+                schedule.labels = std::move(items->labels);
+                // Use only the rows returned, and the source that actually supplied them.
+                auto& names = snapshot_run_record_.item_names;
+                for (size_t i = 0; i < taken; ++i)
+                    names.push_back(source->SourceSampleName(schedule.source_index + i));
+                if (std::all_of(names.begin(), names.end(), [](const std::string& n) { return n.empty(); }))
+                    names.clear();
                 snapshot_run_record_.class_names = source->ClassNames();
+                found = true;
+            } catch (const std::exception& e) {
+                off = "could not read item range starting at " + std::to_string(schedule.source_index) +
+                      " (" + e.what() + ")";
             }
-        } else {
+            break;
+        }
+        if (!found) {
+            if (off.empty()) off = "this data's batchers cannot reach an item by number";
             spdlog::warn("TrainingExecutor: layer snapshots are off: {}", off);
             layer_snapshot_schedule_.reset();
         }
@@ -2572,11 +2575,11 @@ std::vector<TrainingExecutor::LayerSnapshot> TrainingExecutor::LayerSnapshots() 
 void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
     const auto& schedule = *layer_snapshot_schedule_;
     try {
-        const Tensor input = UsesSpatialSequentialInput(config_)
-                                 ? SpatialBatchFromRows(schedule.features, config_.input_shape)
-                                 : schedule.features;
+        std::optional<Tensor> spatial;
+        if (UsesSpatialSequentialInput(config_)) spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
+        const Tensor& input = spatial ? *spatial : schedule.features;
         LayerCaptureOptions options = schedule.options;
-        options.images_batch_first = !UsesSpatialSequentialInput(config_);  // TOFIX207
+        options.images_batch_first = !spatial;  // TOFIX207
         options.input_channels = config_.image_channels;
         auto capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,

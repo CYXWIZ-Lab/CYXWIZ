@@ -5,6 +5,7 @@
 // CSV, from a PPO run's updates or a script's reported values. Pure data in
 // and out (no ImGui, no ArrayFire); the panel only draws it.
 
+#include "rl/engine_terms.h"
 #include "rl_device_presentation.h"
 
 #include <cmath>
@@ -165,6 +166,8 @@ struct Header {
     Tone note_tone = Tone::Faint;
     std::string result;  // how it ended, in a sentence
     Tone result_tone = Tone::Plain;
+    rl::FailedTerm failed_term;  // the task's Python term whose code stopped the run; no name: none did
+    std::string code_words;   // Python's own words about it (the traceback)
     std::string policy_line;  // what to do with the trained policy
     std::string hint;         // no run: how to start one
     std::vector<Row> details;  // Run details: route, compute path, updates, reference, note

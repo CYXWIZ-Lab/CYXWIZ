@@ -25,7 +25,15 @@ def load_plugin(folder):
 
 
 def environments():
-    """The environments the loaded plugins offer: one dict each (key, id, sizes, action range, settings)."""
+    """The environments the loaded plugins offer: one dict each.
+
+    key, id, name, sizes, action range and settings; reward_terms (the parts
+    of its reward: name, note) and endings (the names of what ends an episode
+    before its step limit). The environment_info of an Env or VectorEnv has
+    the same, worked out with its settings, and quantities: what it can
+    measure (name, label, group, description, size, unit); here that list is
+    empty.
+    """
     return _native().environments()
 
 
@@ -33,6 +41,17 @@ def _settings(settings, extra):
     merged = dict(settings or {})
     merged.update(extra)
     return {str(key): str(value) for key, value in merged.items()}
+
+
+def _term_names(info):
+    """The reward terms' names, a repeated one numbered, so that the parts still add up to the reward."""
+    names = []
+    for term in info["reward_terms"]:
+        name, count = term["name"], 2
+        while name in names:
+            name, count = "%s (%d)" % (term["name"], count), count + 1
+        names.append(name)
+    return names
 
 
 def _spaces(info):
@@ -54,7 +73,11 @@ def _make_classes():
     from gymnasium.vector.utils import batch_space
 
     class Env(gym.Env):
-        """One copy of a plugin environment as a gymnasium.Env."""
+        """One copy of a plugin environment as a gymnasium.Env.
+
+        A step's info holds reward_terms ({name: its part of the reward}) for an
+        environment that names them, and ended_by (a name of its endings) when
+        one of them ended the episode."""
 
         metadata = {"render_modes": []}
 
@@ -64,6 +87,7 @@ def _make_classes():
             self.environment_info = self._batch.info
             self.observation_space, self.action_space = _spaces(self.environment_info)
             self._discrete = self.environment_info["discrete_actions"]
+            self._terms = _term_names(self.environment_info)
             self._next_obs = None  # the episode the plugin started when the last one ended
 
         def reset(self, *, seed=None, options=None):
@@ -78,18 +102,26 @@ def _make_classes():
 
         def step(self, action):
             actions = np.asarray(action, dtype=np.float32).reshape(1, -1)
-            obs, rewards, terminated, truncated, final_obs = self._batch.step(actions)
+            obs, rewards, terminated, truncated, final_obs, parts, by = self._batch.step(actions)
+            info = {}
+            if self._terms:
+                info["reward_terms"] = {name: float(part) for name, part in zip(self._terms, parts[0])}
+            if by[0] >= 0:
+                info["ended_by"] = self.environment_info["endings"][by[0]]
             ended = bool(terminated[0] or truncated[0])
             if ended:
                 self._next_obs = obs[0]
-            return (final_obs[0] if ended else obs[0]), float(rewards[0]), bool(terminated[0]), bool(truncated[0]), {}
+            return (final_obs[0] if ended else obs[0]), float(rewards[0]), bool(terminated[0]), bool(truncated[0]), info
 
         def close(self):
             self._batch.close()
 
     class VectorEnv(_GymVectorEnv):
         """`num_envs` copies of a plugin environment stepped together (same-step autoreset:
-        an ended copy's last observation is info["final_obs"], masked by info["_final_obs"])."""
+        an ended copy's last observation is info["final_obs"], masked by info["_final_obs"]).
+
+        info["reward_terms"] is {name: each copy's part of its reward}; info["ended_by"] holds for
+        each copy the name of the ending that ended it, masked by info["_ended_by"]."""
 
         metadata = {"render_modes": [], "autoreset_mode": AutoresetMode.SAME_STEP}
 
@@ -101,6 +133,8 @@ def _make_classes():
             self.single_observation_space, self.single_action_space = _spaces(self.environment_info)
             self.observation_space = batch_space(self.single_observation_space, self.num_envs)
             self.action_space = batch_space(self.single_action_space, self.num_envs)
+            self._terms = _term_names(self.environment_info)
+            self._endings = np.array(self.environment_info["endings"] + [""], dtype=object)  # -1: none
             self._np_random_seed = None
 
         def reset(self, *, seed=None, options=None):
@@ -113,9 +147,14 @@ def _make_classes():
 
         def step(self, actions):
             batch = np.asarray(actions, dtype=np.float32).reshape(self.num_envs, -1)
-            obs, rewards, terminated, truncated, final_obs = self._batch.step(batch)
+            obs, rewards, terminated, truncated, final_obs, parts, by = self._batch.step(batch)
             ended = terminated | truncated
             info = {"final_obs": final_obs, "_final_obs": ended} if ended.any() else {}
+            if self._terms:
+                info["reward_terms"] = {name: parts[:, at] for at, name in enumerate(self._terms)}
+                info["_reward_terms"] = np.ones(self.num_envs, dtype=bool)
+            if (by >= 0).any():
+                info["ended_by"], info["_ended_by"] = self._endings[by], by >= 0
             return obs, rewards, terminated, truncated, info
 
         def close_extras(self, **kwargs):

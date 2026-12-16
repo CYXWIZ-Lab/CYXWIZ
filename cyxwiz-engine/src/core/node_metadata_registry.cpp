@@ -5140,6 +5140,7 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         const char* brief;
         const char* help;
         const char* pin;
+        bool python = false;  // takes terms written in Python too
     };
     const TaskNode task_nodes[] = {
         {NodeType::TaskObservations, "Observations", ICON_FA_EYE, {"observations", "observe", "sensors", "task", "rl"},
@@ -5147,18 +5148,18 @@ void NodeMetadataRegistry::InitializeRLNodes() {
          "A list of observation terms (joint positions, a body's velocity, sensor readings ...). The policy's input is "
          "their values, one after the other, in the order of the list. Add and change terms in Properties; each row "
          "ends with how many numbers the term gives on the picked model.",
-         "The terms the policy observes: connect it to the Environment's Observations."},
+         "The terms the policy observes: connect it to the Environment's Observations.", true},
         {NodeType::TaskRewards, "Rewards", ICON_FA_TROPHY, {"rewards", "reward", "cost", "task", "rl"},
          "What a step's reward is the sum of",
          "A list of reward terms. A step's reward is the sum of the terms, each times its weight; a cost is a term "
          "with a negative weight. A weight is a typed number or one of the task's settings times a factor. The RL "
          "Training Dashboard shows how much of the return each term gave.",
-         "The reward terms: connect it to the Environment's Rewards."},
+         "The reward terms: connect it to the Environment's Rewards.", true},
         {NodeType::TaskEnds, "Ends", ICON_FA_STOP, {"ends", "termination", "done", "fall", "task", "rl"},
          "What ends an episode",
          "A list of ending terms (the body tilted too far, a joint out of range ...). The first one that is true ends "
          "the episode as failed; the episode limit ends it as cut. The RL Training Dashboard shows how episodes ended.",
-         "The ending terms: connect it to the Environment's Ends."},
+         "The ending terms: connect it to the Environment's Ends.", true},
         {NodeType::TaskStart, "Start", ICON_FA_ROTATE_LEFT, {"start", "reset", "initial", "noise", "task", "rl"},
          "How an episode starts",
          "A list of start terms, applied in order when an episode begins: a keyframe of the model, noise on the "
@@ -5174,7 +5175,9 @@ void NodeMetadataRegistry::InitializeRLNodes() {
         RegisterNode(WithPropertiesEditor({task.type, NodeCategory::RL, task.name, task.icon, task.keywords, 0, false,
             task.brief,
             std::string(task.help) + " The kinds of term and their settings come from the plugin behind the "
-            "Environment node this feeds; the node works with an environment that takes its task from the graph.",
+            "Environment node this feeds" +
+            (task.python ? ", and from the Python bundles in the project (More > Make a Python node writes one)" : "") +
+            "; the node works with an environment that takes its task from the graph.",
             "Observations, Rewards, Ends, Start, Actions -> Environment -> Dense -> Policy Head -> PPO",
             {},
             {{"Terms", PinType::Task, true, task.pin}},

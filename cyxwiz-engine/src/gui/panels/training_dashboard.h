@@ -97,6 +97,9 @@ public:
         std::function<void()> watch_now;
         std::function<WatchView()> watch_view;
         std::function<void()> show_view;
+        // A run stopped by a Python term's code: the term in the graph, and its code
+        std::function<void(const rl::FailedTerm& term)> show_term;
+        std::function<void(const rl::FailedTerm& term)> view_code;
     };
     void BeginRun(RunInfo info, RunControls controls);
     // The device the run trains on, once its preflight is done, and the note
@@ -182,6 +185,7 @@ private:
 
     int chart_tab_ = 0;  // Episodes, Policy diagnostics, Reward terms (an environment that names them)
     bool run_details_open_ = false;
+    bool code_words_open_ = false;
     bool open_clear_all_ = false;
     bool pending_export_ = false;
     std::string export_note_;

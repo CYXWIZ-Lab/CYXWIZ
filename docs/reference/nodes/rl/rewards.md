@@ -17,7 +17,7 @@ related:
 
 What a step's reward is the sum of.
 
-A list of reward terms. A step's reward is the sum of the terms, each times its weight; a cost is a term with a negative weight. A weight is a typed number or one of the task's settings times a factor. The RL Training Dashboard shows how much of the return each term gave. The kinds of term and their settings come from the plugin behind the Environment node this feeds; the node works with an environment that takes its task from the graph.
+A list of reward terms. A step's reward is the sum of the terms, each times its weight; a cost is a term with a negative weight. A weight is a typed number or one of the task's settings times a factor. The RL Training Dashboard shows how much of the return each term gave. The kinds of term and their settings come from the plugin behind the Environment node this feeds, and from the Python bundles in the project (More > Make a Python node writes one); the node works with an environment that takes its task from the graph.
 
 | | |
 | --- | --- |

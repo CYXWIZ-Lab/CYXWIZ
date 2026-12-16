@@ -343,6 +343,73 @@ bool CheckEnvironmentQuantities(const cyxwiz::plugin::PluginEnvironmentRegistry:
     return true;
 }
 
+// An environment that says it starts single copies again does (plugin API 1.7): in two batches of the
+// same seed the first copy's episode is ended every third step, or the next one it goes on in. Its row gets the
+// next episode's first observation, the other copy's row is left, and the two batches agree to the end.
+bool CheckEnvironmentRestarts(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
+    const auto& info = environment.info;
+    const auto fail = [&](const std::string& why) {
+        std::cout << "  FAIL environment " << info.id << " restarts: " << why << "\n";
+        return false;
+    };
+    constexpr int kCopies = 2;
+    constexpr float kUntouched = -12345.5f;
+    const size_t obs_size = static_cast<size_t>(info.observation_size), act_size = static_cast<size_t>(info.action_size);
+    std::vector<float> actions(kCopies * act_size, 0.0f);
+    if (!info.discrete_actions) {
+        for (size_t i = 0; i < actions.size(); ++i)
+            actions[i] = 0.5f * (info.action_low[i % act_size] + info.action_high[i % act_size]);
+    }
+    struct Side {
+        std::unique_ptr<cyxwiz::plugin::EnvironmentBatch> batch;
+        std::vector<float> obs, final_obs, rewards;
+        std::vector<uint8_t> terminated, truncated;
+        int last = 0;  // the step of the last restart
+    };
+    Side sides[2];
+    std::string error;
+    for (auto& side : sides) {
+        side.batch = cyxwiz::plugin::PluginEnvironmentRegistry::Instance().Create(environment.key, {}, kCopies, error);
+        if (!side.batch) return fail(error);
+        side.obs.resize(kCopies * obs_size);
+        side.final_obs.resize(kCopies * obs_size);
+        side.rewards.resize(kCopies);
+        side.terminated.resize(kCopies);
+        side.truncated.resize(kCopies);
+        if (!side.batch->Reset(7, side.obs.data(), error)) return fail("reset: " + error);
+    }
+    int restarts = 0;
+    for (int step = 1; step <= 20; ++step) {
+        const std::string at = "step " + std::to_string(step);
+        for (auto& side : sides) {
+            const cyxwiz::plugin::PluginEnvironmentStepBuffers out{side.obs.data(), side.rewards.data(), side.terminated.data(),
+                                                                   side.truncated.data(), side.final_obs.data()};
+            if (!side.batch->Step(actions.data(), out, error)) return fail(at + ": " + error);
+            if (step - side.last < 3 || side.terminated[0] || side.truncated[0]) continue;
+            side.last = step;
+            const uint8_t which[kCopies] = {1, 0};
+            std::vector<float> row(kCopies * obs_size, kUntouched);
+            if (!side.batch->RestartCopies(which, row.data(), error)) return fail(at + ": " + error);
+            for (size_t k = 0; k < obs_size; ++k) {
+                if (!std::isfinite(row[k]) || row[k] == kUntouched)
+                    return fail(at + ": the restarted copy's first observation is not a number, or was not written");
+                if (row[obs_size + k] != kUntouched) return fail(at + ": the row of a copy that goes on was written");
+            }
+            std::copy_n(row.begin(), obs_size, side.obs.begin());
+            restarts += &side == &sides[0] ? 1 : 0;
+        }
+        if (sides[0].obs != sides[1].obs || sides[0].rewards != sides[1].rewards || sides[0].terminated != sides[1].terminated)
+            return fail(at + ": two batches of the same seed gave different steps");
+    }
+    if (restarts == 0) {
+        std::cout << "  note environment " << info.id << " restarts: not checked, its episodes end in every step\n";
+        return true;
+    }
+    std::cout << "  ok   environment " << info.id << " restarts (one copy started again " << restarts
+              << (restarts == 1 ? " time" : " times") << ", 2 batches x 20 steps agree)\n";
+    return true;
+}
+
 // Two copies of the environment, reset and stepped 20 times with the middle
 // of each action's range (the first choice when discrete).
 bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environment& environment) {
@@ -404,10 +471,10 @@ bool CheckEnvironment(const cyxwiz::plugin::PluginEnvironmentRegistry::Environme
         std::cout << ", " << count(static_cast<int>(term_count), "reward term", "reward terms") << " and "
                   << count(ending_count, "ending", "endings") << " by name";
     std::cout << ")\n";
-    if (batch->Info().quantities.empty()) return true;
     auto described = environment;  // the listing has no quantities; the batch's description does
     described.info = batch->Info();
-    return CheckEnvironmentQuantities(described);
+    const bool measured = described.info.quantities.empty() || CheckEnvironmentQuantities(described);
+    return (!described.info.restarts_copies || CheckEnvironmentRestarts(described)) && measured;
 }
 
 bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {

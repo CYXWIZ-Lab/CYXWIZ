@@ -6,7 +6,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <string>
 
@@ -19,9 +21,57 @@ void Check(bool condition, const std::string& message) {
         std::exit(1);
     }
 }
+
+void CheckCellEdits() {
+    DataTable t;
+    t.SetHeaders({"value", "unit"});
+    t.AddRow({std::monostate{}, std::string("kg")});
+    Check(!t.SetCellFromString(1, 0, "1") && !t.SetCellFromString(0, 2, "1"), "invalid coordinates rejected");
+    for (const char* text : {"12kg", "2.5e3 units", "1e", "1e9999", "9223372036854775809"}) {
+        Check(t.SetCellFromString(0, 0, text) && t.GetCell(0, 0) == DataTable::CellValue{std::string(text)},
+              std::string("edit keeps the full text of ") + text);
+    }
+    Check(t.SetCellFromString(0, 1, "12kg"), "edit unit");
+    t.AddRow({std::monostate{}, std::string("m")});
+    Check(t.SetCellFromString(1, 0, "-42") && t.GetCell(1, 0) == DataTable::CellValue{int64_t{-42}}, "integer");
+    Check(t.SetCellFromString(1, 1, "2.5e3") && t.GetCell(1, 1) == DataTable::CellValue{2500.0}, "exponent");
+    t.AddRow({int64_t{3}, std::string("3 rows")});
+    Check(t.SetCellFromString(2, 0, "") && std::holds_alternative<std::monostate>(t.GetCell(2, 0)), "empty cell");
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto file = std::filesystem::temp_directory_path() / ("cyxwiz-table-edit-" + std::to_string(stamp));
+    for (bool csv : {true, false}) {
+        DataTable loaded;
+        const auto path = file.string() + (csv ? ".csv" : ".tsv");
+        const bool ok = csv ? t.SaveToCSV(path) && loaded.LoadFromCSV(path)
+                            : t.SaveToTXT(path) && loaded.LoadFromTXT(path);
+        std::filesystem::remove(path);
+        Check(ok && loaded.GetRowCount() == t.GetRowCount(), "reopen saved edits");
+        for (size_t r = 0; r < t.GetRowCount(); ++r)
+            Check(loaded.GetRow(r) == t.GetRow(r), "edited values and types survive save and reload");
+    }
+}
+
+void CheckJsonKeys() {
+    DataTable t;
+    t.SetHeaders({"", "column 1", "price", "price", "price (2)", "price", ""});
+    t.AddRow({int64_t{1}, int64_t{2}, int64_t{3}, int64_t{4}, int64_t{5}, int64_t{6}, int64_t{7}});
+    t.AddRow({int64_t{8}, int64_t{9}, int64_t{10}, std::monostate{}, int64_t{12}, int64_t{13}, int64_t{14}});
+    const auto rows = nlohmann::json::parse(TableText(t, {1, 0}, TableTextFormat::Json));
+    Check(rows.size() == 2 && rows[0].size() == 7 && rows[1].size() == 7, "all JSON columns survive");
+    Check(rows[1]["column 1 (2)"] == 1 && rows[1]["column 1"] == 2 && rows[1]["column 7"] == 7,
+          "blank names respect later literal column names");
+    Check(rows[1]["price"] == 3 && rows[1]["price (3)"] == 4 && rows[1]["price (2)"] == 5 &&
+              rows[1]["price (4)"] == 6 && rows[0]["price (3)"].is_null() && rows[0]["price (4)"] == 13,
+          "duplicate names skip reserved suffixes and keep the same keys across rows");
+    Check(TableText(t, {0}, TableTextFormat::Csv) == ",column 1,price,price,price (2),price,\n1,2,3,4,5,6,7\n",
+          "JSON keys leave source headers unchanged");
+}
 }  // namespace
 
 int main() {
+    CheckCellEdits();
+    CheckJsonKeys();
     DataTable t;
     t.SetName("notes");
     t.SetHeaders({"id", "price", "note"});

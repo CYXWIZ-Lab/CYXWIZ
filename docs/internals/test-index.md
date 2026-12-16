@@ -32,10 +32,10 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 461 | 321 |
+| Engine tests | 463 | 323 |
 | Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
-| Python: pycyxwiz (the Python library) | 9 modules | see below |
+| Python: pycyxwiz (the Python library) | 10 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
 
@@ -106,6 +106,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
 | `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
+| `test_rl_engine_terms` | A task's Python terms without Python. | yes |
 | `test_rl_episode_terms` | The episode term log: each reward term summed per copy over an episode, the last episodes kept, endings counted. | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
@@ -180,6 +181,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_requirements` | Checks `core/python_detector.h` *(no description in the source yet)* | no |
 | `test_python_scan_cache` | Python scan cache: a start uses the last scan when nothing changed, and scans again when an interpreter changed, went away, none is usable, the saved path is not in it, or the Engine needs another ... | yes |
 | `test_python_setup_presentation` | Python setup view: chip and dialog wording for scanning, ready, choose and missing states. | yes |
+| `test_python_task_terms` | A task's Python terms in a run: the fixture bundle example-terms.cyxnode is listed by the Python node provider and its code runs only once approved. | yes |
 | `test_python_tokenizer` | Python tokenizer for the Script Editor colouring: both quote kinds, triple quotes, prefixes, escapes, numbers, decorators. | yes |
 | `test_runtime_console_commands` | Checks `core/runtime_console_commands.h` *(no description in the source yet)* | no |
 | `test_script_keys` | Script Editor run/debug keys: each key does one thing; the debugger's keys apply only during a debug session. | yes |
@@ -470,7 +472,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_tabular_loader_apply_context` | Checks `gui/loaders/tabular_loader.h` *(no description in the source yet)* | no |
 | `test_tabular_publication` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
-| `test_time_series_analysis_operators` | Checks `core/node_executors/time_series_analysis_operators.h` *(no description in the source yet)* | no |
+| `test_time_series_analysis_operators` | Checks `core/formats/timeseries_dataset.h` *(no description in the source yet)* | no |
 | `test_time_series_recurrent_rows` | A recurrent layer first on time-series window rows. | yes |
 
 ### Graphs, nodes and pipelines
@@ -709,6 +711,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |
 | `test_python_optimize` | Pycyxwiz.optimize and pycyxwiz.calculus against the Python truth. |
 | `test_python_system` | Pycyxwiz.system: the Engine's memory figures. |
+| `test_python_terms` | Reward terms of a reinforcement-learning task (pycyxwiz.nodes.reward_term). |
 | `test_python_text` | Pycyxwiz.text against the Python truth. |
 | `test_python_utilities` | Pycyxwiz.utilities against Python's own libraries. |
 

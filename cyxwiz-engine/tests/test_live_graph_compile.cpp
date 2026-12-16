@@ -6,6 +6,7 @@
 // the count cannot be made).
 #include "../src/core/extension_node_registry.h"
 #include "../src/core/live_graph_compile.h"
+#include "../src/core/rl/engine_terms.h"
 
 #include <cyxwiz/sequential.h>
 
@@ -141,6 +142,15 @@ int main() {
         live.Update(nodes, links, true, now);
         Finish(live, nodes, links, true, now);
     }
+    // So does a task term of a Python bundle (read again, or its code approved)
+    const auto before_terms = live.ResultSerial();
+    cyxwiz::rl::EngineTermRegistry::Instance().Set({}, {});
+    for (int i = 0; i < 3; ++i) {
+        now += live.debounce + std::chrono::milliseconds(1);
+        live.Update(nodes, links, true, now);
+        Finish(live, nodes, links, true, now);
+    }
+    Check(live.ResultSerial() == before_terms + 1, "the task terms read again compile the graph again, once");
     const auto settled = live.ResultSerial();
 
     // Invalidate (Python started): compiled again without an edit.

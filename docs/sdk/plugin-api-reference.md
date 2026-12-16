@@ -660,8 +660,9 @@ body's place, a room's temperature. The Engine can then select some of them
 once and read them for every copy after each reset and step. It is optional:
 an environment that lists nothing is used as before.
 
-In this version the Engine's training does not read quantities;
-`cyxwiz-plugin-check` and the Engine's own Cart Pole exercise them.
+The Engine reads the quantities a task's Python terms measure
+([Write a reward term in Python](guides/reward-terms.md)); a task without such
+terms reads none. `cyxwiz-plugin-check` reads them all.
 
 | Field or function | What you write |
 | --- | --- |
@@ -701,6 +702,26 @@ bool ReadQuantities(float* values, float* final_values) override {
     return true;
 }
 ```
+
+#### Starting single copies again (API 1.7)
+
+A task can have endings written in Python
+([Write an ending term in Python](guides/ending-terms.md)). The Engine asks
+them after your step, so you did not see those episodes end. When your batch
+can start one copy again, say so, and such a task works with your environment.
+
+| Field or function | What you write |
+| --- | --- |
+| `PluginEnvironmentInfo::restarts_copies` | `true` when your batch implements `RestartCopies`. Default `false`: the Engine then refuses a task with an ending in Python |
+| `bool RestartCopies(const uint8_t* which, float* observations)` | Ends the episode of each copy whose `which` entry is not 0 and starts its next one, as `Step` does for a copy that reached a terminal state. `which` is `[count]`, `observations` is `[count x observation_size]`: write the marked copies' first observations and leave the other rows. `ReadQuantities` then gives those copies' new start, and in `final_values` the values they ended on. Called at most once after a `Step`, only for copies whose episode went on in it. Return false, with the reason in `LastError`, when you cannot |
+
+Draw the new episode's random numbers from the copy's own generator, as in
+`Step`, so that one seed still gives one run. Your rewards of that step are
+those of a copy that goes on: you wrote them before the ending was asked. A copy
+you cut at the step limit in the same step is not in `which`, since it started
+again already. `cyxwiz-plugin-check` restarts one copy of each environment that
+says it can, in two batches of the same seed; an environment that takes its task
+from the graph is not stepped there.
 
 ### `ITaskProvider` (tasks built in the graph, API 1.7)
 
@@ -772,6 +793,12 @@ it and your plugin reads it:
 - `"about"` is your plugin's own: text under keys you choose, which
   `ReadTaskFile` gives with a task. The Engine keeps it with the graph, hands
   it back unchanged, and leaves the key out when there is none.
+- `"engine_terms"`, when it is there, counts the terms the Engine runs itself
+  from the user's Python bundles, by group:
+  `{"rewards": 2, "observations": 1, "ends": 1}`. They are not in the lists.
+  Accept a task without a reward of yours when it counts rewards, and without
+  an ending of yours always; the Engine adds its terms' numbers and ends their
+  copies after each step.
 - A task still being put together reaches `CheckTask` too: a group can be
   empty, and the model can be missing. Say what the task lacks; do not throw.
 

@@ -111,7 +111,8 @@ int main() {
     fs::remove_all(work);
     fs::create_directories(work / "nodes" / "not-a-bundle");
     const auto found = cyxwiz::FindPythonBundles({FixtureBundle().parent_path(), work / "nodes", work / "missing"});
-    Check(found.size() == 1 && found[0] == FixtureBundle(), "FindPythonBundles lists *.cyxnode folders only");
+    Check(found.size() == 2 && found[0] == FixtureBundle() && found[1].filename() == "example-terms.cyxnode",
+          "FindPythonBundles lists *.cyxnode folders only");
     {
         // The roots keep their order (project, then user, then plugins): a
         // root whose path sorts later still comes first when given first.
@@ -124,6 +125,51 @@ int main() {
               "FindPythonBundles keeps the roots' order and sorts within a root");
     }
     Check(cyxwiz::UserPythonNodesFolder().filename() == "nodes", "the user nodes folder is .../cyxwiz/nodes");
+
+    // --- a bundle of task terms (TOFIX258) ---------------------------------------------
+    {
+        const fs::path terms = FixtureBundle().parent_path() / "example-terms.cyxnode";
+        cyxwiz::PythonBundle read;
+        Check(cyxwiz::ReadPythonBundle(terms, read, error), "a bundle of terms reads: " + error);
+        Check(read.nodes.empty() && read.terms.size() == 9 && read.id == "com.example.terms", "nine terms and no node");
+        const auto& upright = read.terms[0];
+        Check(upright.entry_class == "Upright" && upright.role == "reward" &&
+                  upright.descriptor.content_hash == read.content_hash &&
+                  upright.descriptor.verification.status == cyxwiz::ExtensionVerification::Status::Passed,
+              "Upright: its class, its role, its check");
+        const auto& settings = upright.descriptor.metadata.parameters;
+        Check(settings.size() == 2 && settings[0].type == "quantity" && upright.quantity_sizes.size() == 1 &&
+                  upright.quantity_sizes.at("angle") == 1 && settings[1].type == "float",
+              "Upright: a quantity of one number and a number");
+        Check(read.terms[1].descriptor.metadata.name == "Calm cart", "a term's own name to show");
+        Check(upright.size == 1 && read.terms[6].role == "observation" && read.terms[6].size == 2,
+              "an observation term says how many numbers it gives per copy");
+        Check(read.terms[7].role == "ending" && read.terms[7].size == 1 && read.terms[7].descriptor.metadata.parameters.size() == 2,
+              "an ending term gives one");
+
+        const auto broken = [&](const std::string& name, const std::function<void(json&)>& change) {
+            const fs::path folder = fs::temp_directory_path() / "cyxwiz_test_python_node_bundle" / (name + ".cyxnode");
+            fs::create_directories(folder);
+            fs::copy_file(terms / "node.py", folder / "node.py", fs::copy_options::overwrite_existing);
+            json manifest = json::parse(ReadText(terms / "node.json"));
+            change(manifest["nodes"][0]);
+            WriteText(folder / "node.json", manifest.dump(2));
+            return folder;
+        };
+        ExpectRefused(broken("term-pins", [](json& t) { t["inputs"] = json::array({{{"name", "Input"}, {"type", "Tensor"}}}); }),
+                      "term Upright: a task term has no pins");
+        ExpectRefused(broken("term-role", [](json& t) { t["role"] = "curriculum"; }),
+                      "term Upright: this CyxWiz knows no term with the role 'curriculum'");
+        ExpectRefused(broken("term-unnamed", [](json& t) { t["parameters"][0].erase("name"); }), "a setting has no name");
+        ExpectRefused(broken("term-size", [](json& t) { t["parameters"][0]["size"] = -1; }), "has a size below 0");
+        ExpectRefused(broken("term-weight", [](json& t) { t["parameters"][1]["name"] = "weight"; }),
+                      "'weight' is every reward's own setting");
+        for (const json& size : {json(), json(0), json("3"), json(1.5), json(5000000)})
+            ExpectRefused(broken("observation-size", [&size](json& t) { t["role"] = "observation"; t["size"] = size; }),
+                          "size must be a whole number from 1 to 1048576");
+        ExpectRefused(Variant(work, "node-quantity", [](json& m) { m["nodes"][1]["parameters"][0]["type"] = "quantity"; }),
+                      "setting 'initial_a' has the unknown type 'quantity'");
+    }
 
     // --- refusals ----------------------------------------------------------------------
     ExpectRefused(work / "nodes" / "not-a-bundle", "node.json is missing");
@@ -154,7 +200,7 @@ int main() {
     ExpectRefused(Variant(work, "entry", [](json& m) { m["nodes"][1]["entry"] = "other.py:Snake"; }),
                   "entry must be node.py:<Class>");
     ExpectRefused(Variant(work, "tier", [](json& m) { m["nodes"][1]["tier"] = "autograd"; }),
-                  "tier must be activation, module or loss");
+                  "tier must be activation, module, loss or term");
     ExpectRefused(Variant(work, "shape", [](json& m) { m["nodes"][1]["shape_rule"] = "guess"; }),
                   "shape_rule must be");
     ExpectRefused(Variant(work, "param-type", [](json& m) { m["nodes"][1]["parameters"][0]["type"] = "tensor"; }),

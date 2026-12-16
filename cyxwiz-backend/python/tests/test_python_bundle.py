@@ -175,10 +175,12 @@ try:
     check(authoring_modules() == previous_modules, "bundle failure releases its temporary module")
 
     runtime_name = "cyxwiz_test_bundle_runtime"
-    runtime_module = nodes._engine_load(made, runtime_name)
+    with open(os.path.join(made, "node.json"), encoding="utf-8") as handle:
+        approved = json.load(handle)["content_hash"]
+    runtime_module = nodes._engine_load(made, runtime_name, approved)
     try:
         nodes._engine_inspect(script)
-        check(nodes._engine_load(made, runtime_name) is runtime_module
+        check(nodes._engine_load(made, runtime_name, approved) is runtime_module
               and sys.modules[runtime_name] is runtime_module,
               "authoring cleanup preserves cached runtime modules")
     finally:

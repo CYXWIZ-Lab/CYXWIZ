@@ -381,6 +381,191 @@ void CheckEnvironmentSection() {
     Check(rl_task::SetSettingValue(walk.settings[0], -0.5) && walk.settings[0].value == -0.5, "a setting without bounds takes any number");
 }
 
+// A Python bundle's term among the plugin's: the list of kinds, its fields, its row and its code's line
+void CheckEngineTerms() {
+    constexpr const char* kHeight = "py:project.hopper.terms/TargetHeight";
+    rl::EngineTermKind height;
+    height.id = kHeight;
+    height.label = "Target height";
+    height.description = "1 at the target height, less the further the body is from it";
+    height.provider = "project.hopper.terms";
+    height.version = "1.0.0";
+    height.approved = true;
+    rl::EngineTermParameter body{"body", rl::EngineTermParameter::Kind::Quantity, "", "Position of the body"};
+    body.size = 3;
+    rl::EngineTermParameter target{"target_height", rl::EngineTermParameter::Kind::Number, "1.25", "Target height (m)"};
+    rl::EngineTermParameter mode{"mode", rl::EngineTermParameter::Kind::Choice, "near", ""};
+    mode.choices = {"near", "above"};
+    height.parameters = {body, target, mode};
+
+    PluginTaskDescription description = Described();
+    const size_t plugins = description.kinds.size();
+    rl_task::AddEngineKinds(description, {height});
+    Check(description.kinds.size() == plugins + 1 && rl_task::KindsOf(description, 1).back()->kind == kHeight,
+          "the bundle's kind comes after the plugin's");
+    const PluginTaskTermKind* kind = rl_task::FindKind(description, 1, kHeight);
+    if (!kind) {
+        Check(false, "the bundle's kind is found");
+        return;
+    }
+    Check(kind->description == "1 at the target height, less the further the body is from it. From the Python "
+                               "bundle project.hopper.terms 1.0.0.",
+          "its description says which bundle it is from: " + kind->description);
+    Check(kind->parameters.size() == 4 && kind->parameters[0].required && kind->parameters[0].count == 3 &&
+              kind->parameters[1].label == "Target height" && kind->parameters[2].options.size() == 2 &&
+              kind->parameters[3].key == "weight" && kind->parameters[3].default_value == "1",
+          "its settings are fields, the weight last");
+
+    // Forward, the Python term, alive
+    rl::TaskDocument whole;
+    whole.settings = {{"pull", "Pull", 0.25}};
+    whole.groups[1] = {{"travel_speed", "forward", {}}, rl_task::NewTerm(*kind, {}), {"alive", "alive", {}}};
+    Check(whole.groups[1][1].name == "target_height", "a new term is named after its class: " + whole.groups[1][1].name);
+    whole.groups[1][1].Set("weight", TaskValue::Setting("pull", 2.0));
+    whole.groups[1][1].Set("body", TaskValue::Text("body/torso.position"));
+    const rl::SplitTask split = rl::SplitTaskDocument(whole);
+    Check(split.plugin.groups[1].size() == 2 && split.plugin.engine_terms[1] == 1 &&
+              rl::WriteTaskDocument(split.plugin).find("\"engine_terms\":{\"rewards\":1}") != std::string::npos,
+          "the plugin's part says how many terms the Engine adds: " + rl::WriteTaskDocument(split.plugin));
+    PluginTaskCheck of_plugin;
+    of_plugin.fits = true;
+    of_plugin.message = "The task fits its model.";
+    of_plugin.terms.resize(rl::kTaskGroupCount);
+    of_plugin.terms[1] = {{"Travel speed", "", "0 to 2"}, {"Alive", "", "1"}};
+    of_plugin.terms[1][1].value = "1";
+    of_plugin.group_notes = {"", "2 terms", "", "", ""};
+    const std::vector<plugin::PluginEnvironmentQuantity> quantities = {
+        {"robot.positions", "Positions", "Robot", "", 6, "m"},
+        {"body/torso.position", "Torso position", "Bodies", "Where it is", 3, "m"},
+        {"joint/rootz.position", "", "Joints", "", 1, "m"},
+        {"body/foot.position", "Foot position", "Bodies", "", 3, "m"}};
+    PluginTaskCheck check = rl_task::WholeTaskCheck(whole, split, of_plugin, {height}, &quantities);
+    Check(check.message == "The task fits its model. With 1 Python term.", "the whole task's line: " + check.message);
+    Check(check.terms[1].size() == 3 && check.terms[1][0].note == "Travel speed" && check.terms[1][2].note == "Alive" &&
+              check.terms[1][1].note == "Target height \xC2\xB7 Python" && check.terms[1][1].value == "\xC3\x97 0.5",
+          "each summary is at its term's place, the Python term's with its weight");
+    const auto node = rl_task::BuildNodeBody(1, whole.groups[1], &description, &check);
+    Check(node.line == "3 terms" && node.rows.size() == 3 && node.rows[1].name == "target_height",
+          "the node counts all its terms: " + node.line);
+    auto editor = rl_task::BuildTermEditor(description, &check, whole, 1, 1);
+    Check(editor.found && editor.kind_known && editor.fields.size() == 4 && editor.fields[0].quantity &&
+              editor.fields[0].parts.size() == 4 &&
+              editor.fields[0].parts_note == "From the environment's quantities: 3 numbers." &&
+              editor.detail == "A step gives 0.5 \xC3\x97 what Target height gives for the copy",
+          "its quantity is picked from the environment's: " + editor.detail);
+    Check(rl_task::BuildTermEditor(description, nullptr, whole, 1, 1).fields[0].parts_note.find("plugin's own terms") !=
+              std::string::npos,
+          "before the environment is known, the field says what is missing");
+
+    rl_task::FieldRow said;
+    said.description = "Position of the body";
+    Check(rl_task::FieldNote(said) == "Position of the body", "one sentence stays as it is written");
+    said.now = "1 m now.";
+    said.parts_note = "From the model's bodies.";
+    Check(rl_task::FieldNote(said) == "1 m now. Position of the body. From the model's bodies.",
+          "the sentences under a field are told apart: " + rl_task::FieldNote(said));
+
+    Check(editor.leftover.empty(), "a term of its kind's own settings has nothing left over");
+    // A newer bundle took a setting away: the term still has it, to be removed
+    whole.groups[1][1].Set("reach", TaskValue::Number(2.0));
+    editor = rl_task::BuildTermEditor(description, &check, whole, 1, 1);
+    Check(editor.leftover == std::vector<std::string>{"reach"}, "a setting the kind no longer has is shown to be removed");
+    Check(rl_task::SetValue(whole.groups[1][1], "reach", TaskValue{}) && !whole.groups[1][1].Find("reach"),
+          "and can be removed");
+
+    // An observation: no weight, and its row says how many numbers it adds
+    rl::EngineTermKind way = height;
+    way.id = "py:project.hopper.terms/WayToTarget";
+    way.label = "Way to target";
+    way.group = 0;
+    way.size = 3;
+    way.parameters = {body};
+    rl_task::AddEngineKinds(description, {way});
+    const PluginTaskTermKind* seen = rl_task::FindKind(description, 0, way.id);
+    Check(seen && seen->parameters.size() == 1 && seen->parameters[0].key == "body", "an observation's kind has no weight");
+    if (seen) {
+        rl::TaskDocument observes = whole;
+        observes.groups[0] = {{"joints", "joints", {}}, rl_task::NewTerm(*seen, {})};
+        const PluginTaskCheck both =
+            rl_task::WholeTaskCheck(observes, rl::SplitTaskDocument(observes), of_plugin, {height, way}, nullptr);
+        Check(both.terms[0].size() == 2 && both.terms[0][1].note == "Way to target \xC2\xB7 Python" &&
+                  both.terms[0][1].value == "3" && both.message == "The task fits its model. With 2 Python terms.",
+              "its row says how many numbers the policy sees more: " + both.message);
+        Check(rl_task::BuildNodeBody(0, observes.groups[0], &description, &both).line == "2 terms",
+              "no count of the values before the plugin's own are known");
+        PluginTaskCheck counted = of_plugin;
+        counted.terms[0] = {{"all but rootx", "5", ""}};
+        counted.group_notes[0] = "5 values";
+        const PluginTaskCheck all =
+            rl_task::WholeTaskCheck(observes, rl::SplitTaskDocument(observes), counted, {height, way}, nullptr);
+        const std::string line = rl_task::BuildNodeBody(0, observes.groups[0], &description, &all).line;
+        Check(line == "8 values", "the node counts the values of every term, the Python one's too: " + line);
+    }
+
+    // An ending: no weight, no number beside it, and its row says what it does
+    rl::EngineTermKind low = height;
+    low.id = "py:project.hopper.terms/TooLow";
+    low.label = "Too low";
+    low.group = 2;
+    low.parameters = {body, target};
+    rl_task::AddEngineKinds(description, {low});
+    const PluginTaskTermKind* ends = rl_task::FindKind(description, 2, low.id);
+    Check(ends && ends->parameters.size() == 2 && ends->parameters[1].key == "target_height", "an ending's kind has no weight");
+    if (ends) {
+        rl::TaskDocument ending = whole;
+        ending.groups[2] = {rl_task::NewTerm(*ends, {})};
+        const rl::SplitTask parts = rl::SplitTaskDocument(ending);
+        Check(parts.plugin.engine_terms[2] == 1 && parts.plugin.groups[2].empty(), "the plugin is told of one ending it does not run");
+        const PluginTaskCheck all = rl_task::WholeTaskCheck(ending, parts, of_plugin, {height, low}, nullptr);
+        Check(all.terms[2].size() == 1 && all.terms[2][0].note == "Too low \xC2\xB7 Python" && all.terms[2][0].value.empty() &&
+                  all.terms[2][0].detail == "Ends the episode of a copy for which Too low gives 1",
+              "its row says when it ends an episode: " + all.terms[2][0].detail);
+        Check(rl_task::BuildNodeBody(2, ending.groups[2], &description, &all).line == "1 term", "the Ends node counts it");
+    }
+
+    // The plugin's fault is at the term's place in the whole task
+    of_plugin.fits = false;
+    of_plugin.group = 1;
+    of_plugin.term = 1;
+    check = rl_task::WholeTaskCheck(whole, split, of_plugin, {height}, nullptr);
+    Check(check.term == 2 && check.message == "The task fits its model.", "the plugin's second term is the task's third");
+
+    // Renamed after the new kind like a plugin's
+    rl::TaskTerm& changed = whole.groups[1][1];
+    rl_task::SetKind(changed, *rl_task::FindKind(description, 1, "upright"), whole.groups[1]);
+    Check(changed.name == "upright" && changed.Find("body") && changed.Find("weight"),
+          "a term keeps what fits when its kind changes: " + changed.name);
+
+    // The picker
+    const auto choices = rl_task::QuantityChoices(quantities, 3, "");
+    Check(choices.size() == 4 && choices[0].group == "Robot" && !choices[0].fits && choices[1].name == "body/torso.position" &&
+              choices[1].fits && choices[2].name == "body/foot.position" && choices[2].group == "Bodies" &&
+              choices[1].facts == "3 \xC2\xB7 m" && choices[1].hover == "Torso position\nWhere it is",
+          "quantities by group, the ones of another size marked");
+    Check(rl_task::QuantityChoices(quantities, 0, " TORSO ").size() == 1 && rl_task::QuantityChoices(quantities, 0, "bod").size() == 2 &&
+              rl_task::QuantityChoices(quantities, 0, "")[0].fits,
+          "a search whatever the case; a term that takes any size takes them all");
+
+    // Its code
+    auto code = rl_task::BuildTermCode(kHeight, {height});
+    Check(code.shown && code.ok && code.can_view && !code.can_approve && code.line == "Its code is approved on this PC.",
+          "approved code: " + code.line);
+    height.approved = false;
+    code = rl_task::BuildTermCode(kHeight, {height});
+    Check(!code.ok && code.can_approve && code.line.find("is not approved yet. It runs only after you approve it.") != std::string::npos,
+          "code not approved: " + code.line);
+    height.changed = true;
+    Check(rl_task::BuildTermCode(kHeight, {height}).line.find("changed since you approved it") != std::string::npos, "changed code");
+    code = rl_task::BuildTermCode(kHeight, {});
+    Check(code.shown && !code.can_view && !code.can_approve &&
+              code.line.find("The Python bundle project.hopper.terms is not on this PC") == 0,
+          "a bundle that is not here: " + code.line);
+    Check(!rl_task::BuildTermCode("upright", {height}).shown, "a plugin's term has no such line");
+    Check(rl_task::LeftOutOfTaskFile(0).empty() && rl_task::LeftOutOfTaskFile(1).find("Its Python term is not") == 0 &&
+              rl_task::LeftOutOfTaskFile(2).find("Its 2 Python terms are not") == 0,
+          "what a task file leaves out");
+}
+
 }  // namespace
 
 int main() {
@@ -389,6 +574,7 @@ int main() {
     CheckTermEditor();
     CheckEdits();
     CheckEnvironmentSection();
+    CheckEngineTerms();
     if (failures == 0) std::printf("test_rl_task_presentation: all checks passed\n");
     return failures == 0 ? 0 : 1;
 }

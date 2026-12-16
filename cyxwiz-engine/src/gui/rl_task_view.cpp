@@ -1,6 +1,8 @@
 #include "rl_task_view.h"
 
 #include "../core/rl/task_document.h"
+#include "../core/rl_graph_presentation.h"
+#include "../core/rl_task_presentation.h"
 #include "../plugin/registries/plugin_environment_registry.h"
 #include "../plugin/registries/plugin_task_registry.h"
 
@@ -63,15 +65,50 @@ void Describe(TaskView& view) {
     view.described = !view.plugin_id.empty() &&
                      cyxwiz::plugin::PluginTaskRegistry::Instance().Find(view.plugin_id, view.description);
     if (!view.described) view.description = {};
+    else cyxwiz::rl_task::AddEngineKinds(view.description, cyxwiz::rl::EngineTermRegistry::Instance().Kinds());
 }
 
-void AskPlugin(TaskView& view) {
+void TakeProblem(TaskView& view, const MLNode& environment, const cyxwiz::rl::TaskProblem& found) {
+    view.engine_problem = found.message;
+    view.engine_group = found.message.empty() ? -1 : found.group;
+    view.engine_term = found.message.empty() ? -1 : found.term;
+    view.engine_node =
+        found.message.empty() ? -1 : cyxwiz::rl_graph::GraphTaskNode(view.task, environment, found.group);
+}
+
+// The plugin's check of its part, then what the Engine's own terms need of the environment
+void Check(TaskView& view, const MLNode& environment) {
     view.checked = false;
     view.check = {};
     view.plugin_error.clear();
-    if (!view.described || !view.read) return;
-    view.checked = cyxwiz::plugin::PluginTaskRegistry::Instance().Check(view.plugin_id, view.written, view.check,
-                                                                        view.plugin_error);
+    view.quantities_known = false;
+    view.quantities.clear();
+    if (view.described && view.read)
+        view.checked = cyxwiz::plugin::PluginTaskRegistry::Instance().Check(view.plugin_id, view.written, view.check,
+                                                                            view.plugin_error);
+    if (view.split.engine_term_count == 0) return;
+    cyxwiz::plugin::PluginEnvironmentRegistry::Environment made;
+    std::string not_described;
+    if (view.checked && view.check.fits) {
+        auto settings = cyxwiz::rl_graph::StoredSettings(environment.parameters);
+        const auto& environments = cyxwiz::plugin::PluginEnvironmentRegistry::Instance();
+        cyxwiz::plugin::PluginEnvironmentRegistry::Environment picked;
+        if (environments.Find(Param(environment, "environment"), picked)) {
+            settings[picked.info.task_setting] = view.written;
+            view.quantities_known = environments.Describe(picked.key, settings, made, not_described);
+        }
+        if (view.quantities_known) view.quantities = made.info.quantities;
+    }
+    if (view.checked)
+        view.check = cyxwiz::rl_task::WholeTaskCheck(view.task.document, view.split, std::move(view.check),
+                                                     cyxwiz::rl::EngineTermRegistry::Instance().Kinds(),
+                                                     view.quantities_known ? &view.quantities : nullptr);
+    // What the document alone shows comes first, then the Engine's terms
+    cyxwiz::rl::TaskProblem found = cyxwiz::rl::FindTaskProblem(view.task.document);
+    if (found.message.empty())
+        found = cyxwiz::rl::FindEngineTermProblem(view.task.document, view.quantities_known ? &made.info : nullptr);
+    if (found.message.empty() && !view.quantities_known) found.message = not_described;
+    TakeProblem(view, environment, found);
 }
 
 // The view of an Environment node's task
@@ -94,18 +131,13 @@ void Build(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
         view.engine_node = problem.node_id;
         return;
     }
-    view.written = cyxwiz::rl::WriteTaskDocument(view.task.document);
-    const cyxwiz::rl::TaskProblem found = cyxwiz::rl::FindTaskProblem(view.task.document);
-    if (!found.message.empty()) {
-        view.engine_problem = found.message;
-        view.engine_group = found.group;
-        view.engine_term = found.term;
-        view.engine_node = cyxwiz::rl_graph::GraphTaskNode(view.task, environment, found.group);
-    }
+    view.split = cyxwiz::rl::SplitTaskDocument(view.task.document);
+    view.written = cyxwiz::rl::WriteTaskDocument(view.split.plugin);
+    TakeProblem(view, environment, cyxwiz::rl::FindTaskProblem(view.task.document));
     // The plugin is asked whatever the Engine saw: its check also gives the
     // names the terms pick from. Only the environment that takes the task has
     // a model for it.
-    if (view.takes_task) AskPlugin(view);
+    if (view.takes_task) Check(view, environment);
 }
 
 // The view of a task node that feeds no Environment: its own terms, and the
@@ -152,7 +184,13 @@ const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<N
     Add(signature, std::to_string(tasks.Changes()));  // a plugin loaded, unloaded or loaded again
     // And one that offers environments but no tasks: which environment is known follows it
     Add(signature, std::to_string(cyxwiz::plugin::PluginEnvironmentRegistry::Instance().GetCount()));
+    // The Python bundles were read again, or the code of one approved
+    Add(signature, std::to_string(cyxwiz::rl::EngineTermRegistry::Instance().Changes()));
     if (environment) {
+        for (const auto& [name, value] : cyxwiz::rl_graph::StoredSettings(environment->parameters)) {
+            Add(signature, name);
+            Add(signature, value);
+        }
         Add(signature, Param(*environment, "environment"));
         Add(signature, Param(*environment, cyxwiz::rl_graph::kTaskModelParam));
         Add(signature, Param(*environment, cyxwiz::rl_graph::kTaskFieldsParam));
@@ -182,7 +220,7 @@ const TaskView& TaskViewOf(const std::vector<MLNode>& nodes, const std::vector<N
         same.used_at = now;
         const bool fits = same.view.checked && same.view.check.fits;
         if (watched && environment && same.view.takes_task && !fits && now - same.checked_at >= kRecheckEvery) {
-            AskPlugin(same.view);
+            Check(same.view, *environment);
             same.checked_at = now;
         }
         return same.view;

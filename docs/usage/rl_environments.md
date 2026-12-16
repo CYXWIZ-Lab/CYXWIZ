@@ -83,6 +83,15 @@ envs = rl.VectorEnv("HalfCheetah-v5", 16, ctrl_cost_weight=0.05)  # a gymnasium 
 - `rl.VectorEnv` resets an ended copy in the same step (Gymnasium's
   same-step autoreset): its last observation is in `info["final_obs"]`,
   marked in `info["_final_obs"]`.
+- A step says where the reward came from: `info["reward_terms"]` has each
+  named part of it (a number for `Env`, one per copy for `VectorEnv`). When an
+  ending of the task ended the episode, `info["ended_by"]` is its name; for
+  `VectorEnv` a name for each copy, marked in `info["_ended_by"]`.
+- `env.environment_info` describes the environment with its settings:
+  `"reward_terms"`, `"endings"` and `"quantities"` (what it can measure, with
+  each size and unit) beside the sizes and the settings.
+- Terms written in Python for a task are the Engine's: this module runs the
+  plugin's own.
 - A plugin permission the Engine would ask you about is refused in this
   process, which cannot ask.
 

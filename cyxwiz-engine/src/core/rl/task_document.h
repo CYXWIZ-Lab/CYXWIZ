@@ -75,6 +75,9 @@ struct TaskDocument {
     TaskValues fields{};  // numbers of the task itself (Number or Setting)
     std::vector<TaskSetting> settings{};
     std::array<std::vector<TaskTerm>, kTaskGroupCount> groups{};
+    // How many more terms of each group the Engine runs itself (rl/engine_terms.h), for the plugin to
+    // know of: in the plugin's part of a split task only. Written, not read back.
+    std::array<int, kTaskGroupCount> engine_terms{};
 };
 
 // One task node's terms, as its parameter keeps them (a JSON list). Empty
@@ -95,6 +98,10 @@ bool ReadTaskWords(const std::string& text, TaskWords& words, std::string& error
 // The whole document, as the plugin reads it
 std::string WriteTaskDocument(const TaskDocument& document);
 bool ReadTaskDocument(const std::string& text, TaskDocument& document, std::string& error);
+
+// A number as the user would type it: the shortest text that reads back as
+// the same number, with a dot whatever the PC's language ("0.5", "1000", "0.00001")
+std::string NumberText(double value);
 
 // What a Number or Setting value comes to with these settings. False when it
 // is neither, or names a setting that is not there.

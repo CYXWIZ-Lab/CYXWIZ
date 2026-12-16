@@ -7,6 +7,7 @@
 // and the names to pick from come from its check of the task. Pure data in
 // and out (no ImGui), so the canvas, Properties and the tests agree.
 
+#include "rl/engine_terms.h"
 #include "rl/task_document.h"
 #include "../plugin/interfaces/i_task_provider.h"
 
@@ -15,9 +16,7 @@
 
 namespace cyxwiz::rl_task {
 
-// A number as the user would type it: the shortest text that reads back as
-// the same number, with a dot whatever the PC's language ("0.5", "1000", "1e-05")
-std::string NumberText(double value);
+using rl::NumberText;
 // What the user typed as a number; false when it is not one (or not finite)
 bool ReadNumber(const std::string& text, double& value);
 
@@ -26,6 +25,45 @@ bool ReadNumber(const std::string& text, double& value);
 const plugin::PluginTaskTermKind* FindKind(const plugin::PluginTaskDescription& description, int group,
                                            const std::string& kind);
 std::vector<const plugin::PluginTaskTermKind*> KindsOf(const plugin::PluginTaskDescription& description, int group);
+
+// ---- The Engine's own terms (Python bundles) among the plugin's
+
+// The part_kind of a term's setting that names one of the environment's quantities; its
+// PluginTaskParameter::count is how many numbers per copy the term needs (0: any)
+inline constexpr const char* kQuantityParts = "cyxwiz.quantity";
+// The Engine's kinds after the plugin's: each with its settings and the weight every reward has
+void AddEngineKinds(plugin::PluginTaskDescription& description, const std::vector<rl::EngineTermKind>& kinds);
+// The plugin's check of its part of the task (rl::SplitTaskDocument), as a check of the whole task:
+// each summary and the fault at its term's place in the whole, the Engine's terms with their own
+// words, and the environment's quantities to pick from (null: they are not known yet)
+plugin::PluginTaskCheck WholeTaskCheck(const rl::TaskDocument& whole, const rl::SplitTask& split,
+                                       plugin::PluginTaskCheck check, const std::vector<rl::EngineTermKind>& kinds,
+                                       const std::vector<plugin::PluginEnvironmentQuantity>* quantities);
+
+// One quantity in the picker's list
+struct QuantityChoice {
+    std::string group;  // the heading it is under ("Bodies"); the environment's order
+    std::string name;
+    std::string facts;  // "3 \xC2\xB7 m"
+    std::string hover;  // its label and description
+    bool fits = true;   // it has as many numbers as the term needs
+};
+// The quantities whose name, label or group holds `search` (its letters' case does not matter)
+std::vector<QuantityChoice> QuantityChoices(const std::vector<plugin::PluginEnvironmentQuantity>& quantities, int size,
+                                            const std::string& search);
+
+// The line of a Python term's code in Properties, and what it offers
+struct TermCode {
+    bool shown = false;       // the term is the Engine's
+    bool ok = false;          // its code runs
+    std::string line;         // "Its code is approved on this PC."
+    bool can_approve = false;
+    bool can_view = false;
+    std::string provider;     // the bundle's id
+};
+TermCode BuildTermCode(const std::string& kind, const std::vector<rl::EngineTermKind>& kinds);
+// What a task file that was saved without `count` Python terms says after "Saved as ..."; empty for none
+std::string LeftOutOfTaskFile(int count);
 
 // ---- A task node on the canvas
 
@@ -60,10 +98,14 @@ struct FieldRow {
     std::vector<plugin::PluginSettingOption> options;  // Choice
     std::vector<std::string> parts;  // Part, Parts: the names to pick from
     std::string parts_note;      // under the picker ("From the model's bodies.", or why there are none)
-    int count = 0;               // Numbers: how many (0: any)
+    int count = 0;               // Numbers: how many (0: any); a quantity: how many it must have
+    bool quantity = false;       // Part: the name of one of the environment's quantities
     std::string now;             // a setting times a factor: what it comes to ("1 m/s now.")
     bool at_fault = false;       // the check names this parameter
 };
+
+// The muted line under a field: what the value comes to now, what it is, and where its names come from
+std::string FieldNote(const FieldRow& row);
 
 struct TermEditor {
     bool found = false;          // the group has a term at that place
@@ -74,6 +116,7 @@ struct TermEditor {
     std::string kind_description;
     bool kind_known = false;
     std::vector<FieldRow> fields;
+    std::vector<std::string> leftover;  // settings the term has and its Python kind no longer takes
     std::string detail;          // "A step gives 0 to 2"
     std::string problem;         // what the check says about this term; empty: nothing
 };

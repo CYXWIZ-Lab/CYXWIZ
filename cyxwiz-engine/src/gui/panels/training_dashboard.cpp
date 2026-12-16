@@ -5,6 +5,7 @@
 #include "../../core/plot/plot_prepare.h"
 #include "../../core/project_manager.h"
 #include "../../core/rl_playback_presentation.h"
+#include "../editor_fonts.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -461,6 +462,24 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     Wrapped(ToneColour(header.where_tone), header.where_line);
     Wrapped(ToneColour(header.note_tone), header.note);
     Wrapped(ToneColour(header.result_tone), header.result);
+    if (!header.failed_term.name.empty()) {
+        if (controls_.show_term) {
+            if (ui::LinkButton("Show the term")) controls_.show_term(header.failed_term);
+            if (controls_.view_code) ImGui::SameLine(0.0f, t.space_md);
+        }
+        if (controls_.view_code && ui::LinkButton("View code")) controls_.view_code(header.failed_term);
+        if (!header.code_words.empty()) {
+            ImGui::SetNextItemOpen(code_words_open_);
+            code_words_open_ = ImGui::TreeNodeEx("Python's own words##rl_code_words",
+                                                 ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth);
+            if (code_words_open_) {
+                ImFont* code = cyxwiz::gui::GetCodeFont();
+                if (code) ImGui::PushFont(code);
+                Wrapped(t.text, header.code_words);
+                if (code) ImGui::PopFont();
+            }
+        }
+    }
     Wrapped(t.text, header.policy_line);
     Wrapped(t.text_dim, header.hint);
 

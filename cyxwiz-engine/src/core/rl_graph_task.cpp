@@ -1,6 +1,7 @@
 #include "rl_graph_task.h"
 
 #include "graph_node_factory.h"
+#include "rl/engine_terms.h"
 #include "rl_graph_presentation.h"
 
 #include <algorithm>
@@ -84,6 +85,29 @@ int GraphTaskNode(const GraphTask& task, const gui::MLNode& environment, int gro
     return id < 0 ? environment.id : id;
 }
 
+int FindGraphTerm(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int group,
+                  const std::string& name, int& index, rl::TaskTerm& term) {
+    for (const auto& node : nodes) {
+        if (gui::TaskNodeGroup(node.type) != group) continue;
+        const bool in_a_task = std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+            const gui::MLNode* to = link.from_node == node.id ? FindNode(nodes, link.to_node) : nullptr;
+            return to && to->type == gui::NodeType::RLEnvironment;
+        });
+        if (!in_a_task) continue;  // another task's node, put aside
+        const auto text = node.parameters.find(kTaskTermsParam);
+        std::vector<rl::TaskTerm> terms;
+        std::string error;
+        if (text == node.parameters.end() || !rl::ReadTaskTerms(text->second, terms, error)) continue;
+        for (size_t i = 0; i < terms.size(); ++i) {
+            if (terms[i].name != name) continue;
+            index = static_cast<int>(i);
+            term = terms[i];
+            return node.id;
+        }
+    }
+    return -1;
+}
+
 bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                          const gui::MLNode& environment, const std::string& task_setting,
                          std::map<std::string, std::string>& settings, GraphTaskProblem& problem) {
@@ -92,13 +116,16 @@ bool EnvironmentSettings(const std::vector<gui::MLNode>& nodes, const std::vecto
     if (task_setting.empty()) return true;
     GraphTask task;
     if (!ReadGraphTask(nodes, links, environment, task, problem)) return false;
-    const rl::TaskProblem found = rl::FindTaskProblem(task.document);
+    rl::TaskProblem found = rl::FindTaskProblem(task.document);
+    if (found.message.empty()) found = rl::FindEngineTermProblem(task.document);
     if (!found.message.empty()) {
         problem.message = found.message;
         problem.node_id = GraphTaskNode(task, environment, found.group);
         return false;
     }
-    settings[task_setting] = rl::WriteTaskDocument(task.document);
+    const rl::SplitTask split = rl::SplitTaskDocument(task.document);
+    settings[task_setting] = rl::WriteTaskDocument(split.plugin);
+    if (!split.engine_terms.empty()) settings[rl::kEngineTermsSetting] = split.engine_terms;
     return true;
 }
 

@@ -124,7 +124,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Freeze All but the Head**: Freezes every layer with weights except the last. When greyed out, the status bar says "Click on the Studio canvas first."
   - **Freeze All but the Last N Layers...**: Asks how many layers keep training, counted from the output. When greyed out, the status bar says "Click on the Studio canvas first."
   - **Unfreeze All**: Lets every layer train. When greyed out, the status bar says "Click on the Studio canvas first."
-- **Make a Python node...**: Write a node in Python; it appears in the Nodes panel.
+- **Make a Python node...**: Write a node or a task term in Python; it appears in the Nodes panel or in a task node's kinds.
 
 ## Train
 

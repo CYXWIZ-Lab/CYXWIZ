@@ -72,6 +72,66 @@ std::vector<rl::TaskTerm> Others(const std::vector<rl::TaskTerm>& terms, int ind
     return others;
 }
 
+std::string Lower(std::string text) {
+    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+// The word a new term is named after: the kind's own, or of a Python kind its class's name
+// ("py:project.hopper.terms/TargetHeight" -> "target_height")
+std::string KindWord(const std::string& kind) {
+    if (!rl::IsEngineTermKind(kind)) return kind;
+    const std::string name = kind.substr(kind.rfind('/') + 1);
+    std::string word;
+    for (size_t i = 0; i < name.size(); ++i) {
+        const bool upper = name[i] >= 'A' && name[i] <= 'Z';
+        if (upper && i > 0 && !(name[i - 1] >= 'A' && name[i - 1] <= 'Z') && word.back() != '_') word += '_';
+        word += static_cast<char>(std::tolower(static_cast<unsigned char>(name[i])));
+    }
+    return word;
+}
+
+// "max_speed" -> "Max speed"
+std::string Words(std::string name) {
+    std::replace(name.begin(), name.end(), '_', ' ');
+    if (!name.empty()) name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+    return name;
+}
+
+const rl::EngineTermKind* FindEngineKind(const std::vector<rl::EngineTermKind>& kinds, const std::string& id) {
+    for (const auto& kind : kinds)
+        if (kind.id == id) return &kind;
+    return nullptr;
+}
+
+PluginTaskParameter EngineParameter(const rl::EngineTermParameter& p) {
+    using Kind = rl::EngineTermParameter::Kind;
+    PluginTaskParameter parameter;
+    parameter.key = p.name;
+    parameter.label = Words(p.name);
+    parameter.description = p.description;
+    parameter.default_value = p.default_value;
+    switch (p.kind) {
+        case Kind::Number:
+        case Kind::Integer: parameter.kind = PluginTaskParameterKind::Number; break;
+        case Kind::Flag: parameter.kind = PluginTaskParameterKind::Flag; break;
+        case Kind::Text: parameter.kind = PluginTaskParameterKind::Text; break;
+        case Kind::Choice:
+            parameter.kind = PluginTaskParameterKind::Choice;
+            for (const auto& choice : p.choices) parameter.options.push_back({choice, choice});
+            break;
+        case Kind::Quantity:
+            parameter.kind = PluginTaskParameterKind::Part;
+            parameter.part_kind = kQuantityParts;
+            parameter.count = p.size;
+            parameter.required = p.default_value.empty();
+            break;
+    }
+    return parameter;
+}
+
+std::string Numbers(int count) { return std::to_string(count) + (count == 1 ? " number" : " numbers"); }
+
 // A name the Engine gave from the kind: the kind's word, or that with _2, _3 ...
 bool NamedAfter(const std::string& name, const std::string& kind) {
     if (name == kind) return true;
@@ -81,19 +141,6 @@ bool NamedAfter(const std::string& name, const std::string& kind) {
 }
 
 }  // namespace
-
-std::string NumberText(double value) {
-    if (!std::isfinite(value)) return {};
-    if (value == 0.0) return "0";  // not "-0"
-    // Plain digits where a person would write them so ("100000", "0.0001", never "1e+05"); the
-    // shortest text that reads back as the same number either way
-    const double size = std::fabs(value);
-    const bool plain = size >= 1e-6 && size < 1e15;
-    char buffer[64];
-    const auto written = std::to_chars(buffer, buffer + sizeof(buffer), value,
-                                       plain ? std::chars_format::fixed : std::chars_format::scientific);
-    return written.ec == std::errc() ? std::string(buffer, written.ptr) : std::string();
-}
 
 bool ReadNumber(const std::string& text, double& value) {
     std::string typed = Trimmed(text);
@@ -123,6 +170,161 @@ std::vector<const PluginTaskTermKind*> KindsOf(const PluginTaskDescription& desc
     for (const auto& k : description.kinds)
         if (static_cast<int>(k.group) == group) kinds.push_back(&k);
     return kinds;
+}
+
+void AddEngineKinds(PluginTaskDescription& description, const std::vector<rl::EngineTermKind>& kinds) {
+    for (const auto& kind : kinds) {
+        PluginTaskTermKind shown;
+        shown.group = static_cast<plugin::PluginTaskGroup>(kind.group);
+        shown.kind = kind.id;
+        shown.label = kind.label;
+        shown.description = kind.description;
+        if (!shown.description.empty() && shown.description.back() != '.') shown.description += '.';
+        shown.description += (shown.description.empty() ? "" : " ") + std::string("From the Python bundle ") + kind.provider + " " +
+                             kind.version + ".";
+        for (const auto& p : kind.parameters) shown.parameters.push_back(EngineParameter(p));
+        if (kind.group != static_cast<int>(plugin::PluginTaskGroup::Rewards)) {
+            description.kinds.push_back(std::move(shown));
+            continue;
+        }
+        PluginTaskParameter weight;
+        weight.key = rl::kTermWeight;
+        weight.label = "Weight";
+        weight.description = "What each copy's number is multiplied by before it is added to the reward";
+        weight.default_value = "1";
+        shown.parameters.push_back(std::move(weight));
+        description.kinds.push_back(std::move(shown));
+    }
+}
+
+PluginTaskCheck WholeTaskCheck(const rl::TaskDocument& whole, const rl::SplitTask& split, PluginTaskCheck check,
+                               const std::vector<rl::EngineTermKind>& kinds,
+                               const std::vector<plugin::PluginEnvironmentQuantity>* quantities) {
+    if (split.engine_term_count == 0) return check;
+    if (check.fits && !check.message.empty())
+        check.message += " With " + Count(static_cast<size_t>(split.engine_term_count), "Python term", "Python terms") + ".";
+    check.terms.resize(std::max<size_t>(check.terms.size(), rl::kTaskGroupCount));
+    for (int g = 0; g < rl::kTaskGroupCount; ++g) {
+        const auto at = static_cast<size_t>(g);
+        const auto& terms = whole.groups[at];
+        const auto& places = split.places[at];
+        if (places.size() == terms.size()) continue;  // none of the Engine's here
+        std::vector<plugin::PluginTaskTermSummary> rows(terms.size());
+        if (check.terms[at].size() == places.size())
+            for (size_t i = 0; i < places.size(); ++i) rows[static_cast<size_t>(places[i])] = check.terms[at][i];
+        for (size_t t = 0; t < terms.size(); ++t) {
+            if (!rl::IsEngineTermKind(terms[t].kind)) continue;
+            const rl::EngineTermKind* kind = FindEngineKind(kinds, terms[t].kind);
+            const std::string label = kind ? kind->label : terms[t].kind.substr(terms[t].kind.rfind('/') + 1);
+            rows[t].note = label + " \xC2\xB7 Python";
+            if (g == static_cast<int>(plugin::PluginTaskGroup::Ends)) {
+                rows[t].detail = "Ends the episode of a copy for which " + label + " gives 1";
+                continue;
+            }
+            if (g == static_cast<int>(plugin::PluginTaskGroup::Observations)) {
+                if (kind) rows[t].value = std::to_string(kind->size);
+                if (kind) rows[t].detail = Count(static_cast<size_t>(kind->size), "number", "numbers") + " per copy, after the plugin's own observation";
+                continue;
+            }
+            double weight = 1.0;
+            const rl::TaskValue* given = terms[t].Find(rl::kTermWeight);
+            if (given) rl::ResolveTaskNumber(*given, whole.settings, weight);
+            rows[t].value = "\xC3\x97 " + NumberText(weight);
+            rows[t].detail = "A step gives " + NumberText(weight) + " \xC3\x97 what " + label + " gives for the copy";
+        }
+        check.terms[at] = std::move(rows);
+        if (check.group == g && check.term >= 0 && static_cast<size_t>(check.term) < places.size())
+            check.term = places[static_cast<size_t>(check.term)];
+        // The plugin counted its own terms only: an observation's numbers are counted again, with the
+        // Engine's, once every term's are known
+        if (at >= check.group_notes.size()) continue;
+        check.group_notes[at].clear();
+        if (g != static_cast<int>(plugin::PluginTaskGroup::Observations)) continue;
+        size_t values = 0;
+        bool known = true;
+        for (const auto& row : check.terms[at]) {
+            size_t count = 0;
+            const char* const end = row.value.data() + row.value.size();
+            const auto read = std::from_chars(row.value.data(), end, count);
+            known = known && read.ec == std::errc{} && read.ptr == end;
+            values += count;
+        }
+        if (known) check.group_notes[at] = Count(values, "value", "values");
+    }
+    if (quantities) {
+        plugin::PluginTaskParts parts;
+        parts.kind = kQuantityParts;
+        for (const auto& q : *quantities) parts.names.push_back(q.name);
+        check.parts.push_back(std::move(parts));
+    }
+    return check;
+}
+
+std::vector<QuantityChoice> QuantityChoices(const std::vector<plugin::PluginEnvironmentQuantity>& quantities, int size,
+                                            const std::string& search) {
+    const std::string wanted = Lower(Trimmed(search));
+    std::vector<QuantityChoice> choices;
+    for (const auto& q : quantities) {
+        if (!wanted.empty() && Lower(q.name).find(wanted) == std::string::npos &&
+            Lower(q.label).find(wanted) == std::string::npos && Lower(q.group).find(wanted) == std::string::npos)
+            continue;
+        QuantityChoice choice;
+        choice.group = q.group.empty() ? std::string("Other") : q.group;
+        choice.name = q.name;
+        choice.facts = std::to_string(q.size) + (q.unit.empty() ? "" : " \xC2\xB7 " + q.unit);
+        choice.hover = q.label + (q.label.empty() || q.description.empty() ? "" : "\n") + q.description;
+        choice.fits = size <= 0 || q.size == size;
+        choices.push_back(std::move(choice));
+    }
+    // A group is listed once, where its first quantity is
+    std::vector<std::string> order;
+    for (const auto& choice : choices)
+        if (std::find(order.begin(), order.end(), choice.group) == order.end()) order.push_back(choice.group);
+    std::stable_sort(choices.begin(), choices.end(), [&order](const QuantityChoice& a, const QuantityChoice& b) {
+        return std::find(order.begin(), order.end(), a.group) < std::find(order.begin(), order.end(), b.group);
+    });
+    return choices;
+}
+
+TermCode BuildTermCode(const std::string& kind, const std::vector<rl::EngineTermKind>& kinds) {
+    TermCode code;
+    if (!rl::IsEngineTermKind(kind)) return code;
+    code.shown = true;
+    const rl::EngineTermKind* found = FindEngineKind(kinds, kind);
+    if (!found) {
+        const std::string rest = kind.substr(std::string(rl::kPythonTermPrefix).size());
+        code.line = "The Python bundle " + rest.substr(0, rest.rfind('/')) +
+                    " is not on this PC, or no longer has this term. Put it in the project's nodes folder, or pick another kind.";
+        return code;
+    }
+    code.provider = found->provider;
+    code.can_view = true;
+    code.ok = found->approved;
+    code.can_approve = !found->approved;
+    if (found->approved) code.line = "Its code is approved on this PC.";
+    else if (found->changed)
+        code.line = "The code of Python bundle " + found->provider +
+                    " changed since you approved it. The new code runs only after you approve it.";
+    else
+        code.line = "The code of Python bundle " + found->provider + " is not approved yet. It runs only after you approve it.";
+    return code;
+}
+
+std::string FieldNote(const FieldRow& row) {
+    std::string note;
+    for (const std::string* more : {&row.now, &row.description, &row.parts_note}) {
+        if (more->empty()) continue;
+        if (!note.empty()) note += note.back() == '.' ? " " : ". ";
+        note += *more;
+    }
+    return note;
+}
+
+std::string LeftOutOfTaskFile(int count) {
+    if (count <= 0) return {};
+    return count == 1 ? "Its Python term is not in the file: a task file holds the plugin's own terms."
+                      : "Its " + std::to_string(count) +
+                            " Python terms are not in the file: a task file holds the plugin's own terms.";
 }
 
 NodeBody BuildNodeBody(int group, const std::vector<rl::TaskTerm>& terms, const PluginTaskDescription* description,
@@ -165,7 +367,9 @@ TermEditor BuildTermEditor(const PluginTaskDescription& description, const Plugi
     editor.kind_known = kind != nullptr;
     editor.kind_label = kind ? kind->label : term.kind;
     editor.kind_description = kind ? kind->description
-                                   : "The plugin behind this task has no term of this kind: pick another kind.";
+                           : rl::IsEngineTermKind(term.kind)
+                               ? "No Python bundle on this PC has a term of this kind."
+                               : "The plugin behind this task has no term of this kind: pick another kind.";
     const bool at_fault = AtFault(check, group, index);
     if (at_fault) editor.problem = check->message;
     if (const auto* summaries = Summaries(check, group, terms.size())) editor.detail = (*summaries)[static_cast<size_t>(index)].detail;
@@ -181,6 +385,7 @@ TermEditor BuildTermEditor(const PluginTaskDescription& description, const Plugi
         row.default_text = parameter.default_value;
         row.options = parameter.options;
         row.count = parameter.count;
+        row.quantity = parameter.part_kind == kQuantityParts;
         if (const rl::TaskValue* value = term.Find(parameter.key)) row.value = *value;
         row.now = NowText(row.value, document.settings, parameter.unit);
         row.at_fault = at_fault && check->key == parameter.key;
@@ -189,7 +394,12 @@ TermEditor BuildTermEditor(const PluginTaskDescription& description, const Plugi
             if (check)
                 for (const auto& parts : check->parts)
                     if (parts.kind == parameter.part_kind) offered = &parts;
-            if (!offered) {
+            if (parameter.part_kind == kQuantityParts) {
+                row.parts = offered ? offered->names : std::vector<std::string>{};
+                row.parts_note = !offered ? "Nothing to pick from yet: the plugin's own terms must fit the model first."
+                                 : parameter.count > 0 ? "From the environment's quantities: " + Numbers(parameter.count) + "."
+                                                       : std::string("From the environment's quantities.");
+            } else if (!offered) {
                 row.parts_note = "Nothing to pick from yet: the names come from the task's model.";
             } else {
                 row.parts = offered->names;
@@ -199,6 +409,10 @@ TermEditor BuildTermEditor(const PluginTaskDescription& description, const Plugi
         }
         editor.fields.push_back(std::move(row));
     }
+    if (rl::IsEngineTermKind(term.kind))
+        for (const auto& [key, value] : term.params)
+            if (std::none_of(editor.fields.begin(), editor.fields.end(), [&key](const FieldRow& row) { return row.key == key; }))
+                editor.leftover.push_back(key);
     return editor;
 }
 
@@ -217,7 +431,7 @@ std::string GroupIntro(int group) {
 rl::TaskTerm NewTerm(const PluginTaskTermKind& kind, const std::vector<rl::TaskTerm>& terms) {
     rl::TaskTerm term;
     term.kind = kind.kind;
-    term.name = rl::UniqueTaskTermName(terms, kind.kind);
+    term.name = rl::UniqueTaskTermName(terms, KindWord(kind.kind));
     return term;
 }
 
@@ -227,11 +441,11 @@ void SetKind(rl::TaskTerm& term, const PluginTaskTermKind& kind, const std::vect
     for (const auto& [key, value] : term.params)
         for (const auto& parameter : kind.parameters)
             if (parameter.key == key && Fits(value, parameter.kind)) kept.emplace_back(key, value);
-    if (NamedAfter(term.name, term.kind)) {
+    if (NamedAfter(term.name, KindWord(term.kind))) {
         std::vector<rl::TaskTerm> others;
         for (const auto& other : terms)
             if (&other != &term) others.push_back(other);
-        term.name = rl::UniqueTaskTermName(others, kind.kind);
+        term.name = rl::UniqueTaskTermName(others, KindWord(kind.kind));
     }
     term.kind = kind.kind;
     term.params = std::move(kept);

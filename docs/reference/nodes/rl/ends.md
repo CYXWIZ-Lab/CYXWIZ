@@ -17,7 +17,7 @@ related:
 
 What ends an episode.
 
-A list of ending terms (the body tilted too far, a joint out of range ...). The first one that is true ends the episode as failed; the episode limit ends it as cut. The RL Training Dashboard shows how episodes ended. The kinds of term and their settings come from the plugin behind the Environment node this feeds; the node works with an environment that takes its task from the graph.
+A list of ending terms (the body tilted too far, a joint out of range ...). The first one that is true ends the episode as failed; the episode limit ends it as cut. The RL Training Dashboard shows how episodes ended. The kinds of term and their settings come from the plugin behind the Environment node this feeds, and from the Python bundles in the project (More > Make a Python node writes one); the node works with an environment that takes its task from the graph.
 
 | | |
 | --- | --- |

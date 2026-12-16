@@ -2,6 +2,7 @@
 
 #include "extension_node_registry.h"
 #include "model_builder.h"
+#include "rl/engine_terms.h"
 #include "weight_start.h"
 
 #include <cyxwiz/device.h>
@@ -105,10 +106,11 @@ void LiveGraphCompile::Update(const std::vector<gui::MLNode>& nodes,
                               Clock::time_point now) {
     Collect();
     canvas_empty_ = nodes.empty();
-    // An extension registered, removed or approved changes what the graph
+    // An extension (or a task's Python term) registered, removed or approved changes what the graph
     // compiles to, without a graph edit.
     const uint64_t revision =
         HashGraph(nodes, links) ^ (ExtensionNodeRegistry::Instance().Generation() * 0x9E3779B97F4A7C15ULL) ^
+        (rl::EngineTermRegistry::Instance().Changes() * 0xD6E8FEB86659FD93ULL) ^
         (invalidations_ * 0xC2B2AE3D27D4EB4FULL);
     if (!seen_any_ || revision != seen_revision_) {
         seen_any_ = true;

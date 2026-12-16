@@ -1,6 +1,6 @@
 ---
 title: pycyxwiz.nodes
-description: Describe a Python module as a CyxWiz node.
+description: Describe Python code as a CyxWiz node or a task term.
 type: reference
 area: python
 audience: user
@@ -15,22 +15,27 @@ generated: true
 
 Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with the signature and description the module itself reports. Types are shown without the `pycyxwiz.` prefix; `Sequence[int]` is any list or tuple of integers. Use it as `pycyxwiz.nodes.<name>` after `import pycyxwiz`.
 
-pycyxwiz.nodes: describe a Python module as a CyxWiz node. Two ways to write a node: - Tier 1, @nodes.activation: write f(x) and its derivative df(x); the module, its forward and backward are generated. Output shape = input shape. - Tier 2, @nodes.node on a pycyxwiz.Module subclass: write forward and backward yourself, optionally build(input_shape) and output_shape. - A loss, @nodes.loss on a pycyxwiz.Loss subclass: forward(predictions, targets) gives one value, backward gives dLoss/dpredictions (P7). Settings are declared with nodes.Param as class attributes. A graph stores settings as text; create() converts and checks them. This file is compiled into pycyxwiz and installed as the submodule pycyxwiz.nodes when pycyxwiz is imported.
+pycyxwiz.nodes: describe Python code as a CyxWiz node or a task term. Two ways to write a node: - Tier 1, @nodes.activation: write f(x) and its derivative df(x); the module, its forward and backward are generated. Output shape = input shape. - Tier 2, @nodes.node on a pycyxwiz.Module subclass: write forward and backward yourself, optionally build(input_shape) and output_shape. - A loss, @nodes.loss on a pycyxwiz.Loss subclass: forward(predictions, targets) gives one value, backward gives dLoss/dpredictions (P7). A part of a reinforcement-learning task is a term: - @nodes.reward_term on a class with value(self, step): one number per copy of the environment, from the quantities and buffers of one step (Step). - @nodes.observation_term on a class with observe(self, step): `size` numbers per copy, which the policy observes after the environment's own. - @nodes.ending_term on a class with ended(self, step): which copies' episodes end in the step. Settings are declared with nodes.Param as class attributes, and what a term measures with nodes.Quantity. A graph stores settings as text; create() converts and checks them. This file is compiled into pycyxwiz and installed as the submodule pycyxwiz.nodes when pycyxwiz is imported.
 
 ## Functions
 
 | Function | What it does |
 |---|---|
 | `activation(id, name, version, category='Activation', description='', display_name=None)` | Tier 1: a class with f(self, x) and df(self, x) becomes a module. forward returns f(x); backward returns grad_output * df(x). |
-| `bundle(*classes, folder='nodes', name=None, check_gradients=True)` | Write the nodes into <folder>/<name>.cyxnode/: node.json and node.py. Every class must be a node, share one id and live in one .py file; that file is copied as node.py. The gradient check runs with default settings and its result is recorded; a failure is recorded, not refused. Returns the bundle folder. |
-| `create(cls, settings=None, input_shape=None)` | A ready module (or loss): settings converted and checked, build() called. settings: {name: value}; text values as a graph stores them are converted. input_shape: one sample's shape (no batch), as the Engine passes it; a loss takes none. |
+| `bundle(*classes, folder='nodes', name=None, check_gradients=True)` | Write the nodes and terms into <folder>/<name>.cyxnode/: node.json and node.py. Every class must be a node or a term, share one id and live in one .py file; that file is copied as node.py. The check runs with default settings (the gradients of a node, the answer of a term) and its result is recorded; a failure is recorded, not refused. check_gradients=False skips it. Returns the bundle folder. |
+| `check_term(cls, settings=None, copies=3, action_size=1, observation_size=1)` | Tries a term on a made-up step: finite numbers in the right shape (an ending's: 0 or 1), the same when asked twice. A Quantity that is not picked gets made-up numbers of its size (1 when it takes any). Give the sizes of your environment when the term reads its action or observation. A term that cannot run on the made-up step is not failed: the error says why. |
+| `create(cls, settings=None, input_shape=None)` | A ready module, loss or term: settings converted and checked, build() called. settings: {name: value}; text values as a graph stores them are converted. input_shape: one sample's shape (no batch), as the Engine passes it; a loss and a term take none. |
 | `describe(cls)` | The node's manifest entry (the fields node.json uses). |
+| `ending_term(id, name, version, description='', display_name=None)` | An ending term of a reinforcement-learning task: a class with ended(self, step). ended returns one number per copy, a Tensor [copies] or [copies, 1]: 1 ends the copy's episode there, 0 lets it go on. A comparison gives such numbers (height < 0.7), and & and \| join two. The episode counts as failed, not as cut at the step limit: no reward follows it. The answer may depend only on the step and the term's settings, as a reward term's. |
 | `gradcheck(cls, settings=None, **options)` | gradcheck (gradcheck_loss for a loss) on fresh modules made with these settings. |
 | `is_loss(cls)` | True for a class marked with @nodes.loss. |
-| `is_node(cls)` | True for a class marked with @nodes.node, @nodes.activation or @nodes.loss. |
+| `is_node(cls)` | True for a class marked with a decorator of this module (a node, a loss or a term). |
+| `is_term(cls)` | True for a class marked with @nodes.reward_term, @nodes.observation_term or @nodes.ending_term. |
 | `loss(id, name, version, target='categorical', category='Loss', description='', display_name=None)` | A loss node: a Loss subclass with forward and backward. forward(self, predictions, targets) returns one value; backward(self, predictions, targets) returns dLoss/dpredictions with the predictions' shape, the mean scaling included (as the built-in losses). target: "categorical" (targets are one-hot rows as wide as the model's output; accuracy by argmax) or "continuous" (target values; regression metrics). |
 | `node(id, name, version, category='Custom', role='layer', description='', display_name=None)` | Tier 2: a Module subclass with forward and backward. |
+| `observation_term(id, name, version, size, description='', display_name=None)` | An observation term of a reinforcement-learning task: a class with observe(self, step). observe returns `size` numbers per copy, a Tensor [copies, size] (or [copies] when size is 1). They follow the environment's own observation. At the start of an episode it is asked with no action yet: step.action is zeros and neither flag is set. The answer may depend only on the step and the term's settings, as a reward term's. |
 | `output_shape(cls, settings=None, input_shape=())` | The output shape for one sample's input shape (no batch). |
+| `reward_term(id, name, version, description='', display_name=None)` | A reward term of a reinforcement-learning task: a class with value(self, step). value returns one number per copy, a Tensor [copies] or [copies, 1]. The run adds weight x value to each copy's reward. The answer may depend only on the step and the term's settings: no random numbers and no memory of earlier steps, so the same seed gives the same run. |
 
 ## Classes
 
@@ -45,3 +50,36 @@ A node setting: Param(float, default=1.0, min=0.01, description="..."). type is 
 | `convert(self, value, check=True)` | A graph value (text, or already typed) as this Param's type. |
 | `describe(self)` | The setting's entry in node.json: name, type, default, validation, description, choices. |
 | `validation(self)` | The rule as ParameterDefinition writes it: "0.01-", "0-1", "a\|b". |
+
+### `Quantity`
+
+A term's setting that names something the environment measures. Quantity(size=3, description="Position of the body whose height counts"). The quantity is picked where the term is used, because the names belong to the environment ("body/torso.position"); step[self.<name>] then gives its numbers. size: how many numbers per copy the term needs (None: any).
+
+Derives from `Param`.
+
+| Member | What it does |
+|---|---|
+| `Quantity(size=None, default=None, description='')` |  |
+| `describe(self)` | The setting's entry in node.json: a Param's, with the type "quantity" and the size (0: any). |
+
+### `Step`
+
+What a term reads: one step of every copy of the environment. step["body/torso.position"] is a quantity as a Tensor [copies, its size], in the quantity's own unit. action and observation are [copies, size]; terminated and truncated are [copies], 1 for a copy whose episode ended in this step. copies is the number of copies, seconds one step's length. For a copy whose episode ended, every value is the one it ended on. The Engine makes the steps of a run. Make one yourself to try a term: Step(2, quantities={"cart.position": tensor}).
+
+| Member | What it does |
+|---|---|
+| `Step(copies, seconds=0.0, quantities=None, action=None, observation=None, terminated=None, truncated=None)` |  |
+| `__getitem__(self, name)` | `a[i]`. |
+| `action` (property) | The actions the copies took, [copies, action size] (a discrete action: its index). |
+| `observation` (property) | What the environment observed after the step, [copies, observation size]. |
+| `terminated` (property) | [copies]: 1 for a copy whose episode an ending ended in this step. |
+| `truncated` (property) | [copies]: 1 for a copy whose episode was cut in this step (its step limit). |
+
+### `TermCheck`
+
+Result of check_term: passed, what is wrong with the answer (problem), or why it was not checked (error).
+
+| Member | What it does |
+|---|---|
+| `TermCheck(problem='', error='')` |  |
+| `__repr__(self)` | `repr(a)`. Return repr(self). |

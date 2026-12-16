@@ -76,6 +76,33 @@ int main() {
           "scope: the user nodes folder");
     Check(cyxwiz::BuildPythonBundleCard(bundle, false, nullptr, {}).scope == "With a plugin", "scope: elsewhere");
 
+    std::cout << "a bundle of task terms\n";
+    cyxwiz::PythonBundle terms;
+    if (!cyxwiz::ReadPythonBundle(fixture.parent_path() / "example-terms.cyxnode", terms, error)) {
+        std::cerr << "fixture: " << error << "\n";
+        return EXIT_FAILURE;
+    }
+    const auto of_terms = cyxwiz::BuildPythonBundleCard(terms, false, nullptr, roots);
+    Check(of_terms.adds == "Adds: 9 task terms" && of_terms.nodes.size() == 9 &&
+              of_terms.nodes[6].name == "Lean 1.0.0 (observation term)" &&
+              of_terms.nodes[7].name == "Leaning 1.0.0 (ending term)" &&
+              of_terms.nodes[6].check == "Check passed: 2 numbers per copy" && of_terms.nodes[0].name == "Upright 1.0.0 (reward term)" &&
+              of_terms.nodes[0].check == "Check passed: one number per copy",
+          "its card: " + of_terms.adds + " / " + (of_terms.nodes.empty() ? "" : of_terms.nodes[0].name + " / " + of_terms.nodes[0].check));
+    Check(of_terms.status_note.find("Its terms can be picked on the task nodes") == 0, "its card before the approval");
+    const auto ask = cyxwiz::BuildPythonBundleApproval(terms);
+    Check(ask.intro.find("The bundle example-terms adds 9 task terms. ") == 0, "the approval says what it adds: " + ask.intro);
+    Check(Find(ask.rows, "Nodes") == "(none)" && Find(ask.rows, "Gradient check") == "(none)" &&
+              Find(ask.rows, "Task terms").find("Upright 1.0.0 (reward), ") == 0 &&
+              Find(ask.rows, "Task terms").find(", Lean 1.0.0 (observation)") != std::string::npos &&
+              Find(ask.rows, "Term check") == "Failed for at least one term when bundled",
+          "its rows are about terms: " + Find(ask.rows, "Term check"));
+    cyxwiz::PythonBundle both = bundle;
+    both.terms.push_back(terms.terms[0]);
+    Check(cyxwiz::PythonBundleCounts(both) == "2 nodes, 1 task term" &&
+              cyxwiz::BuildPythonBundleCard(both, true, nullptr, roots).status_note.find("its terms run in a task") != std::string::npos,
+          "a bundle of both");
+
     std::cout << "unreadable bundle, summary, empty section\n";
     const auto issue = cyxwiz::BuildPythonBundleIssueCard(
         fs::path("C:/Users/u/AppData/Roaming/cyxwiz/nodes/my-filters.cyxnode"),
@@ -115,7 +142,7 @@ int main() {
     Check(view.busy && !view.primary_enabled && view.title == "Create nodes from my_acts.py", "inspecting");
     in.stage = cyxwiz::CreateNodeStage::NoNodes;
     view = cyxwiz::BuildCreateNodeView(in);
-    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation or @nodes.loss") != std::string::npos &&
+    Check(view.lead.find("mark a class with @nodes.node, @nodes.activation, @nodes.loss, @nodes.reward_term, @nodes.observation_term or @nodes.ending_term") != std::string::npos &&
               view.primary_label == "Close",
           "no nodes found");
     in.stage = cyxwiz::CreateNodeStage::Found;
@@ -151,7 +178,19 @@ int main() {
     view = cyxwiz::BuildCreateNodeView(in);
     Check(view.note == in.error && view.lead.find("Python stopped") == 0, "a Python error is shown");
 
+    in.stage = cyxwiz::CreateNodeStage::Found;
+    for (auto& node : in.nodes) node.term = true;
+    view = cyxwiz::BuildCreateNodeView(in);
+    Check(view.primary_label == "Check terms" && view.note.find("made-up step") != std::string::npos, "a script of terms");
+    in.stage = cyxwiz::CreateNodeStage::Written;
+    view = cyxwiz::BuildCreateNodeView(in);
+    Check(view.note.find("Nodes panel") == std::string::npos && view.note.find("task node they are for") != std::string::npos,
+          "written terms are on their task node: " + view.note);
+
     cyxwiz::PythonCheckKind kind;
+    Check(cyxwiz::PythonTermCheckLine(1, "failed", "value gave inf for copy 0", "", kind) == "Check failed: value gave inf for copy 0" &&
+              kind == cyxwiz::PythonCheckKind::Failed,
+          "a term's failed check");
     Check(cyxwiz::PythonCheckLine("failed", 0.5, "input", "", kind) == "Gradient failed 5.0e-01 in input" &&
               kind == cyxwiz::PythonCheckKind::Failed,
           "failed check line");

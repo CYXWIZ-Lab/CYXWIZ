@@ -1,6 +1,7 @@
 #include "plugin_environment_registry.h"
 
 #include "../../core/extension_node_contract.h"
+#include "../../core/rl/engine_terms.h"
 #include "../builtin/classic_control_environments.h"
 #include "../security/safe_execute.h"
 
@@ -50,6 +51,7 @@ PluginEnvironmentInfo CopyInfo(const PluginEnvironmentInfo& in) {
     for (const auto& q : in.quantities)
         out.quantities.push_back({std::string(q.name.c_str()), std::string(q.label.c_str()), std::string(q.group.c_str()),
                                   std::string(q.description.c_str()), q.size, std::string(q.unit.c_str())});
+    out.restarts_copies = in.restarts_copies;
     return out;
 }
 
@@ -79,6 +81,13 @@ std::string InfoProblem(const PluginEnvironmentInfo& info, bool listed) {
             return "its action bounds do not match its action size";
     }
     return {};
+}
+
+// The plugin's settings, and the Engine's own one taken out of them
+std::map<std::string, std::string> PluginSettings(std::map<std::string, std::string> settings, std::string& engine_terms) {
+    engine_terms.clear();
+    if (auto own = settings.extract(rl::kEngineTermsSetting); !own.empty()) engine_terms = std::move(own.mapped());
+    return settings;
 }
 
 }  // namespace
@@ -111,6 +120,8 @@ std::string EnvironmentStepProblem(int copies, int reward_terms, int endings, co
     return {};
 }
 
+EnvironmentBatch::EnvironmentBatch() = default;
+
 EnvironmentBatch::~EnvironmentBatch() {
     if (!batch_) return;
     auto* batch = batch_;
@@ -119,6 +130,14 @@ EnvironmentBatch::~EnvironmentBatch() {
 }
 
 bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& error) {
+    if (!terms_) return ResetPlugin(seed, observations, error);
+    return terms_->RunReset(
+        observations, [this, seed](float* plugin_out, std::string& why) { return ResetPlugin(seed, plugin_out, why); },
+        [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        error);
+}
+
+bool EnvironmentBatch::ResetPlugin(uint64_t seed, float* observations, std::string& error) {
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "ResetEnvironments",
@@ -133,6 +152,51 @@ bool EnvironmentBatch::Reset(uint64_t seed, float* observations, std::string& er
 }
 
 bool EnvironmentBatch::Step(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {
+    if (!terms_) return StepPlugin(actions, out, error);
+    return terms_->RunStep(
+        actions, out,
+        [this, actions](const PluginEnvironmentStepBuffers& plugin_out, std::string& why) {
+            return StepPlugin(actions, plugin_out, why);
+        },
+        [this](float* values, float* final_values, std::string& why) { return ReadQuantities(values, final_values, why); },
+        [this](const uint8_t* which, float* observations, std::string& why) {
+            return RestartPlugin(which, observations, why);
+        },
+        error);
+}
+
+bool EnvironmentBatch::RestartCopies(const uint8_t* which, float* observations, std::string& error) {
+    if (terms_) {
+        error = "The Python terms of " + info_.name + " end its copies' episodes in Step.";
+        return false;
+    }
+    return RestartPlugin(which, observations, error);
+}
+
+bool EnvironmentBatch::RestartPlugin(const uint8_t* which, float* observations, std::string& error) {
+    if (!started_) {
+        error = "Reset the environments before a copy is started again.";
+        return false;
+    }
+    bool ok = false;
+    auto* batch = batch_;
+    const auto result = security::SafeExecute(plugin_id_, "RestartEnvironmentCopies", [&ok, batch, which, observations]() {
+        ok = batch->RestartCopies(which, observations);
+    });
+    if (!result.success) {
+        error = "The plugin " + plugin_id_ + " failed to restart copies of " + info_.name + ": " + result.error_message;
+        return false;
+    }
+    if (!ok) {
+        const std::string why(batch_->LastError().c_str());
+        error = why.empty() ? "The plugin " + plugin_id_ + " did not start the ended copies of " + info_.name +
+                                  " again."
+                            : why;
+    }
+    return ok;
+}
+
+bool EnvironmentBatch::StepPlugin(const float* actions, const PluginEnvironmentStepBuffers& out, std::string& error) {
     bool ok = false;
     auto* batch = batch_;
     const auto result = security::SafeExecute(plugin_id_, "StepEnvironments",
@@ -164,7 +228,9 @@ std::vector<PluginEnvironmentStat> EnvironmentBatch::Stats() const {
         for (const auto& s : batch->Stats())
             stats.push_back({std::string(s.label.c_str()), std::string(s.value.c_str()), std::string(s.note.c_str())});
     });
-    if (!result.success) return {};
+    if (!result.success) stats.clear();
+    if (terms_)
+        if (auto cost = terms_->Cost(); !cost.label.empty()) stats.push_back(std::move(cost));
     return stats;
 }
 
@@ -335,6 +401,14 @@ bool PluginEnvironmentRegistry::Find(const std::string& key, Environment& out) c
 
 bool PluginEnvironmentRegistry::Describe(const std::string& key, const std::map<std::string, std::string>& settings,
                                          Environment& out, std::string& error) const {
+    std::string engine_terms;
+    if (!DescribePlugin(key, PluginSettings(settings, engine_terms), out, error)) return false;
+    std::vector<rl::EngineTerm> terms;
+    return rl::ReadEngineTerms(engine_terms, terms, error) && rl::EngineTermRun::Describe(terms, out.info, error);
+}
+
+bool PluginEnvironmentRegistry::DescribePlugin(const std::string& key, const std::map<std::string, std::string>& settings,
+                                               Environment& out, std::string& error) const {
     IEnvironmentProvider* provider = nullptr;
     std::shared_ptr<void> lease;
     {
@@ -379,16 +453,18 @@ size_t PluginEnvironmentRegistry::GetCount() const {
 }
 
 std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::string& key,
-                                                                    const std::map<std::string, std::string>& settings,
+                                                                    const std::map<std::string, std::string>& all_settings,
                                                                     int count, std::string& error) {
     if (count < 1) {
         error = "Ask for at least one copy of the environment.";
         return nullptr;
     }
     std::unique_ptr<EnvironmentBatch> batch(new EnvironmentBatch());
+    std::string engine_terms;
+    const auto settings = PluginSettings(all_settings, engine_terms);
     // What these settings make of it: the batch is checked against this
     Environment described;
-    if (!Describe(key, settings, described, error)) return nullptr;
+    if (!DescribePlugin(key, settings, described, error)) return nullptr;
     IEnvironmentProvider* provider = nullptr;
     {
         std::lock_guard lock(mutex_);
@@ -444,6 +520,16 @@ std::unique_ptr<EnvironmentBatch> PluginEnvironmentRegistry::Create(const std::s
                 " endings, but it describes " + std::to_string(batch->info_.reward_terms.size()) + " and " +
                 std::to_string(batch->info_.endings.size()) + ". Try again; if it stays, the plugin is at fault.";
         return nullptr;
+    }
+    std::vector<rl::EngineTerm> terms;
+    if (!rl::ReadEngineTerms(engine_terms, terms, error)) return nullptr;
+    if (!terms.empty()) {
+        const PluginEnvironmentInfo plugins = batch->info_;
+        if (!rl::EngineTermRun::Describe(terms, batch->info_, error)) return nullptr;
+        batch->terms_ = rl::EngineTermRun::Create(std::move(terms), batch->info_, plugins, count, error);
+        if (!batch->terms_) return nullptr;
+        const auto& quantities = batch->terms_->Quantities();
+        if (!quantities.empty() && !batch->SelectQuantities(quantities, error)) return nullptr;
     }
     return batch;
 }

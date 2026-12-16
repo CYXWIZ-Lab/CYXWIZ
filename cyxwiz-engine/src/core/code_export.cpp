@@ -11,6 +11,7 @@
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
+#include "rl/engine_terms.h"
 #include "rl_graph_compile.h"
 #include "sequence_conv_section.h"
 #include "spatial_layer_shapes.h"
@@ -611,9 +612,13 @@ std::string RLEnvironmentCode(const cyxwiz::RLTrainingConfiguration& rl, const s
     const size_t colon = rl.environment_key.find(':');
     const std::string provider = colon == std::string::npos ? "" : rl.environment_key.substr(0, colon);
     std::string settings;
-    for (const auto& [k, v] : rl.environment_settings) settings += ", " + k + "=" + PyString(v);
-
     std::string code;
+    for (const auto& [k, v] : rl.environment_settings) {
+        if (k == cyxwiz::rl::kEngineTermsSetting)  // run by the Engine, not by the environment
+            code += "# The task's Python terms run in the Engine only: this script trains without them, so\n"
+                    "# what it rewards, or what its policy observes, is not all that the graph's does.\n";
+        else settings += ", " + k + "=" + PyString(v);
+    }
     if (!provider.empty() && provider != "cyxwiz.builtin") {
         code += plugin_dir.empty() ? "# Load the plugin that offers it: rl.load_plugin(<its folder>)\n"
                                    : "rl.load_plugin(" + PyString(plugin_dir) + ")\n";  // escaped, so not raw

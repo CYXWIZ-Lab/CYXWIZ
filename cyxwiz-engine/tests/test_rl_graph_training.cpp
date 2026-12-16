@@ -234,6 +234,16 @@ void CheckGhostSettings() {
     Check(!GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 30, size, error) &&
               error == "The ghost observes 30 values; this environment gives 17.",
           "no mix fits: why: " + error);
+    // A Python observation of the played policy's only is not the ghost's
+    const std::map<std::string, std::string> seen = {
+        {"cyxwiz.engine_terms", R"({"observations": [{"kind": "py:a.b/Lean", "name": "lean", "params": {}}]})"}};
+    const auto terms_size = [](const std::map<std::string, std::string>& settings) {
+        return settings.count("cyxwiz.engine_terms") ? 20 : 17;
+    };
+    const auto without = GhostSettings(seen, {}, 17, terms_size, error);
+    Check(without && without->empty(), "a ghost without the Python observation plays without it: " + error);
+    const auto with = GhostSettings({}, seen, 20, terms_size, error);
+    Check(with && with->size() == 1, "and one with it plays with it: " + error);
 }
 
 void CheckCartPole() {

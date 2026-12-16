@@ -111,6 +111,7 @@
 #include "plugin_permission_request.h"
 #include "data_studio/data_studio_panel.h"
 #include "dashboard/dashboard_links.h"
+#include "../plugin/interfaces/i_task_provider.h"
 #include "../plugin/plugin_manager.h"
 #include "../plugin/plugin_context.h"
 #include "../plugin/registries/plugin_panel_registry.h"
@@ -1247,6 +1248,14 @@ MainWindow::MainWindow()
     // Make a Python node, from the Studio toolbar's More menu
     node_editor_->SetOpenPythonNodeMakerCallback([this]() {
         if (python_node_maker_) python_node_maker_->Open();
+    });
+    node_editor_->SetMakePythonTermCallback([this](int group) {
+        using cyxwiz::node_maker::Kind;
+        using cyxwiz::plugin::PluginTaskGroup;
+        if (python_node_maker_)
+            python_node_maker_->Open(group == static_cast<int>(PluginTaskGroup::Observations) ? Kind::ObservationTerm
+                                     : group == static_cast<int>(PluginTaskGroup::Ends)       ? Kind::EndingTerm
+                                                                                              : Kind::RewardTerm);
     });
 
     // Set up callbacks in the toolbar

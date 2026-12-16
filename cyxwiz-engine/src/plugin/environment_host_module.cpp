@@ -140,6 +140,27 @@ py::dict Describe(const PluginEnvironmentRegistry::Environment& environment) {
         settings.append(s);
     }
     d["settings"] = settings;
+    py::list reward_terms;
+    for (const auto& term : info.reward_terms) {
+        py::dict t;
+        t["name"] = term.name;
+        t["note"] = term.note;
+        reward_terms.append(t);
+    }
+    d["reward_terms"] = reward_terms;
+    d["endings"] = info.endings;
+    py::list quantities;  // none in environments(): the registry's listing leaves them to a description
+    for (const auto& quantity : info.quantities) {
+        py::dict q;
+        q["name"] = quantity.name;
+        q["label"] = quantity.label;
+        q["group"] = quantity.group;
+        q["description"] = quantity.description;
+        q["size"] = quantity.size;
+        q["unit"] = quantity.unit;
+        quantities.append(q);
+    }
+    d["quantities"] = quantities;
     return d;
 }
 
@@ -205,8 +226,20 @@ public:
         py::array_t<bool> truncated(count);
         std::fill(final_obs.mutable_data(), final_obs.mutable_data() + final_obs.size(), 0.0f);
         std::vector<uint8_t> term(count), trunc(count);
-        const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.mutable_data(), rewards.mutable_data(), term.data(),
-                                                               trunc.data(), final_obs.mutable_data()};
+        // [count, 0] for an environment that names no terms, and -1 for one that names no endings
+        const auto names = static_cast<py::ssize_t>(batch.Info().reward_terms.size());
+        const bool names_endings = !batch.Info().endings.empty();
+        py::array_t<float> reward_terms({count, names});
+        py::array_t<int32_t> ended_by(count);
+        std::fill(reward_terms.mutable_data(), reward_terms.mutable_data() + reward_terms.size(), 0.0f);
+        std::fill(ended_by.mutable_data(), ended_by.mutable_data() + count, -1);
+        const cyxwiz::plugin::PluginEnvironmentStepBuffers out{obs.mutable_data(),
+                                                               rewards.mutable_data(),
+                                                               term.data(),
+                                                               trunc.data(),
+                                                               final_obs.mutable_data(),
+                                                               names > 0 ? reward_terms.mutable_data() : nullptr,
+                                                               names_endings ? ended_by.mutable_data() : nullptr};
         std::string error;
         bool ok = false;
         {
@@ -218,7 +251,7 @@ public:
             terminated.mutable_data()[i] = term[i] != 0;
             truncated.mutable_data()[i] = trunc[i] != 0;
         }
-        return py::make_tuple(obs, rewards, terminated, truncated, final_obs);
+        return py::make_tuple(obs, rewards, terminated, truncated, final_obs, reward_terms, ended_by);
     }
 
     void Close() { batch_.reset(); }
@@ -248,7 +281,7 @@ PYBIND11_MODULE(_cyxwiz_envs, m) {
         .def_property_readonly("info", &Batch::Info)
         .def("reset", &Batch::Reset, py::arg("seed"))
         .def("step", &Batch::Step, py::arg("actions"),
-             "Returns (observations, rewards, terminated, truncated, final_observations)")
+             "Returns (observations, rewards, terminated, truncated, final_observations, reward_terms, ended_by)")
         .def("close", &Batch::Close);
     py::module_::import("atexit").attr("register")(m.attr("_shutdown"));
 }
