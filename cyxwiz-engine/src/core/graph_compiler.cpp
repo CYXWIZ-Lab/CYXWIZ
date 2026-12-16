@@ -6078,8 +6078,13 @@ TrainingConfiguration GraphCompiler::Compile(
         }
         return nullptr;
     };
+    // On the field node (a paired speech set's Data Loader) the text and
+    // durations pins keep their tokens and the speaker pin its one id per row,
+    // whichever step records the node; its audio pin feeds the feature node.
     const auto record_outputs = [&](const gui::MLNode& n, const std::vector<size_t>& shape) {
         for (const auto& pin : n.outputs) pin_shapes[pin.id] = shape;
+        if (n.id == config.field_node_id)
+            for (const auto& [pin_id, part] : field_start_shapes) pin_shapes[pin_id] = part;
     };
     // The sample axis of a batched dim (dim 1 = the first sample axis).
     const auto sample_axis = [](int dim, size_t rank) -> std::optional<size_t> {
@@ -6104,13 +6109,7 @@ TrainingConfiguration GraphCompiler::Compile(
 
         if (branched) {
             if (node->id == config.data_source_node_id || node->id == config.field_node_id) {
-                // A paired speech set's audio pin feeds the feature node,
-                // which gives the features' shape; its text and durations
-                // pins their tokens, its speaker pin one id per row (on the
-                // field node, which carries the parts).
                 record_outputs(*node, config.input_shape);
-                if (node->id == config.field_node_id)
-                    for (const auto& [pin_id, shape] : field_start_shapes) pin_shapes[pin_id] = shape;
             } else if (const auto* fed = source_shape(*node, 0)) {
                 current_shape = *fed;
             }
