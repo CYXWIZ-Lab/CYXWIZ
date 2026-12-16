@@ -260,6 +260,7 @@ void CheckTrainPartStats(const DataRegistry::ImageDatasetEntry& entry) {
     per_batch.ops = {flip};
     ImageDatasetBatcher flipped(prepared.set, 1, {0.6f, 0.2f, 0.2f, false, 5}, false);
     flipped.SetImageTransforms(per_batch);
+    flipped.SetRoleTransform(cyxwiz::test::ClassIndexTargets());  // its batches need the labels' form
     Check(!flipped.MeasureTrainChannels() && flipped.TrainSourceItems() == parts.TrainSourceItems(),
           "a step on each batch: measured from the batches, the same Train items");
     GraphPreprocessingConfig pre;
