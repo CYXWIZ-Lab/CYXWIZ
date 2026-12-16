@@ -1,3 +1,5 @@
+#include "../src/core/formats/cyxmodel_archive.h"
+#include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_importer.h"
 #include "../src/core/graph_compiler.h"
@@ -8,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include <cstdlib>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -161,6 +164,54 @@ void WriteBinaryProbeFixture(const std::filesystem::path& path) {
                  sizeof(module_count));
 }
 
+void CheckLegacyDenseStack(const std::filesystem::path& root) {
+    // Layer 10 sorts before 2 as text. Both layers have the same shapes
+    // and byte-identical biases, but different weights.
+    cyxwiz::formats::CyxModelAssets weights;
+    std::map<std::string, std::vector<int64_t>> shapes;
+    for (int layer : {2, 10}) {
+        const auto prefix = "layer" + std::to_string(layer);
+        const float value = static_cast<float>(layer);
+        const float matrix[] = {value, 0, 0, value};
+        auto& bytes = weights[prefix + ".weight"];
+        bytes.resize(sizeof(matrix));
+        std::memcpy(bytes.data(), matrix, sizeof(matrix));
+        shapes[prefix + ".weight"] = {2, 2};
+        weights[prefix + ".bias"].resize(2 * sizeof(float), 0);
+        shapes[prefix + ".bias"] = {2};
+    }
+
+    const auto binary = root / "dense.cyxmodel";
+    const auto folder = root / "legacy";
+    cyxwiz::formats::CyxModelFormat format;
+    cyxwiz::ModelManifest manifest;
+    manifest.has_graph = false;
+    cyxwiz::ExportOptions options;
+    options.include_graph = false;
+    Check(format.Create(binary.string(), manifest, "", {}, nullptr, weights, shapes, nullptr, options),
+          "create Dense fixture " + format.GetLastError());
+    using cyxwiz::formats::CyxModelArchive;
+    CyxModelArchive::WriteDirectory(folder, CyxModelArchive::Read(binary));
+
+    cyxwiz::ModelImporter importer;
+    cyxwiz::ImportOptions strict;
+    strict.strict_mode = true;
+    cyxwiz::SequentialModel current;
+    Check(!importer.ImportCyxModel(binary.string(), current, strict).success && current.Size() == 0,
+          "a v3 package still needs a graph");
+    cyxwiz::SequentialModel legacy;
+    const auto loaded = importer.ImportCyxModel(folder.string(), legacy, strict);
+    Check(loaded.success, "legacy Dense import failed: " + loaded.error_message);
+    const auto params = legacy.GetParameters();
+    Check(legacy.Size() == 3 && params.size() == 4, "two Dense layers with an intervening ReLU");
+    Check(params.at("layer0.weight").ReadData<float>()[0] == 2.0f &&
+              params.at("layer2.weight").ReadData<float>()[0] == 10.0f,
+          "equal shapes retain numeric layer order");
+    Check(params.at("layer0.bias").ReadData<float>()[0] == 0.0f &&
+              params.at("layer2.bias").ReadData<float>()[0] == 0.0f,
+          "identical biases each retain their own parameter");
+}
+
 } // namespace
 
 int main() {
@@ -171,6 +222,7 @@ int main() {
     const fs::path package_path = root / "layernorm.cyxmodel";
     fs::remove_all(root);
     fs::create_directories(root);
+    CheckLegacyDenseStack(root);
 
     cyxwiz::SequentialModel source;
     source.Add<cyxwiz::LayerNormModule>(std::vector<int>{4}, 1e-5f, true);
