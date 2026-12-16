@@ -80,6 +80,14 @@ counts once, including those in a short final batch.
 A graph with branches (Split, Add, Concatenate) is tested like any other:
 the model it trained in this session is the one tested.
 
+A graph on a paired speech Data Input's named pins reads the Data Split's
+Test rows with the vocabulary and speaker map the model trained with, and
+reports the test loss and accuracy. It keeps no per-row results, so the
+Results view has no predictions or confusion matrix for it: *Per-row
+results are not kept for a graph that reads several inputs: the loss and
+accuracy cover every row.* See
+[Load recordings with their text](../training/speech-data.md#train-and-test).
+
 ## The trained run's classes and weights
 
 A model trained in this session is tested with what its run worked out from

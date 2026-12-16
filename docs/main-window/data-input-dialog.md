@@ -138,8 +138,8 @@ columns), **Durations** (**Align in the Engine** or **From a column**),
 rows** ends it. A file shaped as LJSpeech's `metadata.csv` gets a line
 naming it and **Use these settings**. While Apply reads the rows, **Stop**
 ends it. Every field's hover gives its meaning. This build loads and
-checks paired speech but cannot train a graph on it yet; the dialog and
-Compile say so. See [Load recordings with their
+checks paired speech, and a graph on the node's pins compiles, but it
+cannot train or test one yet; the dialog and Train say so. See [Load recordings with their
 text](../user-guide/training/speech-data.md).
 
 ### Class names of an image folder

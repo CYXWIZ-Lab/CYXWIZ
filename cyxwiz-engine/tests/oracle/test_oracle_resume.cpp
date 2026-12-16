@@ -15,9 +15,10 @@
 //    the optimizer fixture's float32 tolerance; the resumed run is the
 //    Engine's straight run bit for bit on the CPU.
 // 2. Engine against Engine, every kind of data the executor trains (tabular,
-//    text, series, image, audio, sparse, a causal LM and a token tagger),
-//    each with what makes a resume hard for it: dropout, image flips and
-//    audio noise, class balancing, gradient accumulation over 2 batches with
+//    text, series, image, audio, paired speech on named pins, sparse, a
+//    causal LM and a token tagger), each with what makes a resume hard for
+//    it: dropout, image flips and audio noise, the speech set's fitted
+//    vocabulary and speaker map, class balancing, gradient accumulation over 2 batches with
 //    a part window at the epoch's end, Adam, a per-step (one-cycle) and a
 //    per-epoch (plateau) schedule, early stopping with its best checkpoint.
 //    A straight run of 4 epochs writes a resume checkpoint at every epoch
@@ -29,11 +30,13 @@
 //    exactness promise's tolerance (atol 1e-6, rtol 1e-5), the worst printed
 //    per backend.
 #include "training_oracle_test.h"
+#include "../paired_speech_graph_test_util.h"
 #include "../role_transform_test_util.h"
 #include "train_oracle_support.h"
 #include "../../src/core/audio_manifest.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/audio_dataset_batcher.h"
+#include "../../src/core/audio_features.h"
 #include "../../src/core/data_registry.h"
 #include "../../src/core/debug_run_paths.h"
 #include "../../src/core/executable_model.h"
@@ -45,6 +48,7 @@
 #include "../../src/core/sample_split.h"
 #include "../../src/core/sequence_arrow_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
+#include "../../src/core/speech_batcher.h"
 #include "../../src/core/training_batcher_setup.h"
 #include "../../src/core/training_checkpoint.h"
 #include "../../src/core/training_executor.h"
@@ -59,6 +63,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -781,6 +786,72 @@ void RunAudioClips() {
     CheckKindResumes("audio, whole clips", whole, runs(entry, preprocessing, {0.84f, 0.16f, 0.0f, false, 7}));
 }
 
+// Paired speech (TOFIX251 251.13): the six fixture recordings with their
+// texts and speakers (hum, tone) in a pipe file, through the speech batcher
+// on a paired Data Input's named pins: the acceptance graph (text ->
+// Embedding -> pool, audio -> Mel -> pool, Concatenate -> Dense -> Cross
+// Entropy on the speaker pin), shuffled batches of one. The resume reads the
+// checkpoint's vocabulary and speaker map, and skips the epoch's batches by
+// place.
+void RunSpeech() {
+    const fs::path work = WorkFolder("speech_set");
+    fs::remove_all(work);
+    fs::create_directories(work);
+    {
+        std::ofstream out(work / "metadata.csv", std::ios::binary);
+        out << "file|text|speaker\n"
+               "hum/h0.wav|a low hum|hum\n"
+               "tone/t0.wav|a high tone|tone\n"
+               "hum/h1.wav|hum again|hum\n"
+               "tone/t1.wav|tone again|tone\n"
+               "hum/h2.wav|the last hum|hum\n"
+               "tone/t2.wav|the last tone|tone\n";
+    }
+    cyxwiz::DataRegistry::AudioDatasetEntry entry;
+    entry.paired = true;
+    entry.labeled_subdirs = false;
+    entry.csv_path = work / "metadata.csv";
+    entry.folder_path = ModelDir() / "audio";
+    entry.target_sr = LoadJson(FixtureRoot() / "data_parity_audio.json").at("sample_rate").get<int>();
+    entry.clip_mode = cyxwiz::AudioClipMode::Whole;
+    entry.durations_mode = cyxwiz::AudioDurationsMode::Align;
+    cyxwiz::LoadAudioManifest(entry);
+    cyxwiz::DataRegistry::Instance().RegisterAudioDataset("oracle_resume_speech", entry);
+    // The compiler reads a paired Data Input's category as the loaders give it.
+    const cyxwiz::GraphCompilerDatasetHooks kept = cyxwiz::GetGraphCompilerDatasetHooks();
+    cyxwiz::GraphCompilerDatasetHooks hooks = kept;
+    hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
+        return category == "paired_speech";
+    };
+    hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Acceptance a = paired::AcceptanceGraph(
+        "speaker", {}, "64",
+        paired::PairedBase({}, "oracle_resume_speech", {}, {{"batch_size", "1"}, {"shuffle", "true"}}));
+    a.g.Node(a.adam).parameters["learning_rate"] = "0.005";
+    cyxwiz::TrainingConfiguration config = paired::Compile(a.g);
+    cyxwiz::SetGraphCompilerDatasetHooks(kept);
+    Check(!config.HasErrors() && config.HasFields(), "speech: the graph compiles: " + paired::ErrorsOf(config));
+    if (!config.HasErrors()) {
+        // As the speech recipe finishes the run: the features' shape.
+        cyxwiz::ApplyAudioInputShape(
+            cyxwiz::MakeSpeechTrainingBatcher(entry, config, config.batch_size, cyxwiz::AudioTrainingSplit(config))
+                ->FeatureShape(),
+            config);
+        CheckKindResumes("speech", config, [entry](const cyxwiz::TrainingConfiguration& c) {
+            std::shared_ptr<cyxwiz::IBatcher> shared =
+                cyxwiz::MakeSpeechTrainingBatcher(entry, c, c.batch_size, cyxwiz::AudioTrainingSplit(c));
+            return cyxwiz::RunBatchers::Roles(cyxwiz::RoleBatchers{shared, shared, shared});
+        });
+    }
+    cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("oracle_resume_speech");
+    fs::remove_all(work);
+}
+
 // Sparse: TF-IDF rows (CSR) into a Dense head, class-balanced.
 void RunSparse() {
     const json f = LoadJson(FixtureRoot() / "data_parity_sparse.json");
@@ -903,6 +974,7 @@ int main() {
              {"image", RunImage},
              {"audio", RunAudio},
              {"audio clips", RunAudioClips},
+             {"speech", RunSpeech},
              {"sparse", RunSparse},
              {"causal LM", [] { RunSequences(true); }},
              {"tagger", [] { RunSequences(false); }}}) {

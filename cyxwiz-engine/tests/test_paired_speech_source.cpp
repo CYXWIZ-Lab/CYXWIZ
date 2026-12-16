@@ -9,10 +9,12 @@
 // tab-separated file an empty first or last cell is a cell (only the line
 // end comes off a line); blank lines and lines of tabs alone are skipped.
 //
-// Until its batcher exists every place that takes an audio entry refuses a
-// paired one by name: Compile, the training recipe and Run Test, the batcher,
-// a wired Validation / Test set, Local Debug, remote job planning; the audit,
-// the catalog and the run identity read it as what it is.
+// Read as labelled clips, every place that takes an audio entry refuses a
+// paired one by name: Compile (its Data Loader's Data and Labels wired; its
+// parts leave by the Data Input's pins, TOFIX251 251.13), the training recipe
+// and Run Test, the batcher, a wired Validation / Test set, Local Debug,
+// remote job planning; the audit, the catalog and the run identity read it as
+// what it is.
 //
 // Fitted on the Train rows only (paired_speech_text.h): the character
 // vocabulary (count, then character; the four special tokens first), ids that
@@ -28,7 +30,16 @@
 // with each speaker's rows in one part, the vocabulary, every row's ids and
 // the characters each part lacks, the speaker map, and the Mel set (Features,
 // Whole) prepared through PrepareAudioSet against torchaudio's
-// MelSpectrogram and AmplitudeToDB.
+// MelSpectrogram and AmplitudeToDB. Then the batches of SpeechBatcher
+// (TOFIX251 251.12) on the same file, durations from its column and
+// Normalize per bin: the per-bin statistics, and every batch of Train epochs
+// 1-2 (the order from the epoch's seed), Validation and Test field by field
+// against Python's: rows, `last`, text ids padded with 0 and their lengths,
+// speaker ids (-1 for a speaker without Train rows), the durations fitted to
+// each row's frames padded with 0, each row's own frames and the scaled Mel
+// padded with 0. Twice: batches of 4 (Train ends in a batch of 2), and with
+// drop-last (the batch of 2 left out, the batch count one less, the batch
+// before it the last).
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -42,7 +53,9 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_audit.h"
 #include "../src/core/dataset_catalog.h"
+#include "../src/core/debug_executor.h"
 #include "../src/core/debug_sample_source.h"
+#include "../src/core/fitted_step.h"
 #include "../src/core/graph_run_identity.h"
 #include "../src/core/graph_training_job.h"
 #include "../src/core/media_training_recipe.h"
@@ -52,6 +65,8 @@
 #include "../src/core/project_cache_dir.h"
 #include "../src/core/sample_split.h"
 #include "../src/core/sha256_digest.h"
+#include "../src/core/speech_batcher.h"
+#include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/audio_dsp.h>
 
@@ -349,8 +364,8 @@ void TestFileShapes(const fs::path& root) {
           "a file given two speakers: " + two_speakers);
 }
 
-// Every place that takes an audio entry refuses a paired one by name until
-// its batcher exists.
+// Every place that reads an audio entry as labelled clips refuses a paired
+// one by name; it trains through its Data Input's named pins.
 void TestRefusals(const fs::path& root) {
     std::cout << "a paired set is refused where clips are read\n";
     namespace ag = cyxwiz::test::audio_graph;
@@ -368,14 +383,26 @@ void TestRefusals(const fs::path& root) {
             node.parameters["file_category"] = "paired_speech";
             node.parameters["file_path"] = cyxwiz::PathText(folder / "metadata.csv");
         }
+    // Read as clips through the Data Loader: Compile names the pins it leaves by.
     const auto config = ag::Compile(graph);
-    Check(Has(ag::ErrorsOf(config), "A paired speech Data Input gives text, speaker and audio together; this build "
-                                    "cannot train a graph on it yet"),
+    Check(Has(ag::ErrorsOf(config), "A paired speech set leaves by the Data Input's named pins; unwire the Data "
+                                    "Loader's Data and Labels"),
           "Compile refuses it: " + ag::ErrorsOf(config));
 
+    // The recipe is the speech one (it trains through the named pins); a run
+    // that reads the set as clips (no named pins) is refused by name, in
+    // training and in Run Test.
     const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
-    Check(!recipe && Has(recipe.error, "'metadata.csv' is paired speech (recordings with their text)"),
-          "the training recipe (training and Run Test) refuses it: " + recipe.error);
+    cyxwiz::TrainingConfiguration as_clips;
+    as_clips.dataset_name = "paired_refusals";
+    std::string made_error;
+    const bool made = recipe && recipe.make(as_clips, 2, made_error) != nullptr;
+    Check(recipe && !made && Has(made_error, "'metadata.csv' is paired speech (recordings with their text)"),
+          "training refuses it read as clips: " + made_error);
+    const std::string tested =
+        recipe.make_test ? ThrownBy([&] { (void)recipe.make_test(as_clips, 2, nullptr, [] { return false; }); })
+                         : std::string();
+    Check(Has(tested, "'metadata.csv' is paired speech"), "Run Test refuses it read as clips: " + tested);
     const std::string batcher = ThrownBy([&] {
         (void)cyxwiz::MakeAudioTrainingBatcher(entry, config, 2, cyxwiz::SampleSplitSettings{}, nullptr);
     });
@@ -385,6 +412,15 @@ void TestRefusals(const fs::path& root) {
     sampled.dataset_name = "paired_refusals";
     const auto sample = cyxwiz::MakeDebugSample(sampled, {});
     Check(Has(sample.unavailable, "'paired_refusals' is paired speech"), "Local Debug: " + sample.unavailable);
+    // Compiled on the set's named pins (TOFIX251 251.13): Local Debug runs one
+    // input, and says so in its own words.
+    cyxwiz::CompiledFieldPin text_pin;
+    text_pin.name = "text";
+    text_pin.pin_id = 12;
+    text_pin.role = cyxwiz::FieldRole::Input;
+    sampled.fields = {text_pin};
+    const auto fielded = cyxwiz::MakeDebugSample(sampled, {});
+    Check(fielded.unavailable == cyxwiz::kLocalDebugOneInput, "Local Debug on named pins: " + fielded.unavailable);
 
     // Wired as the Test set of a set of classes.
     const fs::path classes = root / "refusal_classes";
@@ -530,19 +566,22 @@ void TestDurationsSum() {
     spec.n_fft = 256;
     spec.hop_length = 64;
     auto manifest = Texts({{"ab", "a"}, {"cd", "a"}, {"ef", "a"}});
-    for (auto& row : manifest.rows) {
-        row.sample_rate = 16000;  // resampled to 8 kHz: 8000 samples
-        row.frames = 16000;
-    }
-    const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);
+    const int64_t frames = cyxwiz::audio::FrameCount(spec, 8000);  // 1 s at 8 kHz
     manifest.rows[0].durations = {60, static_cast<int32_t>(frames - 61)};  // 1 frame short: fitted
     manifest.rows[1].durations = {60, static_cast<int32_t>(frames - 57)};  // 3 too many
-    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, spec, 8000).empty(),
+    Check(frames == 126 && cyxwiz::SpeechDurationsRefusal(manifest, {0, 2}, {frames, frames}, spec, 8000).empty(),
           "1 frame off and a row without durations: read");
-    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, spec, 8000);
+    const std::string refused = cyxwiz::SpeechDurationsRefusal(manifest, {0, 1, 2}, {frames, frames, frames}, spec, 8000);
     Check(Has(refused, "1 recording has durations more than 2 frames from their Mel frames (hop 64 samples at 8000 Hz)") &&
               Has(refused, "line 3 ('wavs/1.wav'): 129 frames of durations for 126"),
           "3 off: refused naming the line, both numbers and the hop: " + refused);
+    // The frames are the caller's (a batcher's prepared set), not worked out
+    // again from the recording.
+    Check(cyxwiz::SpeechDurationsRefusal(manifest, {1}, {frames + 3}, spec, 8000).empty(),
+          "the frames given are the ones the durations are held against");
+    Check(Has(ThrownBy([&] { (void)cyxwiz::SpeechDurationsRefusal(manifest, {0, 1}, {frames}, spec, 8000); }),
+              "1 frame counts for 2 rows"),
+          "a frame count missing for a row is an error");
 }
 
 // The start of a file as the Data Input's pickers read it, and the columns
@@ -730,6 +769,170 @@ void TestAgainstPython() {
     Check(shapes && worst <= tolerance, "the Mel set's values are torchaudio's");
 }
 
+template <typename T>
+std::vector<T> Read(const cyxwiz::Tensor& t) {
+    const T* data = t.ReadData<T>();
+    return std::vector<T>(data, data + t.NumElements());
+}
+
+template <typename T>
+std::vector<T> Flat(const nlohmann::json& rows) {
+    std::vector<T> out;
+    for (const auto& row : rows)
+        for (const auto& v : row) out.push_back(v.get<T>());
+    return out;
+}
+
+// One batch against Python's: the first difference, empty when there is none.
+// The Mel is compared in feature units (x = z * std + mean, Python's
+// statistics): the Engine's Mel is within `tolerance` of torchaudio's, and so
+// are its fitted mean and std, so a scaled value is within
+// (2 + |z|) * tolerance of Python's.
+std::string BatchFault(const cyxwiz::Batch& b, const nlohmann::json& want, const nlohmann::json& f,
+                       const std::vector<double>& mean, const std::vector<double>& deviation, double tolerance,
+                       double& worst) {
+    const auto rows = want.at("rows").get<std::vector<int64_t>>();
+    const size_t n = rows.size();
+    if (b.row_ids != rows) return "the rows";
+    if (b.last != want.at("last").get<bool>()) return "last";
+    const auto* text = b.FindField(cyxwiz::kSpeechTextField);
+    const auto* speaker = b.FindField(cyxwiz::kSpeechSpeakerField);
+    const auto* durations = b.FindField(cyxwiz::kSpeechDurationsField);
+    const auto* audio = b.FindField(cyxwiz::kSpeechAudioField);
+    if (!text || !speaker || !durations || !audio) return "a field is missing";
+    const auto text_lengths = want.at("text_lengths").get<std::vector<int32_t>>();
+    const size_t width = want.at("text").at(0).size();
+    if (text->values.Shape() != std::vector<size_t>({n, width}) || Read<int64_t>(text->values) != Flat<int64_t>(want.at("text")))
+        return "the text ids";
+    if (Read<int32_t>(text->lengths) != text_lengths) return "the text lengths";
+    if (Read<int64_t>(speaker->values) != want.at("speakers").get<std::vector<int64_t>>()) return "the speaker ids";
+    if (durations->values.Shape() != std::vector<size_t>({n, width}) ||
+        Read<int32_t>(durations->values) != Flat<int32_t>(want.at("durations")))
+        return "the durations";
+    if (Read<int32_t>(durations->lengths) != text_lengths) return "the durations' lengths";
+    const auto audio_lengths = want.at("audio_lengths").get<std::vector<int32_t>>();
+    if (Read<int32_t>(audio->lengths) != audio_lengths) return "the audio lengths";
+    const size_t frames = static_cast<size_t>(*std::max_element(audio_lengths.begin(), audio_lengths.end()));
+    const size_t bins = mean.size();
+    if (audio->values.Shape() != std::vector<size_t>({n, frames, bins})) return "the audio's shape";
+    const auto values = Read<float>(audio->values);
+    for (size_t i = 0; i < n; ++i) {
+        const auto& mel = f.at("mel").at(std::to_string(rows[i]));
+        for (size_t t = 0; t < frames; ++t)
+            for (size_t k = 0; k < bins; ++k) {
+                const float got = values[(i * frames + t) * bins + k];
+                if (static_cast<int32_t>(t) >= audio_lengths[i]) {
+                    if (got != 0.0f) return "row " + std::to_string(rows[i]) + ": the audio padding is not 0";
+                    continue;
+                }
+                const double z = (mel[t * bins + k].get<double>() - mean[k]) / deviation[k];
+                const double off = std::fabs(static_cast<double>(got) - z) * deviation[k] / ((2.0 + std::fabs(z)) * tolerance);
+                worst = std::max(worst, off);
+                if (!(off <= 1.0)) return "row " + std::to_string(rows[i]) + ": a scaled Mel value";
+            }
+    }
+    return {};
+}
+
+// SpeechBatcher on the fixture's file, against the batches Python works out.
+void TestBatchesAgainstPython() {
+    const fs::path fixtures = fs::path(CYXWIZ_SOURCE_ROOT) / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures";
+    std::ifstream in(fixtures / "data_parity_speech.json");
+    if (!in.good()) return;  // TestAgainstPython has said so
+    const nlohmann::json f = nlohmann::json::parse(in);
+    std::cout << "batches against Python\n";
+    Entry entry = Paired(fixtures / "data_parity" / f.at("csv").get<std::string>());
+    entry.group_col = f.at("group_column").get<std::string>();
+    entry.durations_col = f.at("durations_column").get<std::string>();
+    entry.durations_mode = cyxwiz::AudioDurationsMode::Column;
+    entry.target_sr = f.at("sample_rate").get<int>();
+    entry = Loaded(entry);
+    bool durations_read = entry.manifest->rows.size() == f.at("durations").size();
+    for (size_t i = 0; durations_read && i < entry.manifest->rows.size(); ++i)
+        durations_read = entry.manifest->rows[i].durations == f.at("durations").at(i).get<std::vector<int32_t>>();
+    Check(durations_read, "the durations column is read as the csv module reads it");
+    if (!durations_read) return;
+
+    cyxwiz::AudioPreprocessingConfig mel;
+    mel.has_feature_node = true;
+    mel.feature_type = cyxwiz::AudioFeatureType::MelSpectrogram;
+    mel.spec.sample_rate = entry.target_sr;
+    mel.spec.n_fft = f.at("n_fft").get<int>();
+    mel.spec.hop_length = f.at("hop").get<int>();
+    mel.spec.n_mels = f.at("n_mels").get<int>();
+    mel.spec.power = 2.0f;
+    mel.spec.scale = cyxwiz::audio::FeatureScale::Decibel;
+    mel.spec.top_db = f.at("top_db").get<float>();
+    const nlohmann::json& s = f.at("split");
+    cyxwiz::SampleSplitSettings split{s.at("train").get<float>(), s.at("val").get<float>(), s.at("test").get<float>(),
+                                      false, s.at("seed").get<uint32_t>()};
+    split.shuffle = s.at("shuffle").get<bool>();
+    const nlohmann::json& batching = f.at("batching");
+    const auto loader_seed = batching.at("loader_seed").get<uint64_t>();
+    const double tolerance = f.at("mel_tolerance").get<double>();
+    const auto mean = f.at("per_bin").at("mean").get<std::vector<double>>();
+    const auto deviation = f.at("per_bin").at("std").get<std::vector<double>>();
+    cyxwiz::RoleTransform per_bin;
+    per_bin.normalize = true;
+    per_bin.statistics = "per_bin";
+
+    for (const auto& [name, c] : batching.at("cases").items()) {
+        const bool drop_last = c.at("drop_last").get<bool>();
+        cyxwiz::SpeechBatcher batcher(entry, mel, batching.at("batch_size").get<int>(), split, true,
+                                      static_cast<uint32_t>(loader_seed));
+        batcher.SetRoleTransform(per_bin);
+        batcher.SetDropLast(drop_last);
+        const auto steps = batcher.PrepareFittedSteps({}, true);
+        if (!drop_last) {
+            const cyxwiz::AudioBinStatistics fitted = cyxwiz::AudioBinStatisticsOf(steps.back());
+            double off = 0.0;
+            bool same_size = fitted.mean.size() == mean.size() && fitted.std.size() == deviation.size();
+            for (size_t k = 0; same_size && k < mean.size(); ++k)
+                off = std::max({off, std::fabs(fitted.mean[k] - mean[k]), std::fabs(fitted.std[k] - deviation[k])});
+            std::cout << "    per-bin statistics: worst difference from Python " << off << " (tolerance " << tolerance
+                      << ")\n";
+            Check(same_size && off <= tolerance && fitted.frames == f.at("per_bin").at("frames").get<size_t>(),
+                  "the per-bin statistics are the mean and std of the Train rows' real frames, as Python's");
+        }
+        double worst = 0.0;
+        std::string fault;
+        size_t compared = 0;
+        const auto pass = [&](const nlohmann::json& want, const std::string& what) {
+            const size_t batches = batcher.GetNumBatches();
+            size_t served = 0;
+            while (!batcher.IsEpochComplete() && fault.empty()) {
+                const cyxwiz::Batch b = batcher.GetNextBatch();
+                if (b.size == 0) break;
+                if (served >= want.size()) {
+                    fault = what + ": a batch more than Python's";
+                    break;
+                }
+                const std::string why = BatchFault(b, want.at(served), f, mean, deviation, tolerance, worst);
+                if (!why.empty()) fault = what + ", batch " + std::to_string(served + 1) + ": " + why;
+                ++served;
+                ++compared;
+            }
+            if (fault.empty() && (served != want.size() || batches != want.size()))
+                fault = what + ": " + std::to_string(served) + " batches served and " + std::to_string(batches) +
+                        " counted, Python's " + std::to_string(want.size());
+        };
+        batcher.SetPhase(cyxwiz::BatcherPhase::Train);
+        for (int epoch = 1; epoch <= batching.at("epochs").get<int>(); ++epoch) {
+            batcher.BeginEpoch(cyxwiz::TrainingEpochSeed(loader_seed, epoch));
+            pass(c.at("train").at(static_cast<size_t>(epoch - 1)), "Train epoch " + std::to_string(epoch));
+        }
+        for (const auto& [phase, part] : {std::pair{cyxwiz::BatcherPhase::Val, "val"}, std::pair{cyxwiz::BatcherPhase::Test, "test"}}) {
+            batcher.SetPhase(phase);
+            batcher.Reset();
+            pass(c.at(part), part);
+        }
+        std::cout << "    " << name << ": " << compared << " batches, the Mel's worst difference " << worst
+                  << " of the tolerance\n";
+        Check(fault.empty(), name + ": every batch of Train epochs 1-2, Validation and Test is Python's, field by field" +
+                                 (fault.empty() ? std::string() : " (" + fault + ")"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -750,6 +953,7 @@ int main() {
         TestSpeakers();
         TestDurationsSum();
         TestAgainstPython();
+        TestBatchesAgainstPython();
     } catch (const std::exception& e) {
         std::cout << std::flush;
         std::cerr << "FAIL: " << e.what() << '\n';

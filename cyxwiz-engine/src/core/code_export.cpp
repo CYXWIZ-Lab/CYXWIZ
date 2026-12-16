@@ -438,7 +438,8 @@ private:
     // units, recurrent hidden size - doubled when bidirectional - or the
     // attention / transformer width). Empty when the data sets it (unknown
     // until the data is loaded).
-    std::string InferredInputWidth(const MLNode& node) const;
+    // The width given to the node's input `input` (its first by default).
+    std::string InferredInputWidth(const MLNode& node, size_t input = 0, size_t depth = 0) const;
     // A recurrent layer's input_size: the graph's width, else the node's own
     // setting, else 512.
     std::string RecurrentInputSize(const MLNode& node) const;
@@ -2805,13 +2806,15 @@ bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
     return LayoutRead(node) == InputLayout::FeatureMap;
 }
 
-std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
+std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t input, size_t depth) const {
+    if (depth > nodes_.size()) return {};
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
-        if (at->inputs.empty()) return {};
+        const size_t pin = at == &node ? input : 0;
+        if (at->inputs.size() <= pin) return {};
         const MLNode* source = nullptr;
         for (const auto& link : links_)
-            if (link.to_node == at->id && link.to_pin == at->inputs.front().id) source = FindNodeById(link.from_node);
+            if (link.to_node == at->id && link.to_pin == at->inputs[pin].id) source = FindNodeById(link.from_node);
         if (!source) return {};
         const auto param = [source](std::initializer_list<const char*> keys) {
             return GetParamOrAliases(*source, keys, "");
@@ -2874,8 +2877,18 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
                 if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
                 return std::to_string(AudioFeatureBins(feature));
             }
+            case NodeType::Add: {
+                // Inputs of one rank broadcast where one of them is 1, as in
+                // PyTorch: a width of 1 (a gate per step) meets the other's.
+                const std::string first = InferredInputWidth(*source, 0, depth + 1);
+                if (first != "1") return first;
+                for (size_t other = 1; other < source->inputs.size(); ++other) {
+                    const std::string given = InferredInputWidth(*source, other, depth + 1);
+                    if (!given.empty() && given != "1") return given;
+                }
+                return first;
+            }
             case NodeType::BatchNorm:
-            case NodeType::Add:
             case NodeType::Normalize:          // scales each value: the width it is given
             case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
                 break;

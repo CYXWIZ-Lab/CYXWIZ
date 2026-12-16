@@ -1,8 +1,10 @@
 // DataInputDialog Apply and async load result handling.
 
 #include "node_config_dialog.h"
+#include "node_editor.h"
 #include "loaders/data_loader.h"
 #include "../core/data_input_presentation.h"
+#include "../core/graph_node_factory.h"
 #include "../core/data_registry.h"
 #include "../core/image_index_service.h"
 #include "../core/path_text.h"
@@ -25,6 +27,20 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
+    // Into or out of paired speech the node's pins change (the parts' pins
+    // after Dataset): one Undo step puts back the parameters, pins and links
+    // as they were, and each link removed is named under the strip and in
+    // the log.
+    removed_links_.clear();
+    const bool was_paired = IsPairedSpeechDataInput(*node_);
+    const auto parameters_before = node_->parameters;
+    ApplyToNode();
+    if (!node_ || !node_editor_ || IsPairedSpeechDataInput(*node_) == was_paired) return;
+    node_editor_->SaveUndoStateWithParameters(node_->id, parameters_before);
+    removed_links_ = node_editor_->SyncParameterDrivenPins();
+}
+
+void DataInputDialog::ApplyToNode() {
     // A CyxCloud file: the choice is saved on the node; nothing is read here
     // (a node trains from the cloud; the sample read comes with 4b.2).
     if (CloudSourceChosen()) {

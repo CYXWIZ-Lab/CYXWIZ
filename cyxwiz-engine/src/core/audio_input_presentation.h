@@ -99,7 +99,9 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
 // or Global Max Pool (what it pools and whether it reads each row's length),
 // the Conv1D section's layers, a Batch Norm inside that section (none
-// elsewhere); empty for any other node. `compiled`: the graph's configuration when it
+// elsewhere), a paired speech Data Input (per padded pin, the layers that
+// read its lengths: "text lengths", "audio lengths", "durations lengths");
+// empty for any other node. `compiled`: the graph's configuration when it
 // compiles (frames at the clips' length, the rate).
 struct Row {
     std::string label;
@@ -171,8 +173,8 @@ size_t PairedLjSpeechColumns(const PairedSpeechHead& head, const PairedSpeechSet
 std::string PairedLjSpeechHint(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
 PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t columns);
 
-// Durations: what the chosen way means. Both say that this build cannot
-// train on paired speech yet, in Compile's words.
+// Durations: what the chosen way means. Align says, in Compile's words, that
+// this build has no aligner, so the durations pin cannot be wired in it.
 std::string PairedDurationsText(const PairedSpeechSettings& settings);
 
 // After Apply: "Checked: 398 of 400 rows usable", the checks with their

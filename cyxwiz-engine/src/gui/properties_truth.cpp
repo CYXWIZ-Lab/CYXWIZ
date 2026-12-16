@@ -2994,7 +2994,8 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
 
 // A paired speech Data Input (a table file of recordings with their text): its
 // columns, durations and case, set in the Data Input dialog; no label column
-// and no classes. It says, in Compile's words, that no graph trains on it yet.
+// and no classes. In Align mode the durations say, in Compile's words, that
+// this build has no aligner (the durations pin cannot be wired).
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
                                           const DatasetTruthFact* fact) {
     namespace view = cyxwiz::audio_input_view;
@@ -3023,14 +3024,15 @@ static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode&
     column("Text column", "audio_text_col", settings.text_column, "found by its name");
     column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
     column("Group column", "audio_group_col", settings.group_column, "none");
-    add("Durations", "audio_durations",
-        settings.durations == cyxwiz::AudioDurationsMode::Align
-            ? std::string("align in the Engine")
-            : "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
-        {});
+    if (settings.durations == cyxwiz::AudioDurationsMode::Align)
+        add("Durations", "audio_durations", "align in the Engine",
+            std::string(cyxwiz::kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in this mode.",
+            TruthStatus::Unsupported);
+    else
+        add("Durations", "audio_durations",
+            "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
+            {});
     add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
-    add("Training", "paired_speech_training", "not yet", std::string(cyxwiz::kPairedSpeechCannotTrain) + ".",
-        TruthStatus::Unsupported);
 }
 
 NodeTruthReport ResolveNodeTruth(const MLNode& node,

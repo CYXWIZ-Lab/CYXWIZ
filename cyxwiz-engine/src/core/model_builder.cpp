@@ -506,8 +506,7 @@ bool BuildSequential(
 
         // A branched graph (TOFIX140 A2): a layer reads the width of the pin
         // that feeds it, not the output of the layer before it in sort order.
-        if ((!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) &&
-            !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
+        if (config.RunsOnGraphRuntime() && !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
             current_input_size = layer_cfg.input_shape.back();
         }
 
@@ -2494,7 +2493,7 @@ QuietModelBuildScope::~QuietModelBuildScope() {
 }
 
 BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
-    if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
+    if (config.RunsOnGraphRuntime()) {
         return BuildGraphExecutableFromConfig(config, labels);
     }
 
@@ -2544,9 +2543,9 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
 
     const bool has_graph_ops = !config.graph_op_node_ids.empty();
 
-    // Multi-input layers (Cross Attention) run in the graph runtime even when
-    // the graph has no merge / split ops.
-    if (!has_graph_ops && config.multi_input_layer_node_ids.empty()) {
+    // Multi-input layers (Cross Attention) and a source with named parts run
+    // in the graph runtime even when the graph has no merge / split ops.
+    if (!has_graph_ops && config.multi_input_layer_node_ids.empty() && !config.HasFields()) {
         std::string reason;
         if (!GraphExecutableModel::CanRunLinearPlan(config.graph_plan,
                                                    layer_node_ids,

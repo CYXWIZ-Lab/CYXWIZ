@@ -3,7 +3,8 @@
 // and Test, or the whole recording), each clip's features computed as if it
 // were alone, each clip's own frames carried with the batch to the layers that
 // read lengths, a Random window drawn from the epoch's seed and the row alone
-// (so a resumed run and SkipBatches replay it), what a whole-clip graph may put
+// (so a resumed run replays it, and SkipBatches passes batches by place
+// without reading a clip), what a whole-clip graph may put
 // after the features, and the clip mode recorded by name with the checkpoint.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for, Strict.
 
@@ -24,6 +25,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -171,11 +173,79 @@ Pass Drain(cyxwiz::IBatcher& batcher) {
     return pass;
 }
 
-std::shared_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const std::string& name) {
+// `augment`: with the Audio Augmentation's gain, noise and masks at their
+// defaults (each drawn per clip and epoch).
+std::shared_ptr<cyxwiz::AudioDatasetBatcher> Batcher(const Entry& entry, const std::string& name, bool augment = false) {
     cyxwiz::DataRegistry::Instance().RegisterAudioDataset(name, entry);
-    const auto config = Compile(AudioGraph(name, {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, {{"units", "2"}}}}));
+    auto config = Compile(AudioGraph(name, {{T::LSTM, {{"hidden_size", "8"}}}, {T::Dense, {{"units", "2"}}}}));
     if (!config.is_valid) throw std::runtime_error("the graph on '" + name + "' does not compile: " + ErrorsOf(config));
+    config.audio_preprocessing.has_augmentation = augment;
     return cyxwiz::MakeAudioTrainingBatcher(entry, config, 4, cyxwiz::AudioTrainingSplit(config));
+}
+
+// The same floats, bit for bit (not only equal as numbers: -0 and 0 differ).
+bool SameBits(const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i)
+        if (a[i].size() != b[i].size() || std::memcmp(a[i].data(), b[i].data(), a[i].size() * sizeof(float)) != 0)
+            return false;
+    return true;
+}
+
+// A run resumed inside an epoch skips the batches its checkpoint had read: the
+// cursor moves past them and no clip is read, whatever the clip mode. A
+// Random window and the Audio Augmentation draw from the epoch's round and
+// the row alone, so the rest of the epoch is the straight run's, bit for bit.
+void TestSkipBatches(const fs::path& root) {
+    std::cout << "a resumed epoch: passed by place, the rest as the straight run\n";
+    struct Case {
+        const char* name;
+        AudioClipMode mode;
+        bool augment;
+    };
+    for (const Case& c : {Case{"skip_head", AudioClipMode::Head, false}, Case{"skip_whole", AudioClipMode::Whole, false},
+                          Case{"skip_random", AudioClipMode::Random, false},
+                          Case{"skip_augmented", AudioClipMode::Head, true}}) {
+        const Entry entry = WriteVaried(root / c.name, c.mode);
+        auto straight = Batcher(entry, c.name, c.augment);
+        straight->SetPhase(cyxwiz::BatcherPhase::Train);
+        straight->BeginEpoch(11);
+        const Pass all = Drain(*straight);
+        auto resumed = Batcher(entry, c.name, c.augment);
+        resumed->SetPhase(cyxwiz::BatcherPhase::Train);
+        resumed->BeginEpoch(11);
+        resumed->SkipBatches(1);
+        const bool read = resumed->PreparedSet() != nullptr;
+        const Pass rest = Drain(*resumed);
+        const std::string name = c.name;
+        Check(!read, name + ": the skipped batch is passed by place, no clip read");
+        const std::vector<std::vector<float>> tail(all.data.begin() + (all.data.empty() ? 0 : 1), all.data.end());
+        Check(all.data.size() > 1 && SameBits(rest.data, tail) &&
+                  std::equal(rest.rows.begin(), rest.rows.end(), all.rows.begin() + 1) &&
+                  std::equal(rest.lengths.begin(), rest.lengths.end(), all.lengths.begin() + 1),
+              name + ": the rest of the epoch is the straight run's, bit for bit");
+        // Past the end: the pass is over.
+        auto over = Batcher(entry, c.name, c.augment);
+        over->SetPhase(cyxwiz::BatcherPhase::Train);
+        over->BeginEpoch(11);
+        over->SkipBatches(all.data.size() + 3);
+        Check(over->IsEpochComplete() && over->GetNextBatch().size == 0, name + ": a skip past the end ends the pass");
+    }
+    // A Validation pass (the centre of a Random set) is skipped the same way.
+    const Entry entry = WriteVaried(root / "skip_random_val", AudioClipMode::Random);
+    auto straight = Batcher(entry, "skip_random_val");
+    straight->SetPhase(cyxwiz::BatcherPhase::Val);
+    straight->Reset();
+    const Pass all = Drain(*straight);
+    auto resumed = Batcher(entry, "skip_random_val");
+    resumed->SetPhase(cyxwiz::BatcherPhase::Val);
+    resumed->Reset();
+    resumed->SkipBatches(1);
+    const bool read = resumed->PreparedSet() != nullptr;
+    const Pass rest = Drain(*resumed);
+    const std::vector<std::vector<float>> tail(all.data.begin() + (all.data.empty() ? 0 : 1), all.data.end());
+    Check(!all.data.empty() && !read && SameBits(rest.data, tail),
+          "a Validation pass of a Random set: passed by place, the rest as the straight pass");
 }
 
 void TestRandomReplays(const fs::path& root) {
@@ -864,6 +934,7 @@ int main() {
         TestWindows();
         TestFeaturesAreTheClips();
         TestRandomReplays(root);
+        TestSkipBatches(root);
         TestWholeBatches(root);
         TestWholeCompile(root);
         TestWholePooling(root);

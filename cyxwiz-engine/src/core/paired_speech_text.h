@@ -24,6 +24,7 @@
 namespace cyxwiz {
 
 struct AudioManifest;
+struct SampleSplitSettings;
 namespace audio {
 struct AudioFeatureSpec;
 }
@@ -33,10 +34,11 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// What Compile says of a graph that reads a paired speech Data Input until
-// its batcher exists; the Data Input dialog says it in the same words.
-inline constexpr const char* kPairedSpeechCannotTrain =
-    "A paired speech Data Input gives text, speaker and audio together; this build cannot train a graph on it yet";
+// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13; the
+// aligner comes with 251.16a): Compile refuses the pin in these words, and
+// the Data Input dialog and Properties say it so.
+inline constexpr const char* kPairedDurationsNeedAligner =
+    "Durations in Align mode come from the aligner, which this build does not have";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
@@ -104,6 +106,44 @@ std::vector<std::string> SpeakerMapOf(const FittedStep& step);
 // Each row's speaker id; -1 for a speaker the Train rows do not have (or none).
 std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                 const std::vector<std::string>& speakers);
+// The rows of `rows` whose speaker `speakers` (a speaker map) does not have,
+// or that have none: the ones SpeakerIds gives -1. A wired speaker pin
+// needs none (TOFIX251 251.13, Q2): Compile refuses it on the parts' rows.
+std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                                      const std::vector<std::string>& speakers);
+// Why a wired speaker pin cannot read parts with `validation` and `test` such
+// rows ("3 Validation and 3 Test recordings have speakers with no Train rows
+// (id -1). ..."); empty when there are none. Compile refuses the graph in
+// these words, and the speech batcher the run when the file changed since.
+std::string UnseenSpeakersRefusal(size_t validation, size_t test);
+
+// --- What Compile checks of a set ---------------------------------------
+
+// What a paired speech set gives the graph, worked out as the run will: the
+// split's Train rows fit the speaker map and the character vocabulary.
+struct PairedSpeechSetFacts {
+    size_t longest_text = 1;  // characters of the longest usable row's text (1: none)
+    bool has_speakers = false;
+    size_t speakers = 0;    // in the Train rows' speaker map
+    size_t vocabulary = 0;  // the Train rows' characters and the 4 special tokens; 0 when not fitted
+    size_t unseen_validation = 0, unseen_test = 0;  // rows whose speaker has no Train rows
+};
+
+// The facts of `manifest` split by `split`, texts read with `lowercase`.
+// The graph compiles after each edit, on the background compile thread too:
+// the facts are kept by the manifest's fingerprint, its usable rows, the
+// split and lowercase (a manifest without a fingerprint is worked out each
+// time). `node` names
+// the Data Input in the log.
+PairedSpeechSetFacts PairedSpeechSetFactsOf(const AudioManifest& manifest, const SampleSplitSettings& split,
+                                            bool lowercase, const std::string& node);
+// How many times PairedSpeechSetFactsOf has worked the facts out rather than
+// kept them (its tests read it).
+size_t PairedSpeechSetFactsWorkedOut();
+
+// Why a graph with these steps cannot read paired speech; empty when it can.
+// The speech batcher refuses its set with it, and Compile the graph.
+std::string PairedSpeechFeaturesRefusal(bool has_feature_node, bool has_augmentation);
 
 // --- Durations against the Mel frames -----------------------------------
 
@@ -111,11 +151,12 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
 // the difference goes to the last token, and what it cannot give (a token is
 // never below 0) is taken from the ones before it. nullopt when further off.
 std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> durations, int64_t frames);
-// Why the durations of `rows` cannot be read with this Mel spec at `rate`
-// (rows further off than the tolerance: how many, the first three by line
-// with both numbers, the hop); empty when they can. Rows without durations
-// are not checked.
+// Why the durations of `rows` cannot be read against their Mel frames
+// (`frames`, one per row: a batcher passes its prepared set's, where the
+// batch's frames come from; rows further off than the tolerance: how many,
+// the first three by line with both numbers, the hop of `spec` at `rate`);
+// empty when they can. Rows without durations are not checked.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
-                                   const audio::AudioFeatureSpec& spec, int rate);
+                                   const std::vector<int64_t>& frames, const audio::AudioFeatureSpec& spec, int rate);
 
 }  // namespace cyxwiz

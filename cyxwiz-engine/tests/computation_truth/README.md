@@ -212,6 +212,27 @@ and the Mel set prepared through `PrepareAudioSet` (Features, Whole: each
 recording's own frames) against torchaudio's `MelSpectrogram` and
 `AmplitudeToDB` (top_db 80), within 1e-4 of the largest value.
 
+Then its batches (`SpeechBatcher`, `TestBatchesAgainstPython`): the same
+file read with its durations column and Normalize per bin, each batch a set
+of named fields (text, speaker, durations, audio; `Batch::fields` in
+`dataset_batcher.h`). The generator ports the batcher: the durations fitted
+to each recording's frames (within 2 frames: the difference on the last
+character, what it cannot give taken from the ones before it; the file has
+rows 1 frame short, 2 over, and 1 over with a last character of 0), the
+per-bin mean and std of the Train rows' real frames in float64, and every
+batch of Train epochs 1 and 2 (`TrainingEpochSeed(11, epoch)` into the
+ported shuffle), Validation and Test: its rows, `last`, the text ids padded
+with 0 and their lengths, the speaker ids (-1 for a speaker without Train
+rows), the fitted durations padded with 0 and each row's own frames. Ids,
+lengths, rows and `last` are compared exactly; the statistics within the Mel
+tolerance; the scaled Mel in feature units (x = z * std + mean), within
+(2 + |z|) times it, since the Engine's Mel, mean and std are each within it
+of Python's; the padding after each row's frames exactly 0. Twice: batches
+of 4 (Train ends in a batch of 2), and with drop-last on Train (that batch
+left out, the batch count one less, the batch before it the last).
+`test_oracle_data` replays the same batcher (a run resumed at each epoch and
+inside epoch 2 serves the straight run's rows and every field's values).
+
 The copy budget (tabular): the same training run with nothing reading the
 model, and the trace's device-to-host reads per training batch: at most three
 scalars (the running loss and accuracy, the report window's weight). Reads

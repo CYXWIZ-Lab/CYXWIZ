@@ -4,6 +4,7 @@
 #include "audio_features.h"
 #include "audio_formats.h"
 #include "datasets/class_order.h"
+#include "graph_node_factory.h"
 #include "paired_speech_text.h"
 #include "path_text.h"
 #include "prepared_audio_set.h"
@@ -371,10 +372,62 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
 namespace {
 
 // A row's real steps in words: a clip's own frames (features), a clip's own
-// samples (the raw waveform: no feature node), a row's real tokens.
-std::string OwnSteps(const TrainingConfiguration& compiled) {
+// samples (the raw waveform: no feature node), a row's real tokens. A
+// source with named parts (TOFIX251 251.13): the part whose lengths reach
+// layer `index`, by its pin's name.
+std::string OwnSteps(const TrainingConfiguration& compiled, size_t index) {
+    if (compiled.HasFields()) {
+        const auto input = LayersSequenceLengthsInput(compiled);
+        if (index < input.size() && input[index] && *input[index] < compiled.fields.size())
+            return "each row up to its " + compiled.fields[*input[index]].name + " length";
+    }
     if (compiled.preprocessing_domain != PreprocessingDomain::Audio) return "each row's real tokens";
     return compiled.audio_preprocessing.has_feature_node ? "each clip's own frames" : "each clip's own samples";
+}
+
+// A paired speech Data Input's padded pins (TOFIX251 251.13): for each, the
+// layers that read its lengths in the compiled graph (each layer the pin's
+// padded rows reach and that masks by them), or why none does. The speaker
+// has no lengths.
+std::vector<Row> PairedLengthsRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+    std::vector<Row> rows;
+    const bool known = compiled && compiled->HasFields() && compiled->data_source_node_id == node.id;
+    const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
+    for (const char* name : ::gui::kPairedSpeechFieldPins) {
+        const std::string part = name;
+        if (part == "speaker") continue;
+        std::string value = "Known when the graph compiles.";
+        const CompiledFieldPin* field = nullptr;
+        size_t index = 0;
+        if (known)
+            for (size_t f = 0; f < compiled->fields.size(); ++f)
+                if (compiled->fields[f].name == part) {
+                    field = &compiled->fields[f];
+                    index = f;
+                }
+        if (field && field->role == FieldRole::Unwired) {
+            value = "Not read: the pin is not wired.";
+        } else if (field && field->role == FieldRole::Target) {
+            value = "Not read by the model: the pin feeds the loss's targets.";
+        } else if (field) {
+            std::vector<std::string> readers;
+            for (size_t i = 0; i < reaching.size(); ++i)
+                if (std::find(reaching[i].begin(), reaching[i].end(), index) != reaching[i].end() &&
+                    ReadsSequenceLengths(*compiled, i))
+                    readers.push_back("'" + compiled->layers[i].name + "'");
+            if (readers.empty()) {
+                value = "Not read: no layer the pin feeds masks by them, so the padding after each row's " +
+                        std::string(part == "audio" ? "frames" : "text") + " is read as values.";
+            } else {
+                value = "Read by ";
+                for (size_t r = 0; r < readers.size(); ++r)
+                    value += (r == 0 ? "" : r + 1 == readers.size() ? " and " : ", ") + readers[r];
+                value += ": each reads each row up to its " + part + " length.";
+            }
+        }
+        rows.push_back({part + " lengths", value});
+    }
+    return rows;
 }
 
 // Why a layer over steps reads no lengths. A recording set that is not loaded
@@ -426,7 +479,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (steps && LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled) +
+        lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled, index) +
                   "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
         const auto stop = SequencePoolLengthsStop(*compiled, index);
@@ -438,7 +491,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
                             "padding).");
     } else if (conv && LayersReadingSequenceLengths(*compiled)[index]) {
         lengths = "Read: each row is pooled over its own steps after the section's convolutions and pools (" +
-                  OwnSteps(*compiled) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
+                  OwnSteps(*compiled, index) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
                   "is 0.";
     } else if (conv) {
         lengths = NoLengths(*compiled, "Not needed: every row has the same steps.");
@@ -491,7 +544,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = std::string("Read: each row reads its own steps only (") + OwnSteps(*compiled) +
+        lengths = std::string("Read: each row reads its own steps only (") + OwnSteps(*compiled, index) +
                   "; the padding is read as " + (max ? "-inf" : "0") + ", as the row alone is padded), its own " +
                   "output steps are " + steps_rule + " of its length, the ones after them are 0, and no gradient " +
                   "reaches the padding.";
@@ -528,7 +581,7 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
                                                       "] per sample: the same shape as its input."
                                                 : std::string("The same shape as its input, [L, C] per sample.")});
     rows.push_back({"Sequence lengths",
-                    lengths ? "Read: " + OwnSteps(*compiled) + " after the windows before it; the steps after them "
+                    lengths ? "Read: " + OwnSteps(*compiled, index) + " after the windows before it; the steps after them "
                                   "stay 0 and get no gradient, and the running estimates count the real steps only "
                                   "(the variance times R / (R - 1))."
                             : NoLengths(*compiled, "Not needed: every row has the same steps.")});
@@ -544,6 +597,8 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
 
 std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
     std::vector<Row> rows;
+    if (node.type == ::gui::NodeType::DataInput && IsPairedSpeech(node.parameters))
+        return PairedLengthsRows(node, compiled);
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
@@ -924,14 +979,14 @@ PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t 
 }
 
 std::string PairedDurationsText(const PairedSpeechSettings& settings) {
-    const std::string cannot = std::string(kPairedSpeechCannotTrain) + ".";
     if (settings.durations == AudioDurationsMode::Align)
         return "Each character's Mel frames are to be found by alignment while training; nothing is read from the "
-               "file. " + cannot;
+               "file. " + std::string(kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in "
+               "this mode.";
     const std::string column = settings.durations_column.empty() ? "durations" : settings.durations_column;
     return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
            "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
-           ". " + cannot;
+           ".";
 }
 
 PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {

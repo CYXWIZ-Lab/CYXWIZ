@@ -1,7 +1,8 @@
 // What the audio screens say (mockup M1): the Data Input's format table, set
 // summary, clip mode text and frames; Normalize's statistics and their state;
 // the "What it does" rows of the feature nodes and Normalize; the paired speech
-// use (mockup M2): saved settings, column pickers, checks, speakers, parts.
+// use (mockup M2): saved settings, column pickers, checks, speakers, parts, and
+// the lengths each pin gives (which layers read them).
 // Pure strings, no device.
 
 #include "../src/core/audio_input_presentation.h"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -584,16 +586,17 @@ void TestLjSpeechHint() {
 }
 
 void TestPairedDurations() {
-    std::cout << "paired speech: durations say that training cannot use them yet\n";
+    std::cout << "paired speech: durations say what each way gives; Align that this build has no aligner\n";
     view::PairedSpeechSettings s;
     const std::string align = view::PairedDurationsText(s);
-    Check(Has(align, cyxwiz::kPairedSpeechCannotTrain) && Has(align, "alignment"),
-          "Align: Compile's words: " + align);
+    Check(Has(align, cyxwiz::kPairedDurationsNeedAligner) && Has(align, "alignment") &&
+              Has(align, "Compile refuses the durations pin wired in this mode"),
+          "Align: Compile's words, and that the durations pin cannot be wired: " + align);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     s.durations_column = "frames";
     const std::string column = view::PairedDurationsText(s);
-    Check(Has(column, "'frames'") && Has(column, "within 2") && Has(column, cyxwiz::kPairedSpeechCannotTrain),
-          "From a column: the column, the tolerance and Compile's words: " + column);
+    Check(Has(column, "'frames'") && Has(column, "within 2") && !Has(column, "aligner") && !Has(column, "cannot"),
+          "From a column: the column and the tolerance, nothing it cannot do: " + column);
 }
 
 cyxwiz::AudioManifestRow SpeechRow(const std::string& path, const std::string& text, const std::string& speaker,
@@ -799,6 +802,119 @@ void TestPairedLoadedSet() {
           "the loaded set's durations row says none were read");
 }
 
+// A paired speech graph's lengths per pin (TOFIX251 251.13): the Data Input's
+// rows name, per padded pin, the layers that read its lengths, and a layer's
+// "Sequence lengths" row names the pin they come from. The compiled form is
+// written out: the Data Input (1) gives text (pin 12), speaker (13), audio
+// (14), durations (15, unwired); text -> Embedding (2) -> Text LSTM (3) ->
+// Text pool (4); audio -> Mel (5, a data step) -> Audio pool (6).
+void TestPairedLengthsPerPin() {
+    std::cout << "paired speech: the lengths of each pin\n";
+    cyxwiz::TrainingConfiguration compiled;
+    compiled.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    compiled.audio_preprocessing = Mel();
+    compiled.audio_preprocessing.clip_mode = cyxwiz::AudioClipMode::Whole;
+    compiled.input_shape = {20, 40};
+    compiled.data_source_node_id = 1;
+    const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
+        cyxwiz::CompiledFieldPin field;
+        field.name = name;
+        field.pin_id = pin;
+        field.role = role;
+        field.lengths_padded = padded;
+        return field;
+    };
+    compiled.fields = {part("text", 12, cyxwiz::FieldRole::Input, true),
+                       part("speaker", 13, cyxwiz::FieldRole::Target, false),
+                       part("audio", 14, cyxwiz::FieldRole::Input, true),
+                       part("durations", 15, cyxwiz::FieldRole::Unwired, true)};
+    auto& plan = compiled.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.field_pins = compiled.fields;
+    const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
+        cyxwiz::CompiledGraphNode node;
+        node.node_id = id;
+        node.type = type;
+        node.input_pin_ids = std::move(in);
+        node.output_pin_ids = std::move(out);
+        return node;
+    };
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13, 14, 15}),
+                  plan_node(2, gui::NodeType::Embedding, {21}, {25}), plan_node(3, gui::NodeType::LSTM, {31}, {35}),
+                  plan_node(4, gui::NodeType::GlobalAvgPool, {41}, {45}),
+                  plan_node(5, gui::NodeType::MelSpectrogram, {51}, {55}),
+                  plan_node(6, gui::NodeType::GlobalAvgPool, {61}, {65})};
+    plan.edges = {{1, 12, 2, 21}, {2, 25, 3, 31}, {3, 35, 4, 41}, {1, 14, 5, 51}, {5, 55, 6, 61}};
+    const auto layer = [](int id, gui::NodeType type, const char* name, std::vector<size_t> in, std::vector<size_t> out,
+                          std::map<std::string, std::string> parameters = {}) {
+        cyxwiz::CompiledLayer compiled_layer;
+        compiled_layer.node_id = id;
+        compiled_layer.type = type;
+        compiled_layer.name = name;
+        compiled_layer.input_shape = std::move(in);
+        compiled_layer.output_shape = std::move(out);
+        compiled_layer.parameters = std::move(parameters);
+        return compiled_layer;
+    };
+    compiled.layers = {layer(2, gui::NodeType::Embedding, "Text embedding", {11}, {11, 8}),
+                       layer(3, gui::NodeType::LSTM, "Text LSTM", {11, 8}, {11, 8}, {{"return_sequences", "true"}}),
+                       layer(4, gui::NodeType::GlobalAvgPool, "Text pool", {11, 8}, {8}),
+                       layer(6, gui::NodeType::GlobalAvgPool, "Audio pool", {20, 40}, {40})};
+    const auto value = [](const std::vector<view::Row>& rows, const std::string& label) {
+        for (const auto& row : rows)
+            if (row.label == label) return row.value;
+        return std::string("(no row)");
+    };
+    gui::MLNode text_pool;
+    text_pool.id = 4;
+    text_pool.type = gui::NodeType::GlobalAvgPool;
+    gui::MLNode audio_pool = text_pool;
+    audio_pool.id = 6;
+    const std::string text_read = value(view::WhatItDoes(text_pool, &compiled), "Sequence lengths");
+    const std::string audio_read = value(view::WhatItDoes(audio_pool, &compiled), "Sequence lengths");
+    Check(Has(text_read, "Read: each row is pooled over its own steps (each row up to its text length)"),
+          "the text's pool names the text pin: " + text_read);
+    Check(Has(audio_read, "Read: each row is pooled over its own steps (each row up to its audio length)"),
+          "the audio's pool names the audio pin: " + audio_read);
+
+    gui::MLNode speech;
+    speech.id = 1;
+    speech.type = gui::NodeType::DataInput;
+    speech.parameters = {{"file_category", "paired_speech"}};
+    const auto rows = view::WhatItDoes(speech, &compiled);
+    Check(value(rows, "text lengths") == "Read by 'Text LSTM' and 'Text pool': each reads each row up to its text "
+                                         "length.",
+          "the text pin names the layers that read its lengths, and only those: " + value(rows, "text lengths"));
+    Check(value(rows, "audio lengths") == "Read by 'Audio pool': each reads each row up to its audio length.",
+          "the audio pin names its pool: " + value(rows, "audio lengths"));
+    Check(value(rows, "durations lengths") == "Not read: the pin is not wired.",
+          "an unwired pin says so: " + value(rows, "durations lengths"));
+    Check(value(rows, "speaker lengths") == "(no row)" && rows.size() == 3,
+          "the speaker has no lengths, so no row: " + std::to_string(rows.size()) + " rows");
+    compiled.fields[2].role = cyxwiz::FieldRole::Target;
+    Check(value(view::WhatItDoes(speech, &compiled), "audio lengths") ==
+              "Not read by the model: the pin feeds the loss's targets.",
+          "a pin bound to the loss's targets says so");
+    compiled.fields[2].role = cyxwiz::FieldRole::Input;
+    compiled.layers[1].parameters["return_sequences"] = "false";
+    Check(Has(value(view::WhatItDoes(speech, &compiled), "text lengths"), "Read by 'Text LSTM': ") &&
+              Has(value(view::WhatItDoes(speech, &compiled), "text lengths"), "up to its text length"),
+          "an LSTM giving its last step reads the lengths and passes none on: the pool is not listed");
+    compiled.layers[1].type = gui::NodeType::Dense;
+    Check(Has(value(view::WhatItDoes(speech, &compiled), "text lengths"),
+              "Not read: no layer the pin feeds masks by them, so the padding after each row's text is read as "
+              "values."),
+          "no layer reads the text's lengths: the row says the padding is read: " +
+              value(view::WhatItDoes(speech, &compiled), "text lengths"));
+    Check(value(view::WhatItDoes(speech, nullptr), "text lengths") == "Known when the graph compiles.",
+          "before the graph compiles the rows say when they are known");
+    gui::MLNode other = speech;
+    other.id = 9;
+    Check(value(view::WhatItDoes(other, &compiled), "audio lengths") == "Known when the graph compiles.",
+          "another paired Data Input than the compiled one claims nothing");
+}
+
 void TestPairedHovers() {
     std::cout << "paired speech: a hover on every field\n";
     bool all = true;
@@ -825,6 +941,7 @@ int main() {
         TestPairedFacts();
         TestPairedMelAndRows();
         TestPairedHovers();
+        TestPairedLengthsPerPin();
         TestPairedLoadedSet();
     } catch (const std::exception& e) {
         std::cerr << "FAIL: " << e.what() << '\n';

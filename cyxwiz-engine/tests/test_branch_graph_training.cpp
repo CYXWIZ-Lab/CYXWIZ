@@ -20,11 +20,13 @@
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/training_pass.h"
 #include "../src/core/training_checkpoint.h"
 #include <cyxwiz/optimizers/sgd.h>
 #include "../src/gui/node_import_guardrails.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/test_executor.h"
+#include "../src/core/test_results_presentation.h"
 #include "../src/gui/loaders/data_loader.h"
 
 #include <arrow/api.h>
@@ -36,6 +38,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <set>
 #include <iostream>
@@ -211,6 +214,23 @@ Graph BuildGraph(const json& c) {
         g.nodes.push_back(Node(7, gui::NodeType::Dense, "Dense C", 1, 1, {{"units", units("Dense C")}}));
         g.links.push_back(Link(2, 0, 5, 0));
         g.links.push_back(Link(2, 1, 5, 1));
+        g.links.push_back(Link(5, 0, 6, 0));
+        g.links.push_back(Link(6, 0, 7, 0));
+        to_loss(7);
+        return g;
+    }
+    if (name.rfind("split_broadcast_", 0) == 0) {
+        // A size-1 slice merged with the rest, broadcast as torch does: Add
+        // and Average take Output 2 first, Multiply the size-1 Output 1 first.
+        const bool multiply = name == "split_broadcast_multiply";
+        const gui::NodeType type = multiply ? gui::NodeType::Multiply
+                                   : name == "split_broadcast_add" ? gui::NodeType::Add
+                                                                   : gui::NodeType::Average;
+        g.nodes.push_back(Node(5, type, "Merge", 2, 1));
+        g.nodes.push_back(Node(6, gui::NodeType::Flatten, "Flatten", 1, 1));
+        g.nodes.push_back(Node(7, gui::NodeType::Dense, "Dense C", 1, 1, {{"units", units("Dense C")}}));
+        g.links.push_back(Link(2, multiply ? 0 : 1, 5, 0));
+        g.links.push_back(Link(2, multiply ? 1 : 0, 5, 1));
         g.links.push_back(Link(5, 0, 6, 0));
         g.links.push_back(Link(6, 0, 7, 0));
         to_loss(7);
@@ -1045,7 +1065,7 @@ void RunCase(const json& c) {
     // A merge takes its inputs in pin order, as the compiler's shapes do, not
     // in the order its links were made: reversing the links into Concatenate
     // or Batch MatMul (A x B, not B x A) changes nothing.
-    if (name == "split_concat" || name == "split_bmm") {
+    if (name == "split_concat" || name == "split_bmm" || name.rfind("split_broadcast_", 0) == 0) {
         auto reversed = graph;
         std::vector<gui::NodeLink> into_concat;
         std::erase_if(reversed.links, [&](const gui::NodeLink& link) {
@@ -1092,6 +1112,307 @@ std::filesystem::path FixturePath(const char* argv0) {
 // Embedding and again inside a Conv1D section, where a Batch Norm keeps the
 // steps and the lengths (each channel over the rows' real steps) and the pool
 // closing the section reads them through it.
+// A merge that broadcasts takes the lengths of the inputs that have every
+// step: an input of 1 step (a window over all of them) passes none on, so a
+// layer after the merge reads no lengths that belong to another axis.
+// Tokens -> Embed [6, 8] -> Split on the steps 1 | 5 (no lengths after it),
+// and Embed -> Window [1, 8] (lengths kept); Add [5, 8] -> Recurrent.
+void CheckBroadcastMergeLengths() {
+    cyxwiz::TrainingConfiguration config;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    const auto layer = [](int node_id, gui::NodeType type, const char* name, std::vector<size_t> output,
+                          std::map<std::string, std::string> parameters = {}) {
+        cyxwiz::CompiledLayer compiled;
+        compiled.node_id = node_id;
+        compiled.type = type;
+        compiled.name = name;
+        compiled.output_shape = std::move(output);
+        compiled.parameters = std::move(parameters);
+        return compiled;
+    };
+    config.layers = {layer(3, gui::NodeType::Embedding, "Embed", {6, 8}),
+                     layer(5, gui::NodeType::MaxPool1D, "Window", {1, 8}),
+                     layer(7, gui::NodeType::LSTM, "Recurrent", {5, 4}, {{"return_sequences", "true"}})};
+    config.graph_op_node_ids = {4, 6};
+    config.graph_op_output_shapes[4] = {{1, 8}, {5, 8}};
+    config.graph_op_output_shapes[6] = {{5, 8}};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    const auto node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out,
+                         std::map<std::string, std::string> parameters = {}) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        compiled.parameters = std::move(parameters);
+        return compiled;
+    };
+    plan.nodes = {node(1, gui::NodeType::DataInput, {}, {111}), node(3, gui::NodeType::Embedding, {301}, {311}),
+                  node(4, gui::NodeType::Split, {401}, {411, 412}, {{"dim", "1"}, {"split_size", "1"}}),
+                  node(5, gui::NodeType::MaxPool1D, {501}, {511}), node(6, gui::NodeType::Add, {601, 602}, {611}),
+                  node(7, gui::NodeType::LSTM, {701}, {711})};
+    plan.edges = {{1, 111, 3, 301}, {3, 311, 4, 401}, {3, 311, 5, 501},
+                  {4, 412, 6, 601}, {5, 511, 6, 602}, {6, 611, 7, 701}};
+    Check(cyxwiz::LayersReadingSequenceLengths(config).at(1),
+          "the window over every step keeps the lengths (the walk reaches it)");
+    Check(!cyxwiz::LayersReadingSequenceLengths(config).at(2),
+          "an Add that broadcasts a 1-step input over 5 steps passes none of its lengths on");
+    // The same window giving all 5 steps: its lengths are the merge's.
+    config.layers[1].output_shape = {5, 8};
+    Check(cyxwiz::LayersReadingSequenceLengths(config).at(2),
+          "an Add of two 5-step inputs passes the lengths of the one that has them");
+    std::cout << "  a broadcasting merge takes the lengths of its inputs with every step\n";
+}
+
+// Per-part lengths at run time (TOFIX251 251.13): a model whose reader
+// modules are routed to two parts of a batch with named parts. The step gives
+// each module its own part's lengths, found by name (the batch's parts in the
+// speech batcher's order, text, speaker, durations, audio; the compiled
+// parts in pin order, text, speaker, audio, durations); a module routed to
+// the audio never gets the text's; a part the batch gives no lengths gives
+// none; the one-input form reaches the modules of input 0 only.
+class LengthsSeen final : public cyxwiz::Module, public cyxwiz::SequenceLengthReader {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    std::string GetName() const override { return "LengthsSeen"; }
+    void SetSequenceLengths(std::shared_ptr<const cyxwiz::SequenceLengths> lengths) override {
+        seen = std::move(lengths);
+        ++given;
+    }
+    std::shared_ptr<const cyxwiz::SequenceLengths> seen;
+    int given = 0;
+};
+
+class PlainModule final : public cyxwiz::Module {
+public:
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    std::string GetName() const override { return "Plain"; }
+};
+
+class ModulesOnly final : public cyxwiz::IExecutableModel {
+public:
+    std::vector<std::unique_ptr<cyxwiz::Module>> modules;
+    cyxwiz::Tensor Forward(const cyxwiz::Tensor& input) override { return input; }
+    // The step's named forward (TOFIX251 251.13): the lengths are what is seen.
+    cyxwiz::Tensor ForwardFields(const cyxwiz::Batch&) override { return {}; }
+    cyxwiz::Tensor Backward(const cyxwiz::Tensor& grad_output) override { return grad_output; }
+    void SetTraining(bool) override {}
+    std::map<std::string, cyxwiz::Tensor> GetParameters() override { return {}; }
+    void SetParameters(const std::map<std::string, cyxwiz::Tensor>&) override {}
+    std::map<std::string, cyxwiz::Tensor> GetGradients() override { return {}; }
+    void UpdateParameters(cyxwiz::Optimizer*) override {}
+    size_t LayerCount() const override { return modules.size(); }
+    cyxwiz::Module* LayerModule(size_t index) override { return modules.at(index).get(); }
+};
+
+void CheckLengthsPerPartAtRunTime() {
+    // The Data Input (1): text pin 12, speaker 13, audio 14, durations 15
+    // (unwired); text -> Text LSTM (2), audio -> Mel (3, a data step) ->
+    // Audio LSTM (4).
+    cyxwiz::TrainingConfiguration config;
+    config.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    config.input_shape = {7, 4};
+    const auto part = [](const char* name, int pin, cyxwiz::FieldRole role, bool padded) {
+        cyxwiz::CompiledFieldPin field;
+        field.name = name;
+        field.pin_id = pin;
+        field.role = role;
+        field.lengths_padded = padded;
+        return field;
+    };
+    config.fields = {part("text", 12, cyxwiz::FieldRole::Input, true),
+                     part("speaker", 13, cyxwiz::FieldRole::Unwired, false),
+                     part("audio", 14, cyxwiz::FieldRole::Input, true),
+                     part("durations", 15, cyxwiz::FieldRole::Unwired, true)};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.field_pins = config.fields;
+    const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        compiled.parameters = {{"return_sequences", "true"}};
+        return compiled;
+    };
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13, 14, 15}),
+                  plan_node(2, gui::NodeType::LSTM, {21}, {25}), plan_node(3, gui::NodeType::MelSpectrogram, {31}, {35}),
+                  plan_node(4, gui::NodeType::LSTM, {41}, {45})};
+    plan.edges = {{1, 12, 2, 21}, {1, 14, 3, 31}, {3, 35, 4, 41}};
+    for (const auto& [id, name] : {std::pair{2, "Text LSTM"}, std::pair{4, "Audio LSTM"}}) {
+        cyxwiz::CompiledLayer layer;
+        layer.node_id = id;
+        layer.type = gui::NodeType::LSTM;
+        layer.name = name;
+        layer.parameters = {{"return_sequences", "true"}};
+        layer.output_shape = {7, 4};
+        config.layers.push_back(layer);
+    }
+
+    // Module 0 takes no lengths; modules 1 and 2 are the two LSTMs' readers.
+    ModulesOnly model;
+    model.modules.push_back(std::make_unique<PlainModule>());
+    model.modules.push_back(std::make_unique<LengthsSeen>());
+    model.modules.push_back(std::make_unique<LengthsSeen>());
+    auto& text_reader = static_cast<LengthsSeen&>(*model.modules[1]);
+    auto& audio_reader = static_cast<LengthsSeen&>(*model.modules[2]);
+    cyxwiz::RouteSequenceLengths(model, config);
+    Check(model.ReadsSequenceLengths() && !model.TokenPadId(),
+          "the model routes the lengths, with no pad id (each part's come with the batch)");
+
+    const auto ints = [](std::vector<int32_t> values) {
+        return cyxwiz::Tensor({values.size()}, values.data(), cyxwiz::DataType::Int32);
+    };
+    const auto read = [](const cyxwiz::SequenceLengths& lengths) {
+        const cyxwiz::Tensor host = lengths.Lengths();
+        const int32_t* values = host.ReadData<int32_t>();
+        return std::vector<int32_t>(values, values + lengths.Batch());
+    };
+    const std::vector<float> text_ids(2 * 5, 1.0f), audio(2 * 7 * 4, 0.5f), durations(2 * 5, 2.0f);
+    const std::vector<float> speakers = {0.0f, 1.0f};
+    cyxwiz::Batch batch;
+    batch.size = 2;
+    batch.fields = {{"text", cyxwiz::Tensor({2, 5}, text_ids.data()), ints({5, 3})},
+                    {"speaker", cyxwiz::Tensor({2}, speakers.data()), cyxwiz::Tensor()},
+                    {"durations", cyxwiz::Tensor({2, 5}, durations.data()), ints({5, 3})},
+                    {"audio", cyxwiz::Tensor({2, 7, 4}, audio.data()), ints({7, 2})}};
+    cyxwiz::TrainingStepInput step;
+    step.batch = &batch;
+    step.size = 2;
+    cyxwiz::ForwardStep(model, config, step);
+    Check(text_reader.seen && text_reader.seen->MaxLength() == 5 && read(*text_reader.seen) == std::vector<int32_t>{5, 3},
+          "the text's LSTM gets the text's lengths (5 steps; 5 and 3)");
+    Check(audio_reader.seen && audio_reader.seen->MaxLength() == 7 &&
+              read(*audio_reader.seen) == std::vector<int32_t>{7, 2},
+          "the audio's LSTM gets the audio's (7 frames; 7 and 2), found by name, not the text's or the durations'");
+    Check(text_reader.given == 1 && audio_reader.given == 1, "each module is given its part's lengths once a step");
+
+    // The audio given without lengths: its module gets none.
+    batch.fields[3].lengths = cyxwiz::Tensor();
+    cyxwiz::ForwardStep(model, config, step);
+    Check(!audio_reader.seen && text_reader.seen && text_reader.seen->MaxLength() == 5,
+          "a part the batch gives no lengths gives its modules none");
+
+    // The one-input form gives input 0's lengths: the audio's module keeps none.
+    model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(ints({4, 4}), 4));
+    Check(text_reader.seen && text_reader.seen->MaxLength() == 4 && !audio_reader.seen,
+          "the one-input form reaches the modules of input 0 only");
+    std::cout << "  each part's lengths reach the modules routed to it\n";
+}
+
+// One batch with named parts: what Run Test reads from a paired speech set
+// (TOFIX251 251.13).
+class OneNamedBatch final : public cyxwiz::IBatcher {
+public:
+    explicit OneNamedBatch(cyxwiz::Batch batch) : batch_(std::move(batch)) {}
+    cyxwiz::Batch GetNextBatch() override {
+        if (done_) return cyxwiz::Batch{};
+        done_ = true;
+        return batch_;
+    }
+    void Reset() override { done_ = false; }
+    bool IsEpochComplete() const override { return done_; }
+    size_t GetNumBatches() const override { return 1; }
+    size_t GetNumSamples() const override { return batch_.size; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    cyxwiz::Batch batch_;
+    bool done_ = false;
+};
+
+// Run Test on a graph that reads named parts (ruling Q6): the pass's loss is
+// reported, its rows are counted but no per-row result is kept, and the
+// result says so. text (pin 12) -> Dense (2) -> Cross Entropy (4), the
+// speaker (pin 13) its targets.
+void CheckRunTestOnNamedParts() {
+    cyxwiz::TrainingConfiguration config;
+    config.loss_type = gui::NodeType::CrossEntropyLoss;
+    config.optimizer_type = gui::NodeType::SGD;
+    config.learning_rate = 0.01f;
+    config.input_size = 3;
+    config.output_size = 3;
+    config.input_shape = {3};
+    cyxwiz::CompiledFieldPin text, speaker;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = cyxwiz::FieldRole::Input;
+    speaker.name = "speaker";
+    speaker.pin_id = 13;
+    speaker.role = cyxwiz::FieldRole::Target;
+    speaker.dtype = cyxwiz::DataType::Int64;
+    config.fields = {text, speaker};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    plan.prediction_pin_id = 41;
+    plan.label_target_pin_id = 42;
+    plan.loss_node_id = 4;
+    plan.loss_output_pin_id = 43;
+    plan.optimizer_node_id = 5;
+    plan.field_pins = config.fields;
+    const auto plan_node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        return compiled;
+    };
+    plan.nodes = {plan_node(1, gui::NodeType::DataInput, {}, {11, 12, 13}),
+                  plan_node(2, gui::NodeType::Dense, {21}, {22}),
+                  plan_node(4, gui::NodeType::CrossEntropyLoss, {41, 42}, {43}),
+                  plan_node(5, gui::NodeType::SGD, {51}, {})};
+    plan.edges = {{1, 12, 2, 21}, {2, 22, 4, 41}, {1, 13, 4, 42}, {4, 43, 5, 51}};
+    cyxwiz::CompiledLayer dense;
+    dense.node_id = 2;
+    dense.type = gui::NodeType::Dense;
+    dense.name = "Dense";
+    dense.parameters = {{"units", "3"}};
+    dense.input_shape = {3};
+    dense.output_shape = {3};
+    config.layers = {dense};
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "text -> Dense -> Cross Entropy on named pins builds: " + built.error_message);
+    std::shared_ptr<cyxwiz::IExecutableModel> model = std::move(built.model);
+
+    const std::vector<float> rows = {0.5f, -1.0f, 2.0f, 1.0f, 0.0f, -0.5f};
+    const std::vector<int64_t> speakers = {0, 2};
+    cyxwiz::Batch batch;
+    batch.size = 2;
+    batch.fields = {{"text", cyxwiz::Tensor(std::vector<size_t>{2, 3}, rows.data()), cyxwiz::Tensor()},
+                    {"speaker", cyxwiz::Tensor(std::vector<size_t>{2}, speakers.data(), cyxwiz::DataType::Int64),
+                     cyxwiz::Tensor()}};
+    cyxwiz::TestRoleBuilder source = [batch](cyxwiz::TrainingConfiguration&, int, const cyxwiz::TrainedRun*,
+                                             const std::function<bool()>&) {
+        cyxwiz::TestRoleBatcher role;
+        role.rows = std::make_shared<OneNamedBatch>(batch);
+        return role;
+    };
+    cyxwiz::TestExecutor test(config, source);
+    test.SetModel(model);
+    test.Test(2);
+    const auto m = test.GetMetrics();
+    Check(m.is_complete && m.total_samples == 2, "Run Test on named parts completes over both rows (" +
+                                                     m.status_message + ")");
+    Check(std::isfinite(m.test_loss) && m.test_loss > 0.0f, "Run Test reports the test loss");
+    Check(m.predictions.empty() && m.ground_truth.empty() && m.confidences.empty() && m.kept_inputs.empty() &&
+              m.row_ids.empty(),
+          "no per-row result is kept for a graph that reads several inputs");
+    Check(m.rows_note == cyxwiz::kTestRowsNotKept, "the result says the rows are not kept (" + m.rows_note + ")");
+    const auto view = cyxwiz::test_report::BuildView(m, nullptr);
+    Check(view.note.find(cyxwiz::kTestRowsNotKept) != std::string::npos,
+          "Results > Test shows the words (" + view.note + ")");
+    std::cout << "  Run Test on named parts: the loss, no rows, and the words\n";
+}
+
 void CheckLengthsReachEveryPool() {
     std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
     const std::vector<std::map<std::string, std::string>> settings = {
@@ -1279,6 +1600,21 @@ int main(int, char** argv) {
         Check(false, std::string("padded token rows through branches threw: ") + e.what());
     }
     try {
+        CheckBroadcastMergeLengths();
+    } catch (const std::exception& e) {
+        Check(false, std::string("lengths through a broadcasting merge threw: ") + e.what());
+    }
+    try {
+        CheckLengthsPerPartAtRunTime();
+    } catch (const std::exception& e) {
+        Check(false, std::string("per-part lengths at run time threw: ") + e.what());
+    }
+    try {
+        CheckRunTestOnNamedParts();
+    } catch (const std::exception& e) {
+        Check(false, std::string("Run Test on named parts threw: ") + e.what());
+    }
+    try {
         CheckPooledTokenRows();
         CheckLengthsReachEveryPool();
     } catch (const std::exception& e) {
@@ -1312,6 +1648,36 @@ int main(int, char** argv) {
     refused({{"dim", "0"}}, "batch");
     refused({{"split_size", "6"}}, "must be less than");
     refused({{"dim", "3"}}, "outside the input");
+
+    // Add / Multiply / Average broadcast only a size-1 axis on inputs of one
+    // rank: rows [5, 3] split 2 | 3 give [3, 3] and [2, 3], refused naming
+    // both; a flattened [3] beside [3, 3] is another rank, refused too.
+    {
+        json c = fixture.at("cases").at(5);
+        Check(c.at("name") == "split_broadcast_add", "the broadcast Add case is the sixth");
+        c["input"]["shape"] = {4, 5, 3};
+        c["split_size"] = 2;
+        const auto merge_refused = [](const Graph& graph, const std::string& text, const std::string& what) {
+            cyxwiz::GraphCompiler compiler;
+            const auto config = compiler.Compile(graph.nodes, graph.links, true);
+            bool reported = false;
+            for (const auto& issue : config.issues)
+                if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == "Merge" &&
+                    issue.message.find(text) != std::string::npos) reported = true;
+            if (!reported) PrintIssues(config);
+            Check(!config.is_valid && reported, what);
+        };
+        merge_refused(BuildGraph(c), "Merge needs inputs of one shape: [3, 3] and [2, 3] (inputs of one rank may",
+                      "Add of [3, 3] and [2, 3] refused naming both shapes");
+        c = fixture.at("cases").at(5);
+        auto ranks = BuildGraph(c);
+        std::erase_if(ranks.links, [](const gui::NodeLink& link) { return link.to_node == 5 && link.from_pin == 211; });
+        ranks.nodes.push_back(Node(8, gui::NodeType::Flatten, "Slice flat", 1, 1));
+        ranks.links.push_back(Link(2, 0, 8, 0));
+        ranks.links.push_back(Link(8, 0, 5, 1));
+        merge_refused(ranks, "Merge needs inputs of one shape: [3, 3] and [3]",
+                      "Add of [3, 3] and [3] refused: broadcasting needs one rank");
+    }
 
     // Concatenate inputs must agree outside dim: a mismatch is reported.
     {

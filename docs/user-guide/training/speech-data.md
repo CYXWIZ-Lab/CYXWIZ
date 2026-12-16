@@ -1,6 +1,6 @@
 ---
 title: Load recordings with their text
-description: Load a table of recordings and the text spoken in each, with a speaker and durations, check every row, and see what this build does with it.
+description: Load a table of recordings and the text spoken in each, with a speaker and durations, check every row, and train and test a graph on its pins.
 type: how-to
 area: training
 audience: user
@@ -17,11 +17,9 @@ redirect_from: []
 
 Use this when you have recordings and the text spoken in each one: a
 speech-recognition or text-to-speech dataset such as LJSpeech. The Data
-Input reads it as **Paired speech** and checks every row. This build loads
-and checks paired speech; it cannot train a graph on it yet. Compile says
-so: *A paired speech Data Input gives text, speaker and audio together;
-this build cannot train a graph on it yet*. To train on recordings with a
-class, see [Train on audio](audio.md).
+Input reads it as **Paired speech** and checks every row, and a graph on
+the node's pins trains and is tested like any other. To train on recordings
+with a class, see [Train on audio](audio.md).
 
 ## Before you start
 
@@ -107,8 +105,9 @@ Durations say how many Mel frames each character of the text lasts.
   separated by spaces. A row's numbers must add up to its recording's Mel
   frames, within 2.
 
-The dialog says under both choices that this build cannot train a graph
-on paired speech yet.
+Durations in Align mode come from the aligner, which this build does not
+have: the dialog and **Properties** say so, and Compile refuses the
+**durations** pin wired in Align mode.
 
 ## Read LJSpeech
 
@@ -151,11 +150,95 @@ commas.
 **First rows** shows the file's first rows; after Apply, each recording's
 length, or why it is left out. The **Preview** tab shows more of them.
 
+## The node's pins
+
+A paired speech Data Input has four pins after **Dataset**, in this order;
+hover a pin for what it carries:
+
+| Pin | Carries |
+| --- | --- |
+| **text** | The transcript's character ids, one row per recording, 0 after each row's text, with each row's length |
+| **speaker** | The speaker's number in the Train rows' map |
+| **audio** | The recording's features from the feature node, 0 after each row's frames, with each row's frames |
+| **durations** | Mel frames per character, from the durations column |
+
+The four pins are there whatever the column settings: a setting never
+removes a pin, so it never removes a link. **Dataset** still goes to the
+Data Split, and the Data Loader still gives the batch size, epochs and
+shuffling. Switching the node to another kind of data removes the four pins
+and their links. Each removed link is named under the data strip and in the
+log ("Removed the link 'Speech' text -> 'Embed' Input (link #12): 'Speech'
+no longer gives paired speech"), and **Undo** (Ctrl+Z) puts back the setting,
+the pins and the links.
+
+## Compile a graph on the pins
+
+Wire each part you use from its pin: the text and the audio into the model
+(the audio through a Mel Spectrogram, Spectrogram or MFCC), the speaker to
+the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
+unwired. Compile binds each pin to what it reaches: an input of the model,
+the target of the loss, or nothing. The model is built as a graph with
+several inputs. Local Debug (F6) refuses it before it builds the model:
+*Local Debug runs one input; a graph with several runs in training*. Each input
+part reaches only its own pin: the text's branch reads the text and the
+audio's branch the audio, never one tensor on every pin.
+
+Compile refuses, each by name:
+
+| What | What to do |
+| --- | --- |
+| The **speaker** pin wired, and the set has no speaker column | Pick the speaker column, or unwire the pin |
+| The **durations** pin wired in Align mode | Choose **From a column**, or unwire the pin |
+| A padded part (text, audio, durations) as the loss's target | Use the speaker as the target: the loss would average over the padding too |
+| One pin into the model and into the loss's targets | Use another part as the target: a model that reads its own target learns to copy it |
+| The Data Loader's **Data** or **Labels** wired | Unwire them: the set leaves by the pins |
+| A Validation or Test Dataset wired to the Data Split | Unwire it; the Data Split's ratios give the Validation and Test rows |
+| The **speaker** pin wired, and Validation or Test has speakers with no Train rows | Split by another column than the speaker, or unwire the speaker pin |
+| An Embedding on the text or the speaker with fewer rows than the text's tokens or the speakers | Set **num_embeddings** to at least the number Compile names |
+| No Mel Spectrogram, Spectrogram or MFCC on the audio | Put a feature node after the Data Input: the raw waveform is not read for paired speech |
+| An Audio Augmentation on the path | Remove it: its gain, noise and masks would change the Mel frames the model learns to make |
+| A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
+| A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
+| A second loss | Keep one loss |
+| A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |
+| Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
+
+### Each pin's lengths
+
+The text, audio and durations pins carry each row's length; the speaker has
+none. A pin's lengths reach the layers its pin feeds, and only those: an LSTM,
+GRU or RNN, an attention or Transformer Encoder, or a Global Avg / Max Pool
+after the text's Embedding reads each row up to its text length, and one
+after the Mel Spectrogram each row up to its audio length. The
+speaker added to every token (a size-1 step broadcast) passes none on, and a
+Cross Attention stops them, as in any graph. The Data Input's **Properties**
+names, per padded pin, the layers that read its lengths (*text lengths: Read
+by 'Text LSTM' and 'Text pool'*), and a layer's **Sequence lengths** row names
+the pin (*each row up to its text length*).
+
+## Train and test
+
+**Train** reads each part on its pin: the Data Split's Train, Validation
+and Test rows, in the Data Loader's batches. When training starts, the
+character vocabulary and the speaker map are fitted on the Train rows and
+kept with the model, in every checkpoint, as Normalize's statistics are. A
+resumed run reads them from its checkpoint. If the file changed since
+Compile and Validation or Test now has a speaker with no Train rows, the
+run stops in Compile's words.
+
+**Run Test** reads the Data Split's Test rows with the model's vocabulary
+and speaker map, never fitting new ones, and reports the test loss and
+accuracy. It keeps no per-row results: *Per-row results are not kept for a
+graph that reads several inputs*. Cross-validation and learning curves
+refuse the set by name: they fold the rows of a prepared table. A Server
+Node does not train paired speech.
+
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
-- **Properties** lists the columns, the durations, **Lower case**, and
-  *Training: not yet*.
+- **Properties** lists the columns, the durations and **Lower case**
+  (in Align mode, that this build has no aligner); after Compile, which
+  layers read each padded pin's lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
   speech file*.
 

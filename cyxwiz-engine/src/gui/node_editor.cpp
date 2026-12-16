@@ -281,27 +281,20 @@ NodeEditor::~NodeEditor() {
     }
 }
 
-std::vector<int> NodeEditor::SyncSqlStepInputPins(MLNode& node) {
-    return gui::SyncSqlStepInputPins(node, next_pin_id_);
-}
-
-void NodeEditor::SyncParameterDrivenPins() {
-    std::vector<int> removed;
-    bool pins_changed = false;
-    for (auto& node : nodes_) {
-        const size_t before = node.inputs.size();
-        const auto gone = SyncSqlStepInputPins(node);
-        pins_changed = pins_changed || node.inputs.size() != before || !gone.empty();
-        removed.insert(removed.end(), gone.begin(), gone.end());
-    }
-    if (!removed.empty()) {
-        std::erase_if(links_, [&removed](const NodeLink& link) {
-            return std::find(removed.begin(), removed.end(), link.to_pin) != removed.end();
-        });
-    }
+std::vector<std::string> NodeEditor::SyncParameterDrivenPins() {
+    const PinSyncResult result = gui::SyncParameterDrivenPins(nodes_, links_, next_pin_id_);
+    for (const auto& removed : result.removed_links) spdlog::warn("{}", removed);
     // pin_lookup_ holds pointers into each node's pin vector; adding a pin
     // can reallocate it, so the lookup must be rebuilt before any hover query.
-    if (pins_changed) RebuildPinLookup();
+    if (result.pins_changed) RebuildPinLookup();
+    return result.removed_links;
+}
+
+void NodeEditor::SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters) {
+    GraphSnapshot snapshot = CaptureSnapshot();
+    for (auto& node : snapshot.nodes)
+        if (node.id == node_id) node.parameters = parameters;
+    PushUndoSnapshot(std::move(snapshot));
 }
 
 void NodeEditor::ShowPipelineNotice(std::string message) {

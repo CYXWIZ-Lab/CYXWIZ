@@ -4,7 +4,7 @@
  "counts": {
   "covered": 71,
   "gap": 27,
-  "partial": 69
+  "partial": 70
  },
  "components": [
   {
@@ -2811,6 +2811,33 @@
     }
    ],
    "gap": "batch level only; TF-IDF without stop words"
+  },
+  {
+   "component": "SpeechBatcher",
+   "kind": "batcher",
+   "header": "cyxwiz-engine/src/core/speech_batcher.h",
+   "status": "partial",
+   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher)",
+   "evidence": [
+    {
+     "test": "test_paired_speech_source",
+     "fixture": "data_parity_speech.json",
+     "cases": [
+      "batching/cases/plain",
+      "batching/cases/drop_last",
+      "per_bin",
+      "fitted_durations"
+     ]
+    },
+    {
+     "test": "test_oracle_data",
+     "fixture": "data_parity_speech.json",
+     "cases": [
+      "batching/batch_size"
+     ]
+    }
+   ],
+   "gap": "the durations in Align mode (no durations field) and Normalize Same are checked against the Engine only (test_speech_batcher)"
   },
   {
    "component": "SquaredReLUActivation",

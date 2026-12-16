@@ -1,5 +1,4 @@
 #include "data_input_presentation.h"
-#include "paired_speech_text.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -60,8 +59,9 @@ std::string KindWord(const StripInput& in) {
 
 // How the loaded data is held.
 std::string Holding(const StripInput& in) {
-    // Nothing is prepared for a set no graph can train on yet; Compile's words.
-    if (in.paired_speech) return std::string(kPairedSpeechCannotTrain) + ".";
+    // Its features are prepared as an audio set's are; its parts leave by the pins.
+    if (in.paired_speech)
+        return "prepared once into cache/audio when training starts; it trains through the node's named pins";
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";
@@ -77,6 +77,7 @@ std::string Holding(const StripInput& in) {
 
 Strip BuildStrip(const StripInput& in) {
     Strip s;
+    s.removed_links = in.removed_links;
     s.title = in.source.empty() ? "No file or folder chosen"
                                 : std::filesystem::path(in.source).filename().string();
     if (s.title.empty()) s.title = in.source;  // a path ending in a separator

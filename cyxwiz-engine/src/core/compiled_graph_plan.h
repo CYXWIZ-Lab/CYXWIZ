@@ -2,7 +2,10 @@
 
 #include "graph_model.h"
 
+#include <cyxwiz/tensor.h>
+
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -33,12 +36,35 @@ struct CompiledGraphEdge {
     int to_pin_id = -1;
 };
 
+// What Compile bound a named part of the batch to (TOFIX251 251.13): a
+// paired speech Data Input gives each part on its own pin (text, speaker,
+// audio, durations; gui::kPairedSpeechFieldPins), and each pin feeds the
+// model (Input), the loss's targets through data steps only (Target), or
+// nothing that trains (Unwired).
+enum class FieldRole { Unwired, Input, Target };
+
+struct CompiledFieldPin {
+    std::string name;  // the part's name, as Batch::fields names it
+    int pin_id = -1;   // the Data Input's output pin; -1: the node has no such pin
+    FieldRole role = FieldRole::Unwired;
+    bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
+    DataType dtype = DataType::Float32;
+
+    bool operator==(const CompiledFieldPin&) const = default;
+};
+
 struct CompiledGraphPlan {
     bool available = false;
     std::vector<CompiledGraphNode> nodes;
     std::vector<CompiledGraphEdge> edges;
 
+    // A source with named parts: each part's pin and role, in pin order
+    // (TrainingConfiguration::fields). Empty: the batch is one input.
+    std::vector<CompiledFieldPin> field_pins;
+
     int data_node_id = -1;
+    // -1 for a dataset.v2 Data Input (its only Tensor outputs are a paired
+    // speech set's parts, which field_pins names).
     int data_pin_id = -1;
     int label_pin_id = -1;
     int prediction_pin_id = -1;
@@ -47,6 +73,27 @@ struct CompiledGraphPlan {
     int loss_output_pin_id = -1;
     int optimizer_node_id = -1;
 };
+
+// Add, Multiply and Average broadcast as PyTorch does, on inputs of one rank:
+// where two shapes differ, one of them is 1 there (a speaker's [1, D] added to
+// every token of a [T, D] text). Any other pair is refused, naming both shapes.
+inline bool IsBroadcastingMerge(gui::NodeType type) {
+    return type == gui::NodeType::Add || type == gui::NodeType::Multiply || type == gui::NodeType::Average;
+}
+
+// The shape two merged inputs give: equal shapes give themselves; empty when
+// they do not meet (another rank, or two sizes other than 1 on an axis).
+inline std::optional<std::vector<size_t>> MergeBroadcastShape(const std::vector<size_t>& a,
+                                                              const std::vector<size_t>& b) {
+    if (a.size() != b.size()) return std::nullopt;
+    std::vector<size_t> merged = a;
+    for (size_t axis = 0; axis < a.size(); ++axis) {
+        if (a[axis] == b[axis]) continue;
+        if (a[axis] != 1 && b[axis] != 1) return std::nullopt;
+        merged[axis] = a[axis] == 1 ? b[axis] : a[axis];
+    }
+    return merged;
+}
 
 CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<gui::MLNode>& nodes,

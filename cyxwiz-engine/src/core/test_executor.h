@@ -59,6 +59,12 @@ struct ConfusionMatrix {
     int64_t GetTotal() const;
 };
 
+// What Run Test says of a graph that reads several inputs (a paired speech
+// set's parts, TOFIX251 251.13): the pass's loss and accuracy are kept, the
+// per-row results are not.
+inline constexpr const char* kTestRowsNotKept =
+    "Per-row results are not kept for a graph that reads several inputs: the loss and accuracy cover every row.";
+
 /**
  * Testing metrics computed during evaluation
  */
@@ -90,6 +96,10 @@ struct TestingMetrics {
     bool metric_learning_mode = false;
     std::optional<PairMetricResult> pair_metrics;
     std::optional<RetrievalMetricResult> retrieval_metrics;
+    // Why the test kept no per-row results at all (a graph that reads several
+    // inputs, TOFIX251 251.13: its loss and accuracy only, kTestRowsNotKept);
+    // empty when it kept them.
+    std::string rows_note;
 
     // Detailed results
     ConfusionMatrix confusion_matrix;

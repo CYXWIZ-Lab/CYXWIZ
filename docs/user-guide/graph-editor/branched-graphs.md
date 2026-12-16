@@ -62,6 +62,20 @@ any layer) to each branch. Every branch receives the whole tensor, and the
 gradients that come back from the branches are summed. Split is only needed
 to give the branches different parts of a tensor.
 
+## Merge inputs of different sizes
+
+**Add**, **Multiply** and **Average** take inputs of one shape, or of one
+rank where every axis that differs is 1 in one of them. The size-1 axis is
+repeated to meet the other, as PyTorch broadcasts: a speaker's `[1, 64]`
+added to a text's `[T, 64]` adds the speaker to every token, and a `[T, 1]`
+gate multiplies every feature of its step. The merge gives the larger size on
+each axis. In training, the gradient of the size-1 input is summed over the
+axis it was repeated on. Use **Unsqueeze** to give an input the size-1 axis it
+lacks (`[64]` to `[1, 64]`): inputs of different ranks are refused.
+
+A merge passes on each row's length from the inputs that have every step: an
+input with one step where the merge has more (the speaker above) gives none.
+
 ## Combine two inputs in order
 
 Besides the merges, two nodes combine branches in a way that needs their
@@ -123,7 +137,8 @@ The compiler reports each problem on the node, with the shapes involved:
 
 - Split needs its input connected. **Split size** must be at least 1 and
   less than the split dimension, so both outputs keep entries.
-- **Add**, **Multiply** and **Average** need inputs of one shape.
+- **Add**, **Multiply** and **Average** need inputs of one shape, or of one
+  rank whose differing axes are 1 in one input; the error names both shapes.
   **Concatenate** inputs must agree on every dimension except `dim`.
 - **Tensor Batch MatMul** needs two matrices per sample, with A's columns
   equal to B's rows.
@@ -160,6 +175,11 @@ Example: `examples/cyxgraph/branching/blobs_split_heads_classifier.cyxgraph`
 splits a shared Dense layer's 16 outputs into 6 and 10 for two heads, then
 concatenates them before the classifier: 356 parameters, the same in the
 Engine and in its PyTorch export.
+
+## Changes
+
+- Changed in 1.0.8: **Add**, **Multiply** and **Average** broadcast a size-1
+  axis.
 
 ## Related
 

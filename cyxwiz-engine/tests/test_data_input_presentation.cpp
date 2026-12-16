@@ -1,7 +1,6 @@
 // The Data Input dialog's data strip (TOFIX129 B-2), on the sentiment
 // project's real numbers.
 #include "core/data_input_presentation.h"
-#include "core/paired_speech_text.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -136,8 +135,9 @@ void CheckLoaded() {
     audio.dataset_name = "ds_speech";
     s = BuildStrip(audio);
     Check(s.facts.size() == 2 && s.facts[0].label == "recordings with text" && s.facts[1].value == "2" &&
-              s.detail == "as ds_speech (paired speech)" && s.note == std::string(cyxwiz::kPairedSpeechCannotTrain) + ".",
-          "paired speech: recordings with text, no classes, and that it cannot train yet: " + s.note);
+              s.detail == "as ds_speech (paired speech)" &&
+              s.note == "prepared once into cache/audio when training starts; it trains through the node's named pins",
+          "paired speech: recordings with text, no classes, prepared as audio and trained through its pins: " + s.note);
 
     StripInput disk = SentimentCsv();
     disk.loaded = true;
@@ -179,8 +179,23 @@ void CheckCloudSource() {
     Check(s.note.find("without a copy here") != std::string::npos, "cloud note: " + s.note);
 }
 
+// The links an Apply removed with the node's paired speech pins are shown in
+// every state, in order, under the note.
+void CheckRemovedLinks() {
+    const std::vector<std::string> removed = {
+        "Removed the link 'Speech' text -> 'Embed' Input 1 (link #12): 'Speech' no longer gives paired speech",
+        "Removed the link 'Speech' speaker -> 'Speaker' Input 1 (link #13): 'Speech' no longer gives paired speech"};
+    StripInput in = SentimentCsv();
+    in.removed_links = removed;
+    Check(BuildStrip(in).removed_links == removed, "not loaded: the removed links, in order");
+    in.loading = true;
+    Check(BuildStrip(in).removed_links == removed, "loading: the removed links stay shown");
+    Check(BuildStrip(SentimentCsv()).removed_links.empty(), "no Apply removed a link: no line");
+}
+
 int main() {
     CheckFormatting();
+    CheckRemovedLinks();
     CheckNotLoaded();
     CheckLoadingAndFailed();
     CheckLoaded();

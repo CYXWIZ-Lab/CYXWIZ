@@ -395,6 +395,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.regression_predictions.clear();
         m.regression_width = 0;
         m.regression_note.clear();
+        m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
         m.source_dataset = source_dataset;
@@ -452,7 +453,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         // weight and the metrics summed on the device; the sums read on the
         // report cadence for the progress shown, and at the end.
         PassMetrics metrics(config_, kNoTagLabels, false);
-        TrainingPassBatches batches(*rows);
+        TrainingPassBatches batches(*rows, config_);
         batches.Reset();
         TrainingStepInput step;
         const int total = static_cast<int>(total_batches);
@@ -534,7 +535,8 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
         UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
             FinishClassifierMetrics(m);
-            if (keep_pass_accuracy) m.test_accuracy = pass_accuracy;
+            // No rows kept (rows_note): no confusion matrix to decide from.
+            if (keep_pass_accuracy || !m.rows_note.empty()) m.test_accuracy = pass_accuracy;
         });
     }
 
@@ -645,6 +647,15 @@ void TestExecutor::WatchLayerFeatures(bool on) {
 }
 
 void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
+    // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
+    // pass's loss and accuracy only; its rows are counted, not kept.
+    if (batch.HasFields()) {
+        UpdateMetrics([&batch](TestingMetrics& m) {
+            m.total_samples += static_cast<int64_t>(batch.size);
+            m.rows_note = kTestRowsNotKept;
+        });
+        return;
+    }
     const size_t output_width = config_.output_size;
     // The samples' dataset rows; a batch without them leaves row_ids shorter
     // than the samples, which readers take as "rows not known".

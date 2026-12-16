@@ -1032,6 +1032,13 @@ void TrainingExecutor::Train(
     // Layer snapshots on items by number (6.1c): from the batchers built
     // here, before any metric sampler wraps them.
     if (layer_snapshot_schedule_) snapshot_run_record_ = {};
+    // A graph on named parts (a paired speech set, TOFIX251 251.13) has no one
+    // input to snapshot the layers on.
+    if (layer_snapshot_schedule_ && config_.HasFields()) {
+        spdlog::info("TrainingExecutor: layer snapshots are off: this graph reads several inputs, and snapshots "
+                     "follow one");
+        layer_snapshot_schedule_.reset();
+    }
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -1042,7 +1049,7 @@ void TrainingExecutor::Train(
                 size_t taken = 0;
                 auto items = GetSourceSampleRange(*source, schedule.source_index, schedule.source_count, &taken);
                 if (!items) continue;
-                if (items->data.NumElements() == 0) {
+                if (!TensorHasValues(items->data)) {
                     off = "this data's batches carry sparse (CSR) features";
                     break;
                 }
@@ -1072,7 +1079,7 @@ void TrainingExecutor::Train(
     // output reads, saved with the run's epochs too.
     if (layer_snapshot_schedule_) {
         const Tensor& labels = layer_snapshot_schedule_->labels;
-        if (labels.NumElements() > 0 && labels.NumElements() <= 4096) {
+        if (TensorHasValues(labels) && labels.NumElements() <= 4096) {
             const af::array flat = labels.GetRowMajorFlatArray();
             snapshot_run_record_.label_values.resize(static_cast<size_t>(flat.elements()));
             MaterializeArrayFireToHost(flat.as(f32), snapshot_run_record_.label_values.data(),
@@ -1621,7 +1628,7 @@ void TrainingExecutor::Train(
             TrainingPassBatches batches(*active_sequence_batcher, *label_policy_);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         } else if (active_train_ibatcher) {
-            TrainingPassBatches batches(*active_train_ibatcher);
+            TrainingPassBatches batches(*active_train_ibatcher, config_);
             pass_samples = RunTrainingEpoch(batches, epoch, batch_cb);
         }
         // The training pass alone, for samples per second (validation came into it: TRN-23)
@@ -1680,7 +1687,7 @@ void TrainingExecutor::Train(
             // 0.1): it scored 0 samples and gave early stopping metrics of 0.
             active_val_ibatcher->SetPhase(val_batcher_phase);
             try {
-                TrainingPassBatches validation(*active_val_ibatcher);
+                TrainingPassBatches validation(*active_val_ibatcher, config_);
                 validation_ran_this_epoch = RunValidation(validation);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.dev)) e.SetSuppliedRole("Validation");
@@ -2147,7 +2154,7 @@ void TrainingExecutor::Train(
         active_test_ibatcher->SetPhase(test_batcher_phase);
         const auto test_evaluation = [&] {
             try {
-                TrainingPassBatches test_batches(*active_test_ibatcher);
+                TrainingPassBatches test_batches(*active_test_ibatcher, config_);
                 return Evaluate(test_batches);
             } catch (MissingValuesError& e) {
                 if (supplied_role_input(config_.dataset_roles.test)) e.SetSuppliedRole("Test");
@@ -3228,55 +3235,64 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, 0.0f);
 
-        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
-        const auto forward_start = std::chrono::steady_clock::now();
-        Tensor predictions = StepForward(step);
-        TrainingProfileStageFence();
-        const auto forward_ms =
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
-        TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, 0.0f, forward_ms);
-        if (epoch == 1 && batch_num == 1 && step.Rows()) {
-            if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.batch, predictions);
-            else RecordSkippedFirstBatchDebugSampleDump();
-        }
-
-        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
-        const auto loss_start = std::chrono::steady_clock::now();
-        const Tensor loss_tensor = ComputeLossTensor(predictions, *step.targets);
-        // The batch's own loss: the range test reads every batch's (the run
-        // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
-        // read only while a plugin listens.
+        // The step, its error named once with the batch (TOFIX251 251.13,
+        // the named error): "Batch 3 of epoch 1 (<its parts' shapes>): ...".
         std::optional<float> own_loss;
-        if (range_test_ || PluginBatchHooksListen()) {
-            const ScopedArrayFireHostSyncAttribution own_loss_attribution(
-                ArrayFireHostSyncCategory::LossScalarReadback,
-                range_test_ ? "TrainingExecutor::RangeTestBatchLoss" : "TrainingExecutor::PluginBatchLoss");
-            own_loss = loss_tensor.ReadData<float>()[0];
-            if (range_test_) range_batch_loss_ = *own_loss;
-        }
-        TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
-                        0.0f, "device_resident");
-        TrainingProfileStageFence();
+        LossAggregationWeightValue loss_weight;
+        float metrics_ms = 0.0f;
         auto metrics_start = std::chrono::steady_clock::now();
-        TrainingTraceCollector::Instance().RecordStageTiming(
-            TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
-        // The batch's loss and metric sums, and below the report interval's
-        // reads: the batch's metric work (timing only).
-        const LossAggregationWeightValue loss_weight = StepLossWeight(*loss_, step);
-        metrics.AddLoss(loss_tensor, loss_weight);
-        metrics.Add(step, predictions, should_report);
-        TrainingProfileStageFence();
-        float metrics_ms =
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
+        try {
+            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
+            const auto forward_start = std::chrono::steady_clock::now();
+            Tensor predictions = StepForward(step);
+            TrainingProfileStageFence();
+            const auto forward_ms =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - forward_start).count();
+            TraceBatchStage(should_report, TrainingTraceStage::Forward, epoch, batch_num, total, 0.0f, 0.0f, forward_ms);
+            if (epoch == 1 && batch_num == 1 && step.Rows()) {
+                if (ShouldMaterializeFirstBatchDebugSamples(config_)) LogFirstBatchSample(*step.batch, predictions);
+                else RecordSkippedFirstBatchDebugSampleDump();
+            }
 
-        CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
-        const auto backward_start = std::chrono::steady_clock::now();
-        StepBackward(predictions, step);
-        TrainingProfileStageFence();
-        const auto backward_ms =
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
-        TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f,
-                        backward_ms);
+            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::ComputeLoss, epoch, batch_num, total);
+            const auto loss_start = std::chrono::steady_clock::now();
+            const Tensor loss_tensor = ComputeLossTensor(predictions, *step.targets);
+            // The batch's own loss: the range test reads every batch's (the run
+            // is short); a plugin's OnBatchEnd gets it (the plugin API's promise),
+            // read only while a plugin listens.
+            if (range_test_ || PluginBatchHooksListen()) {
+                const ScopedArrayFireHostSyncAttribution own_loss_attribution(
+                    ArrayFireHostSyncCategory::LossScalarReadback,
+                    range_test_ ? "TrainingExecutor::RangeTestBatchLoss" : "TrainingExecutor::PluginBatchLoss");
+                own_loss = loss_tensor.ReadData<float>()[0];
+                if (range_test_) range_batch_loss_ = *own_loss;
+            }
+            TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
+                            0.0f, "device_resident");
+            TrainingProfileStageFence();
+            metrics_start = std::chrono::steady_clock::now();
+            TrainingTraceCollector::Instance().RecordStageTiming(
+                TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
+            // The batch's loss and metric sums, and below the report interval's
+            // reads: the batch's metric work (timing only).
+            loss_weight = StepLossWeight(*loss_, step);
+            metrics.AddLoss(loss_tensor, loss_weight);
+            metrics.Add(step, predictions, should_report);
+            TrainingProfileStageFence();
+            metrics_ms =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
+
+            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
+            const auto backward_start = std::chrono::steady_clock::now();
+            StepBackward(predictions, step);
+            TrainingProfileStageFence();
+            const auto backward_ms =
+                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
+            TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f,
+                            backward_ms);
+        } catch (...) {
+            RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
+        }
 
         metrics_start = std::chrono::steady_clock::now();
         last_batch_reported = should_report;
@@ -3425,8 +3441,15 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
 
         // Forward pass only (no backprop): the step Run Test takes too
-        // (TOFIX242 2.3e)
-        last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
+        // (TOFIX242 2.3e). Its error named once with the batch (TOFIX251
+        // 251.13), after the epoch whose model it evaluates.
+        try {
+            last_predictions_ = EvaluateStep(*model_, *loss_, config_, step, metrics);
+        } catch (...) {
+            RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +
+                                   std::to_string(GetLiveMetrics().current_epoch),
+                               *step.batch);
+        }
     }
     if (evaluation.batches == 0) return evaluation;
 
@@ -3486,6 +3509,21 @@ void TrainingExecutor::LogFirstBatchSample(const Batch& batch, const Tensor& pre
     const ScopedArrayFireHostSyncAttribution debug_sync_attribution(
         ArrayFireHostSyncCategory::DebugSampleDump,
         "TrainingExecutor::FirstArrowBatchDebugSampleDump");
+    // A source with named parts leaves data and labels empty (TOFIX251
+    // 251.13): one line per part, with its rows' lengths when it is padded.
+    if (batch.HasFields()) {
+        for (const BatchField& field : batch.fields) {
+            std::string lengths;
+            if (field.HasLengths() && TensorHasValues(field.lengths)) {
+                const int32_t* rows = field.lengths.ReadData<int32_t>();
+                const auto [shortest, longest] = std::minmax_element(rows, rows + field.lengths.NumElements());
+                lengths = fmt::format(", lengths {}-{}", *shortest, *longest);
+            }
+            spdlog::debug("First batch: part {} {}{}", field.name, TensorText(field.values), lengths);
+        }
+        spdlog::debug("First batch: Predictions shape: {}", TensorShapeText(predictions.Shape()));
+        return;
+    }
     if (batch.HasSparseFeatures()) {
         const auto& sparse = *batch.sparse_features;
         const double cells = static_cast<double>(sparse.rows) *

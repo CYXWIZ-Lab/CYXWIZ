@@ -1270,7 +1270,18 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "The dialog owns source discovery, parsing options, schema inspection, "
         "column roles, preview, and loading. The node emits one Dataset artifact. "
         "A table file is used as a table, text, token tagging, a time series, or paired speech "
-        "(recordings with the text spoken in them, checked row by row; no graph trains on it yet).",
+        "(recordings with the text spoken in them, checked row by row). "
+        "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations; "
+        "wire each part into the model or to the loss's Targets (the audio through a Mel Spectrogram, "
+        "Spectrogram or MFCC, with no Audio Augmentation), and leave the Data Loader's Data and Labels "
+        "unwired. Compile binds each pin to what it reaches and names what a run cannot read. Train reads each "
+        "part on its pin, with the character vocabulary and speaker map fitted on the Train rows and kept with "
+        "the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
+        "The durations pin cannot be wired in Align mode: durations in Align mode come from the aligner, which "
+        "this build does not have. "
+        "The text, audio and durations pins carry each row's length: the layers each pin feeds read its own "
+        "(Properties names them per pin), and a layer two padded pins reach is refused (a layer masks by one). "
+        "Switching the node to another kind removes the pins and their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
@@ -1297,7 +1308,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Creates runtime batchers from resolved dataset partitions", "", "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
         {{"Data", PinType::Tensor, true, "Batched training features"},
-         {"Labels", PinType::Labels, false, "Batched training labels"}},
+         {"Labels", PinType::Labels, false,
+          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
          {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
@@ -3694,21 +3706,21 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Add, NodeCategory::MergeOps, "Add", ICON_FA_PLUS,
-        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise", "", "",
+        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Sum"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Multiply, NodeCategory::MergeOps, "Multiply", ICON_FA_XMARK,
-        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise", "", "",
+        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Product"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Average, NodeCategory::MergeOps, "Average", ICON_FA_CALCULATOR,
-        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise", "", "",
+        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Average"}},

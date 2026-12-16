@@ -19,6 +19,18 @@
 
 namespace cyxwiz {
 
+struct Batch;  // dataset_batcher.h
+
+// A layer module that reads a padded batch's lengths, and the input they come
+// from (TOFIX251 251.13): 0 for the one input of a run; a part's index in
+// TrainingConfiguration::fields for a source with named parts.
+struct SequenceLengthsRoute {
+    size_t module_index = 0;
+    size_t field = 0;
+
+    bool operator==(const SequenceLengthsRoute&) const = default;
+};
+
 /**
  * Narrow training-runtime model interface.
  *
@@ -43,6 +55,13 @@ public:
     virtual ~IExecutableModel() = default;
 
     virtual Tensor Forward(const Tensor& input) = 0;
+    // A batch from a source with several named parts (Batch::fields, a
+    // paired speech set; TOFIX251 251.13): each part bound as an input on its
+    // own pin. A model that takes one input refuses it (Compile builds a graph
+    // model for such a source).
+    virtual Tensor ForwardFields(const Batch& /*batch*/) {
+        throw std::runtime_error("this model takes one input; the batch has named parts");
+    }
     virtual Tensor Backward(const Tensor& grad_output) = 0;
     virtual bool SupportsSparseCsrInput() const { return false; }
     virtual Tensor ForwardSparseCsr(
@@ -75,18 +94,24 @@ public:
     // The layer module at a module index (BuiltModuleProvenance::module_index).
     virtual Module* LayerModule(size_t module_index) = 0;
 
-    // The layer modules that read a padded batch's lengths (TOFIX242 2.5f,
-    // Q21: the builder routes them, sequence_length_readers.h).
-    void RouteSequenceLengths(std::vector<size_t> module_indices) { length_readers_ = std::move(module_indices); }
+    // The layer modules that read a padded batch's lengths, each with the
+    // input they come from (TOFIX242 2.5f, Q21: the builder routes them,
+    // sequence_length_readers.h; TOFIX251 251.13: per input).
+    void RouteSequenceLengths(std::vector<SequenceLengthsRoute> routes) { length_readers_ = std::move(routes); }
     bool ReadsSequenceLengths() const { return !length_readers_.empty(); }
-    // A padded batch's lengths to the routed modules, before a forward: each
-    // uses them for its next forward only, so no other forward inherits them.
-    void SetSequenceLengths(const std::shared_ptr<const SequenceLengths>& lengths) {
-        for (const size_t index : length_readers_)
-            if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(index)))
-                reader->SetSequenceLengths(lengths);
+    // A padded batch's lengths of input `field` to the modules routed to it,
+    // before a forward: each uses them for its next forward only, so no other
+    // forward inherits them. `field`: a part's index in
+    // TrainingConfiguration::fields; 0 for the one input of a run.
+    void SetSequenceLengths(size_t field, const std::shared_ptr<const SequenceLengths>& lengths) {
+        for (const SequenceLengthsRoute& route : length_readers_)
+            if (route.field == field)
+                if (auto* reader = dynamic_cast<SequenceLengthReader*>(LayerModule(route.module_index)))
+                    reader->SetSequenceLengths(lengths);
         lengths_given_ = true;  // null: this forward reads none
     }
+    // The one input's lengths (field 0): a run without named parts.
+    void SetSequenceLengths(const std::shared_ptr<const SequenceLengths>& lengths) { SetSequenceLengths(0, lengths); }
     // The pad id of the run's token ids (TOFIX242 2.5i): a forward given no
     // lengths (every forward outside training, Run Test and the smoke run:
     // the Studio Debugger, explanations, layer views) reads them from its
@@ -117,7 +142,7 @@ protected:
 
     LayerForwardObserver layer_forward_observer_;
     LayerBackwardObserver layer_backward_observer_;
-    std::vector<size_t> length_readers_;
+    std::vector<SequenceLengthsRoute> length_readers_;
     std::optional<int64_t> token_pad_id_;
     bool lengths_given_ = false;
 };

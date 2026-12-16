@@ -25,8 +25,9 @@ void Check(bool condition, const std::string& what) {
 }
 
 // Six named items in two classes; items 0-3 are Train, 4 Val, 5 in no part.
-// Batches carry row ids only (no tensors): the wrapper's forwarding is under
-// test, not a real batcher's features.
+// Batches carry row ids and two named fields (a padded one with lengths and
+// one without): the wrapper's forwarding is under test, not a real batcher's
+// features.
 class KnownSource final : public cyxwiz::IBatcher {
 public:
     cyxwiz::Batch GetNextBatch() override {
@@ -40,6 +41,17 @@ public:
         cyxwiz::Batch batch;
         batch.size = 2;
         batch.row_ids = {static_cast<int64_t>(cursor_), static_cast<int64_t>(cursor_ + 1)};
+        // Row r's text is r + 1 ids of value r (padded with 0), its speaker r.
+        const int64_t r0 = static_cast<int64_t>(cursor_), r1 = r0 + 1;
+        const int64_t width = r1 + 1;
+        std::vector<int64_t> text(static_cast<size_t>(2 * width), 0);
+        for (int64_t i = 0; i < r0 + 1; ++i) text[static_cast<size_t>(i)] = r0;
+        for (int64_t i = 0; i < r1 + 1; ++i) text[static_cast<size_t>(width + i)] = r1;
+        const std::vector<int32_t> lengths = {static_cast<int32_t>(r0 + 1), static_cast<int32_t>(r1 + 1)};
+        const std::vector<int64_t> speakers = {r0, r1};
+        batch.fields.push_back({"text", cyxwiz::Tensor({2, static_cast<size_t>(width)}, text.data(), cyxwiz::DataType::Int64),
+                                cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32)});
+        batch.fields.push_back({"speaker", cyxwiz::Tensor({2}, speakers.data(), cyxwiz::DataType::Int64), {}});
         cursor_ += 2;
         batch.last = cursor_ >= 4;
         return batch;
@@ -118,6 +130,31 @@ void CheckLookups(cyxwiz::IBatcher& prefetch, cyxwiz::IBatcher& source, const st
     Check(refused, when + ": an item past the data is refused, as the source refuses it");
 }
 
+// Each named field of a batch as its source made it: names in order, values,
+// lengths (and none where there were none).
+bool FieldsAsMade(const cyxwiz::Batch& batch) {
+    if (batch.fields.size() != 2 || !batch.HasFields()) return false;
+    const auto* text = batch.FindField("text");
+    const auto* speaker = batch.FindField("speaker");
+    if (!text || !speaker || batch.fields[0].name != "text" || batch.fields[1].name != "speaker" ||
+        batch.FindField("audio") != nullptr)
+        return false;
+    if (!text->HasLengths() || speaker->HasLengths() || batch.row_ids.size() != 2) return false;
+    const int64_t r0 = batch.row_ids[0];
+    const auto shape = text->values.Shape();
+    if (shape != std::vector<size_t>({2, static_cast<size_t>(r0 + 2)})) return false;
+    const int64_t* ids = text->values.ReadData<int64_t>();
+    const int32_t* lengths = text->lengths.ReadData<int32_t>();
+    const int64_t* speakers = speaker->values.ReadData<int64_t>();
+    for (size_t row = 0; row < 2; ++row) {
+        const int64_t r = batch.row_ids[row];
+        if (lengths[row] != r + 1 || speakers[row] != r) return false;
+        for (size_t i = 0; i < shape[1]; ++i)
+            if (ids[row * shape[1] + i] != (static_cast<int64_t>(i) < r + 1 ? r : 0)) return false;
+    }
+    return batch.data.Shape().empty() && batch.labels.Shape().empty() && !batch.HasLengths();
+}
+
 }  // namespace
 
 int main() {
@@ -139,13 +176,16 @@ int main() {
     std::vector<int64_t> rows;
     cyxwiz::Batch first = prefetch.GetNextBatch();
     rows.insert(rows.end(), first.row_ids.begin(), first.row_ids.end());
+    bool fields_kept = FieldsAsMade(first);
     CheckLookups(prefetch, reference, "mid-epoch");
     while (!prefetch.IsEpochComplete()) {
         const cyxwiz::Batch batch = prefetch.GetNextBatch();
         if (!batch.IsValid()) break;
         rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
+        fields_kept = fields_kept && FieldsAsMade(batch);
     }
     Check(rows == std::vector<int64_t>({0, 1, 2, 3}), "a lookup mid-epoch leaves the epoch's batches as they were");
+    Check(fields_kept, "each batch's named fields come through the queue as made: names, values, lengths");
     Check(source->backend.load() == static_cast<int>(af::getActiveBackend()) &&
               source->device.load() == af::getDevice(),
           "worker source reads use the consumer's actual backend and device");

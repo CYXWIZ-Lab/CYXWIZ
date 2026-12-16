@@ -4157,6 +4157,28 @@ void TestDebugExecutorUnsupportedLayerStopsBuild() {
     spdlog::info("  OK: a layer with no module stops the build with its name");
 }
 
+// A graph on named pins (a paired speech Data Input's parts, TOFIX251
+// 251.13): Local Debug steps one input, so it refuses the graph in its own
+// words, before building, whether a sample or a synthetic one was given.
+void TestDebugExecutorRefusesNamedParts() {
+    spdlog::info("--- TestDebugExecutorRefusesNamedParts ---");
+    auto cfg = MakeTabularConfig();
+    CompiledFieldPin text;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = FieldRole::Input;
+    cfg.fields = {text};
+    DebugExecutor exe(cfg);
+    auto res = exe.Run();
+    ExpectTrue(res.failure_summary == kLocalDebugOneInput,
+               "Local Debug refuses a graph on named pins in its words: " + res.failure_summary);
+    ExpectTrue(res.reached == DebugStage::BuildModel && res.model_build_traces.empty(),
+               "the refusal comes before the model is built");
+    ExpectTrue(!res.issues.empty() && res.issues.back().level == IssueLevel::Error,
+               "the refusal is reported as an error");
+    spdlog::info("  OK: Local Debug refuses a graph on named pins");
+}
+
 void TestDebugExecutorGradNormBookkeeping() {
     spdlog::info("--- TestDebugExecutorGradNormBookkeeping ---");
     // The plan listed an "all-zero weights → dead-subgraph Warning"
@@ -4575,6 +4597,7 @@ int main(int argc, char** argv) {
         TestDebugExecutorBinaryHeadBackward();
         TestDebugExecutorFirstShapeMismatch();
         TestDebugExecutorUnsupportedLayerStopsBuild();
+        TestDebugExecutorRefusesNamedParts();
         TestDebugExecutorGradNormBookkeeping();
         TestDebugExecutorTextGraph();
         TestLossMetricExplainerContract();

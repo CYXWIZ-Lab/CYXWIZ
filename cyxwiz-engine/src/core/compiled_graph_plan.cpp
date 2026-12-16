@@ -1,5 +1,7 @@
 #include "compiled_graph_plan.h"
 
+#include "graph_node_factory.h"
+
 #include <unordered_map>
 
 namespace cyxwiz {
@@ -103,7 +105,10 @@ CompiledGraphPlan BuildCompiledGraphPlan(
     plan.loss_node_id = loss_node_id;
     plan.optimizer_node_id = optimizer_node_id;
 
-    if (const gui::MLNode* data = FindNode(by_id, data_node_id)) {
+    // A paired speech Data Input has no data pin: its parts leave by their
+    // own pins (field_pins, set by the compiler), and the first Tensor output
+    // would be the text's.
+    if (const gui::MLNode* data = FindNode(by_id, data_node_id); data && !gui::IsPairedSpeechDataInput(*data)) {
         plan.data_pin_id = FindOutputPin(*data, gui::PinType::Tensor, "Data");
         plan.label_pin_id = FindOutputPin(*data, gui::PinType::Labels, "Labels");
     }

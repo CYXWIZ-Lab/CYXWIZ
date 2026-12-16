@@ -241,7 +241,9 @@ set(ENGINE_SOURCES
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
+    src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
+    src/core/speech_batcher.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -5902,6 +5904,22 @@ target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_paired_speech_source)
 
+# ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
+add_executable(test_speech_batcher
+    tests/test_speech_batcher.cpp
+)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_batcher)
+
+# ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
+add_executable(test_speech_training
+    tests/test_speech_training.cpp
+)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_training)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -9209,6 +9227,21 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
+# ===== Test: a paired speech Data Input's field pins, on load and when its category changes; removed links named (TOFIX251 251.13) =====
+add_executable(test_data_input_field_pins tests/test_data_input_field_pins.cpp)
+target_link_libraries(test_data_input_field_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_input_field_pins COMMAND test_data_input_field_pins)
+
+# ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
+add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)
+target_link_libraries(test_graph_compiler_paired PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (two registration
+# functions use about 250 KB of stack each).
+if(MSVC)
+    target_link_options(test_graph_compiler_paired PRIVATE /STACK:4194304)
+endif()
+add_test(NAME graph_compiler_paired COMMAND test_graph_compiler_paired)
+
 # ===== Test: the compiler reports extension nodes, never skips them (TOFIX125) =====
 add_executable(test_extension_graph_compile tests/test_extension_graph_compile.cpp)
 target_link_libraries(test_extension_graph_compile PRIVATE cyxwiz-training-core)
@@ -9487,6 +9520,8 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_ingress
     test_audio_manifest
     test_paired_speech_source
+    test_speech_batcher
+    test_speech_training
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

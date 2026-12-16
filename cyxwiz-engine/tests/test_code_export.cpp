@@ -9,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -256,6 +257,43 @@ void CheckRecurrentAndLoss() {
     const std::string focal = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::FocalLoss));
     Check(Contains(focal, "criterion = None  # Loss: PyTorch has no built-in loss for it; write it here"),
           "focal loss: no built-in criterion, said so (not a silent cross-entropy)");
+}
+
+// Add broadcasts a size-1 axis as torch does, so its PyTorch line is the
+// same whatever the shapes; the width after it is the input's that is not 1
+// (a [T, 1] gate per step added to [T, 12] tokens gives 12, not 1).
+void CheckBroadcastingAdd() {
+    const auto tokens_plus = [](const std::string& gate_width) {
+        Graph g;
+        const int ids = g.Add(gui::NodeType::DataInput, "Ids");
+        const int gate = g.Add(gui::NodeType::Embedding, "Gate", {{"num_embeddings", "50"}, {"embedding_dim", gate_width}});
+        const int embed = g.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "50"}, {"embedding_dim", "12"}});
+        const int add = g.Add(gui::NodeType::Add, "Join");
+        const int norm = g.Add(gui::NodeType::LayerNorm, "Norm");
+        const int lstm = g.Add(gui::NodeType::LSTM, "Recurrent", {{"hidden_size", "5"}});
+        g.Connect(ids, gate);
+        g.Connect(ids, embed);
+        g.Connect(gate, add, 0, 0);
+        g.Connect(embed, add, 0, 1);
+        g.Connect(add, norm);
+        g.Connect(norm, lstm);
+        return PyTorchOf(g);
+    };
+    const auto add_lines = [](const std::string& code) {
+        std::string lines;
+        std::istringstream in(code);
+        for (std::string line; std::getline(in, line);)
+            if (line.find(" + ") != std::string::npos) lines += line + "\n";
+        return lines;
+    };
+    const std::string broadcast = tokens_plus("1");
+    const std::string equal = tokens_plus("12");
+    Check(!add_lines(equal).empty() && add_lines(broadcast) == add_lines(equal),
+          "Add of [T, 1] and [T, 12]: the same PyTorch line as Add of two [T, 12] (torch broadcasts)");
+    Check(Contains(broadcast, "nn.LayerNorm(normalized_shape=[12], eps=") &&
+              Contains(broadcast, "nn.LSTM(input_size=12, hidden_size=5,"),
+          "after a broadcasting Add the width is the input's that is not 1");
+    Check(Contains(equal, "nn.LayerNorm(normalized_shape=[12], eps="), "equal widths: the width as before");
 }
 
 // The committed graphs' export (TOFIX233 A): the width a layer reads comes
@@ -1034,6 +1072,7 @@ int main() {
         CheckRecurrentAndLoss();
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
+        CheckBroadcastingAdd();
         CheckPoolsAndUnwrittenLayers();
         CheckSequencePools();
         CheckConv1DSection();

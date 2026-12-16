@@ -1,5 +1,6 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
+#include "../src/core/paired_speech_text.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -652,7 +653,9 @@ int main() {
 
     {
         // A paired speech file: its columns and durations, no label column and
-        // no classes, and that no graph trains on it yet, in Compile's words.
+        // no classes. It trains through its pins: no row says it cannot; in
+        // Align mode the durations say, in Compile's words, that this build
+        // has no aligner.
         auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
         input.parameters["file_category"] = "paired_speech";
         input.parameters["dataset_name"] = "speech";
@@ -672,10 +675,19 @@ int main() {
                   speaker && speaker->effective_value == "found by its name, or none" && durations &&
                   durations->effective_value == "from the column 'frames'",
               "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
-        const auto* training = FindProperty(unloaded, "paired_speech_training");
-        Check(training && HasStatus(*training, gui::properties_truth::TruthStatus::Unsupported) &&
-                  training->message.find("cannot train a graph on it yet") != std::string::npos,
-              "paired speech: no graph trains on it yet, said as Compile says it");
+        Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
+                  !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
+                  durations->message.find("aligner") == std::string::npos,
+              "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
+        auto align_input = input;
+        align_input.parameters["audio_durations"] = "align";
+        const auto align = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
+        const auto* aligned = FindProperty(align, "audio_durations");
+        Check(aligned && aligned->effective_value == "align in the Engine" &&
+                  HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
+                  aligned->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
+                  aligned->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
+              "paired speech in Align mode: the durations name the missing aligner, in Compile's words");
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "speech";

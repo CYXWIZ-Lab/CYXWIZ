@@ -7,27 +7,15 @@
 #include "audio_features.h"
 #include "audio_manifest.h"
 #include "prepared_audio_set.h"
+#include "prepared_audio_reader.h"
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <random>
 #include <string>
 #include <vector>
 
 namespace cyxwiz {
-
-// Rows of a prepared set kept one after another on the device (`values`), as
-// one (bins, frames, clips) batch: clip c reads its own[c] frames of `bins`
-// values from first[c] (value (b, f) at first[c] + f * bins + b), and the
-// frames after them are 0. The indices are made on the device from `first`.
-af::array GatherPreparedRows(const af::array& values, const std::vector<int64_t>& first,
-                             const std::vector<int32_t>& own, int64_t frames, int64_t bins);
-
-// Fixed rows of a prepared set kept as one column per row (`values`: stored
-// values x rows, each row's padding already 0), as one (bins, frames, clips)
-// batch of the rows at `positions`. A position outside the set is an error.
-af::array GatherFixedRows(const af::array& values, const std::vector<size_t>& positions, int64_t frames, int64_t bins);
 
 /**
  * AudioDatasetBatcher — IBatcher implementation for audio datasets.
@@ -84,10 +72,15 @@ public:
     // seed from the executor), so a resumed run replays its order (TOFIX228
     // 1.6, ORA-28: the order followed how many Resets had run).
     bool BeginEpoch(uint64_t seed) override {
-        pending_epoch_seed_ = seed;
-        Reset();
+        order_.BeginEpoch(seed);
         return true;
     }
+    // A run resumed inside an epoch: the cursor moves past the batches and no
+    // clip is read. What a batch draws (a Random window, the Audio
+    // Augmentation's numbers) is keyed by the epoch's round and the row alone
+    // (audio_clip_policy.h, audio_augmentation.h), never by the batches
+    // before it, so the rest of the epoch draws as the straight run did.
+    void SkipBatches(size_t batches) override { order_.Skip(batches); }
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override;
@@ -114,9 +107,9 @@ public:
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                const std::function<bool()>& stopped = {}) override;
     // The per-bin statistics it scales by (unset: none, or not prepared).
-    const std::optional<AudioBinStatistics>& BinStatistics() const { return bin_statistics_; }
+    const std::optional<AudioBinStatistics>& BinStatistics() const { return reader_.BinStatistics(); }
     void SetFlatten(bool /*flatten*/) override {}  // always [batch, frames, bins]; the graph's Flatten makes rows
-    void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
+    void SetDropLast(bool drop_last) override { order_.SetDropLast(drop_last); }
     void SetPhase(BatcherPhase phase) override;
     // The prepared audio set, made (each recording decoded once, progress in
     // the log every tenth) or opened from cache/audio; a stop ends it with an
@@ -125,15 +118,15 @@ public:
     void PrepareData(const std::function<bool()>& stopped = {}) override;
     // The set it reads (null until prepared), and the recordings it decoded
     // (0 when the set came from the cache).
-    const PreparedAudioSet* PreparedSet() const { return set_.get(); }
-    size_t DecodedRecordings() const { return decoded_; }
+    const PreparedAudioSet* PreparedSet() const { return reader_.PreparedSet(); }
+    size_t DecodedRecordings() const { return reader_.DecodedRecordings(); }
     // Whether the set is on the device for the run (decided at the first batch).
-    bool SetOnDevice() const { return resident_ != nullptr; }
+    bool SetOnDevice() const { return reader_.SetOnDevice(); }
 
     // The recordings it reads (AudioManifest::fingerprint).
     const std::string& FilesFingerprint() const { return manifest_->fingerprint; }
     // One clip's [frames, bins].
-    const AudioFeatureShape& FeatureShape() const { return feature_shape_; }
+    const AudioFeatureShape& FeatureShape() const { return reader_.FeatureShape(); }
     // The clips in a part (Train, Val or Test), whatever the current phase.
     size_t SamplesIn(BatcherPhase phase) const { return Part(phase).size(); }
     const std::vector<size_t>& Part(BatcherPhase phase) const;
@@ -145,82 +138,17 @@ private:
     // These clips as one batch: the features, Normalize and the label form;
     // augmented when `augment` (a training pass's Train clips).
     Batch AssembleBatch(const size_t* indices, size_t n, bool augment);
-    // The clips' features (bins, frames, clips) and each clip's own frames,
-    // from the prepared set; `train`: a training pass's Train clips (a
-    // Random window is drawn, the Audio Augmentation's gain and noise applied).
-    af::array ClipFeatures(const size_t* indices, size_t n, bool train, std::vector<int32_t>& own_frames);
-    // Rows `positions` of the set, each from its value `skip` on (a waveform
-    // window's first sample), `own[c]` x Bins() values of it, as (Bins(),
-    // frames, clips) with zeros after each row's own: gathered from the
-    // device copy, or read from the file and uploaded once as `part`.
-    af::array GatherRows(const std::vector<size_t>& positions, const std::vector<int64_t>& skip,
-                         const std::vector<int32_t>& own, int64_t frames, const char* part);
-    void KeepSetOnDevice();
-    // The Normalize node on them; the frames after each clip's own stay 0.
-    af::array Scale(const af::array& features, const std::vector<int32_t>& own_frames);
-    AudioBinStatistics FitBinStatistics(const std::function<bool()>& stopped);
-    void UploadBinStatistics();
-    void RecordFeatureDevice(bool from_cache);
-    void RecordAugmentationDevice();
-    // The epoch's draw round: the run's augmentation seed and the epoch
-    // (Random windows and the Audio Augmentation's draws).
-    uint64_t AugmentationRound() const {
-        return (static_cast<uint64_t>(augmentation_seed_) << 32) | augmentation_round_;
-    }
 
-    DataRegistry::AudioDatasetEntry entry_;
     std::shared_ptr<const AudioManifest> manifest_;
-
-    int batch_size_;
-    bool shuffle_;
-    bool drop_last_ = false;
-
-    int sample_rate_ = 0;                     // Hz
-    AudioClipMode clip_mode_ = AudioClipMode::Head;
-    int64_t clip_samples_ = 0;                // the length cap, or in Whole mode the longest recording
-    int64_t minimum_samples_ = 1;             // MinimumClipSamples of the feature node
-    AudioPreprocessingConfig preprocessing_;  // the graph's feature and augmentation nodes
-    uint32_t augmentation_seed_ = 0;
-
-    AudioFeatureShape feature_shape_;
-
-    PreparedAudioKind set_kind_ = PreparedAudioKind::Features;
-    std::shared_ptr<const PreparedAudioSet> set_;
-    size_t decoded_ = 0;
-    struct Resident;                       // the set's values on the device
-    std::unique_ptr<Resident> resident_;
-    bool resident_tried_ = false;
-
-    float norm_mean_ = 0.0f;
-    float norm_std_ = 1.0f;
-    std::string statistics_ = "none";  // none, same, per_clip or per_bin (the Normalize node's)
-    std::optional<AudioBinStatistics> bin_statistics_;
-    // bin_statistics_ as float on the device that assembles the batches
-    // (bin_device_; -1: not uploaded yet).
-    std::shared_ptr<const af::array> bin_mean_, bin_std_;
-    int bin_device_ = -1;
+    // The set and its features; the parts and the order a pass reads (made
+    // after the reader, which refuses an entry whose files changed).
+    PreparedAudioReader reader_;
+    AudioEpochOrder order_;
 
     // The role transform's targets (unset: no transform yet).
     std::optional<RoleTransform> targets_;
-
-    // The three parts; SetPhase picks one, Reset() copies it into
-    // epoch_order_ for iteration.
-    std::vector<size_t> train_indices_;
-    std::vector<size_t> val_indices_;
-    std::vector<size_t> test_indices_;
-    BatcherPhase current_phase_ = BatcherPhase::Train;
-
-    std::vector<size_t> epoch_order_;
-    size_t current_idx_ = 0;
-
-    std::mt19937 rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
-    uint32_t augmentation_round_ = 0;  // training epochs begun (augmentation and Random window draws)
-    bool augmentation_recorded_ = false;  // RecordAugmentationDevice said where it ran
 };
 
-// The Data Split's settings for the training dataset's audio batcher.
-SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config);
 // The group column whose rows the entry's split keeps together (its
 // manifest's); empty: none, or not loaded.
 std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
@@ -229,9 +157,9 @@ std::string AudioGroupColumn(const DataRegistry::AudioDatasetEntry& entry);
 // lack some); empty when they are the same.
 std::string AudioSplitGroupChange(const std::string& kept, const std::string& now);
 // Why a paired speech entry (recordings with their text, TOFIX251 251.11)
-// cannot be read as labelled clips: every place that takes an audio entry
-// refuses it with this until its batcher exists (251.12). Empty for any other
-// entry.
+// cannot be read as labelled clips: every place that reads an audio entry as
+// clips refuses it with this (its parts leave by the Data Input's pins,
+// 251.13). Empty for any other entry.
 std::string AudioPairedSpeechRefusal(const std::string& dataset_name, const DataRegistry::AudioDatasetEntry& entry);
 // The audio batcher training reads for `entry` (TrainingManager, Local
 // Debug, Run Test): the graph's feature node, `split`'s parts, drop-last and
