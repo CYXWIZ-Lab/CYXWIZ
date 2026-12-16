@@ -614,8 +614,10 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
 // speaker -> Embedding 3 x 8 -> Unsqueeze (a size-1 token axis), added to
 // every token; a per-token head (Time Distributed, 1 unit); MSE Loss on the
 // durations pin with Targets log(1 + target), over each row's real tokens;
-// Adam clip. Its export takes forward(self, text, speaker) and the loop
-// unpacks the durations and their lengths. The generator holds that export
+// Adam clip. The audio pin goes to a Mel Spectrogram whose output stays
+// unlinked: the model does not read it, and its frames are the ones the
+// durations are counted in. Its export takes forward(self, text, speaker)
+// and the loop unpacks the durations and their lengths. The generator holds that export
 // against a model written from torch's own modules (the output and every
 // gradient within 1e-5, the masked loss too) and records its first step and
 // its trajectory; the Engine trains the same graph from the same weights.
@@ -647,6 +649,8 @@ cyxwiz::test::paired_graph::Graph NamedInputsGraph() {
     g.Link(with_speaker, head);
     g.Link(head, g.loss, 0, 0);
     g.Field("durations", g.loss, 1);
+    // Last, so the other nodes keep their ids and the export its v<id> names.
+    g.Field("audio", g.Add(NodeType::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
     return g;
 }
 

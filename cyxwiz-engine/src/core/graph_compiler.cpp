@@ -5639,8 +5639,10 @@ TrainingConfiguration GraphCompiler::Compile(
     // frames a run counts the durations in, read as a path node's below. It
     // joins neither the path nor the model, and a node after it is not read.
     // Two such nodes are refused: which one counts the frames is not clear.
+    // A paired set is read as audio whatever the host's domain hook says, as
+    // its refusal below is.
     bool unread_features_refused = false;
-    if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
+    if (dataset_node) {
         const std::vector<const gui::MLNode*> on_pin = FeatureNodesOnAudioPin(*dataset_node, nodes, links);
         const auto on_path = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
             return IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id);

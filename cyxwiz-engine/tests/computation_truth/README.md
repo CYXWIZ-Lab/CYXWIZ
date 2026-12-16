@@ -133,7 +133,9 @@ writes), so the export is tested too:
   with a padded target: text -> Embedding -> Transformer Encoder (its pad
   keys hidden), the speaker's Embedding added to every token (Unsqueeze), a
   per-token head, MSE on the durations with Targets log(1 + target), the mean
-  over each row's real tokens (Adam, clipping). Its export takes
+  over each row's real tokens (Adam, clipping). The audio pin goes to a Mel
+  Spectrogram whose output stays unlinked: the model does not read it, and
+  the export leaves it out. Its export takes
   `forward(self, text, speaker)` and its loop `masked_loss`. The generator
   also holds the export against a model of torch's own modules and the
   masked mean written in Python (1e-5), and records the first step; the test
