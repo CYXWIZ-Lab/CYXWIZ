@@ -18,8 +18,9 @@
 // and refused when missing or of another case. Refused by name: an entry that
 // is not paired, a clip mode other than Whole, no feature node, the Audio
 // Augmentation, Normalize per clip, durations more than 2 frames off (the
-// first rows by line). Without a speaker or a durations column the batch has
-// no such field.
+// first rows by line), and with the speaker pin wired, Validation or Test
+// speakers the Train rows lack (Compile's words and counts). Without a
+// speaker or a durations column the batch has no such field.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
 
 #include "audio_file_test_util.h"
@@ -555,6 +556,27 @@ void TestRefusals(const fs::path& root) {
     Check(made && made->GetRoleTransform() && made->GetRoleTransform()->statistics == "per_bin" &&
               made->GetNumBatches() == 1,
           "the factory gives the run's Normalize and drop-last");
+
+    // The speaker pin wired (TOFIX251 251.13, Q2): each speaker's rows are in
+    // one part here, so Validation and Test have speakers the Train rows lack.
+    // Fitting the map refuses them in Compile's words, with Compile's counts.
+    cyxwiz::TrainingConfiguration speaking;
+    speaking.audio_preprocessing = Mel();
+    cyxwiz::CompiledFieldPin speaker;
+    speaker.name = cyxwiz::kSpeechSpeakerField;
+    speaker.role = cyxwiz::FieldRole::Target;
+    speaking.fields = {speaker};
+    const auto facts = cyxwiz::PairedSpeechSetFactsOf(*entry.manifest, kSplit, entry.lowercase, "Speech");
+    const std::string expected = cyxwiz::UnseenSpeakersRefusal(facts.unseen_validation, facts.unseen_test);
+    const std::string unseen =
+        ThrownBy([&] { (void)cyxwiz::MakeSpeechTrainingBatcher(entry, speaking, 4, kSplit)->PrepareFittedSteps({}, true); });
+    Check(!expected.empty() && unseen == expected,
+          "a wired speaker pin with unseen speakers is refused when the map is fitted, as Compile counts them: " +
+              unseen);
+    speaking.fields[0].role = cyxwiz::FieldRole::Unwired;
+    Check(ThrownBy([&] { (void)cyxwiz::MakeSpeechTrainingBatcher(entry, speaking, 4, kSplit)->PrepareFittedSteps({}, true); })
+              .empty(),
+          "the speaker pin unwired: the same rows are read, the unseen speakers as -1");
 }
 
 }  // namespace

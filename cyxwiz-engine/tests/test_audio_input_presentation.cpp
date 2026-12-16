@@ -586,16 +586,17 @@ void TestLjSpeechHint() {
 }
 
 void TestPairedDurations() {
-    std::cout << "paired speech: durations say that training cannot use them yet\n";
+    std::cout << "paired speech: durations say what each way gives; Align that this build has no aligner\n";
     view::PairedSpeechSettings s;
     const std::string align = view::PairedDurationsText(s);
-    Check(Has(align, cyxwiz::kPairedSpeechCannotTrain) && Has(align, "alignment"),
-          "Align: Compile's words: " + align);
+    Check(Has(align, cyxwiz::kPairedDurationsNeedAligner) && Has(align, "alignment") &&
+              Has(align, "Compile refuses the durations pin wired in this mode"),
+          "Align: Compile's words, and that the durations pin cannot be wired: " + align);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     s.durations_column = "frames";
     const std::string column = view::PairedDurationsText(s);
-    Check(Has(column, "'frames'") && Has(column, "within 2") && Has(column, cyxwiz::kPairedSpeechCannotTrain),
-          "From a column: the column, the tolerance and Compile's words: " + column);
+    Check(Has(column, "'frames'") && Has(column, "within 2") && !Has(column, "aligner") && !Has(column, "cannot"),
+          "From a column: the column and the tolerance, nothing it cannot do: " + column);
 }
 
 cyxwiz::AudioManifestRow SpeechRow(const std::string& path, const std::string& text, const std::string& speaker,

@@ -79,8 +79,18 @@ Compile binds each field to the paired Data Input's pin of the same name
 order: text, speaker, audio, durations) as an input of the model, the loss's
 target or unwired (`CompileFieldBinding` in `graph_compiler.cpp`). A
 configuration with fields always builds a `GraphExecutableModel`
-(`RunsOnGraphRuntime`), and its plan has no data pin. In this build
-`ResolveRun` refuses it before any batcher: no recipe reads the fields yet.
+(`RunsOnGraphRuntime`), and its plan has no data pin. `ResolveRun` takes
+the host's media recipe for it: in the Engine the speech recipe
+(`AudioTrainingRecipe` for a paired entry, `media_training_recipe.cpp`),
+whose one `SpeechBatcher` (`MakeSpeechTrainingBatcher`) serves the Train,
+Validation and Test parts by phase. A host without one (the headless job)
+gets a recipe that names the set, never a table read in its place. The
+batcher's `PrepareFittedSteps` fits the character vocabulary and the
+speaker map on the Train rows (`kTextCharacters`, `kSpeakerMap`), which the
+executor keeps in `TrainingConfiguration::fitted_steps` and every
+checkpoint's preparation; a resume and Run Test give them back with
+`may_fit` false. With the speaker pin wired it refuses Validation or Test
+speakers the map lacks, in Compile's words (`UnseenSpeakersRefusal`).
 
 ## An epoch
 

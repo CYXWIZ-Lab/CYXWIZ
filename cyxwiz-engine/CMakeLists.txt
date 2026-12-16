@@ -5912,6 +5912,14 @@ target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_speech_batcher)
 
+# ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
+add_executable(test_speech_training
+    tests/test_speech_training.cpp
+)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_training)
+
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
     tests/test_audio_training.cpp
@@ -9513,6 +9521,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_manifest
     test_paired_speech_source
     test_speech_batcher
+    test_speech_training
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize

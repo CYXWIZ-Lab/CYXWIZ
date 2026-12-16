@@ -979,14 +979,14 @@ PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t 
 }
 
 std::string PairedDurationsText(const PairedSpeechSettings& settings) {
-    const std::string cannot = std::string(kPairedSpeechCannotTrain) + ".";
     if (settings.durations == AudioDurationsMode::Align)
         return "Each character's Mel frames are to be found by alignment while training; nothing is read from the "
-               "file. " + cannot;
+               "file. " + std::string(kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in "
+               "this mode.";
     const std::string column = settings.durations_column.empty() ? "durations" : settings.durations_column;
     return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
            "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
-           ". " + cannot;
+           ".";
 }
 
 PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {

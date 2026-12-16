@@ -3787,7 +3787,8 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const std::string dataset_name = config.dataset_name;
         const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
-        if (!dataset)
+        // A paired speech set has no table: the runner refuses it by name.
+        if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
         const std::shared_ptr<cyxwiz::FoldsView> view = launch.view;

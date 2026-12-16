@@ -99,6 +99,13 @@ std::vector<FittedStep> SpeechBatcher::PrepareFittedSteps(const std::vector<Fitt
     if (has_speakers_) {
         steps.push_back(take(kSpeakerMap, "speaker map", [&] { return FitSpeakerMap(*manifest_, train, {}); }));
         speakers = SpeakerMapOf(steps.back());
+        // A wired speaker pin reads no -1 (Compile's check, again on the rows as they are now).
+        if (speaker_bound_) {
+            const std::string refusal =
+                UnseenSpeakersRefusal(UnseenSpeakerRows(*manifest_, Part(BatcherPhase::Val), speakers).size(),
+                                      UnseenSpeakerRows(*manifest_, Part(BatcherPhase::Test), speakers).size());
+            if (!refusal.empty()) throw std::runtime_error(refusal);
+        }
     }
     for (FittedStep& step : reader_.PrepareFittedSteps(given, may_fit, train, stopped)) steps.push_back(std::move(step));
     vocabulary_ = std::move(vocabulary);
@@ -268,6 +275,8 @@ std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::Aud
     batcher->SetDropLast(config.drop_last);
     // Only the Normalize node's part is read: the fields are the targets.
     batcher->SetRoleTransform(BuildRoleTransform(config, nullptr));
+    for (const CompiledFieldPin& field : config.fields)
+        if (field.name == kSpeechSpeakerField && field.role != FieldRole::Unwired) batcher->SetSpeakerBound(true);
     return batcher;
 }
 

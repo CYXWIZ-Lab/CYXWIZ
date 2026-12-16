@@ -34,12 +34,11 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// What Train and Run Test say of a graph on a paired speech Data Input's pins
-// until the run reads its parts (TOFIX251 251.13: Compile binds the pins, the
-// run comes with the named forward and the speech recipe); the Data Input
-// dialog and Properties say it in the same words.
-inline constexpr const char* kPairedSpeechCannotTrain =
-    "A graph on a paired speech Data Input's pins compiles; this build cannot train or test it yet";
+// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13; the
+// aligner comes with 251.16a): Compile refuses the pin in these words, and
+// the Data Input dialog and Properties say it so.
+inline constexpr const char* kPairedDurationsNeedAligner =
+    "Durations in Align mode come from the aligner, which this build does not have";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
@@ -112,6 +111,11 @@ std::vector<int32_t> SpeakerIds(const AudioManifest& manifest, const std::vector
 // needs none (TOFIX251 251.13, Q2): Compile refuses it on the parts' rows.
 std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                       const std::vector<std::string>& speakers);
+// Why a wired speaker pin cannot read parts with `validation` and `test` such
+// rows ("3 Validation and 3 Test recordings have speakers with no Train rows
+// (id -1). ..."); empty when there are none. Compile refuses the graph in
+// these words, and the speech batcher the run when the file changed since.
+std::string UnseenSpeakersRefusal(size_t validation, size_t test);
 
 // --- What Compile checks of a set ---------------------------------------
 

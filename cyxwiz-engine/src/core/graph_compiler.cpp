@@ -2740,6 +2740,16 @@ void ExtractMetricSamplingConfiguration(const std::vector<gui::MLNode>& nodes,
     for (const auto& candidate : kMetricLossSpecs) {
         if (loss_node && loss_node->type == candidate.loss) spec = &candidate;
     }
+    // A paired speech set gives its parts on named pins (TOFIX251 251.13); the
+    // sampler stacks one input's rows by their class, which it has not.
+    if (config.HasFields() && (!builders.empty() || spec)) {
+        const gui::MLNode& named = builders.empty() ? *loss_node : *builders.front();
+        AddIssue(config, IssueLevel::Error,
+                 "'" + named.name + "' is metric learning, which pairs one input's rows by their class; a paired "
+                 "speech set gives its parts on named pins, which metric learning does not read: remove it",
+                 named.id, named.name, errors::Compiler::UnsupportedTrainingNode);
+        return;
+    }
     if (builders.empty()) {
         if (spec) {
             AddIssue(config, IssueLevel::Error,
@@ -9524,8 +9534,8 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
         }
         if (wired && part == "durations" && durations_mode == AudioDurationsMode::Align) {
             AddIssue(config, IssueLevel::Error,
-                     "Durations in Align mode come from the aligner, which this build does not have: choose From a "
-                     "column on " + quoted + ", or unwire the durations pin",
+                     std::string(kPairedDurationsNeedAligner) + ": choose From a column on " + quoted +
+                         ", or unwire the durations pin",
                      source.id, source.name, errors::Compiler::UnsupportedTrainingNode);
         }
         reached[part] = reach;
@@ -9573,20 +9583,11 @@ std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
 
     // Q2: an unseen speaker reads as id -1, which no Embedding row and no
     // class has: a wired speaker pin needs every speaker in Train.
+    // The speech batcher checks again when it fits the map (the file may
+    // change before the run), in the same words.
     if (has_speakers && speaker_wired) {
-        const size_t validation = facts.unseen_validation;
-        const size_t test = facts.unseen_test;
-        if (validation + test > 0) {
-            std::string counts;
-            if (validation > 0) counts = std::to_string(validation) + " Validation";
-            if (test > 0) counts += (counts.empty() ? "" : " and ") + std::to_string(test) + " Test";
-            const bool one = validation + test == 1;
-            AddIssue(config, IssueLevel::Error,
-                     counts + (one ? " recording has a speaker" : " recordings have speakers") +
-                         " with no Train rows (id -1). The speaker pin needs every speaker in Train: split by "
-                         "another column than the speaker, or leave the speaker pin unwired.",
-                     source.id, source.name, errors::Data::InvalidSplit);
-        }
+        if (std::string refusal = UnseenSpeakersRefusal(facts.unseen_validation, facts.unseen_test); !refusal.empty())
+            AddIssue(config, IssueLevel::Error, std::move(refusal), source.id, source.name, errors::Data::InvalidSplit);
     }
 
     // Q8: an Embedding the text or the speaker reaches first needs a row per

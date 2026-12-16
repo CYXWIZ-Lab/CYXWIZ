@@ -1,7 +1,6 @@
 // The Data Input dialog's data strip (TOFIX129 B-2), on the sentiment
 // project's real numbers.
 #include "core/data_input_presentation.h"
-#include "core/paired_speech_text.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -123,8 +122,9 @@ void CheckLoaded() {
     audio.dataset_name = "ds_speech";
     s = BuildStrip(audio);
     Check(s.facts.size() == 2 && s.facts[0].label == "recordings with text" && s.facts[1].value == "2" &&
-              s.detail == "as ds_speech (paired speech)" && s.note == std::string(cyxwiz::kPairedSpeechCannotTrain) + ".",
-          "paired speech: recordings with text, no classes, and that it cannot train yet: " + s.note);
+              s.detail == "as ds_speech (paired speech)" &&
+              s.note == "prepared once into cache/audio when training starts; it trains through the node's named pins",
+          "paired speech: recordings with text, no classes, prepared as audio and trained through its pins: " + s.note);
 
     StripInput disk = SentimentCsv();
     disk.loaded = true;

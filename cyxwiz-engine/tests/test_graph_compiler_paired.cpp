@@ -9,8 +9,10 @@
 // from the Mel Spectrogram): text -> Embedding -> Global Avg Pool, audio ->
 // Mel Spectrogram -> Global Avg Pool, Concatenate -> Dense -> Cross Entropy
 // on the speaker pin; the Data Split and Data Loader give the split and the
-// batch settings, their Data and Labels unwired. It compiles; Train and Run
-// Test (ResolveRun, every host) still refuse it, by name.
+// batch settings, their Data and Labels unwired (paired_speech_graph_test_util.h).
+// It compiles; ResolveRun takes the host's media recipe for it (the Engine's
+// speech recipe), and with none names the set, never reading a table in its
+// place.
 //
 // What a run cannot read is refused at Compile, each by its words, in a case
 // of its own: the speaker pin wired while the set has no speakers; the
@@ -19,7 +21,8 @@
 // paired source; a wired Validation Dataset; a wired speaker with speakers
 // that have no Train rows; an Embedding smaller than the text's vocabulary or
 // the speaker count; a second loss (today's words); no feature node on the
-// audio, and an Audio Augmentation (the speech batcher's own words).
+// audio, and an Audio Augmentation (the speech batcher's own words); metric
+// learning (a Pair or Triplet Dataset Builder).
 //
 // Each padded part's lengths reach the layers its pin feeds, and only those
 // (commit 3): the text's an LSTM and a pool after its Embedding, the audio's
@@ -38,6 +41,8 @@
 // (graph_compiler_dataset_hooks.h), here a manifest of 16 rows made in the
 // test. Links only cyxwiz-training-core, as the Server Node does.
 
+#include "paired_speech_graph_test_util.h"
+
 #include "../src/core/audio_manifest.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
@@ -51,14 +56,21 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 namespace {
 
-using T = gui::NodeType;
-using Params = std::map<std::string, std::string>;
+using cyxwiz::test::paired_graph::Acceptance;
+using cyxwiz::test::paired_graph::AcceptanceGraph;
+using cyxwiz::test::paired_graph::Compile;
+using cyxwiz::test::paired_graph::ErrorsOf;
+using cyxwiz::test::paired_graph::Graph;
+using cyxwiz::test::paired_graph::PairedBase;
+using cyxwiz::test::paired_graph::Params;
+using cyxwiz::test::paired_graph::T;
 int failures = 0;
 
 void Check(bool condition, const std::string& message) {
@@ -126,101 +138,6 @@ void Install(std::shared_ptr<const cyxwiz::AudioManifest> manifest) {
     cyxwiz::SetGraphDatasetCatalog(catalog);
 }
 
-struct Graph {
-    std::vector<gui::MLNode> nodes;
-    std::vector<gui::NodeLink> links;
-    int next_node = 1, next_pin = 1, next_link = 1;
-    int speech = -1, split = -1, loader = -1, loss = -1;
-
-    int Add(T type, const std::string& name, const Params& params = {}) {
-        gui::MLNode node = gui::CreateGraphNode(type, name, next_node, next_pin);
-        for (const auto& [key, value] : params) node.parameters[key] = value;
-        if (type == T::DataInput) gui::SyncDataInputFieldPins(node, next_pin);
-        nodes.push_back(std::move(node));
-        return nodes.back().id;
-    }
-    gui::MLNode& Node(int id) {
-        return *std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
-    }
-    int PinId(int node, const std::string& name, bool input) const {
-        for (const auto& n : nodes) {
-            if (n.id != node) continue;
-            for (const auto& pin : input ? n.inputs : n.outputs)
-                if (pin.name == name) return pin.id;
-        }
-        return -1;
-    }
-    void Link(int from, int to, size_t from_pin = 0, size_t to_pin = 0) {
-        LinkPins(from, Node(from).outputs.at(from_pin).id, to, Node(to).inputs.at(to_pin).id);
-    }
-    void LinkPins(int from, int from_pin, int to, int to_pin) {
-        links.push_back({next_link++, from, from_pin, to, to_pin});
-    }
-    // A part of the paired Data Input to an input of `to`.
-    void Field(const std::string& part, int to, size_t to_pin = 0) {
-        LinkPins(speech, PinId(speech, part, false), to, Node(to).inputs.at(to_pin).id);
-    }
-};
-
-// The paired Data Input -> Data Split (50 / 25 / 25, file order) -> Data
-// Loader, its Data and Labels unwired; a Cross Entropy and Adam.
-Graph PairedBase(const Params& speech_params = {}) {
-    Graph g;
-    Params params = {{"file_category", "paired_speech"}, {"dataset_name", "speech"},
-                     {"data_loaded", "true"},            {"configured", "true"}};
-    for (const auto& [key, value] : speech_params) params[key] = value;
-    g.speech = g.Add(T::DataInput, "Speech", params);
-    g.split = g.Add(T::DataSplit, "Split",
-                    {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
-                     {"shuffle", "false"}, {"stratified", "false"}});
-    g.loader = g.Add(T::DataLoader, "Loader", {{"batch_size", "4"}, {"epochs", "2"}});
-    g.Link(g.speech, g.split);
-    g.Link(g.split, g.loader);
-    g.loss = g.Add(T::CrossEntropyLoss, "Loss");
-    const int adam = g.Add(T::Adam, "Adam");
-    g.Link(g.loss, adam);
-    return g;
-}
-
-struct Acceptance {
-    Graph g;
-    int text_embedding = -1, concat = -1, scores = -1;
-};
-
-// The acceptance graph: text -> Embedding -> pool, audio -> Mel -> pool,
-// Concatenate -> Dense (3 speakers) -> Cross Entropy; `target` (a part's
-// name, or empty) to the loss's Targets.
-Acceptance AcceptanceGraph(const std::string& target = "speaker", const Params& speech_params = {},
-                           const std::string& text_rows = "64") {
-    Acceptance a{PairedBase(speech_params)};
-    Graph& g = a.g;
-    a.text_embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", text_rows}, {"embedding_dim", "8"}});
-    const int text_pool = g.Add(T::GlobalAvgPool, "Text pool");
-    const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
-    const int audio_pool = g.Add(T::GlobalAvgPool, "Audio pool");
-    a.concat = g.Add(T::Concatenate, "Join", {{"dim", "1"}});
-    a.scores = g.Add(T::Dense, "Scores", {{"units", "3"}});
-    g.Field("text", a.text_embedding);
-    g.Link(a.text_embedding, text_pool);
-    g.Field("audio", mel);
-    g.Link(mel, audio_pool);
-    g.Link(text_pool, a.concat, 0, 0);
-    g.Link(audio_pool, a.concat, 0, 1);
-    g.Link(a.concat, a.scores);
-    g.Link(a.scores, g.loss, 0, 0);
-    if (!target.empty()) g.Field(target, g.loss, 1);
-    return a;
-}
-
-cyxwiz::TrainingConfiguration Compile(const Graph& g) { return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false); }
-
-std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
-    std::string text;
-    for (const auto& issue : config.issues)
-        if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
-    return text;
-}
-
 // The node an Error with these words is on ("" when there is none).
 std::string ErrorNode(const cyxwiz::TrainingConfiguration& config, const std::string& words) {
     for (const auto& issue : config.issues)
@@ -245,8 +162,9 @@ std::string Roles(const std::vector<cyxwiz::CompiledFieldPin>& fields) {
 // The acceptance graph compiles; its parts are bound in pin order, the
 // target is the speaker (not the first part), the plan carries the same
 // binding and no data pin, the model runs on the graph runtime, and the
-// text's Embedding reads [tokens] (the longest text, 11 characters). Train
-// and Run Test still refuse it.
+// text's Embedding reads [tokens] (the longest text, 11 characters).
+// ResolveRun takes the host's media recipe for it; a host with none (the
+// headless job) gets a recipe that names the set, not a table read instead.
 void CheckAcceptanceGraphCompiles() {
     std::cout << "the acceptance graph\n";
     Install(Manifest());
@@ -277,9 +195,19 @@ void CheckAcceptanceGraphCompiles() {
     });
     Check(embedding != config.layers.end() && embedding->input_shape == std::vector<size_t>{11},
           "the text's Embedding reads [tokens], the longest text's 11 characters");
-    const auto recipe = cyxwiz::ResolveRun(config, {});
-    Check(!recipe && Has(recipe.error, cyxwiz::kPairedSpeechCannotTrain),
-          "Train and Run Test refuse it by name: " + recipe.error);
+    cyxwiz::RunDatasets host;
+    host.media = [](const cyxwiz::TrainingConfiguration&, const std::string& name) -> std::optional<cyxwiz::TrainingRecipe> {
+        if (name != "speech") return std::nullopt;
+        return cyxwiz::MakeTrainingRecipe("the host's speech recipe", "",
+                                          [](cyxwiz::TrainingConfiguration, int, std::string&) { return nullptr; });
+    };
+    const auto recipe = cyxwiz::ResolveRun(config, host);
+    Check(recipe && recipe.task_name == "the host's speech recipe", "Train and Run Test take the host's recipe for it");
+    // Without one (the headless job), the set is named, not looked up as a table.
+    host.media = {};
+    const auto none = cyxwiz::ResolveRun(config, host);
+    Check(!none && none.error == "the paired speech set 'speech' is not loaded; Apply its Data Input first",
+          "a host without a speech recipe names the set: " + none.error);
 }
 
 // (a) The speaker pin wired while the set has no speakers.
@@ -752,6 +680,30 @@ void CheckLengthsWalkPerPart() {
           "with the speaker the only input the run has no lengths");
 }
 
+// Metric learning: a Triplet Dataset Builder between the text pin and its
+// Embedding. The sampler stacks one input's rows by their class, which a set
+// of named parts has not: refused on the builder, in these words, not the
+// builder's own words about its loss.
+void CheckMetricLearningRefused() {
+    std::cout << "metric learning on a paired set\n";
+    Install(Manifest());
+    Acceptance a = AcceptanceGraph();
+    a.g.links.erase(std::remove_if(a.g.links.begin(), a.g.links.end(), [&](const gui::NodeLink& link) {
+                        return link.from_node == a.g.speech && link.to_node == a.text_embedding;
+                    }),
+                    a.g.links.end());
+    const int triplets = a.g.Add(T::TripletDatasetBuilder, "Triplets");
+    a.g.Field("text", triplets);
+    a.g.Link(triplets, a.text_embedding);
+    const auto config = Compile(a.g);
+    Check(ErrorNode(config, "'Triplets' is metric learning, which pairs one input's rows by their class; a paired "
+                            "speech set gives its parts on named pins, which metric learning does not read: remove "
+                            "it") == "Triplets",
+          "refused on the builder: " + ErrorsOf(config));
+    Check(!Has(ErrorsOf(config), "only a Triplet Loss scores"), "and not with the builder's words about its loss");
+    Check(config.metric_sampling == cyxwiz::MetricSampling::None, "the run samples no triplets");
+}
+
 // A second loss: today's words.
 void CheckSecondLoss() {
     std::cout << "a second loss\n";
@@ -777,6 +729,7 @@ int main() {
     CheckUnseenSpeakers();
     CheckTextEmbeddingSize();
     CheckSecondLoss();
+    CheckMetricLearningRefused();
     CheckFeaturesAsTheBatcherReads();
     CheckSetFactsKept();
     CheckWholeRecordingWords();

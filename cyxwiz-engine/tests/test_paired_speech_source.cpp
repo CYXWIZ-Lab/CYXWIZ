@@ -357,8 +357,8 @@ void TestFileShapes(const fs::path& root) {
           "a file given two speakers: " + two_speakers);
 }
 
-// Every place that takes an audio entry refuses a paired one by name until
-// its batcher exists.
+// Every place that reads an audio entry as labelled clips refuses a paired
+// one by name; it trains through its Data Input's named pins.
 void TestRefusals(const fs::path& root) {
     std::cout << "a paired set is refused where clips are read\n";
     namespace ag = cyxwiz::test::audio_graph;
@@ -382,9 +382,20 @@ void TestRefusals(const fs::path& root) {
                                     "Loader's Data and Labels"),
           "Compile refuses it: " + ag::ErrorsOf(config));
 
+    // The recipe is the speech one (it trains through the named pins); a run
+    // that reads the set as clips (no named pins) is refused by name, in
+    // training and in Run Test.
     const cyxwiz::TrainingRecipe recipe = cyxwiz::AudioTrainingRecipe(entry);
-    Check(!recipe && Has(recipe.error, "'metadata.csv' is paired speech (recordings with their text)"),
-          "the training recipe (training and Run Test) refuses it: " + recipe.error);
+    cyxwiz::TrainingConfiguration as_clips;
+    as_clips.dataset_name = "paired_refusals";
+    std::string made_error;
+    const bool made = recipe && recipe.make(as_clips, 2, made_error) != nullptr;
+    Check(recipe && !made && Has(made_error, "'metadata.csv' is paired speech (recordings with their text)"),
+          "training refuses it read as clips: " + made_error);
+    const std::string tested =
+        recipe.make_test ? ThrownBy([&] { (void)recipe.make_test(as_clips, 2, nullptr, [] { return false; }); })
+                         : std::string();
+    Check(Has(tested, "'metadata.csv' is paired speech"), "Run Test refuses it read as clips: " + tested);
     const std::string batcher = ThrownBy([&] {
         (void)cyxwiz::MakeAudioTrainingBatcher(entry, config, 2, cyxwiz::SampleSplitSettings{}, nullptr);
     });

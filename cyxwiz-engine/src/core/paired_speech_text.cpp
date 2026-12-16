@@ -213,6 +213,16 @@ std::vector<size_t> UnseenSpeakerRows(const AudioManifest& manifest, const std::
     return unseen;
 }
 
+std::string UnseenSpeakersRefusal(size_t validation, size_t test) {
+    if (validation + test == 0) return {};
+    std::string counts;
+    if (validation > 0) counts = std::to_string(validation) + " Validation";
+    if (test > 0) counts += (counts.empty() ? "" : " and ") + std::to_string(test) + " Test";
+    return counts + (validation + test == 1 ? " recording has a speaker" : " recordings have speakers") +
+           " with no Train rows (id -1). The speaker pin needs every speaker in Train: split by another column than "
+           "the speaker, or leave the speaker pin unwired.";
+}
+
 namespace {
 
 std::mutex g_set_facts_mutex;

@@ -173,8 +173,8 @@ size_t PairedLjSpeechColumns(const PairedSpeechHead& head, const PairedSpeechSet
 std::string PairedLjSpeechHint(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
 PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t columns);
 
-// Durations: what the chosen way means. Both say that this build cannot
-// train on paired speech yet, in Compile's words.
+// Durations: what the chosen way means. Align says, in Compile's words, that
+// this build has no aligner, so the durations pin cannot be wired in it.
 std::string PairedDurationsText(const PairedSpeechSettings& settings);
 
 // After Apply: "Checked: 398 of 400 rows usable", the checks with their

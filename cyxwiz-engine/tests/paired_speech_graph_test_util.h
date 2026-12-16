@@ -1,0 +1,127 @@
+#pragma once
+
+// Graphs on a paired speech Data Input's named pins (TOFIX251 251.13), for the
+// tests that compile, train and resume them: the paired Data Input, its Data
+// Split and Data Loader, and the acceptance graph (the design's Q4 (b)): text
+// -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
+// Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin. Training
+// core only: a test that links nothing else can use it.
+
+#include "../src/core/graph_compiler.h"
+#include "../src/core/graph_node_factory.h"
+
+#include <algorithm>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace cyxwiz::test::paired_graph {
+
+using T = ::gui::NodeType;
+using Params = std::map<std::string, std::string>;
+
+struct Graph {
+    std::vector<::gui::MLNode> nodes;
+    std::vector<::gui::NodeLink> links;
+    int next_node = 1, next_pin = 1, next_link = 1;
+    int speech = -1, split = -1, loader = -1, loss = -1;
+
+    int Add(T type, const std::string& name, const Params& params = {}) {
+        ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
+        for (const auto& [key, value] : params) node.parameters[key] = value;
+        if (type == T::DataInput) ::gui::SyncDataInputFieldPins(node, next_pin);
+        nodes.push_back(std::move(node));
+        return nodes.back().id;
+    }
+    ::gui::MLNode& Node(int id) {
+        return *std::find_if(nodes.begin(), nodes.end(), [id](const ::gui::MLNode& n) { return n.id == id; });
+    }
+    int PinId(int node, const std::string& name, bool input) const {
+        for (const auto& n : nodes) {
+            if (n.id != node) continue;
+            for (const auto& pin : input ? n.inputs : n.outputs)
+                if (pin.name == name) return pin.id;
+        }
+        return -1;
+    }
+    void Link(int from, int to, size_t from_pin = 0, size_t to_pin = 0) {
+        LinkPins(from, Node(from).outputs.at(from_pin).id, to, Node(to).inputs.at(to_pin).id);
+    }
+    void LinkPins(int from, int from_pin, int to, int to_pin) { links.push_back({next_link++, from, from_pin, to, to_pin}); }
+    // A part of the paired Data Input to an input of `to`.
+    void Field(const std::string& part, int to, size_t to_pin = 0) {
+        LinkPins(speech, PinId(speech, part, false), to, Node(to).inputs.at(to_pin).id);
+    }
+};
+
+// The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
+// order) -> Data Loader (batches of 4, 2 epochs), its Data and Labels
+// unwired; a Cross Entropy and Adam. `speech_params` and `split_params` add to
+// or replace the nodes' parameters.
+inline Graph PairedBase(const Params& speech_params = {}, const std::string& dataset = "speech",
+                        const Params& split_params = {}, const Params& loader_params = {}) {
+    Graph g;
+    Params params = {{"file_category", "paired_speech"}, {"dataset_name", dataset},
+                     {"data_loaded", "true"},            {"configured", "true"}};
+    for (const auto& [key, value] : speech_params) params[key] = value;
+    Params split = {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
+                    {"shuffle", "false"},   {"stratified", "false"}};
+    for (const auto& [key, value] : split_params) split[key] = value;
+    Params loader = {{"batch_size", "4"}, {"epochs", "2"}};
+    for (const auto& [key, value] : loader_params) loader[key] = value;
+    g.speech = g.Add(T::DataInput, "Speech", params);
+    g.split = g.Add(T::DataSplit, "Split", split);
+    g.loader = g.Add(T::DataLoader, "Loader", loader);
+    g.Link(g.speech, g.split);
+    g.Link(g.split, g.loader);
+    g.loss = g.Add(T::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(T::Adam, "Adam");
+    g.Link(g.loss, adam);
+    return g;
+}
+
+struct Acceptance {
+    Graph g;
+    int text_embedding = -1, concat = -1, scores = -1, adam = -1;
+};
+
+// The acceptance graph: text -> Embedding -> pool, audio -> Mel -> pool,
+// Concatenate -> Dense (3 speakers) -> Cross Entropy; `target` (a part's
+// name, or empty) to the loss's Targets.
+inline Acceptance AcceptanceGraph(const std::string& target = "speaker", const Params& speech_params = {},
+                                  const std::string& text_rows = "64", Graph base = PairedBase()) {
+    Acceptance a{std::move(base)};
+    Graph& g = a.g;
+    for (const auto& [key, value] : speech_params) g.Node(g.speech).parameters[key] = value;
+    a.text_embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", text_rows}, {"embedding_dim", "8"}});
+    const int text_pool = g.Add(T::GlobalAvgPool, "Text pool");
+    const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+    const int audio_pool = g.Add(T::GlobalAvgPool, "Audio pool");
+    a.concat = g.Add(T::Concatenate, "Join", {{"dim", "1"}});
+    a.scores = g.Add(T::Dense, "Scores", {{"units", "3"}});
+    g.Field("text", a.text_embedding);
+    g.Link(a.text_embedding, text_pool);
+    g.Field("audio", mel);
+    g.Link(mel, audio_pool);
+    g.Link(text_pool, a.concat, 0, 0);
+    g.Link(audio_pool, a.concat, 0, 1);
+    g.Link(a.concat, a.scores);
+    g.Link(a.scores, g.loss, 0, 0);
+    if (!target.empty()) g.Field(target, g.loss, 1);
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) a.adam = node.id;
+    return a;
+}
+
+inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
+    return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
+}
+
+inline std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
+    std::string text;
+    for (const auto& issue : config.issues)
+        if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
+    return text;
+}
+
+}  // namespace cyxwiz::test::paired_graph

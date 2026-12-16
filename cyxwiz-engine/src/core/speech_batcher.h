@@ -91,6 +91,11 @@ public:
     // Then every row's ids and speaker are worked out once.
     std::vector<FittedStep> PrepareFittedSteps(const std::vector<FittedStep>& given, bool may_fit,
                                                const std::function<bool()>& stopped = {}) override;
+    // The speaker pin wired, into the model or to the targets (TOFIX251
+    // 251.13, Q2): PrepareFittedSteps then refuses Validation or Test rows
+    // whose speaker the map has not (UnseenSpeakersRefusal). Compile refuses
+    // them first, in the same words; this holds when the file changed since.
+    void SetSpeakerBound(bool bound) { speaker_bound_ = bound; }
     // The prepared audio set (PreparedAudioReader::PrepareData), then with
     // durations from a column every usable row's fitted to its own frames in
     // the set; throws naming the rows that are further off.
@@ -122,6 +127,7 @@ private:
     AudioEpochOrder order_;
     bool lowercase_ = true;
     bool has_speakers_ = false;
+    bool speaker_bound_ = false;
     bool durations_from_column_ = false;
     std::optional<RoleTransform> transform_;
 
@@ -141,9 +147,10 @@ private:
     bool durations_fitted_ = false;
 };
 
-// The speech batcher training reads for a paired speech entry: the graph's
-// feature node, `split`'s parts (with the entry's group column), drop-last,
-// the dataloader's shuffle and seed, and the run's Normalize. Throws as the
+// The speech batcher training and Run Test read for a paired speech entry:
+// the graph's feature node, `split`'s parts (with the entry's group column),
+// drop-last, the dataloader's shuffle and seed, the run's Normalize, and
+// whether the run's speaker pin is wired (SetSpeakerBound). Throws as the
 // batcher does.
 std::shared_ptr<SpeechBatcher> MakeSpeechTrainingBatcher(const DataRegistry::AudioDatasetEntry& entry,
                                                          const TrainingConfiguration& config, int batch_size,

@@ -1,6 +1,6 @@
 ---
 title: Load recordings with their text
-description: Load a table of recordings and the text spoken in each, with a speaker and durations, check every row, and see what this build does with it.
+description: Load a table of recordings and the text spoken in each, with a speaker and durations, check every row, and train and test a graph on its pins.
 type: how-to
 area: training
 audience: user
@@ -17,11 +17,9 @@ redirect_from: []
 
 Use this when you have recordings and the text spoken in each one: a
 speech-recognition or text-to-speech dataset such as LJSpeech. The Data
-Input reads it as **Paired speech** and checks every row. This build loads
-and checks paired speech, and a graph on the node's pins compiles; Train and
-Run Test refuse it: *A graph on a paired speech Data Input's pins compiles;
-this build cannot train or test it yet*. To train on recordings with a
-class, see [Train on audio](audio.md).
+Input reads it as **Paired speech** and checks every row, and a graph on
+the node's pins trains and is tested like any other. To train on recordings
+with a class, see [Train on audio](audio.md).
 
 ## Before you start
 
@@ -106,9 +104,9 @@ Durations say how many Mel frames each character of the text lasts.
   separated by spaces. A row's numbers must add up to its recording's Mel
   frames, within 2.
 
-The dialog says under both choices that this build cannot train a graph
-on paired speech yet. Compile refuses the **durations** pin wired in Align
-mode: this build has no aligner.
+Durations in Align mode come from the aligner, which this build does not
+have: the dialog and **Properties** say so, and Compile refuses the
+**durations** pin wired in Align mode.
 
 ## Read LJSpeech
 
@@ -179,9 +177,8 @@ Wire each part you use from its pin: the text and the audio into the model
 the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
 unwired. Compile binds each pin to what it reaches: an input of the model,
 the target of the loss, or nothing. The model is built as a graph with
-several inputs. Train and Run Test refuse a graph on the pins in this
-build. Local Debug (F6) refuses it too, before it builds the model: *Local
-Debug runs one input; a graph with several runs in training*. Each input
+several inputs. Local Debug (F6) refuses it before it builds the model:
+*Local Debug runs one input; a graph with several runs in training*. Each input
 part reaches only its own pin: the text's branch reads the text and the
 audio's branch the audio, never one tensor on every pin.
 
@@ -202,6 +199,7 @@ Compile refuses, each by name:
 | A layer that needs one number of frames (a Flatten on the Mel frames) | End the frames first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool: a batch is as long as its longest recording, and paired speech has no clip mode to choose |
 | A layer that reads lengths reached by two padded pins ("'Mixed LSTM' is reached by the text and the audio lengths: a layer masks by one.") | Give each such layer one padded pin's rows: join the text and the audio with a Cross Attention, or after a pool |
 | A second loss | Keep one loss |
+| A Pair or Triplet Dataset Builder, or a metric-learning loss | Remove it: metric learning pairs one input's rows by their class, and the set gives its parts on named pins |
 | Two Data Inputs into one model | Give several inputs from one Data Input: rows of two files are not joined |
 
 ### Each pin's lengths
@@ -217,12 +215,29 @@ names, per padded pin, the layers that read its lengths (*text lengths: Read
 by 'Text LSTM' and 'Text pool'*), and a layer's **Sequence lengths** row names
 the pin (*each row up to its text length*).
 
+## Train and test
+
+**Train** reads each part on its pin: the Data Split's Train, Validation
+and Test rows, in the Data Loader's batches. When training starts, the
+character vocabulary and the speaker map are fitted on the Train rows and
+kept with the model, in every checkpoint, as Normalize's statistics are. A
+resumed run reads them from its checkpoint. If the file changed since
+Compile and Validation or Test now has a speaker with no Train rows, the
+run stops in Compile's words.
+
+**Run Test** reads the Data Split's Test rows with the model's vocabulary
+and speaker map, never fitting new ones, and reports the test loss and
+accuracy. It keeps no per-row results: *Per-row results are not kept for a
+graph that reads several inputs*. Cross-validation and learning curves
+refuse the set by name: they fold the rows of a prepared table. A Server
+Node does not train paired speech.
+
 ## Where else it shows
 
 - The data strip above the tabs counts *recordings with text*, no classes.
-- **Properties** lists the columns, the durations, **Lower case**, and
-  *Training: not yet*; after Compile, which layers read each padded pin's
-  lengths.
+- **Properties** lists the columns, the durations and **Lower case**
+  (in Align mode, that this build has no aligner); after Compile, which
+  layers read each padded pin's lengths.
 - Data Studio's **Sources** shows *N recordings with text* and *paired
   speech file*.
 

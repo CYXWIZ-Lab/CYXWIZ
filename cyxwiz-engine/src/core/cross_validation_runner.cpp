@@ -110,6 +110,11 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
         result.ok = false;
         return result;
     };
+    // A paired speech set (TOFIX251 251.13) has no table: its parts leave by
+    // its Data Input's named pins, which the folds do not read.
+    if (config.HasFields())
+        return fail("'" + config.dataset_name + "' is paired speech, given on its Data Input's named pins, and "
+                    "cross-validation folds the rows of a prepared table: train it with Train and its Data Split");
     if (!dataset || !dataset->GetArrowTable()) return fail("the prepared table is not in memory");
     if (config.sequence_batch.enabled)
         return fail("cross-validation trains tables of rows; token and sequence graphs are not supported yet");

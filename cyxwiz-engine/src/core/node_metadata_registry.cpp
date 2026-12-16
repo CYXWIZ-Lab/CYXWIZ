@@ -1274,8 +1274,11 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Paired speech also gives its parts on four pins after Dataset: text, speaker, audio and durations; "
         "wire each part into the model or to the loss's Targets (the audio through a Mel Spectrogram, "
         "Spectrogram or MFCC, with no Audio Augmentation), and leave the Data Loader's Data and Labels "
-        "unwired. Compile binds each pin to what it reaches and names what a run cannot read; a graph on the "
-        "pins compiles, and this build cannot train or test it yet. "
+        "unwired. Compile binds each pin to what it reaches and names what a run cannot read. Train reads each "
+        "part on its pin, with the character vocabulary and speaker map fitted on the Train rows and kept with "
+        "the model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
+        "The durations pin cannot be wired in Align mode: durations in Align mode come from the aligner, which "
+        "this build does not have. "
         "The text, audio and durations pins carry each row's length: the layers each pin feeds read its own "
         "(Properties names them per pin), and a layer two padded pins reach is refused (a layer masks by one). "
         "Switching the node to another kind removes the pins and their links, each link named.",
