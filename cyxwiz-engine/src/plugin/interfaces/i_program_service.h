@@ -3,25 +3,18 @@
 #pragma once
 
 // Programs a plugin brings and starts (plugin API 1.8): an editor with its own
-// window, a converter, a labelling tool. plugin.json lists them; their files
-// are in the plugin's folder under programs/<id>/:
-//
-//   "permissions": ["SystemCommands"],
-//   "programs": [{
-//       "id": "viewer",
-//       "name": "Scan Viewer",
-//       "entry": { "windows": "programs/viewer/viewer.exe", "linux": "programs/viewer/viewer" },
-//       "stays_open": true
-//   }]
+// window, a converter, a labelling tool. plugin.json lists each one under
+// "programs" with an id, a name and its file for each system, in the plugin's
+// folder under programs/<id>/, and asks for the SystemCommands permission.
 //
 // The Engine starts only what plugin.json lists, without a shell or a console
 // window. A program ends with the Engine, or when its plugin or the plugin
-// that started it stops, unless it says "stays_open": an application where
-// the user may have unsaved work.
+// that started it stops, unless its entry says "stays_open": an application
+// where the user may have unsaved work.
 //
 // A large program can come in a plugin of its own that the user installs when
-// they want it. That plugin lists yours in the program's "used_by", and you
-// call the program "<plugin id>/<program id>".
+// they want it. That plugin names yours in the entry's "used_by", and you call
+// the program by its plugin's id, a slash and its own id.
 
 #include <filesystem>
 #include <string>
@@ -59,8 +52,10 @@ public:
     virtual ~IProgramService() = default;
 
     virtual PluginProgramStatus Status(const std::string& program) = 0;
-    // One copy of a program runs at a time. False with the reason when it did
-    // not start. It starts in its DataDir; what it prints goes to output.log there.
+    // One copy of a program runs at a time. One that stays open and was left
+    // by an earlier run of the Engine is not known here: let it say itself in
+    // its DataDir that it is open. False with the reason when it did not start.
+    // It starts in its DataDir; what it prints goes to output.log there.
     virtual bool Start(const PluginProgramStart& start, std::string& error) = 0;
     // Brings its window to the front. False when it shows no window yet or the
     // system has no way to do it (Windows only for now): ask the program itself then.

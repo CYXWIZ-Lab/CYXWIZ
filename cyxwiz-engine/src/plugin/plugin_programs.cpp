@@ -31,6 +31,15 @@ bool IsPlainName(const std::string& text) {
                        [&](char c) { return letter_or_digit(c) || c == '.' || c == '_' || c == '-'; });
 }
 
+// Windows runs a batch file through its shell, which reads the arguments
+// again: a program is never one. Windows drops dots and spaces at a name's end.
+bool IsBatchFile(const std::string& entry) {
+    if (entry.size() < 4) return false;
+    std::string end = entry.substr(entry.size() - 4);
+    for (char& c : end) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    return end == ".bat" || end == ".cmd";
+}
+
 // A file under programs/<id>/, '/' separated, that leaves no folder.
 bool IsProgramPath(const std::string& entry, const std::string& id) {
     const std::string folder = "programs/" + id + "/";
@@ -40,7 +49,21 @@ bool IsProgramPath(const std::string& entry, const std::string& id) {
     }
     const std::filesystem::path path(entry);
     return std::none_of(path.begin(), path.end(),
-                        [](const auto& part) { return part == ".." || part == "." || part.empty(); });
+                        [](const auto& part) {
+                            const std::string name = part.string();
+                            return name.empty() || name.back() == '.' || name.back() == ' ';
+                        });
+}
+
+// `file` is inside `folder` when every link on the way is followed.
+bool IsInside(const std::filesystem::path& file, const std::filesystem::path& folder) {
+    std::error_code ec;
+    const auto real_file = std::filesystem::canonical(file, ec);
+    if (ec) return false;
+    const auto real_folder = std::filesystem::canonical(folder, ec);
+    if (ec) return false;
+    return std::mismatch(real_folder.begin(), real_folder.end(), real_file.begin(), real_file.end()).first ==
+           real_folder.end();
 }
 
 // UTF-8 text of plugin.json as a path (a narrow path would be read in the system's code page).
@@ -91,10 +114,19 @@ bool ReadPluginPrograms(const std::filesystem::path& plugin_dir, std::vector<Plu
                 error = where + "it has no name";
                 return false;
             }
-            for (const auto& [system, path] : item.at("entry").items()) {
+            const auto& entries = item.at("entry");
+            if (!entries.is_object() || entries.empty()) {
+                error = where + "its entry names no file for any system";
+                return false;
+            }
+            for (const auto& [system, path] : entries.items()) {
                 const std::string entry = path.get<std::string>();
                 if (!IsProgramPath(entry, program.id)) {
                     error = where + "its entry \"" + entry + "\" is not a file under programs/" + program.id + "/";
+                    return false;
+                }
+                if (IsBatchFile(entry)) {
+                    error = where + "its entry \"" + entry + "\" is a batch file, which needs a shell";
                     return false;
                 }
                 if (system == kThisSystem) program.entry = entry;
@@ -148,10 +180,16 @@ void PluginPrograms::RemoveByPlugin(const std::string& plugin_id) {
     }
 }
 
-std::vector<PluginProgram> PluginPrograms::ProgramsOf(const std::string& plugin_id) const {
+std::vector<PluginProgram> PluginPrograms::OfferedTo(const std::string& plugin_id) const {
     std::lock_guard lock(mutex_);
-    const auto it = offers_.find(plugin_id);
-    return it == offers_.end() ? std::vector<PluginProgram>{} : it->second.programs;
+    std::vector<PluginProgram> offered;
+    for (const auto& [owner, offer] : offers_) {
+        if (owner == plugin_id) continue;
+        for (const PluginProgram& program : offer.programs)
+            if (std::find(program.used_by.begin(), program.used_by.end(), plugin_id) != program.used_by.end())
+                offered.push_back(program);
+    }
+    return offered;
 }
 
 bool PluginPrograms::Find(const std::string& caller, const std::string& program, Found& found,
@@ -235,11 +273,15 @@ bool PluginPrograms::Start(const std::string& caller, const PluginProgramStart& 
             return false;
         }
     }
-    // The file itself, in the plugin's own folder: a link could lead anywhere.
     const auto file = found.plugin_dir / Utf8Path(found.program.entry);
     std::error_code ec;
-    if (std::filesystem::symlink_status(file, ec).type() != std::filesystem::file_type::regular) {
+    if (!std::filesystem::is_regular_file(file, ec)) {
         error = "its file " + found.program.entry + " is missing";
+        return false;
+    }
+    // A link, or a folder that is one, could lead anywhere.
+    if (!IsInside(file, found.plugin_dir) || !IsInside(file, found.plugin_dir / "programs" / found.program.id)) {
+        error = "its file " + found.program.entry + " is a link to elsewhere";
         return false;
     }
     if (data.empty() || !std::filesystem::is_directory(data, ec)) {

@@ -929,7 +929,7 @@ window or a converter, and start it. The Engine starts only what
 |---|---|
 | `id` | Required, unique in the plugin. `a-z`, `0-9`, `.`, `_`, `-`, at most 64 characters, a letter or digit first and last |
 | `name` | Required. What the user reads |
-| `entry` | Required. The program's file for each system, under `programs/<id>/` of the plugin's folder. A system left out has no such program |
+| `entry` | Required. The program's file for each system, under `programs/<id>/` of the plugin's folder, not a link to elsewhere and not a batch file. A system left out has no such program |
 | `stays_open` | `true`: an application that stays open when the plugin stops or the Engine closes, so the user loses no unsaved work. Default `false`: a helper that ends with the Engine, with its plugin, and with the plugin that started it |
 | `used_by` | Ids of other plugins that may start it. Default: only yours |
 
@@ -941,8 +941,8 @@ named by its `id`, or `<plugin id>/<id>` when another plugin brings it.
 
 | Member | Contract |
 |---|---|
-| `PluginProgramStatus Status(program)` | `state` is `NotAvailable` (with the reason in `message`), `Stopped`, `Running` or `Ended` (with `exit_code`). Cheap enough to ask every frame |
-| `bool Start(const PluginProgramStart&, std::string& error)` | Starts it with your `arguments` and added `environment`. One copy runs at a time. Put a secret in `environment`: arguments show in the system's process lists |
+| `PluginProgramStatus Status(program)` | `state` is `NotAvailable` (with the reason in `message`), `Stopped`, `Running` or `Ended` (with `exit_code`, -1 when it did not end by itself). Cheap enough to ask every frame |
+| `bool Start(const PluginProgramStart&, std::string& error)` | Starts it with your `arguments` and added `environment`. One copy runs at a time; a program with `stays_open` that an earlier run of the Engine left open is not known, so let it say in its `DataDir` that it is open. Put a secret in `environment`: arguments show in the system's process lists |
 | `bool Show(program)` | Brings its window to the front. `false` when it shows no window yet, and on Linux and macOS |
 | `void Stop(program)` | Asks a program that stays open to close, as its window's X does; ends any other at once |
 | `std::filesystem::path ProgramDir(program) const` | Its files. Only read them: an installed add-on with a changed or added file does not load |
@@ -962,7 +962,7 @@ that counts primes, stops it and shows its answer.
 | Type | Members |
 |---|---|
 | `PluginVersion` | `major`, `minor`, `patch`; `Parse("1.2.0")`, `ToString()`, `IsCompatibleWith(engine_api)`, comparisons |
-| `PLUGIN_API_VERSION_MAJOR`, `_MINOR`, `_PATCH` | 1, 4, 0 |
+| `PLUGIN_API_VERSION_MAJOR`, `_MINOR`, `_PATCH` | 1, 8, 0 |
 | `PluginPermission`, `PluginPermissionFlags` | The permission bits; `HasPermission(flags, p)`, `ParsePermissions`, `PermissionsToStrings` |
 | `PluginCapability`, `PluginCapabilityFlags` | The capability bits |
 | `PluginState` | `Unloaded`, `Loaded`, `Initialized`, `Active`, `Failed`, `Disabled`; `PluginStateToString` |

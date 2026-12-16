@@ -140,6 +140,10 @@ PluginProgramStatus EnginePluginContext::Programs::Status(const std::string& pro
     return PluginPrograms::Instance().Status(plugin_id_, program);
 }
 bool EnginePluginContext::Programs::Start(const PluginProgramStart& start, std::string& error) {
+    if (!context_.GetPrograms()) {  // a plugin may have kept this from before the user said no
+        error = "the plugin may not start programs (Start Programs is not allowed)";
+        return false;
+    }
     return PluginPrograms::Instance().Start(plugin_id_, start, error);
 }
 bool EnginePluginContext::Programs::Show(const std::string& program) {

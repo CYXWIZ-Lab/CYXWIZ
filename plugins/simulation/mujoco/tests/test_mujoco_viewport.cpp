@@ -365,6 +365,7 @@ public:
         return it == values.end() ? fallback : it->second;
     }
     void SetSetting(const std::string& key, const std::string& value) override { values[key] = value; }
+    IProgramService* GetPrograms() override { return nullptr; }
     std::map<std::string, std::string> values;
 
 private:

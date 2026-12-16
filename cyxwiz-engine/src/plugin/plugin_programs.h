@@ -42,7 +42,8 @@ public:
     // The plugin stopped: its programs are no longer offered, and those it
     // brought or started end, except the ones that stay open.
     void RemoveByPlugin(const std::string& plugin_id);
-    std::vector<PluginProgram> ProgramsOf(const std::string& plugin_id) const;
+    // Programs of other plugins that name `plugin_id` in "used_by".
+    std::vector<PluginProgram> OfferedTo(const std::string& plugin_id) const;
 
     // IProgramService for the plugin `caller`.
     PluginProgramStatus Status(const std::string& caller, const std::string& program);

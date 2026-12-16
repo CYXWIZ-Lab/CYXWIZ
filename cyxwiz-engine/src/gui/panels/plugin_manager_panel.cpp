@@ -10,6 +10,7 @@
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 #include "../python_bundle_ui.h"
+#include "../plugin_permission_request.h"
 #include "../../core/installer_catalog_arguments.h"
 #include "../../core/user_folders.h"
 #include "../../core/window_manager.h"
@@ -224,10 +225,7 @@ std::vector<PluginPermissionFacts> PermissionFactsOf(const plugin::LoadedPlugin&
         f.description = PermissionStore::PermissionDescription(perm);
         f.help = PermissionStore::PermissionHelp(perm);
         if (perm == plugin::PluginPermission::SystemCommands) {
-            std::vector<PluginProgramFacts> programs;
-            for (const auto& program : p.programs) programs.push_back({program.name, program.stays_open});
-            if (const std::string brings = PluginProgramsSentence(programs); !brings.empty())
-                f.help += "\n\n" + brings;
+            if (const std::string starts = ::gui::ProgramsToStart(p); !starts.empty()) f.help += "\n\n" + starts;
         }
         f.needs_answer = PermissionStore::IsDangerousPermission(perm);
         const auto decision = store.GetDecision(p.manifest.id, version, perm);
@@ -725,7 +723,9 @@ void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p, bool a
     }
     if (std::any_of(rows.begin(), rows.end(), [](const PluginPermissionRow& r) { return r.can_change; })) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.text_dim, "A change takes effect the next time the plugin starts (Disable, then Enable).");
+        ImGui::TextColored(t.text_dim, "A change takes effect the next time the plugin starts (Disable, then Enable)%s.",
+                           plugin::HasPermission(p.manifest.permissions, plugin::PluginPermission::SystemCommands)
+                               ? "; Start Programs counts at once" : "");
         ImGui::PopTextWrapPos();
     }
 }

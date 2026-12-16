@@ -125,12 +125,14 @@ struct PluginPermissionRow {
     bool can_change = false;
 };
 
-// A program a plugin brings (plugin.json "programs").
+// A program a plugin may start (plugin.json "programs").
 struct PluginProgramFacts {
     std::string name;         // "Scan Viewer"
     bool stays_open = false;  // an application: closing the Engine leaves it open
+    bool of_another = false;  // another add-on brings it and lets this plugin start it
 };
-// "It brings Scan Viewer, which stays open when the Engine closes."; empty for none.
+// "It brings Scan Viewer, which stays open when the Engine closes."; one of another add-on: "It can start
+// Scan Viewer from another add-on, which..."; empty for none.
 std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs);
 
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions);

@@ -21,7 +21,7 @@ public:
     EnginePluginContext(const std::string& plugin_id, std::string plugin_version, PluginVersion plugin_api,
                         IPlugin* plugin, std::filesystem::path plugin_dir = {})
         : plugin_id_(plugin_id), plugin_version_(std::move(plugin_version)), plugin_api_(plugin_api),
-          plugin_(plugin), plugin_dir_(std::move(plugin_dir)), programs_(plugin_id_) {}
+          plugin_(plugin), plugin_dir_(std::move(plugin_dir)), programs_(*this) {}
 
     const std::string& GetPluginId() const override { return plugin_id_; }
     const std::filesystem::path& GetPluginDir() const override { return plugin_dir_; }
@@ -81,7 +81,7 @@ private:
     // The plugin's view of PluginPrograms: every call is made in its name.
     class Programs final : public IProgramService {
     public:
-        explicit Programs(const std::string& plugin_id) : plugin_id_(plugin_id) {}
+        explicit Programs(EnginePluginContext& context) : context_(context), plugin_id_(context.plugin_id_) {}
         PluginProgramStatus Status(const std::string& program) override;
         bool Start(const PluginProgramStart& start, std::string& error) override;
         bool Show(const std::string& program) override;
@@ -90,7 +90,8 @@ private:
         std::filesystem::path DataDir(const std::string& program) const override;
 
     private:
-        std::string plugin_id_;
+        EnginePluginContext& context_;
+        const std::string& plugin_id_;
     };
 
     std::string plugin_id_;

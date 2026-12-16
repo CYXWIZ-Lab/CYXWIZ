@@ -320,8 +320,9 @@ bool ChildProgram::AskToClose() {
 }
 
 void ChildProgram::End() {
-    if (state_->job.value) TerminateJobObject(state_->job.value, 1);
-    else TerminateProcess(state_->process.value, 1);
+    constexpr UINT kEnded = static_cast<UINT>(-1);  // ExitCode: it did not end by itself
+    if (state_->job.value) TerminateJobObject(state_->job.value, kEnded);
+    else TerminateProcess(state_->process.value, kEnded);
     WaitForSingleObject(state_->process.value, 5000);
 }
 
@@ -409,12 +410,20 @@ std::unique_ptr<ChildProgram> ChildProgram::Start(const ChildProgramStart& start
     // The child tells why it could not become the program through a pipe
     // that closes by itself when it did.
     int report[2] = {-1, -1};
-    if (pipe(report) != 0) {
+#ifdef __linux__
+    // At once: a program another thread starts meanwhile must not hold the pipe open.
+    const bool piped = pipe2(report, O_CLOEXEC) == 0;
+#else
+    const bool piped = pipe(report) == 0;
+#endif
+    if (!piped) {
         error = std::strerror(errno);
         return nullptr;
     }
+#ifndef __linux__
     fcntl(report[0], F_SETFD, FD_CLOEXEC);
     fcntl(report[1], F_SETFD, FD_CLOEXEC);
+#endif
     const std::string output = start.output_file.empty() ? "/dev/null" : start.output_file.string();
     const std::string folder = start.working_directory.string();
     const long open_limit = sysconf(_SC_OPEN_MAX);

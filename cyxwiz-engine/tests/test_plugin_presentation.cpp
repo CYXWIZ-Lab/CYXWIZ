@@ -250,6 +250,9 @@ int main() {
         Equal(cyxwiz::PluginProgramsSentence({{"A", false}, {"B", false}, {"Scan Viewer", true}}),
               "It brings Scan Viewer, which stays open when the Engine closes. It also brings A, B, which all close with "
               "the Engine.", "an application and two helpers");
+        Equal(cyxwiz::PluginProgramsSentence({{"Scan Viewer", true, true}}),
+              "It can start Scan Viewer from another add-on, which stays open when the Engine closes.",
+              "another add-on's program is named too");
     }
     // The Unload question names what goes
     {

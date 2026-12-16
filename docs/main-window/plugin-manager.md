@@ -139,9 +139,10 @@ Hover a permission, in the request or on the card, for what it lets through
 and what happens without it.
 
 **Start Programs** is for a plugin that brings a program of its own, such as
-an editor with its own window. The request names each program and says
-whether it closes with the Engine or stays open. The Engine starts only the
-programs the plugin lists, and the log has a line for each start and end. If
+an editor with its own window, or starts the program of another add-on that
+lets it. The request names each program and says whether it closes with the
+Engine or stays open. The Engine starts only programs that a plugin lists, and
+the log has a line when it starts one and when it sees that it ended. If
 you deny it, the rest of the plugin still works. Unlike the other answers, a
 change to this one counts at once.
 
@@ -150,7 +151,7 @@ On the card, each permission that needs an answer has **Allowed**,
 plugin version in `plugin_permissions.json` in your settings folder
 (`%APPDATA%\CyxWiz` on Windows, `~/.cyxwiz/` elsewhere), so a new version
 asks again. A change takes effect the next time the plugin starts
-(**Disable**, then **Enable**). While the plugin's request is open, its
+(**Disable**, then **Enable**), except **Start Programs**. While the plugin's request is open, its
 answers on the card are read-only: answer in the request.
 
 What each permission does and does not limit is in

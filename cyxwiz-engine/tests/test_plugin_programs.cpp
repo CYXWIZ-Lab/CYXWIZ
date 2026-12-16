@@ -92,6 +92,12 @@ void TestDeclarations(const fs::path& root) {
         {"an entry that climbs out", "[" + Program("p", Entry("programs/p/../../x")) + "]"},
         {"a full path", "[" + Program("p", Entry("C:/Windows/notepad.exe")) + "]"},
         {"a backslash", "[" + Program("p", Entry(R"(programs/p/..\\..\\x)")) + "]"},
+        {"a batch file", "[" + Program("p", Entry("programs/p/run.BAT")) + "]"},
+        {"another batch file", "[" + Program("p", Entry("programs/p/run.cmd")) + "]"},
+        {"a name that ends with a space", "[" + Program("p", Entry("programs/p/run.cmd ")) + "]"},
+        {"a name that ends with a dot", "[" + Program("p", Entry("programs/p/run.")) + "]"},
+        {"an entry that is a text", "[" + Program("p", R"("programs/p/x")") + "]"},
+        {"an entry for no system", "[" + Program("p", "{}") + "]"},
         {"a folder", "[" + Program("p", Entry("programs/p/x/")) + "]"},
         {"stays_open as text", "[" + Program("p", Entry("programs/p/x"), R"(, "stays_open": "yes")") + "]"},
     };
@@ -125,7 +131,10 @@ void TestRuns(const fs::path& root, const fs::path& child) {
               !programs.Status(user, "org.owner/helper").message.empty(),
           "a program of a plugin that is not there is not available, and says so");
     programs.Register(owner, dir, declared);
-    Check(programs.ProgramsOf(owner).size() == 4, "its programs are offered");
+    const auto offered = programs.OfferedTo(user);
+    Check(offered.size() == 2 && offered[0].id == "helper" && offered[1].id == "app" &&
+              programs.OfferedTo(owner).empty() && programs.OfferedTo(stranger).empty(),
+          "a plugin is offered the programs that name it");
     Check(state(owner, "helper") == PluginProgramState::Stopped, "a plugin sees its own program");
     Check(state(owner, "org.owner/helper") == PluginProgramState::Stopped, "also by its full name");
     Check(state(user, "org.owner/helper") == PluginProgramState::Stopped, "a plugin it names sees it too");
@@ -143,6 +152,13 @@ void TestRuns(const fs::path& root, const fs::path& child) {
     Check(!start(owner, "own", {std::string("a\0b", 3)}), "an argument with a zero character is refused");
     Check(!start(owner, "own", {}, {{"A=B", "c"}}) && !start(owner, "own", {}, {{"", "c"}}),
           "a wrong environment name is refused");
+
+    // A link in place of the file, or of its folder, leads nowhere (making one can need a right we lack).
+    std::error_code no_link;
+    fs::create_directories(dir / "programs" / "gone");
+    fs::create_symlink(child, dir / "programs" / "gone" / child.filename(), no_link);
+    if (!no_link)
+        Check(!start(owner, "gone", {}) && error.find("link") != std::string::npos, "a link is refused: " + error);
 
     // What it gets, and where it runs.
     Check(start(owner, "own", {"report", "two words"}, {{"CYXWIZ_TEST_PROGRAM", "secret"}}), "it starts: " + error);
@@ -165,12 +181,20 @@ void TestRuns(const fs::path& root, const fs::path& child) {
           "one copy at a time: " + error);
     programs.Stop(user, "org.owner/helper");
     Check(state(user, "org.owner/helper") == PluginProgramState::Ended, "Stop ends a helper at once");
+    Check(programs.Status(user, "org.owner/helper").exit_code == -1, "and it says that it did not end by itself");
     Check(start(user, "org.owner/helper", {"wait"}), "it can start again: " + error);
 
     // The starter stops: its helper ends, its application stays and is found again.
     Check(start(user, "org.owner/app", {"wait"}), "the application starts: " + error);
     programs.RemoveByPlugin(user);
     Check(state(owner, "helper") == PluginProgramState::Stopped, "a helper ends with the plugin that started it");
+#ifdef _WIN32
+    // Windows keeps the file of a running program.
+    const fs::path helper = dir / "programs" / "helper" / child.filename();
+    std::error_code gone;
+    Check(fs::remove(helper, gone), "its process is gone: " + gone.message());
+    fs::copy_file(child, helper);
+#endif
     Check(state(owner, "app") == PluginProgramState::Running, "an application does not");
     programs.RemoveByPlugin(owner);
     Check(state(owner, "app") == PluginProgramState::NotAvailable, "a stopped plugin offers nothing");

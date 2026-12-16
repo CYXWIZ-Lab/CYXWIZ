@@ -284,15 +284,19 @@ std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& c
 
 std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs) {
     std::string text;
-    for (const bool stays_open : {true, false}) {
+    for (const int group : {0, 1, 2, 3}) {
+        const bool of_another = group >= 2;
+        const bool stays_open = group % 2 == 0;
         std::string names;
         size_t count = 0;
         for (const PluginProgramFacts& program : programs) {
-            if (program.stays_open != stays_open) continue;
+            if (program.stays_open != stays_open || program.of_another != of_another) continue;
             names += (count++ ? ", " : "") + program.name;
         }
         if (!count) continue;
-        text += (text.empty() ? "It brings " : " It also brings ") + names + (count == 1 ? ", which " : ", which all ") +
+        text += std::string(text.empty() ? "It " : " It also ") + (of_another ? "can start " : "brings ") + names +
+                (!of_another ? "" : count == 1 ? " from another add-on" : " from other add-ons") +
+                (count == 1 ? ", which " : ", which all ") +
                 (stays_open ? (count == 1 ? "stays open when the Engine closes." : "stay open when the Engine closes.")
                             : (count == 1 ? "closes with the Engine." : "close with the Engine."));
     }

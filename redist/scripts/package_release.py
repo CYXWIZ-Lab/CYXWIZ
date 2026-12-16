@@ -1628,17 +1628,24 @@ def plugin_program_entries(plugin_dir: Path, plugin_manifest: dict, system: str)
         if not isinstance(name, str) or not name:
             raise PackageError(f"plugin.json program {program_id} has no name")
         listed = program.get("entry")
-        if not isinstance(listed, dict):
+        if not isinstance(listed, dict) or not listed:
             raise PackageError(f"plugin.json program {program_id} has no entry")
+        used_by = program.get("used_by", [])
+        if not isinstance(used_by, list) or not all(isinstance(plugin, str) for plugin in used_by):
+            raise PackageError(f'plugin.json program {program_id}: "used_by" is not a list of plugin ids')
+        if not isinstance(program.get("stays_open", False), bool):
+            raise PackageError(f'plugin.json program {program_id}: "stays_open" is not true or false')
         for where, entry in listed.items():
             parts = entry.split("/") if isinstance(entry, str) else []
             if (
                 len(parts) < 3 or parts[:2] != ["programs", program_id]
-                or any(part in ("", ".", "..") for part in parts) or re.search(r"[\\:]", entry)
+                or any(not part or part.endswith((".", " ")) for part in parts) or re.search(r"[\\:]", entry)
             ):
                 raise PackageError(
                     f"plugin.json program {program_id}: {entry!r} is not a file under programs/{program_id}/"
                 )
+            if entry.lower().endswith((".bat", ".cmd")):  # Windows runs it through its shell
+                raise PackageError(f"plugin.json program {program_id}: {entry!r} is a batch file")
             if where == system:
                 file = require_file(plugin_dir / entry, f"program {program_id}").resolve()
                 if not file.is_relative_to(plugin_dir / "programs" / program_id):

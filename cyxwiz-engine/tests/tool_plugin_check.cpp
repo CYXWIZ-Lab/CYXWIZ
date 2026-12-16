@@ -633,8 +633,8 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
                 continue;
             }
             std::error_code ec;
-            const bool there = fs::symlink_status(folder / fs::path(program.entry), ec).type() ==
-                               fs::file_type::regular;
+            const std::u8string entry(program.entry.begin(), program.entry.end());
+            const bool there = fs::is_regular_file(folder / fs::path(entry), ec);
             std::cout << (there ? "  ok   program " : "  FAIL program ") << program.id << " (" << program.name << "), "
                       << (there ? "not started here" : "its file " + program.entry + " is missing") << "\n";
             ok = ok && there;

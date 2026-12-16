@@ -3,6 +3,7 @@
 #include "ui_widgets.h"
 #include "../core/plugin_presentation.h"
 #include "../plugin/plugin_manager.h"
+#include "../plugin/plugin_programs.h"
 #include "../plugin/security/permission_store.h"
 #include <imgui.h>
 #include <algorithm>
@@ -10,6 +11,14 @@
 #include <vector>
 
 namespace gui {
+
+std::string ProgramsToStart(const cyxwiz::plugin::LoadedPlugin& plugin) {
+    std::vector<cyxwiz::PluginProgramFacts> facts;
+    for (const auto& program : plugin.programs) facts.push_back({program.name, program.stays_open});
+    for (const auto& program : cyxwiz::plugin::PluginPrograms::Instance().OfferedTo(plugin.manifest.id))
+        facts.push_back({program.name, program.stays_open, true});
+    return cyxwiz::PluginProgramsSentence(facts);
+}
 
 void RenderPluginPermissionRequest() {
     using cyxwiz::plugin::security::PermissionStore;
@@ -39,9 +48,7 @@ void RenderPluginPermissionRequest() {
     // The programs it would start, by name
     std::string brings;
     if (const auto* plugin = cyxwiz::plugin::PluginManager::Instance().GetLoadedPlugin(shown->plugin_id)) {
-        std::vector<cyxwiz::PluginProgramFacts> programs;
-        for (const auto& program : plugin->programs) programs.push_back({program.name, program.stays_open});
-        brings = cyxwiz::PluginProgramsSentence(programs);
+        brings = ProgramsToStart(*plugin);
     }
     bool changed = false;
     const float indent = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x;
