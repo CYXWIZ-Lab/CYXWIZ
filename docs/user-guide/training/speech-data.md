@@ -189,7 +189,9 @@ Wire each part you use from its pin: the text and the audio into the model
 the loss's **Targets**. Leave the Data Loader's **Data** and **Labels**
 unwired. Compile binds each pin to what it reaches: an input of the model,
 the target of the loss, or nothing. The model is built as a graph with
-several inputs. Local Debug (F6) refuses it before it builds the model:
+several inputs (see
+[Several inputs](../graph-editor/branched-graphs.md#several-inputs) for
+joining the branches). Local Debug (F6) refuses it before it builds the model:
 *Local Debug runs one input; a graph with several runs in training*. Each input
 part reaches only its own pin: the text's branch reads the text and the
 audio's branch the audio, never one tensor on every pin.
@@ -282,5 +284,6 @@ again with them, also when Train loads it without opening the dialog.
 ## Related
 
 - [Train on audio](audio.md)
+- [Several inputs in a branched graph](../graph-editor/branched-graphs.md#several-inputs)
 - [Data Input dialog](../../main-window/data-input-dialog.md)
 - [Split images and audio](../data-studio/split-images-and-audio.md)
