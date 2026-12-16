@@ -81,4 +81,32 @@ private:
     float gamma_;
 };
 
+
+// Per-sequence log-probabilities of class-index targets, for training steps
+// that weigh whole sequences (the preference step, DPO). `logits` is
+// [batch, seq, classes] float32, `targets` [batch, seq] int64 with
+// `ignore_index` on positions that do not count (the prompt). No reduction
+// over the batch: `sums[b]` is the sum over the sequence's counted positions
+// of log softmax(logits[b, t])[targets[b, t]], and `counts[b]` how many
+// positions counted.
+struct CYXWIZ_API SequenceTargetLogProb {
+    Tensor sums;    // [batch] float32
+    Tensor counts;  // [batch] float32
+};
+
+CYXWIZ_API SequenceTargetLogProb SequenceTargetLogProbSums(const Tensor& logits,
+                                                           const Tensor& targets,
+                                                           int ignore_index = -100);
+
+// The gradient of sum_b sequence_scale[b] * sums[b] with respect to the
+// logits: on counted positions sequence_scale[b] * (one_hot(target) - softmax),
+// zero elsewhere. `sequence_scale` is [batch] float32. The caller picks the
+// scale (for DPO: -beta * (1 - sigmoid(beta * margin)) for the chosen half,
+// +beta * (1 - sigmoid(beta * margin)) for the rejected half, so that the
+// returned tensor is the loss gradient to hand to Backward).
+CYXWIZ_API Tensor ScaledTokenLogProbGradient(const Tensor& logits,
+                                             const Tensor& targets,
+                                             const Tensor& sequence_scale,
+                                             int ignore_index = -100);
+
 } // namespace cyxwiz

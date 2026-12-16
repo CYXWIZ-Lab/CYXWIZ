@@ -2458,6 +2458,11 @@ set_target_properties(test_computation_truth_transformer_primitives PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Per-sequence log-probabilities (preference step) =====
+add_executable(test_sequence_logprob tests/test_sequence_logprob.cpp)
+target_link_libraries(test_sequence_logprob PRIVATE cyxwiz-backend)
+set_target_properties(test_sequence_logprob PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # ===== Test: Language Model Generation Controls =====
 add_executable(test_language_model_generation
     tests/test_language_model_generation.cpp
