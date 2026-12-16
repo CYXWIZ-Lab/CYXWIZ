@@ -59,6 +59,16 @@ void DataInputDialog::ApplyToNode() {
         class_names_changed_ = false;
     }
 
+    // The file may have another size, and a paired file another header, than
+    // when the dialog last read them (an Apply of unchanged data included: a
+    // file put back after a failed Apply).
+    if (file_path_[0] != '\0') {
+        std::error_code ec;
+        const auto size = fs::file_size(cyxwiz::PathFromText(file_path_), ec);
+        if (!ec) file_size_ = size;
+        paired_head_for_ = kFactsNotWorkedOut;
+    }
+
     // Apply also acts as confirmation. Reuse a valid registration when neither
     // a setting nor the files changed instead of parsing the same source again.
     if (!has_changes_ && !is_loading_async_) {
@@ -272,12 +282,6 @@ void DataInputDialog::ApplyToNode() {
     apply_status_message_.clear();
     apply_started_at_ = std::chrono::steady_clock::now();
     last_load_elapsed_ms_ = -1.0f;
-    // The file may have another size than when it was chosen.
-    if (file_path_[0] != '\0') {
-        std::error_code ec;
-        const auto size = fs::file_size(cyxwiz::PathFromText(file_path_), ec);
-        if (!ec) file_size_ = size;
-    }
 
     // Guard: Image category with a single file (not a folder) is not a
     // valid training use case. The user probably used the top-level file

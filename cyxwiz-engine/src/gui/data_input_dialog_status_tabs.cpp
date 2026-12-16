@@ -255,10 +255,11 @@ void DataInputDialog::RenderAuditTab() {
 
                 ImGui::TableSetColumnIndex(2);
                 const bool open = ImGui::TreeNodeEx(
-                    "issue",
+                    "##issue",
                     ImGuiTreeNodeFlags_SpanAvailWidth |
-                    ImGuiTreeNodeFlags_DefaultOpen,
-                    "%s", issue.message.c_str());
+                    ImGuiTreeNodeFlags_DefaultOpen);
+                ImGui::SameLine();
+                ImGui::TextWrapped("%s", issue.message.c_str());
                 if (open) {
                     if (!issue.examples.empty()) {
                         ImGui::Spacing();
