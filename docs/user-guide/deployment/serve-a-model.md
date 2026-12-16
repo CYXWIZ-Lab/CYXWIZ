@@ -57,25 +57,35 @@ Engine runs the server in its own process; it stops when the Engine quits.
 
 ## Generate text
 
-`POST /v1/generate` takes `input` (the prompt, required), `max_new_tokens`
-(1 to 256; the default is 16) and `eos_token_id` (the token that ends the
-reply; the default is the tokenizer's own, `-1` for none):
+`POST /v1/generate` takes `input` (the prompt, required) and, all optional:
+
+| Field | Meaning | Default |
+| --- | --- | --- |
+| `max_new_tokens` | Tokens to add, 1 to 256 | 16 |
+| `eos_token_id` | The token that ends the reply; `-1` for none | the tokenizer's own |
+| `decoding` | `greedy` (the most likely token every step) or `sampling` | `greedy` |
+| `temperature`, `top_k`, `top_p`, `min_p` | Sampling settings, as in the **LM Generation** panel; ignored under `greedy` | 1.0, 0 (off), 1.0, 0.0 |
+| `repetition_penalty`, `frequency_penalty`, `presence_penalty`, `no_repeat_ngram_size` | Penalties on tokens already generated; they apply under both decodings | 1.0, 0.0, 0.0, 0 (off) |
+| `seed` | The sampler's seed, for a repeatable sample | 5489 |
+| `stop` | Up to 8 stop texts; generation ends when the new text holds one | none |
 
 ```bash
 curl -s http://localhost:8080/v1/generate \
   -H 'Content-Type: application/json' \
-  -d '{"input": "def main():\n", "max_new_tokens": 64}'
+  -d '{"input": "def main():\n", "max_new_tokens": 64,
+       "decoding": "sampling", "temperature": 0.8, "top_k": 40,
+       "repetition_penalty": 1.2, "stop": ["\n\n"]}'
 ```
 
-The reply holds `text` (the prompt followed by the continuation),
-`prompt_token_ids`, `new_token_ids`, `generated_token_ids` (both together),
-`eos_token_id`, `max_new_tokens` and `latency_ms`.
+The reply holds `text` (the prompt followed by the continuation), `new_text`
+(the continuation alone, with the stop text when one matched: cut it on the
+client), `prompt_token_ids`, `new_token_ids`, `generated_token_ids` (both
+together), `eos_token_id`, `max_new_tokens`, `decoding`, `stop_reason`
+(`max_tokens`, `eos`, `stop_text`) and `latency_ms`. A value out of
+range is refused with `invalid_parameter` and a message naming the field.
 
-Generation here is greedy: the most likely token at every step, with no
-sampling, no repetition penalty and no stop texts. The **LM Generation**
-panel ([Generate text from a language model](../evaluation/language-model-generation.md))
-has those settings for trying a model by hand; the server is for programs,
-which cut the reply where they need to.
+A stop text is checked on the decoded new tokens after every step, so a stop
+text that spans the end of the prompt and the first new token is not seen.
 
 The prompt is tokenized with the package's tokenizer and must fit the
 tokenizer's maximum length (`max_sequence_length` in `/v1/model`); a longer
