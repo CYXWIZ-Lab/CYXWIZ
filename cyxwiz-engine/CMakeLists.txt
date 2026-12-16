@@ -241,6 +241,7 @@ set(ENGINE_SOURCES
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
+    src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
