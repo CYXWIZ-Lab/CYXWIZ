@@ -168,6 +168,12 @@
    "generator": "reference/generate_gradient_clipping_fixtures.py",
    "generator_sha256": "ba09927e8ec5e8596df51d404e2e38ab1ea70e5207c6cc7eded63804a1147246"
   },
+  "grouped_split_reference.json": {
+   "fixture_sha256": "9c92a4af9d01068a48641498fa830c40e54c994daff163860014675cea1961ee",
+   "generator": "reference/generate_grouped_split_fixtures.py",
+   "generator_sha256": "a1e41f0e3bb4a621eef5502b9d686382f88bcc7010dec14ef80de5b1efadd2fe",
+   "note": "the split with rows kept together (AssignGroupedSplitPartitions), pure Python (imports counts_per_class from generate_data_parity_fixtures.py); test_grouped_split"
+  },
   "image_quality_opencv.json": {
    "fixture_sha256": "fff4675fdb9ca86de02eb69d8df6a585bc6e28beb559eb006df4f75555c30e63",
    "generator": "reference/generate_image_quality_fixtures.py",

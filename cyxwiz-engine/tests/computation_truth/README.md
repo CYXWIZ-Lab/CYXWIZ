@@ -189,6 +189,15 @@ row's values and label are compared with Python reading the same files:
   linear model (`sparse_linear.py`) trained 2 epochs on those batches against
   PyTorch running its export on the dense rows in the same order.
 
+Rows kept together (`test_grouped_split`, host only, ctest `oracle_grouped_split`):
+the grouped split (`split_partitioning.h`, `AssignGroupedSplitPartitions`, and
+`SplitSamples` given each sample's group) against its Python port in
+`reference/generate_grouped_split_fixtures.py` (pure Python; it reuses the
+split port's `counts_per_class`), `fixtures/grouped_split_reference.json`: each
+row's part in nine cases (four speakers in the spoken digits' row order,
+shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
+fewer groups than parts; a part not asked for; ratios not adding up to 1).
+
 The copy budget (tabular): the same training run with nothing reading the
 model, and the trace's device-to-host reads per training batch: at most three
 scalars (the running loss and accuracy, the report window's weight). Reads

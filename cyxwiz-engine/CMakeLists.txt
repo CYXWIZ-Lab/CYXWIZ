@@ -8252,6 +8252,19 @@ target_link_libraries(test_oracle_data PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_oracle_data)
 target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
 
+# ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
+# AssignGroupedSplitPartitions / SplitSamples with groups against its Python
+# port (fixtures/grouped_split_reference.json,
+# reference/generate_grouped_split_fixtures.py). Host only.
+add_executable(test_grouped_split
+    tests/test_grouped_split.cpp
+)
+target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_grouped_split PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
 # inside an epoch, against its own straight run; the optimizer and scheduler
@@ -9482,12 +9495,14 @@ set(CYXWIZ_ORACLE_TESTS
     test_training_batcher_setup
     test_training_executor_arrow_parquet
     test_training_executor_one_entry
+    test_grouped_split
 )
 
 # The tests that use no ArrayFire device (BeginHostOracleTest): one ctest
 # entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
+    test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize
 )
