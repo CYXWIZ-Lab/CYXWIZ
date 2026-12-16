@@ -70,7 +70,9 @@ std::shared_ptr<const cyxwiz::SequenceLengths> Lengths(const std::vector<int32_t
 cyxwiz::Tensor ReadFloats(const json& j) {
     const auto shape = j.at("shape").get<std::vector<size_t>>();
     const auto wide = j.at("values").get<std::vector<double>>();
-    std::vector<float> values(wide.begin(), wide.end());
+    std::vector<float> values;
+    values.reserve(wide.size());
+    for (const double v : wide) values.push_back(static_cast<float>(v));
     return cyxwiz::Tensor(shape, values.data(), cyxwiz::DataType::Float32);
 }
 

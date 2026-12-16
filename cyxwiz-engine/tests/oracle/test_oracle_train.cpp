@@ -1439,9 +1439,15 @@ void CheckNamedTraining(const json& fixture, const std::string& name, cyxwiz::te
     const json& tolerance = fixture.at("tolerance");
     const double atol = tolerance.at("atol").get<double>();
     const double rtol = tolerance.at("rtol").get<double>();
-    const double noise_atol = tolerance.at("noise_atol").get<double>();
-    const Trajectory run = Train(config, c, batch_size, atol, rtol, noise_atol, true);
+    // The attention's key bias: no gradient reaches it (a softmax ignores a
+    // constant per query), so only rounding noise moves it, and Adam scales
+    // that noise up to steps of about its learning rate, in a direction the
+    // noise picks on each side (the padded transformer cases take SGD for
+    // this). Over the run the two sides stay within 2 x rate x steps.
     const size_t steps = c.at("steps").size();
+    const double noise_atol = std::max(tolerance.at("noise_atol").get<double>(),
+                                       2.0 * static_cast<double>(config.learning_rate) * static_cast<double>(steps));
+    const Trajectory run = Train(config, c, batch_size, atol, rtol, noise_atol, true);
     Check(run.status == "completed", name + ": the run completes (" + run.status + ": " + run.reason + ")");
     Check(run.layout_problem.empty(), name + ": every layer takes the fixture's values: " + run.layout_problem);
     Check(run.steps == steps && run.values > 0, name + ": " + std::to_string(run.steps) + " of " +

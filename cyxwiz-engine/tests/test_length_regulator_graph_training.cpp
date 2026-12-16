@@ -312,6 +312,8 @@ void CheckRoutesWithoutRegulator() {
     g.Link(encoder, head);
     g.Link(head, g.loss, 0, 0);
     g.Field("durations", g.loss, 1);
+    // The durations are counted in the Mel's frames (its output unread).
+    g.Field("audio", g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
     const auto config = Compile(g);
     Check(!config.HasErrors(), "it compiles: " + ErrorsOf(config));
     const auto fields = cyxwiz::FieldsReachingLayers(config);

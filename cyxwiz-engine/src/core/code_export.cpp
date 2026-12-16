@@ -2192,7 +2192,10 @@ std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const 
         const bool per_token = output && output->type == NodeType::TimeDistributed;
         const PyTorchCriterion criterion = PyTorchCriterionFor(head.loss, per_token, head.masked);
         const std::string criterion_name = "criterion_" + head.name;
-        const std::string smoothing_name = "label_smoothing_" + head.name;
+        // A loss's own smoothing variable (BCE writes one) is named apart;
+        // Cross Entropy's label_smoothing= keyword stays as torch spells it.
+        const bool own_smoothing = criterion.setup.find("    label_smoothing = ") != std::string::npos;
+        const std::string smoothing_name = own_smoothing ? "label_smoothing_" + head.name : "label_smoothing";
         code += ReplaceWord(ReplaceWord(criterion.setup, "criterion", criterion_name), "label_smoothing", smoothing_name);
         const std::string prediction = head.name + "_pred";
         const std::string weight = PyNumber(LossWeightOf(head.loss->parameters).value_or(1.0f));

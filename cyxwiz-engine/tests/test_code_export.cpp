@@ -1412,7 +1412,23 @@ void CheckUnreadFeatureNode() {
     };
     const std::string with = code_of(cyxwiz::test::paired_graph::DurationsGraph({{T::MelSpectrogram, "Mel"}}));
     const std::string without = code_of(cyxwiz::test::paired_graph::DurationsGraph({}));
-    Check(!with.empty() && with == without, "an unread Mel leaves the PyTorch export as it is without it");
+    // On a difference, the first line that differs, for the reader.
+    std::string differs;
+    if (with != without) {
+        std::istringstream a(with), b(without);
+        std::string line_a, line_b;
+        for (int line = 1;; ++line) {
+            const bool more_a = static_cast<bool>(std::getline(a, line_a));
+            const bool more_b = static_cast<bool>(std::getline(b, line_b));
+            if (!more_a && !more_b) break;
+            if (line_a != line_b || more_a != more_b) {
+                differs = " (line " + std::to_string(line) + ": '" + (more_a ? line_a : "") + "' against '" +
+                          (more_b ? line_b : "") + "')";
+                break;
+            }
+        }
+    }
+    Check(!with.empty() && with == without, "an unread Mel leaves the PyTorch export as it is without it" + differs);
 }
 
 // A graph with several losses (TOFIX251 251.15, design section 19): PyTorch

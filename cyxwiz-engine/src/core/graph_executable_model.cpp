@@ -852,7 +852,8 @@ Tensor GraphExecutableModel::BackwardHeads(const std::vector<Tensor>& head_gradi
     std::map<PinKey, Tensor> pin_grads;
     const Tensor* like = nullptr;
     for (size_t i = 0; i < head_gradients.size(); ++i) {
-        if (head_gradients[i].NumElements() == 0) continue;
+        // No gradient for this head (an empty Tensor: its element count is 1).
+        if (NoGradient(head_gradients[i])) continue;
         const CompiledGraphEdge* prediction_edge = PredictionEdge(plan_, plan_.heads[i]);
         if (!prediction_edge) {
             throw std::runtime_error("GraphExecutableModel missing prediction edge");

@@ -939,8 +939,15 @@ void TestPairedPinRows() {
                                       canvas_node(7, gui::NodeType::CrossEntropyLoss, "Loss")};
     const std::vector<gui::NodeLink> links = {{1, 8, 12, 2, 21}, {2, 8, 14, 5, 51}, {3, 8, 13, 7, 72},
                                               {4, 1, 11, 8, 81}};
-    Check(view::WhatItDoes(loader, &compiled, &nodes, &links).empty(),
-          "the Data Input gives no row per part: its parts leave by the Data Loader");
+    {
+        // One Parts row (where the parts leave), no row per part.
+        const auto source_rows = view::WhatItDoes(speech, &compiled, &nodes, &links);
+        Check(source_rows.size() == 1 && source_rows[0].label == "Parts" &&
+                  source_rows[0].value == "text, speaker, audio and durations leave by 'Loader' (#8)",
+              "the Data Input gives no row per part: its parts leave by the Data Loader (" +
+                  std::to_string(source_rows.size()) + " rows" +
+                  (source_rows.empty() ? std::string() : ": " + source_rows[0].value) + ")");
+    }
     const auto rows = view::WhatItDoes(loader, &compiled, &nodes, &links);
     Check(rows.size() == 4 && rows[0].label == "text" && rows[1].label == "speaker" && rows[2].label == "audio" &&
               rows[3].label == "durations",
