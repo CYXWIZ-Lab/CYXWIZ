@@ -168,6 +168,36 @@ void CheckSameAsCpp(PythonNodeProvider& provider) {
     Check(Run(settings, 120, error) == python, "the same seed gives the same numbers again");
 }
 
+void CheckStepCompletion() {
+    const py::gil_scoped_acquire gil;
+    auto nodes = py::module_::import("pycyxwiz.nodes");
+    const py::object make = nodes.attr("_engine_step");
+    py::list seen;
+    nodes.attr("_engine_step") = py::cpp_function([make, seen](py::args args) mutable {
+        py::object step = make(*args);
+        seen.append(step);
+        return step;
+    });
+    std::string error;
+    const auto good = Term("Calm", "calm");
+    const bool ok = !Run(Settings({good}), 1, error).empty();
+    const size_t completed = seen.size();
+    const bool failed = Run(Settings({good, Term("Fails", "broken")}), 1, error).empty();
+    nodes.attr("_engine_step") = make;
+    Check(ok && completed > 0 && failed && seen.size() > completed &&
+              Has(error, "Reward 'broken' failed") && Has(error, "division by zero") && Has(error, "Traceback"),
+          "a later term's failure preserves its original traceback: " + error);
+    for (auto step : seen) {
+        bool expired = false;
+        try {
+            (void)py::getattr(step, "action");
+        } catch (const py::error_already_set& e) {
+            expired = e.matches(PyExc_RuntimeError) && Has(e.what(), "the step is over");
+        }
+        Check(expired, "the step expires on success and on a later term's error");
+    }
+}
+
 void CheckMistakes() {
     std::printf("a term that is wrong stops the run and is named\n");
     const auto said = [](const std::string& entry, const std::string& name, rl::TaskValues params = {}) {
@@ -338,6 +368,7 @@ int main() {
     {
         py::gil_scoped_release released;  // as in the Engine: a run's thread takes the lock
         CheckSameAsCpp(provider);
+        CheckStepCompletion();
         CheckMistakes();
         CheckTraining(work, provider);
         provider.Clear();

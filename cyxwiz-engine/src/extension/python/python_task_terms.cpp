@@ -124,11 +124,13 @@ public:
         const auto copies = static_cast<size_t>(step.copies);
         const py::gil_scoped_acquire gil;
         const rl::EngineTerm* asked = nullptr;
+        py::object shown;
+        bool answered = false;
         try {
             py::dict quantities;
             for (const auto& q : step.quantities)
                 quantities[py::str(q.name)] = py::make_tuple(Floats(q.values, copies * static_cast<size_t>(q.size)), q.size);
-            const py::object shown = make_step_(
+            shown = make_step_(
                 step.copies, step.seconds, quantities,
                 py::make_tuple(Floats(step.actions, copies * static_cast<size_t>(step.action_size)), step.action_size),
                 py::make_tuple(Floats(step.observations, copies * static_cast<size_t>(step.observation_size)),
@@ -143,12 +145,19 @@ public:
                                                     {static_cast<py::ssize_t>(sizeof(float))}));
                 answers += numbers;
             }
-            end_step_(shown);
-            return true;
+            answered = true;
         } catch (const std::exception& e) {  // a Python error: its message and traceback
             error = asked ? Failed(*asked, e) : std::string("The task's Python terms failed: ") + e.what();
+        }
+        if (!shown) return false;
+        // A term may have kept this Step even if a later term threw.
+        try {
+            end_step_(shown);
+        } catch (const std::exception& e) {
+            if (answered) error = std::string("Ending the task's Python step failed: ") + e.what();
             return false;
         }
+        return answered;
     }
 
 private:
