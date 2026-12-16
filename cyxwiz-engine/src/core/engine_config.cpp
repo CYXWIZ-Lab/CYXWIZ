@@ -302,6 +302,8 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             const auto& s = config["studio"];
             studio_.auto_save_at_start = s.value("auto_save_at_start", false);
             studio_.minimap = s.value("minimap", true);
+            studio_.animate_training = s.value("animate_training", true);
+            studio_.wire_values = s.value("wire_values", true);
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -698,7 +700,10 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
             {"audio_clip_mode", training_defaults_.audio_clip_mode},
             {"audio_length_seconds", training_defaults_.audio_length_seconds}
         };
-        config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start}, {"minimap", studio_.minimap}};
+        config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start},
+                            {"minimap", studio_.minimap},
+                            {"animate_training", studio_.animate_training},
+                            {"wire_values", studio_.wire_values}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},

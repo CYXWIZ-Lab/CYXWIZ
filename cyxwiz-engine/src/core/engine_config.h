@@ -129,6 +129,8 @@ struct StudioDebuggerConfig {
 struct StudioConfig {
     bool auto_save_at_start = false;  // File > Auto Save on when the Engine starts
     bool minimap = true;              // the canvas minimap
+    bool animate_training = true;     // lights along the training path while a graph trains
+    bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
     bool operator==(const StudioConfig&) const = default;
 };
 

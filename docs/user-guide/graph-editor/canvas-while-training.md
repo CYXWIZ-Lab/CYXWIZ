@@ -78,6 +78,15 @@ with more than one loss, or with a loss from an extension, has no readout.
 A tag on a link too short for it sits under the link. When you zoom out so
 far that the tags would be too small to read, they hide.
 
+## Turn it off
+
+In **Preferences > Studio**, under **Canvas**:
+
+- **Animate the canvas while training** (on by default). Off, the links of
+  the training path take the running colour and hold still.
+- **Show values on the wires** (on by default). Off, no tags and no
+  readout.
+
 ## Hover a link
 
 During a run, the hover on a link says in one line what moves on it, such

@@ -68,6 +68,12 @@ every start uses.
   up a Save dialog by itself).
 - **Show the canvas minimap** (on by default): View > Minimaps > Studio
   Minimap (M) still shows or hides it for the session.
+- **Animate the canvas while training** (on by default): lights run along the
+  training path, the data forward and the gradients back. Off, the path's
+  links take the running colour and hold still. See
+  [The canvas while a graph trains](../user-guide/graph-editor/canvas-while-training.md).
+- **Show values on the wires** (on by default): while a graph trains, the
+  batch shapes, the loss and the accuracy or mean return on the canvas.
 - **Require a passing Local Debug run before Train** (off by default): off,
   Train warns when the graph has no passing Local Debug (F6) run or changed
   since; on, Train refuses to start until it has one.

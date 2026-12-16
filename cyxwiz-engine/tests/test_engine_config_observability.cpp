@@ -150,8 +150,11 @@ int main() {
     start.console_commands_kept = 2000;
     config.SetPythonStart(start);
     cyxwiz::core::StudioConfig studio;
+    Check(studio.animate_training && studio.wire_values, "the canvas animates a run and shows its values by default");
     studio.auto_save_at_start = true;
     studio.minimap = false;
+    studio.animate_training = false;
+    studio.wire_values = false;
     config.SetStudio(studio);
     cyxwiz::core::TrainingDashboardConfig view;
     view.follow_current_epoch = true;

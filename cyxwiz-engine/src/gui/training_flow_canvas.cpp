@@ -363,6 +363,10 @@ void NodeEditor::UpdateTrainingFlow() {
 
     TrainingFlowCanvas::Settings settings;
     if (run.kind != tf::RunKind::None) {
+        // Preferences > Studio, read only while a run shows
+        const auto studio = cyxwiz::core::EngineConfig::Instance().GetStudio();
+        settings.animate = studio.animate_training;
+        settings.show_values = studio.wire_values;
         const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
         const cyxwiz::RLTrainingConfiguration* rl = rl_run ? rl_run_->Config() : nullptr;
         TrainingFlowCanvas::GraphKey key;
