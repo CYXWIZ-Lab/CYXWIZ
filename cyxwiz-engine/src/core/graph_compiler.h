@@ -798,6 +798,7 @@ struct TrainingConfiguration {
             case gui::NodeType::TripletLoss: return "Triplet";
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
+            case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }

@@ -49,6 +49,7 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::SmoothL1Loss: return "Smooth L1 Loss";
         case gui::NodeType::HuberLoss: return "Huber Loss";
         case gui::NodeType::NLLLoss: return "NLL Loss";
+        case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
         case gui::NodeType::FocalLoss: return "Focal Loss";
         case gui::NodeType::SoftDiceLoss: return "Soft Dice Loss";
         case gui::NodeType::TverskyLoss: return "Tversky Loss";
@@ -118,6 +119,7 @@ std::vector<size_t> ExpectedTargetShape(
         case gui::NodeType::CrossEntropyLoss:
         case gui::NodeType::FocalLoss:
         case gui::NodeType::NLLLoss:
+        case gui::NodeType::PreferencePairLoss:
             return {1};
         default:
             return prediction_shape;

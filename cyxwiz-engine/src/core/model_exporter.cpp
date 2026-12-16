@@ -317,7 +317,8 @@ bool InferSequenceAssetsFromGraph(
 
             const auto& params = node["parameters"];
             const auto type = static_cast<gui::NodeType>(node.value("type", -1));
-            if (type == gui::NodeType::CrossEntropyLoss || type == gui::NodeType::NLLLoss) {
+            if (type == gui::NodeType::CrossEntropyLoss || type == gui::NodeType::NLLLoss ||
+                type == gui::NodeType::PreferencePairLoss) {
                 int64_t loss_ignore = 0;
                 if (ReadInt64Param(params, "ignore_index", loss_ignore)) loss_ignore_index = loss_ignore;
             }

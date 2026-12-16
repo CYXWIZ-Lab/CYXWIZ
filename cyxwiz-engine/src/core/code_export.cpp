@@ -240,12 +240,28 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token) {
                                 : "output, target.view_as(output).float()";
             break;
         }
+        // DPO needs the chosen and rejected windows and a frozen reference
+        // model: no criterion call takes those.
+        case NodeType::PreferencePairLoss:
+            out.setup = "    criterion = None  # " + EffectiveNodeName(*node) +
+                        ": preference tuning (DPO) is not exported; it scores the chosen answer against the "
+                        "rejected one, each relative to a frozen reference model. Write it here\n";
+            break;
         default:
             out.setup = "    criterion = None  # " + EffectiveNodeName(*node) +
                         ": PyTorch has no built-in loss for it; write it here\n";
             break;
     }
     return out;
+}
+
+// The Preference Loss has no export: a template that always compiles a
+// cross-entropy says so, so the example does not train another loss unseen.
+std::string PreferenceLossNote(const MLNode* node, const std::string& indent) {
+    if (!node || node->type != NodeType::PreferencePairLoss) return {};
+    return indent + "# " + EffectiveNodeName(*node) +
+           ": preference tuning (DPO) is not exported; the cross-entropy below is a placeholder, "
+           "not the graph's loss\n";
 }
 
 
@@ -2159,6 +2175,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    model.summary()\n\n";
 
     code += "    # Compile model\n";
+    code += PreferenceLossNote(FindExportLossNode(), "    ");
     code += "    model.compile(\n";
     code += "        optimizer='adam',\n";
     // The model ends in raw scores, as the Engine trains it: a last Softmax
@@ -2259,6 +2276,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "model.summary()\n\n";
 
     code += "# Compile model\n";
+    code += PreferenceLossNote(FindExportLossNode(), "");
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
     code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
@@ -2718,6 +2736,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";
     code += "        optimizer = cx.Adam(learning_rate=learning_rate)\n";
+    code += PreferenceLossNote(FindExportLossNode(), "        ");
     code += "        loss_fn = cx.CrossEntropyLoss()\n\n";
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";

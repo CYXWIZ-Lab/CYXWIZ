@@ -1028,6 +1028,17 @@ void TrainingExecutor::Train(
             train_role_transform_ = *transform;
         }
     }
+    // The preference (DPO) step is not in this build: a run with the node
+    // stops here instead of training plain cross-entropy on the chosen window.
+    if (config_.loss_type == gui::NodeType::PreferencePairLoss) {
+        const std::string reason =
+            "The Preference Loss (DPO) node's training step is not in this build: the run would train plain "
+            "cross-entropy on the chosen answers. Use Cross Entropy for supervised fine-tuning until the "
+            "preference step ships.";
+        spdlog::error("TrainingExecutor: {}", reason);
+        fail_run("preference_step_unavailable: " + reason);
+        return;
+    }
     try {
         if (IsBalancedClassWeightRequest(config_) && (!label_policy_ || label_policy_->class_weights.empty()))
             throw std::runtime_error(

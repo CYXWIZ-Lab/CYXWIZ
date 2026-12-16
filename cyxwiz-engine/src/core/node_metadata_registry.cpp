@@ -705,6 +705,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "multiclass_classification",
         "Use for class labels when the model outputs log probabilities.");
     apply_task_type_guidance(
+        NodeType::PreferencePairLoss,
+        "language_model",
+        "Use for chosen and rejected answer pairs on a language model.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -4167,6 +4171,19 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::PreferencePairLoss, NodeCategory::Training, "Preference Loss (DPO)", ICON_FA_CHART_PIE,
+        {"preference", "dpo", "rlhf", "pairs", "chosen", "rejected",
+         "language model", "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Preference tuning (DPO) for language models: trains on token-window pairs from the Tokenizer's Rejected column, scoring the chosen answer against the rejected one, each relative to a frozen reference model.", "", "",
+        {{"Logits", PinType::Tensor, true, "Token scores [N,T,C] of the chosen window; the rejected window is read from the same batch"},
+         {"Labels", PinType::Labels, true, "Next-token targets [N,T] of the chosen window; the batch carries the rejected half"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
+         {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,

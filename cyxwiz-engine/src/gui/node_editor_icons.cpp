@@ -194,6 +194,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::BCELoss:
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
+            case NodeType::PreferencePairLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -685,6 +686,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::BCELoss:
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
+            case NodeType::PreferencePairLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1055,6 +1057,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::BCELoss:
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
+            case NodeType::PreferencePairLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1385,6 +1388,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::BCELoss:
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
+            case NodeType::PreferencePairLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1715,6 +1719,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::BCELoss:
             case NodeType::BCEWithLogits:
             case NodeType::NLLLoss:
+            case NodeType::PreferencePairLoss:
             case NodeType::SoftDiceLoss:
             case NodeType::TverskyLoss:
             case NodeType::JaccardLoss:
@@ -1974,6 +1979,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::BCELoss:
         case NodeType::BCEWithLogits:
         case NodeType::NLLLoss:
+        case NodeType::PreferencePairLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:

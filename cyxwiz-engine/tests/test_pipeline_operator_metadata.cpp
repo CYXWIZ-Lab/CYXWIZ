@@ -790,6 +790,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -3467,6 +3468,21 @@ void CheckLossFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
               ParameterMatches(cross_entropy, "class_weights", "string", ""),
           "CrossEntropy should expose the compiler and backend-owned options");
 
+    // The Preference Loss: chosen-window logits and targets in, one loss out;
+    // one mean over the pairs, so no reduction.
+    const auto* preference =
+        metadata.GetMetadata(gui::NodeType::PreferencePairLoss);
+    Check(preference != nullptr && preference->IsImplemented() &&
+              cyxwiz::CanAddNodeToGraph(*preference) &&
+              HasInputType(preference, "Logits", gui::PinType::Tensor) &&
+              HasInputType(preference, "Labels", gui::PinType::Labels) &&
+              preference->outputs.size() == 1 &&
+              preference->outputs[0].type == gui::PinType::Loss &&
+              ParameterMatches(preference, "beta", "float", "0.1") &&
+              ParameterMatches(preference, "reference_checkpoint", "string", "") &&
+              ParameterMatches(preference, "ignore_index", "int", "-100"),
+          "Preference Loss should expose beta, the reference checkpoint and ignore_index");
+
     const auto* focal = metadata.GetMetadata(gui::NodeType::FocalLoss);
     Check(HasInputType(focal, "Logits", gui::PinType::Tensor) &&
               HasInputType(focal, "Labels", gui::PinType::Labels) &&
@@ -5237,6 +5253,7 @@ int main() {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5362,6 +5379,7 @@ int main() {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5740,6 +5758,7 @@ int main() {
         {gui::NodeType::SmoothL1Loss, "loss"},
         {gui::NodeType::HuberLoss, "loss"},
         {gui::NodeType::NLLLoss, "loss"},
+        {gui::NodeType::PreferencePairLoss, "loss"},
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},
@@ -6028,6 +6047,10 @@ int main() {
           "searching binary should find BCE with Logits metadata");
     Check(SearchContainsType(metadata, "negative log likelihood", gui::NodeType::NLLLoss),
           "searching negative log likelihood should find NLL Loss metadata");
+    Check(SearchContainsType(metadata, "dpo", gui::NodeType::PreferencePairLoss),
+          "searching dpo should find Preference Loss metadata");
+    Check(SearchContainsType(metadata, "preference", gui::NodeType::PreferencePairLoss),
+          "searching preference should find Preference Loss metadata");
     Check(SearchContainsType(metadata, "soft dice", gui::NodeType::SoftDiceLoss),
           "searching soft dice should find Soft Dice Loss metadata");
     Check(SearchContainsType(metadata, "segmentation", gui::NodeType::SoftDiceLoss),
