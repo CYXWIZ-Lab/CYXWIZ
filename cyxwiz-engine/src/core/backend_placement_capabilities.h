@@ -34,6 +34,8 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::DepthwiseConv2D: return "DepthwiseConv2D";
         case gui::NodeType::MaxPool2D: return "MaxPool2D";
         case gui::NodeType::AvgPool2D: return "AvgPool2D";
+        case gui::NodeType::MaxPool1D: return "MaxPool1D";
+        case gui::NodeType::AvgPool1D: return "AvgPool1D";
         case gui::NodeType::GlobalMaxPool: return "GlobalMaxPool";
         case gui::NodeType::GlobalAvgPool: return "GlobalAvgPool";
         case gui::NodeType::AdaptiveAvgPool: return "AdaptiveAvgPool";
@@ -150,6 +152,8 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::AdaptiveAvgPool:
@@ -194,6 +198,8 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::DepthwiseConv2D:
         case gui::NodeType::MaxPool2D:
         case gui::NodeType::AvgPool2D:
+        case gui::NodeType::MaxPool1D:
+        case gui::NodeType::AvgPool1D:
         case gui::NodeType::GlobalMaxPool:
         case gui::NodeType::GlobalAvgPool:
         case gui::NodeType::AdaptiveAvgPool:

@@ -48,7 +48,13 @@ the baseline score with **Accuracy** is the accuracy Run Test reports.
      the picked ones are scored (shuffled or zeroed one at a time), the
      others keep each row's own values;
    - **Target column**: the label, suggested from the training run
-     ("class").
+     ("class"). Its values are read as the classes the model's outputs
+     stand for: when it is the trained run's label, through that run's own
+     numbering (text labels, and numbers it renumbered, such as 1 to 3
+     trained as 0 to 2); otherwise texts in sorted order (all-number texts
+     as numbers: 1, 2, 10) and numbers as they are. A row whose target is
+     empty, or a class the trained run does not know, is left out of the
+     analysis (the log says how many), not scored as a wrong prediction.
 3. Pick the method (see the table that follows) and, for Permutation and
    Drop-Column, the **Scoring**: *Accuracy* for classification, *MSE* for
    regression. Accuracy counts the class Run Test gives each row (with the

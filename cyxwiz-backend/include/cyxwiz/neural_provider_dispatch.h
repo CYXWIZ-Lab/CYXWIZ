@@ -84,6 +84,7 @@ struct AttentionProviderShape {
     bool training = false;
     float attention_dropout = 0.0f;  // applied only when training
     uint64_t dropout_seed = 0;
+    bool key_lengths = false;  // the inputs end with the keys' lengths (NeuralOpRequest::key_lengths)
 };
 CYXWIZ_API NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDeviceTarget& target,
                                                     const AttentionProviderShape& shape);
@@ -99,13 +100,17 @@ CYXWIZ_API NeuralOpRequest AttentionProviderRequest(NeuralOp op, const NeuralDev
 // never classed as another family's.
 CYXWIZ_API std::optional<GpuOperationFamily> NeuralOpFamily(NeuralOp op);
 // The provider ops of a family, forward before backward; empty for a family
-// no provider op exists for (a graph's Dense layers, the losses, ...).
+// no provider op of its own exists for (the losses, ...). A model's Dense
+// layers (DenseMatmul) have none of their own: where a provider runs a chain
+// of them, it runs the fused MLP's ops (NeuralOpFamily: FusedMlp).
 CYXWIZ_API std::vector<NeuralOp> NeuralOpsOfFamily(GpuOperationFamily family);
 // The provider requests of an entry's reference request on `target`, one per
 // op of its family, built as the layers and the learners build theirs:
 // device-resident Float32 for attention, Conv2D, the fused MLP (two hidden
-// tanh layers and a plain output layer), the joint Adam step and PPO's ops
-// (a continuous policy); host-staged for the recurrent ops (RNN with tanh).
+// tanh layers and a plain output layer), a model's Dense chain (ReLU, the
+// forward kept and the backward with both gradients), the joint Adam step and
+// PPO's ops (a continuous policy); host-staged for the recurrent ops (RNN
+// with tanh).
 // Empty when the entry has no reference request or its family no provider op.
 CYXWIZ_API std::vector<NeuralOpRequest> ReferenceProviderRequests(const DeclaredComputePath& entry,
                                                                   const NeuralDeviceTarget& target);
@@ -174,6 +179,46 @@ enum class ComputePathCheckResult {
 };
 CYXWIZ_API const char* ComputePathCheckResultName(ComputePathCheckResult result);
 
+// One size of Verify's speed measure of the fused small-network kernels
+// beside ArrayFire (ComputePathCheck::fused_speed)
+struct FusedSpeedPoint {
+    uint64_t work = 0;          // rows x weights of the network in one call
+    double fused_ms = 0.0;      // a training step's calls on the provider; 0: it did not take this size
+    double arrayfire_ms = 0.0;  // the same calls as the layers on ArrayFire; 0: not timed
+};
+
+// Where the fused small-network kernels stop being faster than ArrayFire on
+// the checked device: measured after the fused MLP check passed, in the same
+// process. A training step's calls (the forward kept, then the backward with
+// the parameters' gradients, synchronised once as a step is) of one network
+// (64 inputs, two hidden layers with ReLU, 16 outputs, 256 rows) whose hidden
+// width puts it near 2, 8, 16 and 32 million rows x weights, on the provider
+// and as the layers on ArrayFire. Timing only: it never changes the check's
+// result.
+struct FusedSpeedMeasure {
+    // How faster_up_to was found
+    enum class Bound {
+        None,                // not measured (`note` says why)
+        Crossed,             // between two sizes, interpolated
+        FasterAtEverySize,   // faster at every size timed: the largest (a lower bound)
+        SlowerAtEverySize,   // slower already at the smallest: the smallest (an upper bound)
+    };
+    Bound bound = Bound::None;
+    // Rows x weights where the fused kernels stop being faster; 0 when None
+    uint64_t faster_up_to = 0;
+    std::vector<FusedSpeedPoint> points;
+    double milliseconds = 0.0;  // the whole measure
+    std::string note;           // why not measured, or what limited it (a size the provider declined)
+};
+// "crossed", "faster_at_every_size", "slower_at_every_size", "none"
+CYXWIZ_API const char* FusedSpeedBoundName(FusedSpeedMeasure::Bound bound);
+// Sets `measure`'s bound and faster_up_to from its points (in rising work;
+// a point with either time 0 is skipped): the first size where the fused
+// time is not under ArrayFire's, interpolated linearly in work from the size
+// before it (the fused kernels' time grows about linearly with the work,
+// ArrayFire's stays nearly flat). None when no point has both times.
+CYXWIZ_API void DecideFusedSpeed(FusedSpeedMeasure& measure);
+
 struct ComputePathCheck {
     GpuOperationFamily family = GpuOperationFamily::DeviceProbe;
     DeviceType device = DeviceType::CPU;
@@ -199,6 +244,10 @@ struct ComputePathCheck {
     std::string module_version;
     int module_abi = 0;
     std::string module_sha256;
+    // The fused MLP entry, Verified: where its kernels stop being faster than
+    // ArrayFire on this device (not counted in `milliseconds`). Bound::None
+    // for every other family and result.
+    FusedSpeedMeasure fused_speed;
 };
 
 // Checks a Shipped or Experimental provider entry on `target`, which must be
@@ -214,6 +263,8 @@ struct ComputePathCheck {
 //    show the entry's provider ran every op of the sample;
 //  - the same code with the same inputs and parameters on ArrayFire's CPU
 //    backend, where no provider runs, as the reference.
+// A Verified fused MLP entry then has its speed measured beside ArrayFire on
+// the device (fused_speed, about half a second to a second).
 // Never throws; the thread is back on `target` when it returns. Changes no
 // registry state: applying a failure is the caller's (Verify's evidence).
 CYXWIZ_API ComputePathCheck QualifyDeclaredComputePath(const DeclaredComputePath& entry,

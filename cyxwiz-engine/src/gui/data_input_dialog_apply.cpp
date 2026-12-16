@@ -71,6 +71,7 @@ void DataInputDialog::Apply() {
                 apply_status_message_ = "Already loaded - reused " +
                     existing->second;
                 apply_in_progress_ = false;
+                CommitApplied();
                 spdlog::info(
                     "DataInputDialog: unchanged Apply reused registered dataset '{}'",
                     existing->second);
@@ -178,8 +179,7 @@ void DataInputDialog::Apply() {
         } else if (file_category_ == FileCategory::Audio) {
             node_->parameters["sample_rate"] = std::to_string(sample_rate_);
             node_->parameters["max_duration"] = std::to_string(duration_sec_);
-            // Audio is always mixed to mono; the checkbox did nothing.
-            node_->parameters.erase("mono");
+            node_->parameters["audio_clip_mode"] = cyxwiz::AudioClipModeWord(clip_mode_);
         } else if (file_category_ == FileCategory::Text) {
             // Persist text dialog state so reopening the dialog restores
             // the layout choice and column mapping. Tokenizing is the Text
@@ -529,11 +529,8 @@ void DataInputDialog::Apply() {
         return;
     } else if (strlen(folder_path_) > 0 &&
                file_category_ == FileCategory::Audio) {
-        // Audio folder load — routes through AudioLoader. Feature
-        // extraction still runs lazily inside AudioDataset::GetItem
-        // at training time; the loader only scans to surface invalid
-        // folders early and stash num_samples / num_classes /
-        // feature shape in the registry.
+        // Apply validates the manifest. Training prepares or reopens a
+        // cached set of features or recordings before the first batch.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;
@@ -563,12 +560,14 @@ void DataInputDialog::Apply() {
         ctx.source_path            = cyxwiz::ResolveProjectDataPath(
             folder_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.previous_dataset_name  = previous_dataset_name;
-        ctx.audio_labels_csv       = audio_labels_csv_;
+        ctx.audio_labels_csv       = cyxwiz::ResolveProjectDataPath(
+            audio_labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.audio_filename_col     = audio_filename_col_;
         ctx.audio_label_col        = audio_label_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
+        ctx.audio_clip_mode        = clip_mode_;
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {
@@ -642,7 +641,8 @@ void DataInputDialog::Apply() {
         ctx.source_path           = cyxwiz::ResolveProjectDataPath(
             folder_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.previous_dataset_name = previous_dataset_name;
-        ctx.image_labels_csv      = labels_csv_;
+        ctx.image_labels_csv      = cyxwiz::ResolveProjectDataPath(
+            labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.image_layout          = static_cast<int>(image_layout_);
         ctx.image_class_names     = class_names_edit_;
 
@@ -824,6 +824,10 @@ void DataInputDialog::PollAsyncLoadResult() {
             }
         }
 
+        if (apply_success_) {
+            CommitApplied();
+            ForgetLoadedSetFacts();
+        }
         spdlog::info("DataInputDialog: async load complete - {}", apply_status_message_);
     } else {
         apply_success_ = false;

@@ -5,8 +5,13 @@
 #include <sstream>
 #include <ctime>
 #include <chrono>
+#include <utility>
 
 namespace network {
+namespace {
+// Avoid touching the owner's thread handle from an early or concurrent callback.
+thread_local DataStreamClient* batch_worker = nullptr;
+}  // namespace
 
 // Helper: format bytes as human-readable
 static std::string FormatBytes(int64_t bytes) {
@@ -55,11 +60,11 @@ std::string CloudDatasetInfo::GetCreatedAtString() const {
 DataStreamClient::DataStreamClient() = default;
 
 DataStreamClient::~DataStreamClient() {
-    StopStreaming();
     Disconnect();
 }
 
 bool DataStreamClient::Connect(const std::string& gateway_address) {
+    if (batch_worker == this) return false;
     if (connected_ && gateway_address_ == gateway_address) {
         return true;
     }
@@ -95,6 +100,7 @@ bool DataStreamClient::Connect(const std::string& gateway_address) {
 
 void DataStreamClient::Disconnect() {
     StopStreaming();
+    if (batch_worker == this) return;
     stub_.reset();
     channel_.reset();
     connected_ = false;
@@ -622,44 +628,43 @@ bool DataStreamClient::StartStreaming(const std::string& dataset_id,
                                        bool shuffle,
                                        int64_t seed,
                                        const std::string& access_token) {
+    if (batch_worker == this) return false;
     if (!connected_ || !stub_) {
         last_error_ = "Not connected";
         return false;
     }
 
-    if (streaming_.load()) {
-        StopStreaming();
+    // A finished stream still owns a joinable worker after EOF or RPC failure.
+    StopStreaming();
+    should_stop_ = false;
+    current_batch_ = 0;
+    total_batches_ = 0;
+    try {
+        // Even an immediate stop can now cancel the first blocking read.
+        stream_context_ = std::make_unique<grpc::ClientContext>();
+        AddAuthMetadata(*stream_context_);
+        streaming_ = true;
+        streaming_thread_ = std::thread(
+            &DataStreamClient::StreamingThread, this, dataset_id, batch_size,
+            std::move(on_batch), std::move(on_error), std::move(on_complete),
+            start_index, prefetch_batches, max_trust_level, shuffle, seed, access_token);
+    } catch (const std::exception& e) {
+        streaming_ = false;
+        stream_context_.reset();
+        last_error_ = e.what();
+        return false;
     }
-
-    streaming_.store(true);
-    should_stop_.store(false);
-    current_batch_.store(0);
-    total_batches_.store(0);
-
-    // Start streaming thread
-    streaming_thread_ = std::make_unique<std::thread>(
-        &DataStreamClient::StreamingThread, this,
-        dataset_id, batch_size, on_batch, on_error, on_complete,
-        start_index, prefetch_batches, max_trust_level, shuffle, seed, access_token
-    );
-
     return true;
 }
 
 void DataStreamClient::StopStreaming() {
-    should_stop_.store(true);
+    should_stop_ = true;
+    if (stream_context_) stream_context_->TryCancel();
+    if (batch_worker == this) return;
 
-    if (stream_context_) {
-        stream_context_->TryCancel();
-    }
-
-    if (streaming_thread_ && streaming_thread_->joinable()) {
-        streaming_thread_->join();
-    }
-
-    streaming_thread_.reset();
+    if (streaming_thread_.joinable()) streaming_thread_.join();
     stream_context_.reset();
-    streaming_.store(false);
+    streaming_ = false;
 }
 
 float DataStreamClient::GetStreamingProgress() const {
@@ -679,9 +684,7 @@ void DataStreamClient::StreamingThread(const std::string& dataset_id,
                                          bool shuffle,
                                          int64_t seed,
                                          const std::string& access_token) {
-    stream_context_ = std::make_unique<grpc::ClientContext>();
-    AddAuthMetadata(*stream_context_);
-
+    batch_worker = this;
     cyxcloud::datastream::StreamBatchesRequest request;
     request.set_dataset_id(dataset_id);
     if (!access_token.empty()) {
@@ -696,7 +699,7 @@ void DataStreamClient::StreamingThread(const std::string& dataset_id,
 
     auto reader = stub_->StreamBatches(stream_context_.get(), request);
     if (!reader) {
-        if (on_error) {
+        if (!should_stop_ && on_error) {
             on_error("Failed to create stream reader");
         }
         streaming_.store(false);
@@ -704,7 +707,7 @@ void DataStreamClient::StreamingThread(const std::string& dataset_id,
     }
 
     cyxcloud::datastream::BatchResponse proto_batch;
-    while (!should_stop_.load() && reader->Read(&proto_batch)) {
+    while (!should_stop_ && reader->Read(&proto_batch) && !should_stop_) {
         // Update progress
         current_batch_.store(proto_batch.batch_index() + 1);
         total_batches_.store(proto_batch.total_batches());
@@ -741,9 +744,11 @@ void DataStreamClient::StreamingThread(const std::string& dataset_id,
     }
 
     grpc::Status status = reader->Finish();
+    const bool cancelled = should_stop_.load();
     streaming_.store(false);
+    if (cancelled) return;
 
-    if (!status.ok() && !should_stop_.load()) {
+    if (!status.ok()) {
         if (on_error) {
             on_error(status.error_message());
         }

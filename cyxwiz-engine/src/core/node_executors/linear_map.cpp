@@ -122,6 +122,7 @@ arrow::Status ReadNumberColumns(const std::shared_ptr<arrow::Table>& table, cons
         if (complete[static_cast<size_t>(r)]) out.rows.push_back(r);
     const size_t kept = out.rows.size();
     out.data.resize(kept * out.cols);
+    if (!kept) return arrow::Status::OK();
     const bool all = kept == static_cast<size_t>(n);
     for (size_t j = 0; j < out.cols; ++j) {
         double* dest = out.data.data() + j * kept;
@@ -129,6 +130,7 @@ arrow::Status ReadNumberColumns(const std::shared_ptr<arrow::Table>& table, cons
         int64_t r = 0;
         for (const auto& chunk : columns[j]->chunks()) {
             const auto values = std::static_pointer_cast<arrow::DoubleArray>(chunk);
+            if (values->length() == 0) continue;
             const double* raw = values->raw_values();
             if (all) {
                 std::copy(raw, raw + values->length(), dest + k);
@@ -143,15 +145,20 @@ arrow::Status ReadNumberColumns(const std::shared_ptr<arrow::Table>& table, cons
     return arrow::Status::OK();
 }
 
-NumberColumns TrainColumns(const std::shared_ptr<arrow::Table>& table, const NumberColumns& all) {
+std::optional<NumberColumns> TrainSubset(const std::shared_ptr<arrow::Table>& table, const NumberColumns& all) {
     const std::vector<bool> train = TrainRowMask(table);
-    if (train.empty()) return all;
+    if (train.empty()) return std::nullopt;
+    const auto selected = [&](int64_t row) { return train[static_cast<size_t>(row)]; };
+    const size_t count = static_cast<size_t>(std::count_if(all.rows.begin(), all.rows.end(), selected));
+    if (count == all.rows.size()) return std::nullopt;
     NumberColumns out;
     out.total = all.total;
     out.cols = all.cols;
     std::vector<size_t> picked;
+    picked.reserve(count);
+    out.rows.reserve(count);
     for (size_t i = 0; i < all.rows.size(); ++i)
-        if (train[static_cast<size_t>(all.rows[i])]) {
+        if (selected(all.rows[i])) {
             picked.push_back(i);
             out.rows.push_back(all.rows[i]);
         }
@@ -182,7 +189,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearMapTable(const std::shared_pt
         for (size_t c = 0; c < k; ++c) {
             arrow::DoubleBuilder b;
             ARROW_RETURN_NOT_OK(b.Reserve(rows.total));
-            const double* column = mapped.data() + c * static_cast<size_t>(n);
+            const double* column = n ? mapped.data() + c * static_cast<size_t>(n) : nullptr;
             size_t next = 0;
             for (int64_t r = 0; r < rows.total; ++r) {
                 if (next < rows.rows.size() && rows.rows[next] == r) b.UnsafeAppend(column[next++]);
@@ -200,38 +207,41 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearMapTable(const std::shared_pt
     for (size_t c = 0; c < k; ++c) {
         arrow::FloatBuilder b;
         ARROW_RETURN_NOT_OK(b.Reserve(n));
-        const double* column = mapped.data() + c * static_cast<size_t>(n);
+        const double* column = n ? mapped.data() + c * static_cast<size_t>(n) : nullptr;
         for (int64_t r = 0; r < n; ++r) b.UnsafeAppend(static_cast<float>(column[r]));
         std::shared_ptr<arrow::Array> a;
         ARROW_RETURN_NOT_OK(b.Finish(&a));
         fields.push_back(arrow::field(map.outputs[c], arrow::float32()));
         arrays.push_back(std::make_shared<arrow::ChunkedArray>(a));
     }
+    const auto partition = input->GetColumnByName(kSplitPartitionColumn);
+    bool identity = (!label_col.empty() || partition) && n == input->num_rows();
+    for (int64_t i = 0; identity && i < n; ++i) identity = rows.rows[static_cast<size_t>(i)] == i;
+
+    // Both Take calls are synchronous. Borrow the source row IDs only while
+    // rows is alive, and keep only the gathered values in the output table.
+    std::shared_ptr<arrow::Array> indices;
+    const auto carry = [&](const std::shared_ptr<arrow::ChunkedArray>& column) -> arrow::Status {
+        if (identity) {
+            arrays.push_back(column);
+        } else {
+            if (!indices) indices = std::make_shared<arrow::Int64Array>(n, arrow::Buffer::Wrap(rows.rows));
+            ARROW_ASSIGN_OR_RAISE(const arrow::Datum kept, arrow::compute::Take(column, indices));
+            arrays.push_back(kept.chunked_array());
+        }
+        return arrow::Status::OK();
+    };
     if (!label_col.empty()) {
-        // The label of each kept row as it is - same type, same values, nulls
-        // kept - named y as the other projection steps name it. The step never
-        // changes a target (TOFIX223 0.7: it once read the label as int32, so a
-        // float target was truncated and a missing one became class 0).
         const auto column = input->GetColumnByName(label_col);
         if (!column) return arrow::Status::KeyError(op_name + ": label column '" + label_col + "' not found");
-        arrow::Int64Builder index_builder;
-        ARROW_RETURN_NOT_OK(index_builder.AppendValues(rows.rows));
-        std::shared_ptr<arrow::Array> indices;
-        ARROW_RETURN_NOT_OK(index_builder.Finish(&indices));
-        ARROW_ASSIGN_OR_RAISE(const arrow::Datum kept, arrow::compute::Take(column, indices));
+        ARROW_RETURN_NOT_OK(carry(column));
         fields.push_back(arrow::field("y", column->type(), true, input->schema()->GetFieldByName(label_col)->metadata()));
-        arrays.push_back(kept.chunked_array());
     }
-    // The split the step learned from, for the rows kept.
-    const std::vector<int8_t> parts = PartitionValues(input);
-    if (!parts.empty()) {
-        arrow::Int8Builder b;
-        ARROW_RETURN_NOT_OK(b.Reserve(n));
-        for (const int64_t row : rows.rows) b.UnsafeAppend(parts[static_cast<size_t>(row)]);
-        std::shared_ptr<arrow::Array> a;
-        ARROW_RETURN_NOT_OK(b.Finish(&a));
+    // Preserve null split IDs. Turning them into zero would make them Train
+    // rows for the next fitted step, even though TrainRowMask excluded them.
+    if (partition && partition->length() && partition->type()->id() == arrow::Type::INT8) {
+        ARROW_RETURN_NOT_OK(carry(partition));
         fields.push_back(arrow::field(kSplitPartitionColumn, arrow::int8()));
-        arrays.push_back(std::make_shared<arrow::ChunkedArray>(a));
     }
     return arrow::Table::Make(arrow::schema(fields), arrays, n);
 }

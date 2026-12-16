@@ -3,6 +3,8 @@
 #include "cache_prune.h"
 #include "datasets/image_csv_dataset.h"
 #include "datasets/image_folder_dataset.h"
+#include "project_cache_dir.h"
+#include "sha256_digest.h"
 
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
@@ -59,9 +61,6 @@ struct Preamble {
     uint64_t reserved[3];
 };
 static_assert(sizeof(Preamble) == kPixelOffset, "the preamble is 64 bytes");
-
-std::mutex project_root_mutex;
-std::string project_root;
 
 uint64_t Fnv(uint64_t hash, const std::string& text) {
     for (unsigned char c : text) {
@@ -141,7 +140,7 @@ std::multiset<std::string>& OpenPaths() {
 
 void PruneImageCache() {
     CacheFolder folder;
-    folder.path = ImageCacheDir("images");
+    folder.path = ProjectCacheDir("images");
     folder.extension = kExtension;
     folder.in_use = [](const fs::path& path) {
         std::lock_guard<std::mutex> lock(open_mutex);
@@ -154,17 +153,6 @@ void PruneImageCache() {
 }
 
 }  // namespace
-
-void SetImageCacheProjectRoot(const std::string& root) {
-    std::lock_guard<std::mutex> lock(project_root_mutex);
-    project_root = root;
-}
-
-fs::path ImageCacheDir(const std::string& kind) {
-    std::lock_guard<std::mutex> lock(project_root_mutex);
-    if (!project_root.empty()) return fs::path(project_root) / "cache" / kind;
-    return fs::temp_directory_path() / "cyxwiz" / kind;
-}
 
 ImageSetListing ListImageSet(const DataRegistry::ImageDatasetEntry& entry) {
     // The size does not matter for listing; the datasets read no pixels for it.
@@ -195,6 +183,20 @@ std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing) {
     }
     std::sort(rows.begin(), rows.end());
     return rows;
+}
+
+std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry) {
+    const ImageSetListing listing = ListImageSet(entry);
+    Sha256Hasher hasher;
+    std::string digest, error;
+    bool ok = true;
+    for (const auto& name : listing.class_names) ok = ok && hasher.Update("class|" + name + '\n', error);
+    for (size_t i = 0; i < listing.files.size(); ++i)
+        ok = ok && hasher.Update(listing.files[i] + '|' + std::to_string(listing.labels[i]) + '\n', error);
+    for (const auto& row : ImageFileIdentityRows(listing)) ok = ok && hasher.Update(row + '\n', error);
+    if (!ok || !hasher.Finish(digest, error))
+        throw std::runtime_error("the images in '" + entry.folder_path + "' could not be fingerprinted: " + error);
+    return digest;
 }
 
 std::string ImageSetSignature(const DataRegistry::ImageDatasetEntry& entry) {
@@ -299,13 +301,14 @@ std::shared_ptr<const PreparedImageSet> PreparedImageSet::Open(const fs::path& p
         set->width_ = header.value("width", size_t{0});
         set->channels_ = header.value("channels", size_t{3});
         set->labels_ = header.value("labels", std::vector<int>{});
-        set->files_ = header.value("files", std::vector<std::string>{});
+        set->files_ = std::make_shared<const std::vector<std::string>>(
+            header.value("files", std::vector<std::string>{}));
         set->class_names_ = header.value("class_names", std::vector<std::string>{});
         set->unreadable_ = header.value("unreadable", std::vector<std::string>{});
     } catch (const std::exception& e) {
         return fail(std::string("unreadable prepared image header: ") + e.what());
     }
-    if (set->files_.size() != set->labels_.size() ||
+    if (set->Files().size() != set->labels_.size() ||
         set->Count() * set->RowBytes() != preamble.pixel_bytes)
         return fail("prepared image set sizes do not match: " + path.string());
     set->pixels_ = bytes + preamble.pixel_offset;
@@ -334,7 +337,7 @@ std::string PreparedImageSetKey(const DataRegistry::ImageDatasetEntry& entry, co
 }
 
 fs::path PreparedImageSetPath(const std::string& key) {
-    return ImageCacheDir("images") / (key + kExtension);
+    return ProjectCacheDir("images") / (key + kExtension);
 }
 
 namespace {
@@ -741,7 +744,7 @@ bool SameFile(const std::string& a, const std::string& b) {
 std::vector<PreparedImageSetInfo> ListPreparedImageSets(const DataRegistry::ImageDatasetEntry& entry) {
     std::vector<PreparedImageSetInfo> sets;
     std::error_code ec;
-    const fs::path dir = ImageCacheDir("images");
+    const fs::path dir = ProjectCacheDir("images");
     if (!fs::is_directory(dir, ec)) return sets;
     for (const auto& item : fs::directory_iterator(dir, ec)) {
         if (!item.is_regular_file(ec) || item.path().extension() != kExtension) continue;

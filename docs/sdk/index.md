@@ -25,7 +25,7 @@ A C++ plugin can also add **dataset formats** (Data Input opens their files)
 and **dataset analytics** (Data Studio's Explore > Plugins runs them): see
 [Data plugins](guides/data-plugins.md).
 
-> Checked against plugin API 1.4.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
 > Each guide carries this line; a test fails when the plugin API or pycyxwiz
 > version changes until the guide is checked again (see
 > [How these pages stay true](#how-these-pages-stay-true)).
@@ -59,6 +59,9 @@ before it trains. Both follow one [node contract](../reference/graph-spec/node-c
 |---|---|
 | [../usage/extension_nodes.md](../usage/extension_nodes.md) | Use extension nodes in the Engine: install, approve, the example layers and losses, save and export |
 | [python-modules.md](guides/python-modules.md) | Write a trainable module in Python and train it with pycyxwiz |
+| [reward-terms.md](guides/reward-terms.md) | Reward a policy with your own Python: a term the Engine runs inside every step of the environment |
+| [observation-terms.md](guides/observation-terms.md) | Give a policy more to see with your own Python: numbers that follow the environment's own observation |
+| [ending-terms.md](guides/ending-terms.md) | Say when an episode is over with your own Python, asked in every step |
 | [python-nodes.md](guides/python-nodes.md) | Describe a Python module or loss as a node, bundle it, approve and use it in the Engine; ten built-in layers and four losses as Python example nodes |
 | [Your first C++ plugin](get-started/first-cpp-plugin.md) | Build the template plugin against the SDK, check it, load it and train with its node |
 | [Trainable nodes in C++](guides/trainable-nodes.md) | Write your own C++ plugin with trainable nodes |

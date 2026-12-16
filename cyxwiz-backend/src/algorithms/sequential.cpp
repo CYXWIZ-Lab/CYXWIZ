@@ -70,19 +70,25 @@ void EmitModelLayerTrace(const char* stage,
 // SequentialModel Implementation
 // ============================================================================
 
+// The input goes to the first module as it is: modules take their input by
+// const reference and keep what their backward needs, so a copy here would
+// only copy a host batch again (a Tensor copy copies the host buffer).
 Tensor SequentialModel::Forward(const Tensor& input) {
-    intermediate_outputs_.clear();
-    intermediate_outputs_.reserve(modules_.size() + 1);
+    return ForwardModules(input, 0, modules_.size());
+}
 
-    Tensor current = input.Clone();
-    intermediate_outputs_.push_back(input.Clone());  // Store input
+Tensor SequentialModel::ForwardModules(const Tensor& input, size_t first, size_t end) {
+    end = (std::min)(end, modules_.size());
+    if (first >= end) return input;
 
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    for (size_t i = 0; i < modules_.size(); ++i) {
+    Tensor current;
+    for (size_t i = first; i < end; ++i) {
         auto& module = modules_[i];
-        const auto input_shape = trace_layers ? current.Shape() : std::vector<size_t>{};
+        const Tensor& layer_input = i == first ? input : current;
+        const auto input_shape = trace_layers ? layer_input.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        current = module->Forward(current);
+        current = module->Forward(layer_input);
         if (trace_layers) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
@@ -90,11 +96,25 @@ Tensor SequentialModel::Forward(const Tensor& input) {
             EmitModelLayerTrace("ModelForward", i, module->GetName(),
                                 input_shape, current.Shape(), duration_ms);
         }
-        intermediate_outputs_.push_back(current.Clone());
         if (forward_observer_) forward_observer_(i, *module, current);
     }
 
     return current;
+}
+
+Tensor SequentialModel::TraceModules(bool backward, size_t first, size_t end, const Tensor& input,
+                                     const std::function<Tensor()>& work) {
+    if (!BackendDebugHooks::HasDebugEventCallback()) return work();
+    const auto input_shape = input.Shape();
+    const auto start = std::chrono::steady_clock::now();
+    Tensor output = work();
+    ProfileLayerFence();
+    const auto duration_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    // One name for the span, without spaces (a trace listener reads a field to the next space)
+    const std::string name = "FusedModules(" + std::to_string(first) + "-" + std::to_string(end - 1) + ")";
+    EmitModelLayerTrace(backward ? "ModelBackward" : "ModelForward", first, name, input_shape, output.Shape(),
+                        duration_ms);
+    return output;
 }
 
 bool SequentialModel::SupportsIncrementalDecoding() const {
@@ -138,8 +158,6 @@ Tensor SequentialModel::ForwardSparseCsr(
             "SequentialModel sparse CSR input requires Linear as the first module");
     }
 
-    intermediate_outputs_.clear();
-    intermediate_outputs_.reserve(modules_.size());
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
     const auto first_start = std::chrono::steady_clock::now();
     Tensor current = first->ForwardSparseCsr(input);
@@ -154,7 +172,6 @@ Tensor SequentialModel::ForwardSparseCsr(
             current.Shape(),
             duration_ms);
     }
-    intermediate_outputs_.push_back(current.Clone());
 
     for (size_t index = 1; index < modules_.size(); ++index) {
         auto& module = modules_[index];
@@ -175,27 +192,32 @@ Tensor SequentialModel::ForwardSparseCsr(
                 current.Shape(),
                 duration_ms);
         }
-        intermediate_outputs_.push_back(current.Clone());
     }
     return current;
 }
 
 Tensor SequentialModel::Backward(const Tensor& grad_output) {
-    Tensor grad = grad_output.Clone();
+    return BackwardModules(grad_output, 0, modules_.size());
+}
 
-    // Backward through modules in reverse order
+Tensor SequentialModel::BackwardModules(const Tensor& grad_output, size_t first, size_t end) {
+    end = (std::min)(end, modules_.size());
+    if (first >= end) return grad_output;
+
+    // Backward through modules in reverse order; the last module reads
+    // grad_output as it is (no copy, as in Forward)
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    for (int i = static_cast<int>(modules_.size()) - 1; i >= 0; --i) {
-        const auto input_shape = trace_layers ? grad.Shape() : std::vector<size_t>{};
+    Tensor grad;
+    for (size_t i = end; i-- > first;) {
+        const Tensor& layer_grad = i + 1 == end ? grad_output : grad;
+        const auto input_shape = trace_layers ? layer_grad.Shape() : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        grad = modules_[i]->Backward(grad);
+        grad = modules_[i]->Backward(layer_grad);
         if (trace_layers) {
             ProfileLayerFence();
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();
-            EmitModelLayerTrace("ModelBackward", static_cast<size_t>(i),
-                                modules_[i]->GetName(), input_shape, grad.Shape(),
-                                duration_ms);
+            EmitModelLayerTrace("ModelBackward", i, modules_[i]->GetName(), input_shape, grad.Shape(), duration_ms);
         }
     }
 
@@ -213,16 +235,18 @@ void SequentialModel::BackwardSparseCsr(
             "SequentialModel sparse CSR input requires Linear as the first module");
     }
 
-    Tensor grad = grad_output.Clone();
     const bool trace_layers = BackendDebugHooks::HasDebugEventCallback();
-    for (int index = static_cast<int>(modules_.size()) - 1;
+    const int last = static_cast<int>(modules_.size()) - 1;
+    Tensor grad;
+    for (int index = last;
          index >= 1;
          --index) {
+        const Tensor& layer_grad = index == last ? grad_output : grad;
         const auto input_shape = trace_layers
-            ? grad.Shape()
+            ? layer_grad.Shape()
             : std::vector<size_t>{};
         const auto layer_start = std::chrono::steady_clock::now();
-        grad = modules_[static_cast<size_t>(index)]->Backward(grad);
+        grad = modules_[static_cast<size_t>(index)]->Backward(layer_grad);
         if (trace_layers) {
             const auto duration_ms = std::chrono::duration<float, std::milli>(
                 std::chrono::steady_clock::now() - layer_start).count();
@@ -236,8 +260,9 @@ void SequentialModel::BackwardSparseCsr(
         }
     }
 
+    const Tensor& first_grad = last == 0 ? grad_output : grad;
     const auto layer_start = std::chrono::steady_clock::now();
-    first->BackwardSparseCsr(input, grad);
+    first->BackwardSparseCsr(input, first_grad);
     if (trace_layers) {
         const auto duration_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - layer_start).count();
@@ -245,7 +270,7 @@ void SequentialModel::BackwardSparseCsr(
             "ModelBackwardSparseCsr",
             0,
             first->GetName(),
-            grad.Shape(),
+            first_grad.Shape(),
             {},
             duration_ms);
     }
@@ -772,6 +797,10 @@ size_t BatchNormModule::CachedElementsPerSample(const std::vector<size_t>& sampl
 
 size_t BatchNorm2DModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
     return ElementCount(sample_input_shape);
+}
+
+size_t SequenceBatchNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {
+    return ElementCount(sample_input_shape);  // the normalized input
 }
 
 size_t LayerNormModule::CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const {

@@ -15,7 +15,11 @@
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
 
 #include "cyxwiz/neural_provider.h"
+#include "neural_adam_contract.h"
+#include "neural_attention_contract.h"
 #include "neural_conv2d_contract.h"
+#include "neural_mlp_contract.h"
+#include "neural_ppo_contract.h"
 
 #include <cublas_v2.h>
 #include <cuda.h>
@@ -291,7 +295,7 @@ extern "C" __global__ void cyxwiz_device_probe(const float* x, float* y, int n) 
     if (i < n) y[i] = 2.0f * x[i];
 }
 
-// 2D convolution helpers (TOFIX140 A1b). Arrays are first-dimension-fastest:
+// 2D convolution helpers. Arrays are first-dimension-fastest:
 // x[h + H*(w + W*(c + C*n))]; the column matrix of sample b is
 // cols[kk + K*(m + P*b)] with kk = i + k*j + k*k*c (the weight layout
 // [k, k, Cin, Cout]) and m = oh + OH*ow, K = k*k*C, P = OH*OW. Samples
@@ -388,7 +392,9 @@ extern "C" __global__ void cyxwiz_conv_bias_grad(
 // 2022). One thread per query row, ATTN_BR rows per block; K/V stream
 // through shared memory in ATTN_BC-key tiles, so the [Sq, Sk] score matrix
 // never exists. HEAD_DIM is fixed per compiled module. Contract and layouts
-// in neural_provider.h (NeuralOpRequest attention fields).
+// in neural_provider.h (NeuralOpRequest attention fields). `key_lengths`
+// (null: none) bounds each batch row's keys at min(Sk, length[b]): padded
+// keys get no attention and no dK / dV (TOFIX242 2.5h).
 // Threads per attention block (query/key rows per block before splitting);
 // passed to the kernels as ATTN_BR.
 constexpr unsigned kAttentionBlockThreads = 128;
@@ -414,7 +420,8 @@ __device__ __forceinline__ float cyx_keep(unsigned long long seed, unsigned long
 #define ATTN_BC 32
 extern "C" __global__ void cyxwiz_attention_forward(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
-    const float* __restrict__ slopes, float* __restrict__ O, float* __restrict__ LSE,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths,
+    float* __restrict__ O, float* __restrict__ LSE,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -435,14 +442,16 @@ extern "C" __global__ void cyxwiz_attention_forward(
         acc[d] = 0.0f;
     }
     const float slope = slopes ? slopes[h] : 0.0f;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     float m = -CYX_INF;
     float l = 0.0f;
 
     // Keys this block can see: causal stops after the block's last query;
-    // a sliding window starts at the block's first query - window + 1.
+    // a sliding window starts at the block's first query - window + 1; none
+    // at or past the row's length.
     const int first_q = blockIdx.x * ATTN_BR + q_offset;
     const int last_q = min(Sq, (int)(blockIdx.x + 1) * ATTN_BR) - 1 + q_offset;
-    const int k_end = causal ? min(Sk, last_q + 1) : Sk;
+    const int k_end = causal ? min(k_limit, last_q + 1) : k_limit;
     int k_begin = window > 0 ? max(0, first_q - window + 1) : 0;
     k_begin = (k_begin / ATTN_BC) * ATTN_BC;
 
@@ -461,7 +470,7 @@ extern "C" __global__ void cyxwiz_attention_forward(
             float tile_max = -CYX_INF;
             for (int j = 0; j < ATTN_BC; ++j) {
                 const int key = k0 + j;
-                const bool valid = key < Sk && (!causal || key <= qpos) &&
+                const bool valid = key < k_limit && (!causal || key <= qpos) &&
                                    (window <= 0 || qpos - key < window);
                 if (!valid) { s[j] = -CYX_INF; continue; }
                 float dot = 0.0f;
@@ -538,7 +547,7 @@ __device__ __forceinline__ float cyx_pair_sum(float x) {
 extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
-    const float* __restrict__ slopes, float* __restrict__ dQ,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths, float* __restrict__ dQ,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -565,10 +574,11 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
     const float lse = active ? LSE[row_index] : 0.0f;
     const float dl = active ? delta[row_index] : 0.0f;
     const float slope = slopes ? slopes[h] : 0.0f;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool row_ok = active && lse > -CYX_INF;
     const int first_q = blockIdx.x * ATTN_ROWS + q_offset;
     const int last_q = min(Sq, (int)(blockIdx.x + 1) * ATTN_ROWS) - 1 + q_offset;
-    const int k_end = causal ? min(Sk, last_q + 1) : Sk;
+    const int k_end = causal ? min(k_limit, last_q + 1) : k_limit;
     int k_begin = window > 0 ? max(0, first_q - window + 1) : 0;
     k_begin = (k_begin / ATTN_BC) * ATTN_BC;
     const unsigned long long drop_row = (((unsigned long long)b * H + h) * Sq + row) * Sk;
@@ -593,7 +603,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
             }
             dot = cyx_pair_sum(dot);
             dp = cyx_pair_sum(dp);
-            const bool valid = row_ok && key < Sk && (!causal || key <= qpos) && (window <= 0 || qpos - key < window);
+            const bool valid = row_ok && key < k_limit && (!causal || key <= qpos) && (window <= 0 || qpos - key < window);
             if (!valid) continue;
             float t;
             const float x = cyx_score(dot, scale, softcap, slopes ? slope * (float)(key - qpos) : 0.0f, &t);
@@ -618,7 +628,8 @@ extern "C" __global__ void cyxwiz_attention_backward_dq(
 extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const float* __restrict__ Q, const float* __restrict__ K, const float* __restrict__ V,
     const float* __restrict__ dO, const float* __restrict__ LSE, const float* __restrict__ delta,
-    const float* __restrict__ slopes, float* __restrict__ dK, float* __restrict__ dV,
+    const float* __restrict__ slopes, const float* __restrict__ key_lengths,
+    float* __restrict__ dK, float* __restrict__ dV,
     int B, int H, int KVH, int Sq, int Sk, int q_offset,
     int causal, int window, float softcap, float scale, float dropout, unsigned long long seed)
 {
@@ -631,7 +642,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const int part = threadIdx.x % ATTN_SPLIT;
     const int d0 = part * ATTN_PART;
     const int key = blockIdx.x * ATTN_ROWS + threadIdx.x / ATTN_SPLIT;
+    const int k_limit = key_lengths ? min(Sk, (int)key_lengths[b]) : Sk;
     const bool active = key < Sk;
+    const bool real_key = key < k_limit;  // a padded key keeps dK = dV = 0
     const size_t k_base = (((size_t)kvh * B + b) * Sk + key) * HEAD_DIM + d0;
     float k[ATTN_PART], v[ATTN_PART], dk[ATTN_PART], dv[ATTN_PART];
     #pragma unroll
@@ -646,7 +659,9 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
     const int last_key = min(Sk, (int)(blockIdx.x + 1) * ATTN_ROWS) - 1;
     int q_begin = causal ? max(0, first_key - q_offset) : 0;
     q_begin = (q_begin / ATTN_BC) * ATTN_BC;
-    const int q_end = window > 0 ? min(Sq, last_key + window - q_offset) : Sq;
+    // A block of padded keys only has nothing to add (the same for the
+    // whole block: one batch row).
+    const int q_end = first_key >= k_limit ? 0 : window > 0 ? min(Sq, last_key + window - q_offset) : Sq;
     for (int g = 0; g < groups; ++g) {
         const int h = kvh * groups + g;
         const float slope = slopes ? slopes[h] : 0.0f;
@@ -677,7 +692,7 @@ extern "C" __global__ void cyxwiz_attention_backward_dkdv(
                 }
                 dot = cyx_pair_sum(dot);
                 dp = cyx_pair_sum(dp);
-                const bool valid = active && row < Sq && Ls[i] > -CYX_INF && (!causal || key <= qpos) &&
+                const bool valid = real_key && row < Sq && Ls[i] > -CYX_INF && (!causal || key <= qpos) &&
                                    (window <= 0 || qpos - key < window);
                 if (!valid) continue;
                 float t;
@@ -1008,53 +1023,9 @@ struct MlpNetsArg {
     int tiles0 = 0;
 };
 
-// Network n's chain of a request (0: mlp_*, 1: mlp2_*)
-struct MlpChain {
-    size_t layers;
-    const size_t* widths;
-    const NeuralActivation* acts;
-    float slope;
-    float alpha;
-};
-MlpChain MlpChainOf(const NeuralOpRequest& r, size_t n) {
-    if (n == 0) return {r.mlp_layers, r.mlp_widths, r.mlp_activations, r.mlp_negative_slope, r.mlp_elu_alpha};
-    return {r.mlp2_layers, r.mlp2_widths, r.mlp2_activations, r.mlp2_negative_slope, r.mlp2_elu_alpha};
-}
 static_assert(static_cast<size_t>(kMlpMaxLayers) == NeuralOpRequest::kMaxMlpLayers, "kernel and request limits differ");
 
-// Why the request is outside the small-MLP contract, or "" when it fits.
-std::string MlpContractError(const NeuralOpRequest& r) {
-    if (!r.device_resident) return "mlp ops run device-resident only";
-    if (r.dtype != DataType::Float32) return "mlp ops are Float32 only";
-    if (r.mlp_networks < 1 || r.mlp_networks > 2) return "mlp runs one or two networks per launch";
-    if (r.batch < 1 || r.batch > (1u << 20)) return "mlp needs 1 to 1,048,576 rows";
-    // The backward's gradient threads each sum every row: past 65,536 rows a
-    // launch could outlast the display driver's watchdog
-    if (r.op == NeuralOp::MlpBackward && r.batch > (1u << 16)) return "mlp_backward takes up to 65,536 rows";
-    if (r.op == NeuralOp::MlpBackward && !r.mlp_parameter_gradients && !r.mlp_input_gradient)
-        return "mlp_backward gives the parameters' gradients, the input's, or both";
-    if (r.mlp_networks == 2 && r.mlp2_widths[0] != r.mlp_widths[0]) return "two mlp networks need the same input width";
-    for (size_t n = 0; n < r.mlp_networks; ++n) {
-        const MlpChain c = MlpChainOf(r, n);
-        if (c.layers < 1 || c.layers > NeuralOpRequest::kMaxMlpLayers) return "mlp needs 1 to 8 layers";
-        if (c.widths[0] < 1 || c.widths[0] > 1024) return "mlp input width must be 1 to 1024";
-        for (size_t l = 1; l <= c.layers; ++l)
-            if (c.widths[l] < 1 || c.widths[l] > 512) return "mlp layer widths must be 1 to 512";
-        for (size_t l = 0; l < c.layers; ++l) {
-            switch (c.acts[l]) {
-            case NeuralActivation::None: case NeuralActivation::Relu: case NeuralActivation::Gelu:
-            case NeuralActivation::Swish: case NeuralActivation::Elu: case NeuralActivation::Selu:
-            case NeuralActivation::Tanh: case NeuralActivation::Sigmoid: case NeuralActivation::LeakyRelu:
-                break;
-            default:
-                return "mlp activation not supported (none, relu, leaky relu, elu, selu, gelu, swish, tanh, sigmoid)";
-            }
-        }
-    }
-    return {};
-}
-
-MlpShapeArg MlpShapeOf(const MlpChain& c, size_t& z_width, int& max_width) {
+MlpShapeArg MlpShapeOf(const mlp_contract::Chain& c, size_t& z_width, int& max_width) {
     MlpShapeArg s;
     s.layers = static_cast<int>(c.layers);
     s.slope = c.slope;
@@ -1080,7 +1051,8 @@ MlpShapeArg MlpShapeOf(const MlpChain& c, size_t& z_width, int& max_width) {
 // the squared gradients into one partial per block (a fixed grid, so the
 // order and the result do not change between runs); kernel 2 has every block
 // add the partials in the same order, take the clip scale, and update every
-// element. The tensor of an element comes from the offsets table.
+// element; block 0 also writes the norm when the call asks for it. The
+// tensor of an element comes from the offsets table.
 constexpr const char* kAdamKernelSource = R"(
 #define ADAM_MAXT 32
 #define ADAM_BLOCKS 64
@@ -1126,13 +1098,14 @@ extern "C" __global__ void cyxwiz_adam_sumsq(AdamTable t, float* __restrict__ pa
 
 extern "C" __global__ void cyxwiz_adam_apply(AdamTable t, const float* __restrict__ partial, int partials,
                                              float max_norm, float lr, float b1, float b2, float eps,
-                                             float bc1, float bc2) {
+                                             float bc1, float bc2, float* __restrict__ norm_out) {
   __shared__ float scale_sh;
   if (threadIdx.x == 0) {
     float scale = 1.0f;
     if (max_norm > 0.0f) {
       float sum = 0.0f;
       for (int b = 0; b < partials; ++b) sum += partial[b];
+      if (norm_out && blockIdx.x == 0) norm_out[0] = sqrtf(sum);
       // As torch's clip_grad_norm_: coef clamped at 1, a NaN kept (fminf would turn NaN into 1)
       const float coef = max_norm / (sqrtf(sum) + 1e-6f);
       scale = coef >= 1.0f ? 1.0f : coef;
@@ -1170,14 +1143,6 @@ struct AdamTableArg {
     int tensors = 0;
 };
 static_assert(static_cast<size_t>(kAdamMaxTensors) == NeuralOpRequest::kMaxAdamTensors, "kernel and request limits differ");
-
-std::string AdamContractError(const NeuralOpRequest& r) {
-    if (!r.device_resident) return "adam_step runs device-resident only";
-    if (r.dtype != DataType::Float32) return "adam_step is Float32 only";
-    if (r.adam_tensors < 1 || r.adam_tensors > NeuralOpRequest::kMaxAdamTensors) return "adam_step takes 1 to 32 tensors";
-    if (!(r.adam_bias_correction1 > 0.0f) || !(r.adam_bias_correction2 > 0.0f)) return "adam_step needs positive bias corrections";
-    return {};
-}
 
 // PPO's pieces, one launch each (TOFIX206 3.2 B): the per-step sampling
 // (log-softmax or Gaussian, the draw, its log-probability, packed for the one
@@ -1398,20 +1363,6 @@ extern "C" __global__ void cyxwiz_ppo_gae(const float* __restrict__ rewards, con
   }
 }
 )";
-
-std::string PpoContractError(const NeuralOpRequest& r) {
-    if (!r.device_resident) return "ppo ops run device-resident only";
-    if (r.dtype != DataType::Float32) return "ppo ops are Float32 only";
-    if (r.op == NeuralOp::PpoGae) {
-        if (r.batch < 1 || r.ppo_steps < 1 || r.batch * r.ppo_steps > (1u << 26)) return "ppo_gae needs 1 to 2^26 steps x copies";
-        return {};
-    }
-    if (r.batch < 1 || r.batch > (r.op == NeuralOp::PpoLoss ? (1u << 16) : (1u << 20)))
-        return "ppo_sample takes up to 2^20 rows, ppo_loss up to 65,536";
-    if (r.ppo_width < 1 || r.ppo_width > (r.ppo_discrete ? 64u : 32u))
-        return "ppo ops take up to 64 choices or 32 actions";
-    return {};
-}
 
 struct NvidiaRuntimeProbe {
     bool ok = false;
@@ -1841,7 +1792,7 @@ public:
         }
         // PPO's sampling, loss and GAE (TOFIX206 3.2 B).
         if (request.op == NeuralOp::PpoSample || request.op == NeuralOp::PpoLoss || request.op == NeuralOp::PpoGae) {
-            capability.detail = PpoContractError(request);
+            capability.detail = ppo_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -1849,7 +1800,7 @@ public:
         }
         // One Adam step over many tensors (TOFIX206 3.2 C).
         if (request.op == NeuralOp::AdamStep) {
-            capability.detail = AdamContractError(request);
+            capability.detail = adam_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -1857,7 +1808,7 @@ public:
         }
         // A whole small MLP (TOFIX206 3.2).
         if (request.op == NeuralOp::MlpForward || request.op == NeuralOp::MlpBackward) {
-            capability.detail = MlpContractError(request);
+            capability.detail = mlp_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -1866,7 +1817,7 @@ public:
         // v2 device-resident ops (tofix112 phase 5b).
         if ((request.op == NeuralOp::AttentionForward || request.op == NeuralOp::AttentionBackward) &&
             request.device_resident) {
-            capability.detail = AttentionContractError(request);
+            capability.detail = attention_contract::Error(request);
             if (!capability.detail.empty()) return capability;
             capability.supported = true;
             capability.reason = BackendFallbackReason::BackendInternalError;
@@ -2632,40 +2583,20 @@ private:
         return Ok();
     }
 
-    // Shared attention contract checks (empty = supported).
-    static std::string AttentionContractError(const NeuralOpRequest& r) {
-        if (r.dtype != DataType::Float32) return "attention contract is Float32 only";
-        if (r.batch == 0 || r.heads == 0 || r.kv_heads == 0 || r.seq == 0 || r.kv_seq == 0) {
-            return "attention dimensions must be positive";
-        }
-        if (r.heads % r.kv_heads != 0) return "heads must be a multiple of kv_heads";
-        if (r.head_dim == 0 || r.head_dim > 128) return "attention head_dim must be 1..128";
-        if (r.position_strategy != NeuralPositionStrategy::None &&
-            r.position_strategy != NeuralPositionStrategy::Alibi) {
-            return "attention kernels take positions as none or alibi (RoPE is applied before the call)";
-        }
-        if (!(r.softmax_scale > 0.0f) || !(r.logit_softcap >= 0.0f)) return "attention scale must be positive";
-        if (!(r.attention_dropout >= 0.0f) || !(r.attention_dropout < 1.0f)) {
-            return "attention dropout must be in [0, 1)";
-        }
-        const size_t limit = static_cast<size_t>(std::numeric_limits<int>::max());
-        if (r.seq > limit || r.kv_seq > limit || r.query_offset > limit || r.sliding_window > limit) {
-            return "attention sizes exceed the int range";
-        }
-        return {};
-    }
-
     NeuralOpStatus ExecuteAttentionForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
         const bool alibi = r.position_strategy == NeuralPositionStrategy::Alibi;
         const size_t q_elements = r.head_dim * r.seq * r.batch * r.heads;
         const size_t kv_elements = r.head_dim * r.kv_seq * r.batch * r.kv_heads;
-        if (buffers.inputs.size() != (alibi ? 4u : 3u) || buffers.outputs.size() != 2 ||
+        const size_t lengths_at = alibi ? 4u : 3u;
+        if (buffers.inputs.size() != lengths_at + (r.key_lengths ? 1u : 0u) || buffers.outputs.size() != 2 ||
             buffers.inputs[0].elements != q_elements || buffers.inputs[1].elements != kv_elements ||
             buffers.inputs[2].elements != kv_elements || (alibi && buffers.inputs[3].elements != r.heads) ||
+            (r.key_lengths && buffers.inputs[lengths_at].elements != r.batch) ||
             buffers.outputs[0].elements != q_elements ||
             buffers.outputs[1].elements != r.seq * r.batch * r.heads) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "attention_forward buffers do not match the request (Q, K, V[, slopes] -> O, LSE)");
+                        "attention_forward buffers do not match the request (Q, K, V[, slopes][, key lengths] -> O, "
+                        "LSE)");
         }
         std::string failure;
         CUfunction kernel = device_state_.AttentionForward(static_cast<int>(r.head_dim), failure);
@@ -2674,6 +2605,7 @@ private:
         void* k = buffers.inputs[1].handle;
         void* v = buffers.inputs[2].handle;
         void* slopes = alibi ? buffers.inputs[3].handle : nullptr;
+        void* key_lengths = r.key_lengths ? buffers.inputs[lengths_at].handle : nullptr;
         void* o = buffers.outputs[0].handle;
         void* lse = buffers.outputs[1].handle;
         int batch = static_cast<int>(r.batch), heads = static_cast<int>(r.heads);
@@ -2683,7 +2615,7 @@ private:
         float softcap = r.logit_softcap, scale = r.softmax_scale;
         float dropout = r.training ? r.attention_dropout : 0.0f;
         unsigned long long seed = r.dropout_seed;
-        void* args[] = {&q, &k, &v, &slopes, &o, &lse, &batch, &heads, &kv_heads, &sq, &sk,
+        void* args[] = {&q, &k, &v, &slopes, &key_lengths, &o, &lse, &batch, &heads, &kv_heads, &sq, &sk,
                         &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         constexpr unsigned kRows = kAttentionBlockThreads;
         const unsigned blocks_x = static_cast<unsigned>((r.seq + kRows - 1) / kRows);
@@ -2702,14 +2634,16 @@ private:
         const size_t rows = r.seq * r.batch * r.heads;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != (alibi ? 7u : 6u) || out.size() != 4 || in[0].elements != q_elements ||
+        const size_t lengths_at = alibi ? 7u : 6u;
+        if (in.size() != lengths_at + (r.key_lengths ? 1u : 0u) || out.size() != 4 || in[0].elements != q_elements ||
             in[1].elements != kv_elements || in[2].elements != kv_elements || in[3].elements != q_elements ||
             in[4].elements != q_elements || in[5].elements != rows || (alibi && in[6].elements != r.heads) ||
+            (r.key_lengths && in[lengths_at].elements != r.batch) ||
             out[0].elements != q_elements || out[1].elements != kv_elements || out[2].elements != kv_elements ||
             out[3].elements != rows) {
             return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
                         "attention_backward buffers do not match the request "
-                        "(Q, K, V, O, dO, LSE[, slopes] -> dQ, dK, dV, delta)");
+                        "(Q, K, V, O, dO, LSE[, slopes][, key lengths] -> dQ, dK, dV, delta)");
         }
         std::string failure;
         const auto* kernels = device_state_.AttentionKernels(static_cast<int>(r.head_dim), failure);
@@ -2718,6 +2652,7 @@ private:
         void* q = in[0].handle; void* k = in[1].handle; void* v = in[2].handle;
         void* o = in[3].handle; void* go = in[4].handle; void* lse = in[5].handle;
         void* slopes = alibi ? in[6].handle : nullptr;
+        void* key_lengths = r.key_lengths ? in[lengths_at].handle : nullptr;
         void* dq = out[0].handle; void* dk = out[1].handle; void* dv = out[2].handle; void* delta = out[3].handle;
         int row_count = static_cast<int>(rows);
         int batch = static_cast<int>(r.batch), heads = static_cast<int>(r.heads);
@@ -2731,9 +2666,10 @@ private:
         // Must match ATTN_SPLIT in the kernel source (rows split over 2 threads).
         const unsigned rows_per_block = (r.head_dim >= 64 && r.head_dim % 2 == 0) ? kRows / 2 : kRows;
         void* delta_args[] = {&o, &go, &delta, &row_count};
-        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &dq, &batch, &heads, &kv_heads, &sq, &sk,
+        void* dq_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dq, &batch, &heads, &kv_heads, &sq, &sk,
                            &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
-        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &dk, &dv, &batch, &heads, &kv_heads, &sq, &sk,
+        void* dkdv_args[] = {&q, &k, &v, &go, &lse, &delta, &slopes, &key_lengths, &dk, &dv, &batch, &heads, &kv_heads,
+                             &sq, &sk,
                              &offset, &causal, &window, &softcap, &scale, &dropout, &seed};
         const bool launched =
             cuLaunchKernel(kernels->delta, static_cast<unsigned>((rows + 255) / 256), 1, 1, 256, 1, 1, 0, stream,
@@ -2756,17 +2692,10 @@ private:
     }
 
     NeuralOpStatus ExecuteConv2dForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = conv2d_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(r);
-        const size_t x_elems = static_cast<size_t>(g.H) * g.W * g.C * g.N;
-        const size_t w_elems = g.K * g.Cout;
-        const size_t y_elems = g.P * g.Cout * g.N;
-        if (buffers.inputs.size() != (r.conv_bias ? 3u : 2u) || buffers.outputs.size() != 1 ||
-            buffers.inputs[0].elements != x_elems || buffers.inputs[1].elements != w_elems ||
-            (r.conv_bias && buffers.inputs[2].elements != static_cast<size_t>(g.Cout)) ||
-            buffers.outputs[0].elements != y_elems) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "conv2d_forward buffers do not match the request (X, Wt[, B] -> Y)");
-        }
+        const size_t y_elems = g.OutputElements();
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
         float* cols = device_state_.Workspace(g.K * g.P * static_cast<size_t>(chunk), stream);
@@ -2809,18 +2738,11 @@ private:
     }
 
     NeuralOpStatus ExecuteConv2dBackward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = conv2d_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const conv2d_contract::Geometry g = conv2d_contract::GeometryOf(r);
-        const size_t x_elems = static_cast<size_t>(g.H) * g.W * g.C * g.N;
-        const size_t w_elems = g.K * g.Cout;
-        const size_t y_elems = g.P * g.Cout * g.N;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != 3 || out.size() != (r.conv_bias ? 3u : 2u) || in[0].elements != x_elems ||
-            in[1].elements != w_elems || in[2].elements != y_elems || out[0].elements != x_elems ||
-            out[1].elements != w_elems || (r.conv_bias && out[2].elements != static_cast<size_t>(g.Cout))) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "conv2d_backward buffers do not match the request (X, Wt, dY -> dX, dWt[, dB])");
-        }
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const int chunk = conv2d_contract::Chunk(g);
         const size_t cols_floats = g.K * g.P * static_cast<size_t>(chunk);
@@ -2892,6 +2814,8 @@ private:
     }
 
     NeuralOpStatus ExecuteMlpForward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = mlp_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t nets = r.mlp_networks, rows = r.batch;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
@@ -2899,32 +2823,18 @@ private:
         size_t z_width[2] = {};
         int max_width = 0;
         unsigned threads = 32;
-        size_t weights_in = 0;
-        for (size_t n = 0; n < nets; ++n) {
+        for (size_t n = 0, i = 1; n < nets; ++n) {
+            const mlp_contract::Chain c = mlp_contract::ChainOf(r, n);
             int widest = 0;
-            P.s[n] = MlpShapeOf(MlpChainOf(r, n), z_width[n], widest);
+            P.s[n] = MlpShapeOf(c, z_width[n], widest);
             max_width = std::max(max_width, widest);
             threads = std::max(threads, MlpThreads(P.s[n]));
-            weights_in += 2 * MlpChainOf(r, n).layers;
-        }
-        bool ok = in.size() == 1 + weights_in && out.size() == nets * (r.training ? 2u : 1u) &&
-                  in[0].elements == rows * r.mlp_widths[0];
-        for (size_t n = 0, i = 1; ok && n < nets; ++n) {
-            const MlpChain c = MlpChainOf(r, n);
-            for (size_t l = 0; ok && l < c.layers; ++l, i += 2) {
-                ok = in[i].elements == c.widths[l + 1] * c.widths[l] && in[i + 1].elements == c.widths[l + 1];
+            for (size_t l = 0; l < c.layers; ++l, i += 2) {
                 P.p[n].w[l] = static_cast<const float*>(in[i].handle);
                 P.p[n].b[l] = static_cast<const float*>(in[i + 1].handle);
             }
-            ok = ok && out[n].elements == rows * c.widths[c.layers] &&
-                 (!r.training || out[nets + n].elements == rows * z_width[n]);
-            if (!ok) break;
             P.y[n] = static_cast<float*>(out[n].handle);
             P.z[n] = r.training ? static_cast<float*>(out[nets + n].handle) : nullptr;
-        }
-        if (!ok) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "mlp_forward buffers do not match the request (X, each network's W_1, b_1 ... -> each Y[, each Z])");
         }
         const float* x = static_cast<const float*>(in[0].handle);
         int rows_arg = static_cast<int>(rows);
@@ -2939,6 +2849,8 @@ private:
     }
 
     NeuralOpStatus ExecuteMlpBackward(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = mlp_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t nets = r.mlp_networks, rows = r.batch;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
@@ -2947,27 +2859,18 @@ private:
         int tiles[2] = {};  // the gradient kernel's blocks per network
         int max_hidden = 1;
         unsigned threads = 32;
-        size_t inputs = 1, outputs = 0;
-        for (size_t n = 0; n < nets; ++n) {
+        size_t gradients = 0;  // the dX outputs follow the parameters' gradients
+        for (size_t n = 0; n < nets; ++n)
+            if (r.mlp_parameter_gradients) gradients += 2 * mlp_contract::ChainOf(r, n).layers;
+        for (size_t n = 0, i = 1, o = 0; n < nets; ++n) {
+            const mlp_contract::Chain c = mlp_contract::ChainOf(r, n);
             int widest = 0;
-            P.s[n] = MlpShapeOf(MlpChainOf(r, n), z_width[n], widest);
+            P.s[n] = MlpShapeOf(c, z_width[n], widest);
             threads = std::max(threads, MlpThreads(P.s[n]));
-            const MlpChain c = MlpChainOf(r, n);
             for (size_t l = 1; l <= c.layers; ++l) max_hidden = std::max(max_hidden, static_cast<int>(c.widths[l]));
-            inputs += c.layers + 2;
-            if (r.mlp_parameter_gradients) outputs += 2 * c.layers;
-        }
-        const size_t gradients = outputs;  // the dX outputs follow the parameters' gradients
-        if (r.mlp_input_gradient) outputs += nets;
-        bool ok = in.size() == inputs && out.size() == outputs && in[0].elements == rows * r.mlp_widths[0];
-        for (size_t n = 0, i = 1, o = 0; ok && n < nets; ++n) {
-            const MlpChain c = MlpChainOf(r, n);
-            for (size_t l = 0; ok && l < c.layers; ++l, ++i) {
-                const size_t weights = c.widths[l + 1] * c.widths[l];
-                ok = in[i].elements == weights;
+            for (size_t l = 0; l < c.layers; ++l, ++i) {
                 P.p[n].w[l] = static_cast<const float*>(in[i].handle);
                 if (!r.mlp_parameter_gradients) continue;
-                ok = ok && out[o].elements == weights && out[o + 1].elements == c.widths[l + 1];
                 P.g[n].dw[l] = static_cast<float*>(out[o].handle);
                 P.g[n].db[l] = static_cast<float*>(out[o + 1].handle);
                 o += 2;
@@ -2975,20 +2878,10 @@ private:
                 tiles[n] += static_cast<int>((c.widths[l + 1] + kMlpGradTile - 1) / kMlpGradTile *
                                              ((c.widths[l] + kMlpGradTile) / kMlpGradTile));
             }
-            ok = ok && in[i].elements == rows * z_width[n] && in[i + 1].elements == rows * c.widths[c.layers];
-            if (!ok) break;
             P.z[n] = static_cast<float*>(in[i].handle);  // read only
             P.dy[n] = static_cast<const float*>(in[i + 1].handle);
             i += 2;
-            if (r.mlp_input_gradient) {
-                ok = out[gradients + n].elements == rows * r.mlp_widths[0];
-                P.dx[n] = static_cast<float*>(out[gradients + n].handle);
-            }
-        }
-        if (!ok) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "mlp_backward buffers do not match the request (X, each network's W_1 ... W_L, Z, dY -> "
-                        "each network's dW_1, db_1 ...[, each dX])");
+            if (r.mlp_input_gradient) P.dx[n] = static_cast<float*>(out[gradients + n].handle);
         }
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         float* delta = device_state_.Workspace(rows * (z_width[0] + z_width[1]), stream);
@@ -3027,17 +2920,11 @@ private:
         const auto& out = buffers.outputs;
         const auto stream = static_cast<CUstream>(buffers.queue.cuda_stream);
         const auto f = [](const NeuralDeviceBuffer& b) { return static_cast<float*>(b.handle); };
-        const auto bad = [](const char* what) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, what);
-        };
+        const std::string mismatch = ppo_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         int rows = static_cast<int>(r.batch), width = static_cast<int>(r.ppo_width);
         int discrete = r.ppo_discrete ? 1 : 0;
-        const size_t R = r.batch, W = r.ppo_width;
         if (r.op == NeuralOp::PpoGae) {
-            const size_t n = r.batch * r.ppo_steps;
-            if (in.size() != 4 || out.size() != 2 || in[0].elements != n || in[1].elements != n || in[2].elements != n ||
-                in[3].elements != r.batch || out[0].elements != n || out[1].elements != n)
-                return bad("ppo_gae buffers do not match (rewards, values, dones, last_values -> advantages, returns)");
             float *rw = f(in[0]), *v = f(in[1]), *d = f(in[2]), *last = f(in[3]), *adv = f(out[0]), *ret = f(out[1]);
             int steps = static_cast<int>(r.ppo_steps);
             float gamma = r.ppo_gamma, lambda = r.ppo_gae_lambda;
@@ -3047,11 +2934,7 @@ private:
                 return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "ppo_gae launch failed");
             return Ok();
         }
-        const size_t act = discrete ? 1 : W;
         if (r.op == NeuralOp::PpoSample) {
-            if (in.size() != (discrete ? 2u : 3u) || out.size() != 1 || in[0].elements != R * W || in[1].elements != R ||
-                (!discrete && in[2].elements != W) || out[0].elements != R * (2 + act))
-                return bad("ppo_sample buffers do not match (head, value[, log_std] -> packed)");
             float *head = f(in[0]), *value = f(in[1]), *ls = discrete ? nullptr : f(in[2]), *packed = f(out[0]);
             unsigned long long seed = r.ppo_seed;
             void* args[] = {&head, &value, &ls, &packed, &rows, &width, &discrete, &seed};
@@ -3061,13 +2944,6 @@ private:
             return Ok();
         }
         // PpoLoss
-        if (in.size() != (discrete ? 7u : 8u) || out.size() != (discrete ? 4u : 5u) || in[0].elements != R * W ||
-            in[1].elements != R || in[2].elements != R * act || in[3].elements != R || in[4].elements != R ||
-            in[5].elements != R || in[6].elements != R || (!discrete && in[7].elements != W) ||
-            out[0].elements != R * W || out[1].elements != R || out[2].elements != R || out[3].elements != 6 ||
-            (!discrete && out[4].elements != W))
-            return bad("ppo_loss buffers do not match (head, value, actions, old_log_prob, advantages, returns, "
-                       "old_values[, log_std] -> grad_head, grad_value, log_prob, statistics[, grad_log_std])");
         float *head = f(in[0]), *value = f(in[1]), *actions = f(in[2]), *old_lp = f(in[3]), *adv = f(in[4]);
         float *ret = f(in[5]), *old_v = f(in[6]), *ls = discrete ? nullptr : f(in[7]);
         float *g_head = f(out[0]), *g_value = f(out[1]), *lp = f(out[2]), *stats = f(out[3]);
@@ -3082,23 +2958,16 @@ private:
     }
 
     NeuralOpStatus ExecuteAdamStep(const NeuralOpRequest& r, NeuralDeviceOpBuffers& buffers) {
+        const std::string mismatch = adam_contract::BufferError(r, buffers);
+        if (!mismatch.empty()) return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract, mismatch);
         const size_t T = r.adam_tensors;
         const auto& in = buffers.inputs;
         const auto& out = buffers.outputs;
-        if (in.size() != 4 * T || out.size() != 3 * T) {
-            return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                        "adam_step buffers do not match the request (param, grad, m, v -> param', m', v' per tensor)");
-        }
         AdamTableArg table;
         table.tensors = static_cast<int>(T);
         long long total = 0;
         for (size_t t = 0; t < T; ++t) {
             const size_t n = in[4 * t].elements;
-            if (n == 0 || in[4 * t + 1].elements != n || in[4 * t + 2].elements != n || in[4 * t + 3].elements != n ||
-                out[3 * t].elements != n || out[3 * t + 1].elements != n || out[3 * t + 2].elements != n) {
-                return Fail(BackendFallbackReason::NvidiaProviderUnsupportedContract,
-                            "adam_step: a tensor's param, grad, m, v and outputs differ in size");
-            }
             table.p[t] = static_cast<const float*>(in[4 * t].handle);
             table.g[t] = static_cast<const float*>(in[4 * t + 1].handle);
             table.m[t] = static_cast<const float*>(in[4 * t + 2].handle);
@@ -3126,7 +2995,8 @@ private:
         }
         float lr = r.adam_learning_rate, b1 = r.adam_beta1, b2 = r.adam_beta2, eps = r.adam_epsilon;
         float bc1 = r.adam_bias_correction1, bc2 = r.adam_bias_correction2;
-        void* apply_args[] = {&table, &partial, &partials, &max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2};
+        float* norm_out = adam_contract::WantsNorm(r, buffers) ? static_cast<float*>(out[3 * T].handle) : nullptr;
+        void* apply_args[] = {&table, &partial, &partials, &max_norm, &lr, &b1, &b2, &eps, &bc1, &bc2, &norm_out};
         if (cuLaunchKernel(device_state_.AdamApply(), kAdamBlocks, 1, 1, kAdamThreads, 1, 1, 0, stream, apply_args,
                            nullptr) != CUDA_SUCCESS) {
             return Fail(BackendFallbackReason::NvidiaProviderExecutionFailed, "adam_step launch failed");

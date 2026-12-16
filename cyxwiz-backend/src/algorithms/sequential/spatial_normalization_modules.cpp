@@ -148,4 +148,42 @@ std::string BatchNorm2DModule::GetName() const {
         ", momentum=" + std::to_string(momentum_) + ")";
 }
 
+SequenceBatchNormModule::SequenceBatchNormModule(int num_features, float eps, float momentum)
+    : layer_(std::make_unique<SequenceBatchNormLayer>(num_features, eps, momentum))
+    , num_features_(num_features)
+    , eps_(eps)
+    , momentum_(momentum) {}
+
+Tensor SequenceBatchNormModule::Forward(const Tensor& input) {
+    // Batch statistics while training, running statistics in eval; the
+    // lengths serve this forward only (and its backward).
+    layer_->SetTraining(IsTraining());
+    layer_->SetSequenceLengths(SequenceLengthsAfterWindows(std::move(lengths_), windows_));
+    lengths_.reset();
+    return layer_->Forward(input);
+}
+
+Tensor SequenceBatchNormModule::Backward(const Tensor& grad_output) {
+    return layer_->Backward(grad_output);
+}
+
+std::map<std::string, Tensor> SequenceBatchNormModule::GetParameters() {
+    std::map<std::string, Tensor> state = layer_->GetParameters();
+    state.erase("grad_gamma");
+    state.erase("grad_beta");
+    return state;
+}
+
+void SequenceBatchNormModule::SetParameters(const std::map<std::string, Tensor>& params) {
+    layer_->SetParameters(params);
+}
+
+std::map<std::string, Tensor> SequenceBatchNormModule::GetGradients() {
+    return SelectAffineState(layer_->GetParameters(), AffineStateKind::Gradients);
+}
+
+std::string SequenceBatchNormModule::GetName() const {
+    return "SequenceBatchNorm(" + std::to_string(num_features_) + ")";
+}
+
 } // namespace cyxwiz

@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <stdexcept>
 
 namespace cyxwiz {
 
@@ -23,7 +24,12 @@ std::string NormalizeCannotMeasureWords(const std::string& why) {
            "): choose Statistics: Same for every channel and type the mean and std";
 }
 
+const char* const kNormalizeTrainingNotForAudio =
+    "From the training rows is not for audio: it would count each clip's padding. Use Per bin (measured on the "
+    "training clips' own frames, after a feature node) or Per clip.";
+
 std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool sequence_batches, bool sparse_features) {
+    if (train_storage == DatasetStorageKind::AudioCached) return kNormalizeTrainingNotForAudio;
     if (sequence_batches) return NormalizeCannotMeasureWords("sequence batches of tokens");
     if (sparse_features || train_storage == DatasetStorageKind::SparseFeatureCSR)
         return NormalizeCannotMeasureWords("sparse features");
@@ -216,8 +222,16 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
 }
 
 void ApplyNormalization(const GraphPreprocessingConfig& pre, IBatcher& batcher) {
-    if (!pre.norm_channel_mean.empty()) batcher.SetChannelNormalization(pre.norm_channel_mean, pre.norm_channel_std);
-    else batcher.SetNormalization(pre.norm_mean, pre.norm_std);
+    const RoleTransform* current = batcher.GetRoleTransform();
+    if (!current) throw std::runtime_error("the batcher has no role transform to give Normalize's values to");
+    RoleTransform transform = *current;
+    transform.normalize = true;
+    transform.statistics = pre.norm_statistics;
+    transform.norm_mean = pre.norm_mean;
+    transform.norm_std = pre.norm_std;
+    transform.channel_mean = pre.norm_channel_mean;
+    transform.channel_std = pre.norm_channel_std;
+    batcher.SetRoleTransform(transform);
 }
 
 std::string NormalizationJson(const GraphPreprocessingConfig& pre) {
@@ -279,6 +293,47 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
     pre.norm_measured_unit = j.value("unit", std::string());
     pre.norm_measured_at = j.value("measured_at", std::string());
     return true;
+}
+
+std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre) {
+    if (NormalizationJson(pre).empty()) return std::nullopt;
+    const auto doubles = [](const std::vector<float>& values) { return std::vector<double>(values.begin(), values.end()); };
+    FittedStep step;
+    step.kind = kNormalizeTrainingStatistics;
+    step.node = pre.norm_node_name;
+    step.fitted_on = pre.norm_measured_samples;
+    step.state["mean"] = pre.norm_per_channel ? doubles(pre.norm_channel_mean) : std::vector<double>{pre.norm_mean};
+    step.state["std"] = pre.norm_per_channel ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
+    step.state["per_channel"] = {pre.norm_per_channel ? 1.0 : 0.0};
+    step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
+    step.words["unit"] = pre.norm_measured_unit;
+    step.words["measured_at"] = pre.norm_measured_at;
+    return step;
+}
+
+bool RestoreNormalization(const FittedStep& step, GraphPreprocessingConfig& pre, std::string* error) {
+    if (step.kind != kNormalizeTrainingStatistics) {
+        if (error) *error = "not Normalize statistics";
+        return false;
+    }
+    const auto first = [&](const char* name) {
+        const auto found = step.state.find(name);
+        return found == step.state.end() || found->second.empty() ? 0.0 : found->second.front();
+    };
+    const auto word = [&](const char* name) {
+        const auto found = step.words.find(name);
+        return found == step.words.end() ? std::string() : found->second;
+    };
+    nlohmann::json j;
+    j["statistics"] = "training";
+    j["per_channel"] = first("per_channel") != 0.0;
+    j["mean"] = step.state.count("mean") ? step.state.at("mean") : std::vector<double>{};
+    j["std"] = step.state.count("std") ? step.state.at("std") : std::vector<double>{};
+    j["measured_on"] = step.fitted_on;
+    j["of"] = static_cast<size_t>(first("of"));
+    j["unit"] = word("unit");
+    j["measured_at"] = word("measured_at");
+    return RestoreNormalization(j.dump(), pre, error);
 }
 
 std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, GraphPreprocessingConfig& config) {

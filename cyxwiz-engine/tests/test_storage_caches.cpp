@@ -1,6 +1,7 @@
-// Preferences > Storage's model (TOFIX160 P7): the five caches of a project
-// measured, one cleared by id (files in use stay), no project -> the temp
-// cache only, item wording.
+// Preferences > Storage's model (TOFIX160 P7): the six caches of a project
+// measured, one cleared by id (files in use stay, by the caller's test or held
+// open by a reader), no project -> the temp cache only, item wording.
+#include "../src/core/cache_prune.h"
 #include "../src/core/storage_caches.h"
 
 #include <chrono>
@@ -44,10 +45,14 @@ int main() {
     Make(root / "cache" / "ingestion" / "held.parquet", 200);
     Make(root / "cache" / "query_results" / "a.parquet", 50);
     Make(root / "cache" / "query_results" / "b.parquet", 70);
+    Make(root / "cache" / "audio" / "a.cyxaudio", 40);
+    Make(root / "cache" / "audio" / "set.arrow", 400);
+    Make(root / "cache" / "audio" / "open.arrow", 100);
+    HoldCacheFile(root / "cache" / "audio" / "open.arrow");  // a run reads it
     const auto in_use = [](const fs::path& p) { return p.filename() == "held.parquet"; };
 
     const auto caches = MeasureStorageCaches(root, in_use);
-    Check(caches.size() == 5, "five caches with a project");
+    Check(caches.size() == 6, "six caches with a project");
     const auto* ingestion = Find(caches, "ingestion");
     Check(ingestion && ingestion->bytes == 500 && ingestion->items == 2, "prepared inputs measured");
     Check(ingestion && ingestion->in_use == 1, "one prepared input is in use");
@@ -58,6 +63,18 @@ int main() {
     Check(streamed && streamed->bytes == 0 && streamed->items == 0, "a missing folder measures empty");
     const auto* prepared = Find(caches, "prepared");
     Check(prepared && prepared->unit == "entry" && prepared->items == 0, "prepared datasets count entries");
+
+    const auto* audio = Find(caches, "audio");
+    Check(audio && audio->label == "Prepared audio (this project)" && audio->bytes == 540 && audio->items == 3 &&
+              audio->in_use == 1,
+          "prepared audio measured, every file of its folder, the one a run reads in use");
+
+    const auto audio_cleared = ClearStorageCache("audio", root, in_use);
+    Check(audio_cleared.removed == 2 && audio_cleared.freed_bytes == 440 && audio_cleared.kept == 1 &&
+              fs::exists(root / "cache" / "audio" / "open.arrow"),
+          "clearing prepared audio keeps the set a run reads");
+    ReleaseCacheFile(root / "cache" / "audio" / "open.arrow");
+    Check(ClearStorageCache("audio", root, in_use).removed == 1, "and removes it once the run let it go");
 
     const auto cleared = ClearStorageCache("ingestion", root, in_use);
     Check(cleared.removed == 1 && cleared.freed_bytes == 300 && cleared.kept == 1, "clear keeps the file in use");

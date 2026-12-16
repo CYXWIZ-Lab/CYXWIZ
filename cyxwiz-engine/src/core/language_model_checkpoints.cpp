@@ -1,6 +1,7 @@
 #include "language_model_checkpoints.h"
 
 #include "graph_document.h"
+#include "training_checkpoint.h"
 
 #include <nlohmann/json.hpp>
 
@@ -48,35 +49,37 @@ std::string CheckpointSavedLabel(const std::string& timestamp) {
     return timestamp;
 }
 
-std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder) {
+std::vector<CheckpointRunRow> ListCheckpointRuns(const std::filesystem::path& folder, bool every_resume) {
     namespace fs = std::filesystem;
     std::vector<CheckpointRunRow> rows;
     std::vector<std::pair<fs::file_time_type, CheckpointRunRow>> found;
     std::error_code ec;
-    const auto add = [&](const fs::path& checkpoint, const std::string& run) {
-        std::error_code inner;
-        const auto metadata_path = checkpoint / "metadata.json";
-        if (!fs::is_regular_file(metadata_path, inner)) return;
+    const auto add = [&](const std::optional<fs::path>& checkpoint, const std::string& run) {
+        if (!checkpoint) return;
+        std::string error;
+        const auto summary = ReadCheckpointSummary(*checkpoint, error);
+        if (!summary) return;
         CheckpointRunRow row;
         row.run = run;
-        row.weights = checkpoint.filename().string();
-        row.folder = checkpoint;
-        try {
-            const auto metadata = nlohmann::json::parse(ReadFile(metadata_path));
-            row.epoch = metadata.value("epoch", 0);
-            const double loss = metadata.value("val_loss", 0.0);
-            if (loss > 0.0) row.validation_loss = loss;
-            row.saved = CheckpointSavedLabel(metadata.value("timestamp", std::string()));
-        } catch (const std::exception&) {
-            return;
-        }
-        found.push_back({fs::last_write_time(metadata_path, inner), std::move(row)});
+        row.weights = checkpoint->filename().string();
+        row.folder = *checkpoint;
+        row.epoch = summary->completed_epoch;
+        if (summary->val_loss_known && summary->val_loss > 0.0f) row.validation_loss = summary->val_loss;
+        row.saved = CheckpointSavedLabel(summary->saved_at);
+        row.summary = *summary;
+        std::error_code inner;
+        found.push_back({fs::last_write_time(*checkpoint, inner), std::move(row)});
     };
     for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code inner;
         if (!it->is_directory(inner)) continue;
-        add(it->path() / "best", it->path().filename().string());
-        add(it->path() / "latest", it->path().filename().string());
+        const std::string run = it->path().filename().string();
+        add(FindRunCheckpoint(it->path(), RunCheckpoint::Best), run);
+        if (every_resume) {
+            for (const fs::path& resume : RunResumeCheckpoints(it->path())) add(resume, run);
+        } else {
+            add(FindRunCheckpoint(it->path(), RunCheckpoint::LatestResume), run);
+        }
     }
     std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
     for (auto& [time, row] : found) rows.push_back(std::move(row));

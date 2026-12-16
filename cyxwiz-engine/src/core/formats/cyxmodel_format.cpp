@@ -76,8 +76,10 @@ nlohmann::json CyxModelFormat::ManifestToJson(const ModelManifest& manifest) {
         manifest.tree_model_artifact_path;
     j["content"]["has_rl_policy"] = manifest.has_rl_policy;
     j["content"]["sequence_batch_first"] = manifest.sequence_batch_first;
-    j["content"]["sequence_create_attention_mask"] =
-        manifest.sequence_create_attention_mask;
+    if (manifest.token_pad_id) {
+        j["content"]["token_pad_id"] = *manifest.token_pad_id;
+        j["content"]["sequence_length_readers"] = manifest.sequence_length_readers;
+    }
     j["content"]["sequence_create_causal_lm_targets"] =
         manifest.sequence_create_causal_lm_targets;
     j["content"]["sequence_max_sequence_length"] =
@@ -174,8 +176,11 @@ ModelManifest CyxModelFormat::JsonToManifest(const nlohmann::json& j) {
         manifest.has_rl_policy = j["content"].value("has_rl_policy", false);
         manifest.sequence_batch_first =
             j["content"].value("sequence_batch_first", true);
-        manifest.sequence_create_attention_mask =
-            j["content"].value("sequence_create_attention_mask", true);
+        if (j["content"].contains("token_pad_id") && j["content"]["token_pad_id"].is_number_integer()) {
+            manifest.token_pad_id = j["content"]["token_pad_id"].get<int64_t>();
+            manifest.sequence_length_readers =
+                j["content"].value("sequence_length_readers", std::vector<bool>{});
+        }
         manifest.sequence_create_causal_lm_targets =
             j["content"].value("sequence_create_causal_lm_targets", false);
         manifest.sequence_max_sequence_length =
@@ -482,19 +487,19 @@ bool CyxModelFormat::Create(
     // Create weights directory
     WeightsManifest weights_manifest;
     weights_manifest.total_tensors = static_cast<int>(weights.size());
+    weights_manifest.tensors.reserve(weights.size());
     size_t total_bytes = 0;
 
     for (const auto& [name, data] : weights) {
-        // Get shape
-        auto shape_it = weight_shapes.find(name);
-        std::vector<int64_t> shape;
-        if (shape_it != weight_shapes.end()) {
-            shape = shape_it->second;
+        auto& meta = weights_manifest.tensors.emplace_back();
+        meta.name = name;
+        if (auto it = weight_shapes.find(name); it != weight_shapes.end()) {
+            meta.shape = it->second;
         }
-
-        // Serialize with header
-        const auto dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
-        auto serialized = SerializeTensorWithHeader(data, shape, dtype);
+        meta.dtype = weight_dtypes ? weight_dtypes->at(name) : TensorDType::Float32;
+        auto serialized = SerializeTensorWithHeader(data, meta.shape, meta.dtype);
+        meta.size_bytes = serialized.size();
+        total_bytes += meta.size_bytes;
 
         // Generate filename (replace . and / with _)
         std::string filename = name;
@@ -503,17 +508,10 @@ bool CyxModelFormat::Create(
         }
         filename = "weights/" + filename + ".bin";
 
-        if (files.count(filename)) { last_error_ = "Colliding tensor filename: " + filename; return false; }
-        files[filename] = serialized;
-
-        // Add to manifest
-        TensorMeta meta;
-        meta.name = name;
-        meta.shape = shape;
-        meta.dtype = dtype;
-        meta.size_bytes = serialized.size();
-        weights_manifest.tensors.push_back(meta);
-        total_bytes += serialized.size();
+        if (!files.try_emplace(filename, std::move(serialized)).second) {
+            last_error_ = "Colliding tensor filename: " + filename;
+            return false;
+        }
     }
 
     weights_manifest.total_bytes = total_bytes;
@@ -882,8 +880,8 @@ ProbeResult CyxModelFormat::Probe(const std::string& input_path) {
             }
         }
         result.sequence_batch_first = manifest.sequence_batch_first;
-        result.sequence_create_attention_mask =
-            manifest.sequence_create_attention_mask;
+        result.token_pad_id = manifest.token_pad_id;
+        result.sequence_length_readers = manifest.sequence_length_readers;
         result.sequence_create_causal_lm_targets =
             manifest.sequence_create_causal_lm_targets;
         result.sequence_max_sequence_length =

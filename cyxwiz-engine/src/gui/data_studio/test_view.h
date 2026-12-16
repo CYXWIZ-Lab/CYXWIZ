@@ -21,6 +21,7 @@
 
 #include "explore_tab.h"
 #include "test_errors_by_value.h"
+#include "test_table_selection.h"
 #include "../../core/test_executor.h"
 #include "../../core/test_predictions_metrics.h"
 #include "../../core/test_results_presentation.h"
@@ -133,10 +134,8 @@ private:
 
     // A table read as a test.
     std::string table_name_;
-    PredictionColumns columns_;
-    std::string columns_for_;  // the table the columns were guessed for
+    TestTableSelection table_selection_;
     ExploreJob<TableAnswer> table_job_;
-    std::string table_key_;
     const TableAnswer* table_answer_ = nullptr;
 
     // The shown run, drawn.

@@ -354,7 +354,48 @@ int main() {
         expected = OnFloat(rgb, [](const cv::Mat& x, cv::Mat& y) { cv::blur(x, y, cv::Size(5, 5)); });
         Check(Worst(Run(s, rgb), expected) <= 1, "box");
         s.smooth_method = CvSmoothMethod::Bilateral;
-        Check(Run(s, rgb).size() == kRgb.Size(), "bilateral keeps the shape");
+        cv::bilateralFilter(rgb, expected, s.kernel_size, s.sigma_color, s.sigma_space);
+        Check(Worst(Run(s, rgb), expected) == 0, "bilateral matches OpenCV on RGB");
+        cv::Mat grey;
+        cv::cvtColor(rgb, grey, cv::COLOR_RGB2GRAY);
+        cv::bilateralFilter(grey, expected, s.kernel_size, s.sigma_color, s.sigma_space);
+        Check(Worst(Run(s, grey, {kH, kW, 1}), expected) == 0, "bilateral matches OpenCV on grey");
+        s.smooth_method = CvSmoothMethod::Median;
+        cv::medianBlur(grey, expected, s.kernel_size);
+        Check(Worst(Run(s, grey, {kH, kW, 1}), expected) == 0, "median matches OpenCV on grey");
+    }
+    // Older prepared sets and previews used the requested key but clamped
+    // a box to 31 and a median to 255. Only those cache entries must change.
+    {
+        CvImageStep s = Step(CvImageStepKind::Smooth);
+        s.smooth_method = CvSmoothMethod::Box;
+        s.kernel_size = 31;
+        Check(!CvImageStepIdentity(s).contains("smooth_version"), "box 31 keeps its cache key");
+        s.kernel_size = 33;
+        Check(CvImageStepIdentity(s).value("smooth_version", 0) == 2, "box 33 bypasses old clamped sets");
+        Check(!ValidateCvImageStep(s, kRgb).empty(), "box must still fit the shorter side");
+        const image::ImageShape grey{64, 64, 1};
+        Check(ValidateCvImageStep(s, grey).empty(), "box 33 fits a 64-square image");
+        cv::Mat half(64, 64, CV_8UC1, cv::Scalar(0));
+        half.colRange(32, 64).setTo(255);
+        const auto got = Run(s, half, grey);
+        const cv::Mat expected = OnFloat(half, [](const cv::Mat& x, cv::Mat& y) { cv::blur(x, y, cv::Size(33, 33)); });
+        Check(Worst(got, expected) <= 1 && got[32 * 64 + 16] > 0, "box 33 reaches the white strip 16 pixels away");
+
+        const image::ImageShape large{257, 257, 1};
+        s.smooth_method = CvSmoothMethod::Median;
+        s.kernel_size = 255;
+        Check(ValidateCvImageStep(s, large).empty() && !CvImageStepIdentity(s).contains("smooth_version"),
+              "median 255 stays valid with the same cache key");
+        s.kernel_size = 257;
+        Check(ValidateCvImageStep(s, large) == "median kernel size must be at most 255 pixels",
+              "oversized median reports the supported maximum");
+        Check(CvImageStepIdentity(s).value("smooth_version", 0) == 2, "median 257 bypasses old clamped sets");
+        std::vector<uint8_t> input(large.Size()), output(large.Size());
+        Check(!ApplyCvImageStep(s, large, input.data(), output.data()), "a direct median call cannot silently clamp");
+        s.smooth_method = CvSmoothMethod::Bilateral;
+        Check(ValidateCvImageStep(s, large).empty() && !CvImageStepIdentity(s).contains("smooth_version"),
+              "bilateral diameter and cache key are unchanged");
     }
     // Warp: identity corners keep the image; a typed size changes the shape.
     {

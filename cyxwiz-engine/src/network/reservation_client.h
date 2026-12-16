@@ -80,7 +80,8 @@ public:
         int32_t duration_minutes,
         const cyxwiz::protocol::JobConfig& job_config);
 
-    // Async version with callback
+    // Disconnect cancels and joins outstanding work. The owner must retain
+    // the client and callback targets until then.
     void ReserveNodeAsync(
         const std::string& node_id,
         int32_t duration_minutes,
@@ -148,6 +149,13 @@ public:
     bool HasActiveReservation() const { return !current_reservation_.reservation_id.empty(); }
 
 private:
+    friend struct NetworkWorkerTestAccess;
+    void BeginConnect(const std::string& server_address, std::shared_ptr<grpc::Channel> channel);
+    void StopConnecting();
+    std::optional<ReservationInfo> ReserveWithContext(
+        grpc::ClientContext& context, const std::string& node_id, int32_t duration_minutes,
+        const cyxwiz::protocol::JobConfig& job_config);
+
     // Add authorization header to gRPC context
     void AddAuthMetadata(grpc::ClientContext& context);
 
@@ -163,8 +171,10 @@ private:
     std::string server_address_;
     std::string last_error_;
     std::string auth_token_;
+    std::atomic<bool> cancel_connect_{false};
     std::thread connect_thread_;
     std::thread async_reserve_thread_;
+    std::unique_ptr<grpc::ClientContext> reserve_context_;
 
     // gRPC
     std::shared_ptr<grpc::Channel> channel_;
@@ -181,7 +191,8 @@ private:
     std::atomic<bool> heartbeat_training_active_;
     std::atomic<double> heartbeat_progress_;
     std::map<std::string, double> heartbeat_metrics_;
-    std::mutex heartbeat_metrics_mutex_;
+    std::mutex heartbeat_mutex_;
+    std::unique_ptr<grpc::ClientContext> heartbeat_context_;
     int heartbeat_interval_seconds_;
     HeartbeatCallback heartbeat_callback_;
 };

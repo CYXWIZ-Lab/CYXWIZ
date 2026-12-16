@@ -29,6 +29,7 @@ Encoder/decoder constructors reject invalid dimensions or dropout before weight 
 - `TransformerEncoderLayer(int d_model, int nhead, int dim_feedforward, float dropout, bool norm_first, float ffn_dropout)`: Explicit FFN hidden dropout; legacy construction keeps this at zero.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Forward(const Tensor& input, const Tensor* src_mask)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: The keys' lengths for the next Forward's self-attention only (PyTorch's src_key_padding_mask; ). Null: every key is real.
 - `Tensor Backward(const Tensor& grad_output) override`
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`

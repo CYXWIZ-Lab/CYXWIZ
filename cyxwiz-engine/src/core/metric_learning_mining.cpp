@@ -8,6 +8,7 @@
 
 #include <arrayfire.h>
 #include "algorithms/arrayfire_host_values.h"
+#include "algorithms/arrayfire_matmul.h"
 
 namespace cyxwiz {
 
@@ -85,9 +86,10 @@ Tensor BatchClassIds(const Tensor& labels, size_t rows) {
         if (dtype == DataType::Float32) {
             const af::array bad = af::where(af::isNaN(ids) || af::isInf(ids) || (ids != af::round(ids)));
             if (bad.elements() > 0) {
-                const Tensor value = Tensor::FromRowMajorFlatArray(ids(af::array(bad(0))).as(f64), {1});
+                // The label as it is (float32): float64 is not on every device.
+                const Tensor value = Tensor::FromRowMajorFlatArray(ids(af::array(bad(0))), {1});
                 throw std::runtime_error(builder + " needs whole-number class ids; a label is " +
-                                         std::to_string(value.ReadData<double>()[0]));
+                                         std::to_string(value.ReadData<float>()[0]));
             }
         }
         af::array result = ids.as(s64);
@@ -124,7 +126,7 @@ Tensor MiningDistances(const Tensor& embeddings, MiningDistance kind) {
         } else {
             // As the backend Cosine Embedding loss.
             constexpr double kCosineEpsilon = 1.0e-12;
-            const af::array dot = af::matmul(x, x, AF_MAT_NONE, AF_MAT_TRANS);
+            const af::array dot = cyxwiz::DeviceMatMul(x, x, AF_MAT_NONE, AF_MAT_TRANS);
             const af::array squares = af::sum(x * x, 1) + kCosineEpsilon;
             distances = 1.0 - dot / af::sqrt(af::tile(squares, 1, rows) * af::tile(squares.T(), rows, 1));
         }
@@ -233,7 +235,7 @@ Tensor ScatterAddRows(const Tensor& stacked, const Tensor& source_rows, size_t r
         const af::array selection =
             (af::range(af::dim4(static_cast<dim_t>(rows), source.dims(1)), 0, s32) ==
              af::tile(source, static_cast<unsigned>(rows), 1)).as(f32);
-        af::array summed = af::matmul(selection, stacked.GetArrayRowMajor2D().as(f32));
+        af::array summed = cyxwiz::DeviceMatMul(selection, stacked.GetArrayRowMajor2D().as(f32));
         summed.eval();
         return Tensor::FromSemanticArray(summed, {rows, stacked.Shape()[1]});
     });

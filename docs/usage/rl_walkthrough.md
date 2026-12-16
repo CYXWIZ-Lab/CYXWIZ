@@ -80,8 +80,9 @@ cost for the effort, summed over 1,000 steps.
    HalfCheetah. It runs all 1,000,000 steps (no target stop).
 3. **Train** (F5). Measured: about 8-13 minutes on the GPU (over an hour on
    the CPU), ending at a mean return of about 3,800-5,100 depending on the
-   seed (4,675.9 with seed 1). Stable-Baselines3 with the same settings ends
-   at 2,970-4,660.
+   seed (4,675.9 with seed 1; measured on MuJoCo 3.17.0). Stable-Baselines3
+   with the same settings ends at about 4,810-5,120 on MuJoCo 4.0.1, the
+   version the add-on uses.
 4. **Play policy**. The MuJoCo Viewport shows the cheetah running, seen
    through the model's **track** camera, which runs beside it; the top left
    of the scene shows the episode, step, return and action. **Record >
@@ -146,6 +147,8 @@ The dashboard shows DQN's cards: the **Loss** (Huber), **Exploration** (the
 share of random choices now, falling from 100 % to 4 % over the first 8,000
 steps), **Mean Q** of the chosen actions and the **Replay buffer**. **Play
 policy** plays the highest-Q choice in the Policy Playback panel.
+If you pause training, the next speed report excludes the time spent
+waiting for Resume. SAC and TD3 use the same timing rule.
 
 ## 4. Training for rough ground, pushes and obstacles (MuJoCo)
 

@@ -9,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -310,6 +311,37 @@ void CheckMergeOp(gui::NodeType merge_type,
         CheckNear(backward.At(0, col), expected_data_grad[col], 1e-4f,
                   name + " backward");
     }
+}
+
+void CheckRepeatedPinOrder() {
+    auto duplicate = MergePlan(gui::NodeType::Add);
+    duplicate.nodes.push_back(duplicate.nodes.at(1));
+    bool rejected = false;
+    try {
+        cyxwiz::GraphExecutableModel invalid(std::make_unique<cyxwiz::SequentialModel>(),
+                                              std::move(duplicate), {}, {2});
+    } catch (const std::invalid_argument& e) {
+        rejected = std::string(e.what()).find("duplicate node id") != std::string::npos;
+    }
+    Check(rejected, "duplicate nodes cannot share a routing entry");
+
+    auto config = IndependentMergeConfig(gui::NodeType::Concatenate);
+    // The links arrive in reverse order and the middle input is optional.
+    config.graph_plan.nodes.at(3).input_pin_ids = {601, 699, 602};
+    std::swap(config.graph_plan.edges.at(2), config.graph_plan.edges.at(3));
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "independent Concatenate with an unused pin should build");
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "pin order fixture should use graph execution");
+    for (float x : {2.0f, 5.0f}) {
+        auto output = graph->Forward(MakeTensor({x, 3.0f, 4.0f}));
+        CheckTensorNear(output, MakeTensor({x, 3.0f, 4.0f, x * x, 9.0f, 16.0f}),
+                        "concatenate uses connected pin order on every batch");
+        auto grad = graph->Backward(MakeTensor({1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f}));
+        CheckTensorNear(grad, MakeTensor({1.0f + 8.0f * x, 32.0f, 51.0f}),
+                        "asymmetric gradients return to the same branches");
+    }
+    Check(graph->Plan().edges.at(2).to_pin_id == 602, "execution leaves saved link order intact");
 }
 
 void CheckConcatOp() {
@@ -771,6 +803,45 @@ void CheckTensorNear(const cyxwiz::Tensor& actual,
     }
 }
 
+// A batch whose values are in host memory is copied once per forward, however
+// many pins it leaves by: the data node's pins and a data step that hands it
+// on share that one copy (each pin held its own before, so each reader also
+// sent its own copy to the device).
+void CheckBatchIsCachedOnce() {
+    cyxwiz::TrainingConfiguration config = MergeConfig(gui::NodeType::Add);
+    // In run order: the data step sits between the data node and the merge
+    config.graph_plan.nodes.insert(config.graph_plan.nodes.begin() + 1,
+                                   PlanNode(gui::NodeType::DataLoader, 7, "Loader"));
+    config.graph_plan.edges = {
+        PlanEdge(1, 101, 7, 701),  // the batch into a data step
+        PlanEdge(7, 702, 2, 201),  // which hands it on to the merge
+        PlanEdge(1, 103, 2, 202),  // and straight from another pin of the data node
+        PlanEdge(2, 203, 4, 401),
+        PlanEdge(1, 102, 4, 402),
+        PlanEdge(4, 403, 5, 501),
+    };
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "a graph whose batch leaves by three pins should build");
+    auto* graph = dynamic_cast<cyxwiz::GraphExecutableModel*>(built.model.get());
+    Check(graph != nullptr, "the three-pin graph should be a GraphExecutableModel");
+
+    const cyxwiz::Tensor input = MakeTensor({2.0f, 3.0f, 4.0f});
+    const size_t before_host_bytes = cyxwiz::MemoryManager::GetAllocatedBytes();
+    const cyxwiz::Tensor output = graph->Forward(input);
+    const size_t copied = cyxwiz::MemoryManager::GetAllocatedBytes() - before_host_bytes;
+    Check(copied == input.NumBytes(),
+          "a host batch is copied once per forward, not once per pin (copied " + std::to_string(copied) +
+              " bytes of a " + std::to_string(input.NumBytes()) + " byte batch)");
+
+    const cyxwiz::Tensor* at_data_pin = graph->FindCachedTensor(1, 101);
+    Check(at_data_pin != nullptr && graph->FindCachedTensor(1, 103) == at_data_pin,
+          "the data node's pins share one batch");
+    Check(graph->FindCachedTensor(7, 702) == at_data_pin, "a data step hands the same batch on");
+    for (size_t col = 0; col < 3; ++col) {
+        CheckNear(output.At(0, col), 2.0f * input.At(0, col), 1e-4f, "the shared batch adds to itself");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -850,6 +921,7 @@ int main() {
                  {1.0f, 1.0f, 1.0f},
                  "Average");
     CheckConcatOp();
+    CheckRepeatedPinOrder();
     CheckBinaryMaskOp(gui::NodeType::TensorCompare,
                       {0.0f, 2.0f, -1.0f},
                       {1.0f, 1.0f, 1.0f},
@@ -864,6 +936,7 @@ int main() {
     CheckGraphMaskArrayFireResidency();
     CheckDotOp();
     CheckDotOpArrayFireResidency();
+    CheckBatchIsCachedOnce();
 
     std::cout << "Graph executable model parity passed\n";
     return 0;

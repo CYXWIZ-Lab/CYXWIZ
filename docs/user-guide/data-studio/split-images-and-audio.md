@@ -37,7 +37,12 @@ part.
    They should add up to 1; the compile warns when they do not.
 3. Leave **Stratified** on (the default) to split each class on its own, so
    every part keeps the classes in the same shares as the whole set. Off,
-   the whole set is shuffled once and cut.
+   the whole set is shuffled once and cut. With a regression loss on the
+   numbers of a labels CSV, each number is split on its own the same way.
+   Optional: turn **Shuffle** off (on by default, the images are drawn into
+   the parts by the seed). Off, they fill Train, then Validation, then Test
+   in the dataset's order (each class on its own when stratified). It is the
+   split's own setting, not the Data Loader's Shuffle.
 4. Optional: change **Seed**. The same seed gives the same parts in every
    run, on every machine.
 5. Compile (F7) and read the split in **Properties > As compiled** or in
@@ -93,12 +98,14 @@ the compile refuses it, since the model's outputs would not line up.
 ## Audio
 
 An audio dataset (a folder of class folders) splits the same way, with the
-same three parts, the same settings and the same rule. Its test part is
+same three parts, the same settings and the same rule. Recordings that cannot
+be used are taken out first (see [Train on
+audio](../training/audio.md#see-what-was-left-out)). Its test part is
 scored at the end of training as for images. A loaded audio Data Input
 wired into the Data Split's Validation or Test input is that part whole,
 with the same features. Training refuses it, saying why, when its classes
 differ from the training dataset's (names and order) or its features have
-another shape: load it with the same sample rate and duration.
+another shape: load it with the same sample rate and length.
 
 ## Related
 

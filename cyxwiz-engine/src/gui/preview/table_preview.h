@@ -32,7 +32,6 @@ private:
     std::vector<std::vector<std::string>> rows_;
     int current_page_ = 0;
     int rows_per_page_ = 50;
-    char search_buffer_[256] = "";
     bool has_header_ = true;
 
     // Cache tracking to detect source changes

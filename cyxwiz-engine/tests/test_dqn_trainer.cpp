@@ -29,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,6 +39,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -274,6 +276,8 @@ rl::TrainingEnvironment Pick(int copies) {
     env.info.action_size = 1;
     env.info.action_count = 2;
     env.info.max_episode_steps = 10;
+    env.info.reward_terms = {{"right", ""}};  // the whole reward, by name
+    env.info.endings = {"never"};       // an episode only ends at its step limit
     env.count = copies;
     env.reset = [s](uint64_t seed, float* obs, std::string&) {
         s->rng = seed * 2654435761ull + 1;
@@ -291,6 +295,8 @@ rl::TrainingEnvironment Pick(int copies) {
                 return false;
             }
             out.rewards[i] = (actions[i] == 1.0f) == (s->x[i] > 0.0f) ? 1.0f : 0.0f;
+            if (out.reward_terms) out.reward_terms[i] = out.rewards[i];
+            if (out.ended_by) out.ended_by[i] = -1;
             out.terminated[i] = 0;
             out.truncated[i] = ++s->t[i] >= 10;
             if (out.truncated[i]) {
@@ -303,6 +309,71 @@ rl::TrainingEnvironment Pick(int copies) {
         return true;
     };
     return env;
+}
+
+// With one slot the replay sample always contains the latest transition.
+void CheckReplayNormalization() {
+    struct Probe : rl::OffPolicyLearner {
+        rl::NetworkRoute route;
+        AdamRoute adam;
+        const rl::OffPolicyLoop* loop = nullptr;
+        int step = 0;
+        int updates = 0;
+        const rl::NetworkRoute& Route() const override { return route; }
+        const AdamRoute& Adam() const override { return adam; }
+        Tensor Explore(const Tensor&, const NextSeed&) override {
+            const float zero = 0;
+            return Tensor({1, 1}, &zero);
+        }
+        void Report(rl::OffPolicyUpdateMetrics&) override {}
+        void Learn(const rl::ReplayBuffer::Batch& batch, int gradient, const NextSeed&) override {
+            Check(gradient == updates % 3, "each environment step has three replay updates");
+            const auto match = [&](const Tensor& tensor, int t) {
+                float expected[] = {float(t), float(2 - 3 * t)};
+                loop->Normalizer()->NormalizeObservations(expected, 1);
+                const auto values = Host(tensor);
+                Check(values.size() == 8, "four observations with two features");
+                for (size_t i = 0; i < values.size(); ++i)
+                    Check(std::abs(values[i] - expected[i % 2]) < 1e-5f,
+                          "replay uses the current statistics for both observations");
+            };
+            match(batch.observations, step - 1);
+            match(batch.next_observations, step);
+            ++updates;
+        }
+    };
+    for (bool enabled : {false, true}) {
+        Probe probe;
+        auto env = Pick(1);
+        env.info.observation_size = 2;
+        env.reset = [](uint64_t, float* obs, std::string&) {
+            obs[0] = 0;
+            obs[1] = 2;
+            return true;
+        };
+        env.step = [&](const float*, const plugin::PluginEnvironmentStepBuffers& out, std::string&) {
+            ++probe.step;
+            out.observations[0] = float(probe.step);
+            out.observations[1] = float(2 - 3 * probe.step);
+            out.rewards[0] = 0;
+            out.terminated[0] = out.truncated[0] = 0;
+            if (out.reward_terms) out.reward_terms[0] = 0;
+            if (out.ended_by) out.ended_by[0] = -1;
+            return true;
+        };
+        rl::OffPolicySettings settings;
+        settings.normalize_observations = enabled;
+        settings.total_timesteps = 4;
+        settings.learning_starts = 0;
+        settings.gradient_steps = 3;
+        settings.batch_size = 4;
+        settings.buffer_size = 1;
+        rl::OffPolicyLoop loop(std::move(env), settings, "DQN");
+        probe.loop = &loop;
+        std::string error;
+        const bool ok = loop.Run(probe, {}, error);
+        Check(ok && probe.updates == 12, "replay normalization across four environment steps: " + error);
+    }
 }
 
 rl::DqnConfig PickConfig() {
@@ -353,6 +424,33 @@ float Epsilon(const rl::DqnConfig& c, int64_t timesteps) {
                                   1.0 - static_cast<double>(timesteps) / static_cast<double>(c.total_timesteps));
 }
 
+void CheckPauseAccounting() {
+    using Clock = std::chrono::steady_clock;
+    auto config = PickConfig();
+    config.total_timesteps = 4;
+    config.report_every = 2;
+    rl::DqnTrainer trainer(Pick(1), Networks(1, 2, 32, 2), config);
+    Clock::time_point first;
+    std::jthread resume;
+    double excluded = 0;
+    std::string error;
+    const bool ok = trainer.Train([&](const rl::OffPolicyUpdateMetrics& metrics) {
+        if (metrics.report == 1) {
+            trainer.Pause();
+            first = Clock::now();
+            resume = std::jthread([&trainer] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                trainer.Resume();
+            });
+        } else if (metrics.report == 2 && metrics.steps_per_second > 0) {
+            // Subtract the reported active time, independent of how fast the device is.
+            const double elapsed = std::chrono::duration<double>(Clock::now() - first).count();
+            excluded = elapsed - config.report_every / static_cast<double>(metrics.steps_per_second);
+        }
+    }, error);
+    Check(ok && excluded > 0.15, "DQN report speed excludes time waiting for Resume: " + error);
+}
+
 void CheckPick() {
     rl::DqnTrainedState trained;
     const rl::DqnConfig config = PickConfig();
@@ -377,6 +475,12 @@ void CheckPick() {
     Check(last.buffer_size == 6000 && last.buffer_capacity == 10000 && last.buffer_bytes == 10000ull * 5 * 4,
           "the report says how full the buffer is (the choice kept as one value)");
     Check(last.actor_loss == 0.0f && last.ent_coef == 0.0f, "DQN reports no actor or entropy weight");
+    Check(last.reward_terms.size() == 1 && last.reward_terms[0].name == "right" &&
+              std::abs(last.reward_terms[0].per_episode - last.mean_episode_return) < 1e-4f,
+          "a report names the environment's reward term; its part of an episode is the mean return");
+    Check(last.endings.size() == 2 && last.endings[0].name == rl::kEndingTimeLimit && last.endings[0].share == 1.0f &&
+              last.endings[1].name == "never" && last.endings[1].share == 0.0f,
+          "a report says how the last episodes ended: all at the step limit");
     Check(trained.networks.q && trained.networks.q_target && trained.normalizer && trained.optimizers.count("q"),
           "what a run leaves: the networks, the statistics and the optimizer");
     if (trained.networks.q) {
@@ -494,6 +598,8 @@ int main(int argc, char** argv) {
     // The device CYXWIZ_TEST_ARRAYFIRE_BACKEND names
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     try {
+        CheckReplayNormalization();
+        CheckPauseAccounting();
         CheckSb3Steps(argv[0]);
         CheckPick();
         CheckRefusals();

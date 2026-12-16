@@ -10,9 +10,11 @@
 #include "../src/core/tsne_learning_rate.h"
 #include "../src/core/groups_presentation.h"
 #include "../src/core/node_executors/clustering_operators.h"
+#include "../src/core/node_executors/feature_rows.h"
 #include "../src/core/node_executors/pca_operator.h"
 #include "../src/core/node_executors/projection_operators.h"
 #include "../src/core/session_query_engine.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -23,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -42,6 +45,11 @@ void Check(bool condition, const std::string& message) {
 void Near(double a, double b, double tol, const std::string& what) {
     Check(std::fabs(a - b) <= tol * (1.0 + std::fabs(b)), what + ": " + std::to_string(a) + " vs " + std::to_string(b));
 }
+
+// Distances, PCA and the mixture run on the device: in float32 (a GPU without
+// float64) they agree to float32 precision, within 2e-6 on an Intel Iris Xe.
+double DeviceFine() { return cyxwiz::test::DeviceTolerance(1e-9, 5e-5); }
+double DeviceClose() { return cyxwiz::test::DeviceTolerance(1e-6, 5e-5); }
 
 void Contains(const std::string& text, const std::string& part, const std::string& what) {
     Check(text.find(part) != std::string::npos, what + ": \"" + part + "\" not in \"" + text + "\"");
@@ -82,11 +90,69 @@ std::map<int, int> SamePartition(const std::vector<int>& ours, const std::vector
     return to;
 }
 
+void CheckChunkedFeatures() {
+    arrow::DoubleBuilder a;
+    Check(a.AppendValues({-1.0, 10.0, 20.0, std::numeric_limits<double>::quiet_NaN(), 40.0, 50.0}).ok(),
+          "build sliced feature");
+    auto x = a.Finish().ValueOrDie();
+    arrow::Int32Builder b;
+    Check(b.AppendValues({-1, 1}).ok() && b.AppendNull().ok() && b.AppendValues({3, 4, 5}).ok(),
+          "build cast feature");
+    auto y = b.Finish().ValueOrDie();
+    auto table = arrow::Table::Make(
+        arrow::schema({arrow::field("x", arrow::float64()), arrow::field("y", arrow::int32())}),
+        arrow::ChunkedArrayVector{
+            std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{x->Slice(1, 2), x->Slice(3, 0), x->Slice(3)}),
+            std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{y->Slice(1, 1), y->Slice(2)})});
+    FeatureRows fit;
+    Check(ReadFeatureRows(table, {"y", "x"}, "groups", false, fit).ok() && fit.total == 5 &&
+              fit.rows == std::vector<int64_t>({0, 3, 4}) &&
+              fit.data == std::vector<std::vector<double>>({{1, 10}, {4, 40}, {5, 50}}),
+          "independent chunk offsets, nulls, NaN, selected feature order and original row positions");
+    Check(ReadFeatureRows(table, {"x", "y"}, "groups", true, fit).ok(), "standardise complete rows across chunks");
+    Near(fit.data[0][0], -7.0 / std::sqrt(26.0), 1e-12, "global mean and population deviation");
+    Check(ReadFeatureRows(table, {"x", "y"}, "groups", false, fit, [] { return true; }).IsCancelled() &&
+              fit.rows.empty(), "cancellation before casting the first feature block");
+
+    arrow::Int32Builder many;
+    for (int i = 0; i < 4100; ++i) Check(many.Append(i).ok(), "build long feature");
+    auto wide = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::int32())}),
+                                   arrow::ArrayVector{many.Finish().ValueOrDie()});
+    Check(ReadFeatureRows(wide, {"x"}, "groups", false, fit).ok() && fit.rows.size() == 4100 &&
+              fit.rows.back() == 4099 && fit.data.back()[0] == 4099.0, "short final feature block");
+    int polls = 0;
+    Check(ReadFeatureRows(wide, {"x"}, "groups", false, fit, [&] { return ++polls == 2; }).IsCancelled(),
+          "a single large chunk polls cancellation between blocks");
+
+    // Retain the checked Int64 cast while smaller numeric types widen directly.
+    arrow::Int64Builder ints;
+    for (int i = 0; i < 4100; ++i) Check(ints.Append(2 * i).ok(), "build checked feature");
+    auto values = ints.Finish().ValueOrDie();
+    arrow::ArrayVector pieces;
+    auto other = wide->column(0)->chunk(0);
+    for (int i = 0; i < 4100; i += 31) pieces.push_back(other->Slice(i, 31));
+    auto staggered = arrow::Table::Make(
+        arrow::schema({arrow::field("a", arrow::int64()), arrow::field("b", arrow::int32())}),
+        arrow::ChunkedArrayVector{std::make_shared<arrow::ChunkedArray>(values),
+                                  std::make_shared<arrow::ChunkedArray>(pieces)});
+    Check(ReadFeatureRows(staggered, {"a", "b"}, "groups", false, fit).ok() && fit.rows.size() == 4100,
+          "independently chunked coefficients");
+    for (int i = 0; i < 4100; ++i)
+        Check(fit.rows[i] == i && fit.data[i][0] == 2 * i && fit.data[i][1] == i,
+              "checked casts and direct reads stay aligned across chunks");
+
+    Check(ints.Append(9007199254740993LL).ok(), "build inexact integer");
+    auto inexact = arrow::Table::Make(arrow::schema({arrow::field("x", arrow::int64())}),
+                                      arrow::ArrayVector{ints.Finish().ValueOrDie()});
+    Check(!ReadFeatureRows(inexact, {"x"}, "groups", false, fit).ok(), "reject a lossy integer conversion");
+}
+
 std::vector<int> Ints(const json& j) { return j.get<std::vector<int>>(); }
 std::vector<double> Doubles(const json& j) { return j.get<std::vector<double>>(); }
 }  // namespace
 
 int main() {
+    CheckChunkedFeatures();
     std::ifstream in(CYXWIZ_GROUPS_FIXTURE);
     Check(in.good(), std::string("cannot open ") + CYXWIZ_GROUPS_FIXTURE);
     const json f = json::parse(in);
@@ -147,7 +213,7 @@ int main() {
         Near(a.x[i], f["pca"]["x"][i].get<double>(), 1e-6, "scatter x is component 1");
         Near(a.y[i], f["pca"]["y"][i].get<double>(), 1e-6, "scatter y is component 2");
     }
-    Near(a.x_ratio, f["pca"]["ratio"][0].get<double>(), 1e-9, "component 1 share");
+    Near(a.x_ratio, f["pca"]["ratio"][0].get<double>(), DeviceFine(), "component 1 share");
 
     // The same seed, the same groups; scaling off reads the raw units.
     Check(groups::RunGroups("penguins", km, run, {}).labels == a.labels, "a run repeats");
@@ -196,8 +262,8 @@ int main() {
         Check(k.ok(), "k-distances " + metric + ": " + k.error);
         const auto truth = Doubles(f["dbscan"]["kdistances"][metric]["curve"]);
         Check(k.kdistances.size() == truth.size(), "k-distance curve length " + metric);
-        for (size_t i = 0; i < truth.size(); ++i) Near(k.kdistances[i], truth[i], 1e-9, "k-distance " + metric);
-        Near(k.knee, f["dbscan"]["kdistances"][metric]["knee"].get<double>(), 1e-9, "knee " + metric);
+        for (size_t i = 0; i < truth.size(); ++i) Near(k.kdistances[i], truth[i], DeviceFine(), "k-distance " + metric);
+        Near(k.knee, f["dbscan"]["kdistances"][metric]["knee"].get<double>(), DeviceFine(), "knee " + metric);
         if (metric == "euclidean") Contains(groups_view::HowManySentence(k), "The knee of the curve (Kneedle) is at", "knee words");
     }
 
@@ -207,7 +273,7 @@ int main() {
     const auto w = groups::RunGroups("penguins", ward, run, {});
     Check(w.ok(), "ward: " + w.error);
     Check(SamePartition(w.labels, Ints(f["ward"]["labels"])).size() == 3, "ward groups are scipy's");
-    Near(w.cophenetic, f["ward"]["cophenetic"].get<double>(), 1e-9, "cophenetic");
+    Near(w.cophenetic, f["ward"]["cophenetic"].get<double>(), DeviceFine(), "cophenetic");
     Contains(groups_view::MethodLine(w), "the tree keeps the rows' distances well", "cophenetic words");
     ward.metric = "manhattan";
     Contains(groups::RunGroups("penguins", ward, run, {}).error, "Ward linkage measures euclidean", "ward refuses manhattan");
@@ -219,8 +285,12 @@ int main() {
     Check(wh.ok(), "ward how many: " + wh.error);
     const auto Z = f["ward"]["linkage"].get<std::vector<std::vector<double>>>();
     Check(wh.linkage.size() == Z.size(), "linkage size");
+    // In float32 two merges at nearly the same height can come in the other order,
+    // which renumbers the clusters formed after them; the heights and sizes still
+    // agree, and so do the groups, the cophenetic correlation and the dendrogram.
+    const size_t first_column = cyxwiz::test::DeviceComputesInDouble() ? 0 : 2;
     for (size_t i = 0; i < Z.size(); ++i)
-        for (size_t c = 0; c < 4; ++c) Near(wh.linkage[i][c], Z[i][c], 1e-9, "linkage");
+        for (size_t c = first_column; c < 4; ++c) Near(wh.linkage[i][c], Z[i][c], DeviceFine(), "linkage");
     const auto cut = Doubles(f["ward"]["silhouette"]);
     for (size_t i = 0; i < cut.size(); ++i) Near(wh.silhouette[i], cut[i], 1e-6, "silhouette of the cut into " + std::to_string(wh.ks[i]));
     const auto top = groups::TopOfTree(Z, used, 12);
@@ -263,7 +333,7 @@ int main() {
     for (const auto& p : m.probabilities) {
         double sum = 0.0;
         for (const double v : p) sum += v;
-        Near(sum, 1.0, 1e-9, "probabilities sum to 1");
+        Near(sum, 1.0, cyxwiz::test::DeviceTolerance(1e-9, 1e-6), "probabilities sum to 1");
     }
 
     // ---- Projection
@@ -274,9 +344,9 @@ int main() {
     Check(p.ok(), "PCA: " + p.error);
     const auto ratio = Doubles(f["pca"]["ratio"]);
     Check(p.ratio.size() == ratio.size(), "every component's share");
-    for (size_t i = 0; i < ratio.size(); ++i) Near(p.ratio[i], ratio[i], 1e-9, "explained variance ratio");
+    for (size_t i = 0; i < ratio.size(); ++i) Near(p.ratio[i], ratio[i], DeviceFine(), "explained variance ratio");
     for (size_t c = 0; c < 2; ++c)
-        for (size_t j = 0; j < columns.size(); ++j) Near(p.loadings[c][j], f["pca"]["components"][c][j].get<double>(), 1e-9, "loading");
+        for (size_t j = 0; j < columns.size(); ++j) Near(p.loadings[c][j], f["pca"]["components"][c][j].get<double>(), DeviceFine(), "loading");
     Check(p.colour.size() == p.x.size() && p.colour[0] == "Adelie" && !p.colour_numeric, "coloured by species");
     Check(groups_view::AxisTitle(p, 0) == "component 1 (68.8%)", "axis title " + groups_view::AxisTitle(p, 0));
     Contains(groups_view::ProjectionSentence(p), "Two components keep 88% of the variation.", "PCA words");
@@ -381,7 +451,7 @@ int main() {
                    p2 = double_column(*mixed, "probability_2");
         Check(p0->null_count() == 2, "probabilities null where a feature is missing");
         for (int64_t row = 0; row < p0->length(); ++row)
-            if (p0->IsValid(row)) Near(p0->Value(row) + p1->Value(row) + p2->Value(row), 1.0, 1e-9, "node probabilities sum to 1");
+            if (p0->IsValid(row)) Near(p0->Value(row) + p1->Value(row) + p2->Value(row), 1.0, cyxwiz::test::DeviceTolerance(1e-9, 1e-6), "node probabilities sum to 1");
         Check(!mixture.Configure({{"probabilities", "maybe"}}, configure_error) && configure_error.find("probabilities") != std::string::npos,
               "probabilities must be true or false");
 
@@ -398,8 +468,8 @@ int main() {
         size_t at = 0;
         for (int64_t row = 0; row < pc0->length(); ++row) {
             if (!pc0->IsValid(row)) continue;
-            Near(pc0->Value(row), f["pca"]["x"][at].get<double>(), 1e-6, "PCA node pc_0 is scikit-learn's");
-            Near(pc1->Value(row), f["pca"]["y"][at].get<double>(), 1e-6, "PCA node pc_1 is scikit-learn's");
+            Near(pc0->Value(row), f["pca"]["x"][at].get<double>(), DeviceClose(), "PCA node pc_0 is scikit-learn's");
+            Near(pc1->Value(row), f["pca"]["y"][at].get<double>(), DeviceClose(), "PCA node pc_1 is scikit-learn's");
             ++at;
         }
 

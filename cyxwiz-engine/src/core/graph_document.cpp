@@ -356,6 +356,30 @@ bool ReadLoadableNodeType(const nlohmann::json& node_json, gui::NodeType& node_t
                 "that step with a Data Input (it loads a dataset of an HDF5 file)";
         return false;
     }
+    if (node_type == NodeType::AudioInput || node_type == NodeType::AudioFolderDataset) {
+        error = "node '" + node_json.value("name", std::string("<unnamed>")) + "' is an " +
+                (node_type == NodeType::AudioInput ? "Audio Input" : "Audio Folder") +
+                " node, which Data Input replaced: remove it from the file and load the recordings with a Data "
+                "Input (double-click it, pick the folder or the CSV that lists them, Apply)";
+        return false;
+    }
+    // The Audio Augmentation node before TOFIX251 251.9 (noise_level, time_stretch,
+    // pitch_shift; it never trained): its settings do not map onto the node's
+    // probabilities and dB ranges, so the node is refused, not converted.
+    if (node_type == NodeType::AudioAugmentation) {
+        for (const char* key : {"parameters", "params"}) {
+            const auto held = node_json.find(key);
+            if (held == node_json.end() || !held->is_object()) continue;
+            for (const char* old : {"noise_level", "time_stretch", "pitch_shift"}) {
+                if (!held->contains(old)) continue;
+                error = "node '" + node_json.value("name", std::string("<unnamed>")) +
+                        "' is an Audio Augmentation node from an earlier Engine (it holds " + old +
+                        "), whose noise, time stretch and pitch shift were removed: remove it from the file and "
+                        "add a new Audio Augmentation node (gain, noise at an SNR, frequency and time masks)";
+                return false;
+            }
+        }
+    }
     if (node_type == NodeType::SelfAttention) {
         error = "node '" + node_json.value("name", std::string("<unnamed>")) +
                 "' is a Self Attention node, which Multi-Head Attention replaced: remove it from the file "
@@ -510,8 +534,12 @@ bool ParseGraphDocument(const std::string& json_text, GraphDocument& out, std::s
         error = "the graph contains subgraphs; expand them in the Engine before running it here";
         return false;
     }
+    // Type-checked: a node whose type is not a number (a pattern template's
+    // node, a hand-written file) is reported by BuildGraphDocument, not thrown here
     for (const auto& node : root["nodes"]) {
-        if (node.value("type", -1) == static_cast<int>(gui::NodeType::Subgraph)) {
+        const auto type = node.find("type");  // end() when node is not an object
+        if (type != node.end() && type->is_number_integer() &&
+            type->get<int>() == static_cast<int>(gui::NodeType::Subgraph)) {
             error = "the graph contains subgraphs; expand them in the Engine before running it here";
             return false;
         }

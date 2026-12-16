@@ -113,6 +113,11 @@ std::string TrainingRunText(int epoch, int total_epochs, bool paused, bool waiti
     return "Epoch " + of;
 }
 
+RunControl RunControlFor(bool paused, bool waiting_for_gpu) {
+    if (paused) return RunControl::Resume;
+    return waiting_for_gpu ? RunControl::None : RunControl::Pause;
+}
+
 std::string CompactRunText(const std::string& run_line) {
     std::string text = run_line.substr(0, run_line.find(kDot));
     for (const char* learner : {"PPO ", "SAC ", "TD3 ", "DQN "})
@@ -186,6 +191,18 @@ Availability ZoomOut(float zoom) {
 }
 
 std::string ZoomText(float zoom) { return std::to_string(static_cast<int>(zoom * 100.0f + 0.5f)) + "%"; }
+
+PinColumn FitPins(size_t count, float side_height, float pitch) {
+    PinColumn column;
+    if (count == 0 || side_height <= 0.0f || pitch <= 0.0f) return column;
+    const float pins = static_cast<float>(count);
+    column.pitch = std::min(pitch, side_height / pins);
+    // The canvas places each row on a whole pixel: a row of 12.8 px would
+    // step by 12 and leave the column off centre.
+    if (column.pitch >= 1.0f) column.pitch = std::floor(column.pitch);
+    column.offset = std::floor((side_height - column.pitch * pins) * 0.5f);
+    return column;
+}
 
 BarFold FoldAt(int level) {
     BarFold f;

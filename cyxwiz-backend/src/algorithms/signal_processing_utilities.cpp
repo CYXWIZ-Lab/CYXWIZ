@@ -20,7 +20,9 @@ std::vector<double> SignalProcessing::ZeroPadToPowerOf2(const std::vector<double
 }
 
 std::vector<double> SignalProcessing::Resample(const std::vector<double>& signal, int target_size) {
-    if (signal.empty() || target_size <= 0) return {};
+    // Linear through the first and last samples: positions i (n - 1) /
+    // (target_size - 1) need two points out.
+    if (signal.empty() || target_size < 2) return {};
 
     int n = static_cast<int>(signal.size());
     std::vector<double> resampled(target_size);

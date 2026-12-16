@@ -176,6 +176,144 @@ void UncooperativeTaskIsReleasedNotAwaited() {
     Check(second.drained, "next generation drains cleanly (worker accounting intact)");
 }
 
+struct PostCounts {
+    std::atomic<int> owned{0};
+    std::atomic<int> unowned{0};
+    bool Both(int expected) const { return owned == expected && unowned == expected; }
+};
+
+void PostBoth(AsyncTaskManager& manager, const std::shared_ptr<const void>& owner,
+              const std::shared_ptr<PostCounts>& counts) {
+    manager.PostToMainThread(std::weak_ptr<const void>(owner), [counts] { ++counts->owned; });
+    manager.PostToMainThread([counts] { ++counts->unowned; });
+}
+
+void RetiredTaskExplicitPostsAreDiscarded() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    struct State {
+        std::promise<void> entered, release, posted;
+        TaskState nested = TaskState::Pending;
+        TaskState throwing = TaskState::Pending;
+    };
+    auto state = std::make_shared<State>();
+    auto entered = state->entered.get_future();
+    auto posted = state->posted.get_future();
+    auto signal = state->release.get_future().share();
+    // Release even when an assertion throws. The detached task retains all
+    // signals and callback state by value, never references to this stack.
+    struct ReleaseOnExit {
+        std::promise<void>& promise;
+        bool released = false;
+        void Release() { if (!released) { promise.set_value(); released = true; } }
+        ~ReleaseOnExit() { Release(); }
+    } release{state->release};
+    auto owner = std::make_shared<int>(7);
+    auto old = std::make_shared<PostCounts>();
+    auto task = std::make_shared<LambdaTask>("old explicit posts",
+        [state, signal, owner, old, &manager](auto& self) {
+            state->entered.set_value();
+            if (signal.wait_for(10s) != std::future_status::ready) {
+                throw std::runtime_error("old-post release timeout");
+            }
+            PostBoth(manager, owner, old);
+            state->nested = manager.RunHere("old nested posts", [&](auto&) {
+                PostBoth(manager, owner, old);
+            });
+            state->throwing = manager.RunHere("old throwing nested posts", [&](auto&) {
+                PostBoth(manager, owner, old);
+                throw std::runtime_error("expected nested failure");
+            });
+            PostBoth(manager, owner, old);
+            self.MarkCompleted();
+            state->posted.set_value();
+        });
+    manager.Submit(task);
+    Check(entered.wait_for(5s) == std::future_status::ready, "old explicit-post task entered");
+    Check(!manager.Shutdown(50ms).drained, "old explicit-post task outlives bounded shutdown");
+    manager.Initialize(1);
+    release.Release();
+    Check(posted.wait_for(5s) == std::future_status::ready, "old task finished explicit and nested posts");
+    Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "old posting task retired");
+    Check(state->nested == TaskState::Completed && state->throwing == TaskState::Failed,
+          "nested old-generation tasks preserve their normal and failure outcomes");
+    Pump(manager);
+    Check(old->Both(0), "old owned/unowned posts and nested RunHere posts cannot reach the new generation");
+
+    auto fresh_task = std::make_shared<PostCounts>();
+    auto fresh_caller = std::make_shared<PostCounts>();
+    manager.RunAsync("fresh explicit posts", [fresh_task, owner, &manager](auto&) {
+        PostBoth(manager, owner, fresh_task);
+    });
+    PostBoth(manager, owner, fresh_caller);
+    Check(WaitFor([&] {
+        manager.ProcessCompletedCallbacks();
+        return fresh_task->Both(1) && fresh_caller->Both(1);
+    }), "fresh managed and non-task owned/unowned posts deliver once");
+    Pump(manager);
+    Check(old->Both(0) && fresh_task->Both(1) && fresh_caller->Both(1),
+          "old posts stay rejected and fresh posts do not repeat");
+    Check(manager.Shutdown(2s).drained, "explicit-post restart drains cleanly");
+}
+
+void RunHereRestoresGenerationAfterFailure() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto owner = std::make_shared<int>(8);
+    auto old = std::make_shared<PostCounts>();
+    TaskState nested = TaskState::Pending, throwing = TaskState::Pending;
+    bool drained = false;
+    const auto outer = manager.RunHere("restart inside RunHere", [&](auto&) {
+        drained = manager.Shutdown(2s).drained;
+        manager.Initialize(1);
+        nested = manager.RunHere("nested after restart", [&](auto&) {
+            PostBoth(manager, owner, old);
+        });
+        throwing = manager.RunHere("throwing after restart", [&](auto&) {
+            PostBoth(manager, owner, old);
+            throw std::runtime_error("expected nested failure");
+        });
+        PostBoth(manager, owner, old);
+        throw std::runtime_error("expected outer failure");
+    }, false);
+    Check(drained && nested == TaskState::Completed && throwing == TaskState::Failed &&
+              outer == TaskState::Failed,
+          "top-level and nested RunHere preserve outcomes across restart");
+    auto fresh_caller = std::make_shared<PostCounts>();
+    auto fresh_inline = std::make_shared<PostCounts>();
+    PostBoth(manager, owner, fresh_caller);
+    Check(manager.RunHere("fresh RunHere", [&](auto&) {
+        PostBoth(manager, owner, fresh_inline);
+    }) == TaskState::Completed, "fresh top-level RunHere completes");
+    Pump(manager);
+    Check(old->Both(0), "nested RunHere inherits the retired outer generation");
+    Check(fresh_caller->Both(1) && fresh_inline->Both(1),
+          "throwing RunHere restores context for later non-task and top-level calls");
+    Check(manager.Shutdown(2s).drained, "RunHere generation scenario drains cleanly");
+}
+
+void PumpRechecksGenerationAfterRestart() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto owner = std::make_shared<int>(9);
+    auto old = std::make_shared<PostCounts>();
+    auto fresh = std::make_shared<PostCounts>();
+    bool restarted = false;
+    manager.PostToMainThread([&] {
+        Check(manager.Shutdown(2s).drained, "callback can shut down idle workers");
+        manager.Initialize(1);
+        restarted = true;
+        PostBoth(manager, owner, fresh);
+    });
+    PostBoth(manager, owner, old);
+    manager.ProcessCompletedCallbacks();
+    Check(restarted && old->Both(0), "pump discards old callbacks already moved into its local queue");
+    Check(fresh->Both(0), "new callbacks remain queued for the next pump");
+    manager.ProcessCompletedCallbacks();
+    Check(fresh->Both(1), "new callbacks deliver after restart during pumping");
+    Check(manager.Shutdown(2s).drained, "pump restart scenario drains cleanly");
+}
+
 // 6+7+8: owner-scoped cancellation and delivery.
 void OwnerScopedLifetime() {
     auto& manager = AsyncTaskManager::Instance();
@@ -350,6 +488,9 @@ int main() {
         CompletionQueuedBeforeShutdownIsDiscarded();
         SubmitDuringShutdownIsRejected();
         UncooperativeTaskIsReleasedNotAwaited();
+        RetiredTaskExplicitPostsAreDiscarded();
+        RunHereRestoresGenerationAfterFailure();
+        PumpRechecksGenerationAfterRestart();
         OwnerScopedLifetime();
         RunAsyncOwnerParameterScopesProjectSession();
         SubmitAfterShutdownRestarts();

@@ -13,11 +13,13 @@
 // pattern file and compile; the SAC ones to the stability gate's settings,
 // with their recorded SB3 reference.
 
+#include "../src/core/compiled_node_presentation.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
 #include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_graph_presentation.h"
+#include "../src/core/rl_graph_task.h"
 #include "../src/core/rl/replay_buffer.h"
 #include "../src/core/rl/rl_reference.h"
 #include "../src/gui/node_type_import_registry.h"
@@ -33,6 +35,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -254,6 +257,15 @@ void CheckPresentation() {
     Check(choices.size() == 2 && choices[0].label == "com.cyxwiz.simulation.mujoco:HalfCheetah-v5 · not loaded" &&
               choices[1].label == "CartPole-v1 · CyxWiz (built in)",
           "a saved environment whose plugin is not loaded stays listed, marked");
+    {
+        auto from_graph = Pendulum();
+        from_graph.id = "TaskFromGraph";
+        from_graph.name = "Task from the graph";
+        from_graph.task_setting = "task";
+        const auto named = EnvironmentChoices({{"sim:TaskFromGraph", "Sim", from_graph}}, "sim:TaskFromGraph");
+        Check(named.size() == 1 && named[0].label == "Task from the graph · Sim",
+              "an environment that takes its task from the graph is listed by its name, not its id");
+    }
     Check(StoredSettings({{"setting.frame_skip", "5"}, {"setting.empty", ""}, {"copies", "8"}}) ==
               std::map<std::string, std::string>{{"frame_skip", "5"}},
           "the plugin settings are the setting.* parameters with a value");
@@ -445,7 +457,7 @@ void CheckDqnReference() {
     const std::string text = R"({"versions": {"stable_baselines3": "2.7.1"},
         "columns": ["time/total_timesteps", "rollout/ep_rew_mean", "train/loss", "rollout/exploration_rate"],
         "tasks": [
-          {"id": "CartPole-v1", "copies": 1,
+          {"id": "CartPole-v1", "copies": 1, "total_timesteps": 50000,
            "dqn": {"learning_rate": 0.0023, "batch_size": 64, "buffer_size": 100000, "learning_starts": 1000,
                    "gamma": 0.99, "target_update_interval": 10, "train_freq": 256, "gradient_steps": 128,
                    "exploration_fraction": 0.16, "exploration_final_eps": 0.04, "net_arch": [256, 256]},
@@ -463,6 +475,10 @@ void CheckDqnReference() {
     const auto found = cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, tuned);
     Check(found && found->seeds.size() == 2 && found->At(2000.0) == 32.0,
           "DQN: CartPole's reference at the Tuned for settings, the seeds' mean");
+    auto missing_steps = nlohmann::json::parse(text);
+    missing_steps["tasks"][0].erase("total_timesteps");
+    Check(!cyxwiz::rl::FindDqnReference(missing_steps.dump(), "CartPole-v1", 1, tuned).has_value(),
+          "DQN: a recording without the planned step count cannot establish the exploration schedule");
     Check(!cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 1, cyxwiz::rl::DqnConfig{}).has_value() &&
               !cyxwiz::rl::FindDqnReference(text, "CartPole-v1", 2, tuned).has_value(),
           "DQN: SB3's defaults or two copies have no reference");
@@ -479,6 +495,10 @@ void CheckDqnReference() {
     Check(!recorded.empty(), "DQN: the recorded SB3 curves are readable");
     const auto cartpole = cyxwiz::rl::FindDqnReference(recorded, "CartPole-v1", 1, tuned);
     Check(cartpole && cartpole->seeds.size() == 3, "DQN: CartPole's recorded reference, 3 seeds");
+    auto longer = tuned;
+    longer.total_timesteps *= 2;
+    Check(!cyxwiz::rl::FindDqnReference(recorded, "CartPole-v1", 1, longer).has_value(),
+          "DQN: doubling total steps changes the exploration schedule and removes the reference");
     if (cartpole) {
         const auto at = cartpole->At(40000.0);
         Check(at && *at > 100.0 && *at < 500.0, "DQN: the seeds' mean at 40,000 steps is between 100 and 500");
@@ -650,6 +670,36 @@ void CheckSac() {
             Check(!cyxwiz::ForecastRLNetworks(huge, cyxwiz::DeviceType::CUDA, 0).fused,
                   "a SAC batch past the backward's 65,536 rows is not expected fused");
         }
+        // A HalfCheetah-sized SAC (17 observations, 6 actions, 256-wide
+        // networks, batch 256): fused on CUDA; on OpenCL above the provider's
+        // ceiling, so on ArrayFire, the actor named with the provider's detail
+        auto cheetah = rl;
+        cheetah.observation_size = 17;
+        cheetah.policy_outputs = 6;
+        const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
+        for (const auto device : {cyxwiz::DeviceType::OPENCL, cyxwiz::DeviceType::CUDA}) {
+            const bool opencl = device == cyxwiz::DeviceType::OPENCL;
+            if (cyxwiz::NeuralProviderRegistry::Instance().ListServing({device, 0}).empty()) {
+                std::printf("SAC 17-256-256-6 at 256 on %s: no provider serves it here; not checked\n",
+                            opencl ? "OpenCL" : "CUDA");
+                continue;
+            }
+            const auto forecast = cyxwiz::ForecastRLNetworks(cheetah, device, 0);
+            std::printf("Compile, SAC 17-256-256-6 at 256 on %s: %s\n", opencl ? "OpenCL" : "CUDA",
+                        cyxwiz::rl_device::CompileAdvice(opencl ? "OpenCL" : "CUDA", policy_units, q_units, forecast,
+                                                         false)
+                            .c_str());
+            if (!opencl) {
+                Check(forecast.fused, "a HalfCheetah-sized SAC is expected fused on CUDA: " + forecast.why);
+                continue;
+            }
+            Check(!forecast.fused && forecast.reason == "opencl_provider_above_retention_ceiling" &&
+                      forecast.why.rfind("actor: cyxwiz.opencl-cell declined this network: this call is 18,677,760 "
+                                         "rows x weights; above 5,000,000",
+                                         0) == 0,
+                  "a HalfCheetah-sized SAC on OpenCL is above the provider's ceiling, the actor first: " +
+                      forecast.why);
+        }
 
         g.At(id.ppo).parameters["ent_coef_mode"] = "fixed";
         g.At(id.ppo).parameters["ent_coef"] = "0.2";
@@ -801,6 +851,36 @@ void CheckTd3() {
             !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
         Check(cyxwiz::ForecastRLNetworks(rl, cyxwiz::DeviceType::CUDA, 0).fused == cuda_provider,
               "TD3's 256-unit actor and Q networks are expected fused on CUDA exactly when a provider serves CUDA");
+        {
+            // HalfCheetah's TD3 (17 observations, 6 actions, 400-300, batch
+            // 256): each critic 33,152,000 rows x weights per call, above the
+            // fused networks' size limit on CUDA, whether or not a provider
+            // serves it: ArrayFire by design, said without a refusal
+            auto cheetah = rl;
+            cheetah.observation_size = 17;
+            cheetah.policy_outputs = 6;
+            for (auto* layers : {&cheetah.policy_layers, &cheetah.q_layers}) {
+                int dense = 0;
+                for (auto& layer : *layers)
+                    if (layer.type == NodeType::Dense) layer.units = dense++ == 0 ? 400 : 300;
+            }
+            const auto forecast = cyxwiz::ForecastRLNetworks(cheetah, cyxwiz::DeviceType::CUDA, 0);
+            const auto [policy_units, q_units] = cyxwiz::RLNetworkUnits(cheetah);
+            const std::string advice =
+                cyxwiz::rl_device::CompileAdvice("CUDA", policy_units, q_units, forecast, true);
+            std::printf("Compile, TD3 17-400-300-6 at 256 on CUDA: %s\n", advice.c_str());
+            Check(forecast.above_limit && !forecast.fused && forecast.reason == "dense_chain_above_ceiling" &&
+                      forecast.why ==
+                          "critic, twin critic, target critic and twin target critic: 33,152,000 rows x weights per "
+                          "call each. The fused small-network kernels are faster up to 20,000,000 rows x weights (a "
+                          "reference figure from a GTX 1050 Ti; Verify measures your GPU)" &&
+                      advice.rfind("The networks run as ArrayFire operations on CUDA by design: " + forecast.why + ".",
+                                   0) == 0 &&
+                      advice.find("refuse") == std::string::npos && advice.find("Small networks") == std::string::npos,
+                  "a HalfCheetah-sized TD3 is above the size limit on CUDA, by design: " + advice);
+            Check(!cyxwiz::ForecastRLNetworks(cheetah, cyxwiz::DeviceType::CPU, 0).above_limit,
+                  "the CPU has no fused kernels, so no limit");
+        }
 
         g.At(id.ppo).parameters["action_noise"] = "none";
         g.At(id.ppo).parameters["action_noise_std"] = "0";  // moot without noise
@@ -895,10 +975,12 @@ void CheckTd3() {
         Check(config.rl && config.rl->td3.learning_starts == 10000 && config.rl->td3.action_noise,
               "the HalfCheetah preset's values compile:" + Issues(config));
         if (config.rl) {
-            const bool cuda_provider =
-                !cyxwiz::NeuralProviderRegistry::Instance().ListServing({cyxwiz::DeviceType::CUDA, 0}).empty();
-            Check(cyxwiz::ForecastRLNetworks(*config.rl, cyxwiz::DeviceType::CUDA, 0).fused == cuda_provider,
-                  "RL Zoo's 400-unit TD3 networks are expected fused on CUDA exactly when a provider serves CUDA");
+            // Each 400-400 critic is 41,472,000 rows x weights per call at
+            // 256 rows: above the fused networks' size limit, so ArrayFire
+            // on CUDA by design, whether or not a provider serves CUDA
+            const auto forecast = cyxwiz::ForecastRLNetworks(*config.rl, cyxwiz::DeviceType::CUDA, 0);
+            Check(forecast.above_limit && !forecast.fused && forecast.reason == "dense_chain_above_ceiling",
+                  "RL Zoo's 400-unit TD3 networks are above the size limit on CUDA: " + forecast.why);
         }
     }
     Check(gui::ResolveNodeTypeImportName("TD3") == NodeType::TD3, "a saved graph names the node TD3");
@@ -1046,11 +1128,331 @@ void CheckDqn() {
     Check(gui::ResolveNodeTypeImportName("DQN") == NodeType::DQN, "a saved graph names the node DQN");
 }
 
+// A task from the graph (rl_graph_task.h): the task nodes wired into the Environment node become the
+// task document its environment takes as a setting; what the Engine can see is wrong is said on the
+// node it is about; an environment with a task of its own ignores the task nodes, with a warning.
+const char* const kGraphEnvironment = "test.graph:Task";
+
+struct TaskIds {
+    int observations, rewards, ends, start, actions;
+};
+
+// The pattern on the environment that takes its task from the graph, with a small task wired in
+Graph TaskPattern(Ids& id, TaskIds& task) {
+    Graph g = Pattern(id);
+    g.At(id.env).parameters["environment"] = kGraphEnvironment;
+    g.At(id.env).parameters[cyxwiz::rl_graph::kTaskModelParam] = "builtin:hopper.xml";
+    g.At(id.env).parameters[cyxwiz::rl_graph::kTaskFieldsParam] = R"({"frame_skip":{"setting":"frame_skip","times":1.0}})";
+    g.At(id.env).parameters[cyxwiz::rl_graph::kTaskSettingsParam] =
+        R"([{"key":"frame_skip","label":"Frame skip","value":4.0,"integer":true},{"key":"forward","label":"Forward weight","value":2.0}])";
+    task.observations = g.Add(NodeType::TaskObservations, "Observations");
+    task.rewards = g.Add(NodeType::TaskRewards, "Rewards");
+    task.ends = g.Add(NodeType::TaskEnds, "Ends");
+    task.start = g.Add(NodeType::TaskStart, "Start");
+    task.actions = g.Add(NodeType::TaskActions, "Actions");
+    g.At(task.observations).parameters["terms"] =
+        R"([{"kind":"joint_positions","name":"joints","params":{}},{"kind":"joint_velocities","name":"speeds","params":{"clip":10.0}}])";
+    g.At(task.rewards).parameters["terms"] =
+        R"([{"kind":"travel_speed","name":"forward","params":{"body":"torso","weight":{"setting":"forward","times":1.0}}}])";
+    g.At(task.ends).parameters["terms"] = R"([{"kind":"tilt_beyond","name":"fell","params":{"body":"torso","angle":1.0}}])";
+    g.Link(task.observations, id.env, 0, 0);
+    g.Link(task.rewards, id.env, 0, 1);
+    g.Link(task.ends, id.env, 0, 2);
+    g.Link(task.start, id.env, 0, 3);
+    g.Link(task.actions, id.env, 0, 4);
+    return g;
+}
+
+const cyxwiz::ValidationIssue* IssueWith(const cyxwiz::TrainingConfiguration& config, const std::string& text) {
+    for (const auto& i : config.issues)
+        if (i.message.find(text) != std::string::npos) return &i;
+    return nullptr;
+}
+
+void CheckGraphTask() {
+    using cyxwiz::IssueLevel;
+    namespace rl = cyxwiz::rl;
+    {
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["setting.threads"] = "2";
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl && config.issues.empty(), "a task wired from five nodes compiles:" + Issues(config));
+        if (config.rl) {
+            const auto& settings = config.rl->environment_settings;
+            rl::TaskDocument document;
+            std::string error;
+            Check(settings.size() == 2 && settings.count("threads") == 1 && settings.count("task") == 1 &&
+                      rl::ReadTaskDocument(settings.at("task"), document, error),
+                  "the environment's settings carry the task beside its stored ones: " + error);
+            Check(document.model == "builtin:hopper.xml" && document.settings.size() == 2 && document.fields.size() == 1 &&
+                      document.groups[0].size() == 2 && document.groups[1].size() == 1 && document.groups[2].size() == 1 &&
+                      document.groups[3].empty() && document.groups[4].empty() && document.groups[1][0].name == "forward" &&
+                      document.groups[1][0].Find("weight") && *document.groups[1][0].Find("weight") == rl::TaskValue::Setting("forward", 1.0),
+                  "the task document has the Environment node's model, numbers and settings and each node's terms");
+            // The fake plugin sizes the observation from the task it was handed
+            Check(config.rl->observation_size == 6 && config.rl->environment.observation_size == 6,
+                  "the networks are sized from the environment as the task makes it: " +
+                      std::to_string(config.rl->observation_size));
+        }
+        // A third observation term: the same graph, a wider observation
+        g.At(task.observations).parameters["terms"] =
+            R"([{"kind":"joint_positions","name":"a","params":{}},{"kind":"joint_velocities","name":"b","params":{}},{"kind":"sensors","name":"c","params":{}}])";
+        const auto wider = Compile(g);
+        Check(wider.rl && wider.rl->observation_size == 9, "a term added on a task node changes what is compiled:" + Issues(wider));
+    }
+    {   // Only what is wired counts; the plugin says what the task lacks
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.Unlink(task.observations, id.env);
+        const auto config = Compile(g);
+        const auto* said = IssueWith(config, "The task observes nothing");
+        Check(!config.is_valid && said && said->level == IssueLevel::Error && said->node_id == id.env,
+              "a task the plugin refuses is an error on the Environment node, in the plugin's words:" + Issues(config));
+        Check(HasIssue(config, IssueLevel::Warning, "Observations is not wired into the Environment that is trained on"),
+              "a task node left unwired is warned about:" + Issues(config));
+    }
+    {   // A second Environment node that nothing trains on: a task node may feed both
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        const int other = g.Add(NodeType::RLEnvironment, "Spare");
+        g.At(other).parameters["environment"] = kGraphEnvironment;
+        // Linked to the spare first: the trained Environment is still found among the ones it feeds
+        g.Unlink(task.rewards, id.env);
+        g.Link(task.rewards, other, 0, 1);
+        g.Link(task.rewards, id.env, 0, 1);
+        const auto config = Compile(g);
+        Check(config.rl && !HasIssue(config, IssueLevel::Warning, "Rewards is not wired into the Environment that is trained on"),
+              "a task node that feeds two Environment nodes is not called unwired:" + Issues(config));
+        const auto fed = cyxwiz::rl_graph::TaskEnvironments(g.nodes, g.links, g.At(task.rewards));
+        Check(fed.size() == 2 && fed[0]->id == other && fed[1]->id == id.env, "both Environment nodes it feeds are found");
+        if (config.rl) {
+            cyxwiz::CompiledNodeInputs inputs;
+            inputs.state = cyxwiz::LiveCompileState::Compiled;
+            inputs.config = &config;
+            Check(cyxwiz::BuildCompiledNodeCard(g.nodes, g.links, task.rewards, inputs).role ==
+                      "Part of the task of the environment PPO trains in",
+                  "and its compiled card says it is part of the trained task");
+        }
+    }
+    {   // The plugin of the picked environment is not loaded: nothing is said about a task of its own
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["environment"] = "gone.plugin:Task";
+        const auto config = Compile(g);
+        Check(!config.is_valid && !IssueWith(config, "has a task of its own"),
+              "an environment that is not loaded is not said to have its own task:" + Issues(config));
+    }
+    {   // An environment with a task of its own: the wired task nodes are not used, and that is said
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["environment"] = "cyxwiz.builtin:CartPole-v1";
+        const auto config = Compile(g);
+        Check(HasIssue(config, IssueLevel::Warning, "has a task of its own"),
+              "task nodes wired into an environment with its own task are warned about:" + Issues(config));
+    }
+    {   // What the Engine can see is wrong, on the node it is about
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(task.rewards).parameters["terms"] = "[{\"kind\":";
+        auto config = Compile(g);
+        const auto* damaged = IssueWith(config, "cannot be read");
+        Check(!config.is_valid && damaged && damaged->node_id == task.rewards, "damaged terms are an error on their node:" + Issues(config));
+
+        g = TaskPattern(id, task);
+        g.At(task.rewards).parameters["terms"] =
+            R"([{"kind":"alive","name":"same","params":{}},{"kind":"control_cost","name":"same","params":{}}])";
+        config = Compile(g);
+        const auto* twice = IssueWith(config, "another term of the group has this name");
+        Check(!config.is_valid && twice && twice->node_id == task.rewards, "two terms of one name:" + Issues(config));
+
+        g = TaskPattern(id, task);
+        g.At(task.ends).parameters["terms"] = R"([{"kind":"tilt_beyond","name":"fell","params":{"angle":{"setting":"gone","times":1.0}}}])";
+        config = Compile(g);
+        const auto* setting = IssueWith(config, "takes the task setting 'gone', which is not there");
+        Check(!config.is_valid && setting && setting->node_id == task.ends, "a term that names a setting that is gone:" + Issues(config));
+
+        g = TaskPattern(id, task);
+        g.At(id.env).parameters.erase(cyxwiz::rl_graph::kTaskModelParam);
+        config = Compile(g);
+        const auto* model = IssueWith(config, "Pick the model the task is about.");
+        Check(!config.is_valid && model && model->node_id == id.env, "no model picked is the Environment node's:" + Issues(config));
+
+        g = TaskPattern(id, task);
+        g.At(id.env).parameters[cyxwiz::rl_graph::kTaskSettingsParam] = "{";
+        config = Compile(g);
+        Check(!config.is_valid && IssueWith(config, "cannot be read") && IssueWith(config, "cannot be read")->node_id == id.env,
+              "damaged task settings are the Environment node's:" + Issues(config));
+
+        // A node of another kind on a task pin (a graph file edited by hand: the canvas refuses the link)
+        g = TaskPattern(id, task);
+        g.Unlink(task.observations, id.env);
+        g.Unlink(task.rewards, id.env);
+        g.Link(task.rewards, id.env, 0, 0);
+        config = Compile(g);
+        const auto* wrong = IssueWith(config, "Environment's Observations takes an Observations node, not Rewards.");
+        Check(!config.is_valid && wrong && wrong->node_id == task.rewards, "a Rewards node on the Observations pin:" + Issues(config));
+
+        g = TaskPattern(id, task);
+        const int second = g.Add(NodeType::TaskRewards, "Rewards 2");
+        g.Link(second, id.env, 0, 1);
+        config = Compile(g);
+        const auto* two = IssueWith(config, "Two nodes feed Environment's Rewards: keep one.");
+        Check(!config.is_valid && two && two->node_id == second, "two nodes on one task pin:" + Issues(config));
+    }
+    {   // An environment with a task of its own
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        g.At(id.env).parameters["environment"] = "cyxwiz.builtin:CartPole-v1";
+        const auto config = Compile(g);
+        Check(config.is_valid && config.rl && config.rl->environment_settings.empty() &&
+                  HasIssue(config, IssueLevel::Warning, "has a task of its own: the task nodes wired into it are not used"),
+              "task nodes on an environment with its own task: a warning, and no task handed over:" + Issues(config));
+        Ids plain;
+        const auto untouched = Compile(Pattern(plain));
+        Check(untouched.is_valid && untouched.issues.empty(), "a graph without task nodes compiles as before:" + Issues(untouched));
+    }
+    {   // The links the canvas allows
+        Ids id;
+        TaskIds task;
+        Graph g = TaskPattern(id, task);
+        const auto& env = g.At(id.env);
+        const auto problem = [&](int from, int to, size_t input) {
+            return cyxwiz::rl_graph::TaskLinkProblem(g.At(from), g.At(from).outputs.at(0), g.At(to), input);
+        };
+        Check(env.inputs.size() == 5 && env.inputs[1].name == "Rewards" && env.inputs[1].type == gui::PinType::Task &&
+                  env.outputs.size() == 2 && g.At(task.rewards).outputs.size() == 1 &&
+                  g.At(task.rewards).outputs[0].type == gui::PinType::Task && g.At(task.rewards).inputs.empty(),
+              "the Environment node has five task pins before its two outputs; a task node has one Terms pin");
+        Check(problem(task.rewards, id.env, 1).empty() && problem(task.actions, id.env, 4).empty(),
+              "a task node goes to the pin of its kind");
+        Check(problem(task.rewards, id.env, 0) == "Environment's Observations takes an Observations node." &&
+                  problem(id.p1, id.env, 2) == "Environment's Ends takes an Ends node.",
+              "a pin takes its own kind only: " + problem(task.rewards, id.env, 0));
+        Check(problem(task.start, id.p1, 0) == "Start goes to an Environment node's Start pin.",
+              "terms go nowhere else (a layer's Tensor input): " + problem(task.start, id.p1, 0));
+        Check(problem(id.p1, id.pa1, 0).empty(), "links that are not about tasks are not this rule's");
+        Check(cyxwiz::rl_graph::HasTaskNodes(g.links, env) &&
+                  cyxwiz::rl_graph::TaskEnvironments(g.nodes, g.links, g.At(task.ends)) == std::vector<const gui::MLNode*>{&env} &&
+                  cyxwiz::rl_graph::FeedsEnvironment(g.links, g.At(task.ends), id.env) &&
+                  !cyxwiz::rl_graph::FeedsEnvironment(g.links, g.At(task.ends), id.p1),
+              "the Environment a task node feeds is found");
+        cyxwiz::rl_graph::GraphTask read;
+        cyxwiz::rl_graph::GraphTaskProblem none;
+        Check(cyxwiz::rl_graph::ReadGraphTask(g.nodes, g.links, env, read, none) && read.node_ids[1] == task.rewards &&
+                  cyxwiz::rl_graph::GraphTaskNode(read, env, 1) == task.rewards && cyxwiz::rl_graph::GraphTaskNode(read, env, -1) == id.env,
+              "the task read from the graph remembers which node gave each group");
+    }
+    {
+        // A task document put into a graph (a task file opened as nodes): the Environment node alone
+        // gets a node for each group that has terms, wired in; read back it is the same task
+        Ids id;
+        TaskIds task;
+        Graph full = TaskPattern(id, task);
+        cyxwiz::rl_graph::GraphTask wanted;
+        cyxwiz::rl_graph::GraphTaskProblem none;
+        Check(cyxwiz::rl_graph::ReadGraphTask(full.nodes, full.links, full.At(id.env), wanted, none), "the pattern's task reads");
+        wanted.document.about = {{"name", "Hop"}};
+        Ids bare_id;
+        Graph bare = Pattern(bare_id);
+        bare.At(bare_id.env).parameters["environment"] = kGraphEnvironment;
+        const size_t nodes_before = bare.nodes.size();
+        const size_t links_before = bare.links.size();
+        cyxwiz::rl_graph::GraphTaskEdit edit;
+        Check(cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.env, wanted.document, edit),
+              "a task is written into a graph that has the Environment node only");
+        Check(bare.nodes.size() == nodes_before + 3 && bare.links.size() == links_before + 3 && edit.added[0] >= 0 &&
+                  edit.added[1] >= 0 && edit.added[2] >= 0 && edit.added[3] == -1 && edit.added[4] == -1,
+              "each group with terms gets a node, wired in; a group without terms gets none");
+        std::set<int> ids, pins, link_ids;
+        size_t pin_count = 0;
+        for (const auto& node : bare.nodes) {
+            ids.insert(node.id);
+            for (const auto& pin : node.inputs) pins.insert(pin.id);
+            for (const auto& pin : node.outputs) pins.insert(pin.id);
+            pin_count += node.inputs.size() + node.outputs.size();
+        }
+        for (const auto& link : bare.links) link_ids.insert(link.id);
+        Check(ids.size() == bare.nodes.size() && pins.size() == pin_count && link_ids.size() == bare.links.size(),
+              "the new nodes, their pins and their links have ids of their own");
+        cyxwiz::rl_graph::GraphTask back;
+        Check(cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
+                  rl::WriteTaskDocument(back.document) == rl::WriteTaskDocument(wanted.document) &&
+                  back.node_ids[1] == edit.added[1],
+              "read back from the graph it is the same task: " + none.message);
+        const auto compiled = Compile(bare);
+        Check(compiled.is_valid, "and the graph compiles with it:" + Issues(compiled));
+        {
+            // The compiled card of a task node says it is part of the task, not left out of the run
+            cyxwiz::CompiledNodeInputs inputs;
+            inputs.state = cyxwiz::LiveCompileState::Compiled;
+            inputs.config = &compiled;
+            const auto card = cyxwiz::BuildCompiledNodeCard(bare.nodes, bare.links, edit.added[1], inputs);
+            Check(card.role == "Part of the task of the environment PPO trains in", "a task node's compiled card: " + card.role);
+            const auto layer = cyxwiz::BuildCompiledNodeCard(bare.nodes, bare.links, bare_id.p1, inputs);
+            Check(layer.role.rfind("Layer 1 of ", 0) == 0, "a layer's compiled card is as before: " + layer.role);
+        }
+        // Written again over the nodes that are there: no new node; a group the document leaves
+        // empty keeps its node, with no terms
+        rl::TaskDocument fewer = wanted.document;
+        fewer.groups[2].clear();
+        fewer.groups[1][0].name = "ahead";
+        const size_t nodes_after = bare.nodes.size();
+        Check(cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.env, fewer, edit) &&
+                  bare.nodes.size() == nodes_after && edit.added[1] == -1 &&
+                  cyxwiz::rl_graph::ReadGraphTask(bare.nodes, bare.links, bare.At(bare_id.env), back, none) &&
+                  back.document.groups[1][0].name == "ahead" && back.document.groups[2].empty() && back.node_ids[2] >= 0,
+              "a second task goes onto the nodes that are there");
+        // The dashboard finds a reward by its name, on the Rewards node that is part of a task
+        int place = -1;
+        rl::TaskTerm found;
+        const int rewards = back.node_ids[1];
+        gui::MLNode aside = bare.At(rewards);  // a copy of the node, wired to nothing
+        aside.id = 100000;
+        bare.nodes.insert(bare.nodes.begin(), aside);
+        Check(cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 1, "ahead", place, found) == rewards && place == 0 &&
+                  found.name == "ahead" &&
+                  cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 1, "nowhere", place, found) == -1 &&
+                  cyxwiz::rl_graph::FindGraphTerm(bare.nodes, bare.links, 0, "ahead", place, found) == -1,
+              "a reward is found by its name on the node that feeds the environment");
+        bare.nodes.erase(bare.nodes.begin());
+        Check(!cyxwiz::rl_graph::WriteGraphTask(bare.nodes, bare.links, bare_id.p1, fewer, edit),
+              "a node that is no Environment takes no task");
+    }
+    for (const char* name : {"TaskObservations", "TaskRewards", "TaskEnds", "TaskStart", "TaskActions"})
+        Check(gui::ResolveNodeTypeImportName(name).has_value(), std::string("a saved graph names the node ") + name);
+}
+
 }  // namespace
 
 int main() {
-    cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>&,
-                                      cyxwiz::plugin::PluginEnvironmentInfo& info, std::string&) {
+    cyxwiz::SetRLTaskSettingLookup([](const std::string& key) { return key == kGraphEnvironment ? std::string("task") : std::string(); });
+    cyxwiz::SetRLEnvironmentLookup([](const std::string& key, const std::map<std::string, std::string>& settings,
+                                      cyxwiz::plugin::PluginEnvironmentInfo& info, std::string& error) {
+        if (key == kGraphEnvironment) {  // as a plugin would: sized from the task it is handed
+            const auto task = settings.find("task");
+            cyxwiz::rl::TaskDocument document;
+            if (task == settings.end() || !cyxwiz::rl::ReadTaskDocument(task->second, document, error)) {
+                if (error.empty()) error = "The environment was handed no task.";
+                return false;
+            }
+            if (document.groups[0].empty()) {
+                error = "The task observes nothing: add a term to Observations.";
+                return false;
+            }
+            info = Pendulum();
+            info.id = "Task";
+            info.task_setting = "task";
+            info.observation_size = static_cast<int>(3 * document.groups[0].size());
+            return true;
+        }
         if (key == "test.continuous:InvertedPendulum-v5") {
             info = Pendulum();
             return true;
@@ -1070,6 +1472,7 @@ int main() {
     });
     CheckValid();
     CheckErrors();
+    CheckGraphTask();
     CheckPresentation();
     CheckReference();
     CheckSacReference();

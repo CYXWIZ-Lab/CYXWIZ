@@ -1,4 +1,5 @@
 #include "metric_learning_inference_input.h"
+#include "numeric_inference_input.h"
 
 #include <nlohmann/json.hpp>
 
@@ -13,55 +14,8 @@ namespace {
 using json = nlohmann::json;
 
 Tensor ParseFloatInputTensor(const json& value, const std::string& path) {
-    if (!value.is_array()) {
-        throw std::invalid_argument(path + " must be a numeric array");
-    }
-    if (value.empty()) {
-        throw std::invalid_argument(path + " array cannot be empty");
-    }
-
-    std::vector<float> data;
-    std::vector<size_t> shape;
-
-    if (!value[0].is_array()) {
-        data.reserve(value.size());
-        for (const auto& item : value) {
-            if (!item.is_number()) {
-                throw std::invalid_argument(path + " values must be numeric");
-            }
-            data.push_back(item.get<float>());
-        }
-        shape = {1, data.size()};
-    } else {
-        const size_t rows = value.size();
-        size_t cols = 0;
-        for (size_t row_index = 0; row_index < rows; ++row_index) {
-            const auto& row = value[row_index];
-            if (!row.is_array()) {
-                throw std::invalid_argument(
-                    path + " must be consistently 1D or 2D");
-            }
-            if (row.empty()) {
-                throw std::invalid_argument(path + " rows cannot be empty");
-            }
-            if (cols == 0) {
-                cols = row.size();
-            } else if (row.size() != cols) {
-                throw std::invalid_argument(
-                    path + " rows must have consistent feature dimensions");
-            }
-            for (const auto& item : row) {
-                if (!item.is_number()) {
-                    throw std::invalid_argument(
-                        path + " values must be numeric");
-                }
-                data.push_back(item.get<float>());
-            }
-        }
-        shape = {rows, cols};
-    }
-
-    return Tensor(shape, data.data(), DataType::Float32);
+    const auto parsed = ParseNumericInferenceRows(value, path);
+    return Tensor(parsed.shape, parsed.data.data(), DataType::Float32);
 }
 
 Tensor ParseIdVector(const json& value,

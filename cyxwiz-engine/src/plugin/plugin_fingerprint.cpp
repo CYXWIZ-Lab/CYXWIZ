@@ -62,7 +62,8 @@ std::vector<FingerprintDifference> CompareBuildFingerprints(const std::string& e
 
     const std::string p_api = Value(p, "api");
     const std::string e_api = Value(e, "api");
-    if (Part(p_api, 0) != Part(e_api, 0) || Part(p_api, 1) < 0 || Part(p_api, 1) > Part(e_api, 1)) {
+    if (Part(p_api, 0) != Part(e_api, 0) || Part(p_api, 1) < kFingerprintOldestApiMinor ||
+        Part(p_api, 1) > Part(e_api, 1)) {
         differ("api", p_api, e_api);
     }
     for (const char* key : {"compiler", "stdlib", "build", "ptr"}) {

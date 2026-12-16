@@ -1,6 +1,7 @@
 #include "training_health.h"
 
 #include "algorithms/arrayfire_backend_utils.h"
+#include "algorithms/arrayfire_eval.h"
 
 #include <cyxwiz/sequential.h>
 
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -41,6 +43,15 @@ struct TrainingHealthRecorder::DeviceState {
 TrainingHealthRecorder::TrainingHealthRecorder() : state_(std::make_unique<DeviceState>()) {}
 TrainingHealthRecorder::~TrainingHealthRecorder() = default;
 
+void PutOnCompiledLayers(EpochHealth& health, const std::map<size_t, size_t>& layer_of_module) {
+    const auto put = [&](size_t& layer) {
+        const auto found = layer_of_module.find(layer);
+        if (found != layer_of_module.end()) layer = found->second;
+    };
+    for (auto& weight : health.weights) put(weight.layer);
+    for (auto& relu : health.relus) put(relu.layer);
+}
+
 size_t HealthLayerIndex(const std::string& parameter) {
     if (parameter.rfind("layer", 0) != 0) return std::string::npos;
     size_t end = 5;
@@ -50,17 +61,22 @@ size_t HealthLayerIndex(const std::string& parameter) {
 }
 
 void TrainingHealthRecorder::OnStep(const std::map<std::string, Tensor>& gradients) {
+    // Each weight's norm is a reduction of its own; the running sums (one
+    // value each) are then evaluated together, one launch for all the
+    // weights instead of one per weight.
+    std::vector<std::pair<af::array*, af::array>> norms;
     for (const auto& [name, gradient] : gradients) {
         if (gradient.Shape().size() < 2) continue;  // weights only, not biases or norms' scales
         const af::array g = gradient.GetRowMajorFlatArray();
-        const af::array norm = af::sqrt(af::sum(g * g));
-        auto found = state_->gradient_norm_sums.find(name);
-        if (found == state_->gradient_norm_sums.end()) found = state_->gradient_norm_sums.emplace(name, norm).first;
-        else found->second += norm;
-        // Evaluated each step: a lazy sum is one expression over every step
-        // of the epoch, a kernel that grows until a device refuses it.
-        found->second.eval();
+        norms.emplace_back(&state_->gradient_norm_sums[name], af::sqrt(af::sum(g * g)));
     }
+    std::vector<af::array*> sums;
+    sums.reserve(norms.size());
+    for (auto& [sum, norm] : norms) sums.push_back(sum);
+    // Evaluated each step: a lazy sum is one expression over every step of
+    // the epoch, a kernel that grows until a device refuses it.
+    for (auto& [sum, norm] : norms) *sum = sum->isempty() ? norm : *sum + norm;
+    EvalArrayList(sums);
     ++state_->steps;
 }
 

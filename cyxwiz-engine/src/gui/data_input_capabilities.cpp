@@ -1,6 +1,8 @@
 #include "data_input_capabilities.h"
 #include "../core/data_input_formats.h"
+#include "../core/audio_formats.h"
 #include "../core/image_formats.h"
+#include "../core/path_text.h"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -23,9 +25,8 @@ std::string Trim(std::string value) {
     return value.substr(first, last - first + 1);
 }
 
-std::string LowerExtension(const std::string& path) {
-    const fs::path fs_path(path);
-    std::string ext = fs_path.extension().string();
+std::string LowerExtension(const fs::path& path) {
+    std::string ext = cyxwiz::PathText(path.extension());
     if (!ext.empty() && ext.front() == '.') {
         ext.erase(ext.begin());
     }
@@ -56,15 +57,15 @@ const char* FileCategoryParam(FileCategory file_category) {
     return "tabular";
 }
 
-FolderScan ScanFolder(const std::string& path, int max_files) {
+FolderScan ScanFolder(const std::string& folder, int max_files) {
     FolderScan scan;
     std::error_code ec;
+    const fs::path path = cyxwiz::PathFromText(folder);
     if (path.empty() || !fs::is_directory(path, ec)) return scan;
     const auto kind_of = [](const fs::path& file) {
-        const std::string ext = LowerExtension(file.string());
+        const std::string ext = LowerExtension(file);
         if (cyxwiz::image_formats::IsImageExtension(ext)) return FolderKind::Images;
-        if (ext == "wav" || ext == "flac" || ext == "ogg" || ext == "aiff" || ext == "aif" || ext == "mp3")
-            return FolderKind::Audio;
+        if (cyxwiz::audio_formats::IsAudioExtension(ext)) return FolderKind::Audio;
         if (ext == "txt" || ext == "text" || ext == "md") return FolderKind::Text;
         return FolderKind::Unknown;
     };
@@ -93,7 +94,7 @@ FolderScan ScanFolder(const std::string& path, int max_files) {
                 if (kind != FolderKind::Unknown) inner = kind;
                 if (scan.truncated) break;
             }
-            if (inner != FolderKind::Unknown) classes.emplace_back(entry.path().filename().string(), inner);
+            if (inner != FolderKind::Unknown) classes.emplace_back(cyxwiz::PathText(entry.path().filename()), inner);
         }
         if (scan.truncated) break;
     }
@@ -190,10 +191,7 @@ FileCategory DetectFileCategoryForPath(const std::string& path, FileCategory cur
         ext == "gif" || ext == "tiff" || ext == "webp") {
         return FileCategory::Image;
     }
-    if (ext == "wav" || ext == "mp3" || ext == "flac" || ext == "ogg" ||
-        ext == "m4a" || ext == "aac") {
-        return FileCategory::Audio;
-    }
+    if (cyxwiz::audio_formats::IsAudioExtension(ext)) return FileCategory::Audio;
     if (current_category == FileCategory::Text || current_category == FileCategory::TimeSeries) {
         return current_category;
     }
@@ -236,9 +234,9 @@ const char* BackendSummary(int loaded_backend) {
 std::string GenerateDatasetName(const std::string& file_path, const std::string& folder_path) {
     std::string name;
     if (!file_path.empty()) {
-        name = fs::path(file_path).stem().string();
+        name = cyxwiz::PathText(cyxwiz::PathFromText(file_path).stem());
     } else if (!folder_path.empty()) {
-        name = fs::path(folder_path).filename().string();
+        name = cyxwiz::PathText(cyxwiz::PathFromText(folder_path).filename());
     }
 
     for (char& c : name) {

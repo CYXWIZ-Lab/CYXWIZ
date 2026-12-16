@@ -1,4 +1,5 @@
 #include "synthetic_batch.h"
+#include "audio_features.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "cyxwiz/portable_random.h"
@@ -84,13 +85,18 @@ Tensor MakeFeatures(const TrainingConfiguration& config, uint32_t seed) {
                                    static_cast<int64_t>(vocab), seed);
         }
 
-        // Image / TimeSeries / Audio: v1 tabular fallback. The plan
+        // Audio features are [frames, bins] samples.
+        case PreprocessingDomain::Audio:
+            if (ReadsFrameSequences(config))
+                return MakeFloatRandom({1, config.input_shape[0], config.input_shape[1]}, seed);
+            return MakeFloatRandom({1, input_size}, seed);
+
+        // Image / TimeSeries: v1 tabular fallback. The plan
         // (commit 2+) will upgrade these to their true shapes once
         // DebugExecutor needs per-domain forward traces.
         case PreprocessingDomain::Tabular:
         case PreprocessingDomain::Image:
         case PreprocessingDomain::TimeSeries:
-        case PreprocessingDomain::Audio:
         case PreprocessingDomain::General:
         default:
             return MakeFloatRandom({1, input_size}, seed);

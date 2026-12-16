@@ -216,6 +216,13 @@ struct NeuralOpRequest {
     // the same seed use the same mask. Softmax statistics (LSE) are pre-dropout.
     float attention_dropout = 0.0f;
     uint64_t dropout_seed = 0;
+    // Padded keys (PyTorch's key_padding_mask, TOFIX242 2.5h): the inputs end
+    // with the keys' lengths, Float32 [batch] holding whole numbers in
+    // 1..kv_seq (after the slopes, forward and backward); batch row b sees
+    // only its keys before min(kv_seq, length[b]), so a padded key gets no
+    // attention and no dK / dV. Padded queries are computed as usual. A
+    // provider that does not take the lengths declines the request.
+    bool key_lengths = false;
     // 2D convolution (device-resident), TOFIX140 A1b. batch = N, input = Cin,
     // hidden = Cout; square kernel, symmetric padding (PyTorch Conv2d).
     // Layouts are the semantic arrays (first dimension fastest):
@@ -271,7 +278,9 @@ struct NeuralOpRequest {
     // Adam over adam_tensors tensors (device-resident), TOFIX206 3.2 C.
     //   inputs  for each tensor t: param_t, grad_t, m_t, v_t (any shape, the
     //           four of a tensor the same size)
-    //   outputs for each tensor t: param'_t, m'_t, v'_t
+    //   outputs for each tensor t: param'_t, m'_t, v'_t; with adam_max_norm
+    //           > 0 optionally one more, of one value: ||all gradients||_2
+    //           before the clip (the norm a training run reports)
     // With adam_max_norm > 0 the gradients are first scaled by
     // min(1, max_norm / (||all gradients||_2 + 1e-6)); then m' = b1 m + (1 -
     // b1) g, v' = b2 v + (1 - b2) g^2, param' = param - lr (m' / bc1) /
@@ -438,7 +447,8 @@ CYXWIZ_API bool NeuralProvidersDisabledForTesting();
 // 4: MlpBackward's input gradient, with or without the parameters'
 // (mlp_input_gradient, mlp_parameter_gradients: the request's later fields
 // moved).
-#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 4
+// 5: AdamStep's optional last output, the gradients' norm before the clip.
+#define CYXWIZ_NEURAL_PROVIDER_MODULE_ABI 5
 
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
 // Test-only: synchronizes the device and reports free/total device memory
@@ -462,6 +472,30 @@ CYXWIZ_API size_t OpenclProviderRetentionFloorHidden();
 // keep exercising the provider math; no effect while the module is not
 // loaded. Never set in production code.
 CYXWIZ_API void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor);
+// OpenCL provider small-network ceiling: an MlpForward or MlpBackward call
+// whose work (rows times the sum over its networks and layers of inputs times
+// units) is above this is declined with OpenclProviderAboveRetentionCeiling
+// and the networks stay on ArrayFire, where the provider measured slower
+// (0.3x to 0.9x of ArrayFire on an Intel Iris Xe above it). The value is the
+// OpenCL provider module's; 5,000,000 while the module is not loaded.
+CYXWIZ_API size_t OpenclProviderMlpCeilingWork();
+// Test-only: override the ceiling (0 disables it) so parity tests and
+// benchmarks can run larger networks on the provider; no effect while the
+// module is not loaded. Never set in production code.
+CYXWIZ_API void SetOpenclProviderMlpCeilingForTesting(size_t ceiling_work);
+#endif
+
+#ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
+// oneAPI provider attention floor: attention whose score matrix (seq x
+// kv_seq) holds fewer entries than this is declined with
+// OneapiProviderBelowRetentionFloor and stays on ArrayFire. The host-staged
+// provider measured 0.45x of ArrayFire at 256 tokens, 0.57x at 512, 1.3x at
+// 1,024 and 3.1x at 2,048 on an integrated GPU; 1,048,576 (1,024 x 1,024)
+// unless a test set another value.
+CYXWIZ_API size_t OneapiProviderAttentionFloorScores();
+// Test-only: override the floor (0 disables it) so small-shape parity tests
+// keep exercising the provider's kernels. Never set in production code.
+CYXWIZ_API void SetOneapiProviderAttentionFloorForTesting(size_t floor_scores);
 #endif
 
 // Why no provider serves a device family, with the words shown wherever the
@@ -548,14 +582,24 @@ public:
     // provider_failed_verification there. Another device of the same family
     // keeps it. `detail` is what the check found. Marking again replaces the
     // detail; the mark lasts until cleared or the process ends.
+    // `families` (GpuOperationFamilyName) narrows the mark to the ops of those
+    // families: a check that only found wrong numbers in one family (fused
+    // MLP) keeps the provider for the families that passed (attention).
+    // Empty: every op on the device. An op of no known family is left out
+    // whenever the provider has any mark on the device.
     void MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
-                                const std::string& detail);
+                                const std::string& detail, std::vector<std::string> families = {});
     // Takes the mark off (a later check passed); nothing when there is none.
     void ClearFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target);
     // Whether `provider_id` failed its check on `target`; `detail`, when
     // given, gets what the check found.
     bool FailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
                             std::string* detail = nullptr) const;
+    // Whether that mark leaves `provider_id` out for `op` on `target`.
+    bool FailedVerificationFor(const std::string& provider_id, const NeuralDeviceTarget& target, NeuralOp op) const;
+    // ListServing for one op: a provider marked only for other families stays.
+    std::vector<std::shared_ptr<INeuralNetworkProvider>> ListServing(const NeuralDeviceTarget& target,
+                                                                     NeuralOp op) const;
 
     NeuralProviderRegistry(const NeuralProviderRegistry&) = delete;
     NeuralProviderRegistry& operator=(const NeuralProviderRegistry&) = delete;

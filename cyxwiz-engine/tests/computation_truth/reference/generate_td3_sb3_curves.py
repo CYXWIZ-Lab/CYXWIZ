@@ -9,7 +9,7 @@ policy update).
 
     python generate_td3_sb3_curves.py <folder of pycyxwiz and _cyxwiz_envs> <MuJoCo plugin folder>
         [--seeds 1 2 3] [--tasks HalfCheetah-v5] [--threads 1] [--output <file>]
-    python generate_td3_sb3_curves.py --merge <part.json> [<part.json> ...] [--output <file>]
+    python generate_td3_sb3_curves.py --merge <part.json> [<part.json> ...] [--supersede] [--output <file>]
 
 TD3 is continuous control only. The node explores with Gaussian noise of std
 0.1 (RL Zoo's; SB3's own default is none), so every task here does too.

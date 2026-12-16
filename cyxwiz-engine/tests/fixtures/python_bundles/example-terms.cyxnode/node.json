@@ -1,0 +1,193 @@
+{
+  "bundle_format": 1,
+  "id": "com.example.terms",
+  "nodes": [
+    {
+      "name": "Upright",
+      "version": "1.0.0",
+      "entry": "node.py:Upright",
+      "tier": "term",
+      "display_name": "Upright",
+      "role": "reward",
+      "description": "1 when the pole is upright, less the further it leans",
+      "parameters": [
+        {
+          "name": "angle",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "The pole's angle",
+          "choices": [],
+          "size": 1
+        },
+        {
+          "name": "scale",
+          "type": "float",
+          "default": "1.0",
+          "validation": "0.0-",
+          "description": "How much a radian costs",
+          "choices": []
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "Calm",
+      "version": "1.0.0",
+      "entry": "node.py:Calm",
+      "tier": "term",
+      "display_name": "Calm cart",
+      "role": "reward",
+      "description": "Less the faster the cart goes; a fall costs 5",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "not_checked",
+        "error": "Tensor::Reshape: new shape must have same number of elements"
+      }
+    },
+    {
+      "name": "Wide",
+      "version": "1.0.0",
+      "entry": "node.py:Wide",
+      "tier": "term",
+      "display_name": "Wide",
+      "role": "reward",
+      "description": "Wrong: four numbers per copy",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "Remembers",
+      "version": "1.0.0",
+      "entry": "node.py:Remembers",
+      "tier": "term",
+      "display_name": "Remembers",
+      "role": "reward",
+      "description": "Wrong: another answer every time",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "failed",
+        "where": "value gave two answers for the same step: a term must not use random numbers or remember earlier steps"
+      }
+    },
+    {
+      "name": "Infinite",
+      "version": "1.0.0",
+      "entry": "node.py:Infinite",
+      "tier": "term",
+      "display_name": "Infinite",
+      "role": "reward",
+      "description": "Wrong: divides by zero without an error",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "failed",
+        "where": "value gave inf for copy 0"
+      }
+    },
+    {
+      "name": "Fails",
+      "version": "1.0.0",
+      "entry": "node.py:Fails",
+      "tier": "term",
+      "display_name": "Fails",
+      "role": "reward",
+      "description": "Wrong: raises an error",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-15",
+        "status": "not_checked",
+        "error": "division by zero"
+      }
+    },
+    {
+      "name": "Lean",
+      "version": "1.0.0",
+      "entry": "node.py:Lean",
+      "tier": "term",
+      "display_name": "Lean",
+      "role": "observation",
+      "size": 2,
+      "description": "The pole's angle in degrees, and the action the cart took",
+      "parameters": [
+        {
+          "name": "angle",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "The pole's angle",
+          "choices": [],
+          "size": 1
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "Leaning",
+      "version": "1.0.0",
+      "entry": "node.py:Leaning",
+      "tier": "term",
+      "display_name": "Leaning",
+      "role": "ending",
+      "description": "Ends the episode when the pole leans further than a limit",
+      "parameters": [
+        {
+          "name": "angle",
+          "type": "quantity",
+          "default": "",
+          "validation": "",
+          "description": "The pole's angle",
+          "choices": [],
+          "size": 1
+        },
+        {
+          "name": "limit",
+          "type": "float",
+          "default": "0.1",
+          "validation": "0.0-",
+          "description": "The furthest it may lean (rad)",
+          "choices": []
+        }
+      ],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "passed",
+        "where": ""
+      }
+    },
+    {
+      "name": "Half",
+      "version": "1.0.0",
+      "entry": "node.py:Half",
+      "tier": "term",
+      "display_name": "Half",
+      "role": "ending",
+      "description": "Wrong: neither 0 nor 1",
+      "parameters": [],
+      "verification": {
+        "checked_on": "2026-12-16",
+        "status": "failed",
+        "where": "ended gave 0.5 for copy 0; it must give 1 for a copy it ends and 0 for one that goes on, as a comparison does"
+      }
+    }
+  ],
+  "requires": {
+    "pycyxwiz": ">=0.2.0",
+    "python_packages": []
+  },
+  "content_hash": "sha256:357d11e8a351917dc804edb76ee133e3ab445043fb5e5cc36f820523c290045a"
+}

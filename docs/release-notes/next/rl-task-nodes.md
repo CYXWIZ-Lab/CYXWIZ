@@ -1,0 +1,5 @@
+kind: added
+area: training
+page: usage/rl_task_nodes.md
+
+A reinforcement learning task can be put together in the graph. Five new nodes, **Observations**, **Rewards**, **Ends**, **Start** and **Actions**, each hold a list of terms and wire into the Environment node's new task pins; on the canvas each shows its terms as rows (name, what it is, value). For an environment that takes its task from the graph (a plugin offers it), the Environment node's Properties gain a **Model** row, a **Task** section that says whether the task fits the model or which term does not (**Show the term** selects it; training does not start until it fits), and **Task settings**: named numbers several terms share. A value in a term is a typed number, a task setting times a factor, or the kind's default. **Save as a task file...** and **Open a task file as nodes...** move a task between the graph and the plugin's task files. The kinds of term and the models come from the plugin (`ITaskProvider`, plugin API 1.7).

@@ -14,7 +14,6 @@
 #include <mutex>
 #include <deque>
 #include <thread>
-#include <atomic>
 
 namespace cyxwiz {
 
@@ -45,7 +44,10 @@ public:
     void StopMonitoring();
     void CancelDownloadAndWait();  // Cancel any pending download and wait for thread
     bool IsMonitoring() const { return is_monitoring_; }
-    bool IsDownloading() const { return downloading_model_; }
+    bool IsDownloading() const {
+        std::lock_guard<std::mutex> lock(data_mutex_);
+        return static_cast<bool>(download_);
+    }
 
     // Training config (stored for .cyxmodel export)
     void SetTrainingConfig(const std::string& graph_json, int epochs, int batch_size, float learning_rate = 0.001f);
@@ -208,8 +210,7 @@ private:
     // Model download state
     std::string model_weights_location_;
     bool model_available_ = false;
-    bool downloading_model_ = false;
-    std::atomic<bool> cancel_download_{false};  // Signal download thread to stop
+    std::shared_ptr<network::WeightDownload> download_;
     std::thread download_thread_;               // Track download thread for cleanup
     float download_progress_ = 0.0f;
     std::string download_error_;
@@ -227,7 +228,6 @@ private:
 
     // Helper for model download/export
     void DownloadModel(const std::string& output_path);
-    void ExportAsCyxModel(const std::string& weights_path, const std::string& output_path);
 };
 
 } // namespace cyxwiz

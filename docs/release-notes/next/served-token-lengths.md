@@ -1,0 +1,5 @@
+kind: changed
+area: training
+page: user-guide/deployment/export-a-model.md
+
+Every forward of a model that reads padded token rows' lengths now reads them as training does: the Studio Debugger, explanations, layer views and the inference server count each row up to its first pad id (Where it looks keeps the sentence's own length while it covers a token). A saved model (`.cyxmodel`) keeps the pad id and which layers read the lengths, so the inference server serves it as it trained: from the request's `attention_mask` or the token ids; a request row with a token after its padding is refused. Packages written before have no such entry and are served as before. The NER Sequence Builder's and the sequence Data Input's **Create attention mask** setting is gone: the padding is always masked (it only let a run train on the padding); a saved graph that still has it loads unchanged and ignores it. The model info of the local server lists `reads_token_lengths` and `token_pad_id` instead of `sequence_create_attention_mask`.

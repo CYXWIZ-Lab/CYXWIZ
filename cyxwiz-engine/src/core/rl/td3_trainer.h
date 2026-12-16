@@ -43,7 +43,9 @@ struct Td3StepLosses {
 
 class Td3Learner : public OffPolicyLearner {
 public:
-    Td3Learner(Td3Networks networks, size_t observation_size, size_t action_size, const Td3Config& config);
+    // copies: the environment's copies, the rows of an exploring step
+    Td3Learner(Td3Networks networks, size_t observation_size, size_t action_size, const Td3Config& config,
+               int copies);
     ~Td3Learner() override;
 
     // One gradient step on a replay batch (actions in [-1, 1]); noise [B, A]

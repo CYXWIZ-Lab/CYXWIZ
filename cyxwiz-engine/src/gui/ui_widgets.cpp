@@ -248,13 +248,14 @@ void TextWrapAnywhere(const std::string& text, const ImVec4& colour) {
 
 void FactsTable(const char* id, const std::vector<KeyValue>& rows) {
     const Tokens& t = CurrentTokens();
-    // The key column is as wide as its longest key, up to under half the
-    // width; a longer key wraps rather than being cut.
-    float key_width = ImGui::GetFontSize();
+    // The labels' column: a fifth of the width, more when a label needs it (a
+    // narrow panel cut "Sequence lengths"), at most two fifths, where it wraps.
+    const float available = std::max(0.0f, ImGui::GetContentRegionAvail().x);
+    float widest = 0.0f;
     for (const auto& row : rows)
-        if (!row.value.empty()) key_width = std::max(key_width, ImGui::CalcTextSize(row.key.c_str()).x);
-    key_width = std::min(key_width, ImGui::GetContentRegionAvail().x * 0.45f);
-    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_NoSavedSettings)) return;
+        if (!row.value.empty()) widest = std::max(widest, ImGui::CalcTextSize(row.key.c_str()).x);
+    const float key_width = std::clamp(widest, available * 0.22f, available * 0.4f);
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings)) return;
     ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, key_width);
     ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
     for (const auto& row : rows) {
@@ -564,6 +565,33 @@ bool NumberField(const char* id, double* value, const NumberFieldOptions& o) {
             }
         }
     }
+    ImGui::PopID();
+    return changed;
+}
+
+bool TextField(const char* id, std::string* value, float width, const char* hint) {
+    // Drafts by widget id while a field is being typed in.
+    static std::unordered_map<ImGuiID, std::string> drafts;
+    const ImGuiID key = ImGui::GetID(id);
+    bool changed = false;
+    ImGui::PushID(id);
+    const auto it = drafts.find(key);
+    char shown[512] = {};
+    std::strncpy(shown, (it != drafts.end() ? it->second : *value).c_str(), sizeof(shown) - 1);
+    ImGui::SetNextItemWidth(width > 0.0f ? width : -FLT_MIN);
+    if (ImGui::InputText("##text", shown, sizeof(shown))) drafts[key] = shown;
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        if (const auto draft = drafts.find(key); draft != drafts.end()) {
+            if (draft->second != *value) {
+                *value = draft->second;
+                changed = true;
+            }
+            drafts.erase(draft);
+        }
+    } else if (!ImGui::IsItemActive()) {
+        drafts.erase(key);
+    }
+    if (hint && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) ImGui::SetTooltip("%s", hint);
     ImGui::PopID();
     return changed;
 }

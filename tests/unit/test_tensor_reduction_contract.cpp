@@ -256,13 +256,24 @@ TEST_CASE("Tensor reduction empty and scalar domains match PyTorch semantics",
     REQUIRE_THROWS_AS(empty.Max(1), std::runtime_error);
     REQUIRE_THROWS_AS(empty.Min(1), std::runtime_error);
 
-    const cyxwiz::Tensor globally_empty({0}, cyxwiz::DataType::Float64);
+    // Float64 where the active device computes it (Intel Iris Xe, for one, does not)
+    const cyxwiz::Device* active = cyxwiz::Device::GetCurrentDevice();
+    const cyxwiz::DeviceInfo active_info = active ? active->GetInfo() : cyxwiz::DeviceInfo{};
+    const bool float64 = !active_info.supports_fp64_known || active_info.supports_fp64;
+    if (!float64) {
+        WARN("the active device has no float64: the global empty reductions run in Float32");
+    }
+    const auto first = [float64](const cyxwiz::Tensor& t) {
+        return float64 ? t.ReadData<double>()[0] : static_cast<double>(t.ReadData<float>()[0]);
+    };
+    const cyxwiz::Tensor globally_empty(
+        {0}, float64 ? cyxwiz::DataType::Float64 : cyxwiz::DataType::Float32);
     REQUIRE(globally_empty.Sum().Shape().empty());
-    REQUIRE(globally_empty.Sum().ReadData<double>()[0] == 0.0);
-    REQUIRE(globally_empty.Prod().ReadData<double>()[0] == 1.0);
-    REQUIRE(std::isnan(globally_empty.Mean().ReadData<double>()[0]));
-    REQUIRE(std::isnan(globally_empty.Var().ReadData<double>()[0]));
-    REQUIRE(std::isnan(globally_empty.Std().ReadData<double>()[0]));
+    REQUIRE(first(globally_empty.Sum()) == 0.0);
+    REQUIRE(first(globally_empty.Prod()) == 1.0);
+    REQUIRE(std::isnan(first(globally_empty.Mean())));
+    REQUIRE(std::isnan(first(globally_empty.Var())));
+    REQUIRE(std::isnan(first(globally_empty.Std())));
     REQUIRE_THROWS_AS(globally_empty.Max(), std::runtime_error);
     REQUIRE_THROWS_AS(globally_empty.Min(), std::runtime_error);
 

@@ -1946,17 +1946,19 @@ void TestBatchInspectionContract() {
     const std::vector<float> feature_values{
         1.0f, 2.0f, 0.0f, 0.0f,
         3.0f, 4.0f, 5.0f, 0.0f};
+    // The batcher's lengths (Batch::lengths), the one rule the model reads.
+    const std::vector<int32_t> lengths{2, 3};
     const std::vector<float> label_values{1.0f, 0.0f, 0.0f, 1.0f};
     batch.data = cyxwiz::Tensor(
         {2, 4}, feature_values.data(), cyxwiz::DataType::Float32);
     batch.labels = cyxwiz::Tensor(
         {2, 2}, label_values.data(), cyxwiz::DataType::Float32);
+    batch.lengths = cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32);
     batch.size = 2;
     batch.inspection.available = true;
     batch.inspection.row_count = 2;
     batch.inspection.feature_column_count = 4;
     batch.inspection.label_column_count = 1;
-    batch.inspection.token_sequence_columns = true;
     batch.inspection.null_summary_available = true;
     batch.inspection.inspected_value_count = 10;
     for (size_t i = 0; i < 4; ++i) {
@@ -1967,7 +1969,7 @@ void TestBatchInspectionContract() {
 
     cyxwiz::TrainingConfiguration config;
     config.loss_type = gui::NodeType::CrossEntropyLoss;
-    config.text_preprocessing.pad_value = 0;
+    config.token_padding = cyxwiz::TokenPadding{0};
     auto trace = cyxwiz::DebugNodeTraceContract::Make(
         "batch-inspection-run",
         -1,
@@ -2022,6 +2024,46 @@ void TestBatchInspectionContract() {
           "batch class balance host read should be class bounded");
     Check(!payload["post_conversion_non_finite_summary_available"].get<bool>(),
           "batch inspection should state unavailable tensor scan");
+
+    // A tagging batch: ids [2, 8] Int64, a 3-token sentence and an 8-token
+    // one. The lengths are the batcher's (the 3-token row's ids hold a 0 that
+    // is a word, so a count of pad ids would say 2).
+    cyxwiz::Batch tagged;
+    const std::vector<int64_t> ids{5, 0, 7, 0, 0, 0, 0, 0,
+                                   1, 2, 3, 4, 5, 6, 7, 8};
+    const std::vector<int32_t> tagged_lengths{3, 8};
+    tagged.data = cyxwiz::Tensor({2, 8}, ids.data(), cyxwiz::DataType::Int64);
+    tagged.lengths = cyxwiz::Tensor({2}, tagged_lengths.data(), cyxwiz::DataType::Int32);
+    tagged.size = 2;
+    auto tagged_trace = cyxwiz::DebugNodeTraceContract::Make(
+        "batch-inspection-tagging", -1, "First Smoke Batch", "DatasetBatch", "SmokeRun.BatchInput",
+        cyxwiz::DebugTraceRole::Activation, tagged.data.Shape(), {}, "int64", "ArrayFire active backend",
+        "captured");
+    cyxwiz::AttachDebugBatchInspection(tagged_trace, tagged, cyxwiz::TrainingConfiguration{}, "tagging",
+                                       "SequenceBatcher", 2);
+    const auto& tagged_payload = tagged_trace.payload;
+    Check(tagged_payload["padding_summary_available"].get<bool>(),
+          "a token sequence batch's padding is summarised from its lengths");
+    Check(tagged_payload.contains("sequence_lengths") &&
+              tagged_payload["sequence_lengths"][0].get<size_t>() == 3 &&
+              tagged_payload["sequence_lengths"][1].get<size_t>() == 8,
+          "the inspector shows 3 for a 3-token row in an 8-slot batch, from Batch::lengths: " +
+              tagged_payload.dump());
+    Check(tagged_payload.contains("pad_count") && tagged_payload["pad_count"].get<size_t>() == 5,
+          "the pads are the slots past each row's length");
+
+    // Rows without a padding contract carry no lengths: no summary.
+    cyxwiz::Batch rows;
+    rows.data = cyxwiz::Tensor({2, 4}, feature_values.data(), cyxwiz::DataType::Float32);
+    rows.size = 2;
+    auto rows_trace = cyxwiz::DebugNodeTraceContract::Make(
+        "batch-inspection-rows", -1, "First Smoke Batch", "DatasetBatch", "SmokeRun.BatchInput",
+        cyxwiz::DebugTraceRole::Activation, rows.data.Shape(), {}, "float32", "ArrayFire active backend",
+        "captured");
+    cyxwiz::AttachDebugBatchInspection(rows_trace, rows, cyxwiz::TrainingConfiguration{}, "rows",
+                                       "ArrowDatasetBatcher", 2);
+    Check(!rows_trace.payload["padding_summary_available"].get<bool>(),
+          "a batch of rows without lengths has no padding summary");
 }
 
 void TestSlowPathDetectorContract() {

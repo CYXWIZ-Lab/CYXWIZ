@@ -1,22 +1,33 @@
 #include "cloud_connection.h"
 
-#include <atomic>
 #include <mutex>
 
 namespace cyxwiz::cloud {
 
 namespace {
-std::atomic<network::DataStreamClient*> g_client{nullptr};
+std::mutex g_client_mutex;
+std::weak_ptr<network::DataStreamClient> g_client;
 std::mutex g_error_mutex;
 std::string g_error;
 }  // namespace
 
-void SetClient(network::DataStreamClient* client) {
-    g_client.store(client);
+void SetClient(const std::shared_ptr<network::DataStreamClient>& client) {
+    {
+        std::lock_guard<std::mutex> lock(g_client_mutex);
+        g_client = client;
+    }
     if (client) SetLastConnectError({});
 }
 
-network::DataStreamClient* Client() { return g_client.load(); }
+std::shared_ptr<network::DataStreamClient> Client() {
+    std::lock_guard<std::mutex> lock(g_client_mutex);
+    return g_client.lock();
+}
+
+void ClearClient(const network::DataStreamClient* expected) {
+    std::lock_guard<std::mutex> lock(g_client_mutex);
+    if (g_client.lock().get() == expected) g_client.reset();
+}
 
 void SetLastConnectError(const std::string& text) {
     std::lock_guard<std::mutex> lock(g_error_mutex);

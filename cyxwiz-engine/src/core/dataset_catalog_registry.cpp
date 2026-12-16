@@ -5,6 +5,7 @@
 #include "arrow_dataset.h"
 #include "data_registry.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "sparse_feature_dataset.h"
 
 #include <cstdint>
@@ -52,7 +53,7 @@ std::vector<DatasetCatalogItem> DataRegistry::CatalogItems() const {
     for (const auto& [name, e] : image_dataset_entries_)
         out.push_back({name, kBackingImage, e.num_images, 0, e.num_classes, e.folder_path, HashOf(e.folder_path + "|" + e.labels_csv, e.num_images, e.num_classes)});
     for (const auto& [name, e] : audio_dataset_entries_)
-        out.push_back({name, kBackingAudio, e.num_samples, 0, e.num_classes, e.folder_path, HashOf(e.folder_path + "|" + e.csv_path, e.num_samples, e.num_classes)});
+        out.push_back({name, kBackingAudio, e.num_samples, 0, e.num_classes, PathText(e.folder_path), HashOf(PathText(e.folder_path) + "|" + PathText(e.csv_path), e.num_samples, e.num_classes)});
     for (const auto& [name, e] : text_dataset_entries_)
         out.push_back({name, kBackingText, e.num_samples, 0, e.num_classes, e.source_path, HashOf(e.source_path + "|" + e.text_column, e.num_samples, e.num_classes)});
     for (const auto& [name, ds] : datasets_) {

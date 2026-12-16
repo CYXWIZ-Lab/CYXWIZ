@@ -126,8 +126,11 @@ Each refusal is reported on the scheduler node:
 - `step_size`, `T_max` and `warmup_epochs` are whole numbers of at least 1;
   `start_factor` is above 0 and at most 1.
 
-Resume checkpoints store the scheduler's state, so a resumed run continues
-the schedule where it stopped. The PyTorch code export writes the scheduler
+Resume checkpoints store the scheduler's state (`scheduler.json`, with how
+many epochs and optimizer steps it has counted), so a resumed run continues
+the schedule where it stopped. A checkpoint from a run without a scheduler
+cannot resume a run that has one ([checkpoints](../../user-files.md#checkpoints)).
+The PyTorch code export writes the scheduler
 and steps it once per epoch (`scheduler.step(val_loss)` for Reduce LR). The
 learning rate after every epoch is checked against torch's for each node,
 including Reduce LR on the run's own validation losses and a resumed run.
@@ -181,7 +184,9 @@ or infinite values, or a layer overflows. Lower the learning rate, check the
 data in Data Studio (**Explore > Missing**), or turn on clipping before the
 problem appears; clipping cannot repair gradients that are already NaN.
 
-The optimizer nodes' clip, PPO's clip and the clip inside the fused Adam
-step PPO uses on an NVIDIA GPU are checked against `clip_grad_norm_`
-followed by `torch.optim.Adam`: a clip that bites, one that does not, a NaN
-norm and an infinite norm, on the CPU and on CUDA.
+The optimizer nodes' clip, PPO's clip and the clip inside the joint Adam
+step (Adam on an NVIDIA GPU: one launch for every tensor of a step, in graph
+training and in PPO) are checked against `clip_grad_norm_` followed by
+`torch.optim.Adam`: a clip that bites, one that does not, a NaN norm and an
+infinite norm, on the CPU and on CUDA. The joint step's norm is the same
+norm; it is read from the GPU only on the batches the log reports.

@@ -35,7 +35,6 @@ Tensor SoftmaxModule::Forward(const Tensor& input) {
     }
     const int actual_dim = NormalizeSoftmaxDimension(
         dim_, static_cast<int>(input.Shape().size()));
-    input_cache_ = input.Clone();
     if (input.NumElements() == 0) {
         output_cache_ = input.Clone();
         return output_cache_;

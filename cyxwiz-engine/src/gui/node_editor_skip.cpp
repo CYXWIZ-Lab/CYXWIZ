@@ -72,6 +72,7 @@ ImVec4 PinTypeColour(PinType type) {
         case PinType::Dataset:    return t.series[5];
         case PinType::Environment: return t.accent_text;  // not data: its own colour
         case PinType::State:      return t.series[2];     // fitted values: drawn as the Model link is
+        case PinType::Task:        return t.text_dim;     // a task node's terms: not data either
         default:                  return t.text_dim;
     }
 }

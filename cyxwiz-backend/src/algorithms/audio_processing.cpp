@@ -1,386 +1,248 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
 #include "cyxwiz/audio_processing.h"
-#include "cyxwiz/portable_random.h"
+#include "cyxwiz/audio_dsp.h"
+#include "arrayfire_host_materialization.h"
+#include <arrayfire.h>
 #include <cmath>
 #include <algorithm>
-#include <numeric>
-#include <random>
-#include <cstring>
-#include <mutex>
-#include <spdlog/spdlog.h>
+#include <cctype>
+#include <limits>
+#include <memory>
+#include <stdexcept>
 
 #ifdef CYXWIZ_HAS_SNDFILE
 #include <sndfile.h>
 #endif
 
-#ifdef CYXWIZ_HAS_FFTW
-#include <fftw3.h>
-#endif
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace cyxwiz {
+
+namespace dsp = audio;
 
 // ============================================================================
 // Audio Loading via libsndfile
 // ============================================================================
 
-AudioData AudioProcessing::LoadAudio(const std::string& filepath, int target_sr) {
-    AudioData result;
-    result.filepath = filepath;
+namespace {
+
+std::string Utf8(const std::filesystem::path& path) {
+    const std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
 
 #ifdef CYXWIZ_HAS_SNDFILE
-    SF_INFO sfinfo;
-    sfinfo.format = 0;
-    SNDFILE* sndfile = sf_open(filepath.c_str(), SFM_READ, &sfinfo);
+struct SndfileCloser {
+    void operator()(SNDFILE* file) const { sf_close(file); }
+};
+using Sndfile = std::unique_ptr<SNDFILE, SndfileCloser>;
 
-    if (!sndfile) {
-        result.error_message = "Cannot open audio file: " + filepath +
-                               " (" + sf_strerror(nullptr) + ")";
-        return result;
-    }
+// libsndfile's error for `file` (nullptr: the last open), without the line break
+// system errors end with.
+std::string SndfileError(SNDFILE* file) {
+    std::string text = sf_strerror(file);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.pop_back();
+    return text;
+}
 
-    int num_channels = sfinfo.channels;
-    sf_count_t total_frames = sfinfo.frames;
-
-    // Read all samples as float (interleaved if multi-channel)
-    std::vector<float> raw(total_frames * num_channels);
-    sf_count_t read = sf_readf_float(sndfile, raw.data(), total_frames);
-    sf_close(sndfile);
-
-    if (read <= 0) {
-        result.error_message = "Failed to read audio data from: " + filepath;
-        return result;
-    }
-
-    // Mix to mono by averaging channels
-    result.samples.resize(read);
-    if (num_channels == 1) {
-        result.samples.assign(raw.begin(), raw.begin() + read);
-    } else {
-        for (sf_count_t i = 0; i < read; i++) {
+Sndfile OpenForReading(const std::filesystem::path& path, SF_INFO& info) {
+    info = SF_INFO{};
+#ifdef _WIN32
+    return Sndfile(sf_wchar_open(path.c_str(), SFM_READ, &info));
+#else
+    return Sndfile(sf_open(path.c_str(), SFM_READ, &info));
+#endif
+}
+// Decodes up to `wanted` frames from where the file is, a block at a time, and
+// hands each frame's channel average to `take`. Returns the frames decoded.
+template <typename Take>
+int64_t DecodeMono(SNDFILE* file, const SF_INFO& info, int64_t wanted, const Take& take) {
+    const auto channels = static_cast<size_t>(info.channels);
+    const size_t block_frames = std::max<size_t>(1, 65536 / channels);
+    std::vector<float> block(block_frames * channels);
+    int64_t decoded = 0;
+    while (decoded < wanted) {
+        const sf_count_t got = sf_readf_float(
+            file, block.data(), static_cast<sf_count_t>(std::min<int64_t>(static_cast<int64_t>(block_frames), wanted - decoded)));
+        if (got <= 0) break;
+        for (size_t frame = 0; frame < static_cast<size_t>(got); ++frame) {
             float sum = 0.0f;
-            for (int ch = 0; ch < num_channels; ch++) {
-                sum += raw[i * num_channels + ch];
-            }
-            result.samples[i] = sum / num_channels;
+            for (size_t c = 0; c < channels; ++c) sum += block[frame * channels + c];
+            take(channels == 1 ? sum : sum / static_cast<float>(channels));
         }
+        decoded += got;
+    }
+    return decoded;
+}
+#endif  // CYXWIZ_HAS_SNDFILE
+
+}  // namespace
+
+AudioFileFacts AudioProcessing::CheckAudio(const std::filesystem::path& filepath) {
+    AudioFileFacts facts;
+#ifdef CYXWIZ_HAS_SNDFILE
+    std::error_code size_error;
+    if (std::filesystem::file_size(filepath, size_error) == 0 && !size_error) {
+        facts.error_message = "the file is empty (0 bytes)";
+        return facts;
+    }
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        facts.error_message = std::string("the file cannot be opened as audio (") + sf_strerror(nullptr) + ")";
+        return facts;
+    }
+    facts.sample_rate = info.samplerate;
+    facts.channels = info.channels;
+    double squares = 0.0;
+    facts.frames = DecodeMono(file.get(), info, std::numeric_limits<int64_t>::max(),
+                              [&](float v) { squares += static_cast<double>(v) * v; });
+    if (facts.frames > 0) facts.rms = std::sqrt(squares / static_cast<double>(facts.frames));
+    // libsndfile gives SF_COUNT_MAX for a stream that does not say its length.
+    const bool states_length = info.frames != SF_COUNT_MAX && (info.format & SF_FORMAT_TYPEMASK) != SF_FORMAT_MPEG;
+    if (sf_error(file.get()) != SF_ERR_NO_ERROR)
+        facts.error_message = "decoding stopped after " + std::to_string(facts.frames) + " frames (" + sf_strerror(file.get()) + ")";
+    else if (facts.frames == 0)
+        facts.error_message = "the file holds no audio";
+    else if (states_length && info.frames != facts.frames)
+        facts.error_message = "its header says " + std::to_string(info.frames) + " frames, it holds " + std::to_string(facts.frames);
+    else if (!std::isfinite(facts.rms))
+        facts.error_message = "it holds samples that are not finite numbers";
+    if (!std::isfinite(facts.rms)) facts.rms = 0.0;
+    facts.valid = facts.error_message.empty();
+#else
+    (void)filepath;
+    facts.error_message = "reading audio files requires libsndfile (not available in this build)";
+#endif  // CYXWIZ_HAS_SNDFILE
+    return facts;
+}
+
+AudioData AudioProcessing::ReadAudio(const std::filesystem::path& filepath, int64_t first_frame,
+                                     int64_t samples, int sample_rate) {
+    AudioData result;
+    result.filepath = Utf8(filepath);
+#ifdef CYXWIZ_HAS_SNDFILE
+    SF_INFO info;
+    const Sndfile file = OpenForReading(filepath, info);
+    if (!file) {
+        result.error_message = "Cannot open audio file: " + result.filepath + " (" + SndfileError(nullptr) + ")";
+        return result;
+    }
+    if (first_frame < 0 || (first_frame > 0 && sf_seek(file.get(), first_frame, SEEK_SET) != first_frame)) {
+        result.error_message = "Cannot read " + result.filepath + " from frame " + std::to_string(first_frame) +
+                               " (its header says " + std::to_string(info.frames) + " frames)";
+        return result;
+    }
+    const int64_t wanted = samples < 1 ? std::numeric_limits<int64_t>::max()
+                                       : dsp::ResampleInputLength(samples, info.samplerate,
+                                                                  sample_rate > 0 ? sample_rate : info.samplerate);
+
+    // The samples kept grow with the frames the file gives.
+    if (samples > 0) result.samples.reserve(static_cast<size_t>(std::clamp<int64_t>(info.frames, 0, wanted)));
+    DecodeMono(file.get(), info, wanted, [&](float v) { result.samples.push_back(v); });
+    if (sf_error(file.get()) != SF_ERR_NO_ERROR) {
+        result.error_message = "Decoding " + result.filepath + " stopped after " +
+                               std::to_string(result.samples.size()) + " frames (" + SndfileError(file.get()) + ")";
+        result.samples.clear();
+        return result;
+    }
+    if (result.samples.empty()) {
+        result.error_message = "No audio in " + result.filepath +
+                               (first_frame > 0 ? " from frame " + std::to_string(first_frame) : std::string());
+        return result;
     }
 
-    result.sample_rate = sfinfo.samplerate;
-    result.original_sample_rate = sfinfo.samplerate;
+    result.sample_rate = info.samplerate;
+    result.original_sample_rate = info.samplerate;
     result.channels = 1;
     result.num_samples = result.samples.size();
-    result.duration_seconds = static_cast<float>(result.num_samples) / result.sample_rate;
+    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(result.sample_rate);
     result.valid = true;
-
-    // Resample if needed
-    if (target_sr > 0 && target_sr != result.sample_rate) {
-        result = Resample(result, target_sr);
-    }
-
-    spdlog::info("AudioProcessing: loaded {} ({:.2f}s, {}Hz, {} samples)",
-                 filepath, result.duration_seconds, result.sample_rate, result.num_samples);
-
-    return result;
 #else
-    result.error_message = "Audio loading requires libsndfile (not available in this build)";
-    if (target_sr > 0) {
-        result.error_message += "; requested sample rate: " + std::to_string(target_sr);
-    }
+    result.error_message = "Reading audio files requires libsndfile (not available in this build)";
+    (void)first_frame;
+    (void)samples;
+    (void)sample_rate;
+#endif  // CYXWIZ_HAS_SNDFILE
     return result;
-#endif // CYXWIZ_HAS_SNDFILE
+}
+
+AudioData AudioProcessing::LoadAudio(const std::filesystem::path& filepath, int target_sr) {
+    AudioData audio = ReadAudio(filepath);
+    return audio.valid && target_sr > 0 ? Resample(audio, target_sr) : audio;
 }
 
 // ============================================================================
-// Window Functions
+// Features: the DSP core on the ArrayFire device the calling thread is on
 // ============================================================================
 
-std::vector<float> AudioProcessing::HannWindow(int size) {
-    std::vector<float> w(size);
-    for (int i = 0; i < size; i++) {
-        w[i] = 0.5f * (1.0f - std::cos(2.0f * static_cast<float>(M_PI) * i / (size - 1)));
-    }
-    return w;
-}
-
-std::vector<float> AudioProcessing::HammingWindow(int size) {
-    std::vector<float> w(size);
-    for (int i = 0; i < size; i++) {
-        w[i] = 0.54f - 0.46f * std::cos(2.0f * static_cast<float>(M_PI) * i / (size - 1));
-    }
-    return w;
-}
-
-// ============================================================================
-// Spectrogram via FFTW3
-// ============================================================================
-
-#ifdef CYXWIZ_HAS_FFTW
 namespace {
-// FFTW's planner is not thread-safe; only fftw_execute is (FFTW manual,
-// "Thread safety"). Audio workers compute features in parallel, so making
-// and destroying plans share this lock (TOFIX223 0.13, audit AUD-03).
-std::mutex& FftwPlannerMutex() {
-    static std::mutex mutex;
-    return mutex;
+
+dsp::AudioFeatureSpec SpecOf(const SpectrogramConfig& config, int sample_rate) {
+    dsp::AudioFeatureSpec spec;
+    spec.sample_rate = sample_rate;
+    spec.n_fft = config.n_fft;
+    spec.win_length = std::max(config.win_length, 0);  // 0: n_fft
+    spec.hop_length = std::max(config.hop_length, 0);  // 0: half the window
+    spec.window = static_cast<dsp::WindowType>(config.window_type);
+    spec.center = config.center;
+    spec.power = 1.0f;
+    return spec;
 }
-}  // namespace
-#endif
 
-AudioFeatures AudioProcessing::ComputeSpectrogram(const AudioData& audio,
-                                                   const SpectrogramConfig& config) {
-    AudioFeatures result;
+// Mel energies as ln(max(mel, 1e-10)).
+dsp::AudioFeatureSpec SpecOf(const MelConfig& config, int sample_rate) {
+    dsp::AudioFeatureSpec spec = SpecOf(static_cast<const SpectrogramConfig&>(config), sample_rate);
+    spec.n_mels = config.n_mels;
+    spec.f_min = config.fmin;
+    spec.f_max = config.fmax;
+    spec.scale = dsp::FeatureScale::Log;
+    spec.floor = 1e-10f;
+    return spec;
+}
 
+// `compute` ((samples, 1) -> (rows, frames)) on the clip, read back as
+// [rows, frames]; `what` names it in an error.
+AudioFeatures ComputeFeatures(const AudioData& audio, const dsp::AudioFeatureSpec& spec, const char* what,
+                              af::array (*compute)(const af::array&, const dsp::AudioFeatureSpec&)) {
+    AudioFeatures out;
     if (!audio.valid || audio.samples.empty()) {
-        result.error_message = "Invalid audio data";
-        return result;
+        out.error_message = "Invalid audio data";
+        return out;
     }
-
-    int n_fft = config.n_fft;
-    int hop = config.hop_length > 0 ? config.hop_length : n_fft / 2;
-    int win_len = config.win_length > 0 ? config.win_length : n_fft;
-    // The window is copied into an n_fft buffer, so it cannot be longer
-    // (torch.stft refuses win_length > n_fft the same way).
-    if (n_fft < 2 || hop <= 0) {
-        result.error_message = "n_fft must be at least 2 and hop_length at least 1 (n_fft " + std::to_string(n_fft) +
-                               ", hop_length " + std::to_string(hop) + ")";
-        return result;
+    try {
+        const af::array clip(static_cast<dim_t>(audio.samples.size()), audio.samples.data());
+        af::array row_major = af::transpose(compute(clip, spec));
+        row_major.eval();
+        out.data.resize(static_cast<size_t>(row_major.elements()));
+        MaterializeArrayFireToHost(row_major, out.data.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing features", "row_major_rows_by_frames");
+        out.rows = static_cast<int>(row_major.dims(1));
+        out.cols = static_cast<int>(row_major.dims(0));
+        out.valid = true;
+    } catch (const std::invalid_argument& e) {
+        out.error_message = e.what();
+    } catch (const af::exception& e) {
+        out.error_message = std::string(what) + " failed on the ArrayFire device: " + e.what();
     }
-    if (win_len > n_fft) {
-        result.error_message = "win_length (" + std::to_string(win_len) + ") must not be larger than n_fft (" +
-                               std::to_string(n_fft) + ")";
-        return result;
-    }
-
-    // Create window
-    std::vector<float> window;
-    if (config.window_type == 1) {
-        window = HammingWindow(win_len);
-    } else {
-        window = HannWindow(win_len);
-    }
-
-    // Pad signal if center=true
-    std::vector<float> padded;
-    if (config.center) {
-        int pad = n_fft / 2;
-        padded.resize(audio.num_samples + 2 * pad, 0.0f);
-        std::copy(audio.samples.begin(), audio.samples.end(), padded.begin() + pad);
-    } else {
-        padded = audio.samples;
-    }
-
-    if (padded.size() < static_cast<size_t>(win_len)) {
-        result.error_message = "Audio too short for given FFT parameters";
-        return result;
-    }
-    int n_frames = static_cast<int>((padded.size() - win_len) / hop) + 1;
-    if (n_frames <= 0) {
-        result.error_message = "Audio too short for given FFT parameters";
-        return result;
-    }
-
-    int freq_bins = n_fft / 2 + 1;
-    result.rows = freq_bins;
-    result.cols = n_frames;
-    result.data.resize(static_cast<size_t>(freq_bins) * static_cast<size_t>(n_frames));
-
-#ifdef CYXWIZ_HAS_FFTW
-    {
-        // Buffers and plan made, and later destroyed, under the planner lock;
-        // only fftw_execute runs unlocked.
-        double* fft_in = nullptr;
-        fftw_complex* fft_out = nullptr;
-        fftw_plan plan = nullptr;
-        {
-            const std::lock_guard<std::mutex> planner(FftwPlannerMutex());
-            fft_in = fftw_alloc_real(n_fft);
-            fft_out = fftw_alloc_complex(freq_bins);
-            if (fft_in && fft_out) plan = fftw_plan_dft_r2c_1d(n_fft, fft_in, fft_out, FFTW_ESTIMATE);
-        }
-        auto cleanup = [&]() {
-            const std::lock_guard<std::mutex> planner(FftwPlannerMutex());
-            if (plan) fftw_destroy_plan(plan);
-            if (fft_in) fftw_free(fft_in);
-            if (fft_out) fftw_free(fft_out);
-        };
-        if (!plan) {
-            const bool allocated = fft_in && fft_out;
-            cleanup();
-            result.error_message = allocated ? "FFTW could not plan an FFT of size " + std::to_string(n_fft)
-                                             : "FFTW allocation failed";
-            return result;
-        }
-
-        for (int frame = 0; frame < n_frames; frame++) {
-            // Zero-fill and apply window
-            std::memset(fft_in, 0, n_fft * sizeof(double));
-            int start = frame * hop;
-            for (int i = 0; i < win_len && (start + i) < static_cast<int>(padded.size()); i++) {
-                fft_in[i] = static_cast<double>(padded[start + i] * window[i]);
-            }
-
-            // Execute FFT
-            fftw_execute(plan);
-
-            // Compute magnitude spectrum
-            for (int f = 0; f < freq_bins; f++) {
-                double re = fft_out[f][0];
-                double im = fft_out[f][1];
-                result.data[static_cast<size_t>(f) * n_frames + frame] = static_cast<float>(std::sqrt(re * re + im * im));
-            }
-        }
-
-        cleanup();
-        result.valid = true;
-    }
-#else
-    result.error_message = "Spectrogram computation requires FFTW3 (not available in this build)";
-#endif // CYXWIZ_HAS_FFTW
-
-    return result;
+    return out;
 }
 
-// ============================================================================
-// Mel Spectrogram
-// ============================================================================
+}  // namespace
 
-float AudioProcessing::HzToMel(float hz) {
-    return 2595.0f * std::log10(1.0f + hz / 700.0f);
+AudioFeatures AudioProcessing::ComputeSpectrogram(const AudioData& audio, const SpectrogramConfig& config) {
+    return ComputeFeatures(audio, SpecOf(config, audio.sample_rate), "The spectrogram", dsp::Spectrogram);
 }
 
-float AudioProcessing::MelToHz(float mel) {
-    return 700.0f * (std::pow(10.0f, mel / 2595.0f) - 1.0f);
-}
-
-std::vector<std::vector<float>> AudioProcessing::CreateMelFilterbank(
-    int n_mels, int n_fft, int sample_rate, float fmin, float fmax) {
-
-    if (fmax <= 0.0f) fmax = static_cast<float>(sample_rate) / 2.0f;
-
-    int freq_bins = n_fft / 2 + 1;
-    float mel_min = HzToMel(fmin);
-    float mel_max = HzToMel(fmax);
-
-    // Create n_mels + 2 equally spaced mel points
-    std::vector<float> mel_points(n_mels + 2);
-    for (int i = 0; i < n_mels + 2; i++) {
-        mel_points[i] = mel_min + (mel_max - mel_min) * i / (n_mels + 1);
-    }
-
-    // Convert to Hz and then to FFT bin indices
-    std::vector<int> bin_indices(n_mels + 2);
-    for (int i = 0; i < n_mels + 2; i++) {
-        float hz = MelToHz(mel_points[i]);
-        bin_indices[i] = std::clamp(
-            static_cast<int>(std::floor((n_fft + 1) * hz / sample_rate)),
-            0, freq_bins - 1);
-    }
-
-    // Create triangular filters
-    std::vector<std::vector<float>> filterbank(n_mels, std::vector<float>(freq_bins, 0.0f));
-
-    for (int m = 0; m < n_mels; m++) {
-        int f_left = bin_indices[m];
-        int f_center = bin_indices[m + 1];
-        int f_right = bin_indices[m + 2];
-
-        for (int f = std::max(0, f_left); f < f_center && f < freq_bins; f++) {
-            if (f_center != f_left) {
-                filterbank[m][f] = static_cast<float>(f - f_left) / (f_center - f_left);
-            }
-        }
-        for (int f = std::max(0, f_center); f < f_right && f < freq_bins; f++) {
-            if (f_right != f_center) {
-                filterbank[m][f] = static_cast<float>(f_right - f) / (f_right - f_center);
-            }
-        }
-    }
-
-    return filterbank;
-}
-
-AudioFeatures AudioProcessing::ComputeMelSpectrogram(const AudioData& audio,
-                                                      const MelConfig& config) {
-    AudioFeatures spec = ComputeSpectrogram(audio, config);
-    if (!spec.valid) return spec;
-
-    auto filterbank = CreateMelFilterbank(config.n_mels, config.n_fft,
-                                          audio.sample_rate, config.fmin, config.fmax);
-
-    int freq_bins = spec.rows;
-    int n_frames = spec.cols;
-
-    AudioFeatures result;
-    result.rows = config.n_mels;
-    result.cols = n_frames;
-    result.data.resize(config.n_mels * n_frames);
-
-    for (int m = 0; m < config.n_mels; m++) {
-        for (int t = 0; t < n_frames; t++) {
-            float sum = 0.0f;
-            for (int f = 0; f < freq_bins; f++) {
-                sum += filterbank[m][f] * spec.data[f * n_frames + t];
-            }
-            result.data[m * n_frames + t] = std::log(std::max(sum, 1e-10f));
-        }
-    }
-
-    result.valid = true;
-    return result;
-}
-
-// ============================================================================
-// MFCC
-// ============================================================================
-
-std::vector<std::vector<float>> AudioProcessing::DCTMatrix(int n_mfcc, int n_mels) {
-    std::vector<std::vector<float>> dct(n_mfcc, std::vector<float>(n_mels));
-
-    for (int k = 0; k < n_mfcc; k++) {
-        for (int n = 0; n < n_mels; n++) {
-            dct[k][n] = std::cos(static_cast<float>(M_PI) * k * (2 * n + 1) / (2 * n_mels));
-        }
-    }
-
-    float norm0 = std::sqrt(1.0f / n_mels);
-    float normk = std::sqrt(2.0f / n_mels);
-    for (int n = 0; n < n_mels; n++) dct[0][n] *= norm0;
-    for (int k = 1; k < n_mfcc; k++) {
-        for (int n = 0; n < n_mels; n++) dct[k][n] *= normk;
-    }
-
-    return dct;
+AudioFeatures AudioProcessing::ComputeMelSpectrogram(const AudioData& audio, const MelConfig& config) {
+    return ComputeFeatures(audio, SpecOf(config, audio.sample_rate), "The mel spectrogram", dsp::MelSpectrogram);
 }
 
 AudioFeatures AudioProcessing::ComputeMFCC(const AudioData& audio, const MFCCConfig& config) {
-    AudioFeatures mel = ComputeMelSpectrogram(audio, config);
-    if (!mel.valid) return mel;
-
-    int n_mels = mel.rows;
-    int n_frames = mel.cols;
-
-    auto dct = DCTMatrix(config.n_mfcc, n_mels);
-
-    AudioFeatures result;
-    result.rows = config.n_mfcc;
-    result.cols = n_frames;
-    result.data.resize(config.n_mfcc * n_frames);
-
-    for (int k = 0; k < config.n_mfcc; k++) {
-        for (int t = 0; t < n_frames; t++) {
-            float sum = 0.0f;
-            for (int m = 0; m < n_mels; m++) {
-                sum += dct[k][m] * mel.data[m * n_frames + t];
-            }
-            result.data[k * n_frames + t] = sum;
-        }
-    }
-
-    result.valid = true;
-    return result;
+    dsp::AudioFeatureSpec spec = SpecOf(static_cast<const MelConfig&>(config), audio.sample_rate);
+    spec.n_mfcc = config.n_mfcc;
+    return ComputeFeatures(audio, spec, "MFCC", dsp::Mfcc);
 }
 
 // ============================================================================
@@ -389,57 +251,23 @@ AudioFeatures AudioProcessing::ComputeMFCC(const AudioData& audio, const MFCCCon
 
 AudioData AudioProcessing::AddNoise(const AudioData& audio, float snr_db, uint32_t seed) {
     AudioData result = audio;
-    if (!audio.valid) return result;
-
-    float signal_power = 0.0f;
-    for (float s : audio.samples) signal_power += s * s;
-    signal_power /= audio.num_samples;
-
-    float noise_power = signal_power / std::pow(10.0f, snr_db / 10.0f);
-    float noise_std = std::sqrt(noise_power);
-
-    std::mt19937 rng(seed);
-    for (size_t i = 0; i < result.num_samples; i++) {
-        result.samples[i] += static_cast<float>(cyxwiz::portable::Normal(rng, 0.0, noise_std));
+    if (!audio.valid || audio.samples.empty()) return result;
+    // The core's: dsp::AddNoise with dsp::CounterNormal's noise, keyed by the seed.
+    try {
+        const auto samples = static_cast<dim_t>(audio.samples.size());
+        const af::array clip(samples, audio.samples.data());
+        const unsigned long long key = seed;
+        const int length = static_cast<int>(audio.samples.size());
+        af::array noisy = dsp::AddNoise(clip, dsp::CounterNormal(samples, af::array(1, &key)), af::array(1, &snr_db),
+                                        af::array(1, &length));
+        noisy.eval();
+        MaterializeArrayFireToHost(noisy, result.samples.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing noise", "samples");
+    } catch (const std::exception& e) {
+        result.valid = false;
+        result.error_message = std::string("Adding noise failed: ") + e.what();
     }
-
     return result;
-}
-
-AudioData AudioProcessing::TimeStretch(const AudioData& audio, float rate) {
-    if (!audio.valid || rate <= 0.0f) return audio;
-
-    AudioData result;
-    size_t new_length = static_cast<size_t>(audio.num_samples / rate);
-    result.samples.resize(new_length);
-
-    for (size_t i = 0; i < new_length; i++) {
-        float src_idx = i * rate;
-        int idx0 = static_cast<int>(src_idx);
-        float frac = src_idx - idx0;
-        int idx1 = std::min(idx0 + 1, static_cast<int>(audio.num_samples) - 1);
-        idx0 = std::min(idx0, static_cast<int>(audio.num_samples) - 1);
-        result.samples[i] = audio.samples[idx0] * (1.0f - frac) + audio.samples[idx1] * frac;
-    }
-
-    result.sample_rate = audio.sample_rate;
-    result.original_sample_rate = audio.original_sample_rate;
-    result.channels = 1;
-    result.num_samples = new_length;
-    result.duration_seconds = static_cast<float>(new_length) / result.sample_rate;
-    result.filepath = audio.filepath;
-    result.valid = true;
-    return result;
-}
-
-AudioData AudioProcessing::PitchShift(const AudioData& audio, float semitones) {
-    if (!audio.valid || semitones == 0.0f) return audio;
-
-    float rate = std::pow(2.0f, semitones / 12.0f);
-    AudioData stretched = TimeStretch(audio, rate);
-    int new_sr = static_cast<int>(audio.sample_rate * rate);
-    stretched.sample_rate = new_sr;
-    return Resample(stretched, audio.sample_rate);
 }
 
 // ============================================================================
@@ -449,27 +277,29 @@ AudioData AudioProcessing::PitchShift(const AudioData& audio, float semitones) {
 AudioData AudioProcessing::Resample(const AudioData& audio, int target_sr) {
     if (!audio.valid || target_sr == audio.sample_rate) return audio;
 
+    // The DSP core's band-limited resampler (torchaudio's), on the device the
+    // calling thread is on.
     AudioData result;
-    float ratio = static_cast<float>(target_sr) / audio.sample_rate;
-    size_t new_length = static_cast<size_t>(audio.num_samples * ratio);
-
-    result.samples.resize(new_length);
-
-    for (size_t i = 0; i < new_length; i++) {
-        float src_idx = static_cast<float>(i) / ratio;
-        int idx0 = static_cast<int>(src_idx);
-        float frac = src_idx - idx0;
-        int idx1 = std::min(idx0 + 1, static_cast<int>(audio.num_samples) - 1);
-        idx0 = std::min(idx0, static_cast<int>(audio.num_samples) - 1);
-        result.samples[i] = audio.samples[idx0] * (1.0f - frac) + audio.samples[idx1] * frac;
+    result.filepath = audio.filepath;
+    try {
+        const af::array samples(static_cast<dim_t>(audio.samples.size()), audio.samples.data());
+        af::array resampled = dsp::Resample(samples, audio.sample_rate, target_sr);
+        resampled.eval();
+        result.samples.resize(static_cast<size_t>(resampled.elements()));
+        MaterializeArrayFireToHost(resampled, result.samples.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "AudioProcessing::Resample", "samples");
+    } catch (const std::invalid_argument& e) {
+        result.error_message = e.what();
+        return result;
+    } catch (const af::exception& e) {
+        result.error_message = std::string("Resampling failed on the ArrayFire device: ") + e.what();
+        return result;
     }
-
     result.sample_rate = target_sr;
     result.original_sample_rate = audio.original_sample_rate;
     result.channels = 1;
-    result.num_samples = new_length;
-    result.duration_seconds = static_cast<float>(new_length) / target_sr;
-    result.filepath = audio.filepath;
+    result.num_samples = result.samples.size();
+    result.duration_seconds = static_cast<float>(result.num_samples) / static_cast<float>(target_sr);
     result.valid = true;
     return result;
 }

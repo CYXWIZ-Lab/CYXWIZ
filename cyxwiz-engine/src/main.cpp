@@ -24,6 +24,8 @@
 #include "core/route_qualification_snapshot.h"
 #include "core/python_package_smoke.h"
 #include "core/user_folders.h"
+#include "core/engine_instance.h"
+#include "core/settings_folder_move.h"
 #include "gui/node_editor.h"
 #include <imgui.h>
 #include <imnodes.h>
@@ -230,9 +232,22 @@ int main(int argc, char** argv) {
     const bool bytecode_set =
         !run_files.installed || cyxwiz::SetPythonBytecodeEnvironment(cyxwiz::PythonBytecodeDir());
 
-    // Logging: the console, the Console panel and engine_log.txt. Without a
+    // Which running Engine this is (core/engine_instance.h): the first keeps
+    // engine_log.txt and writes the layout; a second running at the same time
+    // writes engine_log-2.txt and only reads the layout. Held until exit.
+    static cyxwiz::core::EngineInstanceLock instance_lock;
+    std::string instance_problem;  // logged once the logger exists
+    int instance = 1;
+    if (!run_files.log_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(run_files.log_dir, ec);
+        instance = instance_lock.Acquire(run_files.log_dir, instance_problem);
+    }
+    cyxwiz::core::SetEngineInstanceNumber(instance);
+
+    // Logging: the console, the Console panel and this Engine's log file. Without a
     // writable log folder the Engine still runs and says why it has no file.
-    const auto log_path = cyxwiz::UserFile(run_files.log_dir, "engine_log.txt");
+    const auto log_path = cyxwiz::UserFile(run_files.log_dir, cyxwiz::core::EngineInstanceLogName(instance));
     std::string log_file_problem;
     try {
         std::vector<spdlog::sink_ptr> sinks;
@@ -243,9 +258,10 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(run_files.log_dir, ec);
             // Keep the last five launches (TOFIX159 D7): engine_log.txt is this one,
             // engine_log.1.txt the one before, ... engine_log.4.txt the oldest. A
-            // crashed launch's log survives the restart that follows it.
-            const auto numbered = [&run_files](int n) {
-                return run_files.log_dir / ("engine_log." + std::to_string(n) + ".txt");
+            // crashed launch's log survives the restart that follows it. A second
+            // running Engine keeps its own five (engine_log-2.txt, engine_log-2.1.txt, ...).
+            const auto numbered = [&run_files, instance](int n) {
+                return run_files.log_dir / cyxwiz::core::EngineInstanceOlderLogName(instance, n);
             };
             std::filesystem::remove(numbered(4), ec);
             for (int n = 3; n >= 1; --n) std::filesystem::rename(numbered(n), numbered(n + 1), ec);
@@ -300,9 +316,22 @@ int main(int argc, char** argv) {
     }
     if (!bytecode_set)
         spdlog::warn("Python's bytecode folder could not be set; Python may write __pycache__ beside its files");
+    // One settings folder on Linux and macOS (~/.cyxwiz): what an older Engine
+    // kept elsewhere moves once, before the sign-in and recent projects are
+    // read. Only the first running Engine moves (a second never races it).
+    if (instance <= 1)
+        for (const auto& line : cyxwiz::core::MoveLegacySettingsFiles(cyxwiz::core::LegacySettingsFiles(
+                 cyxwiz::CurrentUserFolderPlatform(), cyxwiz::user_folders_detail::CurrentEnvironment())))
+            spdlog::info("{}", line);
     spdlog::debug("Launch working directory: {}", launch_cwd.string());
 
     spdlog::info("Starting CyxWiz Engine {} from {}", cyxwiz::GetVersionString(), exe_dir.string());
+    if (!instance_problem.empty())
+        spdlog::warn("This Engine could not tell whether another one runs ({}); it uses engine_log.txt and the layout",
+                     instance_problem);
+    else if (instance > 1)
+        spdlog::info("Another Engine is running: this one is number {}, logs to {} and does not save the layout",
+                     instance, log_path.filename().string());
     if (log_file_problem.empty()) {
         spdlog::debug("Engine log: {}", log_path.string());
     } else {

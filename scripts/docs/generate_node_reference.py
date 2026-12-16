@@ -68,7 +68,8 @@ TYPE_WORDS = {
 }
 PIN_WORDS = {"tensor": "Tensor", "labels": "Labels", "parameters": "Parameters", "loss": "Loss",
              "optimizer": "Optimizer", "dataset": "Dataset", "environment": "Environment",
-             "state": "State"}
+             "state": "State",
+             "task": "Task terms"}
 # Nodes of dropped features are never published (docs rule: nothing about
 # dropped features); they stay in the dump and in the findings until the code
 # removes them.

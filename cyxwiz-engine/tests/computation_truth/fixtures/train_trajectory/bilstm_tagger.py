@@ -75,7 +75,7 @@ class ConfigurableAttention(nn.Module):
         closest = 2 ** math.floor(math.log2(self.nhead))
         return power_of_two(closest) + power_of_two(2 * closest)[0::2][:self.nhead - closest]
 
-    def forward(self, x, key=None, value=None, need_weights=False):
+    def forward(self, x, key=None, value=None, need_weights=False, key_padding_mask=None):
         batch, seq, width = x.shape
         q = self.q_proj(x).view(batch, seq, self.nhead, self.head_dim).transpose(1, 2)
         k = self.k_proj(x).view(batch, seq, self.kv_heads, self.head_dim).transpose(1, 2)
@@ -98,6 +98,8 @@ class ConfigurableAttention(nn.Module):
             if self.sliding_window > 0:
                 hidden = hidden | (pos[:, None] - pos[None, :] >= self.sliding_window)
             scores = scores.masked_fill(hidden, float('-inf'))
+        if key_padding_mask is not None:  # True: a pad key, no attention
+            scores = scores.masked_fill(key_padding_mask[:, None, None, :], float('-inf'))
         context = self.dropout(torch.softmax(scores, -1)) @ v
         return self.out_proj(context.transpose(1, 2).reshape(batch, seq, width)), None
 
@@ -166,8 +168,13 @@ class GeneratedModel(nn.Module):
         self.layer2 = nn.LazyLinear(4)
 
     def forward(self, x):
+        # Each row's real tokens: the rows are padded at the end with 0 (the Engine reads the same lengths)
+        lengths = ((x if x.dim() == 2 else x[..., 0]) != 0).sum(dim=1).clamp(min=1).cpu()
+        steps = x.size(1)
         x = self.layer0(x)
+        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)
         x, (h_n, c_n) = self.layer1(x)
+        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)
         x = self.layer2(x)
         return x
 

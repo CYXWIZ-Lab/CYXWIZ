@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/graph-editor/node-properties.md
   - ./properties.md
@@ -102,6 +102,10 @@ A file or folder setting has a path field and a folder button.
 
 In the **Data Input** dialog the buttons are labelled **Browse file...** and
 **Browse folder...**.
+
+A step that fits saves its state in the project at each run, at a new
+path: a saved state is never replaced. The Engine finishes writing the file
+before it appears, so a failed save leaves no partial file.
 
 ## Column pickers
 

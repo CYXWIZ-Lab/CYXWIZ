@@ -2,6 +2,7 @@
 
 #include <string>
 #include <vector>
+#include "audio_clip_mode.h"
 #include "csv_ingestion_options.h"
 #include <map>
 #include <memory>
@@ -22,9 +23,8 @@ namespace arrow {
     class RecordBatchReader;
 }
 
-// Forward declarations for preprocessing and augmentation
+// Forward declarations for annotations
 namespace cyxwiz {
-    struct PreprocessingConfig;
     class AnnotationManager;
     class ArrowDataset;
     class SparseFeatureDataset;
@@ -34,6 +34,7 @@ namespace cyxwiz {
 
 // Forward declarations
 class DatasetHandle;
+struct AudioManifest;
 struct DatasetCatalogItem;
 
 /** Immutable snapshot used by debugger and Properties-panel consumers. */
@@ -394,33 +395,38 @@ public:
 
     // --- Audio dataset registry (Phase 2) ---
     // Same lightweight-metadata pattern as images: only the loading
-    // settings. AudioDatasetBatcher builds the AudioDataset at training
-    // start with these and the features from the graph's Spectrogram /
-    // MelSpectrogram / MFCC node. Audio files (wav/flac/ogg/aiff) are
-    // decoded per GetItem(), so registration just records what's there.
+    // settings and the manifest of the recordings. AudioDatasetBatcher decodes
+    // them per batch at training time and makes the features of the graph's
+    // Spectrogram / MelSpectrogram / MFCC node.
     struct AudioDatasetEntry {
-        std::string folder_path;
+        std::filesystem::path folder_path;
         bool labeled_subdirs = true;     // false = flat directory, no labels
 
         // FlatWithCSV mode: when csv_path is non-empty, the dataset reads
         // labels from this CSV file instead of folder structure. The two
         // column names are optional — empty strings trigger auto-detection
         // by header name (filename/file/path/id and label/class/category).
-        std::string csv_path;
+        std::filesystem::path csv_path;
         std::string filename_col;
         std::string label_col;
 
         int target_sr = 16000;           // resample to this rate (mono)
-        float max_duration = 5.0f;       // seconds; pad/truncate to this length
+        float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random
+        AudioClipMode clip_mode = AudioClipMode::Head;  // audio_clip_policy.h
 
-        // Populated by the dialog after a directory scan
-        size_t num_samples = 0;
+        // Filled by LoadAudioManifest (audio_manifest.h): one row per
+        // recording, the usable ones and the classes. Training reads only
+        // an entry that has it.
+        std::shared_ptr<const AudioManifest> manifest;
+        size_t num_samples = 0;  // usable recordings
         size_t num_classes = 0;
         std::vector<std::string> class_names;
     };
     void RegisterAudioDataset(const std::string& name, const AudioDatasetEntry& entry);
     bool IsAudioDataset(const std::string& name) const;
-    const AudioDatasetEntry* GetAudioDatasetEntry(const std::string& name) const;
+    // The entry as it is now: a copy taken under the registry's lock, since a
+    // load on another thread may replace or remove it (TOFIX251 251.6).
+    std::optional<AudioDatasetEntry> CopyAudioDatasetEntry(const std::string& name) const;
     void UnregisterAudioDataset(const std::string& name);
 
     // --- Text dataset registry (Phase 3) ---
@@ -664,12 +670,6 @@ public:
     std::vector<DatasetVersion> GetVersionHistory(const std::string& name) const;
     bool SaveVersion(const std::string& name, const std::string& description = "");
 
-    // Preprocessing configuration management
-    void SetPreprocessingConfig(const std::string& dataset_id, const PreprocessingConfig& config);
-    PreprocessingConfig GetPreprocessingConfig(const std::string& dataset_id) const;
-    bool HasPreprocessingConfig(const std::string& dataset_id) const;
-    void ClearPreprocessingConfig(const std::string& dataset_id);
-
     // Annotation management (for labeling and export)
     AnnotationManager& GetAnnotationManager();
     const AnnotationManager& GetAnnotationManager() const;
@@ -748,9 +748,8 @@ private:
     // training start by ImageDatasetBatcher.
     std::map<std::string, ImageDatasetEntry> image_dataset_entries_;
 
-    // Audio dataset entries (Phase 2) — same pattern as images.
-    // The actual feature-extracting AudioDataset is constructed at
-    // training start by AudioDatasetBatcher.
+    // Audio dataset entries (Phase 2) — same pattern as images: the clips
+    // are listed and decoded by AudioDatasetBatcher.
     std::map<std::string, AudioDatasetEntry> audio_dataset_entries_;
 
     // Text dataset entries (Phase 3) — metadata beside the raw Arrow table.
@@ -784,9 +783,6 @@ private:
 
     // Version history storage (in-memory, could be persisted)
     std::map<std::string, std::vector<DatasetVersion>> version_history_;
-
-    // Preprocessing configurations per dataset
-    mutable std::map<std::string, PreprocessingConfig> preprocessing_configs_;
 
     // Annotation manager
     mutable std::unique_ptr<AnnotationManager> annotation_manager_;

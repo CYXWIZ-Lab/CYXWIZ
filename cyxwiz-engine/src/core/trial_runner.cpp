@@ -28,6 +28,7 @@ const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
 void TakeTrialSettings(const TrainingConfiguration& from, TrainingConfiguration& to) {
     to.layers = from.layers;
     to.graph_plan = from.graph_plan;
+    to.output_activation_left_out_node_id = from.output_activation_left_out_node_id;
     to.graph_op_node_ids = from.graph_op_node_ids;
     to.multi_input_layer_node_ids = from.multi_input_layer_node_ids;
     to.metric_learning_graph = from.metric_learning_graph;

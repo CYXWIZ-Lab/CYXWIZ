@@ -7,10 +7,12 @@
 #include "../src/core/test_evaluation_tables.h"
 #include <cyxwiz/model_evaluation.h>
 #include "../src/core/test_predictions_metrics.h"
+#include "../src/gui/data_studio/test_table_selection.h"
 #include "../src/core/test_results_export.h"
 #include "../src/core/test_results_presentation.h"
 #include "../src/core/model_export_presentation.h"
 #include "../src/core/model_open_presentation.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -42,7 +44,7 @@ bool Contains(const std::string& text, const std::string& part) {
 }
 
 // The 7-class matrix of the run (rows actual, columns predicted).
-const std::vector<std::vector<int>> kMatrix = {
+const std::vector<std::vector<int64_t>> kMatrix = {
     {173, 60, 143, 6, 0, 8, 0},   {7, 1532, 91, 6, 0, 0, 0},   {15, 79, 801, 641, 0, 5, 0},
     {2, 39, 299, 726, 0, 0, 0},   {44, 28, 184, 6, 0, 6, 0},   {91, 18, 168, 2, 0, 10, 0},
     {9, 15, 90, 5, 0, 2, 0}};
@@ -67,7 +69,7 @@ TestingMetrics SentimentRun(bool with_names) {
         ClassMetrics cm;
         cm.class_id = c;
         if (with_names) cm.class_name = kNames[static_cast<size_t>(c)];
-        int column = 0, row = 0;
+        int64_t column = 0, row = 0;
         for (int i = 0; i < 7; ++i) column += kMatrix[static_cast<size_t>(i)][static_cast<size_t>(c)];
         for (int j = 0; j < 7; ++j) row += kMatrix[static_cast<size_t>(c)][static_cast<size_t>(j)];
         cm.true_positives = kMatrix[static_cast<size_t>(c)][static_cast<size_t>(c)];
@@ -177,6 +179,24 @@ void CheckRegressionRows() {
     Check(BuildView(m, nullptr).largest_errors.empty(), "no kept rows: no largest errors");
 }
 
+// A test set past 2^31 rows: its counts are 64-bit, as training's are
+// (TOFIX242 2.2e, TRN-23); an int wrapped them negative.
+void CheckLargeCounts() {
+    TestingMetrics m;
+    m.is_complete = true;
+    m.total_samples = 3000000000LL;
+    m.correct_predictions = 2400000000LL;
+    m.test_accuracy = 0.8f;
+    m.total_time_seconds = 1.5f;
+    const View v = BuildView(m, nullptr);
+    Check(v.subtitle.rfind("3,000,000,000 test samples", 0) == 0, "3 billion test samples counted: " + v.subtitle);
+    cyxwiz::ConfusionMatrix confusion;
+    confusion.Resize(2);
+    confusion.matrix[0][0] = 3000000000LL;
+    confusion.matrix[1][0] = 5;
+    Check(confusion.GetTotal() == 3000000005LL, "a confusion matrix counts past 2^31: " + std::to_string(confusion.GetTotal()));
+}
+
 // ---- Results > Test (TOFIX129 D4), against scikit-learn (generate_evaluation_fixtures.py) ----
 
 nlohmann::json EvaluationFixture() {
@@ -202,6 +222,12 @@ std::shared_ptr<arrow::Array> NumberArray(const nlohmann::json& values) {
 }
 
 bool Near(double a, double b, double tolerance) { return std::abs(a - b) <= tolerance; }
+
+// The curves (ROC, PR, their thresholds and areas) are worked out on the device, in
+// float32 on a GPU without float64: there they agree to float32 precision.
+double Curve(double float64_tolerance) {
+    return cyxwiz::test::DeviceTolerance(float64_tolerance, std::max(float64_tolerance, 5e-5));
+}
 
 std::string Num(double v) {
     char text[40];
@@ -232,8 +258,8 @@ void CheckThresholds() {
 
     ClassCurves male;
     Check(CurvesForClass(m, 1, male, error), "MALE curves: " + error);
-    Check(Near(male.roc.auc, j["auc_male"].get<double>(), 1e-9), "AUC (MALE) " + Num(male.roc.auc));
-    Check(Near(male.pr.average_precision, j["ap_male"].get<double>(), 1e-9), "AP (MALE) " + Num(male.pr.average_precision));
+    Check(Near(male.roc.auc, j["auc_male"].get<double>(), Curve(1e-9)), "AUC (MALE) " + Num(male.roc.auc));
+    Check(Near(male.pr.average_precision, j["ap_male"].get<double>(), Curve(1e-9)), "AP (MALE) " + Num(male.pr.average_precision));
     for (const auto& at : j["at"]) {
         const double t = at["threshold"].get<double>();
         const ThresholdFigures f = AtThreshold(male.roc, male.positives, male.negatives, t);
@@ -242,18 +268,19 @@ void CheckThresholds() {
                   f.fn == at["fn"].get<int>(),
               "counts" + where + ": " + std::to_string(f.tp) + " " + std::to_string(f.fp) + " " + std::to_string(f.tn) + " " +
                   std::to_string(f.fn));
-        Check(Near(f.precision, at["precision"].get<double>(), 1e-9) && Near(f.recall, at["recall"].get<double>(), 1e-9) &&
-                  Near(f.specificity, at["specificity"].get<double>(), 1e-9) && Near(f.f1, at["f1"].get<double>(), 1e-9) &&
-                  Near(f.balanced_accuracy, at["balanced"].get<double>(), 1e-9) && Near(f.mcc, at["mcc"].get<double>(), 1e-9),
+        const double tol = Curve(1e-9);
+        Check(Near(f.precision, at["precision"].get<double>(), tol) && Near(f.recall, at["recall"].get<double>(), tol) &&
+                  Near(f.specificity, at["specificity"].get<double>(), tol) && Near(f.f1, at["f1"].get<double>(), tol) &&
+                  Near(f.balanced_accuracy, at["balanced"].get<double>(), tol) && Near(f.mcc, at["mcc"].get<double>(), tol),
               "figures" + where);
     }
     const double best = BestF1Threshold(male.roc, male.positives, male.negatives);
-    Check(Near(best, j["best_threshold"].get<double>(), 1e-6), "best-F1 threshold " + Num(best));
-    Check(Near(AtThreshold(male.roc, male.positives, male.negatives, best).f1, j["best_f1"].get<double>(), 1e-9), "best F1");
+    Check(Near(best, j["best_threshold"].get<double>(), Curve(1e-6)), "best-F1 threshold " + Num(best));
+    Check(Near(AtThreshold(male.roc, male.positives, male.negatives, best).f1, j["best_f1"].get<double>(), Curve(1e-9)), "best F1");
 
     ClassCurves female;  // class 0 of two: worked out on the device
     Check(CurvesForClass(m, 0, female, error), "FEMALE curves: " + error);
-    Check(Near(female.roc.auc, j["auc_female"].get<double>(), 1e-6), "AUC (FEMALE) " + Num(female.roc.auc));
+    Check(Near(female.roc.auc, j["auc_female"].get<double>(), Curve(1e-6)), "AUC (FEMALE) " + Num(female.roc.auc));
     Check(female.positives == male.negatives && female.negatives == male.positives, "FEMALE counts");
     Check(!AtThreshold(male.roc, 0, 10, 0.5).ok, "no positives: no figures");
 }
@@ -316,6 +343,28 @@ void CheckTableAsTest() {
         arrays.push_back(NumberArray(j["scores"][*c]));
     }
     const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+    TestTableSelection selection;
+    using Action = TestTableSelection::Action;
+    auto& selected = selection.Select("scores", table);
+    Check(selection.Update() == Action::Read && selected.dataset == "scores", "initial table read");
+    selection.Select("scores", table);
+    Check(selection.Update() == Action::Keep, "unchanged table preserves the answer");
+    selected.truth.clear();
+    Check(selection.Update() == Action::Clear, "clearing a required column hides the old results");
+    selected.truth = "label";
+    Check(selection.Update() == Action::Read, "restoring the mapping reads again");
+    selected.scores = {"a,b", "c"};
+    Check(selection.Update() == Action::Read, "new score mapping");
+    selected.scores = {"a", "b,c"};
+    Check(selection.Update() == Action::Read, "commas in column names do not alias another mapping");
+    auto replacement = table->Slice(0);
+    selection.Select("scores", replacement);
+    Check(selection.Update() == Action::Read && selected.scores.size() == 3,
+          "same-name replacement refreshes the mapping");
+    replacement.reset();
+    selection.Select("scores", nullptr);
+    Check(selection.Update() == Action::Clear && selection.Update() == Action::Keep,
+          "removing a table retires the old results once");
     const PredictionColumns guess = GuessPredictionColumns(*table);
     Check(guess.truth == "label" && guess.predicted == "prediction" && guess.scores.size() == 3 && !guess.numbers,
           "guess: " + guess.truth + " / " + guess.predicted);
@@ -330,7 +379,7 @@ void CheckTableAsTest() {
         ClassCurves curves;
         Check(CurvesForClass(m, c, curves, error), "curves " + classes[static_cast<size_t>(c)] + ": " + error);
         Check(ClassName(m, c) == classes[static_cast<size_t>(c)] &&
-                  Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), 1e-6),
+                  Near(curves.roc.auc, j["auc"][classes[static_cast<size_t>(c)]].get<double>(), Curve(1e-6)),
               "AUC " + classes[static_cast<size_t>(c)] + " " + Num(curves.roc.auc));
     }
     PredictionColumns one = guess;
@@ -356,6 +405,69 @@ void CheckTableAsTest() {
     Check(v.chips.size() > 1 && v.chips[1].text.rfind("R\xC2\xB2 0.70", 0) == 0, "R-squared chip: " + v.chips[1].text);
     for (const auto& chip : v.chips) Check(chip.text.rfind("loss", 0) != 0, "a table has no loss to show: " + chip.text);
     Check(v.subtitle == "67 test samples", "nor a duration: " + v.subtitle);
+}
+
+void CheckMappedRows() {
+    const auto chunks = [](arrow::ArrayVector parts) { return std::make_shared<arrow::ChunkedArray>(std::move(parts)); };
+    const auto labels = arrow::Table::Make(
+        arrow::schema({arrow::field("truth", arrow::utf8()), arrow::field("prediction", arrow::utf8()),
+                       arrow::field("score", arrow::float64())}),
+        {chunks({TextArray({"B", ""}), TextArray({"A", "B"})}), chunks({TextArray({"B", "A", "B", "A"})}),
+         chunks({NumberArray({0.25}), NumberArray({}), NumberArray({0.5, NAN, 0.75})})});
+    PredictionColumns c;
+    c.truth = "truth";
+    c.predicted = "prediction";
+    c.dataset = "sample";
+    c.scores = {"score"};
+    c.positive = "A";
+    TestingMetrics m;
+    int64_t skipped = 0;
+    std::string error;
+    Check(MetricsFromColumns(*labels, c, m, skipped, error), "binary scores with skipped labels");
+    Check(skipped == 2 && m.row_ids == std::vector<int64_t>({0, 3}) && m.source_dataset == c.dataset &&
+              m.class_probabilities == std::vector<float>({0.25f, 0.75f, 0.75f, 0.25f}) &&
+              m.confidences == std::vector<float>({0.75f, 0.75f}),
+          "reversed positive class and score cursor stay aligned across missing labels, NaN and empty chunks");
+
+    arrow::Int64Builder truth;
+    arrow::UInt64Builder predicted;
+    Check(truth.AppendValues({-9007199254740993LL, 9007199254740992LL, 9007199254740993LL}).ok() &&
+              predicted.AppendValues({9007199254740993ULL, 9007199254740992ULL, 18446744073709551615ULL}).ok(),
+          "build integer labels");
+    const auto ids = arrow::Table::Make(
+        arrow::schema({arrow::field("truth", arrow::int64()), arrow::field("prediction", arrow::uint64())}),
+        {truth.Finish().ValueOrDie(), predicted.Finish().ValueOrDie()});
+    c.scores.clear();
+    c.positive.clear();
+    Check(MetricsFromColumns(*ids, c, m, skipped, error) && skipped == 0 &&
+              m.ground_truth == std::vector<int>({0, 1, 2}) && m.predictions == std::vector<int>({2, 1, 3}) &&
+              ClassName(m, 2) == "9007199254740993" && ClassName(m, 3) == "18446744073709551615",
+          "signed and unsigned labels retain integer identity and numeric order");
+
+    arrow::UInt64Builder adjacent;
+    for (uint64_t i = 0; i < 21; ++i)
+        Check(adjacent.Append(9007199254740992ULL + i).ok(), "build adjacent IDs past double precision");
+    const auto exact = adjacent.Finish().ValueOrDie();
+    const auto guess_table = arrow::Table::Make(
+        arrow::schema({arrow::field("actual", arrow::uint64()), arrow::field("prediction", arrow::uint64())}),
+        arrow::ArrayVector{exact, exact});
+    Check(!GuessPredictionColumns(*guess_table->Slice(0, 20)).numbers && GuessPredictionColumns(*guess_table).numbers,
+          "infer the 21st distinct UInt64 target without rounding away neighboring IDs");
+
+    const auto numbers = arrow::Table::Make(
+        arrow::schema({arrow::field("truth", arrow::float64()), arrow::field("prediction", arrow::float64())}),
+        {chunks({NumberArray({16777216, NAN, 1}), NumberArray({3})}),
+         chunks({NumberArray({16777217}), NumberArray({}), NumberArray({1, INFINITY, 5})})});
+    c.numbers = true;
+    Check(MetricsFromColumns(*numbers, c, m, skipped, error) && skipped == 2 && m.is_complete &&
+              m.source_dataset == c.dataset && m.row_ids == std::vector<int64_t>({0, 3}) &&
+              m.total_samples == 2 && m.total_target_values == 2 && m.regression_width == 1 &&
+              m.regression_predictions == std::vector<float>({16777216.0f, 5.0f}) &&
+              m.test_mae == 1.0f && Near(m.test_rmse, std::sqrt(2.0), 1e-6) && std::isnan(m.test_loss),
+          "mapped values round to float before reduction and keep original row numbers");
+    Check(!MetricsFromColumns(*numbers->Slice(1, 2), c, m, skipped, error) && skipped == 2 &&
+              error == "no row has both a true and a predicted value" && m.row_ids.empty() && !m.is_complete,
+          "all missing regression rows return a diagnostic without stale results");
 }
 
 void CheckSorting() {
@@ -597,9 +709,11 @@ int main() {
     CheckOverview();
     CheckSorting();
     CheckRegressionRows();
+    CheckLargeCounts();
     CheckThresholds();
     CheckEstablishedThresholdCases();
     CheckTableAsTest();
+    CheckMappedRows();
     CheckEvaluationTables();
     CheckComparison();
     CheckExports();

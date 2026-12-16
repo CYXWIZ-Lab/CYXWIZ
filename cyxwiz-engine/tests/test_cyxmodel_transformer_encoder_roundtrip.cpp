@@ -157,7 +157,7 @@ std::string BuildBertSequenceClassifierGraphJson() {
             {"shape", "[4]"},
             {"model_family", "bert_encoder"},
             {"token_column", "token_ids"},
-            {"create_attention_mask", "true"}
+            {"attention_mask", "true"}
         }}
     });
     graph["nodes"].push_back({
@@ -250,7 +250,7 @@ std::string BuildBertTokenClassifierGraphJson() {
             {"shape", "[4]"},
             {"model_family", "bert_encoder"},
             {"token_column", "token_ids"},
-            {"create_attention_mask", "true"}
+            {"attention_mask", "true"}
         }}
     });
     graph["nodes"].push_back({

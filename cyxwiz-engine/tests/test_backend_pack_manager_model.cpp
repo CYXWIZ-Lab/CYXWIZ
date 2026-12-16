@@ -17,6 +17,16 @@
 #include <vector>
 #include <utility>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 int RunBackendPackCatalogAcceptance(const char* root, const char* current_utc,
                                    const char* archive, const char* destination);
 
@@ -810,17 +820,51 @@ void TestInstallerTransactionJournal() {
             path, record, error) &&
             std::filesystem::is_regular_file(path),
         "The installer must persist a bounded running transaction receipt");
+  const auto read_receipt = [&path]() {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input),
+                       std::istreambuf_iterator<char>());
+  };
+  const auto running = read_receipt();
+  Check(running.find("\"status\": \"running\"") != std::string::npos,
+        "The initial receipt must be readable before replacement");
 
   record.completed_utc = "2026-08-30T12:01:00Z";
   record.status = "succeeded";
+  record.message.assign(1, static_cast<char>(0xff));
+  Check(!cyxwiz::installer::WriteInstallerTransactionJournal(
+            path, record, error) &&
+            !error.empty() && read_receipt() == running,
+        "An encoding failure must preserve the previous receipt");
   record.message = "Installation completed";
+
+  // The Windows pre-delete used to remove even an empty destination directory.
+  const auto occupied = path.parent_path() / "occupied";
+  std::filesystem::create_directory(occupied);
+  Check(!cyxwiz::installer::WriteInstallerTransactionJournal(
+            occupied, record, error) &&
+            !error.empty() && std::filesystem::is_directory(occupied) &&
+            std::filesystem::is_empty(occupied),
+        "Failed publication must leave an occupied destination in place");
+  std::filesystem::remove(occupied);
+
+#ifdef _WIN32
+  const HANDLE held = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+  Check(held != INVALID_HANDLE_VALUE, "The fixture must lock the old receipt");
+  const bool replaced = cyxwiz::installer::WriteInstallerTransactionJournal(
+      path, record, error);
+  CloseHandle(held);
+  Check(!replaced && !error.empty() && read_receipt() == running,
+        "A sharing violation during replacement must preserve the old bytes");
+#endif
+
   Check(cyxwiz::installer::WriteInstallerTransactionJournal(
-            path, record, error),
+            path, record, error) && error.empty(),
         "The installer must atomically replace the running receipt with its terminal result");
 
-  std::ifstream input(path, std::ios::binary);
-  const std::string contents((std::istreambuf_iterator<char>(input)),
-                             std::istreambuf_iterator<char>());
+  const auto contents = read_receipt();
   Check(contents.find("\"status\": \"succeeded\"") !=
                 std::string::npos &&
             contents.find("\"scope\": \"all_users\"") !=
@@ -828,12 +872,16 @@ void TestInstallerTransactionJournal() {
             contents.find("cuda-v1") != std::string::npos &&
             contents.find("\"install_plugin_pack_ids\"") != std::string::npos &&
             contents.find("mujoco-v1") != std::string::npos &&
-            contents.find("opencl-v0") != std::string::npos &&
-            !std::filesystem::exists(path.string() + ".next"),
-        "The terminal receipt must preserve the requested install and removal plan without a partial side file");
+            contents.find("opencl-v0") != std::string::npos,
+        "The terminal receipt must preserve the requested install and removal plan");
+  for (const auto &entry : std::filesystem::directory_iterator(path.parent_path())) {
+    Check(entry.path() == path,
+          "Failed and successful writes must clean up their own staging files");
+  }
 
   std::error_code cleanup_error;
   std::filesystem::remove_all(root, cleanup_error);
+  Check(!cleanup_error, "The journal test must release its temporary files");
 }
 
 void TestInstallerCudaPrerequisite() {

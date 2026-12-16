@@ -5,6 +5,7 @@
 #include "../../core/plot/plot_prepare.h"
 #include "../../core/project_manager.h"
 #include "../../core/rl_playback_presentation.h"
+#include "../editor_fonts.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
@@ -91,6 +92,7 @@ TrainingDashboardPanel::TrainingDashboardPanel() : Panel("RL Training Dashboard"
     RegisterCustomPlot("mean_q", "Mean Q");
     RegisterCustomPlot("loss", "Loss");
     RegisterCustomPlot("exploration_rate", "Exploration rate");
+    term_view_ = std::make_unique<plot::PlotView>("rl_reward_terms");
 }
 
 void TrainingDashboardPanel::RegisterCustomPlot(const std::string& name, const std::string& display_name) {
@@ -152,6 +154,11 @@ void TrainingDashboardPanel::ResetRLMetrics() {
     updates_.clear();
     last_update_.reset();
     last_report_.reset();
+    reward_terms_.clear();
+    endings_.clear();
+    term_chart_dirty_ = true;
+    if (chart_tab_ == 2) chart_tab_ = 0;  // the reward terms were the run's
+    if (term_view_) term_view_->own_window = false;  // and so was their chart in a window of its own
     end_ = rd::End::None;
     end_message_.clear();
     export_note_.clear();
@@ -172,6 +179,20 @@ void TrainingDashboardPanel::SetRunDevice(const rl_device::RunDevice& device, st
     device_ = device;
     device_note_ = std::move(note);
     waiting_.clear();
+}
+
+void TrainingDashboardPanel::TakeReturnParts(const std::vector<rl::RewardTermPart>& terms,
+                                             const std::vector<rl::EpisodeEnding>& endings, rd::Update& row) {
+    if (!terms.empty()) {
+        reward_terms_.clear();
+        for (const auto& term : terms) {
+            reward_terms_.push_back({term.name, term.note});
+            row.reward_terms.push_back(static_cast<double>(term.per_episode));
+        }
+        term_chart_dirty_ = true;
+    }
+    endings_.clear();
+    for (const auto& ending : endings) endings_.push_back({ending.name, static_cast<double>(ending.share)});
 }
 
 void TrainingDashboardPanel::AddPpoUpdate(const rl::PpoUpdateMetrics& m) {
@@ -203,7 +224,8 @@ void TrainingDashboardPanel::AddPpoUpdate(const rl::PpoUpdateMetrics& m) {
     u.action_std = continuous ? static_cast<double>(m.std) : std::nan("");
     u.steps_per_second = m.steps_per_second;
     u.reached_target = m.reached_target;
-    updates_.push_back(u);
+    TakeReturnParts(m.reward_terms, m.endings, u);
+    updates_.push_back(std::move(u));
     last_update_ = m;
 }
 
@@ -245,7 +267,8 @@ void TrainingDashboardPanel::AddOffPolicyReport(const rl::OffPolicyUpdateMetrics
     u.buffer_size = static_cast<long long>(m.buffer_size);
     u.buffer_capacity = static_cast<long long>(m.buffer_capacity);
     u.buffer_bytes = static_cast<unsigned long long>(m.buffer_bytes);
-    updates_.push_back(u);
+    TakeReturnParts(m.reward_terms, m.endings, u);
+    updates_.push_back(std::move(u));
     last_report_ = m;
 }
 
@@ -307,6 +330,8 @@ rd::RunFacts TrainingDashboardPanel::Facts() const {
             if (!updates_.empty()) f.reference_now = run_->reference->At(updates_.back().steps);
         }
         f.updates = updates_;
+        f.reward_terms = reward_terms_;
+        f.endings = endings_;
         return f;
     }
     const auto history = [this](const char* name) {
@@ -334,6 +359,7 @@ void TrainingDashboardPanel::Render() {
     RenderHeader(facts, header);
     if (header.state != rd::State::NoRun) {
         RenderCards(rd::BuildCards(facts));
+        RenderReturnParts(rd::BuildReturnParts(facts));
         if (Running()) RenderWatch();
         RenderCharts();
     }
@@ -341,6 +367,7 @@ void TrainingDashboardPanel::Render() {
 
     // Charts opened in their own windows keep the wheel zoom.
     for (const auto& name : order_) metrics_[name].view->DrawOwnWindow(MetricOptions(name));
+    term_view_->DrawOwnWindow(TermChartOptions());
     RunPendingExport();
 }
 
@@ -367,22 +394,24 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     const char* save_label = "Save policy...";
     const char* more_label = "More " ICON_FA_CHEVRON_DOWN;
     const bool policy = ended && facts.has_policy;
+    const bool show_pause = running && header.pause_offered;
     const float spacing = ImGui::GetStyle().ItemSpacing.x;
     float actions_width = ui::ButtonWidth(more_label, ui::ButtonSize::Small);
-    if (running)
-        actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) +
-                         ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing * 2.0f;
+    if (running) actions_width += ui::ButtonWidth(stop_label, ui::ButtonSize::Small) + spacing;
+    if (show_pause) actions_width += ui::ButtonWidth(pause_label, ui::ButtonSize::Small) + spacing;
     if (policy)
         actions_width += ui::ButtonWidth(play_label, ui::ButtonSize::Small) +
                          ui::ButtonWidth(save_label, ui::ButtonSize::Small) + spacing * 2.0f;
     ui::SameLineRight(actions_width);
     ui::FlowRow buttons;
-    if (running) {
+    if (show_pause) {
         buttons.Next(ui::ButtonWidth(pause_label, ui::ButtonSize::Small));
         if (ui::SecondaryButton(pause_label)) {
             if (facts.paused && controls_.resume) controls_.resume();
             else if (!facts.paused && controls_.pause) controls_.pause();
         }
+    }
+    if (running) {
         buttons.Next(ui::ButtonWidth(stop_label, ui::ButtonSize::Small));
         if (ui::DangerButton(stop_label) && controls_.stop) controls_.stop();
         ui::Tooltip(run_ && run_->off_policy
@@ -433,6 +462,24 @@ void TrainingDashboardPanel::RenderHeader(const rd::RunFacts& facts, const rd::H
     Wrapped(ToneColour(header.where_tone), header.where_line);
     Wrapped(ToneColour(header.note_tone), header.note);
     Wrapped(ToneColour(header.result_tone), header.result);
+    if (!header.failed_term.name.empty()) {
+        if (controls_.show_term) {
+            if (ui::LinkButton("Show the term")) controls_.show_term(header.failed_term);
+            if (controls_.view_code) ImGui::SameLine(0.0f, t.space_md);
+        }
+        if (controls_.view_code && ui::LinkButton("View code")) controls_.view_code(header.failed_term);
+        if (!header.code_words.empty()) {
+            ImGui::SetNextItemOpen(code_words_open_);
+            code_words_open_ = ImGui::TreeNodeEx("Python's own words##rl_code_words",
+                                                 ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanLabelWidth);
+            if (code_words_open_) {
+                ImFont* code = cyxwiz::gui::GetCodeFont();
+                if (code) ImGui::PushFont(code);
+                Wrapped(t.text, header.code_words);
+                if (code) ImGui::PopFont();
+            }
+        }
+    }
     Wrapped(t.text, header.policy_line);
     Wrapped(t.text_dim, header.hint);
 
@@ -505,6 +552,155 @@ void TrainingDashboardPanel::RenderCards(const std::vector<rd::Card>& cards) {
     draw("##rl_env_kpis", environment);
 }
 
+void TrainingDashboardPanel::RenderReturnParts(const rd::ReturnParts& parts) {
+    if (!parts.Shown()) return;
+    const ui::Tokens& t = ui::CurrentTokens();
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float line = ImGui::GetTextLineHeight();
+    ui::BeginCard("##rl_return_parts");
+    // The title, and its words beside it when they fit (under it when they do not)
+    if (!parts.title.empty()) {
+        {
+            ui::FontScope medium(ui::Font::Medium);
+            ImGui::TextUnformatted(parts.title.c_str());
+        }
+        if (ImGui::GetItemRectSize().x + t.space_md + ImGui::CalcTextSize(parts.subtitle.c_str()).x <=
+            ImGui::GetContentRegionAvail().x)
+            ImGui::SameLine(0.0f, t.space_md);
+        Wrapped(t.text_dim, parts.subtitle);
+    }
+
+    const auto right = [](const ImVec4& colour, const std::string& text) {
+        const float room = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(text.c_str()).x;
+        if (room > 0.0f) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room);
+        ImGui::TextColored(colour, "%s", text.c_str());
+    };
+    if (!parts.rows.empty()) {
+        constexpr const char* kPerEpisode = "Per episode";
+        constexpr const char* kShare = "Share";
+        const float dot = 8.0f, dot_room = dot + style.ItemInnerSpacing.x + 4.0f;
+        float name_width = ImGui::CalcTextSize("Term").x, value_width = ImGui::CalcTextSize(kPerEpisode).x,
+              share_width = ImGui::CalcTextSize(kShare).x;
+        {
+            ui::FontScope medium(ui::Font::Medium);
+            for (const auto& row : parts.rows) name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(row.name.c_str()).x);
+            value_width = (std::max)(value_width, ImGui::CalcTextSize(parts.total.c_str()).x);
+        }
+        // The sum row's label stands in the name column too
+        name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(parts.total_label.c_str()).x);
+        for (const auto& row : parts.rows) {
+            name_width = (std::max)(name_width, dot_room + ImGui::CalcTextSize(row.note.c_str()).x);
+            value_width = (std::max)(value_width, ImGui::CalcTextSize(row.value.c_str()).x);
+            share_width = (std::max)(share_width, ImGui::CalcTextSize(row.share.c_str()).x);
+        }
+        // A long name wraps inside its column: the bars keep at least a third of the card
+        name_width = (std::min)(name_width, ImGui::GetContentRegionAvail().x * 0.4f);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(6.0f, 3.0f));
+        if (ImGui::BeginTable("##rl_terms", 4, ImGuiTableFlags_NoPadOuterX)) {
+            ImGui::TableSetupColumn("##term", ImGuiTableColumnFlags_WidthFixed, name_width);
+            ImGui::TableSetupColumn("##bar", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##value", ImGuiTableColumnFlags_WidthFixed, value_width);
+            ImGui::TableSetupColumn("##share", ImGuiTableColumnFlags_WidthFixed, share_width);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextColored(t.text_dim, "Term");
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            right(t.text_dim, kPerEpisode);
+            ImGui::TableNextColumn();
+            right(t.text_dim, kShare);
+
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            float table_left = 0.0f, table_right = 0.0f;
+            for (size_t i = 0; i < parts.rows.size(); ++i) {
+                const auto& row = parts.rows[i];
+                const ImVec4 colour = row.series < 0 ? t.text_dim : ui::SeriesColour(t, static_cast<size_t>(row.series));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                table_left = at.x;
+                draw->AddCircleFilled(ImVec2(at.x + dot * 0.5f, at.y + line * 0.5f), dot * 0.5f, ImGui::GetColorU32(colour));
+                ImGui::SetCursorPosX(ImGui::GetCursorPosX() + dot_room);
+                ImGui::PushTextWrapPos(0.0f);
+                {
+                    ui::FontScope medium(ui::Font::Medium);
+                    ImGui::TextUnformatted(row.name.c_str());
+                }
+                if (!row.note.empty()) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + dot_room);
+                    ImGui::TextColored(t.text_dim, "%s", row.note.c_str());
+                }
+                ImGui::PopTextWrapPos();
+                const float row_height = (std::max)(line, ImGui::GetCursorScreenPos().y - style.ItemSpacing.y - at.y);
+                const float centre = (row_height - line) * 0.5f;
+
+                // The bar: gains to the right of zero, losses to its left
+                ImGui::TableNextColumn();
+                const ImVec2 bar_at = ImGui::GetCursorScreenPos();
+                const float width = ImGui::GetContentRegionAvail().x;
+                const float bar_height = 14.0f, edge = (std::min)(24.0f, width * 0.25f);
+                float zero = width * static_cast<float>(parts.zero);
+                if (parts.zero > 0.0) zero = (std::max)(zero, edge);  // room for the smallest loss
+                if (parts.zero < 1.0) zero = (std::min)(zero, width - edge);
+                const float zero_x = bar_at.x + zero, top = bar_at.y + (row_height - bar_height) * 0.5f;
+                draw->AddLine(ImVec2(zero_x, bar_at.y), ImVec2(zero_x, bar_at.y + row_height),
+                              ImGui::GetColorU32(t.text_faint));
+                if (row.bar > 0.0) {
+                    const float length = (std::max)(3.0f, (width - zero - 1.0f) * static_cast<float>(row.bar));
+                    draw->AddRectFilled(ImVec2(zero_x + 1.0f, top), ImVec2(zero_x + 1.0f + length, top + bar_height),
+                                        ImGui::GetColorU32(colour), 2.0f, ImDrawFlags_RoundCornersRight);
+                } else if (row.bar < 0.0) {
+                    const float length = (std::max)(3.0f, zero * static_cast<float>(-row.bar));
+                    draw->AddRectFilled(ImVec2(zero_x - length, top), ImVec2(zero_x, top + bar_height),
+                                        ImGui::GetColorU32(colour), 2.0f, ImDrawFlags_RoundCornersLeft);
+                }
+                ImGui::Dummy(ImVec2(width, row_height));
+
+                ImGui::TableNextColumn();
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centre);
+                right(t.text, row.value);
+                table_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                ImGui::TableNextColumn();
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + centre);
+                right(t.text_dim, row.share);
+                table_right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+            }
+            // The sum row under a thin line: the parts add up to the mean return
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            const float sum_y = ImGui::GetCursorScreenPos().y - 1.0f;
+            draw->AddLine(ImVec2(table_left, sum_y), ImVec2(table_right, sum_y), ImGui::GetColorU32(t.border_soft));
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + dot_room);
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(parts.total_label.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::TableNextColumn();
+            ImGui::TableNextColumn();
+            ImGui::Dummy(ImVec2(0.0f, 2.0f));
+            {
+                ui::FontScope medium(ui::Font::Medium);
+                right(t.text, parts.total);
+            }
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+    }
+
+    // How episodes ended: the label, then each ending and its share, wrapping as words do
+    if (!parts.endings.empty()) {
+        if (!parts.rows.empty()) ImGui::Dummy(ImVec2(0.0f, t.space_sm));
+        const float gap = 18.0f, right_edge = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+        ImGui::TextColored(t.text_dim, "%s", parts.endings_label.c_str());
+        for (const auto& ending : parts.endings) {
+            ImGui::SameLine(0.0f, gap);
+            if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(ending.c_str()).x > right_edge) ImGui::NewLine();
+            ImGui::TextUnformatted(ending.c_str());
+        }
+    }
+    ui::EndCard();
+}
+
 void TrainingDashboardPanel::RenderWatch() {
     if (!controls_.watch || !controls_.watch_view) return;
     const ui::Tokens& t = ui::CurrentTokens();
@@ -557,12 +753,17 @@ void TrainingDashboardPanel::RenderCharts() {
     ui::BeginCard("##rl_charts");
     ui::CardTitle("Charts");
     ImGui::SameLine();
-    static const char* const kTabs[] = {"Episodes", "Policy diagnostics"};
-    ui::SegmentedControl("##rl_chart_tab", kTabs, 2, &chart_tab_);
+    // Reward terms: only for a run whose environment names them
+    static const char* const kTabs[] = {"Episodes", "Policy diagnostics", "Reward terms"};
+    const bool terms = !reward_terms_.empty();
+    if (!terms && chart_tab_ == 2) chart_tab_ = 0;
+    ui::SegmentedControl("##rl_chart_tab", kTabs, terms ? 3 : 2, &chart_tab_);
 
     std::vector<std::string> names;
     if (chart_tab_ == 0) {
         names = {"episode_reward", "episode_length"};
+    } else if (chart_tab_ == 2) {
+        names = {"episode_reward"};  // under the terms: what they add up to
     } else {
         // Every diagnostic with values, the learner's main loss first (even
         // before its first value), the rest in registration order
@@ -576,17 +777,66 @@ void TrainingDashboardPanel::RenderCharts() {
                 names.push_back(name);
     }
     const bool wide = ImGui::GetContentRegionAvail().x >= 900.0f;
-    const float height = chart_tab_ == 0 ? (wide ? 300.0f : 240.0f) : (wide ? 190.0f : 170.0f);
+    const float height = chart_tab_ != 1 ? (wide ? 300.0f : 240.0f) : (wide ? 190.0f : 170.0f);
     if (wide && ImGui::BeginTable("##rl_chart_grid", 2, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
+        if (chart_tab_ == 2) {
+            ImGui::TableNextColumn();
+            RenderTermChart(height);
+        }
         for (const auto& name : names) {
             ImGui::TableNextColumn();
             RenderMetric(name, height);
         }
         ImGui::EndTable();
     } else {
+        if (chart_tab_ == 2) RenderTermChart(height);
         for (const auto& name : names) RenderMetric(name, height);
     }
     ui::EndCard();
+}
+
+void TrainingDashboardPanel::RenderTermChart(float height) {
+    if (term_chart_dirty_) {
+        // Each term's part of the mean return by environment step: a line each, in the card's colours
+        const rd::RunFacts facts = Facts();
+        const rd::TermSeries series = rd::BuildTermSeries(facts);
+        plot::PlotSpec spec;
+        spec.kind = plot::Kind::Line;
+        spec.title = "Return by term";
+        spec.x_label = "environment steps";
+        spec.legend = true;
+        plot::Source src;
+        plot::SourceColumn x;
+        x.name = "steps";  // never a term's own name
+        while (std::find(series.names.begin(), series.names.end(), x.name) != series.names.end()) x.name += '_';
+        spec.x_column = x.name;
+        x.numbers = series.steps;
+        src.columns.push_back(std::move(x));
+        for (size_t i = 0; i < series.names.size(); ++i) {
+            plot::SourceColumn y;
+            y.name = series.names[i];
+            y.numbers = series.values[i];
+            spec.y_columns.push_back(y.name);
+            src.columns.push_back(std::move(y));
+        }
+        plot::Prepared p = plot::Prepare(spec, src);
+        if (series.steps.empty()) p.problem = "No episode has finished yet.";
+        term_view_->SetData(std::move(p));
+        term_chart_dirty_ = false;
+    }
+    {
+        ui::FontScope medium(ui::Font::Medium);
+        ImGui::TextUnformatted("Return by term");
+    }
+    plot::PlotView::Options o = TermChartOptions();
+    o.zoom_with_ctrl = true;
+    term_view_->Draw(ImVec2(0, height), o);
+}
+
+plot::PlotView::Options TrainingDashboardPanel::TermChartOptions() const {
+    plot::PlotView::Options o;
+    o.export_name = "reward_terms";
+    return o;  // series colours from the first: the card's dots
 }
 
 void TrainingDashboardPanel::RenderMetric(const std::string& name, float height) {
@@ -659,7 +909,7 @@ void TrainingDashboardPanel::RunPendingExport() {
     if (!pending_export_) return;
     pending_export_ = false;
     if (updates_.empty()) return;
-    const std::string csv = rd::UpdatesCsv(updates_, run_ && run_->off_policy);
+    const std::string csv = rd::UpdatesCsv(updates_, run_ && run_->off_policy, reward_terms_);
     const std::string root = ProjectManager::Instance().GetProjectRoot();
     const std::string folder = root.empty() ? std::string() : (std::filesystem::path(root) / "exports").string();
     const auto path = FileDialogs::SaveFile("Export updates", {{"CSV Files", "csv"}, {"All Files", "*"}},

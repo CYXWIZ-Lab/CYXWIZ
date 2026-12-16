@@ -52,10 +52,18 @@ std::wstring QuoteArgument(const std::wstring& arg) {
 
 }  // namespace
 
+std::wstring WindowsCommandLine(const std::vector<std::wstring>& args) {
+    std::wstring command;
+    for (const auto& arg : args) command += (command.empty() ? L"" : L" ") + QuoteArgument(arg);
+    return command;
+}
+
 int RunHidden(const std::vector<std::string>& args, std::string* output) {
     if (args.empty()) return -1;
-    std::wstring command;
-    for (const auto& arg : args) command += (command.empty() ? L"" : L" ") + QuoteArgument(Widen(arg));
+    std::vector<std::wstring> wide;
+    wide.reserve(args.size());
+    for (const auto& arg : args) wide.push_back(Widen(arg));
+    std::wstring command = WindowsCommandLine(wide);
 
     SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE null_device = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,

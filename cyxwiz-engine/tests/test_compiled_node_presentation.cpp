@@ -68,7 +68,8 @@ Compiled CompileAndCount(const std::filesystem::path& path) {
         for (const auto& [name, tensor] : built.model->GetParameters()) {
             named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
         }
-        out.layer_parameters = cyxwiz::CountParametersPerLayer(named);
+        out.layer_parameters =
+            cyxwiz::CountParametersPerLayer(named, cyxwiz::CompiledLayerOfModule(built.module_provenance));
         out.parameters_counted = true;
     }
     return out;
@@ -104,12 +105,42 @@ void CheckFormatting() {
           "memory uses 1024-based units");
     Check(cyxwiz::FormatCompiledShape({96, 116}) == "[96, 116]", "shapes print as [a, b]");
     const auto per_layer = cyxwiz::CountParametersPerLayer(
-        {{"layer0.weight", 10}, {"layer2.layer0.forward.W_ih", 3}, {"layer2.layer1.forward.W_ih", 4}, {"other", 9}});
+        {{"layer0.weight", 10}, {"layer2.layer0.forward.W_ih", 3}, {"layer2.layer1.forward.W_ih", 4}, {"other", 9}},
+        {{0, 0}, {1, 1}, {2, 2}});
     Check(per_layer.at(0) == 10 && per_layer.at(2) == 7 && per_layer.size() == 2,
           "parameter names are summed per top-level layer index");
+    // Layer 0 made a layout module and its own, layer 1 the third.
+    const auto shifted = cyxwiz::CountParametersPerLayer({{"layer1.weight", 10}, {"layer2.gamma", 3}},
+                                                         {{0, 0}, {1, 0}, {2, 1}});
+    Check(shifted.at(0) == 10 && shifted.at(1) == 3 && shifted.size() == 2,
+          "a module's parameters go to the layer that made it, not to the layer with its number");
     const auto norm = cyxwiz::CountParametersPerLayer(
-        {{"layer1.gamma", 16}, {"layer1.beta", 16}, {"layer1.running_mean", 16}, {"layer1.running_var", 16}});
+        {{"layer1.gamma", 16}, {"layer1.beta", 16}, {"layer1.running_mean", 16}, {"layer1.running_var", 16}},
+        {{0, 0}, {1, 1}});
     Check(norm.at(1) == 32, "BatchNorm's running statistics are not learnable parameters (PyTorch buffers)");
+}
+
+// Before its data is loaded a layer may have no shape: "-", not "[]" and "[16]".
+void CheckUnknownShape() {
+    gui::MLNode pool;
+    pool.id = 1;
+    pool.type = gui::NodeType::GlobalAvgPool;
+    cyxwiz::CompiledLayer layer;
+    layer.node_id = 1;
+    layer.type = pool.type;
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.batch_size = 16;
+    config.layers = {layer};
+    cyxwiz::CompiledNodeInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.type_label = "Global Avg Pool";
+    const auto card = cyxwiz::BuildCompiledNodeCard({pool}, {}, 1, inputs);
+    Check(card.input_sample == "-" && card.input_batch == "-" && card.output_sample == "-" &&
+              card.output_batch == "-" && card.output_memory == "-",
+          "a layer with no shape yet shows none: " + card.input_sample + " " + card.output_batch + " " +
+              card.output_memory);
 }
 
 void CheckNer() {
@@ -361,6 +392,7 @@ void CheckRlGraph() {
 int main() {
     CheckRlGraph();
     CheckFormatting();
+    CheckUnknownShape();
     CheckNer();
     CheckBerean();
     CheckDataOnlyGraph();

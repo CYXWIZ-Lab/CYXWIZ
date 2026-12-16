@@ -52,8 +52,10 @@ In `cyxwiz::errors::Compiler`:
 - `constexpr const char* AudioFeaturesMissing = "CW-C-0205"`
 - `constexpr const char* LearnsFromEveryRow = "CW-C-0206"`
 - `constexpr const char* ColumnRolesKeepOut = "CW-C-0207"`: the Data Input's roles keep columns out of the features
+- `constexpr const char* WeightColumnUnused = "CW-C-0208"`: a Weight column weighs no rows yet
 - `constexpr const char* TensorShapeMismatch = "CW-C-0301"`
 - `constexpr const char* LabelOutputShapeMismatch = "CW-C-0302"`
+- `constexpr const char* LossPredictionForm = "CW-C-0303"`: the loss against the last activation before it
 - `constexpr const char* InvalidParameter = "CW-C-0401"`
 - `constexpr const char* InvariantViolation = "CW-C-0901"`
 
@@ -147,4 +149,4 @@ In `cyxwiz::errors::External`:
 
 In `cyxwiz::errors`:
 
-- `constexpr std::array<DiagnosticCodeDescriptor, 73> DiagnosticCodeCatalog`
+- `constexpr std::array<DiagnosticCodeDescriptor, 75> DiagnosticCodeCatalog`

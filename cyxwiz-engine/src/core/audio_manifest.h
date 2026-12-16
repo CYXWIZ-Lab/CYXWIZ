@@ -1,0 +1,60 @@
+#pragma once
+
+// What an audio Data Input holds, decided once when it is applied: one row per
+// recording with its label, what its file decodes to and whether training can
+// use it. A row's number is the clip's row id in every split, batch and test
+// result. Kept in the project's cache/audio, so applying the same files again
+// decodes none of them.
+
+#include "data_registry.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+struct AudioManifestRow {
+    std::string path;       // inside the audio folder, "/" separators, UTF-8
+    int label = -1;         // class index; -1: a row that names no class
+    uint64_t bytes = 0;     // the file's size and write time when it was read
+    int64_t modified = 0;
+    int sample_rate = 0;    // Hz, as the file says
+    int channels = 0;
+    int64_t frames = 0;     // decoded, not the header's claim
+    double rms = 0.0;       // of the channels' average; 0: only silence
+    std::string unusable;   // why training cannot use the row; empty: it can
+
+    bool Usable() const { return unusable.empty(); }
+    double Seconds() const { return sample_rate > 0 ? static_cast<double>(frames) / sample_rate : 0.0; }
+};
+
+struct AudioManifest {
+    std::vector<AudioManifestRow> rows;
+    std::vector<std::string> class_names;  // UTF-8, SortClassNames order
+    // SHA-256 over the classes and every row's path, label, size and write time.
+    std::string fingerprint;
+
+    std::vector<size_t> UsableRows() const;  // ascending
+    std::vector<int> Labels() const;         // one per row
+};
+
+// Recordings checked of total; return false to stop.
+using AudioManifestProgress = std::function<bool(size_t done, size_t total)>;
+
+// Lists the entry's recordings (ListAudioClips), decodes each once on every
+// core (a block at a time: no recording is held in memory), or takes what an
+// earlier Apply found for the same files from cache/audio, and fills the
+// entry's manifest, counts and class names. Throws with the reason when the
+// folder or CSV cannot be listed, not one recording is usable, or `progress`
+// stopped it.
+void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress = {});
+
+// What is different now from the files the entry was loaded with, in words
+// ("'dog/3.wav' was added"); empty when they are the same. Lists the files;
+// decodes nothing.
+std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry);
+
+}  // namespace cyxwiz

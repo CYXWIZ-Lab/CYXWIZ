@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -47,8 +48,7 @@ const std::vector<LegacyTensorDataOwner>& LegacyTensorDataInventory() {
         {"cyxwiz-backend/src/algorithms/providers/nvidia_cublas_provider.cpp", 8, "transport_boundary", "NVIDIA neural provider host/device boundary copies (reviewed 2026-09-23, contract 0.6.0: rnn/lstm/gru forward outputs + optional stacked final states, lstm/gru backward dx and per-layer weight/bias gradients; explicit v1 boundary copies)"},
         {"cyxwiz-backend/src/algorithms/providers/opencl_cell_provider.cpp", 8, "transport_boundary", "OpenCL neural provider host/device boundary copies (reviewed 2026-09-23, contract 0.6.0 mirror of the NVIDIA provider: forward outputs + optional stacked final states, backward dx and per-layer gradients)"},
         {"cyxwiz-engine/src/core/sequence_tag_metrics.h", 2, "transport_boundary", "BIO span matching reads tag ids"},
-        {"cyxwiz-engine/src/core/smoke_run_executor.cpp", 2, "compatibility_compute", "smoke-run metrics"},
-        {"cyxwiz-engine/src/core/test_executor.cpp", 3, "compatibility_compute", "test evaluation"},
+        {"cyxwiz-engine/src/core/test_executor.cpp", 4, "compatibility_compute", "test evaluation: the per-row table, confusion matrix and curves (classification) and the per-row values (regression); the loss stays on the device"},
     };
     return inventory;
 }
@@ -166,17 +166,11 @@ bool IsAllowedArrayFireCatch(
     return false;
 }
 
-std::vector<fs::path> ArrayFireFallbackHandlerScanFiles(
-    const fs::path& repo_root) {
+// The files outside the algorithms folder the handler scan reads, by name.
+// Every listed file must exist: a file that was moved or deleted fails the
+// "listed files exist" case instead of silently leaving the scan.
+std::vector<fs::path> ListedHandlerScanFiles(const fs::path& repo_root) {
     std::vector<fs::path> files;
-    const fs::path algorithms_root =
-        repo_root / "cyxwiz-backend" / "src" / "algorithms";
-    for (const auto& entry : fs::recursive_directory_iterator(algorithms_root)) {
-        if (entry.is_regular_file() && IsSourceFile(entry.path())) {
-            files.push_back(entry.path());
-        }
-    }
-
     const fs::path core_root =
         repo_root / "cyxwiz-backend" / "src" / "core";
     const std::vector<std::string> core_tensor_files = {
@@ -192,37 +186,62 @@ std::vector<fs::path> ArrayFireFallbackHandlerScanFiles(
         "tensor_shape.cpp",
     };
     for (const std::string& name : core_tensor_files) {
-        const fs::path path = core_root / name;
-        if (fs::exists(path)) {
-            files.push_back(path);
-        }
+        files.push_back(core_root / name);
     }
 
+    // The training loop, its batchers, its checkpoints and its device choice.
     const fs::path engine_core_root =
         repo_root / "cyxwiz-engine" / "src" / "core";
     const std::vector<std::string> engine_training_files = {
         "arrow_dataset_batcher.cpp",
-        "checkpoint_manager.cpp",
+        "audio_dataset_batcher.cpp",
+        "batch_uploads.cpp",
+        "checkpoint_manifest.cpp",
+        "checkpoint_payload_io.cpp",
         "classification_decision.cpp",
-        "dataset_batcher.cpp",
-        "execution_device_context.cpp",
         "execution_device_context.h",
         "execution_device_preferences.h",
         "execution_placement_plan.h",
         "graph_compiler.cpp",
         "graph_executable_model.cpp",
+        "graph_training_job.cpp",
+        "image_batchers.cpp",
         "image_dataset_batcher.cpp",
+        "media_training_recipe.cpp",
+        "metric_accumulator.cpp",
+        "optimizer_step.cpp",
         "parquet_arrow_batcher.cpp",
+        "run_execution_device.cpp",
+        "run_resolver.cpp",
+        "sequence_arrow_batcher.cpp",
         "sequence_model_input.h",
+        "sparse_feature_dataset_batcher.cpp",
+        "training_batcher_setup.cpp",
+        "training_checkpoint.cpp",
         "training_executor.cpp",
         "training_executor.h",
         "training_manager.cpp",
+        "training_pass.cpp",
+        "training_recipe.cpp",
     };
     for (const std::string& name : engine_training_files) {
-        const fs::path path = engine_core_root / name;
-        if (fs::exists(path)) {
-            files.push_back(path);
+        files.push_back(engine_core_root / name);
+    }
+    return files;
+}
+
+std::vector<fs::path> ArrayFireFallbackHandlerScanFiles(
+    const fs::path& repo_root) {
+    std::vector<fs::path> files;
+    const fs::path algorithms_root =
+        repo_root / "cyxwiz-backend" / "src" / "algorithms";
+    for (const auto& entry : fs::recursive_directory_iterator(algorithms_root)) {
+        if (entry.is_regular_file() && IsSourceFile(entry.path())) {
+            files.push_back(entry.path());
         }
+    }
+    for (const fs::path& path : ListedHandlerScanFiles(repo_root)) {
+        files.push_back(path);
     }
 
     std::sort(files.begin(), files.end());
@@ -267,6 +286,21 @@ size_t CountLegacyTensorDataLines(const fs::path& path) {
 }
 
 } // namespace
+
+TEST_CASE("The ArrayFire handler scan's listed files exist",
+          "[arrayfire][fallback][source_scan]") {
+    const fs::path repo_root = FindRepoRoot();
+    std::vector<std::string> missing;
+    for (const fs::path& path : ListedHandlerScanFiles(repo_root)) {
+        if (!fs::is_regular_file(path)) {
+            missing.push_back(fs::relative(path, repo_root).generic_string());
+        }
+    }
+    for (const std::string& name : missing) {
+        UNSCOPED_INFO("listed but missing (moved or deleted? update the list): " << name);
+    }
+    CHECK(missing.empty());
+}
 
 TEST_CASE("ArrayFire fallback raw warning strings stay behind the shared policy",
           "[arrayfire][fallback][source_scan]") {
@@ -423,7 +457,6 @@ TEST_CASE("ArrayFire training hot path uses semantic and explicit host Tensor ac
         "cyxwiz-backend/src/algorithms/sequential/regularization_shape_modules.cpp",
         "cyxwiz-backend/src/algorithms/optimizers/adam_family.cpp",
         "cyxwiz-engine/src/core/classification_decision.cpp",
-        "cyxwiz-engine/src/core/sequence_training_step.h",
         "cyxwiz-engine/src/core/training_executor.cpp",
     };
     const std::vector<std::string> implicit_access_needles = {
@@ -616,7 +649,8 @@ TEST_CASE("Host-vector model evaluation has one native execution owner",
 }
 
 // Every call of `function` (e.g. "af::sort") in the backend and engine sources,
-// outside arrayfire_indexed.h: "path:line" and the call's top-level arguments.
+// outside the wrapper headers arrayfire_indexed.h and arrayfire_matmul.h: "path:line"
+// and the call's top-level arguments.
 struct ScannedCall {
     std::string where;
     std::vector<std::string> arguments;
@@ -630,7 +664,9 @@ std::vector<ScannedCall> ScanArrayFireCalls(const std::string& function) {
         for (const auto& entry : fs::recursive_directory_iterator(repo_root / root)) {
             if (!entry.is_regular_file() || !IsSourceFile(entry.path())) continue;
             const std::string relative = fs::relative(entry.path(), repo_root).generic_string();
-            if (relative == "cyxwiz-backend/src/algorithms/arrayfire_indexed.h") continue;
+            if (relative == "cyxwiz-backend/src/algorithms/arrayfire_indexed.h" ||
+                relative == "cyxwiz-backend/src/algorithms/arrayfire_matmul.h")
+                continue;
             std::ifstream in(entry.path(), std::ios::binary);
             const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             for (size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
@@ -656,6 +692,84 @@ std::vector<ScannedCall> ScanArrayFireCalls(const std::string& function) {
         }
     }
     return calls;
+}
+
+TEST_CASE("Matrix products go through DeviceMatMul, not af::matmul",
+          "[arrayfire][source_scan]") {
+    // ArrayFire's OpenCL backend reads the result buffer of a one-column
+    // product (its matrix-vector routine computes beta * y with beta 0), so a
+    // reused buffer holding NaN made the product NaN (TOFIX242 2.2, ORA-14);
+    // DeviceMatMul (arrayfire_matmul.h) forms those products on the
+    // matrix-matrix routine. Flags any use of matmul / matmulNT / matmulTN /
+    // matmulTT outside arrayfire_matmul.h, qualified or not: on af::array an
+    // unqualified matmul(a, b) reaches ArrayFire by argument-dependent lookup,
+    // and a use without a call (a function pointer) counts too. Comments and
+    // string literals are skipped. Every tree with C++ that links ArrayFire is scanned.
+    const fs::path repo_root = FindRepoRoot();
+    const std::regex use(R"((^|[^A-Za-z0-9_.>])matmul(NT|TN|TT)?\b)");
+    std::string list;
+    for (const char* root : {"cyxwiz-backend/src", "cyxwiz-backend/include", "cyxwiz-engine/src",
+                             "cyxwiz-server-node/src", "plugins"}) {
+        if (!fs::exists(repo_root / root)) continue;
+        for (const auto& entry : fs::recursive_directory_iterator(repo_root / root)) {
+            if (!entry.is_regular_file() || !IsSourceFile(entry.path())) continue;
+            const std::string relative = fs::relative(entry.path(), repo_root).generic_string();
+            if (relative == "cyxwiz-backend/src/algorithms/arrayfire_matmul.h" ||
+                relative.find("/build") != std::string::npos ||
+                relative.find("/third_party/") != std::string::npos)
+                continue;
+            std::ifstream in(entry.path(), std::ios::binary);
+            std::string line;
+            bool in_block_comment = false;
+            std::string raw_end;  // inside a raw string: its closing )delim"
+            for (int number = 1; std::getline(in, line); ++number) {
+                // The code part of the line: comments and the text of string
+                // and character literals removed (a node's search keywords,
+                // Python source in a raw string).
+                std::string code;
+                for (size_t i = 0; i < line.size(); ++i) {
+                    if (!raw_end.empty()) {
+                        if (line.compare(i, raw_end.size(), raw_end) == 0) {
+                            i += raw_end.size() - 1;
+                            raw_end.clear();
+                        }
+                        continue;
+                    }
+                    if (in_block_comment) {
+                        if (line.compare(i, 2, "*/") == 0) {
+                            in_block_comment = false;
+                            ++i;
+                        }
+                        continue;
+                    }
+                    if (line.compare(i, 2, "/*") == 0) {
+                        in_block_comment = true;
+                        ++i;
+                        continue;
+                    }
+                    if (line.compare(i, 2, "//") == 0) break;
+                    if (line.compare(i, 2, "R\"") == 0) {
+                        const size_t open = line.find('(', i + 2);
+                        if (open != std::string::npos) {
+                            raw_end = ")" + line.substr(i + 2, open - i - 2) + "\"";
+                            i = open;
+                            continue;
+                        }
+                    }
+                    if (line[i] == '"' || line[i] == '\'') {
+                        const char quote = line[i];
+                        for (++i; i < line.size() && line[i] != quote; ++i)
+                            if (line[i] == '\\') ++i;
+                        continue;
+                    }
+                    code += line[i];
+                }
+                if (std::regex_search(code, use)) list += "\n  " + relative + ":" + std::to_string(number);
+            }
+        }
+    }
+    INFO("matmul used directly (use cyxwiz::DeviceMatMul):" + list);
+    REQUIRE(list.empty());
 }
 
 TEST_CASE("Argsorts go through SortWithIndex, not ArrayFire's sort-with-index",

@@ -6,14 +6,26 @@
 // Tokenizer's Tensor output feeding Data Split) shipped and no example with a
 // tokenizer compiled.
 
+#include "oracle/training_oracle_test.h"
+
+#include "../src/core/audio_clip_mode.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/code_export.h"
+#include "../src/core/data_registry.h"
+#include "../src/core/error_codes.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/media_training_recipe.h"
+#include "../src/core/training_executor.h"
 #include "../src/gui/node_type_import_registry.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -57,11 +69,20 @@ std::string Substitute(std::string value, const std::map<std::string, std::strin
     return value;
 }
 
-bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links) {
+// `report`: a graph that does not load is a failure (false: it is skipped).
+bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::vector<gui::NodeLink>& links,
+                  bool report = true) {
+    const auto Check = [report](bool condition, const std::string& message) {
+        if (report) ::Check(condition, message);
+    };
     std::ifstream in(path);
     if (!in) return false;
     const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const json document = json::parse(text);
+    const json document = json::parse(text, nullptr, /*allow_exceptions=*/false);
+    if (document.is_discarded()) {
+        Check(false, path.filename().string() + ": not JSON");
+        return false;
+    }
     if (!document.contains("template")) {
         // A saved graph: read by the editor's own document loader.
         cyxwiz::GraphDocument graph;
@@ -102,9 +123,152 @@ bool LoadTemplate(const fs::path& path, std::vector<gui::MLNode>& nodes, std::ve
     return true;
 }
 
+// Every committed graph and pattern with a loss, against the loss / last-op
+// table (TOFIX242 2.7a, loss_prediction_form.h): none is refused or warned;
+// mnist_classifier's Softmax before Cross Entropy is left out with one Info.
+void CheckLossAgainstLastActivation(const fs::path& repo) {
+    const std::string form_code = cyxwiz::errors::Compiler::LossPredictionForm;
+    size_t with_loss = 0;
+    for (const fs::path& folder : {repo / "examples", repo / "cyxwiz-engine" / "resources",
+                                  repo / "cyxwiz-engine" / "tests" / "computation_truth" / "fixtures"}) {
+        if (!fs::exists(folder)) continue;
+        for (const auto& entry : fs::recursive_directory_iterator(folder)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".cyxgraph") continue;
+            std::vector<gui::MLNode> nodes;
+            std::vector<gui::NodeLink> links;
+            const std::string name = fs::relative(entry.path(), repo).generic_string();
+            try {
+                if (!LoadTemplate(entry.path(), nodes, links, /*report=*/false)) continue;
+            } catch (const std::exception&) {
+                continue;
+            }
+            const bool has_loss = std::any_of(nodes.begin(), nodes.end(), [](const gui::MLNode& node) {
+                return !node.outputs.empty() && node.outputs.front().type == gui::PinType::Loss;
+            });
+            if (!has_loss) continue;
+            ++with_loss;
+            cyxwiz::TrainingConfiguration config;
+            try {
+                config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/true);
+            } catch (const std::exception& e) {
+                Check(false, name + ": compile threw: " + e.what());
+                continue;
+            }
+            size_t infos = 0;
+            for (const auto& issue : config.issues) {
+                if (issue.error_code != form_code) continue;
+                if (issue.level == cyxwiz::IssueLevel::Info) {
+                    ++infos;
+                    continue;
+                }
+                Check(false, name + ": [" + issue.node_name + "] " + issue.message);
+            }
+            const bool mnist_classifier = entry.path().filename() == "mnist_classifier.cyxgraph";
+            if (mnist_classifier) {
+                // Its export trains the Engine's model (TOFIX242 2.7b): no
+                // softmax before nn.CrossEntropyLoss.
+                const std::string code =
+                    cyxwiz::ExportGraphCode(nodes, links, cyxwiz::CodeFramework::PyTorch).code;
+                // The model's forward is the last one (helper modules, such as
+                // the attention one with its own softmax, come first).
+                const size_t forward = code.rfind("def forward");
+                const size_t softmax = forward == std::string::npos ? forward : code.find("softmax", forward);
+                Check(code.find("nn.CrossEntropyLoss(") != std::string::npos && forward != std::string::npos &&
+                          softmax == std::string::npos,
+                      name + ": the PyTorch export's forward leaves the Softmax out, as the Engine does");
+            }
+            Check(infos == (mnist_classifier ? 1u : 0u),
+                  name + ": " + std::to_string(infos) + " left-out activation note(s)");
+        }
+    }
+    Check(with_loss >= 60, "the committed graphs with a loss were found (" + std::to_string(with_loss) + ")");
+    std::cout << with_loss << " committed graphs with a loss checked against their last activation\n";
+}
+
+// The audio examples that name the spoken digits sample in the repo, as
+// saved: the starter (one-second Head clips, a Dense network on the mel
+// spectrogram), Dense on MFCC statistics (TOFIX251 251.10a), the Conv1D ones
+// (251.10b) and the raw waveform (251.10d), each with its own clip length
+// (Whole clip: the shapes are the longest clip's). They compile against the
+// loaded recordings and train one epoch on the test device to a finite loss.
+void TrainAudioExamples(const fs::path& repo) {
+    auto hooks = cyxwiz::GetGraphCompilerDatasetHooks();
+    hooks.is_dataset_registered = [](const std::string& name) {
+        return cyxwiz::DataRegistry::Instance().IsAudioDataset(name);
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+    const fs::path work = fs::temp_directory_path() /
+                          ("cyxwiz_example_audio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    for (const char* example : {"speech_command_classifier.cyxgraph", "audio/test_07_mfcc_statistics_pooling.cyxgraph",
+                                "audio/test_08_mel_conv1d_cnn.cyxgraph",
+                                "audio/test_09_mfcc_tdnn.cyxgraph", "audio/test_10_mfcc_deltas.cyxgraph",
+                                "audio/test_11_raw_waveform_m5.cyxgraph"}) {
+        std::vector<gui::MLNode> nodes;
+        std::vector<gui::NodeLink> links;
+        if (!LoadTemplate(repo / "examples" / "cyxgraph" / example, nodes, links)) {
+            Check(false, std::string(example) + ": not loaded");
+            continue;
+        }
+        cyxwiz::DataRegistry::AudioDatasetEntry entry;
+        for (auto& node : nodes) {
+            if (node.type != gui::NodeType::DataInput) continue;
+            entry.folder_path = repo / node.parameters.at("folder_path");
+            entry.target_sr = std::stoi(node.parameters.at("sample_rate"));
+            // The node's clip length, as the Data Input dialog loads it
+            // (Head and 5 s when the graph does not say).
+            const auto mode = node.parameters.find("audio_clip_mode");
+            Check(cyxwiz::ReadAudioClipMode(mode == node.parameters.end() ? "head" : mode->second, entry.clip_mode),
+                  std::string(example) + ": its clip length is one the Engine reads");
+            const auto seconds = node.parameters.find("max_duration");
+            entry.max_duration = seconds == node.parameters.end() ? 5.0f : std::stof(seconds->second);
+            node.parameters["dataset_name"] = "example_spoken_digits";
+            node.parameters["data_loaded"] = "true";
+            node.parameters["configured"] = "true";
+        }
+        cyxwiz::LoadAudioManifest(entry);
+        Check(entry.num_samples == 400 && entry.num_classes == 10,
+              std::string(example) + ": the sample's 400 clips of 10 digits load (" +
+                  std::to_string(entry.num_samples) + ", " + std::to_string(entry.num_classes) + ")");
+        cyxwiz::DataRegistry::Instance().RegisterAudioDataset("example_spoken_digits", entry);
+        auto config = cyxwiz::GraphCompiler{}.Compile(nodes, links, /*allow_unloaded_data=*/false);
+        for (const auto& issue : config.issues)
+            Check(issue.level == cyxwiz::IssueLevel::Info,
+                  std::string(example) + " on the sample: [" + issue.node_name + "] " + issue.message);
+        if (config.is_valid) {
+            config.epochs = 1;
+            config.model_seed = 7;
+            config.dataloader_seed = 7;
+            config.checkpoint_dir = (work / "checkpoints").string();
+            config.early_stopping_patience = 0;
+            std::string error;
+            auto executor = cyxwiz::AudioTrainingRecipe(entry).make(config, config.batch_size, error);
+            Check(executor != nullptr, std::string(example) + ": no training run (" + error + ")");
+            if (executor) {
+                executor->Train(config.epochs, config.batch_size);
+                const auto metrics = executor->GetMetrics();
+                bool finite = !metrics.loss_history.empty();
+                for (const float loss : metrics.loss_history) finite = finite && std::isfinite(loss);
+                Check(metrics.terminal_status == "completed" && finite,
+                      std::string(example) + ": one epoch on the sample ends with a finite loss (" +
+                          metrics.terminal_reason + ")");
+                if (finite)
+                    std::printf("%s: %zu layers, input [%zu, %zu], one epoch, loss %.4f\n", example,
+                                config.layers.size(), config.input_shape.at(0), config.input_shape.at(1),
+                                static_cast<double>(metrics.loss_history.back()));
+            }
+        }
+        cyxwiz::DataRegistry::Instance().UnregisterAudioDataset("example_spoken_digits");
+    }
+    std::error_code ignored;
+    fs::remove_all(work, ignored);
+    const std::string device = cyxwiz::test::TrainingDeviceProblem();
+    Check(device.empty(), "the example runs on the test device: " + device);
+}
+
 }  // namespace
 
 int main() {
+    if (!cyxwiz::test::BeginTrainingOracleTest("test_example_graphs_compile")) return 1;
     // What the Engine's data loaders tell the compiler about a Data Input's
     // category (gui/loaders/data_loader.cpp installs these in the Engine).
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -151,6 +315,24 @@ int main() {
         root / "cats_dogs_gabor_bank.cyxgraph",
         root / "cats_dogs_se_hardswish.cyxgraph",
         root / "cats_dogs_resnet18_finetune.cyxgraph",
+        // The audio feature nodes, and test_05 with the Audio Augmentation.
+        root / "audio" / "test_02_mel_spectrogram.cyxgraph",
+        root / "audio" / "test_03_mfcc.cyxgraph",
+        root / "audio" / "test_04_spectrogram.cyxgraph",
+        root / "audio" / "test_05_audio_augmentation.cyxgraph",
+        root / "audio" / "test_06_high_resolution_mel.cyxgraph",
+        // Whole clips -> MFCC -> Normalize -> Global Avg Pool (mean + std)
+        // -> Dense (TOFIX251 251.10a).
+        root / "audio" / "test_07_mfcc_statistics_pooling.cyxgraph",
+        // Whole clips -> a Conv1D section: a CNN on mel with a dilated
+        // depthwise-separable block and Max Pool 1D, and a TDNN on MFCC
+        // (TOFIX251 251.10b). They also train below.
+        root / "audio" / "test_08_mel_conv1d_cnn.cyxgraph",
+        root / "audio" / "test_09_mfcc_tdnn.cyxgraph",
+        // The raw waveform: an M5-style CNN with Batch Norm in its Conv1D
+        // section, no feature node (TOFIX251 251.10d). It also trains below.
+        root / "audio" / "test_11_raw_waveform_m5.cyxgraph",
+        root / "drone_sound_detector.cyxgraph",
         // The five starters the empty canvas and the start page offer
         // (gui/starter_graphs.cpp); each trains on a sample in examples/datasets.
         root / "cats_dogs_classifier.cyxgraph",
@@ -192,6 +374,9 @@ int main() {
     const fs::path repo = FindRepoRoot();
     for (const char* starter : {"cats_dogs_classifier.cyxgraph", "mnist_mlp.cyxgraph",
                                 "review_sentiment_classifier.cyxgraph", "speech_command_classifier.cyxgraph",
+                                "audio/test_07_mfcc_statistics_pooling.cyxgraph",
+                                "audio/test_08_mel_conv1d_cnn.cyxgraph", "audio/test_09_mfcc_tdnn.cyxgraph",
+                                "audio/test_10_mfcc_deltas.cyxgraph", "audio/test_11_raw_waveform_m5.cyxgraph",
                                 "timeseries/airline_passengers_dense.cyxgraph"}) {
         std::ifstream in(root / starter);
         const json document = json::parse(in);
@@ -204,6 +389,8 @@ int main() {
         Check(!sample.empty() && fs::path(sample).is_relative(), std::string(starter) + ": names no repo-relative sample");
         Check(!sample.empty() && fs::exists(repo / sample), std::string(starter) + ": sample missing: " + sample);
     }
+    CheckLossAgainstLastActivation(repo);
+    TrainAudioExamples(repo);
     if (failures > 0) return 1;
     std::cout << "example graphs compile\n";
     return 0;

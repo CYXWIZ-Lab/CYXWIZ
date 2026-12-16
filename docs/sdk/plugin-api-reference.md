@@ -21,7 +21,7 @@ today. For a walk-through read the [quickstart](get-started/first-cpp-plugin.md)
 [developer guide](guides/trainable-nodes.md); for the rules a trainable
 module must keep, the [node contract](../reference/graph-spec/node-contract.md).
 
-> Checked against plugin API 1.4.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
 > The CyxWiz SDK is version 0.2.
 
 ## 1. Headers
@@ -44,7 +44,8 @@ SDK installs, with the types it declares, is listed in
 | `plugin/interfaces/i_command_provider.h` | `ICommandProvider`, `PluginCommandInfo`, `PluginCommandState` (menu commands, API 1.4) |
 | `plugin/interfaces/i_preferences_provider.h` | `IPreferencesProvider`, `PluginPreferencesSection` (settings in Preferences, API 1.4) |
 | `plugin/interfaces/i_simulation_provider.h` | `ISimulationProvider`, `PluginSimulationNodeInfo`, `PluginSimulationGraphNode`, `PluginSimulationBeginResult` (graph simulation runs, API 1.4) |
-| `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_environment_provider.h` | `IEnvironmentProvider`, `IEnvironmentBatch`, `PluginEnvironmentInfo`, `PluginEnvironmentQuantity`, `PluginEnvironmentSetting`, `PluginSettingKind`, `PluginSettingOption`, `PluginEnvironmentStat`, `PluginEnvironmentStepBuffers`, `PluginEnvironmentCreateResult` (environments for reinforcement learning, API 1.4) |
+| `plugin/interfaces/i_task_provider.h` | `ITaskProvider`, `PluginTaskDescription`, `PluginTaskTermKind`, `PluginTaskParameter`, `PluginTaskParameterKind`, `PluginTaskGroup`, `PluginTaskModel`, `PluginTaskCheck`, `PluginTaskTermSummary`, `PluginTaskParts` (tasks built in the graph, API 1.7) |
 | `plugin/interfaces/i_training_hook.h` | `ITrainingHook`, `TrainingContext` |
 | `plugin/interfaces/arrow_c_stream.h` | `ArrowSchema`, `ArrowArray`, `ArrowArrayStream` (the Arrow C data and C stream interfaces) |
 | `plugin/interfaces/i_data_provider.h` | `IDataProvider`, `PluginDataLoaderInfo` |
@@ -83,7 +84,7 @@ visibility) is available for other exports. The function types are
 `CreatePluginFunc`, `DestroyPluginFunc` and `BuildFingerprintFunc`.
 
 The load order is: read `plugin.json`, check `api_version`, find the library,
-check `signature` when there is one, load the library, check the
+load the library, check the
 fingerprint, `CreatePlugin`, then (when the plugin is initialised)
 `SetImGuiContext`, `OnLoad`, `OnInitialize`, and the `QueryInterface`
 calls of section 6.
@@ -100,21 +101,23 @@ this way.
 ## 3. `plugin.json`
 
 The manifest sits in the plugin folder; the Engine reads it before it loads
-the library. Unknown fields, capabilities and permissions are ignored.
+the library. Unknown fields, capabilities and permissions are ignored. A plugin
+you build is not signed: it loads with *Developer plugin, not signed* on its
+Plugin Manager card and in the log. A `signature` field left in an older
+`plugin.json` is ignored like any other unknown field.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | string | Required. `a-z`, `0-9`, `.`, `-`, `_`; a plugin whose id has other characters loads, but all its nodes are refused. Part of every node's saved type id (`<id>:<TypeName>`), so do not change it once graphs use it. A plugin whose id is already loaded is not loaded again: **Refresh** skips it, **Install...** says it is already loaded |
 | `name` | string | Shown in the Plugin Manager (default: `id`) |
 | `version` | `"major.minor.patch"` | Your plugin's version (default `0.0.0`). Permission answers are stored per version |
-| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.4 today) |
+| `api_version` | `"major.minor.patch"` | The plugin API you built against (default `1.0.0`). Loads when the major equals the Engine's and the minor is not higher (1.7 today). The library itself must be built against plugin API 1.7 or newer: its build fingerprint is checked too ([build fingerprint](guides/trainable-nodes.md#10-build-fingerprint)) |
 | `description`, `author`, `license`, `homepage`, `repository` | string | Stored; the Plugin Manager card shows `description` and `author` |
 | `capabilities` | array of strings | What the plugin says it provides (table below). Informational: the Engine finds interfaces through `QueryInterface` whatever this says |
 | `permissions` | array of strings | What it may do (table below) |
 | `dependencies` | array of `{"id", "version"}` | Plugins that must run before yours. `version`: empty or `*` (any), `1.2.0` (exactly), `>=`, `>`, `<=`, `<`, `^1.2.0` (at least, same major; same minor below 1.0), `~1.2.0` (at least, same major.minor); several separated by spaces must all hold (`>=1.0 <2.0`). Your plugin does not start when a dependency is not installed, has another version or failed; the reason shows in the Install dialog, Plugin Manager and the log ("needs com.acme.base >=2.0.0; version 1.4.0 is installed"). When a dependency has not started yet (it waits for its permissions), yours waits and starts right after it |
 | `platforms` | `{"windows": {"library": ...}, "linux": ..., "macos": ...}` | The library path for each platform, relative to the folder |
 | `library` | string | Used when `platforms` has no entry for this platform. Without either, the first `.dll` (`.so`, `.dylib`) directly in the folder is used |
-| `signature` | hex string | Leave it out. A value is checked as an Ed25519 signature, by CyxWiz's own key, of the library's SHA-512 hash; a value that does not verify refuses the load (*Invalid signature: ...*). Without it the plugin loads, with *unsigned* in the log and *Developer plugin, not signed* on its Plugin Manager card. An installed add-on is not checked by this field: its signed pack file list is |
 
 | Capability | Meaning |
 |---|---|
@@ -128,7 +131,7 @@ the library. Unknown fields, capabilities and permissions are ignored.
 
 | Permission | Granted | Checked by |
 |---|---|---|
-| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `ITrainingHook`, `RegisterTrainingHook` |
+| `Training` | Without asking | `ITensorNodeProvider` (trainable nodes), `IEnvironmentProvider`, `ITaskProvider`, `ITrainingHook`, `RegisterTrainingHook` |
 | `UIModify` | Without asking | `INodeProvider`, `IPanelProvider`, `ICommandProvider`, `IPreferencesProvider`, `ISimulationProvider`, `RegisterNodeProvider`, `RegisterPanelProvider` |
 | `DataRegistry` | Without asking | `IDataProvider`, `IAnalyticsProvider`, `RegisterDataProvider`, `RegisterAnalyticsProvider` |
 | `GPU` | Without asking | Nothing |
@@ -208,6 +211,7 @@ return, inside the crash guard. Unloading removes all of it.
 | `"IPreferencesProvider"` | `IPreferencesProvider` | Draws your settings at the end of the Preferences tab they name (plugin API 1.4, section 9) |
 | `"ISimulationProvider"` | `ISimulationProvider` | Names your nodes that run in a graph simulation and starts and ends each run (plugin API 1.4, section 9) |
 | `"IEnvironmentProvider"` | `IEnvironmentProvider` | Lists your environments; creates copies of one for reinforcement learning, resets and steps them (plugin API 1.4, section 9) |
+| `"ITaskProvider"` | `ITaskProvider` | Lists the kinds of term your tasks are made of; checks a task the user builds from task nodes, and reads and writes your task files (plugin API 1.7, section 9) |
 | `"ITrainingHook"` | `ITrainingHook` | Calls it at training start and end, each epoch's and each training batch's start and end, and asks `ShouldStopEarly` (section 8) |
 | `"IDataProvider"` | `IDataProvider` | Registers the dataset formats (plugin API 1.3 or newer): Data Input lists and opens them |
 | `"IAnalyticsProvider"` | `IAnalyticsProvider` | Registers the analytics (plugin API 1.3 or newer); Data Studio's Explore > Plugins tab runs them |
@@ -325,7 +329,7 @@ All members have empty defaults; override what you need. The
 | `OnTrainingStart`, `OnTrainingEnd` | Yes |
 | `OnEpochStart`, `OnEpochEnd` | Yes |
 | `bool ShouldStopEarly(const TrainingContext&)` | Yes, after each epoch; `true` stops training |
-| `OnBatchStart`, `OnBatchEnd` | Yes, around every training batch (not validation): `current_batch` counts 1 to `total_batches` in each epoch; `OnBatchEnd` has the batch's `train_loss` and the running `train_accuracy`. They run on the training thread for every batch, so keep them fast |
+| `OnBatchStart`, `OnBatchEnd` | Yes, around every training batch (not validation): `current_batch` counts 1 to `total_batches` in each epoch; `OnBatchEnd` has the batch's `train_loss` and the running `train_accuracy` (as of the last report batch; a token-tagging run's after every batch). They run on the training thread for every batch, so keep them fast. While a plugin with a training hook is loaded, each batch's loss is read from the device for `OnBatchEnd`, which makes each batch wait for the device |
 
 ## 9. Other interfaces
 
@@ -539,7 +543,7 @@ The MuJoCo plugin offers its tasks this way. Needs `Training`.
 
 | Member | Contract |
 |---|---|
-| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none) and `settings` (below). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
+| `std::vector<PluginEnvironmentInfo> GetEnvironments()` | Asked once when the plugin starts. Each: `id` (unique in your plugin), `name`, `description`, `category`, `observation_size`, the action space (continuous: `action_size` with `action_low` / `action_high` per value; discrete: `discrete_actions`, `action_size` 1 and `action_count` choices), `max_episode_steps` (0 = no limit), `step_seconds` (simulated time of one step), `view_panel_id` (your panel that shows a copy, see `ShowCopy`; empty: none), `settings` (below) and, optional since API 1.7, `reward_terms` and `endings` (see "Reward terms and endings" below) and `task_setting` (an environment whose task is built in the graph, see `ITaskProvider`). An environment that observes nothing, takes no action, has bounds that do not match its action size, or one discrete choice, is not added (the log says why) |
 | `bool DescribeEnvironment(const std::string& id, const std::map<std::string, std::string>& settings, PluginEnvironmentInfo& info, std::string& error)` | Optional (default: the environment as `GetEnvironments` lists it). The environment as these settings make it, when what it observes follows them (the MuJoCo plugin's Look ahead adds 10 values). The Engine asks while it draws the Environment node and before it creates copies, so answer from what you already know (no file loading). False with `error` for settings you cannot use |
 | `PluginEnvironmentCreateResult CreateEnvironments(const std::string& id, const std::map<std::string, std::string>& settings, int count)` | `count` copies of environment `id`. Settings you are not given keep their defaults; a value you cannot use is an error (`{nullptr, "why and what to do"}`), never a silent default. The batch must report the count and sizes `DescribeEnvironment` gives for these settings, or the Engine releases it and refuses it |
 
@@ -559,11 +563,12 @@ The `IEnvironmentBatch` you return:
 |---|---|
 | `int Count()`, `int ObservationSize()`, `int ActionSize()` | What the batch holds |
 | `bool Reset(uint64_t seed, float* observations)` | Starts every copy and writes `[count x observation_size]`. Copy `i`'s randomness comes from `(seed, i)` alone, so one seed gives the same runs on any number of threads |
-| `bool Step(const float* actions, const PluginEnvironmentStepBuffers& out)` | `actions` is `[count x action_size]` (discrete: the choice's index as a float). Advance every copy one step and write `observations`, `rewards`, `terminated` (a terminal state) and `truncated` (the step limit). A copy whose episode ends starts its next episode in the same call: its row of `final_observations` gets the observation it ended on, and its row of `observations` the first one of the next episode. Rows of copies that did not end are left alone in `final_observations`. Return false with `LastError()` when a step fails |
+| `bool Step(const float* actions, const PluginEnvironmentStepBuffers& out)` | `actions` is `[count x action_size]` (discrete: the choice's index as a float). Advance every copy one step and write `observations`, `rewards`, `terminated` (a terminal state) and `truncated` (the step limit). A copy whose episode ends starts its next episode in the same call: its row of `final_observations` gets the observation it ended on, and its row of `observations` the first one of the next episode. Rows of copies that did not end are left alone in `final_observations`. When `out.reward_terms` or `out.ended_by` is not null, fill it too (see "Reward terms and endings" below). Return false with `LastError()` when a step fails |
 | `std::string LastError()` | Why the last `Reset` or `Step` failed |
 | `std::vector<PluginEnvironmentStat> Stats()` | Optional (default: none). Numbers about the copies so far, `{label, value, note}` ("Difficulty", "0.35", "curriculum, rising"); the RL Training Dashboard shows them as cards beside the return, read once per update between steps |
 | `void LabelShownCopy(const PluginShownCopyLabel& label)` | Optional (default: ignored; API 1.4). How your view names the copy `ShowCopy` shows, each part optional: `subtitle` (the line under the task's name, "Preview of update 1,580"), `status` ("Training preview") and `rows` put first in your live numbers (`{"Networks of", "update 1,580"}`). `watch_only`: the copy is a training's own, so your view must not change it (drop the user's pushes, throws and ground changes for it). `ShowCopy` starts it empty (your view's own words). The Engine labels its training preview and a training copy shown while it trains |
 | `bool ShowCopyAsGhost(int copy, const std::string& name)` | Optional (default: false, no ghost; API 1.4). Shows copy `copy` see-through in your view beside the copy another batch shows (`ShowCopy`), as later Resets and Steps move it, until `ShowCopyAsGhost(-1, "")` or `Release`: a second policy to compare. `name` names it (the policy). The Engine calls it when Policy Playback plays a second saved policy beside the first (**Show as a ghost**): that batch has the same environment and seed, and the played copy is labelled with a `Policy` row. Draw it only when it plays the same model and scene as the shown copy; return false when your view draws no ghost (the Engine then shows its numbers only) |
+| `int RewardTermCount() const`, `int EndingCount() const` | Optional (default: 0; API 1.7). How many reward terms `Step` writes per copy and how many endings `ended_by` counts, for an environment that names them ([Reward terms and endings](#reward-terms-and-endings-api-17)). The Engine refuses a batch whose numbers are not the description's |
 | `bool ShowCopy(int copy)` | Optional (default: false, no picture). Name the panel that shows it in `PluginEnvironmentInfo::view_panel_id`; the Engine opens that panel when it plays a policy. Show copy `copy` in your own view as later `Reset`s and `Step`s move it, until `ShowCopy(-1)` or `Release`; the Engine calls it to play a trained policy. Return false for a copy out of range. The batch must still not use your plugin object: share a small state object with your view instead (the MuJoCo plugin publishes the copy's `mj_getState` into a slot its viewport reads) |
 | `void Release()` | Free the batch in your own module (`delete this`) |
 
@@ -595,6 +600,249 @@ PluginEnvironmentCreateResult CreateEnvironments(const std::string& id,
     return {new PendulumBatch(count), {}};  // PendulumBatch : IEnvironmentBatch
 }
 ```
+
+#### Reward terms and endings (API 1.7)
+
+An environment whose reward is a sum of parts can name them, and the RL
+Training Dashboard then shows where the return comes from and how episodes
+ended. Both are optional: an environment that names nothing reports its reward
+as one number, as before.
+
+| Field | What you write |
+| --- | --- |
+| `PluginEnvironmentInfo::reward_terms` | One `PluginEnvironmentRewardTerm` per part of the reward: `name` ("forward") and, optional, a `note` shown beside it ("travel_speed x 2"; UTF-8). Fill it in `GetEnvironments` and `DescribeEnvironment`; the order is the order of the step buffer |
+| `PluginEnvironmentInfo::endings` | The names of the reasons an episode can end before its step limit ("tipped_over"), in the order `ended_by` counts them |
+| `PluginEnvironmentStepBuffers::reward_terms` | `[count x reward_terms.size()]` floats, or null when the Engine does not ask. For each copy, each term's part of this step's reward, weight included: the parts of a copy add up to its `rewards` entry. Written for every copy on every step |
+| `PluginEnvironmentStepBuffers::ended_by` | `[count]` `int32_t`, or null. For a copy that terminated in this step, the index in `endings` of the reason; -1 for a copy that goes on, was cut at its step limit, or ended for a reason you do not name |
+
+Your batch also says how many of each it writes, so that a step never writes
+past the Engine's buffers:
+
+| `IEnvironmentBatch` function | What you return |
+| --- | --- |
+| `RewardTermCount()` | The number of reward terms `Step` writes per copy: `reward_terms.size()` of the environment as it is with the batch's settings. Default 0 |
+| `EndingCount()` | The number of endings `ended_by` counts: `endings.size()`. Default 0 |
+
+The Engine compares both with the description (`DescribeEnvironment` with the
+same settings) when it creates the batch, and refuses a batch that differs
+(*... copies that write 1 reward terms and 1 endings, but it describes 2 and
+1*). A reward term or an ending with an empty name is refused when the plugin
+registers. `cyxwiz-plugin-check` steps each environment with both buffers and
+fails when a copy's terms do not add up to its reward, or when `ended_by` is
+out of range or names an ending for a copy that did not terminate.
+
+The Engine sums each term per copy over an episode, as it sums the reward, and
+keeps the last 100 episodes: the dashboard's parts add up to its mean return.
+A copy that terminated with `ended_by` -1 is counted under *another reason*.
+
+<!-- not compiled: a sketch; a whole environment that names its terms is NamedTermsEnvironment in cyxwiz-engine/tests/test_ppo_trainer.cpp -->
+```cpp
+info.reward_terms = {{"forward", "speed x 2"}, {"effort", ""}};
+info.endings = {"fell"};
+
+// in Step, for copy i:
+out.rewards[i] = forward + effort;
+if (out.reward_terms) {
+    out.reward_terms[2 * i] = forward;
+    out.reward_terms[2 * i + 1] = effort;
+}
+if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
+
+// in the batch:
+int RewardTermCount() const override { return 2; }
+int EndingCount() const override { return 1; }
+```
+
+#### Named quantities (API 1.7)
+
+An environment can list what it can measure, by name: a joint's position, a
+body's place, a room's temperature. The Engine can then select some of them
+once and read them for every copy after each reset and step. It is optional:
+an environment that lists nothing is used as before.
+
+The Engine reads the quantities a task's Python terms measure
+([Write a reward term in Python](guides/reward-terms.md)); a task without such
+terms reads none. `cyxwiz-plugin-check` reads them all.
+
+| Field or function | What you write |
+| --- | --- |
+| `PluginEnvironmentInfo::quantities` | One `PluginEnvironmentQuantity` per thing you can measure: `name` (stable, unique in the environment, such as `body/torso.position`), `label` and `description` for people, `group` (how a picker groups them, such as "Bodies"), `size` (numbers per copy, 1 or more) and `unit` (the unit the numbers are in, as SI text: `m`, `rad/s`; `1` for a number without one; empty when you do not know it). The Engine reads the list from `DescribeEnvironment`, which gives what `GetEnvironments` lists unless you override it |
+| `bool SelectQuantities(const std::vector<std::string>& names)` | Called once, before the first `Reset`. The quantities `ReadQuantities` gives, in this order, for as long as the batch lives. Resolve the names here, so that reading copies numbers only. Return false, with the reason in `LastError`, for a name you do not have. The Engine asks only for names the description lists, each once |
+| `int QuantityWidth() const` | The numbers per copy of the selection: the sizes of the selected quantities added up |
+| `bool ReadQuantities(float* values, float* final_values)` | Called after a `Reset` or a `Step` that returned true, by the thread that steps. `values` is `[count x QuantityWidth()]`: each copy's values now (for a copy whose episode ended in the last `Step`, its new episode's start). `final_values` has the same shape and may be null: for each copy whose episode ended in the last `Step`, write the values that episode ended on, and leave the other rows as they are (the rule of `final_observations`) |
+
+The Engine refuses an environment whose list has an empty name, a name twice
+or a size below 1 when the plugin registers. It refuses a selection with a
+name the description does not list or a name given twice, a second selection
+for the same batch, one made after the first `Reset`, one of more than
+1,048,576 numbers per copy, and a batch whose `QuantityWidth()` is not the sum
+the description's sizes give (the Engine's buffers have that size).
+
+`cyxwiz-plugin-check` selects every quantity of each environment that lists
+some, and steps two batches of the same seed side by side, 20 steps with the
+middle of each action's range. It fails when a value is not written or is not a
+number, when the two batches differ, when a copy whose episode ended does not
+get all its final values, or when a copy that goes on gets some. It prints how
+many episodes ended: with 0, the final values were not checked.
+
+<!-- not compiled: a sketch; a whole environment with quantities is CartPoleBatch in cyxwiz-engine/src/plugin/builtin/classic_control_environments.cpp -->
+```cpp
+info.quantities = {{"cart.position", "Cart position", "Cart", "Where the cart is on the track", 1, "m"},
+                   {"pole.angle", "Pole angle", "Pole", "How far the pole leans from upright", 1, "rad"}};
+
+// in the batch:
+bool SelectQuantities(const std::vector<std::string>& names) override;  // keep each name's index
+int QuantityWidth() const override { return static_cast<int>(selected_.size()); }
+bool ReadQuantities(float* values, float* final_values) override {
+    for (int i = 0; i < count_; ++i) {
+        for (size_t k = 0; k < selected_.size(); ++k) values[i * selected_.size() + k] = Now(i, selected_[k]);
+        if (final_values && ended_in_last_step_[i])
+            for (size_t k = 0; k < selected_.size(); ++k) final_values[i * selected_.size() + k] = EndedOn(i, selected_[k]);
+    }
+    return true;
+}
+```
+
+#### Starting single copies again (API 1.7)
+
+A task can have endings written in Python
+([Write an ending term in Python](guides/ending-terms.md)). The Engine asks
+them after your step, so you did not see those episodes end. When your batch
+can start one copy again, say so, and such a task works with your environment.
+
+| Field or function | What you write |
+| --- | --- |
+| `PluginEnvironmentInfo::restarts_copies` | `true` when your batch implements `RestartCopies`. Default `false`: the Engine then refuses a task with an ending in Python |
+| `bool RestartCopies(const uint8_t* which, float* observations)` | Ends the episode of each copy whose `which` entry is not 0 and starts its next one, as `Step` does for a copy that reached a terminal state. `which` is `[count]`, `observations` is `[count x observation_size]`: write the marked copies' first observations and leave the other rows. `ReadQuantities` then gives those copies' new start, and in `final_values` the values they ended on. Called at most once after a `Step`, only for copies whose episode went on in it. Return false, with the reason in `LastError`, when you cannot |
+
+Draw the new episode's random numbers from the copy's own generator, as in
+`Step`, so that one seed still gives one run. Your rewards of that step are
+those of a copy that goes on: you wrote them before the ending was asked. A copy
+you cut at the step limit in the same step is not in `which`, since it started
+again already. `cyxwiz-plugin-check` restarts one copy of each environment that
+says it can, in two batches of the same seed; an environment that takes its task
+from the graph is not stepped there.
+
+### `ITaskProvider` (tasks built in the graph, API 1.7)
+
+A task is what an environment asks of a robot: what the policy observes, what
+it is rewarded for, when an episode ends, how an episode starts and what an
+action does. A plugin that builds its tasks from such terms tells the Engine
+which kinds of term it has. The user then puts a task together on the canvas:
+one node per group (**Observations**, **Rewards**, **Ends**, **Start**,
+**Actions**) wired into the **Environment** node. The Engine hands the task to
+your environment as text.
+
+The header is `plugin/interfaces/i_task_provider.h`. The Engine finds the
+interface through `QueryInterface("ITaskProvider")` when the plugin starts
+(`Training` permission). You also list one environment whose
+`PluginEnvironmentInfo::task_setting` names the setting that takes the task:
+that environment runs what the graph describes.
+
+| Function | What you do |
+| --- | --- |
+| `PluginTaskDescription DescribeTasks()` | Asked once when the plugin starts. `kinds`: one `PluginTaskTermKind` per kind of term (`group`, `kind` as the document writes it, `label`, `description`, `parameters`). `fields`: numbers of the task itself, not of one term (the document's `"fields"`). `file_extension` and `file_label`: your own task files, when you have them (`".task.json"`, `"Task file"`). `models_panel_id`: your panel where the user adds models; empty for none. A kind without a name or a label, or listed twice in its group, is left out with a warning |
+| `std::vector<PluginTaskModel> GetTaskModels()` | The models a task can be about now: `reference` (what the document's `"model"` holds) and `label`. Asked each time the Engine lists them, so a model the user added in your panel appears |
+| `PluginTaskCheck CheckTask(const std::string& task)` | Checks a task document against its model and describes its terms (the table after this one). Called when the task changes, not every frame; keep the last model you loaded |
+| `bool WriteTaskFile(const std::string& task, const std::string& path, std::string& error)` | Writes the task as one of your task files. False with the reason |
+| `bool ReadTaskFile(const std::string& path, std::string& task, std::string& error)` | Reads one of your task files into a task document. False with the reason |
+
+A `PluginTaskParameter` says how a term's parameter is typed: `key` (as the
+document writes it), `label`, `description`, `kind`, and, by kind, `part_kind`,
+`options`, `count` and `unit`; `required` and `default_value` say what happens
+when the user leaves it empty.
+
+| `PluginTaskParameterKind` | The value in the document |
+| --- | --- |
+| `Number` | A number, or `{"setting": key, "times": factor}`: a task setting times a factor |
+| `Numbers` | A list of `count` numbers (`count` 0: any length) |
+| `Choice` | One of `options`, as its value |
+| `Flag` | `true` or `false` |
+| `Part` | The name of one part of the model, from `PluginTaskCheck::parts` of `part_kind` |
+| `Parts` | A list of such names |
+| `Text` | A word the user types |
+
+#### The task document
+
+Wherever a task travels (`CheckTask`, `WriteTaskFile`, `ReadTaskFile` and the
+environment's task setting) it is UTF-8 JSON of this shape. The Engine writes
+it and your plugin reads it:
+
+```json
+{
+  "format": 1,
+  "model": "<a reference GetTaskModels listed>",
+  "about": {"name": "Go1 walk", "description": "Walk forward."},
+  "fields": {"frame_skip": 10},
+  "settings": [{"key": "top_speed", "label": "Top speed", "value": 1.0, "unit": "m/s",
+                "description": "", "min": 0, "max": 5, "integer": false}],
+  "observations": [{"kind": "joint_positions", "name": "joints", "params": {}}],
+  "rewards": [{"kind": "travel_speed", "name": "forward",
+               "params": {"body": "trunk", "weight": {"setting": "top_speed", "times": 2}}}],
+  "ends": [], "start": [], "actions": []
+}
+```
+
+- A term's `"kind"` is a `PluginTaskTermKind::kind` of its group. Its `"name"`
+  is the user's, unique in its group.
+- A parameter the user left empty is not written. A list the user emptied is
+  not written either.
+- A field is a number or a task setting times a factor.
+- Of a setting, only `"key"` and `"value"` are always there. A setting without
+  `"min"` has no minimum, and one without `"max"` has no maximum.
+- `"about"` is your plugin's own: text under keys you choose, which
+  `ReadTaskFile` gives with a task. The Engine keeps it with the graph, hands
+  it back unchanged, and leaves the key out when there is none.
+- `"engine_terms"`, when it is there, counts the terms the Engine runs itself
+  from the user's Python bundles, by group:
+  `{"rewards": 2, "observations": 1, "ends": 1}`. They are not in the lists.
+  Accept a task without a reward of yours when it counts rewards, and without
+  an ending of yours always; the Engine adds its terms' numbers and ends their
+  copies after each step.
+- A task still being put together reaches `CheckTask` too: a group can be
+  empty, and the model can be missing. Say what the task lacks; do not throw.
+
+Text is UTF-8 everywhere in this interface: the document, a model's reference
+and label, a part's name, a message, and a task file's path. Make a path with
+`std::filesystem::path(std::u8string(...))`, not with the computer's code page.
+Bytes the Engine cannot write as UTF-8 reach you as the replacement character.
+
+#### What `CheckTask` returns
+
+| `PluginTaskCheck` field | What you write |
+| --- | --- |
+| `fits` | True when the task can run on its model |
+| `message` | One line. Fits: the facts (*The task fits its model: 3 observations, 2 rewards ...*). Does not fit: what is wrong, naming the term (*Reward 'forward': the model has no body 'trunk2'.*) |
+| `group`, `term`, `key` | The term at fault, so the Engine can show it: its group (`PluginTaskGroup`), its place in the group's list, and the parameter's `key` (`"name"` or `"kind"` for the term's name or kind; empty for the whole term). -1 and empty when the fault is not one term's |
+| `terms` | One list per group, one `PluginTaskTermSummary` per term in the document's order: `note` (the term in words), `value` (a short text at the row's end, such as a weight) and `detail` (one more line, such as what a step of a reward can give). Fill what you can when the task does not fit |
+| `group_notes` | One line per group for its node (*46 values*); empty for none |
+| `parts` | The names `Part` and `Parts` parameters offer, by `kind`, read from the task's model, each with an optional `note` on where the names come from (*From the model's bodies.*) |
+| `advice` | Optional, when the task does not fit: one more line on how to put it right |
+
+#### The environment that runs the task
+
+List one environment with `task_setting` set to a key of your choice. The
+Engine fills that setting with the task document from the task nodes wired into
+the **Environment** node, and never draws it as a field. The key need not be in
+`settings`, and no other setting may use it.
+
+As `GetEnvironments` lists that environment it has no task yet, so its
+observation and action sizes may be 0. `DescribeEnvironment` and
+`CreateEnvironments` receive the task in the settings and give the real sizes,
+reward terms and endings. A task that does not fit makes `DescribeEnvironment`
+fail with the reason, which the graph shows on the node.
+
+#### Threads
+
+The Engine calls every `ITaskProvider` function from its main thread, one call
+at a time. It can call them while a training run steps your environments on
+other threads: guard what the two share. An exception one of these functions
+throws is caught and shown to the user with its own words.
+
+`cyxwiz-plugin-check` checks a plugin's task terms without stepping the task
+environment: the plugin must list term kinds, a check of an empty task must say
+why it does not fit, and a plugin with an `ITaskProvider` must list an
+environment that takes a task.
 
 ### `IDataProvider`, `IAnalyticsProvider`
 
@@ -673,7 +921,7 @@ returned, then frees its library. Data already read stays readable.
 | `CyxWiz::Backend` | The backend's import library alone |
 | `cyxwiz_plugin_folder(<target> [FOLDER <dir>])` | Puts the library in `<dir>/bin` for every configuration and copies `plugin.json` from the current source folder to `<dir>` (default `<build>/<target>`). With MSVC every configuration uses the release C++ runtime (`MultiThreadedDLL`), so Debug builds load. Needs policy CMP0091, which `cmake_minimum_required(VERSION 3.15)` or later turns on |
 | `CyxWizSDK_VERSION` | The SDK version (0.2.0) |
-| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.4) |
+| `CyxWizSDK_PLUGIN_API_VERSION` | The plugin API version (1.7) |
 | `CyxWizSDK_TEMPLATE_DIR` | The template plugin's folder |
 
 <!-- excerpt: cmake/sdk/CyxWizPluginHelpers.cmake -->
@@ -730,7 +978,7 @@ which has no `cyxwiz-cli`). In a source build run
 For each folder it:
 
 1. reads `plugin.json` (*FAIL plugin.json: ...*);
-2. loads the library the way the Engine does, API version, signature and
+2. loads the library the way the Engine does, API version and
    fingerprint included (*FAIL the plugin did not load: &lt;reason&gt;*);
 3. grants `FileSystem`, `Network`, `SystemCommands` and `Python`, when
    `plugin.json` declares them, for this run only, saving nothing

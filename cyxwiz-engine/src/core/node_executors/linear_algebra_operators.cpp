@@ -9,9 +9,12 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -23,7 +26,10 @@ bool ReadInt(const std::map<std::string, std::string>& params, const char* key, 
     out = fallback;
     if (it == params.end() || it->second.empty()) return true;
     char* end = nullptr;
+    errno = 0;
     const long v = std::strtol(it->second.c_str(), &end, 10);
+    if (errno == ERANGE || v > (std::numeric_limits<int>::max)() || v < (std::numeric_limits<int>::min)())
+        return error = op_name + ": " + key + " is outside the supported integer range", false;
     if (!end || *end != '\0') return error = op_name + ": '" + key + "' is not a whole number: " + it->second, false;
     if (v < min) return error = op_name + ": " + key + " must be >= " + std::to_string(min) + " (got " + it->second + ")", false;
     out = static_cast<int>(v);
@@ -76,7 +82,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
         fit_rows = state.fit_rows;
     } else {
         // Fitted on the Train rows (all rows when the run marks none).
-        const NumberColumns train = TrainColumns(input, rows);
+        const auto subset = TrainSubset(input, rows);
+        const auto& train = subset ? *subset : rows;
         if (train.rows.size() < 2) return arrow::Status::Invalid(name + ": fewer than 2 Train rows have every feature");
         progress("Fitting", "Fitting on " + std::to_string(train.rows.size()) + " Train rows", 0.4f);
         ARROW_RETURN_NOT_OK(Fit(train, features, map));
@@ -87,6 +94,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     std::vector<double> mapped;
     std::string error;
     if (!ApplyLinearMap(map, rows, mapped, error)) return arrow::Status::ExecutionError(name + ": " + error);
+    // An absent output label or a colliding column can still fail here.
+    // Keep the previous fitted state until the output table is ready.
+    ARROW_ASSIGN_OR_RAISE(auto output, LinearMapTable(input, map, rows, mapped, keep_columns_, label_col_, name));
     if (options_.SavesState()) {
         if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, name, fit_rows, input->schema(), Settings()), error))
             return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
@@ -94,7 +104,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     spdlog::info("{}: {} rows x {} features -> {} columns ({} on {} Train rows)", name, rows.rows.size(), features.size(),
                  map.outputs.size(), options_.IsTransformOnly() ? "saved values fitted" : "fitted", fit_rows);
     progress("Complete", name + " complete", 1.0f);
-    return LinearMapTable(input, map, rows, mapped, keep_columns_, label_col_, name);
+    return output;
 }
 
 // ---- Truncated SVD
@@ -208,12 +218,6 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
     ARROW_RETURN_NOT_OK(CheckCancellation(name));
     const MatrixResult mapped = LinearAlgebra::SparseMultiply(all, map.w);
     if (!mapped.success) return arrow::Status::ExecutionError(name + ": " + mapped.error_message);
-    if (options_.SavesState()) {
-        std::string error;
-        FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
-        if (!SaveFittedPreprocessingState(options_.state_path, state, error))
-            return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
-    }
     // svd_* (Float32), the label as y, the split.
     const int64_t n = input.GetNumRows();
     std::vector<std::shared_ptr<arrow::Field>> fields;
@@ -239,9 +243,16 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
         fields.push_back(arrow::field(kSplitPartitionColumn, arrow::int8()));
         arrays.push_back(std::make_shared<arrow::ChunkedArray>(a));
     }
+    auto output = arrow::Table::Make(arrow::schema(fields), arrays, n);
+    if (options_.SavesState()) {
+        std::string error;
+        FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
+        if (!SaveFittedPreprocessingState(options_.state_path, state, error))
+            return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
+    }
     spdlog::info("{}: {} rows x {} sparse features -> {} components (fitted on {} Train rows)", name, n, features.size(),
                  map.outputs.size(), fit_rows);
-    return arrow::Table::Make(arrow::schema(fields), arrays, n);
+    return output;
 }
 
 // ---- Whitening
@@ -306,12 +317,13 @@ arrow::Status WhiteningOperator::Fit(const NumberColumns& train, const std::vect
         return arrow::Status::OK();
     }
     // ZCA: V diag(scale) V^T, on the device.
-    LinearMatrix scaled = vt;  // diag(scale) V^T
-    for (size_t c = 0; c < scaled.size(); ++c)
-        for (double& v : scaled[c]) v *= scale[c];
-    const MatrixResult w = LinearAlgebra::Multiply(LinearAlgebra::Transpose(vt).matrix, scaled);
+    const MatrixResult directions = LinearAlgebra::Transpose(vt);
+    if (!directions.success) return arrow::Status::ExecutionError("Whitening: " + directions.error_message);
+    for (size_t c = 0; c < vt.size(); ++c)
+        for (double& v : vt[c]) v *= scale[c];
+    MatrixResult w = LinearAlgebra::Multiply(directions.matrix, vt);
     if (!w.success) return arrow::Status::ExecutionError("Whitening: " + w.error_message);
-    map.w = w.matrix;
+    map.w = std::move(w.matrix);
     for (const auto& f : features) map.outputs.push_back(f + "_white");
     return arrow::Status::OK();
 }
@@ -401,14 +413,17 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearSolveOperator::Apply(const st
                                           (ar.rows.size() != static_cast<size_t>(ar.total) ? "A" : "b") +
                                           " has rows with a missing value: the rows cannot be lined up with one side left out. Fill or remove them first.");
         // A's split chooses the Train rows of both (row r of b goes with row r of A).
-        a = TrainColumns(input, ar);
-        b = TrainColumns(input, br);
+        auto train_a = TrainSubset(input, ar);
+        auto train_b = TrainSubset(input, br);
+        a = train_a ? std::move(*train_a) : std::move(ar);
+        b = train_b ? std::move(*train_b) : std::move(br);
     } else {
         std::vector<std::string> both = a_cols;
         both.insert(both.end(), b_cols.begin(), b_cols.end());
         NumberColumns rows;
         ARROW_RETURN_NOT_OK(ReadNumberColumns(input, both, GetName(), rows, GetCancellationQuery()));
-        const NumberColumns train = TrainColumns(input, rows);
+        const auto subset = TrainSubset(input, rows);
+        const auto& train = subset ? *subset : rows;
         // The first columns are A's, the rest b's (column-major: a split of the buffer).
         const size_t n = train.rows.size(), split = a_cols.size() * n;
         a.rows = b.rows = train.rows;
@@ -466,7 +481,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearProjectionOperator::Apply(con
     std::vector<std::string> checked;
     ARROW_RETURN_NOT_OK(ResolveNumberFeatures(matrix_, outputs, "", GetName(), checked));
     FeatureRows m;
-    ARROW_RETURN_NOT_OK(ReadFeatureRows(matrix_, outputs, GetName(), false, m));
+    ARROW_RETURN_NOT_OK(ReadFeatureRows(matrix_, outputs, GetName(), false, m, GetCancellationQuery()));
     if (m.rows.size() != static_cast<size_t>(m.total)) return arrow::Status::Invalid("LinearProjection: the matrix has a missing value");
     std::vector<std::string> features;
     if (!names.empty()) {
@@ -481,7 +496,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> LinearProjectionOperator::Apply(con
     map.inputs = features;
     map.shift.assign(features.size(), 0.0);
     map.divisor.assign(features.size(), 1.0);
-    map.w = m.data;
+    map.w = std::move(m.data);
     for (const auto& o : outputs) map.outputs.push_back(prefix_ + o);
     NumberColumns rows;
     ARROW_RETURN_NOT_OK(ReadNumberColumns(input, features, GetName(), rows, GetCancellationQuery()));

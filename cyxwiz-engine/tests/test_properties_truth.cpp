@@ -100,6 +100,27 @@ int main() {
             Check(!gui::properties_rules::ShouldHideGenericParameter(node, state_path),
                   "Transform Only shows the state file for values from elsewhere");
         }
+
+        // Normalize: the typed values its statistics read, and no others.
+        auto normalize = MakeNode(102, gui::NodeType::Normalize, "Normalize");
+        cyxwiz::ParameterDefinition mean;
+        mean.name = "mean";
+        cyxwiz::ParameterDefinition channel_mean;
+        channel_mean.name = "channel_mean";
+        const auto shown = [&](const char* statistics, const cyxwiz::ParameterDefinition& param) {
+            normalize.parameters["statistics"] = statistics;
+            return !gui::properties_rules::ShouldHideGenericParameter(normalize, param);
+        };
+        Check(shown("same", mean) && !shown("same", channel_mean), "Normalize, same: one mean, no channel rows");
+        Check(!shown("per_bin", mean) && !shown("per_bin", channel_mean), "Normalize, per bin: no typed values");
+        Check(!shown("per_clip", mean) && !shown("per_clip", channel_mean), "Normalize, per clip: no typed values");
+        Check(!shown("per_channel", mean) && shown("per_channel", channel_mean), "Normalize, per channel: the channel rows");
+        Check(shown("imagenet", channel_mean), "Normalize, ImageNet: the channel rows it fills");
+        cyxwiz::ParameterDefinition per;
+        per.name = "per";
+        Check(!shown("training", mean) && !shown("training", channel_mean) && shown("training", per),
+              "Normalize, from the training rows: no typed values, one value or one per channel");
+        Check(!shown("same", per), "Normalize, same: no choice of one value or per channel");
     }
 
     {
@@ -144,7 +165,7 @@ int main() {
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
         // + Cyx Transformer Decoder (TOFIX124).
         Check(covered.size() == 85,
-              "tofix48 baseline should record each specialized truth-covered node");
+              "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::RNN),
               "RNN should be in specialized truth coverage");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::DataInput),
@@ -566,6 +587,31 @@ int main() {
         Check(report.properties.size() == 1 && report.properties[0].canonical_key == "dataset_class_count",
               "loaded image input shows its classes only");
         Check(!report.has_issue, "loaded image input with classes has no issue");
+    }
+
+    {
+        // So is a folder of recordings.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Audio input");
+        input.parameters["file_category"] = "audio";
+        input.parameters["dataset_name"] = "spoken_digits";
+
+        const auto unloaded = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        Check(unloaded.properties.empty() && !unloaded.has_issue, "unloaded audio input has no label column row");
+
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "spoken_digits";
+        fact.backing_store = "AudioDataset";
+        fact.found = true;
+        fact.rows = 400;
+        fact.has_labels = true;
+        fact.has_class_count = true;
+        fact.class_count = 10;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(report.properties.size() == 1 && report.properties[0].canonical_key == "dataset_class_count" &&
+                  !report.has_issue,
+              "loaded audio input shows its classes only, no missing label column");
     }
 
     {
@@ -1449,16 +1495,29 @@ int main() {
               "bidirectional LSTM should disclose its split runtime path");
         const auto* dropout = FindProperty(report, "dropout");
         Check(dropout != nullptr &&
-                  HasStatus(*dropout,
-                            gui::properties_truth::TruthStatus::Unsupported) &&
-                  dropout->message.find("not wired") != std::string::npos,
-              "nonzero LSTM dropout should disclose that it is not consumed");
+                  !HasStatus(*dropout,
+                             gui::properties_truth::TruthStatus::Unsupported) &&
+                  dropout->message.find("with 1 layer it does nothing") != std::string::npos,
+              "LSTM dropout with 1 layer should say it does nothing");
         const auto* hidden_output = FindProperty(report, "hidden_output");
         Check(hidden_output != nullptr &&
                   HasStatus(*hidden_output,
                             gui::properties_truth::TruthStatus::Unsupported) &&
                   report.has_issue,
               "connected legacy Hidden pin should be an actionable truth issue");
+    }
+
+    {
+        // A token-tagging Data Input: its batches carry each sentence's
+        // length, which the recurrent layers read (TOFIX242 2.5f).
+        auto sentences = MakeNode(6, gui::NodeType::DataInput, "Sentences");
+        sentences.parameters["file_category"] = "sequence_tagging";
+        sentences.parameters["token_column"] = "tokens";
+        sentences.parameters["tag_column"] = "tags";
+        const auto report = gui::properties_truth::ResolveNodeTruth(sentences);
+        const auto* lengths = FindProperty(report, "sequence_lengths");
+        Check(lengths != nullptr && lengths->message.find("as PyTorch's packed sequences") != std::string::npos,
+              "a token-tagging Data Input says the recurrent layers read each sentence up to its length");
     }
 
     {
@@ -1614,8 +1673,33 @@ int main() {
     }
 
     {
+        // More outputs than the label's classes trains (TOFIX242 2.7f): no
+        // conflict, a note. 1..3 is 3 classes; an Output of 4 is not wrong.
         auto output = MakeNode(3, gui::NodeType::Output, "Output");
-        output.parameters["num_classes"] = "10";
+        output.parameters["num_classes"] = "4";
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "grades";
+        fact.found = true;
+        fact.has_class_count = true;
+        fact.class_count = 3;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto report = gui::properties_truth::ResolveNodeTruth(
+            output, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto* classes = FindProperty(report, "num_classes");
+        Check(classes && !HasStatus(*classes, gui::properties_truth::TruthStatus::Conflicting),
+              "4 output classes on a label of 3 classes trains: not Conflicting");
+        Check(classes && classes->message.find("never chosen") != std::string::npos,
+              "more outputs than classes is noted");
+        output.parameters["num_classes"] = "3";
+        const auto equal = gui::properties_truth::ResolveNodeTruth(
+            output, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!HasStatus(*FindProperty(equal, "num_classes"), gui::properties_truth::TruthStatus::Conflicting),
+              "3 output classes on a label of 3 classes: not Conflicting");
+    }
+
+    {
+        auto output = MakeNode(3, gui::NodeType::Output, "Output");
+        output.parameters["num_classes"] = "5";
 
         gui::properties_truth::DatasetTruthFact fact;
         fact.dataset_name = "sentiment";

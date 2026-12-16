@@ -1,5 +1,6 @@
 #include "dataset_contract.h"
 
+#include "audio_formats.h"
 #include "image_formats.h"
 
 #include <algorithm>
@@ -134,12 +135,7 @@ bool LooksLikeDate(const std::string& text) {
 }
 
 bool LooksLikeMediaPath(const std::string& text) {
-    if (image_formats::IsImagePath(text)) return true;
-    static const char* const kExt[] = {".wav", ".mp3", ".flac", ".ogg", ".aiff", ".m4a"};
-    const std::string s = Lower(text);
-    for (const char* e : kExt)
-        if (EndsWith(s, e)) return true;
-    return false;
+    return image_formats::IsImagePath(text) || audio_formats::IsAudioPath(text);
 }
 
 ColumnRole InferRole(const ColumnFacts& f, std::string* reason) {

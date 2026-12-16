@@ -32,7 +32,7 @@ std::string TypeId(gui::NodeType type) {
 void CheckGraphImportNameContract(
     const cyxwiz::NodeMetadataRegistry& registry) {
     const auto import_names = gui::GetNodeTypeImportNames();
-    Check(import_names.size() == 254,  // - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
+    Check(import_names.size() == 261,  // + MaxPool1D, AvgPool1D (TOFIX251 251.10b); + the five task nodes (TOFIX257); - DatasetInput and its "Input" alias (retired, TOFIX178 4f); + PortfolioWeights (TOFIX129 D10), + TruncatedSVD, Whitening, LinearSolve, LinearProjection (TOFIX129 D9), + ClassicModelPredictor (TOFIX145), ConvTranspose2D, WordEmbeddings (TOFIX152), TestEvaluationNode (TOFIX157),
                                        // MaxAbsScaler, QuantileTransform, PowerTransform (TOFIX129 D2), HypothesisTest (D3), TSNENode, UMAPNode (D5),
                                        // the seven OpenCV image steps (TOFIX178 1.3f), Random Resized Crop, Random Affine,
                                        // Random Perspective, Gaussian Noise, Random Grayscale (TOFIX178 1.6b), IFFTNode, WaveletTransform (TOFIX129 D7),
@@ -482,26 +482,19 @@ int main(int argc, char** argv) {
                   cyxwiz::CanAddNodeToGraph(*resize) && !resize->parameters.empty(),
               "Resize must be an implemented, addable preprocessing node");
     }
-    for (const auto& [type, expected_evidence] : {
-             std::pair{gui::NodeType::AudioAugmentation,
-                       cyxwiz::PipelineBackendPrimitiveEvidence::
-                           RelatedHelperOnly}}) {
-        const auto* blocked = registry.GetMetadata(type);
-        Check(blocked != nullptr,
-              "workflow-referenced blocked node has no metadata: " +
-                  TypeId(type));
-        Check(blocked->IsTemplate() &&
-                  !cyxwiz::CanAddNodeToGraph(*blocked) &&
-                  !blocked->parameters.empty(),
-              "workflow-referenced node must expose a truthful blocked contract: " +
-                  TypeId(type));
-        const auto support = cyxwiz::ResolvePipelineRuntimeSupport(type);
-        Check(support.mode ==
-                  cyxwiz::PipelineRuntimeSupportMode::FailClosed &&
-                  support.primitive_evidence == expected_evidence,
-              "workflow-referenced blocked node capability drifted: " +
-                  TypeId(type));
-        CheckStaticCreationContract(*blocked, true);
+    // Audio Augmentation is a training audio transform since TOFIX251 251.9
+    // (it was a blocked template): addable, and a pipeline run reports it as
+    // the image training transforms are reported.
+    {
+        const auto* augmentation = registry.GetMetadata(gui::NodeType::AudioAugmentation);
+        Check(augmentation != nullptr && augmentation->IsImplemented() && cyxwiz::CanAddNodeToGraph(*augmentation) &&
+                  !augmentation->parameters.empty(),
+              "Audio Augmentation must be an implemented, addable training node");
+        const auto support = cyxwiz::ResolvePipelineRuntimeSupport(gui::NodeType::AudioAugmentation);
+        const auto image = cyxwiz::ResolvePipelineRuntimeSupport(gui::NodeType::RandomCrop);
+        Check(support.mode == image.mode &&
+                  support.primitive_evidence == cyxwiz::PipelineBackendPrimitiveEvidence::ProvenNodePrimitive,
+              "Audio Augmentation's pipeline capability is a training transform's");
     }
 
     Check(implemented_count > 0, "registry has no implemented nodes");

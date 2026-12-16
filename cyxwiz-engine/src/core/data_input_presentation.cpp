@@ -60,7 +60,7 @@ std::string Holding(const StripInput& in) {
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";
-        case Backend::AudioFolder: return "decoded per batch by the feature node; nothing is held";
+        case Backend::AudioFolder: return "prepared once into cache/audio when training starts";
         default:
             if (in.bytes == 0) return {};
             return in.bytes_estimate ? "about " + FormatSize(in.bytes) + " in memory when fully read"
@@ -120,6 +120,7 @@ Strip BuildStrip(const StripInput& in) {
         s.detail = "as " + in.dataset_name + " (" + kind + ")";
     }
     s.facts.push_back({FormatCount(in.rows), RowWord(in.backend)});
+    if (in.left_out > 0) s.facts.push_back({FormatCount(in.left_out), "left out (see Audit)"});
     if (in.classes >= 0) s.facts.push_back({FormatCount(in.classes), in.classes == 1 ? "class" : "classes"});
     if (in.cols > 1) s.facts.push_back({FormatCount(in.cols), "columns"});
     if (in.file_size > 0) s.facts.push_back({FormatSize(in.file_size), "on disk"});

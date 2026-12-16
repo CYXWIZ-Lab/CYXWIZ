@@ -69,4 +69,14 @@ bool ResolveRegressionTargetTransform(
     return true;
 }
 
+bool ResolveRunTargetTransform(RegressionTargetTransform& transform, size_t width, std::string& error) {
+    error.clear();
+    if (!transform.resolved && !ResolveRegressionTargetTransform(transform, error)) return false;
+    if (!transform.IsResolvedForWidth(width)) {
+        error = "resolved target transform width does not match model output";
+        return false;
+    }
+    return true;
+}
+
 }  // namespace cyxwiz

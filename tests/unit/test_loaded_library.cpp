@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "../../cyxwiz-backend/src/core/loaded_library.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 
 #include <arrayfire.h>
 
@@ -36,6 +37,10 @@ TEST_CASE("A missing library or symbol is not found", "[loaded_library]") {
 }
 
 TEST_CASE("The active ArrayFire OpenCL backend's functions are found", "[loaded_library]") {
+    if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL)) {
+        SKIP("the test device switch hides OpenCL (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" +
+             cyxwiz::test::ProcessTestDevice().name + ")");
+    }
     if ((af::getAvailableBackends() & AF_BACKEND_OPENCL) == 0) {
         SKIP("ArrayFire's OpenCL backend is not installed here");
     }

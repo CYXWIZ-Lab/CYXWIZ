@@ -7,7 +7,7 @@ audience: contributor
 status: experimental
 since: 1.0.8
 owner: internals
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-15
 related:
   - compute-back-ends.md
   - ../parity-oracle.md
@@ -25,9 +25,14 @@ and [Verify checks the GPU providers](../../concepts/provider-checks.md).
 
 ## Building with the providers
 
-Every provider option is OFF by default, so a plain configure builds none of
-them: a CUDA run of that build computes on ArrayFire alone. Two things keep
-that from going unnoticed.
+Every provider option is ON by default on every platform
+(`CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER`, `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER`,
+`CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER`): a configure builds every provider whose
+toolkit it finds, and a provider whose toolkit is missing warns and is left
+out; the configure does not fail. So every build, CI's included, compiles
+whatever it can, and a build error in a provider that only shows on one
+platform shows there at once. The NVIDIA option exists only when
+`CYXWIZ_ENABLE_CUDA` is ON. Two things say what a build made.
 
 **The provider table.** Every configure prints which providers the build
 makes and why one is missing:
@@ -39,13 +44,10 @@ makes and why one is missing:
 --   NVIDIA (cyxwiz.nvidia-cublas-cell): built (CUDA Toolkit 12.6.20, module cyxwiz-nvidia-provider)
 ```
 
-**The `gpu-dev` preset** (`linux-gpu-dev` on Linux) asks for all three
-(`CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER`, `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER`,
-`CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER`). A provider whose toolkit is missing
-warns and is left out; the configure does not fail, and the table says which.
-The build goes to `build-gpu-dev`.
-Use it for GPU tests, gates and benchmarks, so they measure what the GPU
-packs ship:
+**The `gpu-dev` preset** (`linux-gpu-dev` on Linux, `macos-gpu-dev` on
+macOS) pins all three ON, so a cache that turned one off cannot hide it, and
+builds to `build-gpu-dev`. Use it for GPU tests, gates and benchmarks, so
+they measure what the GPU packs ship:
 
 ```bash
 cmake --preset gpu-dev
@@ -162,8 +164,15 @@ operation contract). An entry judges only the provider module loaded now
 (file, `Version()`, ABI and SHA-256 equal to
 `DescribeNeuralProviderModule`'s; an unknown hash judges nothing).
 `failed`, `timed_out` and `crashed` mark the provider failed on that device
-(`MarkFailedVerification`), with a detail that names the checks and says the
-provider is left out there for every operation; `verified` takes a mark off
+(`MarkFailedVerification`), with a detail that names the checks. How far the
+mark reaches depends on what failed: a `failed` check (wrong numbers) in an
+operation family leaves the provider out for that family's ops only, and the
+detail says its other operations still run on it; `timed_out`, `crashed` and
+a failed `device_probe` leave it out for every operation, since the driver
+itself is in doubt. The registry answers per op (`FailedVerificationFor`,
+`ListServing(target, op)`, which `FindSupporting` and the dispatch use), so
+a provider whose fused-MLP check failed still serves attention on that
+device. `verified` takes a mark off
 (`ClearFailedVerification`) unless another entry of the same provider and
 device failed. Evidence for another module, a route that is not current,
 `absent` and `not_checked` change nothing, and a provider with no evidence is

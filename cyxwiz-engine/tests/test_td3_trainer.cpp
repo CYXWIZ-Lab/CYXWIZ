@@ -142,7 +142,7 @@ void CheckSb3Steps(const char* argv0) {
     SetFrom(*networks.actor, before, "actor");
     SetFrom(*networks.q1, before, "q1");
     SetFrom(*networks.q2, before, "q2");
-    rl::Td3Learner learner(std::move(networks), obs, act, config);
+    rl::Td3Learner learner(std::move(networks), obs, act, config, 1);
     double critic = 0.0, actor = 0.0;
     int actor_steps = 0;
     const size_t steps = f.at("batches").size();

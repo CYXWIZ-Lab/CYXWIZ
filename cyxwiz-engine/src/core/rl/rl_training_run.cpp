@@ -1,5 +1,7 @@
 #include "rl_training_run.h"
 
+#include "engine_terms.h"
+
 #include "../../plugin/registries/plugin_environment_registry.h"
 #include "../rl_placement_plan.h"
 #include "../rl_playback_presentation.h"
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <utility>
 
 namespace cyxwiz::rl {
 
@@ -46,6 +49,13 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
         preview_next_.reset();
         preview_holds_update_ = 0;
         preview_holds_steps_ = 0;
+    }
+    // The trained policy keeps which code its task's Python terms ran
+    if (const auto terms = config->environment_settings.find(kEngineTermsSetting);
+        terms != config->environment_settings.end()) {
+        auto stamped = std::make_shared<RLTrainingConfiguration>(*config);
+        stamped->environment_settings[kEngineTermsSetting] = StampEngineTerms(terms->second);
+        config = std::move(stamped);
     }
     config_ = std::move(config);
     graph_json_ = std::move(graph_json);
@@ -298,7 +308,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
             FollowComputeRecord(m.compute_parts, false);
             history.push_back(m);
             std::lock_guard<std::mutex> lock(mutex_);
-            updates_.push_back(m);
+            updates_.push_back(std::move(m));
         },
         error);
     {
@@ -306,7 +316,19 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
         trainer_ = nullptr;
     }
     EndRawWatch(*batch, raw_shown);
-    if (!ok) return false;
+    if (!ok) {
+        // A gradient that became NaN or infinite ends the run with the last
+        // good update's networks: they stay for playback and Save
+        if (trainer.EndedOnNonFiniteGradient() && !history.empty()) {
+            PpoTrainedState state;
+            std::string take_error;
+            if (trainer.TakeTrained(state, take_error))
+                trained = MakeTrainedPolicy(c, graph_json_, std::move(state), std::move(history));
+            else
+                spdlog::warn("PPO: the last good networks are not kept: {}", take_error);
+        }
+        return false;
+    }
     // The policy stays for playback and Save (a run stopped before its first update has none)
     if (history.empty()) return true;
     PpoTrainedState state;
@@ -356,7 +378,7 @@ bool RLTrainingRun::TrainOffPolicy(const std::shared_ptr<plugin::EnvironmentBatc
                 FollowComputeRecord(m.compute_parts, false);
                 history.push_back(m);
                 std::lock_guard<std::mutex> lock(mutex_);
-                reports_.push_back(m);
+                reports_.push_back(std::move(m));
             },
             error);
         {
@@ -494,6 +516,11 @@ void RLTrainingRun::Run() {
                         "): " + blockers);
         }
 
+        // The policy's record says which code its Python terms ran: the code as it was at Start
+        if (const auto terms = c.environment_settings.find(kEngineTermsSetting);
+            terms != c.environment_settings.end() && StampEngineTerms(terms->second) != terms->second)
+            return fail("The Python code of a task term changed after this run was started: start it again.");
+
         std::string error;
         std::shared_ptr<plugin::EnvironmentBatch> batch(
             plugin::PluginEnvironmentRegistry::Instance().Create(c.environment_key, c.environment_settings, c.copies,
@@ -519,12 +546,19 @@ void RLTrainingRun::Run() {
         std::shared_ptr<TrainedPolicy> trained;
         const bool ok = off_policy ? TrainOffPolicy(batch, std::move(env), preview_network, trained, error)
                                    : TrainPpo(batch, std::move(env), preview_network, trained, error);
-        if (!ok) return fail(error);
         if (trained) {
             if (const auto* active = cyxwiz::Device::GetCurrentDevice()) {  // where its networks live
                 trained->device_type = active->GetType();
                 trained->device_id = active->GetDeviceId();
             }
+        }
+        if (!ok) {
+            // A failed run keeps a policy only when it ended on a non-finite gradient (its last good update)
+            if (trained) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                trained_ = std::move(trained);
+            }
+            return fail(error);
         }
         // The run's record: what was expected, what was planned and what ran.
         // One outcome line: information when the run kept to its expected

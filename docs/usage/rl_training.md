@@ -21,6 +21,12 @@ defaults checked against PyTorch and SB3; see
   replay buffer, with one Q network and no Policy Head; it explores by
   choosing at random a share of the time. See [DQN](#dqn).
 
+With observation normalization enabled, DQN, SAC and TD3 store raw
+observations in replay. The learner uses the latest statistics for both
+observations in each transition. All gradient steps after one environment
+step share those statistics on the device. The next update uses fresh
+statistics.
+
 ## The graph
 
 ```
@@ -41,6 +47,12 @@ graph (choose the hidden width and the activation when you insert it).
 | **Value Head** | Ends the value layers: adds the one-output layer (the expected return). |
 | **PPO** | The training settings (below). **Tuned for <environment>** loads tuned values for CartPole-v1, InvertedPendulum-v5 and HalfCheetah-v5 (RL Zoo's, or the Engine's tested ones; hover for the source). |
 
+The Environment node also has five task pins (Observations, Rewards, Ends,
+Start, Actions). They are for an environment that takes its task from the
+graph, which a plugin can offer: the task is then five nodes of terms wired
+into those pins. See [Build a task from nodes](rl_task_nodes.md). Every other
+environment has its own task and ignores the pins.
+
 The networks start as SB3's do: orthogonal weights with gain sqrt 2, the
 policy's output layer 0.01, the value's 1, biases zero.
 
@@ -60,7 +72,7 @@ SB3's.
 | | Learning rate (`learning_rate`, Adam with eps 1e-5) | 0.0003 |
 | | Clip range (`clip_range`), Value clip (`clip_range_vf`, 0 off) | 0.2, 0 |
 | | Entropy weight (`ent_coef`), Value weight (`vf_coef`) | 0, 0.5 |
-| | Max gradient norm (`max_grad_norm`, over both networks; as PyTorch's `clip_grad_norm_`: a NaN norm is not refused and makes the step NaN) | 0.5 |
+| | Max gradient norm (`max_grad_norm`, over both networks, as PyTorch's `clip_grad_norm_`; 0 is off) | 0.5 |
 | | Normalise advantages (`normalize_advantage`) | on |
 | Normalise | Observations, Rewards: running statistics as SB3's VecNormalize (clip 10) | off |
 
@@ -213,6 +225,17 @@ the node it concerns:
 the steps with **Stop**, and the **RL Training Dashboard** opens. Local
 Debug does not apply to an RL graph (it runs one supervised batch).
 
+A PPO run whose gradient becomes NaN or infinite (a learning rate too high,
+or NaN or infinite rewards or observations) ends there, as a supervised run
+ends on a NaN loss: the log and the dashboard say *The gradient became
+NaN/inf at update N*, and the networks stay as they were after the last good
+update, with their optimizer state and the observation and reward
+statistics. That policy is kept, so you can play or save it. The check is
+made once per update, so update N is not reported. To put them back, each
+update keeps a copy of both networks' parameters and the Adam state (about
+three times the parameters' memory on the training device) and of the
+statistics until the update ends.
+
 ## Where it trains
 
 PPO, SAC, TD3 and DQN train on the device chosen in **Preferences > Devices**, the same choice
@@ -230,8 +253,9 @@ there too: on the CPU, in the computer's memory):
   NVIDIA provider on CUDA, but would run on ArrayFire: NVIDIA provider not
   installed. Install the CUDA GPU pack." On the CPU it asks nothing more than
   Strict. Networks that are not a
-  chain of Dense layers and activations (with a Layer Norm or a Dropout) run
-  on ArrayFire by design and are not refused.
+  chain of Dense layers and activations (with a Layer Norm or a Dropout), and
+  networks above the size limit on CUDA (below), run on ArrayFire by design
+  and are not refused.
 - **Compatibility**: if the chosen device fails its check, the run trains on
   the CPU and says so (the dashboard's "Runs on" line turns to the caution
   colour and names the device that failed; the note under it gives the reason).
@@ -240,7 +264,8 @@ Before its first step a run plans where each of its parts computes (its
 placement plan, as a model graph's run has one) and compares the plan with
 the path expected on the device. **Run details > Expected path** on the RL
 Training Dashboard shows the result in one line, and follows the run: what
-was expected, what was planned and what ran. See
+was expected, what was planned and what ran (or, when the run moved off
+the device you chose, why it moved and what to do). See
 [The expected compute path and Strict + path](../concepts/expected-compute-path.md).
 
 The policy also decides what happens when a GPU provider's kernel fails
@@ -266,14 +291,31 @@ Where the run actually trains is shown on every surface:
 - Policy Playback's source line (`policy from this session's run (67,584 steps) · on CPU`):
   a trained policy acts on the device it trained on.
 
-On an NVIDIA GPU with the CUDA GPU pack, PPO, SAC, TD3 and DQN run their networks as
+On an NVIDIA GPU with the CUDA GPU pack, and on an OpenCL GPU with the OpenCL
+provider (experimental, in builds that have it), PPO, SAC, TD3 and DQN run
+their networks as
 fused kernels (SAC and TD3: the actor, both Q networks and their targets, with
 the Q networks' input gradient for the actor's loss; DQN: the Q network and its
 target), which trains several times
 faster than layer by layer, when the networks fit them: Dense layers (at most 8, each at most 512 units) with ReLU, Leaky
-ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. Otherwise (other
-layers such as Dropout or LayerNorm, OpenCL, oneAPI, or CUDA without the
-pack) it runs layer by layer.
+ReLU, ELU, SELU, GELU, Swish, Tanh or Sigmoid between them. On OpenCL the
+calls must also be at most 5,000,000 rows x weights, where the provider was
+measured faster than ArrayFire: CartPole-sized PPO runs fused, standard SAC
+and TD3 sizes (256-wide networks at a batch of 256) run on ArrayFire (see
+[Sizes a provider leaves to ArrayFire](../concepts/gpu-providers.md#sizes-a-provider-leaves-to-arrayfire)).
+On CUDA each network's calls must be at most the size the fused kernels
+are faster for on your GPU (the rows times the inputs x units of its
+layers). Verify measures it; until it has, the figure is 20,000,000, where
+on a GTX 1050 Ti the fused kernels were measured at least as fast as
+ArrayFire over a whole update.
+Standard SAC and TD3 sizes (256-wide networks at a batch of 256, about
+18,700,000) stay fused; TD3's 400-300 networks at a batch of 256 (33,152,000
+for each critic) run on ArrayFire by design, where an update took 3.8-4.0 ms in
+place of 6.7-6.9 ms on a GTX 1050 Ti.
+The run decides this once, when it starts, from every call it will send.
+Otherwise (other
+layers such as Dropout or LayerNorm, oneAPI, OpenCL or CUDA without their
+provider) it runs layer by layer.
 
 On a GPU, Compile adds a note saying how the networks will compute and why,
 and the dashboard says it again under the header once the run reports how it
@@ -286,7 +328,7 @@ computes. The note names the actual cause:
   not installed. Install the CUDA GPU pack." See
   [When a provider is missing](../concepts/gpu-providers.md#when-a-provider-is-missing).
 - **The provider declines these networks, or none is offered for them on the
-  device** (OpenCL, oneAPI): the reason, and for small networks (every hidden
+  device** (oneAPI, OpenCL without its provider): the reason, and for small networks (every hidden
   layer at most 256 units, such as the 64-64 pattern) the advice that they
   usually train faster on the CPU: each environment step runs many small GPU
   operations, and some graphics drivers struggle under that load.
@@ -324,13 +366,15 @@ advantages, each with the provider that runs it or ArrayFire), the steps per
 update (SAC, TD3, DQN: the steps between reports and the updates so far) and
 the reference.
 
-Buttons: **Pause** / **Resume** and **Stop** while it runs; **Play policy**
+Buttons: **Pause** / **Resume** and **Stop** while it runs (no **Pause**
+while it waits for the GPU); **Play policy**
 and **Save policy...** after it; **More** has **Export updates (CSV)...**
 (every update's steps, mean return and length, losses, entropy, approximate
 KL, clip fraction, explained variance, action spread and speed; it asks where
 to save and says where it saved; a SAC, TD3 or DQN run's reports have its
 gradient steps, critic and actor loss, mean Q, entropy weight or exploration
-rate and replay buffer instead) and **Clear all...**, which asks first: the
+rate and replay buffer instead; an environment that names its reward terms
+adds a column per term, `reward_<name>`) and **Clear all...**, which asks first: the
 run's Play and Save buttons go with it, so save the policy before.
 
 **Cards.**
@@ -355,8 +399,19 @@ run's Play and Save buttons go with it, so save the policy before.
   how it falls), **Mean Q** of the chosen actions and the replay buffer.
 - An environment's own figures (a curriculum's Difficulty) on a row of their own.
 
+**Where the return comes from.** For an environment that names the parts of
+its reward (a plugin's choice; the built-in CartPole names none), a card under
+the tiles lists each reward term: its name, the environment's note beside it,
+a bar, its part of an episode's return and its share among the parts. Gains
+grow to the right of the zero line and costs to its left. The parts are means
+over the same last 100 episodes as the mean return, so the row under them,
+**Mean return**, is their sum; reward that no term names appears as a row
+called *other*. **How episodes ended** gives the share of those episodes cut
+at the step limit (*time limit*) and the share each of the environment's own
+endings stopped. The card appears once the first episode has finished.
+
 **Charts.** **Episodes** and **Policy diagnostics**, side by side when the
-window is wide. Every update is drawn; each chart has Fit, Log Y, Legend,
+window is wide, and **Reward terms** for an environment that names them. Every update is drawn; each chart has Fit, Log Y, Legend,
 Export and its own window. The mouse wheel scrolls the dashboard; **Ctrl +
 wheel** zooms a chart (in a chart's own window the wheel zooms).
 - **Episodes**: mean return and episode length by environment step. The
@@ -369,8 +424,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   `generate_td3_sb3_curves.py`: InvertedPendulum at the defaults and
   HalfCheetah at its tuned settings; DQN's `dqn_sb3_curves.json` from
   `generate_dqn_sb3_curves.py`: CartPole at its tuned settings with Q layers
-  of 256 and 256). With other settings, other layer widths or other copies
-  there is no reference: a curve of other settings would mislead. The
+  of 256 and 256). The dashboard hides the reference when settings, layer
+  widths or copy counts differ. For DQN on CartPole, keep the planned run
+  at 50,000 steps to match the recording. At 16% exploration, epsilon reaches
+  4% after 8,000 steps. Doubling the run moves that point to 16,000 steps. The
   chart's "exact · all N values" counts the run's own updates.
 - **Policy diagnostics**: the learner's main loss first (PPO's policy loss,
   SAC's and TD3's critic loss, DQN's loss), then policy loss, value loss,
@@ -378,6 +435,10 @@ wheel** zooms a chart (in a chart's own window the wheel zooms).
   (continuous actions). SAC: critic loss, actor loss, entropy weight and
   mean Q. TD3: critic loss, actor loss and mean Q. DQN: loss, exploration
   rate and mean Q.
+- **Reward terms**: **Return by term**, one line per reward term by
+  environment step in the card's colours, beside the mean return they add up
+  to. A term that falls while the return rises shows what the policy trades
+  away.
 
 A script can report to the same window with `pycyxwiz.rl_update_metric`
 (see [Plotting](../user-guide/evaluation/plots-from-python.md#report-reinforcement-learning-metrics-from-a-script)): the pill reads
@@ -452,13 +513,18 @@ loaded), the script stops at its first line with the reasons.
 
 ## How well it learns
 
-On 2026-11-09 with the tuned settings:
+On 2026-11-09 with the tuned settings (SB3 recorded on MuJoCo 4.0.1, 2026-12-09):
 
-| Environment | Engine (test) | SB3 2.7.1 on the same environment, 3 seeds |
+| Environment | Engine (test) | SB3 2.7.1 on the same environment |
 |---|---|---|
-| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 59,648 / 64,256 / 72,192 |
-| InvertedPendulum-v5, mean return 950 | 122,880 steps | 120,832 / 135,168 / 161,792 |
-| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA) | 4,675.9 / 5,087.8 / 3,787.0 | 2,973.2 / 4,651.1 / 4,660.6 |
+| CartPole-v1, mean return 475 | 69,376 steps (test_ppo_trainer); 88,320 from the graph (test_rl_graph_training) | 3 seeds: 59,648 / 64,256 / 72,192 |
+| InvertedPendulum-v5, mean return 950 | 122,880 steps | 10 seeds: 9 reach it, from 116,736 to 196,608 steps (median 120,832) |
+| HalfCheetah-v5, final mean return after 1,000,000 steps (2026-11-11, seeds 1-3, CUDA, MuJoCo 3.17.0) | 4,675.9 / 5,087.8 / 3,787.0 | 3 seeds: 5,115.6 / 4,834.9 / 4,812.0 (on MuJoCo 3.17.0: 2,973.2 / 4,651.1 / 4,660.6) |
+
+The Engine's HalfCheetah runs above were made on MuJoCo 3.17.0 and are not yet
+repeated on 4.0.1. Against SB3's 4.0.1 runs the gate's bar is 3,936.7 (80 % of
+their mean, 4,920.8), and seed 3's 3,787.0 lies below it; the seeds' mean,
+4,516.9, is also below SB3's lowest seed, 4,812.0.
 
 SAC, 2026-11-18/19, seeds 1-3 on CUDA (a GTX 1050 Ti, `cyxwiz-rl-stability-gate --sac`):
 
@@ -491,6 +557,44 @@ the training episodes still explore 4 % of the time, and DQN on CartPole
 can lose what it learned late in a run (one SB3 seed fell from 252 to 42 in
 its last 5,000 steps).
 
+### The PPO stability gate
+
+Contributors check PPO against Stable-Baselines3 with two tools from a build
+tree: `cyxwiz-rl-stability-gate` trains one task and seed the way Train does
+and writes a report, and `cyxwiz-engine/tests/judge_rl_stability_gate.py`
+judges a set of reports against SB3's recorded runs in
+`ppo_sb3_curves.json`:
+
+```bash
+# InvertedPendulum needs the Simulation (MuJoCo) add-on's folder; CartPole does not
+cyxwiz-rl-stability-gate InvertedPendulum-v5 1 reports/ip_s1.json plugins/simulation/mujoco
+# ... seeds 2 to 10 the same way, then:
+python cyxwiz-engine/tests/judge_rl_stability_gate.py reports
+```
+
+The judge prints one line per task and device and exits with 1 when a
+group fails:
+
+- **CartPole-v1 and InvertedPendulum-v5** (the run stops at its target
+  return) pass when the share of seeds that reach the target is not below
+  SB3's, and the median step at which those seeds reach it lies inside SB3's
+  range (its earliest to its latest reach). A single seed outside that range
+  is printed as a report and does not fail the gate: at ten seeds, which seed
+  is slow is chance. Run InvertedPendulum on ten seeds, as SB3's ten
+  recorded seeds are.
+- **HalfCheetah-v5** (the run goes its whole 1,000,000 steps) passes when
+  every seed's final mean return is at least 80 % of SB3's mean final return
+  and the seeds' mean is at least SB3's lowest seed.
+- A group with fewer finished seeds than SB3 recorded fails, and so does a
+  run that left its expected compute path, failed or was stopped, or ran a
+  smaller step budget than SB3's. Two reports for one seed are refused.
+
+The judge takes PPO reports only. The SAC and TD3 gates are judged by hand
+from their reports: on InvertedPendulum the share of seeds reaching 950 is
+not below SB3's and no seed reaches it later than SB3's latest; on
+HalfCheetah the final-return rule above. The DQN gate compares the mean
+return over the second half of the run, as described above.
+
 ## Not yet
 
 - Exporting the policy to ONNX, and continuing training from a
@@ -506,7 +610,10 @@ its last 5,000 steps).
   humanoids, ...) load and run in the [MuJoCo Viewport](mujoco_viewport.md),
   but have no task: nothing says what the policy observes, what earns reward
   and when an episode ends.
-- Building a task from the MuJoCo Plant, Observation Filter and Reward
-  Function nodes, or writing one in Python, for these learners. Meanwhile you
+- Building a task for the Simulation (MuJoCo) add-on's models from nodes
+  (the add-on does not offer an environment that takes its task from the
+  graph; see [Build a task from nodes](rl_task_nodes.md) for plugins that
+  do), from the MuJoCo Plant, Observation Filter and Reward Function nodes,
+  or writing one in Python, for these learners. Meanwhile you
   can train such a model from a script: see
   [Your own task in Python](rl_environments.md#your-own-task-in-python).

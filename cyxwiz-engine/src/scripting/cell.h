@@ -82,6 +82,7 @@ struct CellOutput {
 
     // A cell's value (Jupyter's execute_result), not printed text.
     bool is_result = false;
+    bool live_result = false;  // Only while this notebook session owns the Out[n] entry.
     std::string html;       // text/html of a result (pandas tables), with `data` as its plain text
 
     // View state: a long text or traceback shown in full; a result's table

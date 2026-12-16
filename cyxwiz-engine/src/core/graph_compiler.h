@@ -1,8 +1,11 @@
 #pragma once
 
+#include "audio_augmentation.h"
+#include "audio_clip_mode.h"
 #include "bert_encoder_contract.h"
 #include "compiled_graph_plan.h"
 #include "dataset_partitions.h"
+#include "fitted_step.h"
 #include "metric_learning_graph_contract.h"
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
@@ -14,7 +17,9 @@
 #include "graph_model.h"
 #include "image_cv_steps.h"
 #include "image_split_counts.h"
+#include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
+#include <cyxwiz/audio_dsp.h>
 #include <cyxwiz/image_augmentation.h>
 #include <cyxwiz/tensor.h>
 #include <cyxwiz/layer.h>
@@ -106,7 +111,11 @@ struct GraphPreprocessingConfig {
     float norm_std = 1.0f;
     // Normalize's statistics (TOFIX178 1.4): "same" uses norm_mean / norm_std;
     // "per_channel" and "imagenet" one value per image channel (norm_channels).
+    // Audio features (TOFIX251 251.7): "per_bin" one mean and std per feature
+    // bin, fitted on the Train clips' real frames (a FittedStep); "per_clip"
+    // each clip by the mean and std of its own real frames.
     std::string norm_statistics = "same";
+    std::string norm_node_name;
     std::vector<float> norm_channel_mean, norm_channel_std;
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
@@ -150,6 +159,18 @@ enum class AudioFeatureType {
 };
 
 /**
+ * The feature node's deltas (TOFIX251 251.10c): torchaudio's compute_deltas
+ * along each clip's own frames, appended after the feature's values; with
+ * DeltaDelta also the deltas of the deltas. A saved node without the setting
+ * has None.
+ */
+enum class AudioDeltas {
+    None = 0,
+    Delta = 1,
+    DeltaDelta = 2,
+};
+
+/**
  * Audio preprocessing configuration (Phase 2.1).
  *
  * Populated by audio-domain extractors in the graph compiler when a
@@ -157,52 +178,44 @@ enum class AudioFeatureType {
  * present in the graph. Audio training needs a feature node; the
  * AudioDatasetEntry carries only the loading settings.
  *
- * Shape matches what backend MelConfig / MFCCConfig accept — the
- * batcher translates this into the AudioDatasetConfig fed into
- * AudioDataset's feature extraction path.
+ * audio_features.h reads the node's parameters into it, and gives the
+ * features' shape and the computation.
  */
 struct AudioPreprocessingConfig {
     // True iff a Spectrogram/MelSpectrogram/MFCC node was found.
     bool has_feature_node = false;
     AudioFeatureType feature_type = AudioFeatureType::None;
+    int feature_node_id = -1;
 
-    // Shared STFT params (all feature types use these)
-    int n_fft = 512;
-    int hop_length = 256;
-    bool log_scale = true;
+    // The node's parameters, as the DSP core computes them (TOFIX251 251.6).
+    // Its sample rate and the clips' length are the Data Input's: they are
+    // known once its recordings are loaded (clip_samples 0 until then). In
+    // Whole clip mode clip_samples is the set's longest recording, and each
+    // batch is as long as its own longest clip (audio_clip_policy.h).
+    audio::AudioFeatureSpec spec;
+    AudioDeltas deltas = AudioDeltas::None;
+    int delta_win_length = 5;  // frames: odd, kMinDeltaWindow .. kMaxDeltaWindow (audio_features.h)
+    int64_t clip_samples = 0;
+    AudioClipMode clip_mode = AudioClipMode::Head;
 
-    // Mel-specific (used by MelSpectrogram and MFCC)
-    int n_mels = 128;
-    float fmin = 0.0f;
-    float fmax = 0.0f;  // 0 = Nyquist (sample_rate / 2)
-
-    // MFCC-specific
-    int n_mfcc = 13;
-
-    // AudioAugmentation — applied to the raw waveform before feature
-    // extraction. noise_level > 0 enables additive Gaussian noise.
-    // time_stretch / pitch_shift are boolean flags; v1 uses hardcoded
-    // random ranges (±10% stretch, ±2 semitones). v2 will expose the
-    // ranges as float parameters on the GUI node.
+    // The Audio Augmentation node's (TOFIX251 251.9): gain and noise on the
+    // Train clips' waveforms, masks on their features (audio_augmentation.h).
     bool has_augmentation = false;
-    float noise_level = 0.0f;
-    bool time_stretch = false;
-    bool pitch_shift = false;
+    AudioAugmentationSpec augmentation;
 };
 
 /**
  * Text shape contract the compiler reads from the graph: the reachable Text
- * Tokenizer's max_length (and pad value) or a vectorizer's max_features.
- * Tokenizing itself runs in the pipeline run before training.
+ * Tokenizer's max_length or a vectorizer's max_features. Tokenizing itself
+ * runs in the pipeline run before training.
  */
 struct TextPreprocessingConfig {
     int max_length = 512;
-    int pad_value = 0;
 };
 
 // Sequence tagging / NER batch contract. Compile identifies the intended
 // named payloads. Runtime training must enter through SequenceTrainingRecipe
-// with a prebuilt ISequenceBatcher; generic tabular dispatch still fails closed.
+// with a prebuilt sequence batcher; generic tabular dispatch still fails closed.
 struct SequenceBatchConfig {
     // Runtime-only identity captured when preparing the active model.
     std::vector<std::string> expected_token_vocabulary;
@@ -215,7 +228,6 @@ struct SequenceBatchConfig {
     std::string target_column;
     std::string sentence_id_column;
     bool batch_first = true;
-    bool create_attention_mask = false;
     bool create_causal_lm_targets = false;
     int max_sequence_length = 0;
     int64_t word_pad_id = 0;
@@ -225,7 +237,7 @@ struct SequenceBatchConfig {
 };
 
 inline std::string SequenceBatchRuntimeUnsupportedMessage() {
-    return "Sequence/NER graph training requires a prebuilt ISequenceBatcher. "
+    return "Sequence/NER graph training requires a prebuilt sequence batcher. "
            "Use the Studio graph-training launcher or SequenceTrainingRecipe; "
            "generic tabular TrainingExecutor dispatch cannot consume named "
            "sequence payloads.";
@@ -473,6 +485,12 @@ struct TrainingConfiguration {
     // lands; `layers` remains the source for current SequentialModel training.
     CompiledGraphPlan graph_plan;
 
+    // The last activation the loss applies itself (a Softmax before Cross
+    // Entropy / Focal, a Sigmoid before BCE with Logits; loss_prediction_form.h),
+    // left out of `layers` with an Info issue on its node; -1 when none. Every
+    // code export leaves the same node out, so both train one model.
+    int output_activation_left_out_node_id = -1;
+
     // Opt-in graph-runtime nodes that are executable outside SequentialModel.
     // The compiler leaves this empty until a node group is deliberately
     // exposed. Focused backend tests may populate it directly.
@@ -495,9 +513,9 @@ struct TrainingConfiguration {
     BertEncoderGraphContract bert_encoder_graph;
 
     // Input/Output configuration
-    std::vector<size_t> input_shape;    // e.g., [28, 28, 1] for MNIST
+    std::vector<size_t> input_shape;    // e.g., [28, 28, 1] for MNIST; audio features: [frames, bins]
     // [L, C] when the input rows are channel-major sequences, torch's [N,C,L]
-    // (time-series windows: [input_width, features]; audio: [frames, bins]).
+    // (time-series windows: [input_width, features]).
     // A first-layer Conv1D reads it (sequence_conv_section.h).
     std::vector<size_t> sequence_input_shape;
     size_t input_size = 0;              // Flattened size
@@ -522,7 +540,9 @@ struct TrainingConfiguration {
     TargetContract target;              // Objective target provenance
     RegressionTargetTransform regression_target_transform;
 
-    // DataSplit configuration (from DataSplit node, or defaults if absent)
+    // DataSplit configuration (from DataSplit node, or defaults if absent:
+    // a graph without one is split by the same seeded rule at these shares).
+    // The split's own Shuffle is dataset_roles.policy.shuffle.
     float train_ratio = 0.8f;
     float val_ratio = 0.1f;
     float test_ratio = 0.1f;
@@ -540,13 +560,13 @@ struct TrainingConfiguration {
     // epochs lives here too — DataLoader owns all training-loop hyperparams.
     int batch_size = 32;
     int epochs = 10;
-    bool shuffle = true;
+    bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch
     int log_interval = 10;              // batch metric/log cadence; 0 samples first/final only
     int validation_freq = 1;            // epoch-based validation cadence; final epoch always validates
-    int model_seed = -1;               // optional model initialization/dropout seed; -1 leaves RNG unchanged
+    int model_seed = -1;               // optional model initialization/dropout seed; -1: the run draws one and records it
     int dataloader_seed = 42;           // deterministic DataLoader split/shuffle seed
     int grad_accum_steps = training_contract::kGradientAccumulationStepsDefault;
     TrainingGenerationPreviewSettings generation_preview;
@@ -558,6 +578,9 @@ struct TrainingConfiguration {
     bool save_best_checkpoint = true;   // keep best validation epoch
     int early_stopping_patience = 5;    // stop after this many non-improving epochs
     std::string checkpoint_dir;         // optional override, defaults to run-local path
+    // Resume checkpoints an Engine run keeps in its folder, written at each
+    // epoch end (the newest N; 0: none). TOFIX242 2.6h, D6-14.
+    int keep_resume_checkpoints = 1;
     std::string initialize_from_checkpoint; // warm start: model weights only (TOFIX143)
     // A published weight file (.pth / .pt state-dict, .safetensors): layers named
     // as the file's entries start from its weights, the others start fresh.
@@ -605,10 +628,18 @@ struct TrainingConfiguration {
     // domain extractors in the preprocessing table when
     // preprocessing_domain == Audio.
     AudioPreprocessingConfig audio_preprocessing;
+    // The steps fitted on the Train rows (fitted_step.h): a run fills them
+    // when its batchers fit them, or takes its checkpoint's; Run Test of a
+    // trained model reads the model's from here.
+    std::vector<FittedStep> fitted_steps;
 
     // Preprocessing - text-specific legacy override bundle. Graph text
     // nodes now run in the pipeline run instead of this config.
     TextPreprocessingConfig text_preprocessing;
+    // The Text Tokenizer's pad id when the model reads its token table
+    // (output_mode wide): the batchers count each row's real tokens into
+    // Batch::lengths (TOFIX242 2.5d). Unset: no tokenizer, no lengths.
+    std::optional<TokenPadding> token_padding;
 
     // Structured sequence tagging / NER contract. Populated when the selected
     // training path advertises token/tag/POS sequence semantics.

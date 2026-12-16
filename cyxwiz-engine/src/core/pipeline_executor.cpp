@@ -41,11 +41,13 @@
 #include "preprocessing_state.h"
 #include "pipeline_runtime_capabilities.h"
 #include "sequence_vocabulary.h"
+#include "token_lengths.h"
 #include <arrow/api.h>
 #include <arrow/compute/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/scalar.h>
 #include <arrow/table.h>
+#include <arrow/visit_array_inline.h>
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -941,7 +943,9 @@ private:
                 return false;
             }
             const std::string literal = Consume().value;
-            expression = QuoteSqlIdentifier(column) + " " + op + " " + literal;
+            // DuckDB orders NaN above finite values. Keep missing numbers
+            // out of comparisons, just as for null cells and IS EMPTY.
+            expression = NanAsNullSql(QuoteSqlIdentifier(column), field->type()) + " " + op + " " + literal;
             return true;
         }
 
@@ -1005,6 +1009,29 @@ enum class ArrowFilterRowsAttempt {
     Applied,
 };
 
+// Parse the literal once at the column's precision. Dispatch once per
+// chunk so the mask builder can read values without boxing every row.
+struct NumericEqualityMask {
+    const arrow::Scalar& literal;
+    arrow::BooleanBuilder& mask;
+
+    template <typename T>
+    arrow::Status Visit(const arrow::NumericArray<T>& values) {
+        using Scalar = typename arrow::TypeTraits<T>::ScalarType;
+        const auto wanted = static_cast<const Scalar&>(literal).value;
+        ARROW_RETURN_NOT_OK(mask.Reserve(values.length()));
+        for (int64_t row = 0; row < values.length(); ++row) {
+            if (values.IsNull(row)) mask.UnsafeAppendNull();
+            else mask.UnsafeAppend(values.Value(row) == wanted);
+        }
+        return arrow::Status::OK();
+    }
+
+    arrow::Status Visit(const arrow::Array&) {
+        return arrow::Status::NotImplemented("Expected a numeric array");
+    }
+};
+
 ArrowFilterRowsAttempt TryApplyArrowEqualityFilter(
     const std::shared_ptr<arrow::Table>& table,
     const std::vector<FilterConditionToken>& tokens,
@@ -1051,27 +1078,12 @@ ArrowFilterRowsAttempt TryApplyArrowEqualityFilter(
         static_cast<size_t>(table->column(column_index)->num_chunks()));
     for (const auto& chunk : table->column(column_index)->chunks()) {
         arrow::BooleanBuilder builder;
-        auto status = builder.Reserve(chunk->length());
-        if (!status.ok()) {
+        NumericEqualityMask visitor{*literal, builder};
+        if (!arrow::VisitArrayInline(*chunk, &visitor).ok()) {
             return ArrowFilterRowsAttempt::Unsupported;
         }
-        for (int64_t row = 0; row < chunk->length(); ++row) {
-            if (chunk->IsNull(row)) {
-                status = builder.AppendNull();
-            } else {
-                auto value_result = chunk->GetScalar(row);
-                if (!value_result.ok()) {
-                    return ArrowFilterRowsAttempt::Unsupported;
-                }
-                status = builder.Append((*value_result)->Equals(*literal));
-            }
-            if (!status.ok()) {
-                return ArrowFilterRowsAttempt::Unsupported;
-            }
-        }
         std::shared_ptr<arrow::Array> mask_chunk;
-        status = builder.Finish(&mask_chunk);
-        if (!status.ok()) {
+        if (!builder.Finish(&mask_chunk).ok()) {
             return ArrowFilterRowsAttempt::Unsupported;
         }
         mask_chunks.push_back(std::move(mask_chunk));
@@ -1333,8 +1345,7 @@ bool ExtractNERSequenceRowsFromTable(
 }
 
 std::shared_ptr<arrow::Table> MakeNERSequenceTable(
-    const NERSequenceBuildResult& result,
-    bool create_attention_mask) {
+    const NERSequenceBuildResult& result) {
     arrow::StringBuilder word_builder;
     arrow::StringBuilder pos_builder;
     arrow::StringBuilder tag_builder;
@@ -1358,11 +1369,10 @@ std::shared_ptr<arrow::Table> MakeNERSequenceTable(
             JoinInt64Sequence(sample.tag_ids, output_length,
                               result.batcher_config.tag_ignore_index));
         auto mask_status = mask_builder.Append(
-            create_attention_mask
-                ? BuildAttentionMaskString(sample.word_ids.size(), output_length)
-                : "");
+            BuildAttentionMaskString(sample.word_ids.size(), output_length));
+        // The sentence's real tokens, as the batcher counts them (Batch::lengths)
         auto length_status = length_builder.Append(
-            static_cast<int64_t>(output_length));
+            static_cast<int64_t>(ClampedTokenLength(sample.word_ids.size(), output_length)));
 
         if (!word_status.ok() || !pos_status.ok() ||
             !tag_status.ok() || !mask_status.ok() ||
@@ -5786,7 +5796,7 @@ std::string PipelineExecutor::PartitionedSource(int input_node, const std::strin
     auto partitioned = AddSplitPartitionColumn(
         dataset->GetArrowTable(),
         SplitPartitionOptions{policy.label_column, policy.train, policy.val, policy.test, policy.shuffle, policy.seed,
-                              stratify, "[Pipeline] Train rows of '" + name + "'"});
+                              stratify, "[Pipeline] Train rows of '" + name + "'", policy.continuous_target});
     if (!partitioned.ok()) {
         spdlog::warn("[Pipeline] '{}' could not be partitioned ({}): its steps learn from every row", name,
                      partitioned.status().ToString());
@@ -6908,16 +6918,13 @@ bool PipelineExecutor::ExecuteNERSequenceBuilder(const Node& node,
                                      node.parameters, "max_sequence_length", 0)));
         config.batcher.tag_ignore_index = OptionalIntegerParameterOrDefault(
             node.parameters, "ignore_index", -100);
-        config.batcher.create_attention_mask =
-            OptionalBooleanParameterOrDefault(node.parameters,
-                                              "create_attention_mask", true);
         config.use_pos_tags =
             !ParameterOrDefault(node.parameters, "pos_column", "").empty();
         config.require_tags = true;
 
         const auto result = BuildNERSequenceData(rows, config);
         auto output_table =
-            MakeNERSequenceTable(result, config.batcher.create_attention_mask);
+            MakeNERSequenceTable(result);
         const std::string output_dataset_name =
             "ds_ner_sequence_" + std::to_string(node.id);
         registry.RegisterArrowTable(output_table, output_dataset_name);

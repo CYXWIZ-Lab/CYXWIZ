@@ -4,6 +4,7 @@
 #include <optional>
 #include "core/metric_learning_inference_outputs.h"
 #include "core/model_decision.h"
+#include "core/sequence_model_input.h"
 #include "bert_encoder_inference_contract.h"
 #include "language_model_inference_contract.h"
 
@@ -26,6 +27,7 @@ namespace cyxwiz {
 // Forward declare
 class SequentialModel;
 class Tokenizer;
+struct ExecutionDeviceContext;
 
 /**
  * LocalInferenceServer - Embedded HTTP server for model inference
@@ -51,14 +53,16 @@ public:
     LocalInferenceServer& operator=(const LocalInferenceServer&) = delete;
 
     /**
-     * Load a model from file for inference
+     * Load a model from file for inference. Call LoadModel, UnloadModel,
+     * Start and Stop on the owning thread. Stop before changing the model.
      * @param model_path Path to .cyxmodel file
      * @return true if loaded successfully
      */
     bool LoadModel(const std::string& model_path);
 
     /**
-     * Unload the current model
+     * Unload the current model. While serving, the model stays loaded and
+     * GetLastError explains why the operation was refused.
      */
     void UnloadModel();
 
@@ -68,8 +72,9 @@ public:
     bool HasModel() const;
 
     /**
-     * Start serving on the specified port (non-blocking)
-     * @param port Port number (e.g., 8080)
+     * Start serving on the specified port; waits for listener readiness.
+     * Call Start/Stop from the owning thread.
+     * @param port Port number (e.g., 8080), or 0 for an available port
      * @return true if started successfully
      */
     bool Start(int port);
@@ -115,6 +120,9 @@ public:
     std::string GetEndpointUrl() const;
 
 private:
+    friend struct LocalInferenceServerTestAccess;
+    bool PrepareModelChange();
+
     // HTTP handlers
     void HandleHealth(const httplib::Request& req, httplib::Response& res);
     void HandleModelInfo(const httplib::Request& req, httplib::Response& res);
@@ -132,6 +140,8 @@ private:
 private:
     std::unique_ptr<httplib::Server> server_;
     std::unique_ptr<std::thread> server_thread_;
+    // Published with the model before Start, immutable until Stop joins.
+    std::unique_ptr<const ExecutionDeviceContext> model_context_;
     std::unique_ptr<SequentialModel> model_;
     std::unique_ptr<Tokenizer> text_tokenizer_;
     bool has_text_vocabulary_ = false;
@@ -142,7 +152,9 @@ private:
     bool has_sequence_pos_vocabulary_ = false;
     bool has_sequence_tag_vocabulary_ = false;
     bool sequence_batch_first_ = true;
-    bool sequence_create_attention_mask_ = true;
+    // The model's lengths contract (TOFIX242 2.5i): every forward of token
+    // ids gives the reading modules each row's length.
+    ServedSequenceLengths served_lengths_;
     bool sequence_create_causal_lm_targets_ = false;
     size_t sequence_max_sequence_length_ = 0;
     int64_t sequence_word_pad_id_ = 0;

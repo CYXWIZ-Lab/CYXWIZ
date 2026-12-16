@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -74,7 +75,7 @@ int main() {
     Check(!dir.empty(), "the shipped patterns folder is found");
     if (dir.empty()) return 1;
     auto entries = ShippedEntries(dir);
-    Check(entries.size() == 31, "31 shipped patterns (" + std::to_string(entries.size()) + ")");
+    Check(entries.size() == 34, "34 shipped patterns (" + std::to_string(entries.size()) + ")");
 
     // A pattern saved from catdog's mlp_v2 (Save selection as pattern).
     pb::Entry mine;
@@ -92,7 +93,7 @@ int main() {
     const auto chips = pb::Chips(entries);
     const std::vector<std::pair<std::string, size_t>> expected = {
         {"Basic", 4}, {"CNN", 10}, {"RNN", 5}, {"Transformer", 3}, {"Generative", 5},
-        {"Reinforcement learning", 1}, {"Blocks", 3}, {"My patterns", 1}};
+        {"Reinforcement learning", 4}, {"Blocks", 3}, {"My patterns", 1}};
     Check(chips.size() == expected.size(), "eight chips");
     for (size_t i = 0; i < chips.size() && i < expected.size(); ++i)
         Check(chips[i].label == expected[i].first && chips[i].count == expected[i].second,
@@ -113,9 +114,11 @@ int main() {
     Check(view.ready.empty() && view.not_ready.size() == 5, "Generative: five not ready");
     Check(view.not_ready_heading == "Not ready yet (5)", "five in the heading");
 
-    // PPO is under Reinforcement learning, not Custom.
+    // PPO, SAC, TD3 and DQN are under Reinforcement learning, not Custom.
     view = pb::List(entries, "Reinforcement Learning", "");
-    Check(view.ready.size() == 1 && view.ready.front()->id == "ppo_mlp", "PPO under Reinforcement learning");
+    Check(view.ready.size() + view.not_ready.size() == 4, "four Reinforcement learning patterns");
+    Check(std::any_of(view.ready.begin(), view.ready.end(), [](const auto* e) { return e->id == "ppo_mlp"; }),
+          "PPO under Reinforcement learning, ready");
 
     // Blocks: the shipped three; the user's block-category pattern is under My patterns.
     view = pb::List(entries, "BuildingBlocks", "");

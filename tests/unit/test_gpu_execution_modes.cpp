@@ -3,6 +3,7 @@
 #include <cyxwiz/gpu_execution_modes.h>
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/neural_provider_dispatch.h>
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 
 #include <arrayfire.h>
 
@@ -175,7 +176,9 @@ bool SupportedOnSomeDevice(const cyxwiz::INeuralNetworkProvider& provider, cyxwi
         if (contract && (capability.reason == R::NvidiaProviderUnsupportedContract ||
                          capability.reason == R::OpenclProviderUnsupportedContract ||
                          capability.reason == R::OneapiProviderUnsupportedContract ||
-                         capability.reason == R::OpenclProviderBelowRetentionFloor))
+                         capability.reason == R::OpenclProviderBelowRetentionFloor ||
+                         capability.reason == R::OneapiProviderBelowRetentionFloor ||
+                         capability.reason == R::OpenclProviderAboveRetentionCeiling))
             *contract = true;
     }
     return false;
@@ -243,14 +246,42 @@ TEST_CASE("The registry of record says which path each family takes per device",
                               GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
         INFO(GpuOperationFamilyName(family));
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CUDA) == GpuExecutionMode::NativeProvider);
-        // Planned on OpenCL, not offered on oneAPI or the CPU: ArrayFire runs it there today
-        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::DirectArrayFire);
+        // Not offered on oneAPI or the CPU: ArrayFire runs it there
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::ONEAPI) == GpuExecutionMode::DirectArrayFire);
         CHECK(DeclaredGpuExecutionMode(family, DeviceType::CPU) == GpuExecutionMode::DirectArrayFire);
     }
-    // A graph's Dense layers on CUDA: a provider is planned, ArrayFire runs them
-    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::DirectArrayFire);
-    CHECK(FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA)->status == ComputePathStatus::Planned);
+    // The joint Adam step is plain Adam's in every kind of run (a model
+    // graph's training too, not the learners' alone): its promise goes up to
+    // the request's own tensor limit, above which a step is the optimizer
+    // family's, per tensor on ArrayFire
+    CHECK(NeuralOpRequest::kMaxAdamTensors == 32);
+    for (const auto device : {DeviceType::CUDA, DeviceType::OPENCL}) {
+        INFO(static_cast<int>(device));
+        const DeclaredComputePath* joint = FindDeclaredComputePath(GpuOperationFamily::JointAdam, device);
+        REQUIRE(joint != nullptr);
+        CHECK(std::string(joint->note).find("Plain Adam") != std::string::npos);
+        CHECK(std::string(joint->note).find("up to 32 tensors") != std::string::npos);
+        CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Optimizer, device) == GpuExecutionMode::DirectArrayFire);
+    }
+    // The networks, the joint Adam step and PPO's sampling, loss and
+    // advantages on OpenCL: the OpenCL provider, experimental
+    for (const auto family : {GpuOperationFamily::FusedMlp, GpuOperationFamily::JointAdam, GpuOperationFamily::PpoSample,
+                              GpuOperationFamily::PpoLoss, GpuOperationFamily::PpoGae}) {
+        INFO(GpuOperationFamilyName(family));
+        CHECK(DeclaredGpuExecutionMode(family, DeviceType::OPENCL) == GpuExecutionMode::NativeProvider);
+        CHECK(FindDeclaredComputePath(family, DeviceType::OPENCL)->status == ComputePathStatus::Experimental);
+        CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(family, DeviceType::OPENCL))) ==
+              "cyxwiz.opencl-cell");
+    }
+    // A model's Dense layers on CUDA: the NVIDIA provider's fused chains, experimental;
+    // ArrayFire on the other device families
+    CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, DeviceType::CUDA) == GpuExecutionMode::NativeProvider);
+    CHECK(FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA)->status ==
+          ComputePathStatus::Experimental);
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::DenseMatmul, DeviceType::CUDA))) ==
+          "cyxwiz.nvidia-cublas-cell");
+    for (const auto device : {DeviceType::CPU, DeviceType::OPENCL, DeviceType::ONEAPI})
+        CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::DenseMatmul, device) == GpuExecutionMode::DirectArrayFire);
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Evaluation, DeviceType::CUDA) == GpuExecutionMode::Cpu);
     // A device family without rows: the family's ArrayFire mode
     CHECK(DeclaredGpuExecutionMode(GpuOperationFamily::Recurrent, DeviceType::METAL) == GpuExecutionMode::StagedArrayFire);
@@ -259,8 +290,8 @@ TEST_CASE("The registry of record says which path each family takes per device",
           "cyxwiz.nvidia-cublas-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Recurrent, DeviceType::CPU))) ==
           "arrayfire");
-    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::FusedMlp, DeviceType::OPENCL))) ==
-          "arrayfire");
+    CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Convolution2d, DeviceType::OPENCL))) ==
+          "cyxwiz.opencl-cell");
     CHECK(std::string(DeclaredComputePathName(*FindDeclaredComputePath(GpuOperationFamily::Evaluation, DeviceType::CUDA))) ==
           "host");
 
@@ -330,9 +361,12 @@ TEST_CASE("Every op a registered provider accepts has an entry naming it", "[gpu
             const GpuOperationFamily family = *NeuralOpFamily(op);
             const DeclaredComputePath* entry = FindDeclaredComputePath(family, device);
             REQUIRE(entry != nullptr);
-            // The family's reference request, from whichever device family declares one
-            std::vector<NeuralOpRequest> requests;
+            // The family's reference request: the provider's own device family's
+            // (a provider with a floor is promised from its own reference up),
+            // else whichever device family declares one
+            std::vector<NeuralOpRequest> requests = ReferenceProviderRequests(*entry, {device, 0});
             for (const auto other : kDeviceFamilies) {
+                if (!requests.empty()) break;
                 const DeclaredComputePath* with_reference = FindDeclaredComputePath(family, other);
                 if (with_reference) requests = ReferenceProviderRequests(*with_reference, {device, 0});
                 if (!requests.empty()) break;
@@ -638,6 +672,11 @@ namespace {
 // Experimental entry must not fail. Prints each check's time (the Verify
 // budget is a few seconds per route).
 void QualifyEveryEntryOn(DeviceType device, af::Backend backend) {
+    if (!cyxwiz::test::TestDeviceAllows(device)) {
+        SKIP("the test device switch hides " << cyxwiz::NeuralDevicePlatformName(device)
+                                             << " (CYXWIZ_TEST_ARRAYFIRE_BACKEND="
+                                             << cyxwiz::test::ProcessTestDevice().name << ")");
+    }
     if (!DeviceFamilyPresent(device)) {
         WARN(cyxwiz::NeuralDevicePlatformName(device) << ": this machine has no ArrayFire backend for it; not checked");
         return;
@@ -663,6 +702,25 @@ void QualifyEveryEntryOn(DeviceType device, af::Backend backend) {
         INFO(said);
         WARN(said);
         CHECK(check.result != cyxwiz::ComputePathCheckResult::Failed);
+        // The fused MLP entry, Verified: its kernels' speed beside ArrayFire
+        // (on OpenCL only up to the provider's own ceiling)
+        const cyxwiz::FusedSpeedMeasure& speed = check.fused_speed;
+        if (entry.family == GpuOperationFamily::FusedMlp && check.result == cyxwiz::ComputePathCheckResult::Verified) {
+            std::string points;
+            for (const auto& point : speed.points)
+                points += " [" + std::to_string(point.work) + ": fused " + std::to_string(point.fused_ms) +
+                          " ms, ArrayFire " + std::to_string(point.arrayfire_ms) + " ms]";
+            WARN(EntryName(entry) << " speed: " << cyxwiz::FusedSpeedBoundName(speed.bound) << ", faster up to "
+                                  << speed.faster_up_to << " rows x weights, " << speed.milliseconds << " ms;"
+                                  << points << (speed.note.empty() ? "" : "; " + speed.note));
+            CHECK(!speed.points.empty());
+            CHECK(speed.faster_up_to > 0);
+            CHECK(speed.bound != cyxwiz::FusedSpeedMeasure::Bound::None);
+            CHECK(speed.milliseconds < 3000.0);
+        } else {
+            CHECK(speed.bound == cyxwiz::FusedSpeedMeasure::Bound::None);
+            CHECK(speed.points.empty());
+        }
         if (entry.status != ComputePathStatus::Shipped) continue;
         if (check.result == cyxwiz::ComputePathCheckResult::Absent && !required) continue;
         CHECK(check.result == cyxwiz::ComputePathCheckResult::Verified);
@@ -681,4 +739,43 @@ TEST_CASE("Every shipped CUDA entry is verified on this machine's first CUDA dev
 TEST_CASE("Every shipped OpenCL entry is verified on this machine's first OpenCL device",
           "[gpu_execution][neural_provider][qualification][opencl]") {
     QualifyEveryEntryOn(DeviceType::OPENCL, AF_BACKEND_OPENCL);
+}
+
+TEST_CASE("Verify's speed measure finds where the fused kernels stop being faster",
+          "[gpu_execution][neural_provider][qualification]") {
+    using cyxwiz::DecideFusedSpeed;
+    using cyxwiz::FusedSpeedMeasure;
+    FusedSpeedMeasure measure;
+    // Faster, then slower: interpolated linearly in work between the two
+    measure.points = {{2'000'000, 0.5, 1.0}, {8'000'000, 0.8, 1.0}, {16'000'000, 1.4, 1.0}, {32'000'000, 2.6, 1.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::Crossed);
+    // 0.2 ms ahead at 8M, 0.4 ms behind at 16M: a third of the way
+    CHECK(measure.faster_up_to == 8'000'000 + 8'000'000 / 3);
+    CHECK(std::string(cyxwiz::FusedSpeedBoundName(measure.bound)) == "crossed");
+    // Even at a size: crossed there
+    measure.points = {{2'000'000, 0.5, 1.0}, {8'000'000, 1.0, 1.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::Crossed);
+    CHECK(measure.faster_up_to == 8'000'000);
+    // Faster at every size: the largest, a lower bound
+    measure.points = {{2'000'000, 0.5, 1.0}, {8'000'000, 0.6, 1.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::FasterAtEverySize);
+    CHECK(measure.faster_up_to == 8'000'000);
+    // Slower already at the smallest: the smallest, an upper bound
+    measure.points = {{2'000'000, 1.5, 1.0}, {8'000'000, 2.0, 1.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::SlowerAtEverySize);
+    CHECK(measure.faster_up_to == 2'000'000);
+    // A size the provider did not take is skipped (the OpenCL ceiling)
+    measure.points = {{2'000'000, 0.5, 1.0}, {8'000'000, 0.0, 0.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::FasterAtEverySize);
+    CHECK(measure.faster_up_to == 2'000'000);
+    // Nothing timed on both paths: not measured
+    measure.points = {{2'000'000, 0.0, 0.0}};
+    DecideFusedSpeed(measure);
+    CHECK(measure.bound == FusedSpeedMeasure::Bound::None);
+    CHECK(measure.faster_up_to == 0);
 }

@@ -1,0 +1,126 @@
+#pragma once
+
+// What the graph's Spectrogram, Mel Spectrogram or MFCC node computes: its
+// parameters as the DSP core's spec (cyxwiz/audio_dsp.h), the shape they give,
+// and the features of a batch of clips on the run's device. The compiler, the
+// audio batcher, the checkpoint's record and the placement plan all read the
+// node through these.
+
+#include "graph_compiler.h"
+
+#include <cyxwiz/audio_dsp.h>
+#include <cyxwiz/tensor.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+// The words of the node's choices, in the order of the spec's enums: its
+// parameter values, the checkpoint's record and the messages use these.
+inline constexpr std::array<const char*, 3> kAudioWindowWords{"hann", "hamming", "rectangular"};
+inline constexpr std::array<const char*, 3> kAudioPadWords{"reflect", "constant", "replicate"};
+inline constexpr std::array<const char*, 2> kAudioMelScaleWords{"htk", "slaney"};
+inline constexpr std::array<const char*, 2> kAudioMelNormWords{"none", "slaney"};
+inline constexpr std::array<const char*, 3> kAudioScaleWords{"linear", "log", "db"};
+inline constexpr std::array<const char*, 3> kAudioDeltaWords{"none", "delta", "delta_delta"};
+
+// The node's delta window in frames: odd (an even one would compute as one
+// frame less, as torchaudio does) and at most kMaxDeltaWindow.
+inline constexpr int kMinDeltaWindow = 3;
+inline constexpr int kMaxDeltaWindow = 99;
+
+// The samples every clip of a set is cut or padded to: `seconds` at
+// `sample_rate`, at least one.
+int64_t AudioClipSamples(int sample_rate, float seconds);
+
+// Reads a Spectrogram, Mel Spectrogram or MFCC node into `config`: its feature,
+// spec and deltas. A parameter the node does not hold takes its default: torchaudio's
+// (transforms.Spectrogram, MelSpectrogram, MFCC), with the values in dB, at
+// most 80 below the clip's largest. Empty, or the parameter that cannot be
+// used and why.
+std::string ReadAudioFeatureNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// Reads an Audio Augmentation node into config.augmentation (audio_augmentation.h)
+// and sets has_augmentation. Probabilities are 0 to 1, a range's minimum at most
+// its maximum, mask counts 0 to kMaxAudioMasks and widths 1 or more. Empty, or
+// the parameter that cannot be used and why.
+std::string ReadAudioAugmentationNode(const ::gui::MLNode& node, AudioPreprocessingConfig& config);
+
+// The node's spec on clips at `sample_rate`.
+audio::AudioFeatureSpec AudioFeatureSpecOf(const AudioPreprocessingConfig& config, int sample_rate);
+
+// The feature's own values per frame: the frequency bins (n_fft / 2 + 1), the
+// mel bands or the coefficients.
+size_t AudioFeatureBaseBins(const AudioPreprocessingConfig& config);
+
+// The blocks of a frame: 1 (the feature), 2 (and its deltas) or 3 (and the
+// deltas of the deltas), each AudioFeatureBaseBins wide, in that order.
+size_t AudioFeatureBlocks(const AudioPreprocessingConfig& config);
+
+// The values each frame of the node's features holds: AudioFeatureBaseBins x
+// AudioFeatureBlocks. The compiler's shape, Properties and the code export
+// read the width here.
+size_t AudioFeatureBins(const AudioPreprocessingConfig& config);
+
+// One clip's features, [frames, bins]: bins are the frequency bins, the mel
+// bands or the coefficients, and their deltas (AudioFeatureBins). `error`: why these settings give none (a clip not
+// longer than half of n_fft has nothing to mirror past its ends). With no
+// feature node (has_feature_node false) the model reads the raw waveform:
+// [samples, 1], a step a sample.
+struct AudioFeatureShape {
+    size_t frames = 0;
+    size_t bins = 0;
+    int sample_rate = 0;  // the clips it is for
+    int64_t samples = 0;
+    AudioClipMode clip_mode = AudioClipMode::Head;  // Whole: frames and samples are the longest clip's
+    std::string error;
+};
+AudioFeatureShape AudioFeatureShapeOf(const AudioPreprocessingConfig& config, int sample_rate, int64_t samples);
+
+// The model input the features give: samples of [frames, bins], torch's
+// [N, T, F]. Where the compiler read a first Reshape as the image's shape, that
+// shape is kept. The clips' rate, length and clip mode go into the
+// configuration with it.
+void ApplyAudioInputShape(const AudioFeatureShape& shape, TrainingConfiguration& config);
+
+// Mel bands that hold no frequency of the FFT, and so never change (more mels
+// than n_fft can tell apart), as a sentence with the fix; empty when every
+// band holds one.
+std::string EmptyMelBandsWarning(const AudioPreprocessingConfig& config, int sample_rate);
+
+// Whether a batch reaches the model as [length, features] samples, not as rows:
+// audio features.
+inline bool ReadsFrameSequences(const TrainingConfiguration& config) {
+    return config.preprocessing_domain == PreprocessingDomain::Audio && config.input_shape.size() == 2;
+}
+
+// (rows, frames, clips): 1 in each clip's own `own[c]` frames, 0 after them.
+af::array AudioFrameMask(const std::vector<int32_t>& own, int64_t rows, int64_t frames);
+
+// The features of `waveforms` (Float32 [clips, samples] at `sample_rate`, zeros
+// after each clip's end), clip i being `lengths[i]` samples long, evaluated on
+// the calling thread's ArrayFire device: (bins, frames, clips), the row-major
+// [clips, frames, bins]; `frames` gets each clip's own frames (1 .. frames,
+// the frames after them are 0). Each clip is computed as if it were
+// alone, so its frames are the same in any window and beside any batchmates: a
+// clip shorter than MinimumClipSamples is padded with zeros to it, its centred
+// frames past its own end are padded as the spec pads (by reflection at its
+// own end), the scale's top dB is taken over its own frames, and the frames
+// after its own are 0. A batch whose frames pass 2^25 values is computed some
+// clips at a time, so the memory beside its input and output is bounded.
+// With deltas, each clip's deltas (and the deltas of those) are computed over
+// its own frames (audio::ComputeDeltas with its frame count: the last frame
+// repeated is its own) and appended after the feature's values: (bins x
+// blocks, frames, clips), 0 after its frames in every block.
+// Throws when the batch is shorter than MinimumClipSamples.
+af::array ComputeAudioFeatures(const Tensor& waveforms, const std::vector<int32_t>& lengths, int sample_rate,
+                               const AudioPreprocessingConfig& config, std::vector<int32_t>& frames);
+
+// "MelSpectrogram": the feature node's kind, for the trace and the placement.
+const char* AudioFeatureName(AudioFeatureType type);
+
+}  // namespace cyxwiz

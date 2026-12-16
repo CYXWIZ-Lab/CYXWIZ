@@ -19,7 +19,8 @@ enum class Context { Any, StudioCanvas, ScriptEditor, ScriptDebugging, ScriptNot
 
 const char* ContextName(Context context);
 
-enum class TrainingState { Idle, Running, Paused };
+// WaitingForGpu: the run waits for another run's GPU; it can be stopped, not paused.
+enum class TrainingState { Idle, Running, Paused, WaitingForGpu };
 
 // A panel the sidebar knows about, in sidebar order.
 struct PanelEntry {
@@ -75,6 +76,11 @@ struct MenuInputs {
     bool has_project = false;
     int selected_nodes = 0;
     TrainingState training = TrainingState::Idle;
+    // The run in progress keeps resume checkpoints (Stop and keep a checkpoint)
+    bool run_keeps_checkpoints = false;
+    // A PPO run trains on the canvas (outside `training`, which is the
+    // TrainingManager's run): nothing else may start a training meanwhile
+    bool rl_training = false;
     bool signed_in = false;
     // The signed-in account (auth::UserInfo): name, user name, email, plan.
     std::string user_name;

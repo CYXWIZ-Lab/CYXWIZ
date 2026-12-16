@@ -39,7 +39,18 @@ struct CacheFolder {
     std::string extension = ".parquet";
     // True for a file a loaded dataset reads (never removed); unset: none.
     std::function<bool(const std::filesystem::path&)> in_use;
+    // The size pass never removes the most recently written file: a cache
+    // whose one entry is over the size is still a cache (the age pass still
+    // removes it).
+    bool keep_newest = false;
 };
+
+// A cache file this process has open (a prepared audio set mapped by a run):
+// held, it is in use for every folder's rule and Clear. Hold and Release in
+// pairs; a file held twice is released twice.
+void HoldCacheFile(const std::filesystem::path& path);
+void ReleaseCacheFile(const std::filesystem::path& path);
+bool CacheFileHeld(const std::filesystem::path& path);
 
 CacheFolderUsage MeasureCacheFolder(const CacheFolder& folder);
 
@@ -53,17 +64,32 @@ CachePruneResult PruneCacheFolder(const CacheFolder& folder, uint64_t max_bytes 
 // Every file the rule covers, except those in use.
 CachePruneResult ClearCacheFolder(const CacheFolder& folder);
 
+// The rules of cache/audio (`folder`): the recordings' manifests (.cyxaudio)
+// by themselves, and the prepared audio sets (.arrow) among themselves,
+// never the most recently used set; so the sets never push out the manifest
+// of the recordings in use. `in_use` is set on both.
+std::vector<CacheFolder> AudioCacheRules(const std::filesystem::path& folder,
+                                         const std::function<bool(const std::filesystem::path&)>& in_use = {});
+
 // The prepared-data caches: this PC's temp cache (Parquet copies of large
 // files), and with a project its cache/ingestion (Data Input copies, reused
-// next time) and cache/materialized/streamed (a streamed preparation's
-// output, written again each run). `in_use` is set on each.
+// next time), cache/materialized/streamed (a streamed preparation's output,
+// written again each run) and cache/audio (audio manifests and prepared audio
+// sets: measured and cleared as one folder, pruned by AudioCacheRules).
+// `in_use` is set on each.
 struct NamedCacheFolder {
     std::string label;
     std::string detail;
-    CacheFolder folder;
+    CacheFolder folder;  // what is measured and cleared
+    // The rules its prune applies one by one; empty: `folder`'s own.
+    std::vector<CacheFolder> rules;
 };
 std::vector<NamedCacheFolder> PreparedDataCacheFolders(
     const std::filesystem::path& project_root,
     const std::function<bool(const std::filesystem::path&)>& in_use = {});
+
+// The folder's prune: each of its rules, the results added up.
+CachePruneResult PruneNamedCacheFolder(const NamedCacheFolder& cache, uint64_t max_bytes = kCacheFolderMaxBytes,
+                                       int max_age_days = kCacheFolderMaxAgeDays);
 
 }  // namespace cyxwiz

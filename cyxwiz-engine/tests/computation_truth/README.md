@@ -174,8 +174,16 @@ row's values and label are compared with Python reading the same files:
   value window then each feature's, chronological parts);
 - image: PNG class folders (RGB, grey, RGBA, an 8 x 8 shrunk by its block
   means) at 4 x 4, u8 / 255 in height, width, channel order;
-- audio: WAV class folders, the magnitude spectrogram (centred, symmetric
-  Hann) z-scored per clip;
+- audio: WAV class folders, some clips shorter than the length; the
+  magnitude spectrogram, the log mel spectrogram and the MFCCs as torchaudio
+  computes them on each clip alone (periodic Hann, centred, reflect padding),
+  `[frames, bins]`, the frames after a shorter clip's own 0 and its own
+  frames carried with the batch, nothing scaling them; Normalize on the
+  spectrogram per bin (fitted on the Train clips' real frames, the statistics
+  too) and per clip against torch's masked mean and std; on the
+  spectrogram a Flatten -> Dense and a GRU trained 2 epochs against PyTorch.
+  This kind alone needs torchaudio: run the generator with `audio` from the
+  venv of "Audio DSP against torchaudio" below;
 - sparse: `text.csv` through TFIDFVectorizer (vocabulary and idf from the
   Train rows, l2 rows), the CSR batches compared as dense rows; then a
   linear model (`sparse_linear.py`) trained 2 epochs on those batches against
@@ -194,6 +202,127 @@ go up once and a batch sends its row positions and labels.
 After changing the model or the export: `test_oracle_data --write-exports
 <repo>/cyxwiz-engine/tests/computation_truth/fixtures/data_parity`, then the
 generator, then `check_oracle_fixtures.py . --update data_parity_tabular_pytorch.json`.
+
+## A resumed run: `test_oracle_resume`
+
+`test_oracle_resume` (`tests/oracle/test_oracle_resume.cpp`, ctest
+`oracle_oracle_resume_<device>`): a run resumed from a checkpoint is the run
+that was never stopped.
+
+- Against PyTorch (`fixtures/resume_pytorch.json`,
+  `reference/generate_resume_fixtures.py`): a Linear(4, 3) over a fixed
+  gradient stream, 4 epochs of 3 steps; Adam with ReduceLROnPlateau (each
+  epoch, fixed validation losses, `threshold_mode="abs"` as the Engine's) and
+  SGD with momentum and OneCycleLR (each step, `cycle_momentum=False`). torch
+  saves the model's, optimizer's and scheduler's `state_dict` after each epoch
+  k = 1..3 and resumes from it in new objects (the generator checks that is
+  its own straight run). The Engine saves a checkpoint v2 at k, restores it
+  into a new model, optimizer and TrainingSchedulerController and goes on: the
+  state at k (moments, steps, velocity; the scheduler's step, rate, best, bad
+  epochs) and every later step's parameters and rate within the optimizer
+  fixture's tolerance (atol 2e-6, rtol 2e-5); the resumed run equals the
+  Engine's straight run bit for bit on the CPU.
+- Engine against Engine, every kind of data (tabular with dropout, class
+  balancing, gradient accumulation 2 with a part window, Adam and a one-cycle
+  schedule; series with SGD momentum and a plateau schedule; text and sparse
+  with early stopping; images with flips; audio with noise; a causal LM and a
+  token tagger): a straight run of 4 epochs writes resume checkpoints at every
+  epoch end and every 2 optimizer steps; runs resumed from each epoch end and
+  from a point inside epoch 2 must give every later batch's running loss and
+  accuracy, the epochs' figures, the final weights (after the best is put
+  back), the best's epoch and the terminal status of the straight run. Bit for
+  bit on the CPU; on a GPU within atol 1e-6, rtol 1e-5 (measured: bit for bit
+  on CUDA and OpenCL too).
+
+After changing the generator: `py -3.12 reference/generate_resume_fixtures.py`,
+then `check_oracle_fixtures.py . --update resume_pytorch.json`.
+
+## Audio DSP against torchaudio: `test_oracle_audio_dsp`
+
+`test_oracle_audio_dsp` (`tests/oracle/test_oracle_audio_dsp.cpp`, ctest
+`oracle_oracle_audio_dsp_<device>`) checks the audio DSP core,
+`cyxwiz-backend/include/cyxwiz/audio_dsp.h`, against torchaudio 2.10
+(`fixtures/audio_dsp_torchaudio.json`, `reference/generate_audio_dsp_fixtures.py`):
+
+- `torch.stft`: periodic Hann, Hamming and rectangular windows; reflect,
+  constant and replicate padding; center off; `win_length < n_fft`; n_fft 400,
+  257 (a prime: Bluestein's algorithm on OpenCL) and 375 (odd). The edge frames
+  of the reflect case are reported on their own. A silent column beside loud
+  ones is exactly zero at four lengths (`DeviceRfft`).
+- `melscale_fbanks` (htk / slaney scale x none / slaney norm), with the number
+  of all-zero filters (torchaudio has one at n_fft 512, 128 mels, 16 kHz; none
+  at 400 / 80); `create_dct(norm="ortho")`.
+- `MelSpectrogram` (defaults, the Engine node's 512 / 256 / 128, slaney
+  magnitude), `AmplitudeToDB` (power with top_db 80, magnitude without),
+  `ln(max(mel, 1e-10))`, `MFCC` (defaults, 13 of 40 mels, and the DCT of ln mel).
+- The SDK wrapper `AudioProcessing`: its magnitude spectrogram against
+  `torch.stft` (Hann, `win_length < n_fft`, rectangular without center), its
+  mel and MFCC equal to the core's, and what it refuses (a window longer than
+  n_fft, an unknown window, a clip not longer than n_fft / 2).
+- `torchaudio.functional.resample` (`fixtures/audio_resample_torchaudio.json`,
+  same generator): 44.1 -> 16, 8 -> 16, 22.05 -> 16 and 48 -> 22.05 kHz on a
+  tone, a sweep to 95 % of the Nyquist frequency and noise, with torchaudio's
+  output length; a 10 kHz tone taken from 44.1 to 16 kHz is removed (below
+  -40 dB, torchaudio's RMS) by `audio::Resample` and by
+  `AudioProcessing::Resample` (linear interpolation used to fold it to 6 kHz at
+  RMS 0.598); `SignalProcessing::Resample` to fewer than 2 samples is empty.
+- The same resample on 150 s of 8 kHz noise, which the core takes in two
+  blocks: the values at the split, at both ends and every 997th; the first
+  outputs from the inputs `audio::ResampleInputLength` names alone; the device
+  memory of ten minutes resampled.
+- `torchaudio.functional.compute_deltas` (`fixtures/audio_deltas_torchaudio.json`,
+  same generator), `audio::ComputeDeltas` and its delta-delta: windows 3, 4
+  (torchaudio computes it as 3), 5 and 9 on MFCCs and random values, one frame,
+  three frames under a window of nine; a batch of clips of 50, 37, 3 and 1 own
+  frames, each clip's deltas torchaudio's on the clip alone (the last frame
+  repeated is the clip's own), 0 after its frames, and the same bits with NaN or
+  infinity after them; 1e-5.
+- The settings the core refuses (win_length above n_fft, hop 0, a clip too
+  short for reflect padding, n_mfcc above n_mels, dB at power 3, another DSP
+  version, integer samples, a rate of 0, rates whose filter passes 2^24
+  values, a delta window below 3).
+
+Error is the largest |actual - expected| of a case over its largest
+|expected|; each case prints it. Tolerances: STFT 1e-5, filterbank / mel / dB
+/ ln / resample 1e-4, MFCC 1e-3, deltas 1e-5. `top_db` is per clip: torchaudio's rule for one clip or
+a 4-D batch; on a 3-D batch torchaudio takes one largest value over all clips
+(the fixture's `joint_3d` keeps that result, and the test shows it differs).
+
+`test_audio_ingress` (ctest `oracle_audio_ingress_<device>`) checks what comes
+before: `AudioProcessing::ReadAudio` against `scipy.io.wavfile`
+(`fixtures/audio_decode_scipy.json`, same generator: 8, 16, 24 and 32 bit and
+float WAV files, 1 to 6 channels, exact to 1e-7) and the batch's waveforms,
+clips at four sample rates in one upload, against the resample fixture.
+
+`test_audio_training` (ctest `oracle_audio_training_<device>`) trains audio
+graphs from the Data Input on: every layer that can read the `[frames, bins]`
+features first, the features' device and upload count in the run's trace, the
+refusals before training, Run Test and Local Debug. It also compiles every
+option of the Spectrogram, Mel Spectrogram and MFCC nodes from the parameters a
+graph saves and compares the features, before the per-clip normalization, with
+`torchaudio.transforms` (`fixtures/audio_nodes_torchaudio.json`,
+`reference/generate_audio_node_fixtures.py`): the nodes as dropped, power and
+magnitude, the three scales, top dB and the floor, windows, padding, centring,
+and the Slaney mel bands; 1e-4, MFCC 1e-3, on two clips whose own loudest values
+differ, so a top dB taken over the batch would fail.
+
+`test_audio_preparation` (ctest `oracle_audio_preparation_<device>`) keeps what
+a checkpoint records of those features: Run Test, a checkpoint loaded for it, a
+warm start and a resume refuse each changed setting by name.
+
+The fixtures need torchaudio, which the generators' usual `py -3.12` does not
+have. They are generated in a venv of their own that holds Python 3.12.8,
+torch 2.10.0+cpu, torchaudio 2.10.0+cpu, numpy 2.5.5 and scipy 1.18.1. To
+make it:
+
+```
+py -3.12 -m venv <venv>
+<venv>/Scripts/python -m pip install torch==2.10.0+cpu torchaudio==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+<venv>/Scripts/python -m pip install numpy scipy
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_dsp_fixtures.py
+<venv>/Scripts/python cyxwiz-engine/tests/computation_truth/reference/generate_audio_node_fixtures.py
+py -3.12 scripts/checks/check_oracle_fixtures.py . --update audio_dsp_torchaudio.json audio_resample_torchaudio.json audio_decode_scipy.json audio_nodes_torchaudio.json
+```
 
 Initial target cases:
 
@@ -650,11 +779,36 @@ statistics to float precision.
 generate_ppo_sb3_curves.py is not a test fixture generator but the reference
 the trainer is judged by: it trains SB3 PPO on the Engine's own environments
 (pycyxwiz.rl, the same MuJoCo build) with test_ppo_trainer's settings and
-copy counts for three seeds, and records every update in
-cyxwiz-engine/resources/rl_reference/ppo_sb3_curves.json, which the RL
-Training Dashboard draws under a run of the same environment and settings. On 2026-11-09 SB3 reached CartPole's 475 at 59,648 /
-64,256 / 72,192 steps and InvertedPendulum's 950 at 120,832 / 135,168 /
-161,792; the Engine's trainer reached them at 69,376 and 122,880.
+copy counts (three seeds; ten for InvertedPendulum, the stability gate's
+ten-seed task, judged by tests/judge_rl_stability_gate.py), and records every
+update in cyxwiz-engine/resources/rl_reference/ppo_sb3_curves.json, which the
+RL Training Dashboard draws under a run of the same environment and settings.
+On 2026-11-09 SB3 reached CartPole's 475 at 59,648 / 64,256 / 72,192 steps and
+InvertedPendulum's 950 at 120,832 / 135,168 / 161,792; the Engine's trainer
+reached them at 69,376 and 122,880.
+
+A reference file records the versions it was made with ("versions"); runs of
+other versions are never merged into it. When MuJoCo, SB3, gymnasium or torch
+moves, record every task and seed again (one seed per process, each with its
+own --output) and replace the file with `--merge <parts> --supersede`: the
+replaced runs stay in the file's "history" (versions, and per task and seed
+the step of first reaching the target and the final mean return). Run the
+PPO generator with torch's default thread count, as the recorded runs were
+made: one thread changes the rounding, and the curves drift from the fifth
+digit on (CartPole seed 1 differs from its fifth update). On a busy machine
+set `KMP_BLOCKTIME=0` and `OMP_WAIT_POLICY=PASSIVE`: the results stay
+bit-identical and the threads stop spinning.
+
+MuJoCo 4.0.1 against the recorded 3.17.0 runs (2026-12-09; SB3 2.7.1, torch
+2.10.0+cpu, gymnasium 1.2.3, Python 3.12.8): CartPole and InvertedPendulum
+seeds 1-3 are bit-identical, update for update; InvertedPendulum's ten seeds
+reach 950 at 161,792 / 120,832 / 135,168 / 120,832 / 151,552 / - / 120,832 /
+116,736 / 120,832 / 196,608 (9 of 10, 116,736-196,608). HalfCheetah differs
+from the first rows on (seed 1's mean return at 26,112 steps: 229.08 on 4.0.1,
+242.36 on 3.17.0) and ends at 5,115.6 / 4,834.9 / 4,812.0 (3.17.0: 2,973.2 /
+4,651.1 / 4,660.6). ppo_sb3_curves.json holds the 4.0.1 runs, with the 3.17.0
+ones in its history. DQN's CartPole has no MuJoCo: its three seeds are
+bit-identical, and dqn_sb3_curves.json only names the new versions.
 
 generate_sac_sb3_curves.py does the same for SAC (SB3's SAC on the Engine's
 environments, a row every 1,000 steps: mean return of the last 100, critic and
@@ -721,7 +875,7 @@ lifecycle truth is exact, and the run uses the strict execution policy.
 
 `test_training_executor_arrow_parquet --paused-control-matrix-only` exercises
 resume and cancellation while paused across Arrow, Parquet, external
-`IBatcher`, and sequence `ISequenceBatcher` runs. It proves that paused work
+`IBatcher`, and token sequence (`SequenceBatcher`) runs. It proves that paused work
 does not advance, resumed work consumes every remaining batch exactly once,
 and cancellation cannot release the pause wait into another batch. Arrow,
 Parquet, and external tabular cases require strict zero-fallback ArrayFire
@@ -729,8 +883,9 @@ execution. Sequence exposes its declared compatibility policy because token
 accuracy is not yet a strict-resident metric.
 
 `test_training_executor_dataset_handle` exercises the same production
-`TrainingExecutor`/`DatasetBatcher` control loop for the legacy
-`DatasetHandle` compatibility path. Its barrier-controlled resume case proves
+`TrainingExecutor` control loop on host-built `DatasetBatcher` batchers over a
+`DatasetHandle` (training itself no longer reads `DatasetHandle` datasets; the
+batcher stays for Run Test). Its barrier-controlled resume case proves
 three batches and three optimizer updates occur exactly once; its cancellation
 case proves a paused run closes after the first batch without another update.
 Both cases commit CPU device 0 through the pending Preferences selection,

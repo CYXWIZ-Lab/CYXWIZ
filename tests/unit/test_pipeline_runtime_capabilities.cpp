@@ -8,7 +8,7 @@
 TEST_CASE("Data Input runtime formats follow the production source catalog",
           "[pipeline][capabilities][data_input]") {
     std::set<std::string> expected{
-        "auto", "csv", "tsv", "json", "jsonl", "parquet", "feather", "arrow", "ipc", "zip_text"};
+        "auto", "csv", "tsv", "json", "jsonl", "parquet", "feather", "arrow", "ipc", "zip_text", "txt"};
     if (cyxwiz::data_input::kHdf5BuildAvailable) expected.insert({"hdf5", "h5", "hdf"});
     int checked = 0;
     for (const auto& capability : cyxwiz::ResolvePipelineAllowedParameterValues("DataInput")) {
@@ -37,7 +37,8 @@ TEST_CASE("Training capability registry allows the CNN stack",
                                 NodeType::PixelShuffle, NodeType::GroupNorm,
                                 NodeType::InstanceNorm, NodeType::GlobalAvgPool, NodeType::Conv1D,
                                 NodeType::GlobalMaxPool, NodeType::AdaptiveAvgPool,
-                                NodeType::DepthwiseConv2D, NodeType::Conv3D}) {
+                                NodeType::DepthwiseConv2D, NodeType::Conv3D, NodeType::MaxPool1D,
+                                NodeType::AvgPool1D}) {
         CAPTURE(static_cast<int>(type));
         const auto support = cyxwiz::ResolvePipelineTrainingBackendSupport(type);
         REQUIRE(support.mode == PipelineTrainingBackendSupportMode::Allowed);

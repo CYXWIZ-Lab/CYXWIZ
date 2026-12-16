@@ -15,6 +15,15 @@
 //   and those tests with the raw call). SortWithIndex keeps sort-by-key with a
 //   0..n-1 payload: the same results (both are stable sorts).
 
+//
+// A rule with no helper: never index with an index array that is itself a
+// slice (order(af::seq(start, end)), a column of an index matrix). On
+// ArrayFire 3.10.0's OpenCL and oneAPI backends x(part), x(part, af::span) and
+// x(part) = v then read the indices from the start of the sliced array (a
+// u32 one; other types are cast, which copies). Use af::lookup(x, part, dim),
+// or part.copy() as the index. Fixed in ArrayFire 3.10.1. Standalone
+// reproducer: scripts/arrayfire_probes/index_array_slice.
+
 #include <arrayfire.h>
 
 namespace cyxwiz {

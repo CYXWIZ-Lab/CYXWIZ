@@ -4,6 +4,7 @@
 #include "datasets/image_folder_dataset.h"
 #include "graph_compiler_dataset_hooks.h"
 #include "prepared_image_set.h"
+#include "project_cache_dir.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/neural_provider.h>
@@ -121,7 +122,7 @@ std::string ImageQualityKey(const DataRegistry::ImageDatasetEntry& entry, int wi
 }
 
 fs::path ImageQualityCacheDir() {
-    return ImageCacheDir("quality");
+    return ProjectCacheDir("quality");
 }
 
 std::optional<ImageQualityAnalysis> AnalyzeImageQuality(const DataRegistry::ImageDatasetEntry& entry,

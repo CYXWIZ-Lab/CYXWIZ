@@ -491,9 +491,10 @@ void FeatureImportancePanel::PrepareData() {
         feature_names_.push_back(model_inputs_[static_cast<size_t>(i)]);
     }
 
-    // A text target (class names) maps through the sorted label vocabulary
-    // training uses, so the classes match the model's outputs; reading it as
-    // numbers made every target 0 (TOFIX145).
+    // The classes the model's outputs stand for (TOFIX242 2.7f, Q-b2). The
+    // analysed column is the active model's label: every cell through the
+    // trained run's label policy (texts and renumbered numbers alike).
+    // Otherwise texts in the policy's order and numbers as they are.
     const size_t n_rows = current_table_->GetRowCount();
     const size_t target = static_cast<size_t>(target_column_);
     bool text_target = false;
@@ -501,38 +502,31 @@ void FeatureImportancePanel::PrepareData() {
         text_target = !DataAnalyzer::ToDouble(current_table_->GetCell(row, target)).has_value() &&
                       !current_table_->GetCellAsString(row, target).empty();
     }
-    LabelVocabulary vocabulary;
-    if (text_target) {
-        std::vector<std::string> names(n_rows);
-        for (size_t row = 0; row < n_rows; row++) names[row] = current_table_->GetCellAsString(row, target);
-        vocabulary = BuildLabelVocabulary(names);
-    }
+    std::vector<std::string> cells(n_rows);
+    for (size_t row = 0; row < n_rows; row++) cells[row] = current_table_->GetCellAsString(row, target);
+    const ActiveModelInfo info = TrainingManager::Instance().GetActiveModelInfo();
+    const bool trained_label =
+        info.label_policy && target < headers.size() && headers[target] == info.effective_label_column;
+    const std::vector<double> classes =
+        AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
 
-    // Rows with a missing input or target are left out (training refuses them).
+    // Rows with a missing input, or with no class (an empty cell, or a value
+    // the trained run does not know), are left out: training refuses them,
+    // and they have nothing to score against.
     for (size_t row = 0; row < n_rows; row++) {
         std::vector<double> values(columns.size(), 0.0);
-        bool complete = true;
+        bool complete = row < classes.size() && !std::isnan(classes[row]);
         for (size_t j = 0; j < columns.size() && complete; j++) {
             const auto value = DataAnalyzer::ToDouble(current_table_->GetCell(row, columns[j]));
             complete = value.has_value();
             values[j] = value.value_or(0.0);
-        }
-        double y = 0.0;
-        if (complete && text_target) {
-            const int index = vocabulary.IndexOf(current_table_->GetCellAsString(row, target));
-            complete = index >= 0;
-            y = index;
-        } else if (complete) {
-            const auto value = DataAnalyzer::ToDouble(current_table_->GetCell(row, target));
-            complete = value.has_value();
-            y = value.value_or(0.0);
         }
         if (!complete) {
             ++skipped_rows_;
             continue;
         }
         inputs_data_.push_back(std::move(values));
-        y_data_.push_back(y);
+        y_data_.push_back(classes[row]);
     }
 }
 

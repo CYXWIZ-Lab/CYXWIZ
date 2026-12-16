@@ -86,6 +86,12 @@ TrainButton TrainState(const TrainInputs& in);
 // A supervised run's line on the bar: "Epoch 3 / 10", "Paused at epoch 3 / 10",
 // "Waiting for the GPU" (compact: "Waiting").
 std::string TrainingRunText(int epoch, int total_epochs, bool paused, bool waiting_for_gpu, bool compact);
+// The button beside Stop while a run is active: Resume when it is paused (paused
+// wins over waiting, so a run paused before its wait for the GPU keeps Resume),
+// Pause while it runs, and none while it waits for the GPU (it has not started,
+// so only Stop applies).
+enum class RunControl { Pause, Resume, None };
+RunControl RunControlFor(bool paused, bool waiting_for_gpu);
 // An RL run's line shortened to its state: its first part without "PPO " or
 // "SAC ", a wait as "Waiting", first letter capitalised ("PPO update 196 -
 // 50,176 steps - CUDA" -> "Update 196"; "SAC 212,000 steps - CUDA" ->
@@ -159,6 +165,17 @@ float ZoomStep(float zoom, int direction);
 Availability ZoomIn(float zoom);
 Availability ZoomOut(float zoom);
 std::string ZoomText(float zoom);  // "100%"
+
+// ---- A node's pins on the canvas.
+// The pins down one side of a node's box: `pitch` apart (the zoomed row of one
+// pin), closer when the side has no room for that many, the column centred on
+// the side. So the pins follow the zoom and never reach past the box. Whole
+// pixels, as the canvas places rows on whole pixels.
+struct PinColumn {
+    float offset = 0.0f;  // from the top of the side to the first pin's row
+    float pitch = 0.0f;   // the height of one pin's row
+};
+PinColumn FitPins(size_t count, float side_height, float pitch);
 
 // ---- The bar's fold (A3-1).
 

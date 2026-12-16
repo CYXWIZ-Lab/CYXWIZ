@@ -356,7 +356,8 @@ int main() {
             cyxwiz::ModelSummaryInputs inputs;
             inputs.state = cyxwiz::LiveCompileState::Compiled;
             inputs.config = &prepared.config;
-            inputs.layer_parameters = cyxwiz::CountParametersPerLayer(named);
+            inputs.layer_parameters =
+                cyxwiz::CountParametersPerLayer(named, cyxwiz::CompiledLayerOfModule(built.module_provenance));
             inputs.parameters_counted = true;
             if (const auto metadata = cyxwiz::ResolveNodeMetadata(ExtensionNode(scale_id, false)))
                 inputs.type_labels[kExtensionNodeId] = metadata->name;

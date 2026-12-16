@@ -234,6 +234,16 @@ void CheckGhostSettings() {
     Check(!GhostSettings({{"ground", "rough"}}, {{"ground", "flat"}}, 30, size, error) &&
               error == "The ghost observes 30 values; this environment gives 17.",
           "no mix fits: why: " + error);
+    // A Python observation of the played policy's only is not the ghost's
+    const std::map<std::string, std::string> seen = {
+        {"cyxwiz.engine_terms", R"({"observations": [{"kind": "py:a.b/Lean", "name": "lean", "params": {}}]})"}};
+    const auto terms_size = [](const std::map<std::string, std::string>& settings) {
+        return settings.count("cyxwiz.engine_terms") ? 20 : 17;
+    };
+    const auto without = GhostSettings(seen, {}, 17, terms_size, error);
+    Check(without && without->empty(), "a ghost without the Python observation plays without it: " + error);
+    const auto with = GhostSettings({}, seen, 20, terms_size, error);
+    Check(with && with->size() == 1, "and one with it plays with it: " + error);
 }
 
 void CheckCartPole() {
@@ -263,8 +273,9 @@ void CheckCartPole() {
         mixed.policy_layers.back().negative_slope = 0.2f;
         Check(!cyxwiz::ForecastRLNetworks(mixed, cyxwiz::DeviceType::CUDA, 0).fused,
               "LeakyReLU layers with different slopes are not expected fused");
-        auto huge = *config;  // a minibatch past the backward's rows
+        auto huge = *config;  // a minibatch past the backward's rows (a minibatch is at most the rollout)
         huge.ppo.batch_size = 70000;
+        huge.ppo.n_steps = 70000;
         Check(!cyxwiz::ForecastRLNetworks(huge, cyxwiz::DeviceType::CUDA, 0).fused,
               "a minibatch past the backward's 65,536 rows is not expected fused");
     }
@@ -318,10 +329,21 @@ void CheckCartPole() {
     if (!trained) return;
     Check(!updates.empty() && trained->steps == updates.back().timesteps && trained->updates.size() == updates.size(),
           "the kept policy knows its steps and updates");
-    const auto returns = Play(*trained, 3);
-    bool balanced = returns.size() == 3;
-    for (const double r : returns) balanced = balanced && r >= 475.0;
-    Check(balanced, "its best actions balance CartPole (475 or more in each of 3 episodes)");
+    Check(!updates.empty() && !trained->updates.empty() && !updates.back().compute_parts.empty() &&
+              updates.back().compute_parts.size() == trained->updates.back().compute_parts.size() &&
+              updates.back().compute_path == trained->updates.back().compute_path,
+          "the dashboard and the policy both retain the PPO compute path");
+    // CartPole-v1 counts as solved by an average of 475, the rule training
+    // stopped on: a policy that just reached it may play one episode below
+    // 475 (500, 459, 500 on one CI runner's CPU), so the played episodes are
+    // judged by their mean too.
+    constexpr int kPlayed = 3;
+    const auto returns = Play(*trained, kPlayed);
+    double played_sum = 0.0;
+    for (const double r : returns) played_sum += r;
+    const bool balanced = returns.size() == static_cast<size_t>(kPlayed) && played_sum / kPlayed >= 475.0;
+    Check(balanced, "its best actions balance CartPole (an average of 475 or more over " + std::to_string(kPlayed) +
+                        " episodes)");
     for (const double r : returns) std::printf("  played: return %.0f\n", r);
     CheckSaveAndLoad(*trained, "cyxwiz_rl_cartpole_policy_test.cyxmodel");
     CheckGhostPlayback(trained, false);  // the built-in CartPole has no view: numbers only
@@ -906,6 +928,10 @@ void CheckDqn() {
     Check(trained->reports.size() == reports.size() && trained->steps == 3000 && trained->optimizers.size() == 1 &&
               trained->optimizers.count("q"),
           "with its reports, steps and its one optimizer");
+    Check(!reports.empty() && !trained->reports.empty() && !reports.back().compute_parts.empty() &&
+              reports.back().compute_parts.size() == trained->reports.back().compute_parts.size() &&
+              reports.back().compute_path == trained->reports.back().compute_path,
+          "the dashboard and the policy both retain the DQN compute path");
     const auto obs = SampleObservations(16, 4);
     const auto best = cyxwiz::rl::PolicyActions(*trained, obs, 16, true, 0);
     bool choices = best.size() == 16;

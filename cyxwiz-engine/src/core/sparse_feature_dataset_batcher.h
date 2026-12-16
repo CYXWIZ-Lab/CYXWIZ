@@ -10,6 +10,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -35,6 +36,9 @@ struct SparseSplitRule {
     bool shuffle = true;
     uint32_t seed = 42;
     float test_split = 0.0f;  // 0: the rest after train and validation
+    // Stratified with a continuous target: by quantile bins of the label
+    // (split_partitioning.h QuantileBins, owner Q19), not by its values.
+    bool quantile_bins = false;
 };
 
 class SparseFeatureDatasetBatcher final : public IBatcher {
@@ -63,30 +67,41 @@ public:
     // The next Reset orders the epoch from `seed` alone (the epoch's seed
     // from the executor), so a resumed run replays its order, as the Arrow
     // batcher does (TOFIX228 1.6, ORA-28).
-    bool SetEpochShuffleSeed(uint64_t seed) override {
+    bool BeginEpoch(uint64_t seed) override {
         pending_epoch_seed_ = seed;
+        Reset();
         return true;
     }
     bool IsEpochComplete() const override;
     size_t GetNumBatches() const override;
     size_t GetNumSamples() const override { return indices_.size(); }
+    // The cursor moves: the epoch's order and balancing are made at its start
+    // and a batch draws nothing.
+    void SkipBatches(size_t batches) override;
     // Rows of the dataset by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
-    std::optional<std::vector<size_t>> TrainClassCounts() const override;
 
-    void SetNormalization(float mean, float std_dev) override;
-    void SetOneHotEncoding(size_t num_classes) override;
-    void SetScalarLabelMode(bool enable) override;
-    void SetClassIndexLabelMode(bool enable) override;
+    // The role transform: the target form, Normalize (a non-zero mean needs
+    // dense batches) and the label policy (each class label goes through it:
+    // a label set 1..K is numbered from 0; none: the label is read as a
+    // whole class number). Throws for a Normalize std of 0.
+    void SetRoleTransform(const RoleTransform& transform) override;
+    const RoleTransform* GetRoleTransform() const override { return role_transform_ ? &*role_transform_ : nullptr; }
+    // The classes in label order (TOFIX242 2.4e, L5): the set's names of its
+    // label codes, in the label policy's order when it numbered them; none
+    // for a continuous target.
+    std::vector<std::string> ClassNames() const override;
     void SetFlatten(bool /*flatten*/) override {}
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;
     }
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     void SetSparseFeatureOutput(bool enable) override;
+    // This part's rows (before balancing), as the split gave them.
+    const std::vector<int64_t>& PartRows() const { return base_indices_; }
 
     const MaterializationMemoryEstimate& GetDenseBatchMemoryEstimate() const {
         return dense_batch_memory_estimate_;
@@ -102,6 +117,7 @@ private:
     };
 
     LabelValue ReadLabel(int64_t row, bool require_class_index) const;
+    int64_t ClassOfRow(int64_t row) const;  // through the label policy when there is one
     void ValidateDenseBatchMemory(size_t rows) const;
     void ShuffleIndices();
     void RebuildBalancedIndices();
@@ -122,9 +138,8 @@ private:
     size_t current_index_ = 0;
     std::mt19937 rng_;
     std::mt19937 balance_rng_;
-    std::optional<uint64_t> pending_epoch_seed_;  // see SetEpochShuffleSeed
+    std::optional<uint64_t> pending_epoch_seed_;  // BeginEpoch's seed, for its Reset
     uint32_t balance_seed_ = 42;
-    uint32_t balance_epoch_ = 0;
     bool balance_classes_ = false;
     std::string balance_mode_;
     std::string balance_target_;
@@ -132,12 +147,15 @@ private:
     bool normalize_ = false;
     float norm_mean_ = 0.0f;
     float norm_std_ = 1.0f;
-    bool one_hot_ = false;
+    std::optional<TargetForm> target_form_;  // unset: no role transform yet
+    bool continuous_target_ = false;         // the target's value, not a class
     size_t num_classes_ = 0;
-    bool scalar_label_mode_ = false;
-    bool class_index_label_mode_ = false;
+    std::vector<double> target_offsets_;
+    std::vector<double> target_scales_;
     bool batch_inspection_enabled_ = false;
     bool sparse_feature_output_ = false;
+    std::shared_ptr<const LabelPolicy> label_policy_;
+    std::optional<RoleTransform> role_transform_;  // SetRoleTransform's
 
     MaterializationMemoryContext memory_context_;
     MaterializationMemoryEstimate dense_batch_memory_estimate_;

@@ -4,6 +4,7 @@
 
 #include "cyxwiz/api_export.h"
 #include "cyxwiz/layers/layer_base.h"
+#include "cyxwiz/sequence_lengths.h"
 #include "cyxwiz/tensor.h"
 
 #include <map>
@@ -16,11 +17,26 @@ namespace cyxwiz {
 // Conv1D Layer - 1D Convolution using ArrayFire
 // ============================================================================
 
+// torch.nn.Conv1d on [L, C, N] (the batch last): L_out =
+// floor((L + 2 padding - dilation (kernel_size - 1) - 1) / stride) + 1.
+// groups splits the channels into that many groups, each convolved with its
+// own out_channels / groups filters (groups = in_channels: depthwise); the
+// weights are [out_channels, in_channels / groups, kernel_size], torch's
+// layout. With lengths (SetSequenceLengths, for the next Forward and its
+// Backward) row b reads its input steps 0 .. lengths[b] - 1 only: the others
+// are read as 0 (selected out, never multiplied, so NaN or Inf there change
+// nothing), its output steps from SequenceLengthAfterWindow(lengths[b]) on are
+// 0, and no gradient flows from or to a padded step. So a row of a padded
+// batch gives at its own output steps what it gives alone, with torch's zero
+// padding at its own end. Without lengths every step is real.
 class CYXWIZ_API Conv1DLayer : public Layer {
 public:
     Conv1DLayer(int in_channels, int out_channels, int kernel_size,
                 int stride = 1, int padding = 0, int dilation = 1,
-                bool use_bias = true);
+                bool use_bias = true, int groups = 1);
+
+    // Lengths of the input's steps for the next Forward; null: every step is real.
+    void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) { lengths_ = std::move(lengths); }
 
     Tensor Forward(const Tensor& input) override;
     Tensor Backward(const Tensor& grad_output) override;
@@ -34,6 +50,8 @@ public:
     int GetStride() const { return stride_; }
     int GetPadding() const { return padding_; }
     int GetDilation() const { return dilation_; }
+    int GetGroups() const { return groups_; }
+    SequenceWindow Window() const;
 
 private:
     int in_channels_;
@@ -43,10 +61,17 @@ private:
     int padding_;
     int dilation_;
     bool use_bias_;
+    int groups_;
 
     // The sparse window gather for one input length, built on first use.
     struct DeviceGather;
     std::shared_ptr<DeviceGather> gather_;
+
+    std::shared_ptr<const SequenceLengths> lengths_;
+    // What the last Forward kept for its Backward: the lengths it read and
+    // the lengths of its output (null without lengths).
+    std::shared_ptr<const SequenceLengths> forward_lengths_;
+    std::shared_ptr<const SequenceLengths> output_lengths_;
 
     Tensor weights_;
     Tensor bias_;

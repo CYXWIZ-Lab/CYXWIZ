@@ -159,6 +159,12 @@ with these settings: token id columns (max_length per row) with the label
 and the split, for an Embedding, LSTM or Transformer model. **Copy tokens**
 copies the row's tokens and ids.
 
+The Tokenizer pads each row after its tokens with **Pad value** up to **Max
+length**, and training reads each row only up to its real tokens: see
+[padded token rows](../../concepts/padded-token-rows.md) for the rules (pad
+at the end, the Embedding's rows against the vocabulary, masked recurrent
+and attention layers).
+
 ## The nodes
 
 | Look | Node | What it adds |

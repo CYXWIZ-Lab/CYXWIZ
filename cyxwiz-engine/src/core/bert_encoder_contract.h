@@ -154,7 +154,6 @@ inline bool DeclaresBertStyle(const CompiledGraphNode& node) {
 
 inline bool DeclaresAttentionMask(const CompiledGraphNode& node) {
     return ParamIsTruthy(node.parameters, "attention_mask") ||
-           ParamIsTruthy(node.parameters, "create_attention_mask") ||
            HasNonEmptyParam(node.parameters, "attention_mask_column");
 }
 

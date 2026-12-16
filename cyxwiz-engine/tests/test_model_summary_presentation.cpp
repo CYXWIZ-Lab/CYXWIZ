@@ -257,7 +257,7 @@ Compiled CompileAndCount(const std::string& name, const Graph& graph) {
     std::vector<std::pair<std::string, long long>> named;
     for (const auto& [param, tensor] : built.model->GetParameters())
         named.emplace_back(param, static_cast<long long>(tensor.NumElements()));
-    out.parameters = cyxwiz::CountParametersPerLayer(named);
+    out.parameters = cyxwiz::CountParametersPerLayer(named, cyxwiz::CompiledLayerOfModule(built.module_provenance));
     out.built = true;
     return out;
 }

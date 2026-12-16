@@ -90,6 +90,8 @@ constexpr bool kOpenclRoute = false;
 
 #if defined(_WIN32)
 #define CYXWIZ_PROVIDER_MODULE_FILE(stem) L"" stem ".dll"
+#elif defined(__APPLE__)
+#define CYXWIZ_PROVIDER_MODULE_FILE(stem) "lib" stem ".dylib"
 #else
 #define CYXWIZ_PROVIDER_MODULE_FILE(stem) "lib" stem ".so"
 #endif
@@ -399,8 +401,8 @@ bool NvidiaProviderDeviceMemoryForTesting(size_t& free_bytes, size_t& total_byte
 }
 #endif
 #ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
-// The floor is the OpenCL module's (its policy): read and set there; the
-// default when the module is not loaded.
+// The floor and the small-network ceiling are the OpenCL module's (its
+// policy): read and set there; the defaults when the module is not loaded.
 size_t OpenclProviderRetentionFloorHidden() {
     const auto floor = reinterpret_cast<provider_modules::OpenclRetentionFloorFn>(
         provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclRetentionFloor));
@@ -411,6 +413,18 @@ void SetOpenclProviderRetentionFloorForTesting(size_t hidden_floor) {
     const auto set_floor = reinterpret_cast<provider_modules::OpenclSetRetentionFloorFn>(
         provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclSetRetentionFloor));
     if (set_floor) set_floor(hidden_floor);
+}
+
+size_t OpenclProviderMlpCeilingWork() {
+    const auto ceiling = reinterpret_cast<provider_modules::OpenclMlpCeilingFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclMlpCeiling));
+    return ceiling ? ceiling() : provider_modules::kOpenclMlpCeilingWorkDefault;
+}
+
+void SetOpenclProviderMlpCeilingForTesting(size_t ceiling_work) {
+    const auto set_ceiling = reinterpret_cast<provider_modules::OpenclSetMlpCeilingFn>(
+        provider_modules::Symbol(provider_modules::Module::Opencl, provider_modules::kOpenclSetMlpCeiling));
+    if (set_ceiling) set_ceiling(ceiling_work);
 }
 #endif
 #ifdef CYXWIZ_HAS_ONEAPI_DNN_PROVIDER
@@ -435,13 +449,14 @@ namespace {
 // the providers are registered by then).
 std::atomic<size_t> g_failed_check_count{0};
 
-// Whether a registered provider of the target's device family failed its
-// check on the target's device.
-bool RegisteredProviderFailedVerification(const NeuralDeviceTarget& target) {
+// Whether a registered provider of the target's device family failed a
+// check on the target's device that covers `op`.
+bool RegisteredProviderFailedVerification(const NeuralDeviceTarget& target, NeuralOp op) {
     if (g_failed_check_count.load() == 0) return false;
     const NeuralProviderRegistry& registry = NeuralProviderRegistry::Instance();
     for (const auto& provider : registry.List())
-        if (provider->Platform() == target.platform && registry.FailedVerification(provider->ProviderId(), target))
+        if (provider->Platform() == target.platform &&
+            registry.FailedVerificationFor(provider->ProviderId(), target, op))
             return true;
     return false;
 }
@@ -590,7 +605,7 @@ NeuralProviderAbsence WhyNoNeuralProviderServes(const NeuralDeviceTarget& target
     const DeviceType platform = target.platform;
     provider_absence::Facts facts;
     facts.disabled = g_neural_providers_disabled_for_testing.load() || NeuralProvidersDisabledByEnvironment();
-    facts.failed_verification = !facts.disabled && RegisteredProviderFailedVerification(target);
+    facts.failed_verification = !facts.disabled && RegisteredProviderFailedVerification(target, op);
 #ifdef CYXWIZ_HAS_NVIDIA_DNN_PROVIDER
     facts.nvidia_built = true;
 #endif
@@ -719,7 +734,18 @@ struct FailedCheck {
     std::string provider_id;
     NeuralDeviceTarget target;
     std::string detail;
+    std::vector<std::string> families;  // GpuOperationFamilyName; empty: every op
 };
+
+// Whether a check leaves its provider out for `op`: every op when it names no
+// family, and an op of no known family whenever there is a check
+bool CheckCovers(const FailedCheck& check, NeuralOp op) {
+    if (check.families.empty()) return true;
+    const auto family = NeuralOpFamily(op);
+    if (!family) return true;
+    return std::find(check.families.begin(), check.families.end(), GpuOperationFamilyName(*family)) !=
+           check.families.end();
+}
 
 FailedCheck* FindFailedCheck(std::vector<FailedCheck>& checks, std::string_view provider_id,
                              const NeuralDeviceTarget& target) {
@@ -811,21 +837,44 @@ NeuralProviderRegistry::ListServing(const NeuralDeviceTarget& target) const {
     return serving;
 }
 
-void NeuralProviderRegistry::MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
-                                                    const std::string& detail) {
+std::vector<std::shared_ptr<INeuralNetworkProvider>>
+NeuralProviderRegistry::ListServing(const NeuralDeviceTarget& target, NeuralOp op) const {
+    std::vector<std::shared_ptr<INeuralNetworkProvider>> serving;
+    for (const auto& provider : List()) {
+        if (provider->Platform() == target.platform) {
+            serving.push_back(provider);
+        }
+    }
+    if (serving.empty() || g_failed_check_count.load() == 0) return serving;
+    // A check left out here only when it covers this op's family
     auto& state = GetState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    std::erase_if(serving, [&](const std::shared_ptr<INeuralNetworkProvider>& provider) {
+        const FailedCheck* check = FindFailedCheck(state.failed_checks, provider->ProviderId(), target);
+        return check != nullptr && CheckCovers(*check, op);
+    });
+    return serving;
+}
+
+void NeuralProviderRegistry::MarkFailedVerification(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                                    const std::string& detail, std::vector<std::string> families) {
+    auto& state = GetState();
+    std::string covered;
+    for (const auto& family : families) covered += (covered.empty() ? "" : ", ") + family;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
         if (FailedCheck* check = FindFailedCheck(state.failed_checks, provider_id, target)) {
             check->detail = detail;
+            check->families = std::move(families);
         } else {
-            state.failed_checks.push_back({provider_id, target, detail});
+            state.failed_checks.push_back({provider_id, target, detail, std::move(families)});
             g_failed_check_count.store(state.failed_checks.size());
         }
     }
-    spdlog::warn("Neural provider {} failed its check on {} device {}: {}. It is not used on that device "
+    spdlog::warn("Neural provider {} failed its check on {} device {}: {}. It is not used on that device {} "
                  "(reason={}).",
                  provider_id, NeuralDevicePlatformName(target.platform), target.device_id, detail,
+                 covered.empty() ? std::string("for any operation") : "for " + covered,
                  BackendFallbackReasonName(BackendFallbackReason::ProviderFailedVerification));
 }
 
@@ -854,11 +903,20 @@ bool NeuralProviderRegistry::FailedVerification(const std::string& provider_id, 
     return check != nullptr;
 }
 
+bool NeuralProviderRegistry::FailedVerificationFor(const std::string& provider_id, const NeuralDeviceTarget& target,
+                                                   NeuralOp op) const {
+    if (g_failed_check_count.load() == 0) return false;
+    auto& state = GetState();
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const FailedCheck* check = FindFailedCheck(state.failed_checks, provider_id, target);
+    return check != nullptr && CheckCovers(*check, op);
+}
+
 std::shared_ptr<INeuralNetworkProvider>
 NeuralProviderRegistry::FindSupporting(
     const NeuralOpRequest& request) const {
     // Device-keyed dispatch: platform filter first, capability second.
-    for (const auto& provider : ListServing(request.target)) {
+    for (const auto& provider : ListServing(request.target, request.op)) {
         if (provider->QueryCapability(request).supported) {
             return provider;
         }

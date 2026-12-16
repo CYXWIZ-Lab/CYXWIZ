@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-10
 related:
   - overview.md
   - compute-path-standard.md
@@ -38,8 +38,8 @@ by the device the run targets:
 | Provider id | Serves | Selected when | Build option |
 | --- | --- | --- | --- |
 | ArrayFire (no provider) | Every layer, loss, optimizer and normalisation on every device, the CPU included (the CPU route is ArrayFire's CPU back end; there is no native CPU path) | Default for everything, and whatever no provider runs | always |
-| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional), Conv2D forward and backward, attention, and for RL the fused small networks (Dense + activations), PPO's sampling, loss and GAE and the joint Adam step, on CUDA | The run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
-| `cyxwiz.opencl-cell` | Recurrent training and attention on OpenCL GPUs | The run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden size 16 or more | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
+| `cyxwiz.nvidia-cublas-cell` | Recurrent training (RNN, LSTM, GRU, stacked, bidirectional), Conv2D forward and backward, attention, the joint Adam step (plain Adam of graph training and of RL, up to 32 tensors), and for RL the fused small networks (Dense + activations) and PPO's sampling, loss and GAE, on CUDA | The run targets a CUDA device and the `cyxwiz-nvidia-provider` module is installed | `CYXWIZ_ENABLE_NVIDIA_DNN_PROVIDER` (OFF) |
+| `cyxwiz.opencl-cell` | Recurrent training, attention, Conv2D and the joint Adam step (plain Adam of graph training and of RL) on OpenCL GPUs, and for RL the fused small networks and PPO's sampling, loss and GAE | The run targets an OpenCL GPU and the `cyxwiz-opencl-provider` module is installed; recurrent hidden size 16 or more; Conv2D kernel side 16 or less and at most 4,000,000,000 multiply-adds a launch, its backward only up to k x k x Cin x Cout 8,192 (`opencl_conv2d_limits.h`) | `CYXWIZ_ENABLE_OPENCL_DNN_PROVIDER` (OFF); `CYXWIZ_ENABLE_OPENCL_CLBLAST` adds CLBlast GEMMs |
 | `cyxwiz.oneapi-sycl-attention` | Fused attention on ArrayFire's oneAPI back end | The run targets a oneAPI device and `cyxwiz-oneapi-kernels` of this version is installed (on the library path, as a GPU pack's `runtime/` is, or beside `cyxwiz-backend`) | `CYXWIZ_ENABLE_ONEAPI_DNN_PROVIDER` (OFF) |
 
 Below a hidden size of 16 the OpenCL provider declines recurrent layers,
@@ -91,7 +91,7 @@ the matrix multiplies.
 - **Loading.** The provider registry loads it at start, by name (the pack's
   `runtime/` is on the Engine's library path), then from beside
   `cyxwiz-backend`. The module exports `cyxwiz_nvidia_provider_abi` (must
-  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 4),
+  equal `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`, currently 5),
   `cyxwiz_nvidia_provider_register` and
   `cyxwiz_nvidia_provider_device_memory`. A missing module counts as not
   found: one Info log line per process in a build with the CUDA route, with
@@ -122,9 +122,16 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
   `cyxwiz_opencl_provider_abi` (the same `CYXWIZ_NEURAL_PROVIDER_MODULE_ABI`),
   `cyxwiz_opencl_provider_register`, and optional entry points for its own
   GPU index of ArrayFire's device (the runtime-local device in the placement
-  record) and its retention floor (`OpenclProviderRetentionFloorHidden`
-  reads it through the module; 16 while the module is not loaded). The
-  absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
+  record), its retention floor (`OpenclProviderRetentionFloorHidden`
+  reads it through the module; 16 while the module is not loaded) and its
+  small-network ceiling (`opencl_mlp_ceiling.h`: a small-network call above
+  5,000,000 rows x weights is declined with
+  `opencl_provider_above_retention_ceiling`; `OpenclProviderMlpCeilingWork`
+  reads it, 5,000,000 while the module is not loaded, and tests set it with
+  `SetOpenclProviderMlpCeilingForTesting`, 0 for none). The learners plan
+  their networks against it once per run (`FusedMlp::PlanFor` with the calls
+  in `rl/learner_networks.h`), and Compile's forecast asks the same
+  (`FusedMlp::PlanChains`). The absence reasons are the NVIDIA module's: `provider_not_installed` ("OpenCL
   provider not installed. Install the OpenCL GPU pack.") when this build made
   the module and it is not there, `provider_not_built`,
   `provider_load_failed` when its file is there and does not load (no OpenCL
@@ -133,7 +140,14 @@ imports the system's OpenCL ICD loader, which the GPU driver installs.
 - **The oneAPI kernels** (`cyxwiz-oneapi-kernels`) are loaded by the oneAPI
   provider in the backend. It looks for them where the modules are looked
   for: on the library search path (the oneAPI GPU pack's `runtime/`), then
-  beside `cyxwiz-backend`.
+  beside `cyxwiz-backend`. Its attention floor is a rule of its own
+  (`oneapi_attention_floor.h`): attention with fewer than 1,024 x 1,024
+  scores (`seq * kv_seq`) is declined with
+  `oneapi_provider_below_retention_floor`, because the host-staged calls are
+  slower than ArrayFire there. The value is the provider's, in the backend
+  (`OneapiProviderAttentionFloorScores`; tests set it with
+  `SetOneapiProviderAttentionFloorForTesting`), and its registry-of-record
+  row's reference (`AttentionLong`, 1,024 tokens) is at the floor.
 
 - `cyxwiz.opencl-cell` uses hand-written tiled OpenCL GEMM kernels and the
   same fused cell kernels ported to OpenCL C. Its only requirement is an

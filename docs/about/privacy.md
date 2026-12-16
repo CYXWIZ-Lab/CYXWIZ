@@ -36,9 +36,9 @@ source code.
 | You click a Help link, **Create an account** or a download link | Your web browser opens the page | Nothing from the Engine itself. |
 
 The token is stored on your computer in `session.json`:
-`%APPDATA%\CyxWiz\Engine` on Windows,
-`~/Library/Application Support/CyxWiz/Engine` on macOS and
-`~/.config/cyxwiz/engine` on Linux.
+`%APPDATA%\CyxWiz\Engine` on Windows and `~/.cyxwiz/Engine` on Linux and
+macOS, where only your user can read it (the folder is `0700`, the file
+`0600`).
 
 ### Plugins that ship with CyxWiz
 

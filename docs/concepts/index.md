@@ -47,6 +47,8 @@ How the Engine runs your work:
   goes through, where results are cached, and how leakage happens.
 - [Seeds and reproducibility](seeds-and-reproducibility.md): which seed
   decides which random draw, and how exactly a run repeats.
+- [Padded token rows in training](padded-token-rows.md): how training
+  reads padded token rows and masks the padding.
 
 Data and memory:
 

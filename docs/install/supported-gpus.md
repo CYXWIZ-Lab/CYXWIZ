@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.8
 owner: install
-last_reviewed: 2026-12-07
+last_reviewed: 2026-12-09
 related:
   - gpu-packs.md
   - ../concepts/compute-back-ends.md
@@ -55,8 +55,11 @@ Intel GPUs, where OpenCL is recommended over oneAPI.
 - **Compute capability below 7.5.** The CUDA runtime in the pack marks
   these GPUs as deprecated and warns when it compiles kernels for them.
   They still compute. Verify both CUDA and OpenCL and use the route
-  **Preferences > Devices** recommends. NVIDIA lists each GPU's compute
-  capability on its
+  **Preferences > Devices** recommends. Once Verify has checked the NVIDIA
+  provider on such a GPU, the recommendation says that CUDA marks it as
+  deprecated, with its compute capability, and that OpenCL is the other
+  route; the recommended route itself stays the verified one. NVIDIA
+  lists each GPU's compute capability on its
   [CUDA GPUs page](https://developer.nvidia.com/cuda-gpus).
 - **OpenCL on NVIDIA** runs every layer through ArrayFire. One known issue
   affects it: a graph with a **BatchNorm** can stop after some epochs; see

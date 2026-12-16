@@ -4,6 +4,8 @@
 #include "../src/core/code_export.h"
 #include "../src/core/graph_node_factory.h"
 
+#include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <map>
 #include <regex>
@@ -171,6 +173,37 @@ void CheckRecurrentAndLoss() {
               name + " without return_sequences: the last time step goes on");
         Check(!Contains(PyTorchOf(Recurrent(type, "true", gui::NodeType::MSELoss)), last_step),
               name + " with return_sequences: the whole sequence goes on");
+        // Bidirectional: forward after the last step, reverse after the first
+        // (PyTorch's h_n[-2], h_n[-1]), as the Engine's module gives.
+        Graph bi = Recurrent(type, "false", gui::NodeType::MSELoss);
+        bi.nodes[1].parameters["bidirectional"] = "true";
+        const std::string bi_code = PyTorchOf(bi);
+        Check(Contains(bi_code, "x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after "
+                                "the last step, reverse after the first") &&
+                  !Contains(bi_code, last_step),
+              name + " bidirectional without return_sequences: the forward last step and the reverse first step");
+
+        // PyCyxWiz: cx.LSTM / GRU / RNN return every step; the layer runs in
+        // forward() and the Engine's final step follows, and the head after
+        // it is the next layer (the recurrent layer was skipped in forward(),
+        // so the head called the recurrent layer's object).
+        const auto pycyxwiz = [](const Graph& g) {
+            return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+        };
+        const std::string cx_last = pycyxwiz(Recurrent(type, "false", gui::NodeType::MSELoss));
+        Check(Contains(cx_last, "= self.layer0.forward(") && Contains(cx_last, "= self.layer1.forward(") &&
+                  Contains(cx_last, ".shape()[1] - 1, ") &&
+                  Contains(cx_last, ".squeeze(1)  # return_sequences=false: the last time step"),
+              name + " PyCyxWiz without return_sequences: the layer runs, then its last step, then the head");
+        const std::string cx_all = pycyxwiz(Recurrent(type, "true", gui::NodeType::MSELoss));
+        Check(Contains(cx_all, "= self.layer0.forward(") && Contains(cx_all, "= self.layer1.forward(") &&
+                  !Contains(cx_all, "# return_sequences=false"),
+              name + " PyCyxWiz with return_sequences: every step goes on");
+        const std::string cx_bi = pycyxwiz(bi);
+        Check(Contains(cx_bi, ".slice(2, 0, 5).slice(1, ") &&
+                  Contains(cx_bi, ".slice(2, 5, 2 * 5).slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: "
+                                  "forward after the last step, reverse after the first"),
+              name + " PyCyxWiz bidirectional: the forward half's last step joined with the reverse half's first");
     }
 
     const std::string mse = PyTorchOf(Recurrent(gui::NodeType::GRU, "false", gui::NodeType::MSELoss));
@@ -269,7 +302,34 @@ void CheckWidthsAndNoModel() {
     Check(Contains(rnn_code, "nn.RNN(input_size=3, hidden_size=4,"),
           "recurrent input_size from the data's shape: [steps, features]");
     Check(Contains(rnn_code, "nonlinearity='tanh'"), "an RNN's activation in the case torch takes");
-    Check(Contains(rnn_code, "bidirectional=True)"), "a bidirectional RNN stays bidirectional");
+    Check(Contains(rnn_code, "bidirectional=True, dropout=0.0)"), "a bidirectional RNN stays bidirectional, its dropout written");
+
+    // Audio features reach a recurrent layer as [batch, frames, bins]: its
+    // input_size is the feature node's width, through Normalize and Audio
+    // Augmentation (fail-first: 512, the writer's default, whatever the node
+    // gave).
+    for (const auto& [type, params, width, what] :
+         std::vector<std::tuple<gui::NodeType, std::map<std::string, std::string>, std::string, std::string>>{
+             {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"n_mels", "40"}}, "13", "MFCC: its coefficients"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}}, "64", "Mel Spectrogram: its bands"},
+             {gui::NodeType::Spectrogram, {{"n_fft", "256"}}, "129", "Spectrogram: n_fft / 2 + 1 bins"},
+             {gui::NodeType::MFCC, {}, "40", "MFCC with no settings: torchaudio's 40 coefficients"},
+             {gui::NodeType::MFCC, {{"n_mfcc", "13"}, {"deltas", "delta_delta"}}, "39",
+              "MFCC with deltas and delta-deltas: 3 x 13"},
+             {gui::NodeType::MelSpectrogram, {{"n_mels", "64"}, {"deltas", "delta"}}, "128", "Mel Spectrogram with deltas"}}) {
+        Graph clips;
+        const int input = clips.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+        const int feature = clips.Add(type, "Feature", params);
+        const int augment = clips.Add(gui::NodeType::AudioAugmentation, "Augment");
+        const int scale = clips.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+        const int gru = clips.Add(gui::NodeType::GRU, "GRU", {{"hidden_size", "8"}});
+        clips.Connect(input, feature);
+        clips.Connect(feature, augment);
+        clips.Connect(augment, scale);
+        clips.Connect(scale, gru);
+        Check(Contains(PyTorchOf(clips), "nn.GRU(input_size=" + width + ", hidden_size=8,"),
+              "recurrent input_size after audio features, Augmentation and Normalize: " + what);
+    }
 
     Graph analysis;
     const int table = analysis.Add(gui::NodeType::DataInput, "Table", {{"shape", "[4]"}});
@@ -365,7 +425,8 @@ void CheckPoolsAndUnwrittenLayers() {
     sequence.Connect(tokens, embed);
     sequence.Connect(embed, over_time);
     sequence.Connect(over_time, classes);
-    Check(Contains(PyTorchOf(sequence), "x = x.amax(dim=1)"), "GlobalMaxPool on a sequence: the max over time");
+    Check(Contains(PyTorchOf(sequence), "x = x.max(dim=1).values  # over time"),
+          "GlobalMaxPool on a sequence: the max over time, its gradient to the first maximum (max, not amax)");
 
     // A feature map reached through an Identity and a Concatenate is still a
     // feature map; a Data Input of [H, W, C] is one; a pool after a Dense is
@@ -437,6 +498,198 @@ void CheckPoolsAndUnwrittenLayers() {
 // before, TOFIX233 A19); TensorFlow and Keras write a straight chain only and
 // refuse a graph that branches, naming where (they wrote another network
 // before, A17).
+// Global Avg / Max Pool over a sequence's steps (TOFIX251 251.10a): mean +
+// std unmasked; masked over each row's own steps when the layer reads the
+// lengths (padded token rows, counted from the ids; whole audio clips, given
+// to forward(self, x, lengths=None)); mean + std on a feature map refused.
+void CheckSequencePools() {
+    const auto token_graph = [](const std::map<std::string, std::string>& pool, gui::NodeType type, int& pool_id) {
+        Graph g;
+        const int tokens = g.Add(gui::NodeType::DataInput, "Tokens");
+        const int embed = g.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+        pool_id = g.Add(type, "Pool", pool);
+        const int classes = g.Add(gui::NodeType::Dense, "Classes", {{"units", "2"}});
+        g.Connect(tokens, embed);
+        g.Connect(embed, pool_id);
+        g.Connect(pool_id, classes);
+        return g;
+    };
+    int pool = 0;
+    const Graph statistics = token_graph({{"statistics", "mean_std"}}, gui::NodeType::GlobalAvgPool, pool);
+    Check(Contains(PyTorchOf(statistics),
+                   "x = torch.cat([x.mean(dim=1), torch.sqrt(x.var(dim=1, unbiased=False) + 1e-5)], dim=1)"),
+          "mean + std on a sequence: the means, then the population stds with 1e-5 inside the root");
+    Graph mean = token_graph({}, gui::NodeType::GlobalAvgPool, pool);
+    for (auto& node : mean.nodes)
+        if (node.id == pool) node.parameters.erase("statistics");  // a graph saved before the parameter
+    Check(Contains(PyTorchOf(mean), "x = x.mean(dim=1)  # over time"), "a Global Avg Pool saved without statistics is the mean");
+
+    cyxwiz::CodeExportOptions tokens;
+    tokens.timestamp = false;
+    tokens.token_pad_id = 0;
+    tokens.packed_layer_nodes = {pool};
+    const std::string packed =
+        cyxwiz::ExportGraphCode(statistics.nodes, statistics.links, cyxwiz::CodeFramework::PyTorch, tokens).code;
+    Check(Contains(packed, "lengths = ((x if x.dim() == 2 else x[..., 0]) != 0).sum(dim=1).clamp(min=1).cpu()") &&
+              Contains(packed, "valid = (torch.arange(x.size(1), device=x.device)[None, :] < lengths.to(x.device)[:, None])[..., None]") &&
+              Contains(packed, "count = lengths.to(x.device).clamp(1, x.size(1))[:, None].to(x.dtype)") &&
+              Contains(packed, "mean = torch.where(valid, x, 0.0).sum(dim=1) / count") &&
+              Contains(packed, "x = torch.cat([mean, torch.sqrt(torch.where(valid, x - mean[:, None, :], 0.0).pow(2).sum(dim=1) / count + 1e-5)], dim=1)") &&
+              Contains(packed, "    def forward(self, x):"),
+          "padded token rows: mean + std over each row's own tokens, the lengths counted from the ids");
+    int max_pool = 0;
+    const Graph maximum = token_graph({}, gui::NodeType::GlobalMaxPool, max_pool);
+    tokens.packed_layer_nodes = {max_pool};
+    Check(Contains(cyxwiz::ExportGraphCode(maximum.nodes, maximum.links, cyxwiz::CodeFramework::PyTorch, tokens).code,
+                   "x = torch.where(valid, x, float('-inf')).max(dim=1).values"),
+          "padded token rows: the max over each row's own tokens, a pad never wins");
+
+    // Whole audio clips: the features reach the model as [batch, frames,
+    // bins], and the batch carries each clip's frames.
+    Graph audio;
+    const int clips = audio.Add(gui::NodeType::DataInput, "Clips", {{"file_category", "audio"}});
+    const int mfcc = audio.Add(gui::NodeType::MFCC, "MFCC", {{"n_mfcc", "13"}});
+    const int scale = audio.Add(gui::NodeType::Normalize, "Scale", {{"statistics", "per_bin"}});
+    const int clip_pool = audio.Add(gui::NodeType::GlobalAvgPool, "Clip pool", {{"statistics", "mean"}});
+    const int digits = audio.Add(gui::NodeType::Dense, "Digits", {{"units", "10"}});
+    audio.Connect(clips, mfcc);
+    audio.Connect(mfcc, scale);
+    audio.Connect(scale, clip_pool);
+    audio.Connect(clip_pool, digits);
+    Check(Contains(PyTorchOf(audio), "x = x.mean(dim=1)  # over time"),
+          "a pool after an MFCC and a Normalize pools the frames");
+    cyxwiz::CodeExportOptions whole;
+    whole.timestamp = false;
+    whole.lengths_argument = true;
+    whole.packed_layer_nodes = {clip_pool};
+    const std::string whole_code = cyxwiz::ExportGraphCode(audio.nodes, audio.links, cyxwiz::CodeFramework::PyTorch, whole).code;
+    Check(Contains(whole_code, "    def forward(self, x, lengths=None):") &&
+              Contains(whole_code, "lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else lengths.cpu()") &&
+              Contains(whole_code, "x = torch.where(valid, x, 0.0).sum(dim=1) / count") && !Contains(whole_code, "!= 0).sum"),
+          "whole clips: the forward takes each clip's frames (None: every frame is real) and pools its own frames");
+
+    Graph image;
+    const int pixels = image.Add(gui::NodeType::DataInput, "Pixels", {{"shape", "[8, 8, 3]"}});
+    const int conv = image.Add(gui::NodeType::Conv2D, "Conv", {{"filters", "4"}, {"padding", "same"}});
+    const int stats = image.Add(gui::NodeType::GlobalAvgPool, "Stats", {{"statistics", "mean_std"}});
+    const int head = image.Add(gui::NodeType::Dense, "Head", {{"units", "2"}});
+    image.Connect(pixels, conv);
+    image.Connect(conv, stats);
+    image.Connect(stats, head);
+    const std::string image_code = PyTorchOf(image);
+    Check(Contains(image_code, "raise ValueError('Stats: mean + std statistics pool a sequence over time, not a feature map") &&
+              !Contains(image_code, "AdaptiveAvgPool2d(1)"),
+          "mean + std on a feature map is refused, by name, not written as a mean");
+}
+
+// The Conv1D section (TOFIX251 251.10b): PyTorch writes it as the Engine
+// trains it - [batch, channels, steps] in, LazyConv1d with dilation and
+// groups, MaxPool1d / AvgPool1d, the close over the steps - and, when the
+// layers read the lengths, each window over each row's own steps. TensorFlow,
+// Keras and PyCyxWiz refuse it by name. Fail-first: the export refused every
+// Conv1D, and the other frameworks left it out of the model.
+void CheckConv1DSection() {
+    Graph text;
+    const int tokens = text.Add(gui::NodeType::DataInput, "Tokens");
+    const int embed = text.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int conv = text.Add(gui::NodeType::Conv1D, "Conv",
+                              {{"filters", "8"}, {"kernel_size", "3"}, {"dilation", "2"}, {"groups", "2"}, {"padding", "same"}});
+    const int relu = text.Add(gui::NodeType::ReLU, "ReLU");
+    const int max = text.Add(gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}});
+    const int avg = text.Add(gui::NodeType::AvgPool1D, "Avg", {{"pool_size", "3"}, {"stride", "1"}, {"padding", "1"}});
+    const int close = text.Add(gui::NodeType::GlobalAvgPool, "Close", {{"statistics", "mean"}});
+    const int classes = text.Add(gui::NodeType::Dense, "Classes", {{"units", "2"}});
+    text.Connect(tokens, embed);
+    text.Connect(embed, conv);
+    text.Connect(conv, relu);
+    text.Connect(relu, max);
+    text.Connect(max, avg);
+    text.Connect(avg, close);
+    text.Connect(close, classes);
+    const std::string plain = PyTorchOf(text);
+    Check(Contains(plain, "nn.LazyConv1d(out_channels=8, kernel_size=3, stride=1, padding=2, dilation=2, groups=2, bias=True)") &&
+              Contains(plain, "nn.MaxPool1d(kernel_size=2, stride=2, padding=0)") &&
+              Contains(plain, "nn.AvgPool1d(kernel_size=3, stride=1, padding=1)") &&
+              Contains(plain, "x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them") &&
+              Contains(plain, "x = x.transpose(1, 2)  # [batch, steps, channels]: pooled over the steps") &&
+              Contains(plain, "x = x.mean(dim=1)  # over time") && !Contains(plain, "conv_lengths") &&
+              Contains(plain, "class GeneratedModel") && !Contains(plain, "export is blocked"),
+          "an Embedding's Conv1D section: transposed in, LazyConv1d with dilation and groups, the 1-D pools, the "
+          "mean over the steps");
+
+    cyxwiz::CodeExportOptions padded;
+    padded.timestamp = false;
+    padded.token_pad_id = 0;
+    padded.packed_layer_nodes = {conv, max, avg, close};
+    const std::string masked = cyxwiz::ExportGraphCode(text.nodes, text.links, cyxwiz::CodeFramework::PyTorch, padded).code;
+    const std::string steps_mask =
+        "torch.arange(x.size(2), device=x.device)[None, None, :] >= conv_lengths.to(x.device)[:, None, None]";
+    Check(Contains(masked, "conv_lengths = lengths  # each row's own steps") &&
+              Contains(masked, "x = x.masked_fill(" + steps_mask + ", 0.0)  # the padding after each row's own steps") &&
+              Contains(masked, "x = x.masked_fill(" + steps_mask + ", float('-inf'))  # the padding after each row's own steps") &&
+              Contains(masked, "conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths - 1, 1, rounding_mode='floor') + 1).clamp(min=0), 0)") &&
+              Contains(masked, "conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths - 2, 2, rounding_mode='floor') + 1).clamp(min=0), 0)") &&
+              Contains(masked, "valid = (torch.arange(x.size(1), device=x.device)[None, :] < conv_lengths.to(x.device)[:, None])[..., None]") &&
+              Contains(masked, "x = torch.where(valid, x, 0.0).sum(dim=1) / count"),
+          "padded token rows: each window reads each row's own steps (0, or -inf before a max), the lengths follow "
+          "torch's rule (a row with none keeps none), the close pools each row's own steps");
+
+    Graph rows;
+    const int data = rows.Add(gui::NodeType::DataInput, "Rows", {{"shape", "[12]"}});
+    const int first = rows.Add(gui::NodeType::Conv1D, "Conv", {{"filters", "4"}, {"kernel_size", "3"}, {"padding", "valid"}});
+    const int flat = rows.Add(gui::NodeType::Flatten, "Flatten");
+    const int out = rows.Add(gui::NodeType::Dense, "Out", {{"units", "1"}});
+    rows.Connect(data, first);
+    rows.Connect(first, flat);
+    rows.Connect(flat, out);
+    const std::string row_code = PyTorchOf(rows);
+    Check(Contains(row_code, "x = x.reshape(x.size(0), 1, -1)  # the rows are channel-major: [batch, channels, steps]") &&
+              Contains(row_code, "nn.LazyConv1d(out_channels=4, kernel_size=3, stride=1, padding=0, dilation=1, groups=1, bias=True)") &&
+              Contains(row_code, "x = torch.flatten(x, 1)"),
+          "table rows: one channel of steps, a Conv1D saved before dilation and groups writes 1 and 1, Flatten as the "
+          "Engine's order");
+
+    // A Batch Norm inside the section (TOFIX251 251.10d): BatchNorm1d on
+    // [batch, channels, steps]; with the lengths, over the batch's real steps
+    // only, gathered and put back, 0 after them. Fail-first: the section
+    // refused a Batch Norm by name, and the export with it.
+    Graph normed;
+    const int ids = normed.Add(gui::NodeType::DataInput, "Tokens");
+    const int vectors = normed.Add(gui::NodeType::Embedding, "Embed", {{"num_embeddings", "20"}, {"embedding_dim", "6"}});
+    const int filters = normed.Add(gui::NodeType::Conv1D, "Conv", {{"filters", "4"}, {"kernel_size", "3"}});
+    const int norm = normed.Add(gui::NodeType::BatchNorm, "Norm");
+    const int pooled = normed.Add(gui::NodeType::GlobalAvgPool, "Close");
+    const int scores = normed.Add(gui::NodeType::Dense, "Scores", {{"units", "2"}});
+    normed.Connect(ids, vectors);
+    normed.Connect(vectors, filters);
+    normed.Connect(filters, norm);
+    normed.Connect(norm, pooled);
+    normed.Connect(pooled, scores);
+    const std::string norm_plain = PyTorchOf(normed);
+    Check(Contains(norm_plain, "nn.LazyBatchNorm1d(eps=") && Contains(norm_plain, "x = self.layer2(x)") &&
+              !Contains(norm_plain, "index_put") && !Contains(norm_plain, "export is blocked"),
+          "a Batch Norm inside the section: BatchNorm1d on [batch, channels, steps]");
+    cyxwiz::CodeExportOptions norm_padded;
+    norm_padded.timestamp = false;
+    norm_padded.token_pad_id = 0;
+    norm_padded.packed_layer_nodes = {filters, norm, pooled};
+    const std::string norm_masked =
+        cyxwiz::ExportGraphCode(normed.nodes, normed.links, cyxwiz::CodeFramework::PyTorch, norm_padded).code;
+    Check(Contains(norm_masked, "valid = torch.arange(x.size(2), device=x.device)[None, :] < conv_lengths.to(x.device)[:, None]  # each row's own steps") &&
+              Contains(norm_masked, "by_step = x.transpose(1, 2)  # [batch, steps, channels]") &&
+              Contains(norm_masked, "x = by_step.new_zeros(by_step.shape).index_put((valid,), self.layer2(by_step[valid])).transpose(1, 2)") &&
+              !Contains(norm_masked, "x = self.layer2(x)"),
+          "padded token rows: the section's Batch Norm normalises over the real steps only and leaves 0 after them");
+
+    for (const auto framework : {cyxwiz::CodeFramework::TensorFlow, cyxwiz::CodeFramework::Keras,
+                                 cyxwiz::CodeFramework::PyCyxWiz}) {
+        const std::string code = cyxwiz::ExportGraphCode(rows.nodes, rows.links, framework).code;
+        Check(Contains(code, "Conv: code export writes Conv1D and Max / Avg Pool 1D for PyTorch only yet") &&
+                  !Contains(code, "class GeneratedModel"),
+              "another framework refuses the Conv1D section by name instead of leaving it out");
+    }
+}
+
 void CheckSplitAndChainOnlyExports() {
     Graph g;
     const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
@@ -617,6 +870,118 @@ void CheckSplitAndChainOnlyExports() {
     }
 }
 
+// The activation the loss applies itself (TOFIX242 2.7b, G1): the Engine
+// leaves the last Softmax before Cross Entropy (and the last Sigmoid before
+// BCE with Logits) out of the trained model, and every export leaves it out
+// too, so the script trains the Engine's model (it trained a double softmax).
+Graph WithLastActivation(gui::NodeType activation, gui::NodeType loss_type, const std::string& units, bool branched,
+                         bool output_node = false) {
+    Graph g;
+    const int data = g.Add(gui::NodeType::DataInput, "Data", {{"shape", "[8]"}});
+    int last = g.Add(gui::NodeType::Dense, "Hidden", {{"units", "16"}});
+    g.Connect(data, last);
+    if (branched) {
+        const int side = g.Add(gui::NodeType::Dense, "Side", {{"units", "16"}});
+        const int add = g.Add(gui::NodeType::Add, "Sum");
+        g.Connect(data, side);
+        g.Connect(last, add, 0, 0);
+        g.Connect(side, add, 0, 1);
+        last = add;
+    }
+    const int head = g.Add(gui::NodeType::Dense, "Head", {{"units", units}});
+    const int act = g.Add(activation, "Last activation");
+    const int loss = g.Add(loss_type, "Loss");
+    const int opt = g.Add(gui::NodeType::Adam, "Adam");
+    g.Connect(last, head);
+    g.Connect(head, act);
+    g.Connect(act, loss);
+    g.Connect(loss, opt);
+    if (output_node) {
+        // As the committed graphs place it: after the optimizer, a marker.
+        const int out = g.Add(gui::NodeType::Output, "Output");
+        g.Connect(opt, out);
+    }
+    return g;
+}
+
+void CheckLeftOutActivation() {
+    // The model's forward: the last one (helper modules come before the model).
+    const auto forward = [](const std::string& code) {
+        const size_t at = code.rfind("def forward");
+        return at == std::string::npos ? std::string() : code.substr(at, code.find("\n\n", at) - at);
+    };
+    const Graph ce = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false);
+    const std::string torch = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(torch, "nn.CrossEntropyLoss(") && !Contains(forward(torch), "softmax"),
+          "PyTorch: no softmax before nn.CrossEntropyLoss (the Engine leaves it out)");
+    const std::string tf = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::TensorFlow).code;
+    // TensorFlow and Keras: the cross-entropy then takes raw scores
+    // (from_logits=True); before, it took the Softmax's probabilities.
+    Check(!Contains(tf, "softmax") && Contains(tf, "SparseCategoricalCrossentropy(from_logits=True)"),
+          "TensorFlow: no softmax before the cross-entropy, which takes the raw scores");
+    std::string keras = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::Keras).code;
+    std::transform(keras.begin(), keras.end(), keras.begin(), [](unsigned char c) { return std::tolower(c); });
+    Check(Contains(keras, "dense(") && !Contains(keras, "softmax") &&
+              Contains(keras, "sparsecategoricalcrossentropy(from_logits=true)"),
+          "Keras: no softmax before the cross-entropy, which takes the raw scores");
+    const std::string cx = cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyCyxWiz).code;
+    Check(!Contains(cx, "softmax"), "PyCyxWiz: no softmax before the cross-entropy");
+
+    const Graph bce = WithLastActivation(gui::NodeType::Sigmoid, gui::NodeType::BCEWithLogits, "1", false);
+    const std::string bce_torch = cyxwiz::ExportGraphCode(bce.nodes, bce.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(bce_torch, "nn.BCEWithLogitsLoss(") && !Contains(forward(bce_torch), "sigmoid"),
+          "PyTorch: no sigmoid before nn.BCEWithLogitsLoss");
+
+    // A Sigmoid before BCE Loss is the model's: it stays.
+    const Graph probs = WithLastActivation(gui::NodeType::Sigmoid, gui::NodeType::BCELoss, "1", false);
+    const std::string probs_torch = cyxwiz::ExportGraphCode(probs.nodes, probs.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(forward(probs_torch), "sigmoid"), "PyTorch: a Sigmoid before BCE Loss stays");
+
+    // Branches: the loss reads the head the Softmax read.
+    const Graph branched = WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", true);
+    const std::string branched_torch =
+        cyxwiz::ExportGraphCode(branched.nodes, branched.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(!Contains(forward(branched_torch), "softmax") && !Contains(branched_torch, "straight chain"),
+          "PyTorch with branches: no softmax, the head's scores go to the loss");
+
+    // An Output node is a marker in every export: no layer of its own, so no
+    // second softmax and no extra Dense before the cross-entropy that takes
+    // raw scores (Keras wrote Dense(10, activation='softmax') for it).
+    const Graph with_output =
+        WithLastActivation(gui::NodeType::Softmax, gui::NodeType::CrossEntropyLoss, "3", false, true);
+    const auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+        return text;
+    };
+    const std::string out_keras =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::Keras).code);
+    Check(!Contains(out_keras, "softmax") && !Contains(out_keras, "dense(10") && Contains(out_keras, "dense(3)") &&
+              Contains(out_keras, "sparsecategoricalcrossentropy(from_logits=true)"),
+          "Keras with an Output node: no layer for the Output, no softmax, the head's 3 scores to the loss");
+    const std::string out_tf =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::TensorFlow).code);
+    Check(!Contains(out_tf, "softmax") && !Contains(out_tf, "dense(10"),
+          "TensorFlow with an Output node: no layer for the Output, no softmax");
+    const std::string out_torch =
+        cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyTorch).code;
+    Check(Contains(out_torch, "nn.CrossEntropyLoss(") && !Contains(forward(out_torch), "softmax") &&
+              !Contains(out_torch, "Linear(10)") && !Contains(out_torch, ", 10, bias"),
+          "PyTorch with an Output node: no layer for the Output, no softmax");
+    const std::string out_cx =
+        lower(cyxwiz::ExportGraphCode(with_output.nodes, with_output.links, cyxwiz::CodeFramework::PyCyxWiz).code);
+    Check(!Contains(out_cx, "softmax") && !Contains(out_cx, "out_features=10"),
+          "PyCyxWiz with an Output node: no layer for the Output, no softmax");
+
+    // A caller that compiled the graph passes the left-out node; the export
+    // then takes it as given and does not compile again (here: none left out,
+    // so the Softmax stays).
+    cyxwiz::CodeExportOptions compiled;
+    compiled.output_activation_left_out_node_id = -1;
+    Check(Contains(forward(cyxwiz::ExportGraphCode(ce.nodes, ce.links, cyxwiz::CodeFramework::PyTorch, compiled).code),
+                   "softmax"),
+          "the export takes the caller's compiled left-out node (-1: the Softmax stays)");
+}
+
 // Cyx Transformer Decoder (TOFIX124): with repeat > 1 the PyTorch export
 // defines RepeatedDecoderBlock and wraps the block in it; norms_biases_embeddings
 // keeps its step embedding out of decay (E7); pycyxwiz gets repeat and
@@ -670,7 +1035,10 @@ int main() {
         CheckBranchesAndImages();
         CheckWidthsAndNoModel();
         CheckPoolsAndUnwrittenLayers();
+        CheckSequencePools();
+        CheckConv1DSection();
         CheckSplitAndChainOnlyExports();
+        CheckLeftOutActivation();
         CheckCyxTransformerDecoder();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";

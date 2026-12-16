@@ -5,9 +5,12 @@
 // sequence enters: the input rows (Conv1D first) and an Embedding's output
 // (fixtures/conv1d_graph_pytorch.json, generate_conv1d_graph_fixtures.py).
 // Also: compiled shapes, the time-series row layout, the compiler's refusals,
-// and a Conv1D graph training with the TrainingExecutor.
+// a section Batch Norm in a built model (the padding changes no bit; evaluation
+// uses the running estimates), and a Conv1D graph training with the
+// TrainingExecutor.
 #include "oracle/training_oracle_test.h"
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/compiled_node_presentation.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -21,6 +24,7 @@
 #include "route_qualification_test_fixture.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 
 #include <arrow/api.h>
@@ -28,7 +32,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -222,6 +228,87 @@ void CheckShapesAndRefusals() {
                  "Conv", "does not fit", "a kernel longer than the sequence");
 }
 
+// Dilation, groups and the 1-D pools (TOFIX251 251.10b): torch's length
+// rule through the section, the windows each layer reads its lengths
+// through, the built model's shape, and the refusals. Fail-first: dilation
+// and groups were not node parameters (a dilated graph computed dilation 1),
+// and Max / Avg Pool 1D did not exist.
+void CheckDilationGroupsAndPools() {
+    const auto conv = [](int id, const std::string& name, std::map<std::string, std::string> params) {
+        return Layer(id, gui::NodeType::Conv1D, name, std::move(params));
+    };
+    // 20 rows -> Conv1D k3 d2 valid: 20 - 2 x 2 = 16 -> Max Pool 1D 2: 8 ->
+    // Conv1D k3 same groups 2: 8 -> Avg Pool 1D 3 s1 p1: 8 -> max over 8 -> Dense
+    const Graph graph = Chain(20, {conv(3, "Dilated", {{"filters", "6"}, {"kernel_size", "3"}, {"dilation", "2"},
+                                                       {"padding", "valid"}}),
+                                   Layer(4, gui::NodeType::ReLU, "ReLU"),
+                                   Layer(5, gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+                                   conv(6, "Grouped", {{"filters", "4"}, {"kernel_size", "3"}, {"groups", "2"},
+                                                       {"padding", "same"}}),
+                                   Layer(7, gui::NodeType::AvgPool1D, "Avg", {{"pool_size", "3"}, {"stride", "1"},
+                                                                               {"padding", "1"}}),
+                                   Layer(8, gui::NodeType::GlobalMaxPool, "Close"),
+                                   Layer(9, gui::NodeType::Dense, "Dense", {{"units", "3"}})});
+    const auto config = CompileValid(graph, "rows -> dilated Conv1D -> Max Pool 1D -> grouped Conv1D -> Avg Pool 1D");
+    if (!config.is_valid) return;
+    Check(LayerNamed(config, "Dilated").output_shape == std::vector<size_t>{16, 6} &&
+              LayerNamed(config, "Max").output_shape == std::vector<size_t>{8, 6} &&
+              LayerNamed(config, "Grouped").output_shape == std::vector<size_t>{8, 4} &&
+              LayerNamed(config, "Avg").output_shape == std::vector<size_t>{8, 4} &&
+              LayerNamed(config, "Close").output_shape == std::vector<size_t>{4},
+          "torch's length rule through the section: [16, 6], [8, 6], [8, 4], [8, 4], [4]");
+    const auto section = cyxwiz::ResolveSequenceConvSection(config);
+    // `windows` runs from the model's input to the close (index = layer index).
+    const size_t close = section ? section->close_index : 0;
+    Check(section && section->global_pool && config.layers[close].name == "Close" &&
+              section->windows.size() == close + 1 && section->windows[section->open_index].empty() &&
+              section->windows[close].size() == 4 && section->windows[close][0].dilation == 2 &&
+              section->windows[close][1].stride == 2 && section->windows[close][3].padding == 1,
+          "each section layer knows the windows before it: the close reads its lengths through all four");
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "ModelBuilder builds the section: " + built.error_message);
+    if (built.ok()) {
+        std::vector<float> rows(2 * 20, 0.5f);
+        const auto y = built.model->Forward(cyxwiz::Tensor({2, 20}, rows.data()));
+        Check(y.Shape() == std::vector<size_t>{2, 3}, "the built section gives [2, 3], got " + ShapeText(y.Shape()));
+    }
+
+    // "same" keeps the length at any dilation: padding dilation (k - 1) / 2.
+    const auto same = CompileValid(Chain(20, {conv(3, "Same", {{"filters", "2"}, {"kernel_size", "5"}, {"dilation", "3"},
+                                                               {"padding", "same"}}),
+                                              Layer(5, gui::NodeType::Flatten, "Flatten"),
+                                              Layer(6, gui::NodeType::Dense, "Dense", {{"units", "1"}})}),
+                                   "Conv1D k5 d3 same");
+    if (same.is_valid)
+        Check(LayerNamed(same, "Same").output_shape == std::vector<size_t>{20, 2}, "k5 d3 'same' keeps 20 steps");
+
+    const auto dense = [](int id) { return Layer(id, gui::NodeType::Dense, "Dense", {{"units", "1"}}); };
+    CheckRefused(Chain(20, {Layer(2, gui::NodeType::MaxPool1D, "Early", {{"pool_size", "2"}}),
+                            conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Early", "put it after a Conv1D", "Max Pool 1D before the first Conv1D");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            Layer(6, gui::NodeType::AvgPool1D, "Late", {{"pool_size", "2"}}), dense(7)}),
+                 "Late", "put it after a Conv1D", "Avg Pool 1D after the section's Flatten");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "6"}, {"groups", "4"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            dense(6)}),
+                 "Conv", "groups 4 must divide the 6 filters", "groups that do not divide the filters");
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}, {"groups", "2"}}), Layer(5, gui::NodeType::Flatten, "Flatten"),
+                            dense(6)}),
+                 "Conv", "must divide the 1 input channels", "groups that do not divide the rows' one channel");
+    CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}, {"kernel_size", "3"}, {"dilation", "3"}, {"padding", "valid"}}),
+                           Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Conv", "at dilation 3 does not fit", "a dilated kernel longer than the sequence");
+    CheckRefused(Chain(6, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::MaxPool1D, "Big", {{"pool_size", "9"}}),
+                           Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Big", "does not fit", "a pool longer than the sequence");
+    // A Layer Norm inside the section is refused by name; a Batch Norm reads
+    // each row's real steps there (TOFIX251 251.10d; test_branch_graph_training).
+    CheckRefused(Chain(20, {conv(3, "Conv", {{"filters", "4"}}), Layer(4, gui::NodeType::LayerNorm, "Norm"),
+                            Layer(5, gui::NodeType::Flatten, "Flatten"), dense(6)}),
+                 "Norm", "only Conv1D, Max / Avg Pool 1D, Batch Norm, activations and Dropout run on [L, C] sequences",
+                 "a Layer Norm inside the section");
+}
+
 cyxwiz::Tensor ReadFloat(const json& fixture) {
     const auto shape = fixture.at("shape").get<std::vector<size_t>>();
     const auto values = fixture.at("values").get<std::vector<float>>();
@@ -363,6 +450,223 @@ void CheckPyTorch(const json& fixture) {
     }
 }
 
+std::vector<float> Host(const cyxwiz::Tensor& tensor) {
+    const float* data = tensor.ReadData<float>();
+    return std::vector<float>(data, data + tensor.NumElements());
+}
+
+bool SameBits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+// Each module's parameters and running statistics, then its gradients.
+using ModuleState = std::vector<std::map<std::string, std::vector<float>>>;
+ModuleState StateOf(cyxwiz::IExecutableModel& model, bool gradients) {
+    ModuleState state(model.LayerCount());
+    for (size_t m = 0; m < model.LayerCount(); ++m) {
+        cyxwiz::Module* module = model.LayerModule(m);
+        if (!module) continue;
+        for (const auto& [key, value] : gradients ? module->GetGradients() : module->GetParameters())
+            state[m][key] = Host(value);
+    }
+    return state;
+}
+
+// A section Batch Norm in a built model (TOFIX251 251.10d): padded token rows
+// -> Embedding -> Conv1D -> Batch Norm -> ReLU -> Max Pool 1D -> Conv1D ->
+// Batch Norm -> ReLU -> Global Avg Pool -> Dense, the lengths given as a run
+// gives them.
+// - What the padding holds changes no bit (training mode: the output, every
+//   gradient but the Embedding's, the running statistics). Both batches have
+//   the same shape and the same real tokens, so the arithmetic is the same on
+//   every CPU; a padded batch is never compared with a row alone (MKL rounds
+//   another shape otherwise). The Embedding's table gradient sums each id's
+//   rows after a sort by id (sumByKey), and pad positions holding real ids
+//   join those groups with rows of 0, so it is compared to 1e-6. Catches: a
+//   Conv1D that convolves the pads (its 'same' window reads the step after
+//   each row's last), a section layer whose output or gradient at the pads
+//   reaches a real step or a statistic.
+// - In evaluation, after training passes, each Batch Norm uses its running
+//   estimates: a row's output does not depend on the other rows (bit for bit,
+//   same batch shape), evaluation leaves the estimates as they are, and the
+//   first Batch Norm's output is (x - running mean) / sqrt(running var + eps)
+//   * gamma + beta at every real step. Catches: evaluation normalising with
+//   the batch's statistics (the module not passing its mode on, the layer
+//   ignoring it), running estimates updated in evaluation or never updated in
+//   training.
+void CheckSectionBatchNorm() {
+    std::cout << "a section Batch Norm in a built model\n";
+    constexpr size_t kLength = 8, kBatch = 4, kChannels = 6;
+    auto config = CompileValid(
+        Chain(kLength, {Layer(2, gui::NodeType::Embedding, "Embedding", {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                        Conv(3, "Conv", static_cast<int>(kChannels), 3, "same"), Layer(4, gui::NodeType::BatchNorm, "Norm"),
+                        Layer(5, gui::NodeType::ReLU, "ReLU"),
+                        Layer(6, gui::NodeType::MaxPool1D, "Max", {{"pool_size", "2"}, {"stride", "2"}}),
+                        Conv(7, "Conv 2", static_cast<int>(kChannels), 3, "same"),
+                        Layer(8, gui::NodeType::BatchNorm, "Norm 2", {{"momentum", "0.3"}}),
+                        Layer(9, gui::NodeType::ReLU, "ReLU 2"),
+                        Layer(10, gui::NodeType::GlobalAvgPool, "Pool", {{"statistics", "mean"}}),
+                        Layer(11, gui::NodeType::Dense, "Dense", {{"units", "3"}})}),
+        "Embedding -> Conv1D -> Batch Norm -> ... -> Global Avg Pool -> Dense");
+    if (!config.is_valid) return;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "the section with two Batch Norms builds: " + built.error_message);
+    if (!built.ok()) return;
+    cyxwiz::IExecutableModel& model = *built.model;
+    std::vector<size_t> norms;
+    size_t embedding = model.LayerCount();
+    for (size_t m = 0; m < model.LayerCount(); ++m) {
+        const std::string name = model.LayerModule(m) ? model.LayerModule(m)->GetName() : "";
+        if (name.rfind("SequenceBatchNorm", 0) == 0) norms.push_back(m);
+        if (name.rfind("Embedding", 0) == 0) embedding = m;
+    }
+    Check(norms.size() == 2 && embedding < model.LayerCount() && model.ReadsSequenceLengths(),
+          "both Batch Norms are section Batch Norms and the model reads the lengths");
+    if (norms.size() != 2 || embedding == model.LayerCount()) return;
+
+    const std::vector<int32_t> lengths = {8, 6, 4, 3};  // 4, 3, 2, 1 after the pool
+    const auto give_lengths = [&] {
+        model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+            cyxwiz::Tensor({kBatch}, lengths.data(), cyxwiz::DataType::Int32), kLength));
+    };
+    // Token ids 1-19 at the real steps (from `seed`), the pad id 0 after them
+    // or, with `fill`, other real ids there.
+    const auto ids = [&](size_t seed, size_t fill) {
+        std::vector<float> values(kBatch * kLength);
+        for (size_t b = 0; b < kBatch; ++b)
+            for (size_t t = 0; t < kLength; ++t) {
+                const bool real = t < static_cast<size_t>(lengths[b]);
+                values[b * kLength + t] = static_cast<float>(
+                    real ? 1 + (seed * 7 + b * 5 + t * 3) % 19 : fill == 0 ? 0 : 1 + (b * 11 + t * 13 + fill) % 19);
+            }
+        return cyxwiz::Tensor({kBatch, kLength}, values.data());
+    };
+    std::vector<float> upstream_values(kBatch * 3);
+    for (size_t i = 0; i < upstream_values.size(); ++i)
+        upstream_values[i] = 0.25f * static_cast<float>(std::sin(1.3 * static_cast<double>(i + 1)));
+    const cyxwiz::Tensor upstream({kBatch, 3}, upstream_values.data());
+
+    // What the padding holds changes no bit.
+    struct Pass {
+        std::vector<float> output;
+        ModuleState gradients, state;
+    };
+    const auto start = model.GetParameters();
+    const auto pass = [&](size_t fill) {
+        model.SetParameters(start);
+        model.SetTraining(true);
+        give_lengths();
+        Pass p;
+        p.output = Host(model.Forward(ids(0, fill)));
+        model.Backward(upstream);
+        p.gradients = StateOf(model, true);
+        p.state = StateOf(model, false);
+        return p;
+    };
+    const Pass zero = pass(0);
+    for (const size_t fill : {1u, 2u}) {
+        const Pass other = pass(fill);
+        bool same = SameBits(zero.output, other.output) && zero.gradients.size() == other.gradients.size();
+        std::string differs = same ? "" : "the output";
+        for (size_t m = 0; m < zero.gradients.size() && same; ++m) {
+            for (const auto& [key, values] : zero.gradients[m]) {
+                const auto found = other.gradients[m].find(key);
+                bool equal = found != other.gradients[m].end() && found->second.size() == values.size();
+                if (equal && m == embedding) {
+                    for (size_t i = 0; i < values.size(); ++i)
+                        equal = equal && std::fabs(values[i] - found->second[i]) <= 1e-6f * (1.0f + std::fabs(values[i]));
+                } else {
+                    equal = equal && SameBits(values, found->second);
+                }
+                if (!equal) differs = "the gradient " + key + " of " + model.LayerModule(m)->GetName();
+                same = same && equal;
+            }
+            for (const auto& [key, values] : zero.state[m]) {
+                const auto found = other.state[m].find(key);
+                const bool equal = found != other.state[m].end() && SameBits(values, found->second);
+                if (!equal) differs = key + " of " + model.LayerModule(m)->GetName();
+                same = same && equal;
+            }
+        }
+        Check(same, "padding holding real ids (fill " + std::to_string(fill) +
+                        ") gives the bits the pad id gives: the output, the gradients, the running statistics" +
+                        (same ? std::string() : " (" + differs + " differs)"));
+    }
+
+    // Training passes move the running estimates; evaluation uses them.
+    model.SetParameters(start);
+    model.SetTraining(true);
+    for (size_t step = 1; step <= 6; ++step) {
+        give_lengths();
+        (void)model.Forward(ids(step, 0));
+        model.Backward(upstream);
+    }
+    const ModuleState trained = StateOf(model, false);
+    bool moved = true;
+    for (const size_t m : norms) {
+        const auto& mean = trained[m].at("running_mean");
+        const auto& var = trained[m].at("running_var");
+        moved = moved && std::any_of(mean.begin(), mean.end(), [](float v) { return std::fabs(v) > 1e-3f; }) &&
+                std::any_of(var.begin(), var.end(), [](float v) { return std::fabs(v - 1.0f) > 1e-3f; });
+    }
+    Check(moved, "training passes move both Batch Norms' running mean off 0 and running variance off 1");
+
+    model.SetTraining(false);
+    const cyxwiz::Tensor batch = ids(11, 0);
+    std::vector<float> norm_input, norm_output;
+    model.SetLayerForwardObserver([&](size_t module_index, const cyxwiz::Tensor& input, const cyxwiz::Tensor& output, float) {
+        if (module_index != norms[0]) return;
+        norm_input = Host(input);
+        norm_output = Host(output);
+    });
+    give_lengths();
+    const std::vector<float> evaluated = Host(model.Forward(batch));
+    model.SetLayerForwardObserver(nullptr);
+    // The same batch with rows 1-3's real tokens changed: row 0 keeps its bits.
+    std::vector<float> changed_ids = Host(batch);
+    for (size_t b = 1; b < kBatch; ++b)
+        for (size_t t = 0; t < static_cast<size_t>(lengths[b]); ++t)
+            changed_ids[b * kLength + t] = static_cast<float>(1 + (b * 3 + t * 7 + 5) % 19);
+    give_lengths();
+    const std::vector<float> beside = Host(model.Forward(cyxwiz::Tensor({kBatch, kLength}, changed_ids.data())));
+    Check(evaluated.size() == kBatch * 3 && beside.size() == evaluated.size() &&
+              std::memcmp(evaluated.data(), beside.data(), 3 * sizeof(float)) == 0 &&
+              std::memcmp(evaluated.data() + 3, beside.data() + 3, 9 * sizeof(float)) != 0,
+          "in evaluation a row's output keeps its bits when the other rows of the batch change (no batch statistic)");
+    const ModuleState after = StateOf(model, false);
+    bool kept = true;
+    for (const size_t m : norms)
+        for (const char* key : {"running_mean", "running_var"})
+            kept = kept && SameBits(trained[m].at(key), after[m].at(key));
+    Check(kept, "evaluation leaves the running estimates as they are");
+
+    const auto& state = trained[norms[0]];
+    const auto &mean = state.at("running_mean"), &var = state.at("running_var"), &gamma = state.at("gamma"),
+               &beta = state.at("beta");
+    bool formula = norm_input.size() == kLength * kChannels * kBatch && norm_output.size() == norm_input.size();
+    double worst = 0.0, batch_apart = 0.0;
+    for (size_t c = 0; formula && c < kChannels; ++c) {
+        double sum = 0.0, count = 0.0;
+        for (size_t b = 0; b < kBatch; ++b)
+            for (size_t t = 0; t < static_cast<size_t>(lengths[b]); ++t) {
+                const size_t i = (t * kChannels + c) * kBatch + b;
+                const double expected =
+                    (norm_input[i] - mean[c]) / std::sqrt(static_cast<double>(var[c]) + 1e-5) * gamma[c] + beta[c];
+                worst = std::max(worst, std::fabs(expected - norm_output[i]) / (1.0 + std::fabs(expected)));
+                sum += norm_input[i];
+                count += 1.0;
+            }
+        batch_apart = std::max(batch_apart, std::fabs(sum / count - mean[c]));
+    }
+    std::printf("    evaluation: worst %.2e from the running-estimate formula; the batch's own means are up to %.3f "
+                "from the running means\n",
+                worst, batch_apart);
+    Check(formula && worst <= 1e-5 && batch_apart > 1e-2,
+          "in evaluation the first Batch Norm gives (x - running mean) / sqrt(running var + eps) * gamma + beta at "
+          "every real step, and the batch's own statistics would give another output");
+}
+
 std::shared_ptr<arrow::Array> Floats(const std::vector<float>& values) {
     arrow::FloatBuilder builder;
     for (float value : values) Check(builder.Append(value).ok(), "append");
@@ -410,7 +714,7 @@ void CheckTraining(const std::filesystem::path& work_dir) {
     config.checkpoint_dir = (work_dir / "checkpoints").string();
 
     cyxwiz::test::PinTrainingDevice();
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics metrics;
     bool completed = false;
     executor.Train(12, 4, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) {
@@ -423,6 +727,28 @@ void CheckTraining(const std::filesystem::path& work_dir) {
     Check(metrics.loss_history.size() == 12 && metrics.loss_history.back() < metrics.loss_history.front(),
           "the training loss falls: " + std::to_string(metrics.loss_history.front()) + " -> " +
               std::to_string(metrics.loss_history.back()));
+
+    // The section's layout module stands before the Conv1D's own, so module
+    // numbers are one ahead of the layers': the parameter counts and the
+    // training health still name the layer that holds the weights.
+    // Fail-first: Conv counted 0 parameters and its health row read "ReLU".
+    const auto name_of = [&](size_t layer) { return layer < config.layers.size() ? config.layers[layer].name : "?"; };
+    const auto built = cyxwiz::BuildSequentialFromConfig(config);
+    Check(built.model != nullptr, "the training graph builds");
+    std::vector<std::pair<std::string, long long>> named;
+    for (const auto& [name, tensor] : built.model->GetParameters())
+        named.emplace_back(name, static_cast<long long>(tensor.NumElements()));
+    std::map<std::string, long long> counts;
+    for (const auto& [layer, count] :
+         cyxwiz::CountParametersPerLayer(named, cyxwiz::CompiledLayerOfModule(built.module_provenance)))
+        counts[name_of(layer)] = count;
+    Check(counts == std::map<std::string, long long>{{"Conv", 3 * 1 * 4 + 4}, {"Dense", 40 + 1}},
+          "the Conv1D holds its 16 parameters and the Dense its 41 (Conv " + std::to_string(counts["Conv"]) +
+              ", Dense " + std::to_string(counts["Dense"]) + ")");
+    std::string health_layers;
+    Check(!metrics.health.epochs.empty(), "the run recorded its health");
+    for (const auto& weight : metrics.health.epochs.back().weights) health_layers += name_of(weight.layer) + " ";
+    Check(health_layers == "Conv Dense ", "the health's weight layers are the Conv1D and the Dense: " + health_layers);
 }
 
 }  // namespace
@@ -444,8 +770,10 @@ int main(int, char** argv) {
     const json fixture = json::parse(in);
 
     CheckShapesAndRefusals();
+    CheckDilationGroupsAndPools();
     cyxwiz::test::PinTrainingDevice();
     CheckPyTorch(fixture);
+    CheckSectionBatchNorm();
     CheckTraining(work_dir);
 
     fs::remove_all(work_dir);

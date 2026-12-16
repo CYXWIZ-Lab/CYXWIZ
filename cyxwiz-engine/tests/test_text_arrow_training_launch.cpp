@@ -1,4 +1,5 @@
 #include "../src/core/arrow_dataset.h"
+#include "role_transform_test_util.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/model_builder.h"
@@ -88,7 +89,13 @@ cyxwiz::TrainingConfiguration MakeTrainingConfig(
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::Adam;
     config.learning_rate = 0.001f;
+    // Train the first three quarters, Validation the rest, in file order (the
+    // cut a run without a Data Split once got; it is now the seeded rule at
+    // its three shares, so the cut is asked for).
     config.train_ratio = 0.75f;
+    config.val_ratio = 0.25f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     config.save_best_checkpoint = false;
@@ -144,7 +151,7 @@ int main() {
             /*shuffle=*/false,
             config.train_ratio,
             /*is_training=*/true);
-        batcher.SetOneHotEncoding(2);
+        batcher.SetRoleTransform(cyxwiz::test::OneHotTargets(2));
 
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid(), "worker training batch should be valid");

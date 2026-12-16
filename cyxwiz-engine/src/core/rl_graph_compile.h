@@ -80,6 +80,15 @@ using RLEnvironmentLookup =
                        plugin::PluginEnvironmentInfo& info, std::string& error)>;
 void SetRLEnvironmentLookup(RLEnvironmentLookup lookup);
 
+// The setting an environment takes its task in when the graph's task nodes
+// make its task (PluginEnvironmentInfo::task_setting as the environment is
+// listed); empty: the environment has a task of its own, or is not known. The
+// Engine sets the plugin environment registry's; unset, no environment takes
+// a task from the graph.
+using RLTaskSettingLookup = std::function<std::string(const std::string& key)>;
+void SetRLTaskSettingLookup(RLTaskSettingLookup lookup);
+std::string RLTaskSetting(const std::string& key);
+
 // True for the node types of an RL graph
 bool IsRLGraphNode(gui::NodeType type);
 // True for the learner node types (PPO, SAC, TD3, DQN)
@@ -93,9 +102,10 @@ const char* RLLearnerName(gui::NodeType type);
 // and value; SAC's and TD3's actor and Q, the twin and targets alike; DQN's Q
 // network and its target) as fused
 // small-network kernels (Dense layers of at most 512 units with the fused
-// activations, one LeakyReLU slope and one ELU alpha per network, the
-// minibatch within the backward's rows): asked of the provider registry's
-// capability checks; no kernel runs. The first use of the registry loads the
+// activations, one LeakyReLU slope and one ELU alpha per network, every call
+// within the provider's rows and size): asked of the provider registry's
+// capability checks with every call the learner's run will send, at its most
+// rows (rl/learner_networks.h, the run's own plan); no kernel runs. The first use of the registry loads the
 // provider modules (as supervised Compile's placement does). When they would
 // not, the forecast says which cause it is: a provider that is missing (not
 // built, not installed, another ABI, turned off) with what to do, or another

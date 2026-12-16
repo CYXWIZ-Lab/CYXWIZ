@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: data-studio
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/data-studio/query.md
   - ../user-guide/data-studio/sql-workbench.md
@@ -103,6 +103,15 @@ or the query's rows (Query).
 | Export | **CSV**, **TSV**, **JSON** or **Parquet** to a file you pick, or **Copy as CSV**. **Only the shown rows** writes the grid's rows in its order (sorted, filtered); **Column names first** applies to CSV and TSV. The writing is a task (*Export <table> to <file>*, *Copy <table> as CSV*); the status bar says when it is done and what was written. |
 | X | Closes the tab. |
 
+### Column names in JSON
+
+JSON uses one key per column. The first occurrence of each name keeps it.
+An empty header gets a name based on its position, such as `column 1`.
+If a name repeats or a generated name is taken, the exporter adds the first
+available suffix starting at ` (2)`. It reserves all original names first,
+so `price`, `price`, `price (2)` become `price`, `price (3)`, `price (2)`.
+The table and its CSV and TSV headers stay unchanged.
+
 ## Status bar
 
 The line under the grid shows, for the tab in front:
@@ -120,6 +129,11 @@ A tab whose table could not be read shows *Failed to load table* instead.
 Double-click a cell, type, and press Enter (Escape cancels; a click
 elsewhere keeps the edit). The tab gets a `*` until saved; the column's
 kind, data bars and Stats follow the edit.
+
+The viewer treats an edit as a number only when the whole entry is numeric.
+For example, `2.5e3` is a number and `12kg` stays text. Clearing a cell
+leaves it empty. When you edit a cell or open a CSV or delimited text file,
+integers outside the signed 64-bit range stay as text to preserve their digits.
 
 A tab whose dataset was removed or loaded again with new data stays open as
 a frozen copy of the rows it shows, with a line saying so (see

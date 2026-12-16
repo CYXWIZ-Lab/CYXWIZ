@@ -3,6 +3,8 @@
 #include "studio_debugger_colors.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
+#include "../ui_widgets.h"
+#include "../../core/debug_loss_metric_explainer.h"
 #include "../../core/debug_training_graph_diff.h"
 #include "../../core/training_manager.h"
 #include "../../core/node_metadata_registry.h"
@@ -1234,10 +1236,14 @@ void StudioDebuggerPanel::RenderTraceSettings() {
     ImGui::TextDisabled("TRACE CAPTURE");
     bool changed = false;
     changed |= ImGui::Checkbox("Persist training trace to disk", &trace_persist_enabled_);
-    ImGui::SetNextItemWidth(110.0f);
-    changed |= ImGui::InputInt("Write every N events", &trace_persist_every_n_events_);
-    ImGui::SetNextItemWidth(110.0f);
-    changed |= ImGui::InputInt("Keep recent events", &trace_max_recent_events_);
+    changed |= ui::NumberField("##trace_write_every", &trace_persist_every_n_events_, 1, 1000000, 0, 110.0f,
+                               "Trace events between routine writes of the trace file, made beside training");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Write every N events");
+    changed |= ui::NumberField("##trace_keep_recent", &trace_max_recent_events_, 20, 5000, 0, 110.0f,
+                               "Recent trace events kept in memory and in the trace file");
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Keep recent events");
 
     if (trace_persist_every_n_events_ < 1) {
         trace_persist_every_n_events_ = 1;
@@ -1575,26 +1581,22 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
         return;
     }
     next_training_trace_refresh_ = now + std::chrono::milliseconds(250);
-    // Only live training replaces the shown evidence, and it is labeled live.
-    if (!TrainingManager::Instance().IsTrainingActive()) {
+    const bool training_active = TrainingManager::Instance().IsTrainingActive();
+    const auto awaiting_terminal = [this](const StudioDebuggerSnapshot& snapshot) {
+        return (snapshot.run_id.empty() || snapshot.run_id == current_run_id_) &&
+            IsTrainingTraceLive(snapshot.training_trace, true);
+    };
+    // The manager may clear active before we observe the terminal trace.
+    // Stop copying collector history once current evidence is terminal.
+    if (!training_active && !awaiting_terminal(session_) &&
+        !(parked_latest_ && awaiting_terminal(*parked_latest_))) {
         return;
     }
     const auto trace = TrainingTraceCollector::Instance().Snapshot();
-    if (!IsTrainingTraceLive(trace, true)) {
-        return;
-    }
     if (parked_latest_) {
-        parked_latest_->training_trace = trace;
-        parked_latest_->training_trace_historical = false;
+        UpdateStudioDebuggerTrainingTrace(*parked_latest_, current_run_id_, trace, training_active);
     }
-    const bool viewing_saved_history = !current_run_id_.empty() &&
-        !session_.run_id.empty() &&
-        session_.run_id != current_run_id_;
-    if (!viewing_saved_history) {
-        session_.training_trace = trace;
-        session_.training_trace_historical = false;
-        session_.execution = MakeDebugRunExecutionSummary(trace);
-    }
+    UpdateStudioDebuggerTrainingTrace(session_, current_run_id_, trace, training_active);
 }
 
 void StudioDebuggerPanel::RenderLiveTrainingStatus() {
@@ -3431,8 +3433,8 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                     row, "label_smoothing"));
             }
             if (JsonBool(row, "class_weights_applicable", false)) {
-                ImGui::Text("class weights %.0f", JsonNumber(
-                    row, "class_weight_count"));
+                ImGui::TextWrapped("%s",
+                    DebugLossMetricExplainer::DescribeClassWeights(row).c_str());
             }
             if (JsonBool(row, "pos_weight_applicable", false)) {
                 ImGui::Text("pos weight %.4g", JsonNumber(row, "pos_weight"));

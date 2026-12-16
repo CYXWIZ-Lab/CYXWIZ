@@ -23,7 +23,8 @@ int main() {
     std::cout << "compiled: valid=" << config.is_valid << " issues=" << config.issues.size() << "\n";
 
     cyxwiz::TrainingExecutor executor(
-        config, [](const cyxwiz::TrainingConfiguration&, int) { return cyxwiz::ResolvedExternalBatchers{}; });
+        config, cyxwiz::RunBatchers::RolesFrom(
+                    [](const cyxwiz::TrainingConfiguration&, int) { return cyxwiz::RoleBatchers{}; }));
     std::cout << "training core link check passed\n";
     return EXIT_SUCCESS;
 }

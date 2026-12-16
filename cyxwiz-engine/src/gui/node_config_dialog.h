@@ -14,6 +14,7 @@
 #include "../core/weight_report_presentation.h"
 #include "../core/cloud_source_presentation.h"
 #include "../core/plain_text_source.h"
+#include "../core/audio_input_presentation.h"
 #include <string>
 #include <map>
 #include <functional>
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <chrono>
 #include <vector>
+#include <optional>
 #include <imgui.h>
 #include "node_editor.h"
 #include "data_loader_generation_tab.h"
@@ -108,6 +110,12 @@ protected:
     int current_tab_ = 0;
     bool has_changes_ = false;
     std::map<std::string, std::string> original_params_;
+    // A successful Apply is kept: Cancel afterwards undoes only the edits
+    // made since (it used to put back the parameters from before the Apply,
+    // "Not loaded", while the data it loaded stayed registered).
+    void CommitApplied() {
+        if (node_) original_params_ = node_->parameters;
+    }
 };
 
 /**
@@ -229,6 +237,7 @@ private:
  * Databases come in through Data Studio's SQL Workbench.
  */
 class DataInputDialog : public NodeConfigDialog {
+    friend struct CloudLifetimeTestAccess;
 public:
     DataInputDialog(MLNode* node);
     ~DataInputDialog() override;  // profile_view_ and image_preview_ are complete in data_input_dialog_profile.cpp
@@ -350,6 +359,7 @@ private:
     std::vector<cyxwiz::cloud_source_view::FileIn> cloud_files_;
     std::string cloud_files_of_;
     std::string cloud_datasets_error_;
+    std::string cloud_files_error_;
     std::string cloud_selected_dataset_;
     std::string cloud_selected_file_;
     cyxwiz::cloud_source_view::Remembered cloud_remembered_;
@@ -457,7 +467,17 @@ private:
 
     // STATE: Audio options
     int sample_rate_ = 16000;
-    float duration_sec_ = 5.0f;     // pad/truncate to this length
+    float duration_sec_ = 5.0f;     // the length cap of Head, Centre and Random
+    cyxwiz::AudioClipMode clip_mode_ = cyxwiz::AudioClipMode::Head;
+    // The loaded set as the audio options show it (audio_input_presentation.h),
+    // for the dataset named audio_facts_for_ (empty: not loaded). A load that
+    // succeeds forgets them (ForgetLoadedSetFacts): an Apply under the same
+    // name may have loaded another folder, CSV or rate.
+    static constexpr const char* kFactsNotWorkedOut = "\x01";  // never a dataset name
+    std::string audio_facts_for_ = kFactsNotWorkedOut;  // worked out on the first frame
+    void ForgetLoadedSetFacts() { audio_facts_for_ = kFactsNotWorkedOut; }
+    std::optional<cyxwiz::audio_input_view::SetFacts> audio_facts_;
+    std::vector<cyxwiz::audio_input_view::FormatChip> audio_format_chips_;
 
     // STATE: Text options (Phase 3). Populated by RenderTextColumns
     // and consumed by the text branch of Apply(). The dialog's text
@@ -495,7 +515,6 @@ private:
     std::string sequence_tag_column_;
     std::string sequence_sentence_column_;
     int sequence_max_length_ = 0;
-    bool sequence_attention_mask_ = true;
 
     // STATE: Row filter
     int skip_rows_ = 0;
@@ -732,6 +751,7 @@ private:
     int balance_seed_ = 42;
     bool pin_memory_requested_ = false;  // Read-only legacy compatibility state.
     bool save_best_checkpoint_ = true;
+    int keep_resume_checkpoints_ = 1;
     int early_stopping_patience_ = 5;
     char checkpoint_dir_[512] = "";
     char initialize_from_checkpoint_[512] = "";
@@ -780,6 +800,7 @@ private:
     float test_ratio_ = 0.1f;
     int seed_ = 42;
     bool stratified_ = true;
+    bool shuffle_ = true;  // the split's own Shuffle (not the Data Loader's batch shuffle)
     bool resolution_attempted_ = false;
     cyxwiz::ResolvedDatasetPartitions resolved_partitions_;
     std::string resolution_status_;

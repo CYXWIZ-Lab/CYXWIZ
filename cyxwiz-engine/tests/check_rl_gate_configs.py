@@ -50,7 +50,8 @@ def print_configuration(tool: Path, learner: str, task: str, plugin_dir: Path | 
     if plugin_dir is not None:
         command.append(str(plugin_dir))
     environment = dict(os.environ, CYXWIZ_GATE_PRINT_CONFIG="1", CYXWIZ_TEST_ARRAYFIRE_BACKEND="cpu")
-    for name in ("CYXWIZ_GATE_STEPS", "CYXWIZ_GATE_NO_PROVIDERS"):
+    for name in ("CYXWIZ_GATE_STEPS", "CYXWIZ_GATE_NO_PROVIDERS", "CYXWIZ_GATE_NETWORK_LIMIT", "CYXWIZ_GATE_LAYERS",
+                 "CYXWIZ_GATE_BATCH"):
         environment.pop(name, None)
     result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=environment, check=False)
     if result.returncode != 0:

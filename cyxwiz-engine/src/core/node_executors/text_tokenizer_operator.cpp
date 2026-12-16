@@ -1,4 +1,5 @@
 #include "text_tokenizer_operator.h"
+#include "../text_token_metadata.h"
 #include "../materialization_memory_guard.h"
 #include "../profiler_trace.h"
 #include "../split_partitioning.h"
@@ -410,8 +411,8 @@ bool TextTokenizerOperator::Configure(
     if (const auto p = params.find("bpe_piece_policy"); p != params.end()) {
         bpe_piece_policy_ = p->second;
         if (tokenizer_type_ != 3 || (bpe_piece_policy_ != "whitespace_v1" &&
-                                    bpe_piece_policy_ != "leading_space_v2")) {
-            error = "TextTokenizer: bpe_piece_policy requires ByteBPE and whitespace_v1 or leading_space_v2";
+                                    bpe_piece_policy_ != "leading_space_v2" && bpe_piece_policy_ != "code_v3")) {
+            error = "TextTokenizer: bpe_piece_policy requires ByteBPE and whitespace_v1, leading_space_v2 or code_v3";
             return false;
         }
     }
@@ -492,6 +493,8 @@ Tokenizer TextTokenizerOperator::MakeTokenizer() const {
     Tokenizer tokenizer(tt);
     if (bpe_piece_policy_ == "leading_space_v2")
         tokenizer.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::LeadingSpaceV2);
+    else if (bpe_piece_policy_ == "code_v3")
+        tokenizer.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::CodeV3);
     if (bpe_initial_unit_ == "unicode_character")
         tokenizer.SetBPEFitInitialUnit(BPEInitialUnit::UnicodeCharacter);
     tokenizer.SetCancellationQuery(GetCancellationQuery());
@@ -510,8 +513,9 @@ void TextTokenizerOperator::CheckLoadedVocabulary(const Tokenizer& tokenizer) co
             throw std::invalid_argument("BPE initial unit differs from vocab_file; follow the saved vocabulary or select a new file for refitting");
     }
     if (!bpe_piece_policy_.empty()) {
-        const auto expected = bpe_piece_policy_ == "leading_space_v2"
-            ? ByteBPEPiecePolicy::LeadingSpaceV2 : ByteBPEPiecePolicy::WhitespaceV1;
+        const auto expected = bpe_piece_policy_ == "leading_space_v2" ? ByteBPEPiecePolicy::LeadingSpaceV2
+                            : bpe_piece_policy_ == "code_v3"          ? ByteBPEPiecePolicy::CodeV3
+                                                                      : ByteBPEPiecePolicy::WhitespaceV1;
         if (tokenizer.GetVocabulary().GetBPEPiecePolicy() != expected)
             throw std::invalid_argument("ByteBPE piece policy differs from vocab_file; select the artifact policy or a new vocabulary path for refitting");
     }
@@ -557,6 +561,15 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
         return arrow::Status::Invalid("TextTokenizer: ", e.what());
     }
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
+    // The pad value marks where each row's tokens end (the rows' lengths):
+    // the id of a real token cannot be it (TOFIX242 2.5d, Q36).
+    const auto& vocabulary = tokenizer.GetVocabulary();
+    if (pad_value_ != vocabulary.PadIndex() && static_cast<size_t>(pad_value_) < vocabulary.Size()) {
+        return arrow::Status::Invalid(
+            "TextTokenizer: pad_value ", pad_value_, " is the id of the token '", vocabulary.IndexToWord(pad_value_),
+            "', so padding and that token would read the same. Set pad_value to the vocabulary's pad id (",
+            vocabulary.PadIndex(), "), or to an id no token has (", vocabulary.Size(), " or more)");
+    }
     auto padded = tokenizer.PadBatch(encoded, max_length_);
     ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
     if (pad_value_ != tokenizer.GetVocabulary().PadIndex()) {
@@ -637,7 +650,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> TextTokenizerOperator::BuildWideTab
                              ? arrow::field("y", arrow::int32())
                              : arrow::field("y", arrow::int32(), true, ClassNamesMetadata(class_names)));
     }
-    return arrow::Table::Make(arrow::schema(fields), arrays, static_cast<int64_t>(n));
+    // The vocabulary the ids come from (TOFIX242 2.7e, TXT-19): the run and
+    // the compile check the Embedding's rows against it.
+    const auto metadata = TextTokenVocabularyMetadata(tokenizer.GetVocabulary().Size(), pad_value_);
+    return arrow::Table::Make(arrow::schema(fields, metadata), arrays, static_cast<int64_t>(n));
 }
 
 bool TextTokenizerOperator::SupportsStreaming() const {

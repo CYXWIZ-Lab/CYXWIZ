@@ -127,12 +127,20 @@ state, like the scalers:
 - **Mode** *Transform Only*: map new rows with a fitted state, from a linked
   **State** input or, unlinked, from a `.cyxstate.json` **State file**.
   **Properties > Fitted state** says where the values come from.
+- The state is saved only after the step builds its output table: a
+  missing label or a conflicting output column name saves nothing.
 
 Each of the three reads the feature columns (empty: every number column
 but the label). The output is Float32 columns alone, with the label as `y`
 and the split carried, or the input with Float64 columns beside it
 (**keep_columns**, null on rows missing a feature). Each direction is
 signed so its largest weight is positive.
+
+If all complete rows are Train rows, fitting reuses the feature matrix.
+The compact output keeps the label's type and missing values. Rows with
+no split assignment stay unassigned, so a later step cannot train on them
+by mistake. If all rows stay in order, the output shares the original label
+and split buffers.
 
 - **PCA**: centred (and with **scale**, standardised) directions of the
   covariance, `pc_0` ... See
@@ -167,8 +175,8 @@ signed so its largest weight is positive.
   **Matrix** input. The matrix's number columns are the outputs (with
   **prefix**). Its rows weigh the data's columns in order, or as its text
   column names them, for example a matrix exported from this window or
-  another run's loadings. The Matrix table is a parameter, not training
-  rows.
+  another run's loadings. The Matrix table supplies the coefficients.
+  Cancelling a run also stops the read between blocks of coefficients.
 
 The example `examples/cyxgraph/linear_algebra/sensor_calibration.cyxgraph`
 finds a meter's calibration weights from three sensors with Linear Solve

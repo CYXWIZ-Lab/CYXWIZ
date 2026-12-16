@@ -16,18 +16,33 @@
 
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <type_traits>
+#include <vector>
 
 namespace cyxwiz {
 
 // Evaluates the given arrays in place, together (one kernel where they share
-// work). An evaluated array keeps its values; only its lazy form goes.
+// work). An evaluated array keeps its values; only its lazy form goes. All must
+// have one shape and one type: ArrayFire throws otherwise (errors 203 and 204).
 template <typename... Arrays>
 inline void EvalArrays(const Arrays&... arrays) {
     static_assert(sizeof...(Arrays) > 0, "EvalArrays needs at least one array");
     static_assert((std::is_same_v<Arrays, af::array> && ...), "EvalArrays takes af::array values");
     af::array* list[] = {const_cast<af::array*>(&arrays)...};
     af::eval(static_cast<int>(sizeof...(Arrays)), list);
+}
+
+// The same for arrays known only at run time (one per weight tensor, say). All
+// must have one shape and one type, as for EvalArrays; an empty list does nothing. Up to
+// 16 arrays go into one launch: a kernel's inputs and outputs are its
+// parameters, and a device caps their size (4352 bytes on NVIDIA OpenCL).
+inline void EvalArrayList(const std::vector<af::array*>& arrays) {
+    constexpr size_t kPerLaunch = 16;
+    for (size_t first = 0; first < arrays.size(); first += kPerLaunch) {
+        const size_t count = (std::min)(kPerLaunch, arrays.size() - first);
+        af::eval(static_cast<int>(count), const_cast<af::array**>(arrays.data() + first));
+    }
 }
 
 }  // namespace cyxwiz

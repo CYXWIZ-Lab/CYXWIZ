@@ -3,6 +3,8 @@
 
 #include "toolbar.h"
 
+#include "../../core/audio_clip_mode.h"
+#include "../../core/audio_input_presentation.h"
 #include "../../core/engine_config.h"
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
@@ -30,6 +32,60 @@ void ToolbarPanel::RenderTrainingPreferences() {
                         "the loaded running mean and variance while the rest trains, the usual choice for "
                         "fine-tuning on a small dataset. Keeping them updating is what PyTorch does when only "
                         "requires_grad is off. Each node can still be set on its own in Properties.");
+    ImGui::PopTextWrapPos();
+
+    ImGui::Spacing();
+    ImGui::Spacing();
+    ImGui::Text("Resume checkpoints");
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("A new Data Loader keeps");
+    ImGui::SameLine();
+    ui::NumberField("##keep_resume_checkpoints", &settings.keep_resume_checkpoints,
+                    core::TrainingDefaultsConfig::kMinKeepResumeCheckpoints,
+                    core::TrainingDefaultsConfig::kMaxKeepResumeCheckpoints, 1, 44.0f,
+                    "Resume checkpoints a run keeps in its folder");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("per run");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a new Data Loader node's \"Keep resume checkpoints\" starts as. A run writes one at each "
+                        "epoch end and keeps the newest this many; Train > Resume a run... lists each one kept and "
+                        "continues the one you pick. 0 keeps none: a stopped run then cannot be continued. Each Data Loader can still "
+                        "be set on its own in Properties.");
+    ImGui::PopTextWrapPos();
+
+    ImGui::Spacing();
+    ImGui::Spacing();
+    ImGui::Text("Audio clips");
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextUnformatted("A Data Input reading audio cuts its clips by");
+    int mode = 0;
+    for (size_t i = 0; i < kAudioClipModeWords.size(); ++i)
+        if (settings.audio_clip_mode == kAudioClipModeWords[i]) mode = static_cast<int>(i);
+    if (ui::SegmentedControl("##audio_clip_mode", audio_input_view::kClipModeLabels, 4, &mode))
+        settings.audio_clip_mode = kAudioClipModeWords[static_cast<size_t>(mode)];
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Length");
+    ImGui::SameLine();
+    ui::NumberFieldOptions length;
+    length.min = core::TrainingDefaultsConfig::kMinAudioLengthSeconds;
+    length.max = core::TrainingDefaultsConfig::kMaxAudioLengthSeconds;
+    length.step = 0.5;
+    length.format = "%.2f";
+    length.width = 60.0f;
+    length.hint = "The length cap of Head, Centre and Random";
+    ui::NumberField("##audio_length_seconds", &settings.audio_length_seconds, length);
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("seconds");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("What a Data Input's clip mode and length start as when it reads audio and has none set yet. "
+                        "Head cuts each clip at the length from its start; Centre around its middle; Random (Train) "
+                        "at a place drawn each epoch, the middle for Validation and Test; Whole clip keeps every clip "
+                        "whole and carries its length. Each Data Input can still be set on its own.");
     ImGui::PopTextWrapPos();
 
     if (!(settings == saved)) {

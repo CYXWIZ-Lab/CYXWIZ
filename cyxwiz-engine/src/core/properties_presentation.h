@@ -182,6 +182,17 @@ EmptyView BuildEmpty(const std::string& file_path,
 // drops the group's words from the front of a label; the full label stays for hover.
 std::string ShortLabel(const std::string& label, const std::string& group);
 
+// The header's name field: the node it shows and the name it copied. It
+// copies the node's name again when another node is shown or the name
+// changed outside the field: a graph opened whose nodes have the same ids, an
+// undo, a rename on the canvas. It used to look at the id alone, and kept the
+// previous graph's title ("MFCC" on a Spectrogram).
+struct NameField {
+    int node_id = -1;
+    std::string copied;
+};
+bool NameFieldStale(const NameField& field, const gui::MLNode& node);
+
 // What changed between two views that an editor would need to redraw: the
 // key of a cache entry.
 struct Key {

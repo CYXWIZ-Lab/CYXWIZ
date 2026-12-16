@@ -13,13 +13,13 @@
 #include "cyxwiz/statistical_tests.h"
 #include "mackinnon.h"
 #include "series_device.h"
-#include "../device_matvec.h"
 
 #include <arrayfire.h>
 
 #include <algorithm>
 #include <cmath>
 #include <numeric>
+#include "../arrayfire_matmul.h"
 
 namespace cyxwiz {
 
@@ -116,11 +116,11 @@ int AdfAutolag(const std::vector<double>& x, const std::vector<double>& xdiff, i
     }
     for (size_t a = 0; a < blocks.size(); ++a) {
         const int a0 = static_cast<int>(a) * kBlock;
-        const std::vector<double> gy = series_detail::ToHost(DeviceMatVec(blocks[a], y, true), "TimeSeries ADF autolag");
+        const std::vector<double> gy = series_detail::ToHost(cyxwiz::DeviceMatMul(blocks[a], y, AF_MAT_TRANS), "TimeSeries ADF autolag");
         for (size_t i = 0; i < gy.size(); ++i) g[static_cast<size_t>(a0) + i] = gy[i];
         for (size_t b = a; b < blocks.size(); ++b) {
             const int b0 = static_cast<int>(b) * kBlock;
-            const af::array gab = af::matmulTN(blocks[a], blocks[b]);
+            const af::array gab = cyxwiz::DeviceMatMulTN(blocks[a], blocks[b]);
             const int rows = static_cast<int>(gab.dims(0)), cols = static_cast<int>(gab.dims(1));
             const std::vector<double> host = series_detail::ToHost(gab, "TimeSeries ADF autolag");  // column-major rows x cols
             for (int j = 0; j < cols; ++j)
@@ -295,10 +295,13 @@ StationarityResult TimeSeries::KPSSTest(const std::vector<double>& data, const s
         const std::vector<double> acov = series_detail::Autocovariance(resids, std::max(covlags, std::max(0, nlags)));
         const auto dot = [&](int i) { return acov[static_cast<size_t>(i)] * static_cast<double>(n); };
         // Nothing left (a constant series; an exact line around a trend): the residuals' variance is below rounding of the series.
+        // The residuals come from the device's precision: an RMS of 1e-10 of the series in float64, 1e-5 in float32
+        // (a line fitted in float32 leaves residuals of a few float32 steps).
         double mean_square = 0.0;
         for (const double v : data) mean_square += v * v;
         mean_square /= static_cast<double>(n);
-        if (!(acov[0] > 1e-20 * (mean_square + 1.0))) {
+        const double rounding = series_detail::ComputeType() == f64 ? 1e-20 : 1e-10;
+        if (!(acov[0] > rounding * (mean_square + 1.0))) {
             r.error_message = regression == "ct" ? "The series is an exact line: nothing is left for the KPSS test" : "The series has the same value in every row";
             return r;
         }

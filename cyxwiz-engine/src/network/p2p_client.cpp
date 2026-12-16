@@ -1,15 +1,18 @@
 #include "p2p_client.h"
+#include "weight_download.h"
 #include "cloud_job_datasets.h"
 #include "../core/graph_training_job.h"
 #include "../core/project_manager.h"
 #include "../core/training_failure.h"
 #include <spdlog/spdlog.h>
-#include <fstream>
 #include <cctype>
 #include <filesystem>
-#include <limits>
 
 namespace network {
+namespace {
+// A callback may run before the owner has finished assigning the thread handle.
+thread_local P2PClient* training_worker = nullptr;
+}  // namespace
 
 P2PClient::P2PClient()
     : connected_(false)
@@ -104,14 +107,12 @@ bool P2PClient::ConnectToNode(const std::string& node_address,
 }
 
 void P2PClient::Disconnect() {
-    if (!connected_) {
+    StopTrainingStream();
+    if (training_worker == this || !connected_) {
         return;
     }
 
     spdlog::debug("P2PClient: Disconnecting from node {}", node_id_);
-
-    // Stop any active streaming
-    StopTrainingStream();
 
     // Reset connection state
     connected_ = false;
@@ -240,6 +241,7 @@ bool P2PClient::SendJobWithDatasetURI(const cyxwiz::protocol::JobConfig& config,
 }
 
 bool P2PClient::StartTrainingStream(const std::string& job_id) {
+    if (training_worker == this) return false;
     if (!connected_) {
         last_error_ = "Not connected to any node";
         spdlog::error("P2PClient: {}", last_error_);
@@ -254,119 +256,56 @@ bool P2PClient::StartTrainingStream(const std::string& job_id) {
 
     spdlog::debug("P2PClient: Starting training stream for job {}", job_id);
 
-    // IMPORTANT: Ensure any previous streaming thread has finished before starting a new one.
-    // This handles the race condition where:
-    // 1. User stops training (sends stop command)
-    // 2. StreamingThreadFunc sets streaming_ = false
-    // 3. User immediately starts new training
-    // 4. Old thread is still in stream_->Finish() cleanup
-    if (streaming_thread_.joinable()) {
-        spdlog::debug("P2PClient: Waiting for previous streaming thread to finish...");
-        streaming_thread_.join();
-        spdlog::debug("P2PClient: Previous streaming thread finished");
-    }
-
-    // Reset stream state before starting new stream
-    stream_.reset();
-    stream_context_.reset();
-
-    streaming_ = true;
-    streaming_thread_done_ = false;  // Will be set to true when thread exits
+    // EOF and fatal errors can leave a joinable worker after streaming_ clears.
+    StopTrainingStream();
     current_job_id_ = job_id;
     waiting_for_new_job_ = false;
-
-    // Start streaming thread
-    streaming_thread_ = std::thread(&P2PClient::StreamingThreadFunc, this, job_id);
-
+    try {
+        // Publish the context before launching, even for an immediate stop.
+        stream_context_ = std::make_unique<grpc::ClientContext>();
+        AddAuthMetadata(*stream_context_);
+        stream_context_->AddMetadata("x-job-id", job_id);
+        streaming_ = true;
+        streaming_thread_ = std::thread(&P2PClient::StreamingThreadFunc, this, job_id);
+    } catch (const std::exception& e) {
+        streaming_ = false;
+        stream_context_.reset();
+        last_error_ = e.what();
+        return false;
+    }
     return true;
 }
 
 void P2PClient::StopTrainingStream() {
-    if (!streaming_) {
-        return;
-    }
-
-    spdlog::debug("P2PClient: Stopping training stream");
-
-    // Set streaming to false first to stop any pending operations
     streaming_ = false;
+    // A blocked write may hold stream_mutex_. Cancel without waiting for it.
+    if (stream_context_) stream_context_->TryCancel();
+    if (training_worker == this) return;
 
-    // Close the write side gracefully with WritesDone()
-    {
-        std::lock_guard<std::mutex> lock(stream_mutex_);
-        if (stream_) {
-            stream_->WritesDone();
-        }
-    }
-
-    // Wait for streaming thread to finish
-    if (streaming_thread_.joinable()) {
-        spdlog::debug("P2PClient: Waiting for streaming thread (max 1 second)...");
-
-        // Wait up to 1 second for graceful close
-        auto start = std::chrono::steady_clock::now();
-        const auto timeout = std::chrono::seconds(1);
-
-        while (!streaming_thread_done_) {
-            auto elapsed = std::chrono::steady_clock::now() - start;
-            if (elapsed >= timeout) {
-                spdlog::debug("P2PClient: Timeout waiting for stream, using TryCancel...");
-                // Use TryCancel to unblock the Read()
-                {
-                    std::lock_guard<std::mutex> lock(stream_mutex_);
-                    if (stream_context_) {
-                        stream_context_->TryCancel();
-                    }
-                }
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-
-        // Now join should complete
-        if (streaming_thread_.joinable()) {
-            streaming_thread_.join();
-        }
-        spdlog::debug("P2PClient: Streaming thread finished");
-    }
-
-    // Reset stream state
-    {
-        std::lock_guard<std::mutex> lock(stream_mutex_);
-        stream_.reset();
-        stream_context_.reset();
-    }
-
-    spdlog::debug("P2PClient: Training stream stopped");
+    if (streaming_thread_.joinable()) streaming_thread_.join();
+    stream_context_.reset();
 }
 
 void P2PClient::StreamingThreadFunc(const std::string& job_id) {
+    training_worker = this;
     spdlog::debug("P2PClient: Streaming thread started for job {}", job_id);
 
-    // Create new context for this stream
-    stream_context_ = std::make_unique<grpc::ClientContext>();
-    AddAuthMetadata(*stream_context_);
-
-    // Add job_id to metadata so Server Node can identify the job
-    stream_context_->AddMetadata("x-job-id", job_id);
-
-    // Start bidirectional stream
-    stream_ = stub_->StreamTrainingMetrics(stream_context_.get());
-
-    if (!stream_) {
-        spdlog::error("P2PClient: Failed to create training stream");
-        streaming_ = false;
-        streaming_thread_done_ = true;
-        if (error_callback_) {
+    auto stream = stub_->StreamTrainingMetrics(stream_context_.get());
+    if (!stream) {
+        if (streaming_.exchange(false) && error_callback_) {
             error_callback_("Failed to create training stream", true);
         }
         return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(stream_mutex_);
+        stream_ = std::move(stream);
     }
 
     // Read training updates from server
     spdlog::info("P2PClient: Starting to read training updates from server...");
     cyxwiz::protocol::TrainingUpdate update;
-    while (streaming_ && stream_->Read(&update)) {
+    while (streaming_ && stream_->Read(&update) && streaming_) {
         if (update.has_progress()) {
             const auto& prog = update.progress();
             TrainingProgress progress;
@@ -471,7 +410,7 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
 
             if (is_fatal) {
                 dataset_files_.UnregisterJob(update.job_id());
-                streaming_ = false;
+                StopTrainingStream();
                 break;
             }
         }
@@ -497,15 +436,12 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
     // Stream reading loop exited
     spdlog::debug("P2PClient: Stream reading loop exited, streaming_={}", streaming_.load());
 
-    // Finish the stream (get final status)
-    // Note: stream_ should still be valid here since StopTrainingStream() waits for this thread
-    if (!stream_) {
-        spdlog::warn("P2PClient: Stream was null when trying to finish");
-        streaming_ = false;
-        streaming_thread_done_ = true;
-        return;
+    // Drain the last writer, then prevent any further writes during Finish.
+    {
+        std::lock_guard<std::mutex> lock(stream_mutex_);
+        stream = std::move(stream_);
     }
-    grpc::Status status = stream_->Finish();
+    grpc::Status status = stream->Finish();
     if (!status.ok()) {
         // CANCELLED is expected when we intentionally stop the stream
         if (status.error_code() == grpc::StatusCode::CANCELLED) {
@@ -522,7 +458,6 @@ void P2PClient::StreamingThreadFunc(const std::string& job_id) {
     }
 
     streaming_ = false;
-    streaming_thread_done_ = true;  // Signal that thread has exited
     spdlog::debug("P2PClient: Streaming thread finished");
 }
 
@@ -633,12 +568,20 @@ void P2PClient::HandleDatasetFileRequest(const cyxwiz::protocol::DatasetFileRequ
                  request.job_id(), request.offset());
     const bool sent = dataset_files_.HandleRequest(request, [this](const cyxwiz::protocol::DatasetFileChunk& chunk) {
         std::lock_guard<std::mutex> lock(stream_mutex_);
-        if (!stream_) return false;
+        if (!streaming_ || !stream_) return false;
         cyxwiz::protocol::TrainingCommand command;
         *command.mutable_dataset_file_chunk() = chunk;
         return stream_->Write(command);
     });
     if (!sent) spdlog::error("P2PClient: sending dataset '{}' to the node failed", request.dataset_name());
+}
+
+std::shared_ptr<WeightDownload> P2PClient::PrepareWeightDownload() {
+    if (!connected_ || !channel_) return {};
+    auto download = std::make_shared<WeightDownload>(
+        cyxwiz::protocol::JobExecutionService::NewStub(channel_));
+    AddAuthMetadata(download->context_);
+    return download;
 }
 
 bool P2PClient::DownloadWeights(const std::string& job_id,
@@ -651,81 +594,20 @@ bool P2PClient::DownloadWeightsWithOffset(const std::string& job_id,
                                          const std::string& output_path,
                                          size_t offset,
                                          size_t chunk_size) {
-    if (!connected_) {
+    if (!connected_ || !stub_) {
         last_error_ = "Not connected to any node";
         spdlog::error("P2PClient: {}", last_error_);
         return false;
     }
-
-    if (offset > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
-        last_error_ = "Download offset exceeds the protocol limit";
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-    if (chunk_size == 0 ||
-        chunk_size > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
-        last_error_ = "Download chunk size must be between 1 and INT32_MAX bytes";
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-
-    spdlog::info("P2PClient: Downloading weights for job {} to {}", job_id, output_path);
-
-    // Prepare download request
-    cyxwiz::protocol::DownloadRequest request;
-    request.set_job_id(job_id);
-    request.set_offset(static_cast<int64_t>(offset));
-    request.set_chunk_size(static_cast<int32_t>(chunk_size));
-
     grpc::ClientContext context;
     AddAuthMetadata(context);
-    auto reader = stub_->DownloadWeights(&context, request);
-
-    // Open output file
-    std::ofstream output_file(output_path, std::ios::binary | std::ios::trunc);
-    if (!output_file.is_open()) {
-        last_error_ = "Failed to open output file: " + output_path;
+    std::string error;
+    if (!DownloadWeightsToFile(*stub_, context, job_id, output_path, offset, chunk_size, error)) {
+        last_error_ = std::move(error);
         spdlog::error("P2PClient: {}", last_error_);
         return false;
     }
-
-    // Read chunks and write to file
-    size_t total_bytes = 0;
-    int chunks_received = 0;
-    cyxwiz::protocol::WeightsChunk chunk;
-
-    while (reader->Read(&chunk)) {
-        chunks_received++;
-        total_bytes += chunk.data().size();
-
-        // Write chunk data to file
-        output_file.write(chunk.data().data(), chunk.data().size());
-
-        if (chunk.total_size() > 0) {
-            double progress = (double)(chunk.offset() + chunk.data().size()) / chunk.total_size() * 100.0;
-            spdlog::debug("P2PClient: Downloaded chunk {} ({:.1f}%)", chunks_received, progress);
-        }
-
-        if (chunk.is_last_chunk()) {
-            spdlog::info("P2PClient: Received final chunk");
-            break;
-        }
-    }
-
-    output_file.close();
-
-    // Check stream status
-    grpc::Status status = reader->Finish();
-    if (!status.ok()) {
-        last_error_ = "Download failed: " + status.error_message();
-        spdlog::error("P2PClient: {}", last_error_);
-        return false;
-    }
-
-    spdlog::info("P2PClient: Download complete - {} MB in {} chunks",
-                 total_bytes / (1024 * 1024),
-                 chunks_received);
-
+    spdlog::info("P2PClient: Downloaded weights for job {} to {}", job_id, output_path);
     return true;
 }
 

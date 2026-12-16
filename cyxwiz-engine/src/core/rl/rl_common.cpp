@@ -39,16 +39,6 @@ void NoteJointAdamStep(const char* learner, size_t actual, size_t planned) {
 
 long long JointAdamStepMismatchesForTesting() { return g_joint_adam_mismatches.load(); }
 
-std::unique_ptr<FusedMlp> FuseNetwork(IExecutableModel& model, FusedMlp::Refusal& refusal) {
-    SequentialModel* sequential = model.AsSequentialModel();
-    if (!sequential) {
-        refusal = FusedMlp::Refusal{};
-        refusal.text = "not a sequential network";
-        return nullptr;
-    }
-    return FusedMlp::For(*sequential, refusal);
-}
-
 NetworkRoute FusedNetworkRoute(const FusedMlp& fused) {
     NetworkRoute route;
     route.provider_id = fused.ProviderId();
@@ -68,25 +58,54 @@ NetworkRoute ArrayFireNetworkRoute(const FusedMlp::Refusal& refusal, const std::
     return route;
 }
 
-namespace {
-constexpr const char* kLatchedWords = "turned off for this run after a provider failure";
-}  // namespace
+PlannedNetworks PlanNetworks(const LearnerNetworks& learner, const std::vector<IExecutableModel*>& models) {
+    PlannedNetworks planned;
+    std::vector<SequentialModel*> sequential;
+    for (size_t i = 0; i < models.size(); ++i) {
+        SequentialModel* s = models[i] ? models[i]->AsSequentialModel() : nullptr;
+        if (!s) {
+            FusedMlp::Refusal refusal;
+            refusal.text = "not a sequential network";
+            planned.route = ArrayFireNetworkRoute(refusal, NetworksNamed(learner, {i}));
+            return planned;
+        }
+        sequential.push_back(s);
+    }
+    // Above the fused networks' size limit on the device: ArrayFire, by
+    // design, before any provider is asked (Compile's forecast asks the same)
+    if (const FusedWorkLimit limit =
+            FusedWorkLimitFor(CaptureCurrentNeuralDeviceTarget(), FusedWorkConsumer::RlNetworks);
+        limit.work > 0) {
+        std::vector<NeuralOpRequest> chains;
+        for (SequentialModel* s : sequential) {
+            std::string why;
+            NeuralOpRequest chain;
+            if (!FusedMlp::DescribeChain(*s, 0, s->Size(), chain, why)) break;  // PlanFor says why
+            chains.push_back(chain);
+        }
+        FusedMlp::Plan above;
+        if (chains.size() == sequential.size() && AboveFusedNetworkLimit(learner, chains, limit, above)) {
+            planned.route = ArrayFireNetworkRoute(above.refusal, NetworksNamed(learner, above.refused));
+            return planned;
+        }
+    }
+    FusedMlp::Planned plan = FusedMlp::PlanFor(sequential, learner.calls, learner.one_by_one);
+    if (plan.networks.empty()) {
+        planned.route = ArrayFireNetworkRoute(plan.plan.refusal, NetworksNamed(learner, plan.plan.refused));
+        return planned;
+    }
+    planned.one_by_one = plan.plan.launch == FusedMlp::Plan::Launch::OneByOne;
+    planned.route = FusedNetworkRoute(*plan.networks.front());
+    planned.fused = std::move(plan.networks);
+    return planned;
+}
 
 NetworkRoute FailedNetworkRoute(const std::exception& e) {
     NetworkRoute route;
     route.reason = BackendFallbackReasonName(BackendFallbackReason::ProviderLatched);
-    route.detail = std::string("the fused kernels failed: ") + e.what() + "; " + kLatchedWords;
+    route.detail = std::string("the fused kernels failed: ") + e.what() + "; " + kProviderLatchedWords;
     route.text = "ArrayFire operations (" + route.detail + ")";
     return route;
-}
-
-void MarkProviderLatched(ComputePathPart& part) {
-    const std::string failure =
-        part.reason.empty() ? part.detail : part.reason + (part.detail.empty() ? std::string() : ": " + part.detail);
-    part.provider_id.clear();  // ArrayFire from then on, whatever ran before
-    part.mixed = false;
-    part.reason = BackendFallbackReasonName(BackendFallbackReason::ProviderLatched);
-    part.detail = (failure.empty() ? std::string() : failure + "; ") + kLatchedWords;
 }
 
 ComputePathPart NetworksPart(const NetworkRoute& route) {
@@ -113,49 +132,6 @@ ComputePathPart NetworksPart(const NetworkRoute& route, const NeuralDispatchTall
     }
     // On the fused kernels, with calls a provider declined, failed or did not serve
     part.mixed = !part.provider_id.empty() && part.declined + part.failed + part.not_served > 0;
-    return part;
-}
-
-ComputePathPart DispatchedPart(const char* what, const NeuralDispatchTally& tally, const char* layer, NeuralOp op,
-                               DeviceType device, const std::string& unasked) {
-    ComputePathPart part;
-    part.what = what;
-    if (const auto family = NeuralOpFamily(op)) part.family = GpuOperationFamilyName(*family);
-    const NeuralDispatchTally::Entry* entry = tally.Find(layer, op, device);
-    if (!entry) {
-        part.detail = unasked;
-        return part;
-    }
-    part.ran = entry->ran;
-    part.declined = entry->declined;
-    part.failed = entry->failed;
-    part.not_served = entry->not_served;
-    const uint64_t elsewhere = entry->declined + entry->failed + entry->not_served;
-    if (entry->ran > 0) {
-        part.provider_id = entry->provider_id;
-        part.mixed = elsewhere > 0;
-    }
-    if (elsewhere > 0) {
-        part.reason = entry->reason;
-        part.detail = entry->detail.empty() ? entry->reason : entry->detail;
-    }
-    return part;
-}
-
-std::optional<ComputePathPart> AdamPart(const NeuralDispatchTally& tally, DeviceType device, const AdamRoute& adam) {
-    if (adam.together && !tally.Find("Adam", NeuralOp::AdamStep, device)) return std::nullopt;
-    ComputePathPart part = DispatchedPart("Adam", tally, "Adam", NeuralOp::AdamStep, device, adam.why);
-    part.arrayfire = "ArrayFire, per tensor";
-    if (!adam.together) {  // per tensor from now on, whatever ran before
-        const NeuralDispatchTally::Entry* entry = tally.Find("Adam", NeuralOp::AdamStep, device);
-        if (entry && entry->failed > 0) {
-            MarkProviderLatched(part);
-        } else {
-            part.provider_id.clear();
-            part.mixed = false;
-            if (part.detail.empty()) part.detail = adam.why;
-        }
-    }
     return part;
 }
 

@@ -8,10 +8,10 @@ namespace cyxwiz::loaders {
 // ApplyContext::audio_labeled_subdirs:
 //   true  — folder/<class>/*.wav (ClassSubdirs in the dialog)
 //   false — folder/*.wav + CSV with filename + label columns
-// Feature extraction (MelSpectrogram by default) runs lazily inside
-// AudioDataset::GetItem at training time; this loader only scans
-// the folder + optional labels CSV to populate num_samples /
-// num_classes / feature_shape and surface invalid layouts.
+// The audio is decoded per batch at training time and its features made by the
+// graph's feature node (AudioDatasetBatcher); this loader makes the manifest
+// (LoadAudioManifest: every recording checked once, the unusable ones counted)
+// and reports a layout that cannot load.
 class AudioLoader : public DataLoader {
 public:
     FileCategory Category() const override { return FileCategory::Audio; }
@@ -32,11 +32,6 @@ public:
                              RestoreState& out) const override;
     CompletedLoadDescription DescribeCompletedLoad(
         const AsyncLoadState& state) const override;
-
-    cyxwiz::TrainingRecipe TrainingRecipeFor(
-        const cyxwiz::TrainingConfiguration& config,
-        const std::string& dataset_name,
-        const std::string& label_column) const override;
 
     cyxwiz::PreprocessingDomain Domain(
         const std::string& file_category) const override;

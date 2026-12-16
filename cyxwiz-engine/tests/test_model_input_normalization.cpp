@@ -234,7 +234,7 @@ void CheckFeatureNames() {
     config.preprocessing.has_normalization = false;
     config.excluded_feature_columns = {"id"};
     const std::vector<std::string> want = {"x1", "x2"};
-    const auto names = NumericBatchFeatureColumnNames(schema, {ResolveLabelColumnIndex(schema, "label")}, {},
+    const auto names = NumericBatchFeatureColumnNames(schema, {schema->GetFieldIndex("label")}, {},
                                                       config.excluded_feature_columns);
     Check(names == want, "the selection names x1, x2 (the id's role keeps it out)");
     auto memory = BuildArrowTrainingBatchers(config, std::make_shared<ArrowDataset>(table, "names"), "label", 4);

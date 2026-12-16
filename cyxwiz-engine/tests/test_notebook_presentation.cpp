@@ -18,6 +18,10 @@ void Check(bool condition, const std::string& message) {
 }  // namespace
 
 int main() {
+    Check(!HasLiveResult(1, true, true), "an imported table never resolves a newly reused Out[1]");
+    Check(!HasLiveResult(1, false, false), "retained output after restart uses shown rows");
+    Check(!HasLiveResult(0, true, false), "an unnumbered output has no history entry");
+    Check(HasLiveResult(1, true, false), "a successful current result opens its full value");
     Check(FormatDuration(0.0213) == "0.02 s", "short run");
     Check(FormatDuration(2.04) == "2.04 s", "seconds");
     Check(FormatDuration(12.34) == "12.3 s", "tens of seconds");

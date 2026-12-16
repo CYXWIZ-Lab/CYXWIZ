@@ -3,48 +3,32 @@
 #include <arrow/type.h>
 
 #include <algorithm>
-#include <memory>
+#include <cctype>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace cyxwiz {
 
-inline bool IsCommonLabelColumnName(std::string_view name) {
-    return name == "label" || name == "Label" || name == "LABEL" ||
-           name == "class" || name == "Class" || name == "CLASS" ||
-           name == "target" || name == "Target" || name == "TARGET" ||
-           name == "y" || name == "Y" || name == "digit" ||
-           name == "category";
+// A column name that looks like a label, whatever its case. Only the Data
+// Input dialog asks, to offer the column ("looks like the label", Use it):
+// nothing picks a label by its name. A graph's label is the column chosen on
+// its Data Input or Data Split, and "(none)" means no label.
+inline bool LooksLikeLabelColumnName(std::string_view name) {
+    std::string lower(name);
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return lower == "label" || lower == "labels" || lower == "class" || lower == "target" || lower == "y";
 }
 
-inline int FindCommonLabelColumnIndex(
-    const std::shared_ptr<arrow::Schema>& schema) {
-    if (!schema) return -1;
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        if (IsCommonLabelColumnName(schema->field(i)->name())) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-inline int ResolveLabelColumnIndex(
-    const std::shared_ptr<arrow::Schema>& schema,
-    std::string_view requested_label = {}) {
-    if (!schema) return -1;
-    if (!requested_label.empty()) {
-        return schema->GetFieldIndex(std::string(requested_label));
-    }
-    return FindCommonLabelColumnIndex(schema);
-}
-
-inline std::string ResolveLabelColumnName(
-    const std::shared_ptr<arrow::Schema>& schema,
-    std::string_view requested_label = {}) {
-    const int index = ResolveLabelColumnIndex(schema, requested_label);
-    return index >= 0 ? schema->field(index)->name() : std::string{};
+// A table's column names, comma separated: what a refusal lists when the
+// label column a run names is not among them.
+inline std::string ColumnNamesOf(const arrow::Schema& schema) {
+    std::string names;
+    for (const auto& field : schema.fields()) names += (names.empty() ? "" : ", ") + field->name();
+    return names;
 }
 
 inline bool IsNumericBatchFeatureType(

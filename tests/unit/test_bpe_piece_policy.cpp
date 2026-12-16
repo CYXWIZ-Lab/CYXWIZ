@@ -204,3 +204,63 @@ TEST_CASE("Character BPE rejects malformed persisted alphabets and merges atomic
     REQUIRE_FALSE(t.GetVocabulary().SetBPE(words, merges, ByteBPEPiecePolicy::LeadingSpaceV2,
         BPEInitialUnit::UnicodeCharacter, alphabet)); unchanged();
 }
+
+namespace {
+std::vector<std::string> Pieces(const std::string& text) {
+    // The pieces CodeV3 cuts: visible through a vocabulary of the 256 bytes
+    // and no merges (every piece then encodes to its bytes, one id each),
+    // read back by re-cutting the decoded ids at piece starts is not
+    // exposed, so fit on the text itself: a piece that occurs once still
+    // becomes one token when the cap allows every merge.
+    Tokenizer t(TokenizerType::ByteBPE);
+    t.SetPadding(false); t.SetTruncation(false);
+    t.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::CodeV3);
+    t.Train({text}, 1, 4096);
+    std::vector<std::string> out;
+    for (const int id : t.Encode(text)) out.push_back(t.GetVocabulary().IndexToWord(id));
+    return out;
+}
+}
+
+TEST_CASE("Code-aware BPE keeps whitespace runs, words and punctuation apart") {
+    // Every piece of this text is unique or repeated, and the cap lets every
+    // merge happen, so each piece is one token: the tokens are the pieces.
+    const auto pieces = Pieces("def main():\n    return x_1 + 42\n\n\n");
+    REQUIRE(pieces == std::vector<std::string>{"def", " main", "():", "\n   ", " return", " x_", "1", " +", " 42", "\n\n\n"});
+    // Indentation of 8 is one piece less the space that joins the word
+    REQUIRE(Pieces("        return")[0] == "       ");
+    // Punctuation never joins letters: "assert_eq!(" cannot become one token
+    const auto rust = Pieces("assert_eq!(Seq::infinite(),");
+    REQUIRE(rust == std::vector<std::string>{"assert_eq", "!(", "Seq", "::", "infinite", "(),"});
+    // Non-ASCII letters stay with letters; tabs are whitespace
+    REQUIRE(Pieces("caf\xc3\xa9\tx") == std::vector<std::string>{"caf\xc3\xa9", "\t", "x"});
+}
+
+TEST_CASE("Code-aware BPE round-trips, persists as v3 and is refused by a reader that lacks it") {
+    Tokenizer t(TokenizerType::ByteBPE);
+    t.SetPadding(false); t.SetTruncation(false);
+    t.SetBPEFitPiecePolicy(ByteBPEPiecePolicy::CodeV3);
+    const std::vector<std::string> docs{"    if x:\n        return y\n", "  a = [1, 2]\n", "Once upon a time"};
+    t.Train(docs, 1, 600);
+    REQUIRE(t.GetVocabulary().GetBPEPiecePolicy() == ByteBPEPiecePolicy::CodeV3);
+    for (const auto& d : docs) REQUIRE(t.Decode(t.Encode(d)) == d);
+    // Four spaces of indentation cost one token, not four
+    REQUIRE(t.Encode("    if").size() <= 2);
+    const auto saved = Artifact(t);
+    REQUIRE(saved.starts_with("#cyxwiz-vocabulary-byte-bpe-v3\ncode_v3\n"));
+    Tokenizer loaded(TokenizerType::ByteBPE);
+    loaded.SetPadding(false); loaded.SetTruncation(false);
+    std::istringstream in(saved);
+    REQUIRE(loaded.GetVocabulary().LoadFromStream(in));
+    REQUIRE(loaded.GetVocabulary().GetBPEPiecePolicy() == ByteBPEPiecePolicy::CodeV3);
+    for (const auto& d : docs) REQUIRE(loaded.Encode(d) == t.Encode(d));
+    REQUIRE(Artifact(loaded) == saved);
+    // The v3 header with another policy line is refused, state kept
+    auto wrong = saved;
+    wrong.replace(wrong.find("code_v3"), 7, "leading_space_v2");
+    std::istringstream bad(wrong);
+    REQUIRE_FALSE(loaded.GetVocabulary().LoadFromStream(bad));
+    REQUIRE(Artifact(loaded) == saved);
+    // v1 merges never carry a v3 policy
+    REQUIRE_FALSE(loaded.GetVocabulary().SetByteBPE(t.GetVocabulary().GetWords(), t.GetVocabulary().GetBPEMerges()));
+}

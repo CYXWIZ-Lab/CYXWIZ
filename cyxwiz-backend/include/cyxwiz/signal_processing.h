@@ -389,7 +389,9 @@ public:
         const std::vector<double>& signal
     );
 
-    // Resample signal
+    // The signal at target_size evenly spaced positions from its first to its
+    // last sample, by linear interpolation (no filter: audio rates go through
+    // cyxwiz::audio::Resample). Empty for target_size below 2.
     static std::vector<double> Resample(
         const std::vector<double>& signal,
         int target_size

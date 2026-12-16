@@ -13,6 +13,9 @@
 #include "sql_workbench.h"
 #include "properties_truth.h"
 #include "../core/arrow_dataset.h"
+#include "../core/audio_input_presentation.h"
+#include "../core/fitted_step.h"
+#include "../core/training_manager.h"
 #include "../core/data_registry.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/file_dialogs.h"
@@ -89,13 +92,15 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         fact.columns = arrow_dataset->GetColumnNames();
         fact.has_labels = !ParamOrEmpty(node, "label_column").empty() ||
                           !ParamOrEmpty(node, "text_label_column").empty();
-        // Text labels count their distinct values (TOFIX145), whole-number labels max + 1.
-        if (const auto classes = cyxwiz::LabelClassCount(arrow_dataset->GetArrowTable(), ParamOrEmpty(node, "label_column"))) {
+        // The label's classes as the run's label policy reads them (TOFIX242
+        // 2.7f): 1..3 is 3 classes, -1 / +1 is 2. Kept per table and column.
+        std::string why_not;
+        if (const auto classes = cyxwiz::LabelClassCount(arrow_dataset->GetArrowTable(), ParamOrEmpty(node, "label_column"),
+                                                         &why_not)) {
             fact.has_class_count = true;
             fact.class_count = *classes;
-        } else if (const auto labels = arrow_dataset->GetArrowTable()->GetColumnByName(ParamOrEmpty(node, "label_column"));
-                   labels && labels->null_count() < labels->length()) {
-            fact.message = "The label values are not classes (text, true/false or whole numbers from 0), so they are a regression target.";
+        } else if (!why_not.empty()) {
+            fact.message = "The label is not classes: " + why_not + ". It suits a regression loss.";
         }
         return fact;
     }
@@ -120,7 +125,7 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
         return fact;
     }
 
-    if (const auto* audio = registry.GetAudioDatasetEntry(fact.dataset_name)) {
+    if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
         fact.backing_store = "AudioDataset";
         fact.rows = audio->num_samples;
@@ -390,6 +395,7 @@ void Properties::RenderGenericSections(MLNode& node) {
     RenderHeader(node);
     RenderSettings(node);
     RenderInsideLayer();
+    RenderWhatItDoes(node);
     RenderCompiledCard(node);
     RenderFusionCard(node);
     RenderAdvanced(node);
@@ -435,10 +441,10 @@ void Properties::RenderHeader(MLNode& node) {
 
     // Name: an input that looks like a heading; saved on Enter or when it
     // loses focus (not on every keystroke).
-    if (name_buffer_node_ != node.id) {
+    if (cyxwiz::properties_view::NameFieldStale(name_field_, node)) {
         std::strncpy(name_buffer_, node.name.c_str(), sizeof(name_buffer_) - 1);
         name_buffer_[sizeof(name_buffer_) - 1] = '\0';
-        name_buffer_node_ = node.id;
+        name_field_ = {node.id, node.name};
     }
     if (!h.icon.empty()) {
         ImGui::AlignTextToFramePadding();
@@ -458,6 +464,7 @@ void Properties::RenderHeader(MLNode& node) {
         cyxwiz::ui::Tooltip("Click to rename; Enter or clicking away saves it");
         if (commit && node.name != name_buffer_) {
             node.name = name_buffer_;
+            name_field_.copied = node.name;
             NotifyEdited();
         }
     }
@@ -703,6 +710,64 @@ void Properties::RenderInsideLayer() {
     Wrapped(t.text_dim, inside.note);
     cyxwiz::ui::EndCard();
     ImGui::Spacing();
+}
+
+// "What it does" (mockup M1): what an audio feature node or Normalize
+// computes, gives, where and in which runs, and what it is checked against.
+void Properties::RenderWhatItDoes(MLNode& node) {
+    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr);
+    if (rows.empty()) return;
+    if (!Section("What it does", section_what_open_)) return;
+    std::vector<cyxwiz::ui::KeyValue> facts;
+    for (const auto& row : rows) facts.push_back({row.label, row.value});
+    cyxwiz::ui::FactsTable("##what_it_does", facts);
+    ImGui::Spacing();
+}
+
+// Normalize's statistics as a list with what each is for, and the state of
+// the per-bin statistics under it (mockup M1).
+void Properties::RenderNormalizeStatistics(MLNode& node, std::string& value, bool& changed) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    if (value.empty()) value = "same";
+    ImGui::BeginGroup();
+    for (const auto& choice : cyxwiz::audio_input_view::StatisticsChoices()) {
+        ImGui::PushID(choice.word.c_str());
+        if (ImGui::Selectable(choice.label.c_str(), value == choice.word)) {
+            if (value != choice.word) changed = true;
+            value = choice.word;
+        }
+        cyxwiz::ui::Tooltip(choice.hint.c_str());
+        ImGui::Indent(t.space_sm);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_dim, "%s", choice.hint.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Unindent(t.space_sm);
+        ImGui::PopID();
+    }
+    // What the model in use fitted for this node, read again each second.
+    if (normalize_fitted_node_ != node.id || ImGui::GetTime() - normalize_fitted_at_ > 1.0) {
+        normalize_fitted_node_ = node.id;
+        normalize_fitted_at_ = ImGui::GetTime();
+        normalize_fitted_.reset();
+        const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelInfo();
+        if (info.evaluation_config)
+            for (const auto& step : info.evaluation_config->fitted_steps)
+                if (step.kind == cyxwiz::kAudioBinStatistics && step.node == node.name) normalize_fitted_ = step;
+    }
+    const auto* config = live_compile_ ? live_compile_->Config() : nullptr;
+    const size_t bins = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Audio &&
+                                config->input_shape.size() == 2
+                            ? config->input_shape[1]
+                            : 0;
+    const std::string state = cyxwiz::audio_input_view::StatisticsState(
+        value, normalize_fitted_ ? &*normalize_fitted_ : nullptr, bins);
+    ImGui::Spacing();
+    cyxwiz::ui::BeginCard("##normalize_state");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(state.c_str());
+    ImGui::PopTextWrapPos();
+    cyxwiz::ui::EndCard();
+    ImGui::EndGroup();
 }
 
 void Properties::RenderMetadataRows(MLNode& node, const View& view) {
@@ -978,6 +1043,8 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             value = bool_val ? "true" : "false";
             changed = true;
         }
+    } else if (node.type == NodeType::Normalize && param.name == "statistics") {
+        RenderNormalizeStatistics(node, value, changed);
     } else if ((param.type == "enum" || param.type == "dropdown") && !param.enum_values.empty()) {
         int current = 0;
         for (size_t i = 0; i < param.enum_values.size(); ++i) {

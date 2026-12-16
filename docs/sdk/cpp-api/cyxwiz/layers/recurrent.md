@@ -23,7 +23,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 `class cyxwiz::LSTMLayer : public cyxwiz::Layer`
 
-LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional layer runs the native neural provider where one serves the exact shape, else the ArrayFire recurrence. A bidirectional layer composes, per level, a forward and a reverse single-direction single-layer LSTMLayer; the reverse child sees the input flipped in time and the outputs join on the feature axis, forward first (PyTorch). Parameter keys: layer{L}_W_ih ... and, when bidirectional, layer{L}_W_ih_reverse ...; gradients under layer{L}_grad_W_ih (+ _reverse). Final states h_n / c_n are [layers \* directions, batch, hidden]: index L is level L forward, index num_layers + L its reverse.
+LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional layer runs the native neural provider where one serves the exact shape, else the ArrayFire recurrence. A bidirectional layer composes, per level, a forward and a reverse single-direction single-layer LSTMLayer; the reverse child sees the input flipped in time and the outputs join on the feature axis, forward first (PyTorch). Parameter keys: layer{L}_W_ih ... and, when bidirectional, layer{L}_W_ih_reverse ...; gradients under layer{L}_grad_W_ih (+ _reverse). Final states h_n / c_n are [layers \* directions, batch, hidden] in PyTorch's order: index 2L is level L forward, 2L + 1 its reverse (unidirectional: index L); SetHiddenState / SetCellState read an initial state in the same order.
 
 - `LSTMLayer(int input_size, int hidden_size, int num_layers = 1, bool batch_first = true, bool bidirectional = false, float dropout = 0.0f)`
 - `~LSTMLayer() override`
@@ -39,6 +39,7 @@ LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional 
 - `void SetCellState(const Tensor& c0)`
 - `Tensor GetHiddenState() const`
 - `Tensor GetCellState() const`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Each row's real steps for the next Forward only: a batch-first input padded at the end gives each row PyTorch's packed result (pack_padded_sequence): the row's state is frozen past its length (the pads never step it), outputs past the length are 0, h_n (and c_n) are the states after its last real step, the reverse direction reads the row reversed within its length; Backward goes through the same steps. Null: every step is real. A Forward with lengths runs on ArrayFire (the providers run whole sequences).
 - `int GetInputSize() const`
 - `int GetHiddenSize() const`
 - `int GetNumLayers() const`
@@ -50,9 +51,9 @@ LSTM on ArrayFire (the CPU option is ArrayFire's CPU backend). A unidirectional 
 
 `class cyxwiz::RNNLayer : public cyxwiz::Layer`
 
-Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_hh), act in {tanh, relu}. Batch-first [batch, seq, features], returns the full hidden sequence. Same routing and bidirectional composition as LSTMLayer (native provider for a unidirectional layer where one serves the exact shape, else the ArrayFire recurrence). Keys layer{L}_W_ih ... (+ _reverse), gradients layer{L}_grad_W_ih ...; h_n is [layers \* directions, batch, hidden], index 2L level L forward, 2L + 1 its reverse (unidirectional: index L).
+Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_hh), act in {tanh, relu}. Batch-first [batch, seq, features], returns the full hidden sequence. Same routing, bidirectional composition and dropout as LSTMLayer (native provider for a unidirectional layer where one serves the exact shape, else the ArrayFire recurrence; dropout on every level's output but the last, while training, as PyTorch's nn.RNN). Keys layer{L}_W_ih ... (+ _reverse), gradients layer{L}_grad_W_ih ...; h_n is [layers \* directions, batch, hidden], index 2L level L forward, 2L + 1 its reverse (unidirectional: index L).
 
-- `RNNLayer(int input_size, int hidden_size, int num_layers = 1, bool batch_first = true, bool bidirectional = false, const std::string& nonlinearity = "tanh")`
+- `RNNLayer(int input_size, int hidden_size, int num_layers = 1, bool batch_first = true, bool bidirectional = false, const std::string& nonlinearity = "tanh", float dropout = 0.0f)`
 - `~RNNLayer() override`
 - `RNNLayer(const RNNLayer&) = delete`
 - `RNNLayer& operator=(const RNNLayer&) = delete`
@@ -63,11 +64,13 @@ Vanilla (Elman) RNN on ArrayFire: h_t = act(W_ih x_t + b_ih + W_hh h_{t-1} + b_h
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 - `void ResetState()`
 - `Tensor GetHiddenState() const`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Each row's real steps for the next Forward only: a batch-first input padded at the end gives each row PyTorch's packed result (pack_padded_sequence): the row's state is frozen past its length (the pads never step it), outputs past the length are 0, h_n (and c_n) are the states after its last real step, the reverse direction reads the row reversed within its length; Backward goes through the same steps. Null: every step is real. A Forward with lengths runs on ArrayFire (the providers run whole sequences).
 - `int GetInputSize() const`
 - `int GetHiddenSize() const`
 - `int GetNumLayers() const`
 - `bool IsBidirectional() const`
 - `bool UsesTanh() const`
+- `float GetDropout() const`
 
 ## GRULayer
 
@@ -87,6 +90,7 @@ GRU on ArrayFire; same routing and bidirectional composition as LSTMLayer. Final
 - `void ResetState()`
 - `void SetHiddenState(const Tensor& h0)`
 - `Tensor GetHiddenState() const`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Each row's real steps for the next Forward only: a batch-first input padded at the end gives each row PyTorch's packed result (pack_padded_sequence): the row's state is frozen past its length (the pads never step it), outputs past the length are 0, h_n (and c_n) are the states after its last real step, the reverse direction reads the row reversed within its length; Backward goes through the same steps. Null: every step is real. A Forward with lengths runs on ArrayFire (the providers run whole sequences).
 - `int GetInputSize() const`
 - `int GetHiddenSize() const`
 - `int GetNumLayers() const`

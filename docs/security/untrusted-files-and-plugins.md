@@ -47,16 +47,13 @@ loaded.
 
 1. It reads `plugin.json` (id, version, the permissions it asks for).
 2. It copies the library to a private location and loads that copy.
-3. It checks the signature in `plugin.json`. A signature that does not
-   verify stops the load ("Invalid signature"). A missing signature loads
-   with a warning in the log ("unsigned").
-4. It checks that the plugin was built the way this Engine was (the build
+3. It checks that the plugin was built the way this Engine was (the build
    fingerprint). A mismatch refuses the plugin before any other plugin
    function is called.
-5. Before the plugin starts, it asks you to approve the dangerous permissions
+4. Before the plugin starts, it asks you to approve the dangerous permissions
    it requests. Your choice is saved per plugin id and version in
    `%APPDATA%\cyxwiz\plugin_permissions.json` (`~/.cyxwiz/` elsewhere).
-6. Each call into the plugin (load, render, training hooks) runs inside a
+5. Each call into the plugin (load, render, training hooks) runs inside a
    guard that catches C++ exceptions and crashes (access violations, stack
    overflow), so a faulty plugin is reported instead of closing the Engine.
 
@@ -83,10 +80,13 @@ A loaded plugin can open files and sockets through the operating system
 whatever it declared. Code in a library can also run while the library is
 being loaded, before you are asked about permissions.
 
-**Signatures today:** the Engine's signature key is not set yet, so no
-signature can verify. Every plugin you use loads as unsigned, and a plugin
-that carries a signature is refused. Trust a plugin because you trust where
-it came from, not because the Engine accepted it.
+**Signatures today:** only the add-ons the CyxWiz Installer puts in the
+installation are signed: each one is checked against its signed file list
+before it loads. A plugin from a plugin folder or **Install...** is not
+signed; it loads as a developer plugin, with a warning in the log, once you
+choose to load it. A `signature` field in its `plugin.json` is ignored.
+Trust such a plugin because you trust where it came from, not because the
+Engine accepted it.
 
 ## Python node bundles
 

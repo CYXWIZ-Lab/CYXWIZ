@@ -2,10 +2,13 @@
 // 2026-09-30). Scenario: the owner's Dell (Intel Iris Xe over OpenCL) reserved
 // for two hours at a listed $0.25 / hour.
 #include "core/reservation_presentation.h"
+#include "gui/panels/reservation_delivery.h"
 
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <variant>
 
 namespace {
 
@@ -14,6 +17,53 @@ int failures = 0;
 void Check(bool condition, const std::string& what) {
     std::cout << (condition ? "  ok   " : "  FAIL ") << what << "\n";
     if (!condition) ++failures;
+}
+
+void CheckDelivery() {
+    using cyxwiz::ReservationDelivery;
+    network::ReservationInfo info{};
+    info.reservation_id = "request-1";
+    info.job_id = "job-1";
+    network::ReservationCallback reply;
+    network::HeartbeatCallback heartbeat;
+    {
+        ReservationDelivery delivery;
+        reply = delivery.BeginRequest();
+        std::thread([&] { reply(true, info, ""); }).join();
+        auto update = delivery.Take();
+        const auto* result = std::get_if<ReservationDelivery::Result>(&update);
+        Check(result && result->success && result->info.reservation_id == "request-1" &&
+                  result->info.job_id == "job-1",
+              "owner receives the worker's reservation and job");
+        Check(std::holds_alternative<std::monostate>(delivery.Take()), "reply consumed once");
+
+        heartbeat = delivery.BeginHeartbeat();
+        heartbeat({false, "", 120});
+        heartbeat({false, "", 110});
+        update = delivery.Take();
+        const auto* tick = std::get_if<ReservationDelivery::Heartbeat>(&update);
+        Check(tick && tick->received > 0 && tick->report.time_remaining == 110, "latest heartbeat with arrival time");
+        heartbeat({true, "ended"});
+        heartbeat({false, "", 100});
+        update = delivery.Take();
+        tick = std::get_if<ReservationDelivery::Heartbeat>(&update);
+        Check(tick && tick->report.gone && tick->report.message == "ended", "terminal heartbeat retained");
+
+        reply = delivery.BeginRequest();
+        reply(true, info, "");
+        delivery.Retire();
+        Check(std::holds_alternative<std::monostate>(delivery.Take()), "server change discards a queued reply");
+        auto next = delivery.BeginRequest();
+        next(false, {}, "busy");
+        reply(true, info, "");
+        heartbeat({true, "ended"});
+        update = delivery.Take();
+        result = std::get_if<ReservationDelivery::Result>(&update);
+        Check(result && !result->success && result->error == "busy", "old callbacks cannot replace the new result");
+        reply = next;
+    }
+    reply(true, info, "");
+    heartbeat({true, "ended"});
 }
 
 std::string Detail(const cyxwiz::ReservationDetails& details, const std::string& key) {
@@ -40,6 +90,8 @@ cyxwiz::ReservationNodeFacts Dell() {
 
 int main() {
     using namespace cyxwiz;
+
+    CheckDelivery();
 
     std::cout << "shared words\n";
     Check(FormatCountdown(4352) == "1:12:32", "countdown with hours: " + FormatCountdown(4352));

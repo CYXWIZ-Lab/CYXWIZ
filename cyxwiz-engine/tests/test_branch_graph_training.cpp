@@ -13,11 +13,15 @@
 #include "../src/core/model_builder.h"
 #include "../src/core/model_exporter.h"
 #include "../src/core/model_importer.h"
+#include "../src/core/sequence_length_readers.h"
+#include "../src/core/sequence_pool_layers.h"
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/feature_importance.h>
 #include "route_qualification_test_fixture.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
-#include "../src/core/checkpoint_manager.h"
+#include "../src/core/training_checkpoint.h"
+#include <cyxwiz/optimizers/sgd.h>
 #include "../src/gui/node_import_guardrails.h"
 #include "../src/core/formats/cyxmodel_format.h"
 #include "../src/core/test_executor.h"
@@ -26,11 +30,14 @@
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
+#include <set>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -269,8 +276,7 @@ public:
     bool IsEpochComplete() const override { return done_; }
     size_t GetNumBatches() const override { return 1; }
     size_t GetNumSamples() const override { return data_.Shape().front(); }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
     void SetFlatten(bool) override {}
 
 private:
@@ -288,9 +294,11 @@ void CheckTestRunsGraphModel(const std::string& name, const cyxwiz::TrainingConf
     const size_t rows = out_shape.front();
     const size_t width = expected.NumElements() / rows;
     const float* out = expected.ReadData<float>();
-    cyxwiz::ExternalTestSource source;
-    source.make_batcher = [input, out_shape](const cyxwiz::TrainingConfiguration&, int) -> std::unique_ptr<cyxwiz::IBatcher> {
-        return std::make_unique<OneBatch>(input, cyxwiz::Tensor::Zeros(out_shape));
+    cyxwiz::TestRoleBuilder source = [input, out_shape](cyxwiz::TrainingConfiguration&, int, const cyxwiz::TrainedRun*,
+                                                        const std::function<bool()>&) {
+        cyxwiz::TestRoleBatcher role;
+        role.rows = std::make_shared<OneBatch>(input, cyxwiz::Tensor::Zeros(out_shape));
+        return role;
     };
     cyxwiz::TestExecutor test(config, source);
     test.SetModel(model);
@@ -554,17 +562,22 @@ void CheckGraphPackageRoundTrip() {
 
     // A checkpoint of the graph model loads into the model its graph builds
     // (Load Checkpoint for Testing does the same): the same outputs.
-    cyxwiz::CheckpointManager saving((dir / "checkpoints").string());
-    cyxwiz::TrainingMetrics metrics;
-    metrics.current_epoch = 1;
-    const std::string saved = saving.SaveCheckpoint(*trained, nullptr, metrics, "graph_epoch_1");
-    Check(!saved.empty(), "a graph model's checkpoint saves: " + saving.GetLastError());
+    const auto saved = dir / "checkpoints" / cyxwiz::TrainingBestCheckpointName(1);
+    std::filesystem::remove_all(saved);  // a checkpoint is written once: an earlier run's goes
+    std::string checkpoint_error;
+    cyxwiz::SGDOptimizer checkpoint_optimizer(0.1);
+    cyxwiz::TrainingCheckpointState checkpoint_state;
+    checkpoint_state.identity.run_id = "graph-model";
+    checkpoint_state.runtime.completed_epoch = 1;
+    const bool checkpoint_saved = cyxwiz::SaveTrainingCheckpoint(saved, cyxwiz::CheckpointKind::Best, *trained,
+                                                                 checkpoint_optimizer, checkpoint_state, checkpoint_error);
+    Check(checkpoint_saved, "a graph model's checkpoint saves: " + checkpoint_error);
     auto rebuilt = cyxwiz::BuildExecutableFromConfig(config);
     Check(rebuilt.ok(), "the graph builds again: " + rebuilt.error_message);
-    if (rebuilt.ok() && !saved.empty()) {
-        cyxwiz::CheckpointManager loading((dir / "checkpoints").string());
-        const auto metadata = loading.LoadCheckpoint(*rebuilt.model, nullptr, "graph_epoch_1");
-        Check(metadata.has_value(), "the checkpoint loads into the graph model: " + loading.GetLastError());
+    if (rebuilt.ok() && checkpoint_saved) {
+        const auto view = cyxwiz::OpenCheckpoint(saved, checkpoint_error);
+        Check(view && view->LoadModel(*rebuilt.model, checkpoint_error),
+              "the checkpoint loads into the graph model: " + checkpoint_error);
         rebuilt.model->SetTraining(false);
         const cyxwiz::Tensor output = rebuilt.model->Forward(input);
         bool same = output.Shape() == expected.Shape();
@@ -621,12 +634,13 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
     config.early_stopping_patience = 1;
     config.save_best_checkpoint = true;
     config.checkpoint_dir = dir.string();
+    config.dataset_roles.policy.shuffle = false;  // the split in file order (it once followed config.shuffle)
     config.shuffle = false;
     config.num_workers = 0;
     config.log_interval = 0;
 
     cyxwiz::test::PinTrainingDevice();  // the test device, qualified, Strict
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics final_metrics;
     executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
                    [&](const cyxwiz::TrainingMetrics& metrics) { final_metrics = metrics; });
@@ -635,6 +649,11 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
               final_metrics.active_model_provenance == "restored_best_checkpoint",
           "the graph model's best checkpoint is kept and restored (" + final_metrics.active_model_provenance +
               ", epoch " + std::to_string(final_metrics.restored_checkpoint_epoch) + ")");
+    Check(!final_metrics.val_loss_history.empty() &&
+              final_metrics.restored_checkpoint_val_loss == final_metrics.val_loss_history.front() &&
+              final_metrics.restored_checkpoint_val_accuracy == final_metrics.val_accuracy_history.front(),
+          "the restored best reports its own validation figures (epoch 1's), not the last epoch's (" +
+              std::to_string(final_metrics.restored_checkpoint_val_loss) + ")");
 
     // A second run starts from that checkpoint and leaves biases out of weight
     // decay: both work on a graph with branches, not only on a layer stack.
@@ -645,7 +664,7 @@ void CheckGraphTrainingKeepsBestCheckpoint() {
     warm.optimizer_type = gui::NodeType::AdamW;
     warm.weight_decay_exclude = "norms_biases_embeddings";
     warm.checkpoint_dir = second_dir.string();
-    cyxwiz::TrainingExecutor warm_executor(warm, dataset, "label");
+    cyxwiz::TrainingExecutor warm_executor(warm, cyxwiz::RunBatchers::Table(dataset, "label"));
     cyxwiz::TrainingMetrics warm_metrics;
     warm_executor.Train(warm.epochs, warm.batch_size, nullptr, nullptr,
                         [&](const cyxwiz::TrainingMetrics& metrics) { warm_metrics = metrics; });
@@ -716,6 +735,185 @@ void CheckGraphFeatureImportance() {
               label + ": feature 0 matters, the other seven are zero");
     }
     std::cout << "  residual graph: permutation and drop-column importance find the one feature that matters\n";
+}
+
+// Padded token rows through a graph with branches (TOFIX242 2.5, gap from
+// 2.5f): the walk follows the edges, so the two recurrent branches and the
+// recurrent layer behind their element-wise merge read each row's length; a padded row
+// gives what it gives alone. Before, a graph with branches read none and
+// trained on the padding.
+void CheckBranchedGraphReadsLengths() {
+    Graph g;
+    gui::MLNode data;
+    data.id = 1;
+    data.type = gui::NodeType::DataInput;
+    data.name = "Tokens";
+    data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+    data.parameters = {{"dataset_name", "branch_tokens"}, {"shape", "[6]"}};
+    gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+    loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+    loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+    gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+    sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+    g.nodes = {data,
+               Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "8"}}),
+               Node(4, gui::NodeType::LSTM, "Recurrent branch", 1, 1,
+                    {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}),
+               Node(5, gui::NodeType::GRU, "Second branch", 1, 1,
+                    {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}),
+               Node(6, gui::NodeType::Add, "Merge", 2, 1),
+               Node(7, gui::NodeType::LSTM, "Last step", 1, 1,
+                    {{"hidden_size", "3"}, {"num_layers", "1"}, {"return_sequences", "false"}}),
+               Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}),
+               loss,
+               sgd};
+    g.links = {Link(1, 0, 3, 0), Link(3, 0, 4, 0), Link(3, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 6, 1),
+               Link(6, 0, 7, 0), Link(7, 0, 8, 0), Link(8, 0, 9, 0), Link(9, 0, 10, 0)};
+    gui::NodeLink labels;
+    labels.id = 990; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+    g.links.push_back(labels);
+
+    cyxwiz::GraphCompiler compiler;
+    auto config = compiler.Compile(g.nodes, g.links, true);
+    if (!config.is_valid) PrintIssues(config);
+    Check(config.is_valid && !config.graph_op_node_ids.empty(), "the branched token graph compiles with Add as a graph op");
+    config.token_padding = cyxwiz::TokenPadding{0};  // a Text Tokenizer's table, padded with 0
+    const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+    std::string reading;
+    for (size_t i = 0; i < reads.size(); ++i)
+        if (reads[i]) reading += (reading.empty() ? "" : ", ") + config.layers[i].name;
+    Check(reading == "Recurrent branch, Second branch, Last step",
+          "in a graph with branches every recurrent layer reads the lengths (got: '" + reading + "')");
+
+    auto built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok(), "the branched token graph builds: " + built.error_message);
+    cyxwiz::IExecutableModel& model = *built.model;
+    Check(model.ReadsSequenceLengths(), "the branched model routes the lengths to its recurrent layers");
+    model.SetTraining(false);
+    const std::vector<float> ids = {5, 7, 9, 0, 0, 0, 3, 4, 5, 6, 7, 8};
+    const std::vector<int32_t> lengths = {3, 6};
+    model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32), 6));
+    const cyxwiz::Tensor padded = model.Forward(cyxwiz::Tensor({2, 6}, ids.data()));
+    const float* y = padded.ReadData<float>();
+    for (size_t row = 0; row < 2; ++row) {
+        const size_t steps = static_cast<size_t>(lengths[row]);
+        const std::vector<float> alone_ids(ids.begin() + row * 6, ids.begin() + row * 6 + steps);
+        const cyxwiz::Tensor alone = model.Forward(cyxwiz::Tensor({1, steps}, alone_ids.data()));
+        const float* a = alone.ReadData<float>();
+        double worst = 0.0;
+        for (size_t j = 0; j < 2; ++j) worst = (std::max)(worst, std::abs(static_cast<double>(y[row * 2 + j]) - a[j]));
+        Check(worst <= 1e-5, "row " + std::to_string(row) + " (" + std::to_string(steps) +
+                                 " tokens) gives through the branches what it gives alone (worst " +
+                                 std::to_string(worst) + ")");
+    }
+    std::cout << "  padded token rows through branches read their lengths\n";
+}
+
+// Global Avg / Max Pool over padded token rows (TOFIX251 251.10a): Embedding
+// -> the pool -> Dense, and two recurrent branches merged by Add -> the pool
+// -> Dense. The pool reads each row's length (a padded row gives what it
+// gives alone), mean + std gives the Dense twice the features (compiled
+// shapes and the built model), and the reader flags pair with the built
+// reader modules. Before, a global pool on a sequence was refused.
+void CheckPooledTokenRows() {
+    const auto graph_with = [](const std::map<std::string, std::string>& pool, gui::NodeType pool_type, bool branched) {
+        Graph g;
+        gui::MLNode data;
+        data.id = 1;
+        data.type = gui::NodeType::DataInput;
+        data.name = "Tokens";
+        data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"shape", "[6]"}};
+        gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+        loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+        gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+        sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+        g.nodes = {data, Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                   Node(7, pool_type, "Pool", 1, 1, pool), Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}),
+                   loss, sgd};
+        if (branched) {
+            g.nodes.push_back(Node(4, gui::NodeType::LSTM, "Recurrent branch", 1, 1,
+                                   {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}));
+            g.nodes.push_back(Node(5, gui::NodeType::GRU, "Second branch", 1, 1,
+                                   {{"hidden_size", "4"}, {"num_layers", "1"}, {"return_sequences", "true"}}));
+            g.nodes.push_back(Node(6, gui::NodeType::Add, "Merge", 2, 1));
+            g.links = {Link(1, 0, 3, 0), Link(3, 0, 4, 0), Link(3, 0, 5, 0), Link(4, 0, 6, 0), Link(5, 0, 6, 1),
+                       Link(6, 0, 7, 0)};
+        } else {
+            g.links = {Link(1, 0, 3, 0), Link(3, 0, 7, 0)};
+        }
+        g.links.push_back(Link(7, 0, 8, 0));
+        g.links.push_back(Link(8, 0, 9, 0));
+        g.links.push_back(Link(9, 0, 10, 0));
+        gui::NodeLink labels;
+        labels.id = 991; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+        g.links.push_back(labels);
+        return g;
+    };
+    struct Variant {
+        const char* name;
+        gui::NodeType type;
+        std::map<std::string, std::string> pool;
+        bool branched;
+        size_t width;  // what the Dense reads
+    };
+    const std::vector<Variant> variants = {
+        {"Embedding -> Global Avg Pool (mean)", gui::NodeType::GlobalAvgPool, {{"statistics", "mean"}}, false, 4},
+        {"Embedding -> Global Max Pool", gui::NodeType::GlobalMaxPool, {}, false, 4},
+        {"Embedding -> Global Avg Pool (mean + std)", gui::NodeType::GlobalAvgPool, {{"statistics", "mean_std"}}, false, 8},
+        {"two recurrent branches -> Add -> Global Avg Pool (mean + std)", gui::NodeType::GlobalAvgPool,
+         {{"statistics", "mean_std"}}, true, 8},
+        {"two recurrent branches -> Add -> Global Max Pool", gui::NodeType::GlobalMaxPool, {}, true, 4},
+    };
+    for (const auto& v : variants) {
+        const Graph g = graph_with(v.pool, v.type, v.branched);
+        cyxwiz::GraphCompiler compiler;
+        auto config = compiler.Compile(g.nodes, g.links, true);
+        if (!config.is_valid) PrintIssues(config);
+        Check(config.is_valid, std::string(v.name) + ": compiles");
+        if (!config.is_valid) continue;
+        config.token_padding = cyxwiz::TokenPadding{0};
+        const cyxwiz::CompiledLayer pool = LayerNamed(config, "Pool");
+        const cyxwiz::CompiledLayer head = LayerNamed(config, "Head");
+        Check(pool.output_shape == std::vector<size_t>{v.width} && head.input_shape == std::vector<size_t>{v.width},
+              std::string(v.name) + ": the pool gives " + ShapeText(pool.output_shape) + " and the Dense reads " +
+                  ShapeText(head.input_shape) + ", expected [" + std::to_string(v.width) + "]");
+        const auto reads = cyxwiz::LayersReadingSequenceLengths(config);
+        size_t pool_index = 0;
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (config.layers[i].name == "Pool") pool_index = i;
+        Check(cyxwiz::PoolsSequenceSteps(config, pool_index) && reads.at(pool_index),
+              std::string(v.name) + ": the pool pools the steps and reads the lengths");
+        auto built = cyxwiz::BuildExecutableFromConfig(config);
+        Check(built.ok(), std::string(v.name) + ": builds: " + built.error_message);
+        if (!built.ok()) continue;
+        cyxwiz::IExecutableModel& model = *built.model;
+        size_t reader_modules = 0;
+        for (size_t m = 0; m < model.LayerCount(); ++m)
+            if (dynamic_cast<cyxwiz::SequenceLengthReader*>(model.LayerModule(m))) ++reader_modules;
+        Check(model.ReadsSequenceLengths() && reader_modules == cyxwiz::SequenceLengthReaderFlags(config).size(),
+              std::string(v.name) + ": one flag per reader module (" + std::to_string(reader_modules) + "), routed");
+        model.SetTraining(false);
+        const std::vector<float> ids = {5, 7, 9, 0, 0, 0, 3, 4, 5, 6, 7, 8};
+        const std::vector<int32_t> lengths = {3, 6};
+        model.SetSequenceLengths(std::make_shared<const cyxwiz::SequenceLengths>(
+            cyxwiz::Tensor({2}, lengths.data(), cyxwiz::DataType::Int32), 6));
+        const cyxwiz::Tensor padded = model.Forward(cyxwiz::Tensor({2, 6}, ids.data()));
+        const float* y = padded.ReadData<float>();
+        for (size_t row = 0; row < 2; ++row) {
+            const size_t steps = static_cast<size_t>(lengths[row]);
+            const std::vector<float> alone_ids(ids.begin() + row * 6, ids.begin() + row * 6 + steps);
+            const cyxwiz::Tensor alone = model.Forward(cyxwiz::Tensor({1, steps}, alone_ids.data()));
+            const float* a = alone.ReadData<float>();
+            double worst = 0.0;
+            for (size_t j = 0; j < 2; ++j) worst = (std::max)(worst, std::abs(static_cast<double>(y[row * 2 + j]) - a[j]));
+            Check(worst <= 1e-5, std::string(v.name) + ": row " + std::to_string(row) + " (" + std::to_string(steps) +
+                                     " tokens) gives what it gives alone (worst " + std::to_string(worst) + ")");
+        }
+    }
+    std::cout << "  global pools over padded token rows read their lengths\n";
 }
 
 void RunCase(const json& c) {
@@ -883,6 +1081,172 @@ std::filesystem::path FixturePath(const char* argv0) {
 
 }  // namespace
 
+// One table for the steps and the lengths (TOFIX251 251.10a R10a-1): through
+// every node type (and the settings that change what it gives), a layer that
+// passes a sequence's steps on passes the padded rows' lengths too, except
+// Cross Attention (its unmasked keys mix the padding into the real steps); no
+// layer passes the lengths and not the steps; and a pool over steps that the
+// lengths do not reach in a run that has them gets a Compile warning naming
+// the layer where they stopped. The rule is read per layer in its model
+// (SequenceStepRuleAt, TOFIX251 251.10d): each type is checked after an
+// Embedding and again inside a Conv1D section, where a Batch Norm keeps the
+// steps and the lengths (each channel over the rows' real steps) and the pool
+// closing the section reads them through it.
+void CheckLengthsReachEveryPool() {
+    std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
+    const std::vector<std::map<std::string, std::string>> settings = {
+        {}, {{"return_sequences", "true"}}, {{"causal", "true"}}, {{"sequence_feature_fusion", "true"}}};
+    std::set<int> steps_only, lengths_only, in_section;
+    size_t passing = 0, warned = 0;
+    for (int k = 0; k < static_cast<int>(gui::NodeType::Unknown); ++k) {
+        const auto type = static_cast<gui::NodeType>(k);
+        for (const auto& parameters : settings) {
+            cyxwiz::CompiledLayer layer;
+            layer.type = type;
+            layer.parameters = parameters;
+            // Tokens -> Embedding -> the layer -> Global Avg Pool, padded rows.
+            cyxwiz::TrainingConfiguration config;
+            config.token_padding = cyxwiz::TokenPadding{0};
+            cyxwiz::CompiledLayer embedding, pool;
+            embedding.type = gui::NodeType::Embedding;
+            embedding.node_id = 1;
+            layer.node_id = 2;
+            layer.name = "Layer";
+            pool.type = gui::NodeType::GlobalAvgPool;
+            pool.node_id = 3;
+            config.layers = {embedding, layer, pool};
+            // Inside a Conv1D section: Embedding -> Conv1D -> the layer ->
+            // the Global Avg Pool closing it.
+            cyxwiz::TrainingConfiguration section = config;
+            cyxwiz::CompiledLayer conv;
+            conv.type = gui::NodeType::Conv1D;
+            conv.node_id = 4;
+            conv.parameters = {{"filters", "4"}, {"kernel_size", "3"}};
+            section.layers = {embedding, conv, layer, pool};
+            for (const auto& [model, at] : {std::pair<const cyxwiz::TrainingConfiguration*, size_t>{&config, 1},
+                                            std::pair<const cyxwiz::TrainingConfiguration*, size_t>{&section, 2}}) {
+                const bool steps = cyxwiz::GivesSequenceSteps(*model, at, true);
+                const bool lengths = cyxwiz::KeepsSequenceAxis(*model, at);
+                if (steps && !lengths) steps_only.insert(k);
+                if (lengths && !steps) lengths_only.insert(k);
+            }
+            if (cyxwiz::ClosesSequenceConvSection(section, 3)) {
+                const bool keeps = cyxwiz::KeepsSequenceAxis(section, 2);
+                Check(cyxwiz::LayersReadingSequenceLengths(section).at(3) == keeps,
+                      "node type " + std::to_string(k) + " in a Conv1D section: the closing pool reads the lengths "
+                      "exactly when it passes them");
+                if (keeps && !cyxwiz::KeepsSequenceAxis(config, 1)) in_section.insert(k);
+            }
+            if (!cyxwiz::PoolsSequenceSteps(config, 2)) continue;
+            ++passing;
+            const bool reads = cyxwiz::LayersReadingSequenceLengths(config).at(2);
+            const auto stop = cyxwiz::SequencePoolLengthsStop(config, 2);
+            if (!reads) ++warned;
+            Check(reads ? !stop.has_value() : stop == std::optional<size_t>{1},
+                  "node type " + std::to_string(k) + (parameters.empty() ? "" : " (" + parameters.begin()->first + ")") +
+                      ": the pool after it reads the lengths, or the warning names it");
+        }
+    }
+    Check(steps_only == std::set<int>{static_cast<int>(gui::NodeType::CrossAttention)},
+          "only Cross Attention passes the steps and stops the lengths (" + std::to_string(steps_only.size()) +
+              " types do)");
+    Check(lengths_only.empty(), "no layer passes the lengths and ends the steps (" +
+                                    std::to_string(lengths_only.size()) + " do)");
+    cyxwiz::TrainingConfiguration dense;
+    dense.layers.resize(1);
+    dense.layers[0].type = gui::NodeType::Dense;
+    Check(!cyxwiz::KeepsSequenceAxis(dense, 0),
+          "Dense stops the lengths: it reads each row's steps as one row of values");
+    Check(in_section == std::set<int>{static_cast<int>(gui::NodeType::BatchNorm)},
+          "only Batch Norm passes the steps and the lengths inside a Conv1D section and not outside it (" +
+              std::to_string(in_section.size()) + " types do)");
+    std::printf("    %zu type settings pass the steps to the pool, %zu of them warned\n", passing, warned);
+
+    // Compiled: a Text Tokenizer's padded table -> Embedding -> Cross
+    // Attention (query, key and value the tokens) or Multi-Head Attention ->
+    // Global Avg Pool -> Dense. The tokenizer tells the compiler the rows are
+    // padded (their lengths come with the batches).
+    const auto compiled = [](bool cross) {
+        Graph g;
+        gui::MLNode data;
+        data.id = 1;
+        data.type = gui::NodeType::DataInput;
+        data.name = "Tokens";
+        data.outputs = {Pin(111, gui::PinType::Tensor, "Data", false), Pin(112, gui::PinType::Labels, "Labels", false)};
+        data.parameters = {{"dataset_name", "pooled_tokens"}, {"file_category", "text"}};
+        gui::MLNode tokenizer = Node(2, gui::NodeType::TextTokenizer, "Tokenizer", 1, 1,
+                                     {{"text_col", "text"}, {"max_length", "6"}, {"pad_value", "0"}});
+        tokenizer.inputs[0].type = gui::PinType::Dataset;
+        tokenizer.outputs[0].type = gui::PinType::Dataset;
+        gui::MLNode loss = Node(9, gui::NodeType::MSELoss, "MSE", 0, 0);
+        loss.inputs = {Pin(901, gui::PinType::Tensor, "Predictions", true), Pin(902, gui::PinType::Labels, "Targets", true)};
+        loss.outputs = {Pin(911, gui::PinType::Loss, "Loss", false)};
+        gui::MLNode sgd = Node(10, gui::NodeType::SGD, "SGD", 0, 0);
+        sgd.inputs = {Pin(1001, gui::PinType::Loss, "Loss", true)};
+        g.nodes = {data, tokenizer,
+                   Node(3, gui::NodeType::Embedding, "Embed", 1, 1, {{"num_embeddings", "20"}, {"embedding_dim", "4"}}),
+                   Node(7, gui::NodeType::GlobalAvgPool, "Pool", 1, 1, {{"statistics", "mean"}}),
+                   Node(8, gui::NodeType::Dense, "Head", 1, 1, {{"units", "2"}}), loss, sgd};
+        if (cross) {
+            g.nodes.push_back(Node(5, gui::NodeType::CrossAttention, "Cross", 3, 1, {{"embed_dim", "4"}, {"num_heads", "1"}}));
+            g.links = {Link(1, 0, 2, 0), Link(2, 0, 3, 0), Link(3, 0, 5, 0), Link(3, 0, 5, 1), Link(3, 0, 5, 2),
+                       Link(5, 0, 7, 0)};
+        } else {
+            g.nodes.push_back(Node(5, gui::NodeType::MultiHeadAttention, "Attention", 1, 1, {{"embed_dim", "4"}, {"num_heads", "1"}}));
+            g.links = {Link(1, 0, 2, 0), Link(2, 0, 3, 0), Link(3, 0, 5, 0), Link(5, 0, 7, 0)};
+        }
+        g.links.push_back(Link(7, 0, 8, 0));
+        g.links.push_back(Link(8, 0, 9, 0));
+        g.links.push_back(Link(9, 0, 10, 0));
+        gui::NodeLink labels;
+        labels.id = 991; labels.from_node = 1; labels.from_pin = 112; labels.to_node = 9; labels.to_pin = 902;
+        g.links.push_back(labels);
+        cyxwiz::GraphCompiler compiler;
+        auto config = compiler.Compile(g.nodes, g.links, true);
+        if (!config.is_valid) PrintIssues(config);
+        return config;
+    };
+    const auto warning = [](const cyxwiz::TrainingConfiguration& config) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && issue.node_name == "Pool" &&
+                issue.message.find("the padding included") != std::string::npos)
+                return issue.message;
+        return std::string();
+    };
+    // A text Data Input, as the Engine's loaders tell the compiler.
+    cyxwiz::GraphCompilerDatasetHooks text_hooks;
+    text_hooks.is_dataset_registered = [](const std::string&) { return false; };
+    text_hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+        if (category == "text") return cyxwiz::PreprocessingDomain::Text;
+        return std::nullopt;
+    };
+    cyxwiz::SetGraphCompilerDatasetHooks(text_hooks);
+    for (const bool cross : {true, false}) {
+        const auto config = compiled(cross);
+        const std::string name = cross ? "Cross Attention" : "Multi-Head Attention";
+        Check(config.is_valid && config.token_padding.has_value(),
+              "Tokenizer -> Embedding -> " + name + " -> pool compiles with padded rows");
+        if (!config.is_valid) continue;
+        size_t pool_index = 0;
+        for (size_t i = 0; i < config.layers.size(); ++i)
+            if (config.layers[i].name == "Pool") pool_index = i;
+        const auto stop = cyxwiz::SequencePoolLengthsStop(config, pool_index);
+        const std::string message = warning(config);
+        if (cross) {
+            Check(stop.has_value() && config.layers.at(*stop).name == "Cross" &&
+                      message.find("they stop at 'Cross'") != std::string::npos,
+                  "after Cross Attention Compile warns that the pool reads the padding, naming it: " + message);
+        } else {
+            Check(!stop.has_value() && cyxwiz::LayersReadingSequenceLengths(config).at(pool_index) && message.empty(),
+                  "after Multi-Head Attention the pool reads the lengths, with no warning: " + message);
+        }
+    }
+    // The test's own hooks again (main's).
+    cyxwiz::GraphCompilerDatasetHooks hooks;
+    hooks.is_dataset_registered = [](const std::string&) { return false; };
+    cyxwiz::SetGraphCompilerDatasetHooks(hooks);
+}
+
 int main(int, char** argv) {
     if (!cyxwiz::test::BeginTrainingOracleTest("test_branch_graph_training")) return 1;
     cyxwiz::GraphCompilerDatasetHooks hooks;
@@ -908,6 +1272,17 @@ int main(int, char** argv) {
         CheckGraphFeatureImportance();
     } catch (const std::exception& e) {
         Check(false, std::string("feature importance on the graph model threw: ") + e.what());
+    }
+    try {
+        CheckBranchedGraphReadsLengths();
+    } catch (const std::exception& e) {
+        Check(false, std::string("padded token rows through branches threw: ") + e.what());
+    }
+    try {
+        CheckPooledTokenRows();
+        CheckLengthsReachEveryPool();
+    } catch (const std::exception& e) {
+        Check(false, std::string("global pools over padded token rows threw: ") + e.what());
     }
     try {
         CheckGraphTrainingKeepsBestCheckpoint();
@@ -994,6 +1369,8 @@ int main(int, char** argv) {
           std::tuple{gui::NodeType::GeometricTransform, "Old geometric", "Random Crop, Image Rotate"},
           std::tuple{gui::NodeType::ColorTransform, "Old color", "Color Jitter replaced"},
           std::tuple{gui::NodeType::HDF5Dataset, "Old HDF5 reader", "Data Input replaced"},
+          std::tuple{gui::NodeType::AudioInput, "Old audio input", "Audio Input node, which Data Input replaced"},
+          std::tuple{gui::NodeType::AudioFolderDataset, "Old audio folder", "Audio Folder node, which Data Input replaced"},
           std::tuple{gui::NodeType::HuggingFaceDataset, "Old hub dataset", "Hugging Face Dataset node, which was removed"},
           std::tuple{gui::NodeType::ImagePreprocessor, "Old preprocessor", "Resize and Normalize replaced"},
           // TOFIX195 S4.3: the RL sketch nodes the native PPO graph replaced.

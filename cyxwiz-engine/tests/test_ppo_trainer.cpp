@@ -4,7 +4,8 @@
 // normalised observations and rewards train, bad setups are refused with the
 // reason, and every update says how it ran (fused kernels on a provider, or
 // ArrayFire operations); a provider failing mid-run moves the run to ArrayFire
-// operations and it trains on. With a MuJoCo plugin folder as the argument it also
+// operations and it trains on; a gradient that becomes NaN ends the run with
+// the reason and the last good update's networks. With a MuJoCo plugin folder as the argument it also
 // trains InvertedPendulum-v5 (continuous) to 950. Stop is checked through
 // RLTrainingRun (test_rl_graph_training).
 //
@@ -15,9 +16,11 @@
 #include "../src/core/compute_path_record.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/rl/ppo_trainer.h"
+#include "../src/core/rl_graph_compile.h"
 #include "../src/core/rl_placement_plan.h"
 #include "../src/plugin/plugin_manager.h"
 #include "../src/plugin/registries/plugin_environment_registry.h"
+#include "../../tests/unit/opencl_mlp_ceiling_override.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "computation_truth/expected_compute_path.h"
 #include "computation_truth/test_device_selection.h"
@@ -26,6 +29,7 @@
 #include <cyxwiz/neural_provider.h>
 #include <cyxwiz/sequential.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -33,6 +37,8 @@
 #include <optional>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -224,15 +230,32 @@ void CheckCartPole() {
                     outcome.updates.back().mean_episode_return, static_cast<long long>(outcome.updates.back().timesteps),
                     outcome.updates.back().update, seconds);
 
-    // The same seeds give the same first updates
+    // The same seeds give the same first updates: bit for bit on the CPU, CUDA and
+    // OpenCL. On oneAPI ArrayFire's a^T b matrix product gives different last bits run
+    // to run (scripts/arrayfire_probes/oneapi_signed_zero, Iris Xe), so there the
+    // updates agree closely: last-bit differences stay near 1e-5 over the updates, and
+    // one near-tie action flipped in a 256-step batch moves a loss by about 4e-3.
     auto short_config = CartPoleConfig(5);
     short_config.total_timesteps = 3 * 8 * 32;
     const auto a = Train(key, 8, short_config, 1e9f, 9);
     const auto b = Train(key, 8, short_config, 1e9f, 9);
+    const bool bitwise = af::getActiveBackend() != AF_BACKEND_ONEAPI;
+    const auto agree = [bitwise](float x, float y) {
+        return bitwise ? x == y : std::fabs(x - y) <= 1e-2f * std::fmax(1e-3f, std::fmax(std::fabs(x), std::fabs(y)));
+    };
     bool same = a.updates.size() == 3 && b.updates.size() == 3;
-    for (size_t i = 0; same && i < 3; ++i)
-        same = a.updates[i].policy_loss == b.updates[i].policy_loss && a.updates[i].value_loss == b.updates[i].value_loss;
-    Check(same, "the same seeds give the same first three updates");
+    std::string losses;
+    for (size_t i = 0; i < 3 && i < a.updates.size() && i < b.updates.size(); ++i) {
+        same = same && agree(a.updates[i].policy_loss, b.updates[i].policy_loss) &&
+               agree(a.updates[i].value_loss, b.updates[i].value_loss);
+        char line[160];
+        std::snprintf(line, sizeof line, " [%.9g %.9g | %.9g %.9g]", a.updates[i].policy_loss, b.updates[i].policy_loss,
+                      a.updates[i].value_loss, b.updates[i].value_loss);
+        losses += line;
+    }
+    Check(same, std::string(bitwise ? "the same seeds give the same first three updates"
+                                    : "the same seeds give closely the same first three updates (oneAPI)") +
+                    " (policy | value loss per update:" + losses + ")");
 
     // Normalised observations and rewards (VecNormalize) train too
     auto normalised = short_config;
@@ -291,6 +314,339 @@ void CheckFallbackMidRun() {
     Check(finite, "every update's losses stay finite across the fallback");
 }
 
+// On OpenCL, the provider's ceiling (rows x weights) set below CartPole's
+// minibatch: the run plans its networks once, from every call it will send,
+// and never fails a call. Set below the pair's minibatch but above each
+// network's own: the networks run fused one by one. Set below a network's own
+// minibatch (its rollout forwards still under it): the run is on ArrayFire
+// from the start, in the "declined" words with the provider's detail, never
+// "failed" and no latch; Compile's forecast for the same graph says the same.
+void CheckCeilingPlans() {
+#ifdef CYXWIZ_HAS_OPENCL_DNN_PROVIDER
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    if (target.platform != DeviceType::OPENCL || NeuralProviderRegistry::Instance().ListServing(target).empty()) {
+        std::printf("ceiling plans not checked: no OpenCL provider on this device\n");
+        return;
+    }
+    auto config = CartPoleConfig(3);
+    config.total_timesteps = 2 * 8 * 32;
+    const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
+    const auto run = [&](size_t ceiling, rl_device::NetworkForecast& forecast) {
+        const OpenclMlpCeilingOverride low(ceiling);
+        forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
+        return Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
+    };
+    // The pair's minibatch is 2,277,376 rows x weights; the policy's alone
+    // 1,146,880, the value network's 1,130,496
+    rl_device::NetworkForecast split_forecast;
+    const auto split = run(1500000, split_forecast);
+    Check(split.ok && split.updates.size() == 2, "a run with the pair declined trains: " + split.error);
+    if (!split.updates.empty()) {
+        const std::string& path = split.updates.back().compute_path;
+        std::printf("ceiling 1,500,000: %s\n", path.c_str());
+        Check(path.rfind("fused small-network kernels (cyxwiz.opencl-cell)", 0) == 0,
+              "the pair declined, each network taken: the networks run fused, one by one: " + path);
+    }
+    Check(split_forecast.fused && split_forecast.provider_id == "cyxwiz.opencl-cell",
+          "and Compile forecasts them fused: " + split_forecast.why);
+
+    rl_device::NetworkForecast forecast;
+    const auto declined = run(100000, forecast);
+    Check(declined.ok && declined.updates.size() == 2, "a run whose minibatch is declined trains: " + declined.error);
+    if (declined.updates.empty()) return;
+    const auto& last = declined.updates.back();
+    std::printf("ceiling 100,000: %s\n", last.compute_path.c_str());
+    const std::string words = "ArrayFire operations (policy network: cyxwiz.opencl-cell declined this network: this "
+                              "call is 1,146,880 rows x weights; above 100,000 the provider is slower than ArrayFire";
+    Check(declined.updates.front().compute_path.rfind(words, 0) == 0 && last.compute_path.rfind(words, 0) == 0,
+          "from the first update on, the networks are on ArrayFire in the declined words: " + last.compute_path);
+    Check(last.compute_path.find("failed") == std::string::npos &&
+              last.compute_path.find("turned off for this run") == std::string::npos,
+          "a declined call is not a failure and latches nothing: " + last.compute_path);
+    Check(!last.compute_parts.empty() && last.compute_parts.front().reason == "opencl_provider_above_retention_ceiling",
+          "the networks' part carries the provider's reason: " +
+              (last.compute_parts.empty() ? std::string() : last.compute_parts.front().reason));
+    std::printf("forecast: %s\n  %s\n", forecast.why.c_str(), forecast.detail.c_str());
+    Check(!forecast.fused && forecast.reason == "opencl_provider_above_retention_ceiling" &&
+              last.compute_path.rfind("ArrayFire operations (" + forecast.why + ")", 0) == 0,
+          "Compile's forecast names the same network, provider and detail as the run: " + forecast.why);
+#endif
+}
+
+// The fused networks' size limit (rl/learner_networks.h), set by the test
+// between CartPole's two networks' minibatch calls (the policy's 1,146,880
+// rows x weights at 256 rows, the value network's 1,130,496): the run plans
+// its networks on ArrayFire from the start, by design, in the limit's words,
+// never "failed" and with no latch. Under Strict + path its plan is not
+// refused for them and its record keeps them on the expected path; on a GPU
+// Compile's forecast says the same words. A test's limit applies on every
+// device family, so this runs everywhere.
+void CheckSizeLimitPlans() {
+    auto config = CartPoleConfig(3);
+    config.total_timesteps = 2 * 8 * 32;
+    const RLTrainingConfiguration graph = CartPolePlanConfig(config, 8);
+    const NeuralDeviceTarget target = CaptureCurrentNeuralDeviceTarget();
+    const ExecutionDeviceContext context = CaptureCurrentExecutionDeviceContext(ExecutionPolicy::StrictPath);
+    SetFusedWorkLimitForTesting(FusedWorkConsumer::RlNetworks, 1140000);
+    const auto outcome = Train("cyxwiz.builtin:CartPole-v1", 8, config, 1e9f, 3);
+    const rl_device::NetworkForecast forecast = ForecastRLNetworks(graph, target.platform, target.device_id);
+    const ExecutionPlacementPlan plan = BuildRLExecutionPlacementPlan(graph, context);
+    ResetFusedWorkLimitsForTesting();
+    Check(outcome.ok && outcome.updates.size() == 2, "a run above the size limit trains: " + outcome.error);
+    if (outcome.updates.empty()) return;
+    const auto& last = outcome.updates.back();
+    std::printf("size limit 1,140,000: %s\n", last.compute_path.c_str());
+    const std::string words = "policy network: 1,146,880 rows x weights per call. The fused small-network kernels are "
+                              "faster up to 1,140,000 rows x weights (a reference figure from a GTX 1050 Ti; Verify "
+                              "measures your GPU)";
+    Check(outcome.updates.front().compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0 &&
+              last.compute_path.rfind("ArrayFire operations (" + words + ")", 0) == 0,
+          "from the first update on, the networks are on ArrayFire in the limit's words: " + last.compute_path);
+    Check(last.compute_path.find("failed") == std::string::npos &&
+              last.compute_path.find("turned off for this run") == std::string::npos,
+          "the limit is not a failure and latches nothing: " + last.compute_path);
+    Check(!last.compute_parts.empty() && last.compute_parts.front().reason == "dense_chain_above_ceiling" &&
+              last.compute_parts.front().provider_id.empty() && last.compute_parts.front().declined == 0,
+          "the networks' part carries the limit's reason, and no provider was asked: " +
+              (last.compute_parts.empty() ? std::string() : last.compute_parts.front().reason));
+    // The run's record, judged as a Strict + path run's at its end
+    const ComputePathRecord record = JoinComputePathRecord(plan, last.compute_parts, context, true);
+    const auto row = std::find_if(record.rows.begin(), record.rows.end(),
+                                  [](const ComputePathRecordRow& r) { return r.what == "networks"; });
+    std::printf("record: %s\n", ComputePathRecordLine(record).c_str());
+    Check(row != record.rows.end() && !row->deviation, "the networks' row is no deviation");
+    for (const auto& violation : ComputePathRecordViolations(record))
+        Check(violation.rfind("networks", 0) != 0, "the networks are no Strict + path violation: " + violation);
+    if (target.platform == DeviceType::CPU) return;  // ArrayFire is the CPU's path anyway
+    const auto entry = std::find_if(plan.entries.begin(), plan.entries.end(),
+                                    [](const BackendPlacementEntry& e) { return e.node_name == "networks"; });
+    Check(entry != plan.entries.end() && entry->path_reason == "dense_chain_above_ceiling" && !IsStrictPathBlocker(*entry),
+          "Strict + path does not refuse the run for its networks above the limit");
+    Check(row != record.rows.end() && row->size_limited && row->detail == words,
+          "the record keeps them within the path's design, with why: " +
+              (row == record.rows.end() ? std::string() : ComputePathRecordRowText(*row)));
+    Check(forecast.above_limit && forecast.why == words,
+          "Compile's forecast names the same network and size as the run: " + forecast.why);
+}
+
+// The values of a set of tensors, by name, read to the host
+std::map<std::string, std::vector<float>> Values(const std::map<std::string, Tensor>& tensors) {
+    std::map<std::string, std::vector<float>> out;
+    for (const auto& [name, tensor] : tensors) {
+        if (tensor.NumElements() == 0) {
+            out[name];
+            continue;
+        }
+        const float* data = tensor.ReadData<float>();
+        out[name].assign(data, data + tensor.NumElements());
+    }
+    return out;
+}
+
+// An optimizer's Adam moments (float tensors), without its per-tensor step
+// counters (compared through step_count)
+std::map<std::string, std::vector<float>> Moments(const OptimizerState& state) {
+    std::map<std::string, Tensor> moments;
+    for (const auto& [key, tensor] : state.tensors)
+        if (key.rfind("first_moment/", 0) == 0 || key.rfind("second_moment/", 0) == 0) moments.emplace(key, tensor);
+    return Values(moments);
+}
+
+bool SameStats(const rl::RunningMeanStd& a, const rl::RunningMeanStd& b) {
+    return a.mean == b.mean && a.var == b.var && a.count == b.count;
+}
+
+// A gradient that becomes NaN (rewards turned NaN from the third update's
+// rollout on) ends the run at update 3 with the reason, and everything the
+// trainer hands over stays as it was after update 2: both networks, the log
+// standard deviations, the three optimizers' state and the observation and
+// reward statistics (which the bad rollout had already learned from). A run of
+// exactly two updates with the same seeds is the reference for the networks
+// and optimizers (bit for bit on the CPU, CUDA and OpenCL; on oneAPI only the
+// step counts are compared); the policy and the statistics are compared with
+// this run's own copy at update 2, on every backend.
+void CheckNonFiniteGradientStops() {
+    auto batch = Make("cyxwiz.builtin:CartPole-v1", 4);
+    if (!batch) return;
+    // after_second / stats_after_second: the policy and its statistics as
+    // CopyPolicy gives them after update 2 of this run
+    const auto run = [&batch](int64_t timesteps, bool nan_after_two, std::map<std::string, std::vector<float>>* after_second,
+                              std::unique_ptr<rl::VecNormalize>* stats_after_second, int& updates, std::string& error,
+                              rl::PpoTrainedState& state, bool& ended_on_nan) {
+        auto config = CartPoleConfig(5);
+        config.total_timesteps = timesteps;
+        config.normalize_observations = true;
+        config.normalize_rewards = true;
+        rl::TrainingEnvironment env = Adapt(batch);
+        auto step = env.step;
+        auto steps = std::make_shared<int>(0);
+        env.step = [step, steps, nan_after_two](const float* actions,
+                                                const cyxwiz::plugin::PluginEnvironmentStepBuffers& out,
+                                                std::string& step_error) {
+            if (!step(actions, out, step_error)) return false;
+            if (nan_after_two && ++*steps > 2 * 32)
+                for (int i = 0; i < 4; ++i) out.rewards[i] = std::numeric_limits<float>::quiet_NaN();
+            return true;
+        };
+        SeedCurrentArrayFireRandomEngine(5);
+        rl::PpoTrainer trainer(std::move(env), Mlp(4, 2, 0.01f), Mlp(4, 1, 1.0f), config);
+        const bool ok = trainer.Train(
+            [&](const rl::PpoUpdateMetrics& m) {
+                updates = m.update;
+                if (m.update != 2 || !after_second) return;
+                rl::PpoPolicyCopy copy;
+                std::string copy_error;
+                Check(trainer.CopyPolicy(copy, copy_error), "the policy copies after update 2: " + copy_error);
+                *after_second = Values(copy.parameters);
+                if (stats_after_second) *stats_after_second = std::move(copy.normalizer);
+            },
+            error);
+        ended_on_nan = trainer.EndedOnNonFiniteGradient();
+        std::string take_error;
+        Check(trainer.TakeTrained(state, take_error), "the networks can be taken: " + take_error);
+        return ok;
+    };
+
+    std::map<std::string, std::vector<float>> after_second;
+    std::unique_ptr<rl::VecNormalize> stats_after_second;
+    int updates = 0;
+    std::string error;
+    rl::PpoTrainedState kept;
+    bool ended_on_nan = false;
+    const bool ok = run(5 * 4 * 32, true, &after_second, &stats_after_second, updates, error, kept, ended_on_nan);
+    Check(!ok && ended_on_nan, "a NaN gradient ends the run: " + error);
+    Check(error.find("gradient became NaN/inf at update 3") != std::string::npos,
+          "the reason names the update: " + error);
+    Check(updates == 2, "update 3 is not reported (" + std::to_string(updates) + " updates)");
+    if (!kept.policy || !kept.value || !kept.normalizer) return;
+    bool finite = true;
+    for (auto* network : {kept.policy.get(), kept.value.get()})
+        for (const auto& [name, values] : Values(network->GetParameters()))
+            for (const float v : values) finite = finite && std::isfinite(v);
+    Check(finite, "the kept networks are finite");
+    Check(!after_second.empty() && Values(kept.policy->GetParameters()) == after_second,
+          "the policy's weights stay as they were after update 2");
+    // The bad rollout's NaN rewards were learned into the reward statistics
+    // before the update failed; on every backend they are as at update 2
+    Check(stats_after_second &&
+              SameStats(kept.normalizer->ObservationStats(), stats_after_second->ObservationStats()) &&
+              SameStats(kept.normalizer->ReturnStats(), stats_after_second->ReturnStats()),
+          "the observation and reward statistics stay as they were after update 2");
+
+    int reference_updates = 0;
+    std::string reference_error;
+    rl::PpoTrainedState reference;
+    bool reference_nan = false;
+    Check(run(2 * 4 * 32, false, nullptr, nullptr, reference_updates, reference_error, reference, reference_nan) &&
+              reference_updates == 2,
+          "a run of two updates is the reference: " + reference_error);
+    if (!reference.value) return;
+
+    bool steps_same = !reference.optimizers.empty() && kept.optimizers.size() == reference.optimizers.size();
+    std::string steps;
+    for (const auto& [name, state] : reference.optimizers) {
+        const int kept_steps = kept.optimizers.count(name) ? kept.optimizers.at(name).step_count : -1;
+        steps_same = steps_same && kept_steps == state.step_count;
+        steps += " " + name + " " + std::to_string(kept_steps) + "/" + std::to_string(state.step_count);
+    }
+    Check(steps_same, "the optimizers' step counts are those after update 2 (kept/reference:" + steps + ")");
+    if (af::getActiveBackend() == AF_BACKEND_ONEAPI) return;  // not bit for bit there (see CheckCartPole)
+
+    Check(Values(kept.value->GetParameters()) == Values(reference.value->GetParameters()),
+          "the value network stays as it was after update 2");
+    Check(Values({{"log_std", kept.log_std}}) == Values({{"log_std", reference.log_std}}),
+          "the log standard deviations stay as they were after update 2");
+    bool optimizers_same = steps_same;
+    for (const auto& [name, state] : reference.optimizers)
+        optimizers_same = optimizers_same && kept.optimizers.count(name) &&
+                          !Moments(state).empty() && Moments(kept.optimizers.at(name)) == Moments(state);
+    Check(optimizers_same, "the optimizers' moments stay as they were after update 2");
+}
+
+// An environment that names its reward terms and endings. Every step pays 1 as "alive" and
+// -0.25 x the copy's index as "cost". Copy 0 falls after 3 steps; the others are cut at 5.
+rl::TrainingEnvironment NamedTermsEnvironment(int copies) {
+    auto steps = std::make_shared<std::vector<int>>(static_cast<size_t>(copies), 0);
+    rl::TrainingEnvironment env;
+    env.info.id = "NamedTerms";
+    env.info.name = "Named terms";
+    env.info.observation_size = 1;
+    env.info.discrete_actions = true;
+    env.info.action_size = 1;
+    env.info.action_count = 2;
+    env.info.max_episode_steps = 5;
+    env.info.reward_terms = {{"alive", "every step"}, {"cost", ""}};
+    env.info.endings = {"fell", "never"};
+    env.count = copies;
+    env.reset = [steps](uint64_t, float* obs, std::string&) {
+        for (size_t i = 0; i < steps->size(); ++i) {
+            (*steps)[i] = 0;
+            obs[i] = 0.0f;
+        }
+        return true;
+    };
+    env.step = [steps](const float*, const cyxwiz::plugin::PluginEnvironmentStepBuffers& out, std::string&) {
+        for (size_t i = 0; i < steps->size(); ++i) {
+            int& step = (*steps)[i];
+            ++step;
+            const float cost = -0.25f * static_cast<float>(i);
+            out.rewards[i] = 1.0f + cost;
+            if (out.reward_terms) {
+                out.reward_terms[2 * i] = 1.0f;
+                out.reward_terms[2 * i + 1] = cost;
+            }
+            const bool fell = i == 0 && step == 3;
+            const bool cut = !fell && step == 5;
+            out.terminated[i] = fell ? 1 : 0;
+            out.truncated[i] = cut ? 1 : 0;
+            if (out.ended_by) out.ended_by[i] = fell ? 0 : -1;
+            if (fell || cut) {
+                out.final_observations[i] = 0.1f * static_cast<float>(step);
+                step = 0;
+            }
+            out.observations[i] = 0.1f * static_cast<float>(step);
+        }
+        return true;
+    };
+    return env;
+}
+
+// Where the return comes from: the trainer sums an environment's named reward terms per episode over the
+// same last episodes as the mean return, and counts how they ended
+void CheckRewardTerms() {
+    rl::PpoConfig config;
+    config.total_timesteps = 60;  // one rollout of 15 steps on 4 copies
+    config.n_steps = 15;
+    config.batch_size = 60;
+    config.n_epochs = 1;
+    config.seed = 3;
+    SeedCurrentArrayFireRandomEngine(3);
+    rl::PpoTrainer trainer(NamedTermsEnvironment(4), Mlp(1, 2, 0.01f), Mlp(1, 1, 1.0f), config);
+    std::vector<rl::PpoUpdateMetrics> updates;
+    std::string error;
+    const bool ok = trainer.Train([&](const rl::PpoUpdateMetrics& m) { updates.push_back(m); }, error);
+    Check(ok && updates.size() == 1, "PPO runs one update on the environment with named terms: " + error);
+    if (updates.empty()) return;
+    const auto& m = updates.back();
+    // In 15 steps copy 0 ends 5 episodes of 3 steps, each other copy 3 episodes of 5 steps: 14 episodes
+    const double alive = (5.0 * 3.0 + 9.0 * 5.0) / 14.0, cost = 3.0 * 5.0 * (-0.25 - 0.5 - 0.75) / 14.0;
+    Check(m.episodes == 14 && m.reward_terms.size() == 2 && m.reward_terms[0].name == "alive" &&
+              m.reward_terms[0].note == "every step" && m.reward_terms[1].name == "cost" && std::abs(m.reward_terms[0].per_episode - alive) < 1e-5 &&
+              std::abs(m.reward_terms[1].per_episode - cost) < 1e-5,
+          "an update carries each reward term's part of an episode: alive " +
+              (m.reward_terms.size() == 2 ? std::to_string(m.reward_terms[0].per_episode) + ", cost " +
+                                                std::to_string(m.reward_terms[1].per_episode)
+                                          : std::string("(missing)")));
+    Check(m.reward_terms.size() == 2 &&
+              std::abs(m.reward_terms[0].per_episode + m.reward_terms[1].per_episode - m.mean_episode_return) < 1e-4f,
+          "the parts add up to the mean return");
+    Check(m.endings.size() == 3 && m.endings[0].name == rl::kEndingTimeLimit &&
+              std::abs(m.endings[0].share - 9.0f / 14.0f) < 1e-6f && m.endings[1].name == "fell" &&
+              std::abs(m.endings[1].share - 5.0f / 14.0f) < 1e-6f && m.endings[2].name == "never" &&
+              m.endings[2].share == 0.0f,
+          "an update says how the last episodes ended");
+}
+
 void CheckRefusals() {
     auto batch = Make("cyxwiz.builtin:CartPole-v1", 2);
     if (!batch) return;
@@ -342,8 +698,12 @@ int main(int argc, char** argv) {
     if (!cyxwiz::test::SelectTestDeviceFromEnvironment()) return EXIT_FAILURE;
     g_expected = cyxwiz::test::ReadExpectedComputePath();
     CheckRefusals();
+    CheckRewardTerms();
+    CheckNonFiniteGradientStops();
     CheckCartPole();
     CheckFallbackMidRun();
+    CheckCeilingPlans();
+    CheckSizeLimitPlans();
     if (argc > 1) CheckPendulum(std::filesystem::absolute(argv[1]));
     // Every joint Adam step the learner made had the tensor count the placement plan asks with
     if (cyxwiz::rl::JointAdamStepMismatchesForTesting() != 0) {

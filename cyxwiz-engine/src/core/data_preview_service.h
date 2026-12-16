@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -55,10 +56,13 @@ struct DataPreviewPage {
     std::string label_summary_error;
     bool label_summary_complete = false;
     std::vector<std::pair<std::string, size_t>> label_counts;
+    // Identify the registration actually read by the worker without pinning its data.
+    std::weak_ptr<const void> source;
 };
 
 class DataPreviewService {
 public:
+    static std::weak_ptr<const void> RegisteredSource(DataRegistry& registry, const std::string& name);
     static DataPreviewPage PreviewRegisteredTabular(
         DataRegistry& registry,
         const DataPreviewRequest& request);

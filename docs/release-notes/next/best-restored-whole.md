@@ -1,0 +1,5 @@
+kind: fixed
+area: training
+page: main-window/training-dashboard.md
+
+The best validation checkpoint is now a full checkpoint in the run's folder (`best-0007`, the epoch it holds): the weights with the optimizer's state and the learning rate schedule of that epoch. At the end of a run all three are put back; before, only the weights and the learning rate were, and the optimizer kept the last epoch's moments and step counts, so training on from the restored model did not continue from the best epoch. A run continued from a resume checkpoint (a server node's job after a restart) now ends on the best of the whole run: it keeps the run's folder, and the resume checkpoint names the run's best and checks it is unchanged (a missing best stops the resume with its name). Before, a continued run looked for its best in a new folder and, with no later improvement, ended on its last epoch. **Results change** for runs continued from a checkpoint whose best came before the stop. A checkpoint from an older Engine (`best` with a `metadata.json`) opens read only; a kept decision can no longer be written into it.

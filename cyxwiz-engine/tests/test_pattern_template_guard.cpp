@@ -714,6 +714,12 @@ int main() {
           "failed to load Dense-encoded NER parameter-marker pattern");
     Check(library.LoadPatternFromFile(WriteDataBoundaryPattern("guard_data_boundary").string()),
           "failed to load data-boundary pattern");
+    Check(library.LoadPatternFromFile(WritePatternWithNode("guard_old_augmentation", "AudioAugmentation", "Noise",
+                                                           "{\"noise_level\": \"0.005\"}").string()),
+          "failed to load the earlier Audio Augmentation pattern");
+    Check(library.LoadPatternFromFile(WritePatternWithNode("guard_augmentation", "AudioAugmentation", "Augment",
+                                                           "{\"gain_probability\": \"0.5\"}").string()),
+          "failed to load the Audio Augmentation pattern");
 
     std::vector<gui::MLNode> nodes;
     std::vector<gui::NodeLink> links;
@@ -822,6 +828,21 @@ int main() {
               "no_such_pattern", {}, nodes, links, next_node_id, next_link_id, ImVec2(0, 0), creator, &error),
           "a pattern the library lacks is refused");
     Check(error == "the pattern is not in the library", "a missing pattern says so: " + error);
+    // An Audio Augmentation node of an earlier Engine (noise_level,
+    // time_stretch, pitch_shift) is refused as a saved graph refuses it;
+    // today's node is inserted.
+    nodes.clear();
+    links.clear();
+    Check(!library.InstantiatePatternWithCreator("guard_old_augmentation", {}, nodes, links, next_node_id,
+                                                 next_link_id, ImVec2(0, 0), creator, &error) &&
+              nodes.empty() && error.find("from an earlier Engine (it holds noise_level)") != std::string::npos,
+          "a template holding the earlier Audio Augmentation settings is refused: " + error);
+    Check(library.InstantiatePatternWithCreator("guard_augmentation", {}, nodes, links, next_node_id, next_link_id,
+                                                ImVec2(0, 0), creator, &error) &&
+              nodes.size() == 1,
+          "a template with today's Audio Augmentation node is inserted: " + error);
+    nodes.clear();
+    links.clear();
     const int calls_before_refusals = creator_calls;
 
     nodes.clear();

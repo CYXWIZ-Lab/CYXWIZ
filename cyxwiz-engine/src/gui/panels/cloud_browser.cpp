@@ -47,6 +47,7 @@ CloudBrowserPanel::CloudBrowserPanel()
 }
 
 CloudBrowserPanel::~CloudBrowserPanel() {
+    cyxwiz::cloud::ClearClient(owned_client_.get());
     // Signal shutdown and wait for any running async thread
     shutdown_requested_.store(true);
     if (async_thread_.joinable()) {
@@ -835,7 +836,9 @@ void CloudBrowserPanel::DeleteSelectedDataset() {
         async_thread_.join();
     }
 
-    std::string dataset_id = selected_dataset_->id;
+    const std::string dataset_id = selected_dataset_->id;
+    is_loading_.store(true);
+    loading_message_ = "Deleting dataset...";
     async_thread_ = std::thread([this, dataset_id]() {
         if (shutdown_requested_.load()) return;
 
@@ -844,10 +847,13 @@ void CloudBrowserPanel::DeleteSelectedDataset() {
         if (shutdown_requested_.load()) return;
 
         if (success) {
-            RefreshDatasets();
+            // Already on the owned worker. RefreshDatasets starts a new
+            // worker and joins the old one, so it is only a UI entry point.
+            FetchDatasets();
         } else {
             last_error_ = datastream_client_->GetLastError();
             error_time_ = 5.0f;
+            is_loading_.store(false);
         }
     });
 }
@@ -899,7 +905,7 @@ void CloudBrowserPanel::TryAutoConnect() {
 
     // Create owned client if needed
     if (!owned_client_) {
-        owned_client_ = std::make_unique<network::DataStreamClient>();
+        owned_client_ = std::make_shared<network::DataStreamClient>();
     }
 
     // The gateway the server address leads to (TOFIX168), or with no server
@@ -912,6 +918,7 @@ void CloudBrowserPanel::TryAutoConnect() {
         // Set auth token
         owned_client_->SetAuthToken(auth.GetJwtToken());
         datastream_client_ = owned_client_.get();
+        cyxwiz::cloud::SetClient(owned_client_);
         spdlog::info("CloudBrowser: Connected to CyxCloud successfully");
         if (on_connected_) on_connected_(datastream_client_);
 

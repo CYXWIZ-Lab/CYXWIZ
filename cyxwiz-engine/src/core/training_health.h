@@ -25,7 +25,7 @@ constexpr int kHealthHistogramBins = 24;
 
 struct WeightHealth {
     std::string parameter;   // "layer3.weights"
-    size_t layer = 0;        // the N of "layerN"
+    size_t layer = 0;        // the N of "layerN" (a module index); the compiled layer after PutOnCompiledLayers
     double norm = 0.0;       // ||W|| (Frobenius) at the epoch's end
     double mean_gradient_norm = 0.0;
     std::vector<long long> histogram;  // kHealthHistogramBins counts over [low, high]
@@ -34,7 +34,7 @@ struct WeightHealth {
 };
 
 struct ReluHealth {
-    size_t layer = 0;         // the ReLU's module index
+    size_t layer = 0;         // the ReLU's module index; the compiled layer after PutOnCompiledLayers
     long long dead = 0;       // units that gave 0 for every validation sample
     long long units = 0;
 };
@@ -69,5 +69,10 @@ private:
 
 // The N of a parameter name "layerN.<rest>"; npos when it has none.
 size_t HealthLayerIndex(const std::string& parameter);
+
+// The recorder counts modules; the health view names compiled layers. Each
+// weight and ReLU onto the layer that made its module (CompiledLayerOfModule,
+// model_builder.h).
+void PutOnCompiledLayers(EpochHealth& health, const std::map<size_t, size_t>& layer_of_module);
 
 }  // namespace cyxwiz

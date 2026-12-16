@@ -4,7 +4,7 @@
   "stable_baselines3": "2.7.1",
   "torch": "2.10.0+cpu",
   "gymnasium": "1.2.3",
-  "mujoco": "3.17.0"
+  "mujoco": "4.0.1"
  },
  "columns": [
   "time/total_timesteps",
@@ -39,7 +39,7 @@
     {
      "seed": 1,
      "reached_target_at": null,
-     "seconds": 457.4,
+     "seconds": 221.0,
      "updates": [
 [1000, 23.75, null, 0.88012],
 [2000, 22.908, null, 0.76012],
@@ -95,7 +95,7 @@
     {
      "seed": 2,
      "reached_target_at": null,
-     "seconds": 460.8,
+     "seconds": 223.6,
      "updates": [
 [1000, 20.583, null, 0.88012],
 [2000, 22.416, null, 0.76012],
@@ -151,7 +151,7 @@
     {
      "seed": 3,
      "reached_target_at": null,
-     "seconds": 456.3,
+     "seconds": 223.5,
      "updates": [
 [1000, 21.435, null, 0.88012],
 [2000, 22.303, null, 0.76012],
@@ -203,6 +203,40 @@
 [48000, 243.1, 0.35475, 0.04],
 [49000, 249.2, 0.31659, 0.04],
 [50000, 259.41, 0.3549, 0.04]]
+    }
+   ]
+  }
+ ],
+ "history": [
+  {
+   "versions": {
+    "stable_baselines3": "2.7.1",
+    "torch": "2.10.0+cpu",
+    "gymnasium": "1.2.3",
+    "mujoco": "3.17.0"
+   },
+   "replaced_on": "2026-12-09",
+   "tasks": [
+    {
+     "id": "CartPole-v1",
+     "target": 475.0,
+     "runs": [
+      {
+       "seed": 1,
+       "reached_target_at": null,
+       "final_mean_return": 41.89
+      },
+      {
+       "seed": 2,
+       "reached_target_at": null,
+       "final_mean_return": 299.18
+      },
+      {
+       "seed": 3,
+       "reached_target_at": null,
+       "final_mean_return": 259.41
+      }
+     ]
     }
    ]
   }

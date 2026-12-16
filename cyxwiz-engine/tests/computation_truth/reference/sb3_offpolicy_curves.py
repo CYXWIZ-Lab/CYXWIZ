@@ -11,6 +11,9 @@ its tasks and its columns.
 The output keeps the tasks and seeds it already holds that a run did not
 train, so one task or one seed can be run on its own (seeds as parallel
 processes, each with its own --output, then --merge into the reference).
+Runs of other library versions are never merged into a file: record every
+task and seed it holds again, then --merge the parts with --supersede; the
+file's earlier runs stay in its "history" (sb3_curve_files.py).
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sb3_curve_files import Merge, Read, Short, WriteReport  # noqa: E402
+from sb3_curve_files import Merge, MergeCommand, Read, Short, WriteReport  # noqa: E402
 
 REPORT_EVERY = 1000
 
@@ -75,14 +78,13 @@ def Main(learner, tasks, columns, settings_key, default_output, generator, make_
     parser.add_argument("--threads", type=int, default=1, help="PyTorch CPU threads of this process")
     parser.add_argument("--output", type=Path, default=default_output)
     parser.add_argument("--merge", type=Path, nargs="+", help="part files to merge into --output")
+    parser.add_argument("--supersede", action="store_true",
+                        help="with --merge: the parts re-record every task and seed on other library versions; "
+                             "they replace --output, whose runs move into its history")
     args = parser.parse_args()
     order = [t["id"] for t in tasks]
     if args.merge:
-        report = Read(args.output)
-        for part in args.merge:
-            report = Merge(report, Read(part), order)
-        WriteReport(args.output, report)
-        print(f"merged {len(args.merge)} part(s) into {args.output}")
+        MergeCommand(args.output, args.merge, order, args.supersede)
         return
     if not args.folder or not args.plugin:
         parser.error("the folder of pycyxwiz and the MuJoCo plugin folder are needed to train")

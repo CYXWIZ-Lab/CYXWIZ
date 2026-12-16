@@ -235,6 +235,8 @@ void ScriptEditorPanel::Debug() {
     if (script_running_) {
         debug_run_ = DebugRun{true, tab->document_id, {}};
         spdlog::info("Debugging {}", tab->filename);
+    } else if (script_output_sink_) {
+        script_output_sink_->ReportScriptRejected(running_script_name_, "Could not start the debug run.");
     }
 }
 

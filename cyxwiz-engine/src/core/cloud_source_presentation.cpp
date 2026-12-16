@@ -92,6 +92,8 @@ View Build(const Input& in) {
         if (dataset) {
             if (in.loading_files) {
                 v.files_hint = "Loading files...";
+            } else if (!in.files_error.empty()) {
+                v.files_hint = "Could not list files: " + in.files_error;
             } else if (in.files.empty()) {
                 v.files_hint = "This dataset has no files.";
             }

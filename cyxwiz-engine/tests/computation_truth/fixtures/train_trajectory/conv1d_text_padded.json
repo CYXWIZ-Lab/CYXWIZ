@@ -1,0 +1,36 @@
+{
+  "batch_size": 8,
+  "classes": 3,
+  "image_rows": false,
+  "input_shape": [
+    8
+  ],
+  "model": "conv1d_text_padded",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Tokens"
+    },
+    {
+      "module": "layer1",
+      "node": "Conv"
+    },
+    {
+      "module": "layer2",
+      "node": "Max"
+    },
+    {
+      "module": "layer3",
+      "node": "Average"
+    },
+    {
+      "module": "layer4",
+      "node": "Head"
+    }
+  ],
+  "rows": 40,
+  "summary": "padded token rows (pad 0, lengths 1-8, one row of pads), Embedding 20 x 6, Conv1D 8 (k3, dilation 2, groups 2, same), ReLU, Max Pool 1D 3 s2 p1, Avg Pool 1D 3 s1 p1, Global Avg Pool mean + std over each row's own steps, Dense 3 (reads 16); cross-entropy; Adam clip",
+  "task": "classification",
+  "token_ids": 20,
+  "token_padding": true
+}

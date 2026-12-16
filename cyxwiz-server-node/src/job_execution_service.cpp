@@ -1946,8 +1946,7 @@ grpc::Status JobExecutionServiceImpl::StartNewJob(
     spdlog::info("StartNewJob requested for reservation {}, job {}",
                 request->reservation_id(), request->job_id());
 
-    // Check if we have an active session for this reservation
-    bool has_active_session = false;
+    // Refuse while another job of this reservation still runs
     {
         std::lock_guard<std::mutex> lock(jobs_mutex_);
         for (const auto& [job_id, session] : active_jobs_) {
@@ -1959,7 +1958,6 @@ grpc::Status JobExecutionServiceImpl::StartNewJob(
                                          "Cancel or wait for it to complete.");
                     return grpc::Status::OK;
                 }
-                has_active_session = true;
                 break;
             }
         }

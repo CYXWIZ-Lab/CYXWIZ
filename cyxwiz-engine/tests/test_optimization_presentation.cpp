@@ -6,6 +6,7 @@
 #include "core/linear_algebra_presentation.h"
 #include "core/optimization_presentation.h"
 #include "core/session_query_engine.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -198,8 +199,14 @@ void CheckCalculus() {
     Check(k.ok() && Has(k.title, "\xE2\x89\x88") && k.curve_df.empty(), "no derivative formula: " + k.title);
 
     const auto origin = RunCurvature({});
-    Check(origin.ok() && origin.title == "Curves up in every direction at (0, 0)" && origin.eigenvalues.front() == "2",
-          "curvature at (0, 0): " + origin.title);
+    // The Hessian [[2, 0], [0, 200]]'s eigenvalues come from the device: in float32 (a GPU
+    // without float64) the 2 next to the 200 holds to float32 precision of the 200.
+    const std::string smallest = origin.eigenvalues.empty() ? std::string() : origin.eigenvalues.front();
+    const bool two = cyxwiz::test::DeviceComputesInDouble()
+                         ? smallest == "2"
+                         : !smallest.empty() && std::fabs(std::stod(smallest) - 2.0) <= 5e-5 * 200.0;
+    Check(origin.ok() && origin.title == "Curves up in every direction at (0, 0)" && two,
+          "curvature at (0, 0): " + origin.title + ", smallest eigenvalue " + smallest);
     Check(Has(origin.range_sentence, "not convex. The Hessian has a negative eigenvalue at 672 of the 1,600 points"),
           "range: " + origin.range_sentence);
     CurvatureRequest one;
@@ -246,8 +253,16 @@ void CheckPortfolioFromTable() {
     Check(read.ok() && Has(read.note, "120 periods of returns (none left out); a target of"), "read the returns: " + read.error + read.note);
     const auto answer = RunProgram(read.request);
     Check(answer.ok() && answer.result.success, "the portfolio solves: " + answer.sentence);
+    // The weights come from a covariance computed in the device's precision (float32
+    // on a GPU without float64), as in test_portfolio_weights.
+    const double weight_tolerance = cyxwiz::test::DeviceTolerance(1e-7, 5e-5);
+    const auto weight_matches = [&](double got, double want) {
+        return std::abs(got - want) <= weight_tolerance + weight_tolerance * std::abs(want);
+    };
     for (size_t i = 0; i < assets.size(); ++i)
-        Check(std::abs(answer.result.x[i] - c.at("weight")[i].get<double>()) < 1e-7, "weight of " + assets[i]);
+        Check(weight_matches(answer.result.x[i], c.at("weight")[i].get<double>()),
+              "weight of " + assets[i] + ": " + std::to_string(answer.result.x[i]) + ", want " +
+                  std::to_string(c.at("weight")[i].get<double>()));
     Check(Has(answer.sentence, "Budget holds exactly"), "the budget row in words: " + answer.sentence);
     const auto hand = PortfolioHandOff(choice);
     Check(hand.type == "PortfolioWeights" && hand.parameters.at("asset_cols") == "equity,growth,credit,bonds" &&
@@ -283,8 +298,10 @@ void CheckPortfolioFromTable() {
               "the Train rows read: " + train.error + train.note);
         const auto solved = RunProgram(train.request);
         for (size_t i = 0; i < assets.size(); ++i)
-            Check(solved.ok() && std::abs(solved.result.x[i] - sc.at("weight")[i].get<double>()) < 1e-7,
-                  "Train-row weight of " + assets[i] + " = the node's");
+            Check(solved.ok() && weight_matches(solved.result.x[i], sc.at("weight")[i].get<double>()),
+                  "Train-row weight of " + assets[i] + " = the node's: " +
+                      (solved.ok() ? std::to_string(solved.result.x[i]) : solved.sentence) + ", want " +
+                      std::to_string(sc.at("weight")[i].get<double>()));
     }
 }
 

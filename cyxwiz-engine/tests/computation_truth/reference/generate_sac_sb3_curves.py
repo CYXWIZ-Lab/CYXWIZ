@@ -8,7 +8,7 @@ episodes and the last gradient step's losses and entropy weight.
 
     python generate_sac_sb3_curves.py <folder of pycyxwiz and _cyxwiz_envs> <MuJoCo plugin folder>
         [--seeds 1 2 3] [--tasks HalfCheetah-v5] [--threads 1] [--output <file>]
-    python generate_sac_sb3_curves.py --merge <part.json> [<part.json> ...] [--output <file>]
+    python generate_sac_sb3_curves.py --merge <part.json> [<part.json> ...] [--supersede] [--output <file>]
 
 SAC is continuous control only: CartPole (discrete) has no SAC reference.
 """

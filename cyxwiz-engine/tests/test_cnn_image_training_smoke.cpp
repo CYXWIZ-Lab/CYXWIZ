@@ -13,6 +13,7 @@
 //   images are analyzed on the device first and training leaves the rejects out.
 //   (CYXWIZ_TEST_ARRAYFIRE_BACKEND / CYXWIZ_OPENCL_TEST_DEVICE pick the device)
 #include "../src/core/data_registry.h"
+#include "role_transform_test_util.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/image_dataset_batcher.h"
@@ -236,6 +237,7 @@ int main(int argc, char** argv) {
                                    static_cast<uint32_t>(config.split_seed)},
         config.shuffle,
         static_cast<uint32_t>(config.dataloader_seed));
+    batcher->SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     batcher->SetDropLast(config.drop_last);
     batcher->SetImageTransforms(transforms.per_batch);
     batcher->ExcludeFiles(config.image_excluded_files);
@@ -245,13 +247,13 @@ int main(int argc, char** argv) {
                   << " images\n";
     }
     Check(batcher->GetNumSamples() > 0, "the batcher sees the images");
-    if (config.preprocessing.has_normalization) {
-        batcher->SetNormalization(config.preprocessing.norm_mean, config.preprocessing.norm_std);
-    }
-    if (config.preprocessing.has_onehot && config.preprocessing.num_classes > 0) {
-        batcher->SetOneHotEncoding(config.preprocessing.num_classes);
-    }
-    cyxwiz::TrainingExecutor executor(config, std::move(batcher));
+    // The run's role transform, as the image recipe sets it.
+    batcher->SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+    // One image batcher serves Train and Val by switching its phase.
+    cyxwiz::RoleBatchers batchers;
+    batchers.train = std::shared_ptr<cyxwiz::IBatcher>(std::move(batcher));
+    batchers.dev = batchers.train;
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Roles(std::move(batchers)));
 
     std::mutex mutex;
     std::vector<std::pair<float, float>> per_epoch;  // loss, accuracy

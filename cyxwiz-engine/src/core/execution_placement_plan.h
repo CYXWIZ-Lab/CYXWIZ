@@ -1,6 +1,8 @@
 #pragma once
 
+#include "audio_features.h"
 #include "backend_placement_capabilities.h"
+#include "dense_chain_plan.h"
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "provider_placement.h"
@@ -269,11 +271,14 @@ inline NeuralDeviceTarget RequestedNeuralTargetOfExecutionContext(const Executio
 
 // Whether a placement keeps a Strict + path run from starting: its expected
 // path is a shipped provider and it is placed on something else. An entry the
-// run decides (no planned path yet) is judged by the run's record.
+// run decides (no planned path yet) is judged by the run's record. A size the
+// Engine's planners leave to ArrayFire (IsSizeLimitPathReason) is the
+// expected path's own design, not something else.
 inline bool IsStrictPathBlocker(const BackendPlacementEntry& placement) {
     return IsProviderComputePath(placement.expected_path) &&
            placement.expected_path_status == ComputePathStatusName(ComputePathStatus::Shipped) &&
-           !placement.planned_path.empty() && placement.planned_path != placement.expected_path;
+           !placement.planned_path.empty() && placement.planned_path != placement.expected_path &&
+           !IsSizeLimitPathReason(placement.path_reason);
 }
 
 // The refusal of one part in plain words: what it is, the path it should
@@ -326,6 +331,75 @@ inline void AddStrictPathBlockers(ExecutionPlacementPlan& plan, const ExecutionD
     }
 }
 
+namespace placement_detail {
+
+inline std::string PickedDevice(const ExecutionDeviceContext& context) {
+    return context.requested_backend.empty() ? std::string("the picked device")
+                                             : rl_device::BackendPhrase(context.requested_backend);
+}
+
+// " (reason)" or nothing; a reason's own closing full stop and spaces are
+// dropped (ArrayFire's error words end with either)
+inline std::string Bracketed(std::string reason) {
+    while (!reason.empty() && (reason.back() == '.' || reason.back() == ' ' || reason.back() == '\n' || reason.back() == '\r'))
+        reason.pop_back();
+    return reason.empty() ? std::string() : " (" + reason + ")";
+}
+
+}  // namespace placement_detail
+
+// Why a run is not on the device that was picked, in a person's words and
+// with what to do. The cause is the one recorded where the fallback was
+// decided (the device is not on this PC, the model cannot run on it, it has
+// no verification, its verification does not hold, it did not start). Empty
+// when the run is on the picked device.
+//   "The run was set for CUDA and ran on the CPU: CUDA is not verified on this
+//    PC. Verify it in Preferences > Devices to train on it."
+inline std::string SelectionFallbackWords(const ExecutionDeviceContext& context) {
+    if (!context.selection_fallback_applied) return {};
+    using placement_detail::Bracketed;
+    const std::string picked = placement_detail::PickedDevice(context);
+    const std::string& reason = context.selection_fallback_reason;
+    // The same backend both times (another device of it) would read as no move at all
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    const std::string head = picked == ran_on ? std::string("The run is not on the device that was picked: ")
+                                              : "The run was set for " + picked + " and ran on " + ran_on + ": ";
+    switch (context.selection_fallback_cause) {
+        case SelectionFallbackCause::NotVerified:
+            return head + picked + " is not verified on this PC. Verify it in Preferences > Devices to train on it.";
+        case SelectionFallbackCause::VerificationNotValid:
+            return head + picked +
+                   " has no valid verification on this PC. Preferences > Devices shows why; verify it again there.";
+        case SelectionFallbackCause::ModelUnsupported:
+            // The reason is a sentence of its own and carries its remedy
+            if (!reason.empty()) return head + reason + (reason.back() == '.' ? "" : ".");
+            return head + "this model cannot run on " + picked + " here.";
+        case SelectionFallbackCause::DeviceNotFound:
+            // Not found, or not told apart from another: the selection's own
+            // message names both and is two sentences, so it is not quoted
+            return head + "the device chosen in Preferences > Devices could not be identified on this PC now "
+                          "(unplugged, a changed driver, or two devices alike). Open Preferences > Devices and choose "
+                          "the device again.";
+        case SelectionFallbackCause::DidNotStart:
+            return head + picked + " did not start" + Bracketed(reason) +
+                   ". Verify it again in Preferences > Devices to see what is wrong.";
+        case SelectionFallbackCause::None:
+            break;
+    }
+    // A context that names no cause has only the selection's own words
+    return head + picked + " could not be used" + Bracketed(context.error) + ".";
+}
+
+// The same fact for one part of the run, without the cause (the record's line
+// carries it once): "The run moved from CUDA to the CPU."
+inline std::string SelectionFallbackPartWords(const ExecutionDeviceContext& context) {
+    if (!context.selection_fallback_applied) return {};
+    const std::string picked = placement_detail::PickedDevice(context);
+    const std::string ran_on = rl_device::BackendPhrase(context.effective_backend);
+    if (picked == ran_on) return "The run is not on the device that was picked.";
+    return "The run moved from " + picked + " to " + ran_on + ".";
+}
+
 // A plan's last step, for every kind of run: where a run recovered on another
 // device than it was asked for, that is why its parts are off their expected
 // path; each entry gets the device identities; the Strict + path blockers are
@@ -337,9 +411,7 @@ inline void FinishExecutionPlacementPlan(ExecutionPlacementPlan& plan, const Exe
         if (context.selection_fallback_applied && !placement.planned_path.empty() &&
             placement.planned_path != placement.expected_path) {
             placement.path_reason = BackendFallbackReasonName(BackendFallbackReason::BackendUnavailable);
-            placement.path_detail = "The chosen device failed its check and the run recovered on " +
-                                    rl_device::BackendPhrase(context.effective_backend) +
-                                    (context.error.empty() ? std::string(".") : " (" + context.error + ").");
+            placement.path_detail = SelectionFallbackPartWords(context);
         }
         placement.physical_device = context.physical_fingerprint;
         if (placement.runtime_device.empty()) placement.runtime_device = runtime_device;
@@ -477,6 +549,45 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
     const NeuralDeviceTarget bound_target = NeuralTargetOfExecutionContext(context);
     // The expected compute path is judged against the device the run was asked for
     const DeviceType requested_platform = RequestedNeuralTargetOfExecutionContext(context).platform;
+    // The model's chains of Dense layers on the bound device, as the run
+    // fuses them (dense_chain_runner.h plans from the same function)
+    const DenseChainPlan dense_chains = PlanDenseChains(config, bound_target);
+    const auto length_readers = RunHasSequenceLengths(config) ? LayersReadingSequenceLengths(config)
+                                                              : std::vector<bool>{};
+    // A layer of a fused chain: on the chain's provider
+    const auto place_on_chain = [&](BackendPlacementEntry& placement, const DenseChain& chain) {
+        placement.requested_backend = context.requested_backend.empty() ? backend : context.requested_backend;
+        placement.expected_backend = chain.provider_id;
+        placement.status = ExecutionPlacementStatus::Provider;
+        placement.reason_code = BackendPlacementReason::NativeProviderSelected;
+        placement.fallback_backend.clear();
+        if (chain.provider) placement.runtime_device = NeuralProviderRuntimeDevice(chain.provider.get(), bound_target);
+    };
+    // First, as it is in the run: the plan's summary keeps its beginning.
+    if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
+        AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
+            config.audio_preprocessing.feature_node_id,
+            "audio_features",
+            std::string("DataPreparation.") + AudioFeatureName(config.audio_preprocessing.feature_type),
+            context,
+            ExecutionPlacementStatus::ArrayFire,
+            "audio_features_arrayfire",
+            backend,
+            "ArrayFire computes audio features on the selected backend when needed. Batches can reuse prepared "
+            "features or recordings from device memory or the mapped file."));
+    } else if (config.preprocessing_domain == PreprocessingDomain::Audio) {
+        // No feature node: the model reads the raw waveform.
+        AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
+            config.data_source_node_id,
+            "audio_waveform",
+            "DataPreparation.Waveform",
+            context,
+            ExecutionPlacementStatus::ArrayFire,
+            "audio_waveform_arrayfire",
+            backend,
+            "The model reads waveform samples on the selected ArrayFire backend. Batches can reuse prepared "
+            "recordings from device memory or the mapped file."));
+    }
     for (const auto& compiler_placement : config.backend_placements) {
         auto placement = compiler_placement;
         const auto layer_index = CompiledLayerIndexOfPlacement(config, placement);
@@ -485,8 +596,10 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         }
         // The Compile report asked the providers about the device active at
         // compile time; the bound device decides here.
+        const bool reads_lengths = layer_index && !length_readers.empty() && length_readers[*layer_index];
         const std::vector<NeuralOpRequest> provider_requests =
-            layer_index ? ProviderRequestsForLayer(config, *layer_index, bound_target) : std::vector<NeuralOpRequest>{};
+            layer_index ? ProviderRequestsForLayer(config, *layer_index, bound_target, reads_lengths)
+                        : std::vector<NeuralOpRequest>{};
         const LayerProviderSelection provider = SelectLayerProvider(provider_requests);
         // The Compile report stamped the path for its own device: the bound device decides here
         placement.compute_family.clear();
@@ -497,7 +610,7 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         placement.path_detail.clear();
         if (layer_index) {
             StampLayerComputePath(placement, config.layers[*layer_index].type, requested_platform, provider_requests,
-                                  provider, LayerProviderShapesKnown(config, *layer_index));
+                                  provider, LayerProviderShapesKnown(config, *layer_index), reads_lengths);
         } else if (placement.reason_code == BackendPlacementReason::GraphRuntimeArrayFire) {
             StampComputePath(placement, GpuOperationFamily::GraphTensorOp, requested_platform, "arrayfire");
         }
@@ -507,6 +620,13 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         if (placement.reason_code == BackendPlacementReason::NativeProviderSelected) {
             placement.reason_code = BackendPlacementReason::ArrayFireTensorOpCapable;
             placement.status = BackendPlacementStatus::Gpu;
+        }
+        if (const DenseChain* chain = layer_index ? StampDenseChainPath(placement, config, dense_chains, *layer_index,
+                                                                        requested_platform)
+                                                  : nullptr) {
+            place_on_chain(placement, *chain);
+            AppendExecutionPlacement(plan, std::move(placement));
+            continue;
         }
         if (provider.provider) {
             placement.requested_backend = context.requested_backend.empty()
@@ -588,13 +708,18 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
         // what the registry answers for its requests, and nothing planned
         // for a layer whose shapes are not known before the run
         {
-            const std::vector<NeuralOpRequest> layer_requests = ProviderRequestsForLayer(config, i, bound_target);
+            const bool reads_lengths = !length_readers.empty() && length_readers[i];
+            const auto layer_requests = ProviderRequestsForLayer(config, i, bound_target, reads_lengths);
             const LayerProviderSelection layer_provider = SelectLayerProvider(layer_requests);
             StampLayerComputePath(plan.entries.back(), layer.type, requested_platform, layer_requests, layer_provider,
-                                  LayerProviderShapesKnown(config, i));
+                                  LayerProviderShapesKnown(config, i), reads_lengths);
             if (layer_provider.provider) {
                 plan.entries.back().runtime_device =
                     NeuralProviderRuntimeDevice(layer_provider.provider.get(), bound_target);
+            }
+            if (const DenseChain* chain =
+                    StampDenseChainPath(plan.entries.back(), config, dense_chains, i, requested_platform)) {
+                place_on_chain(plan.entries.back(), *chain);
             }
         }
     }
@@ -712,24 +837,62 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
               "selected ArrayFire backend."
             : "TrainingExecutor has no optimizer implementation for this "
               "node type."));
+    // A plain Adam steps every parameter tensor, with the clip, in one
+    // launch on the device's provider when one takes it (the joint Adam
+    // step, optimizer_step.h). Asked here for one tensor: the model's own
+    // count is known once it is built. A model with more tensors than one
+    // launch takes steps per tensor on ArrayFire, and its run's record says
+    // so (GraphAdamPart). Every other optimizer steps per tensor.
+    const bool joint_adam = config.optimizer_type == gui::NodeType::Adam;
+    LayerProviderSelection adam_provider;
+    if (joint_adam) {
+        NeuralOpRequest adam;
+        adam.op = NeuralOp::AdamStep;
+        adam.target = bound_target;
+        adam.device_resident = true;
+        adam.dtype = DataType::Float32;
+        adam.adam_tensors = 1;
+        adam.adam_learning_rate = config.learning_rate;
+        adam.adam_bias_correction1 = 1.0f - adam.adam_beta1;
+        adam.adam_bias_correction2 = 1.0f - adam.adam_beta2;
+        adam.adam_max_norm = config.grad_clip_norm > 0.0f ? config.grad_clip_norm : 0.0f;
+        adam_provider = SelectLayerProvider({adam});
+    }
+    const std::string adam_provider_id =
+        adam_provider.provider ? std::string(adam_provider.provider->ProviderId()) : std::string();
+    const bool adam_on_provider = !adam_provider_id.empty();
     AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
         config.optimizer_node_id >= 0 ? config.optimizer_node_id : -3007,
         "optimizer_update",
         "OptimizerUpdate." + optimizer_name,
         context,
-        supported_optimizer
-            ? ExecutionPlacementStatus::ArrayFire
-            : BackendPlacementStatus::Unsupported,
-        supported_optimizer
-            ? "optimizer_update_arrayfire"
-            : "optimizer_unsupported",
-        supported_optimizer ? backend : "unavailable",
-        supported_optimizer
-            ? "Parameter updates run on the selected ArrayFire backend."
-            : "TrainingExecutor has no optimizer implementation for this "
-              "node type."));
+        !supported_optimizer ? BackendPlacementStatus::Unsupported
+        : adam_on_provider   ? ExecutionPlacementStatus::Provider
+                             : ExecutionPlacementStatus::ArrayFire,
+        !supported_optimizer ? "optimizer_unsupported"
+        : adam_on_provider   ? BackendPlacementReason::NativeProviderSelected
+                             : "optimizer_update_arrayfire",
+        !supported_optimizer ? "unavailable" : adam_on_provider ? adam_provider_id : backend,
+        !supported_optimizer
+            ? "TrainingExecutor has no optimizer implementation for this "
+              "node type."
+        : adam_on_provider
+            ? "Adam steps every parameter tensor in one launch on the native provider " + adam_provider_id +
+                  " (up to " + std::to_string(NeuralOpRequest::kMaxAdamTensors) +
+                  " tensors; a larger model steps tensor by tensor on the selected ArrayFire backend)."
+            : "Parameter updates run on the selected ArrayFire backend." + adam_provider.note));
     if (supported_optimizer) {
-        StampComputePath(plan.entries.back(), GpuOperationFamily::Optimizer, requested_platform, "arrayfire");
+        BackendPlacementEntry& update = plan.entries.back();
+        if (joint_adam) {
+            update.missing_provider = adam_provider.missing_provider;
+            StampComputePath(update, GpuOperationFamily::JointAdam, requested_platform,
+                             adam_on_provider ? adam_provider_id : std::string("arrayfire"), adam_provider.reason,
+                             adam_provider.detail);
+            if (adam_on_provider)
+                update.runtime_device = NeuralProviderRuntimeDevice(adam_provider.provider.get(), bound_target);
+        } else {
+            StampComputePath(update, GpuOperationFamily::Optimizer, requested_platform, "arrayfire");
+        }
     }
     AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
         -3008,

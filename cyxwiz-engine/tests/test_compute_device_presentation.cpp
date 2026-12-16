@@ -371,6 +371,54 @@ void TestRealEvidenceVerifiedProviders() {
     Check(uhd->provider->text.empty() && uhd->provider->checks.empty(), "one line, no checks");
 }
 
+const cyxwiz::ComputeDeviceCard* CardWithRoute(const std::vector<cyxwiz::ComputeDeviceCard>& cards,
+                                               cyxwiz::DeviceType type, int id) {
+    for (const auto& card : cards)
+        for (const auto& route : card.routes)
+            if (route.type == type && route.device_id == id) return &card;
+    return nullptr;
+}
+
+// A GPU below compute capability 7.5 (the GTX 1050 Ti's sm_61, read by Verify's
+// NVIDIA provider check): the reason says CUDA deprecates it; the recommended
+// route is the same as for a newer GPU.
+void TestCudaDeprecationSentence() {
+    using cyxwiz::DeviceType;
+    const std::string sentence =
+        "CUDA marks this GPU as deprecated (compute capability 6.1, below 7.5); OpenCL is the other route.";
+    const auto snapshot = RealSnapshot();
+    const auto cards = cyxwiz::BuildComputeDeviceCards(EngineInputs(snapshot));
+    const auto* gtx = CardWithRoute(cards, DeviceType::CUDA, 0);
+    Check(gtx != nullptr, "the GTX card");
+    Check(gtx->recommendation_reason.find(sentence) != std::string::npos,
+          "sm_61 is named deprecated: " + gtx->recommendation_reason);
+
+    // The same evidence for a compute capability 8.6 GPU, and for a provider that saw two CUDA devices
+    const auto rewrite = [&snapshot](const std::string& from, const std::string& to) {
+        auto inputs = EngineInputs(snapshot);
+        for (auto& input : inputs) {
+            if (!input.evidence) continue;
+            for (auto& entry : input.evidence->compute_paths) {
+                const size_t at = entry.module_version.find(from);
+                if (at != std::string::npos) entry.module_version.replace(at, from.size(), to);
+            }
+        }
+        return cyxwiz::BuildComputeDeviceCards(inputs);
+    };
+    const auto newer = rewrite("sm_61", "sm_86");
+    const auto* newer_card = CardWithRoute(newer, DeviceType::CUDA, 0);
+    Check(newer_card && newer_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence at 8.6: " + (newer_card ? newer_card->recommendation_reason : std::string()));
+    Check(newer_card && newer_card->recommended_route == gtx->recommended_route && !gtx->recommended_route.empty(),
+          "the sentence leaves the recommended route as it is: " + gtx->recommended_route);
+    const auto two = rewrite("devices 1 /", "devices 2 /");
+    const auto* two_card = CardWithRoute(two, DeviceType::CUDA, 0);
+    Check(two_card && two_card->recommendation_reason.find("deprecated") == std::string::npos,
+          "no sentence when the provider read one of two CUDA devices");
+    const auto* uhd = CardWithRoute(cards, DeviceType::OPENCL, 1);
+    Check(uhd && uhd->recommendation_reason.find("deprecated") == std::string::npos, "not on another GPU's card");
+}
+
 void TestFailedCheckLeavesTheRouteVerified() {
     const auto snapshot = RealSnapshot();
     auto inputs = EngineInputs(snapshot);
@@ -394,8 +442,8 @@ void TestFailedCheckLeavesTheRouteVerified() {
     CheckEq(p.state_text, "failed its check", "status word");
     CheckEq(p.text,
             "Attention gave a wrong result (largest difference 0.31, limit 0.0001). The provider is left out on "
-            "this device for every operation, and ArrayFire runs them instead, which is slower. Update the CUDA "
-            "pack, then Verify again.",
+            "this device for the failed operations only, and ArrayFire runs those; its other operations still run "
+            "on it. Update the CUDA pack, then Verify again.",
             "what failed, left out, ArrayFire runs, the fix");
     CheckEq(DetailOf(p.details, "Result"), "Failed at parity: left out on this device", "result detail");
     CheckEq(p.checks[2].result, "Failed: wrong result", "the check's row");
@@ -407,6 +455,33 @@ void TestFailedCheckLeavesTheRouteVerified() {
     const auto installer = cyxwiz::BuildComputeDeviceCards(inputs);
     CheckEq(FindRoute(installer, cyxwiz::DeviceType::CUDA, 0)->provider->text, p.text,
             "same words without the Engine's use facts");
+}
+
+// A provider that runs one of PPO's ops and not the others (the OpenCL one
+// runs the advantages): the line names that op, not PPO as a whole
+void TestProviderRunsPartOfPpo() {
+    const auto snapshot = RealSnapshot();
+    auto inputs = EngineInputs(snapshot);
+    auto& ocl = inputs[1];
+    cyxwiz::ComputePathEvidence gae = *EntryOf(ocl, "fused_attention");
+    gae.family = "ppo_gae";
+    gae.largest_difference = 1.2e-07;
+    ocl.evidence->compute_paths.push_back(gae);
+    cyxwiz::ComputePathEvidenceApplied applied = ocl.provider_use.back();
+    applied.family = "ppo_gae";
+    ocl.provider_use.push_back(applied);
+    auto cards = cyxwiz::BuildComputeDeviceCards(inputs);
+    CheckEq(FindRoute(cards, cyxwiz::DeviceType::OPENCL, 0)->provider->text,
+            "Runs recurrent layers, attention and PPO advantages on this device.", "one of PPO's ops");
+
+    // On CUDA, with PPO's loss not verified, the other two are named alone
+    auto& cuda = inputs[0];
+    EntryOf(cuda, "ppo_loss")->result = cyxwiz::ComputePathEvidenceResult::NotChecked;
+    cards = cyxwiz::BuildComputeDeviceCards(inputs);
+    CheckEq(FindRoute(cards, cyxwiz::DeviceType::CUDA, 0)->provider->text,
+            "Runs recurrent layers, attention, Conv2D, RL networks, Adam, PPO sampling and PPO advantages on this "
+            "device. Not checked: PPO loss.",
+            "PPO's ops named one by one when one of them is not verified");
 }
 
 void TestTimedOutAndCrashedChecks() {
@@ -593,7 +668,9 @@ int main() {
     TestEnumeratedUnverifiedRouteCanBeVerified();
     TestInstallerInputsAreReadOnly();
     TestRealEvidenceVerifiedProviders();
+    TestCudaDeprecationSentence();
     TestFailedCheckLeavesTheRouteVerified();
+    TestProviderRunsPartOfPpo();
     TestTimedOutAndCrashedChecks();
     TestRouteVerifiedBeforeProviderChecks();
     TestProviderNotInstalled();

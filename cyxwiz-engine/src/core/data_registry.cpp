@@ -3,6 +3,7 @@
 #include "dataset_base.h"
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
+#include "path_text.h"
 #include "sparse_feature_dataset.h"
 #include "data_budget.h"
 #include "sha256_digest.h"
@@ -21,7 +22,6 @@
 #include "annotation_manager.h"
 #include "image_formats.h"
 #include "image_utils.h"
-#include "../preprocessing/preprocessing_config.h"
 
 // Dataset implementations
 #include "datasets/image_csv_dataset.h"
@@ -377,10 +377,6 @@ DatasetHandle DataRegistry::GetDataset(const std::string& name) {
     return DatasetHandle();
 }
 
-bool DataRegistry::HasDataset(const std::string& name) const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return datasets_.find(name) != datasets_.end();
-}
 
 std::vector<DatasetInfo> DataRegistry::ListDatasets() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -531,7 +527,7 @@ LoadedDataReport DataRegistry::LoadedDataUnlocked() const {
         builder.Add(std::move(e));
     };
     for (const auto& [name, entry] : image_dataset_entries_) files(name, LoadedDataKind::Images, entry.folder_path, entry.num_images);
-    for (const auto& [name, entry] : audio_dataset_entries_) files(name, LoadedDataKind::Audio, entry.folder_path, entry.num_samples);
+    for (const auto& [name, entry] : audio_dataset_entries_) files(name, LoadedDataKind::Audio, PathText(entry.folder_path), entry.num_samples);
     for (const auto& [name, entry] : text_dataset_entries_) files(name, LoadedDataKind::Text, entry.source_path, entry.num_samples);
     for (const auto& [name, dataset] : datasets_) {
         if (!dataset) continue;

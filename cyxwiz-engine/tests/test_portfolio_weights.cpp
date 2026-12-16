@@ -6,6 +6,7 @@
 #include "../src/core/graph_model.h"
 #include "../src/core/node_executors/pipeline_operator_factory.h"
 #include "../src/core/split_partitioning.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
@@ -92,11 +93,13 @@ int main() {
         Check(result.ok(), label + ": " + result.status().ToString() + error);
         const auto table = *result;
         Check(table->num_rows() == 4, label + ": one row per asset");
+        // The solve runs in the device's precision: float32 on a GPU without float64.
+        const double tolerance = cyxwiz::test::DeviceTolerance(1e-7, 5e-5);
         for (const char* name : {"weight", "mean_return", "sd", "risk_share"}) {
             const auto got = Column(table, name);
             for (size_t i = 0; i < got.size(); ++i) {
                 const double want = c.at(name)[i].get<double>();
-                Check(std::fabs(got[i] - want) <= 1e-7 + 1e-7 * std::fabs(want),
+                Check(std::fabs(got[i] - want) <= tolerance + tolerance * std::fabs(want),
                       label + ": " + name + " of " + p.at("assets")[i].get<std::string>() + " " + std::to_string(got[i]) + " vs " +
                           std::to_string(want));
             }

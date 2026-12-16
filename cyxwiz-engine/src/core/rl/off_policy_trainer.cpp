@@ -16,6 +16,7 @@
 #include <cmath>
 #include <deque>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 
@@ -28,24 +29,34 @@ std::vector<float> Host(const Tensor& t) {
     return std::vector<float>(data, data + t.NumElements());
 }
 
-// Observations normalised with the statistics as they are now, as SB3's
-// replay buffer does at sample time with a VecNormalize
-Tensor NormalizeOnDevice(const Tensor& observations, const VecNormalize& normalizer) {
+// Replay stores raw observations. The current and next observations from
+// every sample in one update interval use the same VecNormalize statistics.
+struct ReplayNormalization {
+    af::array mean;
+    af::array scale;
+    double clip;
+
+    Tensor Apply(const Tensor& observations) const {
+        const auto rows = static_cast<unsigned>(observations.Shape()[0]);
+        const auto m = af::tile(mean, rows, 1);
+        const auto k = af::tile(scale, rows, 1);
+        af::array out = af::clamp((observations.GetSemanticArray() - m) * k, -clip, clip);
+        out.eval();
+        return Tensor::FromSemanticArray(out, observations.Shape());
+    }
+};
+
+ReplayNormalization PrepareNormalization(const VecNormalize& normalizer) {
     const auto& stats = normalizer.ObservationStats();
     const auto& s = normalizer.Settings();
-    const size_t rows = observations.Shape()[0], width = observations.Shape()[1];
+    const size_t width = stats.mean.size();
     std::vector<float> mean(width), scale(width);
     for (size_t i = 0; i < width; ++i) {
         mean[i] = static_cast<float>(stats.mean[i]);
         scale[i] = static_cast<float>(1.0 / std::sqrt(stats.var[i] + s.epsilon));
     }
-    const unsigned r = static_cast<unsigned>(rows);
-    const af::array m = af::tile(af::array(1, static_cast<dim_t>(width), mean.data()), r, 1);
-    const af::array k = af::tile(af::array(1, static_cast<dim_t>(width), scale.data()), r, 1);
-    af::array out = af::clamp((observations.GetSemanticArray() - m) * k, -static_cast<double>(s.clip_observations),
-                              static_cast<double>(s.clip_observations));
-    out.eval();
-    return Tensor::FromSemanticArray(out, {rows, width});
+    return {af::array(1, static_cast<dim_t>(width), mean.data()),
+            af::array(1, static_cast<dim_t>(width), scale.data()), s.clip_observations};
 }
 
 }  // namespace
@@ -107,25 +118,18 @@ void StepOffPolicyOptimizers(const std::vector<OffPolicyUpdate>& updates, AdamRo
         NoteJointAdamStep(learner, tensors, planned_tensors);
         std::vector<std::map<std::string, Tensor>> params(updates.size());
         std::vector<AdamOptimizer::Group> groups;
-        bool plain_adam = true;
         for (size_t i = 0; i < updates.size(); ++i) {
             const OffPolicyUpdate& u = updates[i];
             params[i] = u.model ? u.model->GetParameters() : *u.parameters;
-            auto* optimizer = dynamic_cast<AdamOptimizer*>(u.optimizer);
-            plain_adam = plain_adam && optimizer != nullptr;
-            groups.push_back({optimizer, &params[i], u.gradients});
+            groups.push_back({dynamic_cast<AdamOptimizer*>(u.optimizer), &params[i], u.gradients});
         }
-        std::string why = "only plain Adam steps together";
-        if (plain_adam && AdamOptimizer::StepTogether(groups, max_grad_norm, why)) {
+        if (StepAdamTogether(adam, groups, max_grad_norm, learner)) {
             for (size_t i = 0; i < updates.size(); ++i) {
                 if (updates[i].model) updates[i].model->SetParameters(params[i]);
                 else *updates[i].parameters = params[i];
             }
             return;
         }
-        adam.together = false;
-        adam.why = why;
-        spdlog::info("{}: the optimizers step per tensor ({})", learner, why);
     }
     // One global norm over every gradient, as one optimizer over all of them clips
     if (max_grad_norm > 0.0f) {
@@ -188,8 +192,10 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
 
     std::vector<float> obs(n * obs_size), final_obs(n * obs_size), rewards(n), env_actions(n * act_size);
     std::vector<uint8_t> terminated(n), truncated(n);
-    const plugin::PluginEnvironmentStepBuffers out{obs.data(), rewards.data(), terminated.data(), truncated.data(),
-                                                   final_obs.data()};
+    EpisodeTermLog term_log(info, n);
+    const plugin::PluginEnvironmentStepBuffers out{obs.data(),       rewards.data(),              terminated.data(),
+                                                   truncated.data(), final_obs.data(),            term_log.RewardTermsBuffer(),
+                                                   term_log.EndedByBuffer()};
     std::vector<float> raw_obs(n * obs_size), raw_next(n * obs_size);
     std::vector<double> episode_return(n, 0.0);
     std::vector<int> episode_length(n, 0);
@@ -244,6 +250,8 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                 metrics.mean_episode_return = static_cast<float>(r / recent.size());
                 metrics.mean_episode_length = static_cast<float>(l / recent.size());
             }
+            metrics.reward_terms = term_log.RewardTerms();
+            metrics.endings = term_log.Endings();
             metrics.buffer_size = buffer.Size();
             const auto now = std::chrono::steady_clock::now();
             const double seconds = std::chrono::duration<double>(now - report_start).count();
@@ -255,7 +263,12 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             if (on_report) on_report(metrics);
         };
         while (metrics.timesteps < s.total_timesteps && !stop_) {
-            while (paused_ && !stop_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (paused_) {
+                const auto paused_at = std::chrono::steady_clock::now();
+                while (paused_ && !stop_) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                // Only active training time contributes to this report's speed.
+                report_start += std::chrono::steady_clock::now() - paused_at;
+            }
             if (stop_) break;
             // ---- Act: uniform random until learning starts (a random choice for
             // each copy when the actions are choices), then the learner's
@@ -278,6 +291,7 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
                                                                      (info.action_high[j] - info.action_low[j]);
             }
             if (!environment_.step(env_actions.data(), out, error)) return false;
+            term_log.Step(terminated.data(), truncated.data());
 
             // ---- The transitions, raw: an ended copy's next observation is its final one
             for (size_t i = 0; i < n; ++i) {
@@ -304,11 +318,13 @@ bool OffPolicyLoop::Run(OffPolicyLearner& learner, const std::function<void(cons
             // ---- Train every train_freq steps once past learning_starts
             metrics.learning = metrics.timesteps > s.learning_starts;
             if (metrics.learning && vec_steps % s.train_freq == 0) {
+                std::optional<ReplayNormalization> normalization;
                 for (int g = 0; g < s.gradient_steps && !stop_; ++g) {
                     ReplayBuffer::Batch b = buffer.Sample(batch, random.Next());
                     if (s.normalize_observations) {
-                        b.observations = NormalizeOnDevice(b.observations, *normalizer_);
-                        b.next_observations = NormalizeOnDevice(b.next_observations, *normalizer_);
+                        if (!normalization) normalization.emplace(PrepareNormalization(*normalizer_));
+                        b.observations = normalization->Apply(b.observations);
+                        b.next_observations = normalization->Apply(b.next_observations);
                     }
                     learner.Learn(b, g, next_seed);
                     ++metrics.updates;

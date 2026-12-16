@@ -1,5 +1,5 @@
 #include "../src/core/arrow_dataset.h"
-#include "../src/core/checkpoint_payload_io.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -88,7 +88,13 @@ cyxwiz::TrainingConfiguration MakeConfig(
     config.loss_type = gui::NodeType::CrossEntropyLoss;
     config.optimizer_type = gui::NodeType::SGD;
     config.learning_rate = 0.08f;
+    // Train the first two thirds, Validation the rest, in file order (the cut
+    // a run without a Data Split once got; it is now the seeded rule at its
+    // three shares, so the cut is asked for).
     config.train_ratio = 0.67f;
+    config.val_ratio = 0.33f;
+    config.test_ratio = 0.0f;
+    config.dataset_roles.policy.shuffle = false;
     config.shuffle = false;
     config.num_workers = 0;
     config.batch_size = 2;
@@ -208,7 +214,7 @@ void TestExplicitResumeRequiresSchedulerState() {
     auto config = MakeConfig(
         std::filesystem::temp_directory_path() /
         "cyxwiz_training_scheduler_invalid_resume");
-    cyxwiz::TrainingExecutor executor(config, MakeDataset(), "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(MakeDataset(), "label"));
     cyxwiz::TrainingSchedulerResumeState incomplete_resume;
     incomplete_resume.completed_epochs = 2;
     incomplete_resume.completed_optimizer_steps = 4;
@@ -226,7 +232,7 @@ void TestEpochCadencePersistedResume(
     const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "source-checkpoints");
-    cyxwiz::TrainingExecutor source(config, dataset, "label");
+    cyxwiz::TrainingExecutor source(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(source.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.5}, error),
@@ -252,37 +258,19 @@ void TestEpochCadencePersistedResume(
               source_state->scheduler_state.last_step == 2,
           "StepLR lifecycle state should retain absolute cursors");
 
-    const auto payload_root = work_dir / "scheduler-payload";
-    cyxwiz::CheckpointPayloadDescriptor descriptor;
-    const auto* source_scheduler = source.GetScheduler();
-    Check(source_scheduler != nullptr,
-          "configured executor should expose its scheduler state owner");
-    Check(cyxwiz::SaveSchedulerPayloadV2(
-              payload_root,
-              "scheduler/state.bin",
-              *source_scheduler,
-              descriptor,
-              error),
-          "StepLR scheduler payload should save: " + error);
-
+    // Through a checkpoint's scheduler.json (training_checkpoint.h).
+    const auto loaded = cyxwiz::SchedulerResumeStateFromJson(
+        cyxwiz::SchedulerResumeStateJson(*source_state), error);
+    Check(loaded.has_value(), "StepLR state should read back from scheduler.json: " + error);
     cyxwiz::SGDOptimizer payload_optimizer(
         static_cast<double>(config.learning_rate));
     cyxwiz::StepLR payload_scheduler(&payload_optimizer, 1, 0.5);
-    Check(cyxwiz::LoadSchedulerPayloadV2(
-              payload_root, descriptor, payload_scheduler, error),
-          "StepLR scheduler payload should load: " + error);
-    cyxwiz::SchedulerState loaded_scheduler_state;
-    Check(payload_scheduler.ExportState(loaded_scheduler_state, error),
-          "loaded StepLR state should export: " + error);
-
-    cyxwiz::TrainingSchedulerResumeState resume_state;
-    resume_state.scheduler_state = std::move(loaded_scheduler_state);
-    resume_state.completed_epochs = source_state->completed_epochs;
-    resume_state.completed_optimizer_steps =
-        source_state->completed_optimizer_steps;
+    Check(payload_scheduler.ImportState(loaded->scheduler_state, error),
+          "StepLR state from scheduler.json should import: " + error);
+    const cyxwiz::TrainingSchedulerResumeState& resume_state = *loaded;
 
     auto resumed_config = MakeConfig(work_dir / "resumed-checkpoints");
-    cyxwiz::TrainingExecutor resumed(resumed_config, dataset, "label");
+    cyxwiz::TrainingExecutor resumed(resumed_config, cyxwiz::RunBatchers::Table(dataset, "label"));
     Check(resumed.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.5},
               resume_state,
@@ -312,7 +300,7 @@ void TestPlateauUsesValidationCadenceOnly(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "plateau-checkpoints");
     config.validation_freq = 2;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::ReduceLROnPlateauSchedulerSpec{
@@ -340,9 +328,12 @@ void TestPlateauSkipsEmptyValidationPartition(
     const std::shared_ptr<cyxwiz::ArrowDataset>& dataset,
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "empty-validation-checkpoints");
+    // Every row trains: no validation share (the shares are normalised, so a
+    // validation share left beside train 1.0 would still take rows).
     config.train_ratio = 1.0f;
+    config.val_ratio = 0.0f;
     config.validation_freq = 1;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::ReduceLROnPlateauSchedulerSpec{
@@ -373,7 +364,7 @@ void TestOneCycleUsesRealOptimizerUpdates(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "one-cycle-checkpoints");
     config.grad_accum_steps = 3;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::OneCycleLRSchedulerSpec{
@@ -415,7 +406,7 @@ void TestBestCheckpointRestoresSchedulerCursor(
     const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "best-checkpoints");
     config.save_best_checkpoint = true;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     std::string error;
     Check(executor.ConfigureScheduler(
               cyxwiz::StepLRSchedulerSpec{1, 0.0}, error),
@@ -462,7 +453,7 @@ void TestGraphLearningRateScheduleAndRecipe(
     config.warmup_ratio = 0.25f;
     config.min_lr_ratio = 0.1f;
     config.grad_clip_norm = 0.05f;
-    cyxwiz::TrainingExecutor executor(config, dataset, "label");
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "label"));
     const auto metrics = Run(executor, 4);
     // 4 training rows, batch 2: 2 updates per epoch, 8 in total, warmup 2.
     Check(metrics.optimizer_step_count == 8, "graph schedule run should make 8 updates");
@@ -482,7 +473,7 @@ void TestGraphLearningRateScheduleAndRecipe(
         auto cycle_config = MakeConfig(work_dir / "one-cycle-graph-checkpoints");
         cycle_config.lr_schedule = "one_cycle";
         cycle_config.warmup_ratio = 0.25f;
-        cyxwiz::TrainingExecutor cycle(cycle_config, dataset, "label");
+        cyxwiz::TrainingExecutor cycle(cycle_config, cyxwiz::RunBatchers::Table(dataset, "label"));
         const auto cycled = Run(cycle, 4);
         const double expected[] = {0.07999999821186066,  0.07464103591895575, 0.060000078658893695,
                                    0.04000015910592675,  0.02000023955295981, 0.005359282292897761,

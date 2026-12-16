@@ -3,13 +3,17 @@
 #include "code_export.h"
 
 #include "activation_codegen_contract.h"
+#include "audio_features.h"
 #include "extension_node_metadata.h"
+#include "global_pool_statistics.h"
 #include "graph_compiler.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
 #include "recurrent_configuration_policy.h"
+#include "rl/engine_terms.h"
 #include "rl_graph_compile.h"
+#include "sequence_conv_section.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -140,11 +144,25 @@ std::string BlockedCodegenConfiguration(
         "raise ValueError('" + escaped_error + "')\n";
 }
 
-// The Engine hands the next layer the last time step of a recurrent layer
-// unless it returns sequences (return_sequences, false by default).
-std::string RecurrentLastStepLine(const MLNode& node) {
+// The Engine hands the next layer the final step of a recurrent layer unless
+// it returns sequences (return_sequences, false by default): the last step of
+// one direction; of a bidirectional layer the forward direction at the last
+// step joined with the reverse direction at the first (TOFIX242 2.5e).
+// A packed layer's last step is each row's last real one (h_n).
+std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
     if (PythonBoolLiteral(GetParamOrDefault(node, "return_sequences", "false")) == "True") return {};
+    if (PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) == "True")
+        return "        x = torch.cat([h_n[-2], h_n[-1]], dim=1)  # return_sequences=false: forward after the last "
+               "step, reverse after the first\n";
+    if (packed) return "        x = h_n[-1]  # return_sequences=false: each row's last real step\n";
     return "        x = x[:, -1, :]  # return_sequences=false: the last time step\n";
+}
+
+// A recurrent layer that reads the rows' lengths: the padded rows packed
+// around it (each row runs its own steps; 0 past its length after).
+std::string PackedRecurrentLines(const std::string& call) {
+    return "        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)\n" +
+           call + "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)\n";
 }
 
 // A simple RNN's activation as the frameworks spell it ('tanh' or 'relu');
@@ -266,7 +284,62 @@ bool IsLayerCategoryNode(NodeType type) {
 bool KeepsLayout(NodeType type) {
     return spatial::IsShapePreservingLayer(type) || type == NodeType::BatchNorm || type == NodeType::LayerNorm ||
            type == NodeType::Dropout || type == NodeType::Identity || type == NodeType::Add ||
-           type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average;
+           type == NodeType::Concatenate || type == NodeType::Multiply || type == NodeType::Average ||
+           type == NodeType::Normalize || type == NodeType::AudioAugmentation;
+}
+
+// A Global Avg / Max Pool over a sequence's steps, [batch, steps, features]
+// -> [batch, F] ([batch, 2F] for mean + std), as the Engine's
+// SequencePoolModule: with `masked`, over each row's own steps (`lengths`),
+// the padding never read; the maximum's gradient goes to the first step
+// holding it (max(dim), not amax, which splits a tie).
+std::string SequencePoolLines(const MLNode& node, bool masked, const std::string& lengths = "lengths") {
+    const SequencePoolStatistic statistic = GlobalPoolStatisticOr(node.type, node.parameters);
+    const std::string eps = kSequencePoolStdEpsilonText;
+    if (!masked) {
+        if (statistic == SequencePoolStatistic::Max) return "        x = x.max(dim=1).values  # over time\n";
+        if (statistic == SequencePoolStatistic::Mean) return "        x = x.mean(dim=1)  # over time\n";
+        return "        x = torch.cat([x.mean(dim=1), torch.sqrt(x.var(dim=1, unbiased=False) + " + eps +
+               ")], dim=1)  # over time: the means, then the stds\n";
+    }
+    std::string code =
+        "        valid = (torch.arange(x.size(1), device=x.device)[None, :] < " + lengths +
+        ".to(x.device)[:, None])[..., None]  # each row's own steps\n";
+    if (statistic == SequencePoolStatistic::Max)
+        return code + "        x = torch.where(valid, x, float('-inf')).max(dim=1).values\n";
+    code += "        count = " + lengths + ".to(x.device).clamp(1, x.size(1))[:, None].to(x.dtype)\n";
+    if (statistic == SequencePoolStatistic::Mean) return code + "        x = torch.where(valid, x, 0.0).sum(dim=1) / count\n";
+    return code + "        mean = torch.where(valid, x, 0.0).sum(dim=1) / count\n"
+                  "        x = torch.cat([mean, torch.sqrt(torch.where(valid, x - mean[:, None, :], 0.0).pow(2).sum(dim=1) / "
+                  "count + " + eps + ")], dim=1)  # the means, then the stds\n";
+}
+
+bool IsSequenceSectionWindow(NodeType type) { return spatial::IsSequenceWindowLayer(type); }
+
+// The Conv1D section's rows (TOFIX251 251.10b), [batch, channels, steps] as
+// torch's Conv1d reads them, each row's own steps in `conv_lengths` when the
+// run carries the lengths: the padding after them is filled before a window
+// reads it (0 for Conv1D and Avg Pool 1D, as a row alone is zero-padded;
+// -inf for Max Pool 1D, never the maximum), and after the window the row's
+// steps are floor((L + 2p - d(k - 1) - 1) / s) + 1 (a row with none keeps
+// none) and the ones after them 0, as the Engine's Conv1D and pools compute
+// them (SequenceLengthAfterWindow).
+std::string SequenceStepsMask() {
+    return "torch.arange(x.size(2), device=x.device)[None, None, :] >= conv_lengths.to(x.device)[:, None, None]";
+}
+
+std::string SequenceWindowLines(const MLNode& node, const std::string& call, bool masked) {
+    if (!masked) return "        x = " + call + "\n";
+    const spatial::Geometry g = spatial::ResolveGeometry(node.type, node.parameters, 0);
+    const std::string fill = node.type == NodeType::MaxPool1D ? "float('-inf')" : "0.0";
+    const int shift = 2 * g.padding - g.dilation * (g.kernel - 1) - 1;
+    return "        x = x.masked_fill(" + SequenceStepsMask() + ", " + fill +
+           ")  # the padding after each row's own steps\n"
+           "        x = " + call + "\n"
+           "        conv_lengths = torch.where(conv_lengths > 0, (torch.div(conv_lengths " + (shift < 0 ? "- " : "+ ") +
+           std::to_string(shift < 0 ? -shift : shift) + ", " + std::to_string(g.stride) +
+           ", rounding_mode='floor') + 1).clamp(min=0), 0)  # each row's own steps after it (none stays none)\n"
+           "        x = x.masked_fill(" + SequenceStepsMask() + ", 0.0)\n";
 }
 
 // A node the model's forward runs: not the loss, the Output, an optimizer, a
@@ -312,6 +385,21 @@ private:
     std::string GeneratePyCyxWizCode(const std::vector<int>& sorted_ids);
     std::optional<std::string> FindDenseActivationConfigurationError(const std::vector<int>& sorted_ids) const;
     std::optional<std::string> FindUnsupportedSequentialLayerError(const std::vector<int>& sorted_ids) const;
+    // TensorFlow, Keras and PyCyxWiz do not write the Conv1D section yet.
+    std::optional<std::string> FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const;
+    // The Conv1D section as the compiler resolves it (PyTorch writes it):
+    // its first Conv1D, the Flatten / global pool closing it, and how the
+    // input enters it. Read by ReadSequenceSection; the refusal when the
+    // compiler refuses the section.
+    struct SequenceSectionExport {
+        int open_node = 0;
+        int close_node = 0;
+        bool from_rows = false;
+        size_t row_channels = 1;  // the rows' channels (channel-major rows)
+    };
+    std::optional<SequenceSectionExport> sequence_section_;
+    std::string sequence_section_refusal_;
+    void ReadSequenceSection();
 
     // The model part of the graph as the forward reads it (TOFIX233 A19):
     // layers, tensor ops, merges and Split. Each input's source is a node and
@@ -364,6 +452,9 @@ private:
     std::string NodeTypeToPyCyxWizLayer(const MLNode& node);
 
     std::vector<int> TopologicalSort();
+    // The link that feeds `node_id`'s input pin `to_pin`, read through the
+    // left-out activation (a reader of it reads what feeds it).
+    const NodeLink* FeedingLink(int node_id, int to_pin) const;
     const MLNode* FindNodeById(int node_id) const {
         for (const auto& node : nodes_)
             if (node.id == node_id) return &node;
@@ -373,7 +464,7 @@ private:
     // A Cyx Transformer Decoder that repeats its block (TOFIX124): the export
     // then defines and uses RepeatedDecoderBlock.
     bool HasRepeatedDecoder() const {
-        return std::any_of(nodes_.begin(), nodes_.end(), [this](const MLNode& node) {
+        return std::any_of(nodes_.begin(), nodes_.end(), [](const MLNode& node) {
             return node.type == NodeType::CyxTransformerDecoder &&
                    std::strtol(GetParamOrDefault(node, "repeat", "1").c_str(), nullptr, 10) > 1;
         });
@@ -383,19 +474,73 @@ private:
     const std::vector<NodeLink>& links_;
     const CodeExportOptions& options_;
     std::vector<ExportedModule> modules_;
+    // The last activation the loss applies itself (TOFIX242 2.7b, G1): the
+    // graph compiler leaves it out of the trained model, so every export
+    // leaves it out too and both train one model. -1: none.
+    int left_out_node_id_ = -1;
 };
 
 }  // namespace
 
+void GraphCodeExporter::ReadSequenceSection() {
+    sequence_section_.reset();
+    sequence_section_refusal_.clear();
+    if (std::none_of(nodes_.begin(), nodes_.end(), [](const MLNode& n) { return IsSequenceSectionWindow(n.type); }))
+        return;
+    const TrainingConfiguration config =
+        GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true, GraphCompiler::Purpose::ModelImport);
+    try {
+        const auto section = ResolveSequenceConvSection(config);
+        if (!section) return;
+        SequenceSectionExport out;
+        out.open_node = config.layers[section->open_index].node_id;
+        if (section->close_index < config.layers.size()) out.close_node = config.layers[section->close_index].node_id;
+        out.from_rows = section->from_rows;
+        if (out.from_rows) {
+            const std::vector<size_t> sample = SequenceInputSample(config);
+            if (sample.size() != 2) {
+                sequence_section_refusal_ = "code export cannot tell how the input rows split into channels and "
+                                            "steps for the Conv1D; load the data and export again";
+                return;
+            }
+            out.row_channels = sample[1];
+        }
+        sequence_section_ = out;
+    } catch (const std::invalid_argument& error) {
+        sequence_section_refusal_ = error.what();
+    }
+}
+
+std::optional<std::string> GraphCodeExporter::FindSequenceSectionRefusal(const std::vector<int>& sorted_ids) const {
+    for (const int node_id : sorted_ids)
+        if (const MLNode* node = FindNodeById(node_id); node && IsSequenceSectionWindow(node->type))
+            return EffectiveNodeName(*node) + ": code export writes Conv1D and Max / Avg Pool 1D for PyTorch only "
+                                              "yet; export PyTorch or train it in Studio";
+    return std::nullopt;
+}
+
 GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     GraphCodeExport out;
     if (nodes_.empty()) return out;
-    const std::vector<int> sorted_ids = TopologicalSort();
+    std::vector<int> sorted_ids = TopologicalSort();
     if (sorted_ids.empty()) {
         spdlog::error("Failed to perform topological sort - graph may have cycles");
         return out;
     }
+    // The model the Engine trains: without the activation the loss applies
+    // itself (loss_prediction_form.h), which the compiler decides; a caller
+    // that compiled the graph already passes it.
+    if (options_.output_activation_left_out_node_id) {
+        left_out_node_id_ = *options_.output_activation_left_out_node_id;
+    } else {
+        left_out_node_id_ = GraphCompiler{}
+                                .Compile(nodes_, links_, /*allow_unloaded_data=*/true,
+                                         GraphCompiler::Purpose::ModelImport)
+                                .output_activation_left_out_node_id;
+    }
+    sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
     modules_.clear();
+    ReadSequenceSection();
     switch (framework) {
         case CodeFramework::PyTorch: out.code = GeneratePyTorchCode(sorted_ids); break;
         case CodeFramework::TensorFlow: out.code = GenerateTensorFlowCode(sorted_ids); break;
@@ -467,9 +612,13 @@ std::string RLEnvironmentCode(const cyxwiz::RLTrainingConfiguration& rl, const s
     const size_t colon = rl.environment_key.find(':');
     const std::string provider = colon == std::string::npos ? "" : rl.environment_key.substr(0, colon);
     std::string settings;
-    for (const auto& [k, v] : rl.environment_settings) settings += ", " + k + "=" + PyString(v);
-
     std::string code;
+    for (const auto& [k, v] : rl.environment_settings) {
+        if (k == cyxwiz::rl::kEngineTermsSetting)  // run by the Engine, not by the environment
+            code += "# The task's Python terms run in the Engine only: this script trains without them, so\n"
+                    "# what it rewards, or what its policy observes, is not all that the graph's does.\n";
+        else settings += ", " + k + "=" + PyString(v);
+    }
     if (!provider.empty() && provider != "cyxwiz.builtin") {
         code += plugin_dir.empty() ? "# Load the plugin that offers it: rl.load_plugin(<its folder>)\n"
                                    : "rl.load_plugin(" + PyString(plugin_dir) + ")\n";  // escaped, so not raw
@@ -738,7 +887,7 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
         if (auto refusal = cyxwiz::ExtensionCodeExportRefusal(*node)) return refusal;
         // A pool the Engine refuses to size is refused here too, with its reason.
         if (node->type == NodeType::MaxPool2D || node->type == NodeType::AvgPool2D ||
-            node->type == NodeType::AdaptiveAvgPool) {
+            node->type == NodeType::AdaptiveAvgPool || IsSequenceSectionWindow(node->type)) {
             try {
                 spatial::ResolveGeometry(node->type, node->parameters, 0);
             } catch (const std::invalid_argument& error) {
@@ -794,13 +943,11 @@ GraphCodeExporter::ModelGraph GraphCodeExporter::ReadModelGraph(const std::vecto
         sources.resize(n->inputs.size());
         bool fed = false;
         for (size_t i = 0; i < n->inputs.size(); ++i) {
-            for (const auto& link : links_) {
-                if (link.to_node != id || link.to_pin != n->inputs[i].id) continue;
-                sources[i].node = link.from_node;
-                if (const MLNode* from = FindNodeById(link.from_node))
+            if (const NodeLink* link = FeedingLink(id, n->inputs[i].id)) {
+                sources[i].node = link->from_node;
+                if (const MLNode* from = FindNodeById(link->from_node))
                     for (size_t pin = 0; pin < from->outputs.size(); ++pin)
-                        if (from->outputs[pin].id == link.from_pin) sources[i].pin = pin;
-                break;
+                        if (from->outputs[pin].id == link->from_pin) sources[i].pin = pin;
             }
             if (sources[i].node && graph.position.count(sources[i].node)) {
                 graph.readers[sources[i].node].push_back(id);
@@ -853,16 +1000,29 @@ GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGr
         for (const auto& node : nodes_)
             if (node.type == NodeType::Output) reader = &node;
     if (!reader || reader->inputs.empty()) return {};
-    for (const auto& link : links_) {
-        if (link.to_node != reader->id || link.to_pin != reader->inputs.front().id) continue;
-        ModelSource source;
-        source.node = link.from_node;
-        if (const MLNode* from = FindNodeById(link.from_node))
-            for (size_t pin = 0; pin < from->outputs.size(); ++pin)
-                if (from->outputs[pin].id == link.from_pin) source.pin = pin;
-        return graph.position.count(source.node) ? source : ModelSource{};
+    const NodeLink* link = FeedingLink(reader->id, reader->inputs.front().id);
+    if (!link) return {};
+    ModelSource source;
+    source.node = link->from_node;
+    if (const MLNode* from = FindNodeById(link->from_node))
+        for (size_t pin = 0; pin < from->outputs.size(); ++pin)
+            if (from->outputs[pin].id == link->from_pin) source.pin = pin;
+    return graph.position.count(source.node) ? source : ModelSource{};
+}
+
+const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
+    const NodeLink* found = nullptr;
+    for (const auto& link : links_)
+        if (link.to_node == node_id && link.to_pin == to_pin) {
+            found = &link;
+            break;
+        }
+    // A reader of the left-out activation reads what feeds it.
+    if (found && found->from_node == left_out_node_id_ && left_out_node_id_ >= 0) {
+        const MLNode* left_out = FindNodeById(left_out_node_id_);
+        if (left_out && !left_out->inputs.empty()) return FeedingLink(left_out->id, left_out->inputs.front().id);
     }
-    return {};
+    return found;
 }
 
 bool GraphCodeExporter::SplitsImageData(const MLNode& split) const {
@@ -908,6 +1068,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
         return BlockedCodegenConfiguration("PyTorch", *error);
     }
+    if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
 
     std::string code;
 
@@ -989,7 +1150,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "        closest = 2 ** math.floor(math.log2(self.nhead))\n";
     code += "        return power_of_two(closest) + power_of_two(2 * closest)[0::2][:self.nhead - closest]\n";
     code += "\n";
-    code += "    def forward(self, x, key=None, value=None, need_weights=False):\n";
+    code += "    def forward(self, x, key=None, value=None, need_weights=False, key_padding_mask=None):\n";
     code += "        batch, seq, width = x.shape\n";
     code += "        q = self.q_proj(x).view(batch, seq, self.nhead, self.head_dim).transpose(1, 2)\n";
     code += "        k = self.k_proj(x).view(batch, seq, self.kv_heads, self.head_dim).transpose(1, 2)\n";
@@ -1012,6 +1173,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "            if self.sliding_window > 0:\n";
     code += "                hidden = hidden | (pos[:, None] - pos[None, :] >= self.sliding_window)\n";
     code += "            scores = scores.masked_fill(hidden, float('-inf'))\n";
+    code += "        if key_padding_mask is not None:  # True: a pad key, no attention\n";
+    code += "            scores = scores.masked_fill(key_padding_mask[:, None, None, :], float('-inf'))\n";
     code += "        context = self.dropout(torch.softmax(scores, -1)) @ v\n";
     code += "        return self.out_proj(context.transpose(1, 2).reshape(batch, seq, width)), None\n";
     code += "\n";
@@ -1244,7 +1407,40 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
 
     // Forward pass
-    code += "    def forward(self, x):\n";
+    const bool lengths_argument = options_.lengths_argument && !options_.token_pad_id &&
+                                  !options_.packed_layer_nodes.empty();
+    code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
+    // Rows padded at the end whose recurrent layers read each row's length
+    const auto packed = [&](int id) {
+        return (options_.token_pad_id || lengths_argument) &&
+               std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
+                   options_.packed_layer_nodes.end();
+    };
+    if (lengths_argument) {
+        code += "        # Each row's own steps: the rows are padded at the end to the batch's longest, and the batch "
+                "carries each row's length (the Engine reads the same lengths); None: every step is real\n";
+        code += "        steps = x.size(1)\n";
+        code += "        lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else "
+                "lengths.cpu()\n";
+    }
+    if (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty())) {
+        if (!lengths_argument) {
+            const std::string pad = std::to_string(*options_.token_pad_id);
+            code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
+                    " (the Engine reads the same lengths)\n";
+            code += "        lengths = ((x if x.dim() == 2 else x[..., 0]) != " + pad +
+                    ").sum(dim=1).clamp(min=1).cpu()\n";
+            code += "        steps = x.size(1)\n";
+        }
+        bool attention = false;
+        for (const int id : options_.packed_layer_nodes)
+            if (const MLNode* n = FindNodeById(id))
+                attention = attention || n->type == NodeType::MultiHeadAttention ||
+                            n->type == NodeType::TransformerEncoder;
+        if (attention)
+            code += "        key_padding = torch.arange(steps, device=x.device)[None, :] >= "
+                    "lengths.to(x.device)[:, None]  # True: a pad key, no attention\n";
+    }
     layer_idx = 0;
     std::string unwritten_layer;  // the first model layer the forward has no code for
     for (int node_id : sorted_ids) {
@@ -1336,6 +1532,46 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             continue;
         }
 
+        // The Conv1D section (TOFIX251 251.10b): its rows enter as
+        // [batch, channels, steps], the windows read each row's own steps
+        // when the run carries the lengths, and the close pools them.
+        if (sequence_section_ && node->id == sequence_section_->open_node) {
+            if (sequence_section_->from_rows)
+                code += "        x = x.reshape(x.size(0), " + std::to_string(sequence_section_->row_channels) +
+                        ", -1)  # the rows are channel-major: [batch, channels, steps]\n";
+            else
+                code += "        x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them\n";
+            if (packed(node->id)) code += "        conv_lengths = lengths  # each row's own steps\n";
+        }
+        if (IsSequenceSectionWindow(node->type)) {
+            code += SequenceWindowLines(*node, "self.layer" + std::to_string(layer_idx++) + "(x)", packed(node->id));
+            continue;
+        }
+        if (sequence_section_ && node->id == sequence_section_->close_node && spatial::IsGlobalPoolLayer(node->type)) {
+            const bool masked = packed(node->id);
+            code += "        x = x.transpose(1, 2)  # [batch, steps, channels]: pooled over the steps\n";
+            code += SequencePoolLines(*node, masked, "conv_lengths");
+            if (masked && GlobalPoolStatisticOr(node->type, node->parameters) == SequencePoolStatistic::Max)
+                code += "        x = torch.where(conv_lengths.to(x.device)[:, None] > 0, x, 0.0)  # a row with no "
+                        "steps left pools to 0, as the Engine\n";
+            continue;
+        }
+        // A Batch Norm inside the Conv1D section reading the lengths (TOFIX251
+        // 251.10d): BatchNorm1d over the batch's real steps only, gathered as
+        // [real steps, channels] (its statistics and running estimates are
+        // torch's over them), and 0 after each row's own steps, as the
+        // Engine's SequenceBatchNormModule. Without the lengths it is
+        // BatchNorm1d on [batch, channels, steps], written below.
+        if (node->type == NodeType::BatchNorm && sequence_section_ && packed(node->id)) {
+            const std::string layer = "self.layer" + std::to_string(layer_idx++);
+            code += "        valid = torch.arange(x.size(2), device=x.device)[None, :] < conv_lengths.to(x.device)[:, "
+                    "None]  # each row's own steps\n";
+            code += "        by_step = x.transpose(1, 2)  # [batch, steps, channels]\n";
+            code += "        x = by_step.new_zeros(by_step.shape).index_put((valid,), " + layer +
+                    "(by_step[valid])).transpose(1, 2)  # normalised over the real steps only, 0 after them\n";
+            continue;
+        }
+
         switch (node->type) {
 
             case NodeType::Dense:
@@ -1380,7 +1616,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== Transformer Layers =====
             case NodeType::TransformerEncoder:
-                code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                code += "        x = self.layer" + std::to_string(layer_idx++) +
+                        (packed(node->id) ? "(x, src_key_padding_mask=key_padding)\n" : "(x)\n");
                 break;
 
             case NodeType::CyxTransformerDecoder:
@@ -1394,15 +1631,15 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== RNN Layers =====
             case NodeType::LSTM:
-                code += "        x, (h_n, c_n) = self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += RecurrentLastStepLine(*node);
-                break;
-
             case NodeType::GRU:
-            case NodeType::RNN:
-                code += "        x, h_n = self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += RecurrentLastStepLine(*node);
+            case NodeType::RNN: {
+                const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
+                                                                                   : "        x, h_n = ") +
+                                         "self.layer" + std::to_string(layer_idx++) + "(x)\n";
+                code += packed(node->id) ? PackedRecurrentLines(call) : call;
+                code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
+            }
 
             // ===== Normalization Layers =====
             case NodeType::BatchNorm:
@@ -1420,7 +1657,10 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
             // ===== Attention =====
             case NodeType::MultiHeadAttention:
-                code += "        x, _ = self.layer" + std::to_string(layer_idx++) + "(x, x, x)  # self-attention\n";
+                code += "        x, _ = self.layer" + std::to_string(layer_idx++) +
+                        (packed(node->id) ? "(x, x, x, key_padding_mask=key_padding)  # self-attention, pad keys "
+                                            "hidden\n"
+                                          : "(x, x, x)  # self-attention\n");
                 break;
 
             // ===== Signal / Control Nodes =====
@@ -1498,8 +1738,12 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (!NodeTypeToPythonLayer(*node).empty()) {
                     code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
                 } else if (LayoutRead(*node) == InputLayout::Sequence) {  // [batch, length, features]: over time
-                    code += std::string("        x = x.") +
-                            (node->type == NodeType::GlobalAvgPool ? "mean(dim=1)" : "amax(dim=1)") + "\n";
+                    code += SequencePoolLines(*node, packed(node->id));
+                } else if (GivesMeanAndStd(node->type, node->parameters) && ReadsFeatureMap(*node)) {
+                    if (unwritten_layer.empty())
+                        unwritten_layer = EffectiveNodeName(*node) +
+                                          ": mean + std statistics pool a sequence over time, not a feature map; "
+                                          "choose mean";
                 } else if (unwritten_layer.empty()) {
                     // Pooled over the wrong axes, the script would train another network.
                     unwritten_layer = EffectiveNodeName(*node) +
@@ -1786,6 +2030,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
+    if (const auto error = FindSequenceSectionRefusal(sorted_ids)) {
+        return BlockedCodegenConfiguration("TensorFlow", *error);
+    }
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
@@ -1914,7 +2161,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    # Compile model\n";
     code += "    model.compile(\n";
     code += "        optimizer='adam',\n";
-    code += "        loss='sparse_categorical_crossentropy',\n";
+    // The model ends in raw scores, as the Engine trains it: a last Softmax
+    // before the cross-entropy is left out, the loss applies it (TOFIX242 2.7b).
+    code += "        loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
     code += "        metrics=['accuracy']\n";
     code += "    )\n\n";
 
@@ -1931,6 +2180,9 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         return "# RL graphs generate Stable-Baselines3 (PyTorch) code.\n\n" + GenerateRLCode(sorted_ids);
     }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
+        return BlockedCodegenConfiguration("Keras", *error);
+    }
+    if (const auto error = FindSequenceSectionRefusal(sorted_ids)) {
         return BlockedCodegenConfiguration("Keras", *error);
     }
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
@@ -1979,6 +2231,10 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
         const MLNode* node = FindNodeById(node_id);
         if (!node) continue;
 
+        // Output nodes are markers, as in the other exports: no layer (the
+        // model's last layer gives the scores the loss reads).
+        if (node->type == NodeType::Output || node->type == NodeType::SequenceTagOutput) continue;
+
         if (node->type == NodeType::PluginCustom) {
             simulation_comments += cyxwiz::SimulationNodeCodeComment(*node, "keras", "");
             continue;
@@ -2005,7 +2261,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "# Compile model\n";
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
-    code += "    loss='sparse_categorical_crossentropy',\n";
+    code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
     code += "    metrics=['accuracy']\n";
     code += ")\n\n";
 
@@ -2027,6 +2283,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
         return GenerateRLCode(sorted_ids);
     }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
+        return BlockedCodegenConfiguration("PyCyxWiz", *error);
+    }
+    if (const auto error = FindSequenceSectionRefusal(sorted_ids)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }
     if (const auto error = FindDenseActivationConfigurationError(sorted_ids)) {
@@ -2418,6 +2677,33 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
                 break;
             }
 
+            // cx.LSTM / GRU / RNN return every step [batch, steps, hidden *
+            // directions]; the Engine hands the next layer the final step
+            // unless the layer returns sequences: one direction's last step,
+            // or the forward direction at the last step joined with the
+            // reverse direction at the first (PyTorch's h_n join).
+            case NodeType::LSTM:
+            case NodeType::GRU:
+            case NodeType::RNN: {
+                code += "        " + out + " = self.layer" + std::to_string(layer_idx++) + ".forward(" +
+                        input_expr(*node, 0) + ")\n";
+                if (PythonBoolLiteral(GetParamOrDefault(*node, "return_sequences", "false")) != "True") {
+                    const std::string steps = out + ".shape()[1]";
+                    if (PythonBoolLiteral(GetParamOrDefault(*node, "bidirectional", "false")) == "True") {
+                        const std::string hidden = GetParamOrDefault(*node, "hidden_size", "256");
+                        code += "        " + out + " = cx.Tensor.cat([" + out + ".slice(2, 0, " + hidden + ").slice(1, " +
+                                steps + " - 1, " + steps + ").squeeze(1), " + out + ".slice(2, " + hidden + ", 2 * " +
+                                hidden + ").slice(1, 0, 1).squeeze(1)], 1)  # return_sequences=false: forward "
+                                "after the last step, reverse after the first\n";
+                    } else {
+                        code += "        " + out + " = " + out + ".slice(1, " + steps + " - 1, " + steps +
+                                ").squeeze(1)  # return_sequences=false: the last time step\n";
+                    }
+                }
+                record_output(out);
+                break;
+            }
+
             case NodeType::Output:
             case NodeType::SequenceTagOutput:
                 last_expr = input_expr(*node, 0);
@@ -2494,6 +2780,10 @@ GraphCodeExporter::InputLayout GraphCodeExporter::LayoutRead(const MLNode& node)
                 return PythonBoolLiteral(GetParamOrDefault(*source, "return_sequences", "false")) == "True"
                            ? InputLayout::Sequence
                            : InputLayout::Unknown;
+            case NodeType::Spectrogram:
+            case NodeType::MelSpectrogram:
+            case NodeType::MFCC:
+                return InputLayout::Sequence;  // [batch, frames, bins]
             case NodeType::Reshape:
             case NodeType::View:
             case NodeType::DataInput: {
@@ -2576,8 +2866,18 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
                 if (!shape.empty() && shape != "AUTO") return TrimCopy(shape.substr(shape.find_last_of(',') + 1));
                 break;
             }
+            case NodeType::Spectrogram:
+            case NodeType::MelSpectrogram:
+            case NodeType::MFCC: {
+                // [batch, frames, bins]: the width the Engine computes.
+                AudioPreprocessingConfig feature;
+                if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
+                return std::to_string(AudioFeatureBins(feature));
+            }
             case NodeType::BatchNorm:
             case NodeType::Add:
+            case NodeType::Normalize:          // scales each value: the width it is given
+            case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
                 break;
             default:
                 if (!spatial::IsShapePreservingLayer(source->type)) return {};
@@ -2649,6 +2949,29 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
             break;
         }
 
+        // The Conv1D section's windows, sized as the Engine sizes them
+        // (spatial::ResolveGeometry: "same" padding is dilation (k - 1) / 2);
+        // the input channels are read on the first forward pass.
+        case NodeType::Conv1D:
+        case NodeType::MaxPool1D:
+        case NodeType::AvgPool1D: {
+            spatial::Geometry g;
+            try {
+                g = spatial::ResolveGeometry(node.type, node.parameters, 0);
+            } catch (const std::invalid_argument&) {
+                break;  // refused before this, with the reason
+            }
+            const std::string window = "kernel_size=" + std::to_string(g.kernel) + ", stride=" +
+                                       std::to_string(g.stride) + ", padding=" + std::to_string(g.padding);
+            if (node.type == NodeType::Conv1D)
+                code = "nn.LazyConv1d(out_channels=" + std::to_string(g.channels_out) + ", " + window + ", dilation=" +
+                       std::to_string(g.dilation) + ", groups=" + std::to_string(g.groups) +
+                       ", bias=" + std::string(g.use_bias ? "True" : "False") + ")";
+            else
+                code = std::string(node.type == NodeType::MaxPool1D ? "nn.MaxPool1d(" : "nn.AvgPool1d(") + window + ")";
+            break;
+        }
+
         // A pool sized as the Engine sizes it (the stride is the window when
         // not set, "same" / "valid" padding resolved); an invalid one is
         // refused before this (FindUnsupportedSequentialLayerError).
@@ -2679,7 +3002,7 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
         // mean / max over time instead, with no module.
         case NodeType::GlobalAvgPool:
         case NodeType::GlobalMaxPool:
-            if (ReadsFeatureMap(node))
+            if (ReadsFeatureMap(node) && !GivesMeanAndStd(node.type, node.parameters))
                 code = std::string("nn.Sequential(") +
                        (node.type == NodeType::GlobalAvgPool ? "nn.AdaptiveAvgPool2d(1)" : "nn.AdaptiveMaxPool2d(1)") +
                        ", nn.Flatten())";
@@ -2872,7 +3195,8 @@ std::string GraphCodeExporter::NodeTypeToPythonLayer(const MLNode& node) {
                    ", hidden_size=" + GetParamOrDefault(node, "hidden_size", "256") +
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", nonlinearity='" + RecurrentNonlinearity(node) + "', batch_first=True, bidirectional=" +
-                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ")";
+                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) +
+                   ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         case NodeType::PReLU:
@@ -3028,20 +3352,6 @@ std::string GraphCodeExporter::NodeTypeToKerasLayer(const MLNode& node) {
                    GetParamOrAliases(node, {"eps", "epsilon"}, "1e-5") +
                    ", momentum=(1.0 - " +
                    GetParamOrDefault(node, "momentum", "0.1") + "))";
-            break;
-
-        case NodeType::Output: {
-            std::string units = "10";
-            auto it = node.parameters.find("units");
-            if (it != node.parameters.end()) {
-                units = it->second;
-            }
-            code = "layers.Dense(" + units + ", activation='softmax')";
-            break;
-        }
-
-        case NodeType::SequenceTagOutput:
-            code = "# SequenceTagOutput marker";
             break;
 
         case NodeType::MultiHeadAttention: {
@@ -3309,7 +3619,8 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                    ", hidden_size=" + GetParamOrDefault(node, "hidden_size", "256") +
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", batch_first=True, bidirectional=" +
-                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ")";
+                   PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) +
+                   ", dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         case NodeType::RNN:
@@ -3318,7 +3629,7 @@ std::string GraphCodeExporter::NodeTypeToPyCyxWizLayer(const MLNode& node) {
                    ", num_layers=" + GetParamOrDefault(node, "num_layers", "1") +
                    ", batch_first=True, bidirectional=" +
                    PythonBoolLiteral(GetParamOrDefault(node, "bidirectional", "false")) + ", nonlinearity='" +
-                   RecurrentNonlinearity(node) + "')";
+                   RecurrentNonlinearity(node) + "', dropout=" + GetParamOrDefault(node, "dropout", "0.0") + ")";
             break;
 
         // Tensor shape/merge ops are emitted directly in forward(). They

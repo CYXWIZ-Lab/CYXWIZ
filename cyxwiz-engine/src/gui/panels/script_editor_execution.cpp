@@ -21,9 +21,8 @@ void ScriptEditorPanel::StartEditorRun(const std::string& code, const std::strin
     script_running_ = scripting_engine_->ExecuteScriptAsync(code, std::move(callbacks));
     if (!script_running_ && script_output_sink_) {
         // A notebook cell or another run holds the interpreter.
-        script_output_sink_->AppendScriptOutput(
-            running_script_name_, "Another script is running. Wait for it to finish or stop it first.", true);
-        script_output_sink_->EndScriptOutput(running_script_name_, false, false, 0.0);
+        script_output_sink_->ReportScriptRejected(
+            running_script_name_, "Another script is running. Wait for it to finish or stop it first.");
     }
 }
 
@@ -215,7 +214,7 @@ void ScriptEditorPanel::RunSelection() {
     if (selected_text.empty()) {
         spdlog::warn("No text selected");
         if (script_output_sink_) {
-            script_output_sink_->AppendScriptOutput(tab->filename, "No text selected", true);
+            script_output_sink_->ReportScriptRejected(tab->filename, "No text selected");
         } else {
             last_execution_output_ = "No text selected";
             show_output_notification_ = true;
@@ -247,7 +246,7 @@ void ScriptEditorPanel::RunCurrentSection() {
     if (section.code.empty()) {
         spdlog::warn("No section found at cursor");
         if (script_output_sink_) {
-            script_output_sink_->AppendScriptOutput(tab->filename, "No section found at cursor", true);
+            script_output_sink_->ReportScriptRejected(tab->filename, "No section found at cursor");
         } else {
             last_execution_output_ = "No section found at cursor";
             show_output_notification_ = true;

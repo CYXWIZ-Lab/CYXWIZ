@@ -8,11 +8,18 @@ writes every update's return, losses and explained variance:
 
     python generate_ppo_sb3_curves.py <folder of pycyxwiz and _cyxwiz_envs> <MuJoCo plugin folder>
         [--seeds 1 2 3] [--tasks HalfCheetah-v5] [--output <file>]
-    python generate_ppo_sb3_curves.py --merge <part.json> [<part.json> ...] [--output <file>]
+    python generate_ppo_sb3_curves.py --merge <part.json> [<part.json> ...] [--supersede] [--output <file>]
 
 The output keeps the tasks and seeds it already holds that this run did not
 train, so one task or one seed can be run on its own (seeds as parallel
 processes, each with its own --output, then --merge into the reference).
+Runs of other library versions (a new MuJoCo, SB3 or torch) are never merged
+into a file: record every task and seed it holds again, then --merge the parts
+with --supersede; the file's earlier runs stay in its "history"
+(sb3_curve_files.py).
+
+InvertedPendulum keeps ten seeds: the stability gate's reach rule compares the
+Engine's ten seeds with SB3's (judge_rl_stability_gate.py).
 
 Both initialise the layers orthogonally as SB3's MlpPolicy does (gain sqrt(2),
 0.01 for the policy output, 1 for the value); RL Zoo's HalfCheetah turns that
@@ -29,7 +36,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sb3_curve_files import Merge, Read, Short, WriteReport  # noqa: E402
+from sb3_curve_files import Merge, MergeCommand, Read, Short, WriteReport  # noqa: E402
 
 # The Engine reads it to draw the reference on the RL Training Dashboard
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[3] / "resources" / "rl_reference" / "ppo_sb3_curves.json"
@@ -116,13 +123,12 @@ def main():
     parser.add_argument("--tasks", nargs="+", default=[t["id"] for t in TASKS])
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--merge", type=Path, nargs="+", help="part files to merge into --output")
+    parser.add_argument("--supersede", action="store_true",
+                        help="with --merge: the parts re-record every task and seed on other library versions; "
+                             "they replace --output, whose runs move into its history")
     args = parser.parse_args()
     if args.merge:
-        report = Read(args.output)
-        for part in args.merge:
-            report = Merge(report, Read(part), [t["id"] for t in TASKS])
-        WriteReport(args.output, report)
-        print(f"merged {len(args.merge)} part(s) into {args.output}")
+        MergeCommand(args.output, args.merge, [t["id"] for t in TASKS], args.supersede)
         return
     if not args.folder or not args.plugin:
         parser.error("the folder of pycyxwiz and the MuJoCo plugin folder are needed to train")

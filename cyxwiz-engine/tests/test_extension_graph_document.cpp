@@ -158,6 +158,7 @@ void TestPinTypeText() {
     gui::PinType ignored = gui::PinType::Tensor;
     Check(!cyxwiz::PinTypeFromText("Image", ignored), "an unknown pin type is refused");
     Check(!cyxwiz::PinTypeFromText("", ignored), "an empty pin type is refused");
+    Check(!cyxwiz::PinTypeFromText("Task", ignored), "task terms are not a pin type an extension node declares");
 }
 
 void TestWriteBlock() {
@@ -255,6 +256,12 @@ void TestRefusals() {
     LoadError(GraphWithGate(no_pins), "a block without its pin list");
 
     UnregisterGate();
+
+    // A node type written as a name (a pattern template's node) is a refusal
+    // with a reason, not an exception out of the loader
+    const json named_type = {{"nodes", json::array({{{"id", 1}, {"type", "Dense"}, {"name", "Dense"}}})},
+                             {"links", json::array()}};
+    LoadError(named_type, "a node whose type is a name");
 }
 
 void TestChangedExtensionIsNoted() {

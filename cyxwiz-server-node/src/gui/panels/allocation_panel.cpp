@@ -218,8 +218,6 @@ void AllocationPanel::RefreshDeviceList() {
 void AllocationPanel::Render() {
     Update();
 
-    ImVec2 content_size = ImGui::GetContentRegionAvail();
-
     if (ImGui::BeginChild("AllocationContent", ImVec2(0, 0), false)) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8, 12));
 

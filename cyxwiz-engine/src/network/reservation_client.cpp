@@ -2,8 +2,13 @@
 #include "../auth/auth_client.h"
 #include "common/server_address.h"
 #include <spdlog/spdlog.h>
+#include <utility>
 
 namespace network {
+namespace {
+thread_local ReservationClient* reserve_worker = nullptr;
+thread_local ReservationClient* heartbeat_worker = nullptr;
+}  // namespace
 
 ReservationClient::ReservationClient()
     : connected_(false)
@@ -15,22 +20,12 @@ ReservationClient::ReservationClient()
 }
 
 ReservationClient::~ReservationClient() {
-    shutdown_requested_.store(true);
-    StopHeartbeat();
-    connected_ = false;
-    if (connect_thread_.joinable()) {
-        connect_thread_.join();
-    }
-    if (async_reserve_thread_.joinable()) {
-        async_reserve_thread_.join();
-    }
     Disconnect();
 }
 
 bool ReservationClient::Connect(const std::string& server_address) {
-    if (connected_) {
-        Disconnect();
-    }
+    if (reserve_worker == this || heartbeat_worker == this) return false;
+    Disconnect();
 
     try {
         channel_ = cyxwiz::protocol::CreateServerChannel(server_address);
@@ -55,26 +50,34 @@ bool ReservationClient::Connect(const std::string& server_address) {
 }
 
 void ReservationClient::ConnectAsync(const std::string& server_address) {
-    if (connected_) {
-        Disconnect();
-    }
+    if (reserve_worker == this || heartbeat_worker == this) return;
+    BeginConnect(server_address, cyxwiz::protocol::CreateServerChannel(server_address));
+}
 
-    // Create channel and stub immediately (non-blocking)
-    channel_ = cyxwiz::protocol::CreateServerChannel(server_address);
+void ReservationClient::BeginConnect(const std::string& server_address,
+                                     std::shared_ptr<grpc::Channel> channel) {
+    Disconnect();
+    channel_ = std::move(channel);
     stub_ = cyxwiz::protocol::JobReservationService::NewStub(channel_);
     server_address_ = server_address;
-
-    // Wait for connection in background thread
-    // Capture channel as shared_ptr copy so it stays alive even if this object is modified
-    auto channel = channel_;
-    connect_thread_ = std::thread([this, channel, server_address]() {
+    cancel_connect_ = false;
+    connect_thread_ = std::thread([this]() {
+        using namespace std::chrono;
         try {
-            auto deadline = std::chrono::system_clock::now() + std::chrono::seconds(5);
-            if (channel->WaitForConnected(deadline)) {
-                connected_ = true;
-                spdlog::info("ReservationClient connected to {}", server_address);
-            } else {
-                spdlog::warn("ReservationClient: Connection to {} timed out - reservation feature disabled", server_address);
+            // gRPC channel waits have no ClientContext to cancel. Bound each
+            // wait so closing or retrying does not block for the full timeout.
+            const auto deadline = steady_clock::now() + seconds(5);
+            while (!cancel_connect_ && steady_clock::now() < deadline) {
+                if (!channel_->WaitForConnected(system_clock::now() + milliseconds(50))) continue;
+                if (!cancel_connect_) {
+                    connected_ = true;
+                    spdlog::info("ReservationClient connected to {}", server_address_);
+                }
+                return;
+            }
+            if (!cancel_connect_) {
+                spdlog::warn("ReservationClient: Connection to {} timed out - reservation feature disabled",
+                             server_address_);
             }
         } catch (const std::exception& e) {
             spdlog::warn("ReservationClient: Async connect failed: {}", e.what());
@@ -82,15 +85,30 @@ void ReservationClient::ConnectAsync(const std::string& server_address) {
     });
 }
 
+void ReservationClient::StopConnecting() {
+    cancel_connect_ = true;
+    if (connect_thread_.joinable()) connect_thread_.join();
+}
+
 void ReservationClient::Disconnect() {
+    shutdown_requested_ = true;
+    if (reserve_worker == this || heartbeat_worker == this) {
+        heartbeat_active_ = false;
+        return;  // The owner reaps workers after callbacks return.
+    }
+    StopConnecting();
+
+    // A successful reservation callback may start the heartbeat. Finish the
+    // callback before stopping that worker and releasing their shared stub.
+    if (reserve_context_) reserve_context_->TryCancel();
+    if (async_reserve_thread_.joinable()) async_reserve_thread_.join();
+    reserve_context_.reset();
     StopHeartbeat();
     connected_ = false;
-    if (connect_thread_.joinable()) {
-        connect_thread_.join();
-    }
     stub_.reset();
     channel_.reset();
     current_reservation_ = ReservationInfo{};
+    shutdown_requested_ = false;
 }
 
 void ReservationClient::AddAuthMetadata(grpc::ClientContext& context) {
@@ -110,7 +128,13 @@ std::optional<ReservationInfo> ReservationClient::ReserveNode(
     const std::string& node_id,
     int32_t duration_minutes,
     const cyxwiz::protocol::JobConfig& job_config) {
+    grpc::ClientContext context;
+    return ReserveWithContext(context, node_id, duration_minutes, job_config);
+}
 
+std::optional<ReservationInfo> ReservationClient::ReserveWithContext(
+    grpc::ClientContext& context, const std::string& node_id, int32_t duration_minutes,
+    const cyxwiz::protocol::JobConfig& job_config) {
     if (!connected_ || !stub_) {
         last_error_ = "Not connected";
         return std::nullopt;
@@ -118,7 +142,6 @@ std::optional<ReservationInfo> ReservationClient::ReserveNode(
 
     spdlog::info("Reserving node {} for {} minutes...", node_id, duration_minutes);
 
-    grpc::ClientContext context;
     AddAuthMetadata(context);
     context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(30));
 
@@ -169,22 +192,15 @@ void ReservationClient::ReserveNodeAsync(
     const cyxwiz::protocol::JobConfig& job_config,
     ReservationCallback callback) {
 
-    if (shutdown_requested_.load()) return;
+    if (shutdown_requested_ || reserve_worker == this || heartbeat_worker == this) return;
+    if (async_reserve_thread_.joinable()) async_reserve_thread_.join();
 
-    // Wait for any previous async operation
-    if (async_reserve_thread_.joinable()) {
-        async_reserve_thread_.join();
-    }
-
+    reserve_context_ = std::make_unique<grpc::ClientContext>();
     async_reserve_thread_ = std::thread([this, node_id, duration_minutes, job_config, callback]() {
-        if (shutdown_requested_.load()) {
-            callback(false, ReservationInfo{}, "Shutdown requested");
-            return;
-        }
-
-        auto result = ReserveNode(node_id, duration_minutes, job_config);
-
-        if (shutdown_requested_.load()) return;
+        reserve_worker = this;
+        if (shutdown_requested_) return;
+        auto result = ReserveWithContext(*reserve_context_, node_id, duration_minutes, job_config);
+        if (shutdown_requested_) return;
 
         if (result.has_value()) {
             callback(true, result.value(), "");
@@ -425,9 +441,8 @@ void ReservationClient::StartHeartbeat(
     const std::string& job_id,
     int interval_seconds) {
 
-    if (heartbeat_active_) {
-        StopHeartbeat();
-    }
+    if (shutdown_requested_ || heartbeat_worker == this) return;
+    StopHeartbeat();
 
     heartbeat_reservation_id_ = reservation_id;
     heartbeat_job_id_ = job_id;
@@ -444,9 +459,12 @@ void ReservationClient::StartHeartbeat(
 
 void ReservationClient::StopHeartbeat() {
     heartbeat_active_ = false;
-    if (heartbeat_thread_.joinable()) {
-        heartbeat_thread_.join();
+    if (heartbeat_worker == this) return;
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_mutex_);
+        if (heartbeat_context_) heartbeat_context_->TryCancel();
     }
+    if (heartbeat_thread_.joinable()) heartbeat_thread_.join();
 }
 
 void ReservationClient::UpdateHeartbeatState(
@@ -455,19 +473,17 @@ void ReservationClient::UpdateHeartbeatState(
     double progress,
     const std::map<std::string, double>& metrics) {
 
+    std::lock_guard<std::mutex> lock(heartbeat_mutex_);
     heartbeat_job_id_ = job_id;
     heartbeat_training_active_ = training_active;
     heartbeat_progress_ = progress;
-
-    {
-        std::lock_guard<std::mutex> lock(heartbeat_metrics_mutex_);
-        heartbeat_metrics_ = metrics;
-    }
+    heartbeat_metrics_ = metrics;
 }
 
 void ReservationClient::HeartbeatThreadFunc() {
+    heartbeat_worker = this;
     while (heartbeat_active_) {
-        if (!SendHeartbeat()) {
+        if (!SendHeartbeat() && heartbeat_active_) {
             spdlog::warn("Heartbeat failed, will retry...");
         }
 
@@ -485,26 +501,31 @@ bool ReservationClient::SendHeartbeat() {
         return false;
     }
 
-    grpc::ClientContext context;
-    AddAuthMetadata(context);
-    context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
+    auto context = std::make_unique<grpc::ClientContext>();
+    AddAuthMetadata(*context);
+    context->set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(10));
 
     cyxwiz::protocol::EngineHeartbeatRequest request;
     request.set_reservation_id(heartbeat_reservation_id_);
-    request.set_job_id(heartbeat_job_id_);
-    request.set_training_active(heartbeat_training_active_);
-    request.set_job_progress(heartbeat_progress_);
-
     {
-        std::lock_guard<std::mutex> lock(heartbeat_metrics_mutex_);
+        std::lock_guard<std::mutex> lock(heartbeat_mutex_);
+        if (!heartbeat_active_) return false;
+        heartbeat_context_ = std::move(context);
+        request.set_job_id(heartbeat_job_id_);
+        request.set_training_active(heartbeat_training_active_);
+        request.set_job_progress(heartbeat_progress_);
         for (const auto& [key, value] : heartbeat_metrics_) {
             (*request.mutable_current_metrics())[key] = value;
         }
     }
 
     cyxwiz::protocol::EngineHeartbeatResponse response;
-    grpc::Status status = stub_->EngineHeartbeat(&context, request, &response);
-
+    grpc::Status status = stub_->EngineHeartbeat(heartbeat_context_.get(), request, &response);
+    {
+        std::lock_guard<std::mutex> lock(heartbeat_mutex_);
+        heartbeat_context_.reset();
+    }
+    if (!heartbeat_active_) return false;
     if (!status.ok()) {
         spdlog::warn("Heartbeat RPC failed: {}", status.error_message());
         return false;

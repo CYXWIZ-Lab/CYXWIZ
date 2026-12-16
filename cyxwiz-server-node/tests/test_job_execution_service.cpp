@@ -18,13 +18,14 @@
 #include "core/graph_compiler_dataset_hooks.h"
 #include "../../cyxwiz-engine/tests/causal_lm_token_window_fixture.h"
 #include "../../cyxwiz-engine/tests/route_qualification_test_fixture.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #include "../src/node_client.h"
 #include "core/jwt_expiry.h"
 #include <httplib.h>
 #include "core/job_admission.h"
 #include "../src/node_data_dir.h"
 #include "../src/node_doctor.h"
-#include "core/training_resume_checkpoint.h"
+#include "core/training_checkpoint.h"
 #include "../src/node_job_timing.h"
 #include "core/compute_runtime_paths.h"
 #include "core/training_benchmark.h"
@@ -366,6 +367,10 @@ TEST_CASE("JobExecutionService - SendJob", "[p2p][job]") {
     }
 
     SECTION("Refused before start when the job does not fit the device") {
+        // The device's memory is known only on a GPU: the CPU test device hides them.
+        if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::CUDA) &&
+            !cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::OPENCL))
+            SKIP("needs a GPU test device (CYXWIZ_TEST_ARRAYFIRE_BACKEND=cuda or opencl)");
         SendJobRequest request;
         request.set_job_id("test_job_007");
         auto* config = request.mutable_config();
@@ -592,6 +597,11 @@ TEST_CASE("The node stops a job when its reservation ends", "[p2p][reservation]"
     // the Engine is told why, and the stream closes.
     JobExecutionServiceTest test;
     const std::string job_id = "test_job_expiry";
+    // A fresh job: the stop keeps the job's checkpoints by design, and a job
+    // sent again with the same id resumes them, so a checkpoint an earlier
+    // run of this test left could finish the job within the reservation.
+    std::error_code cleared;
+    std::filesystem::remove_all(cyxwiz::servernode::NodeJobCheckpointDir(job_id), cleared);
 
     ConnectRequest conn_req;
     conn_req.set_job_id(job_id);
@@ -962,7 +972,7 @@ TEST_CASE("A job re-sent after an interruption resumes from its checkpoints", "[
     run_job(interrupted, true);
     CHECK_FALSE(interrupted.success);
     CHECK(interrupted.checkpoints_reported >= 1);
-    CHECK(cyxwiz::FindLatestTrainingResumeCheckpoint(checkpoints).has_value());
+    CHECK(cyxwiz::FindRunCheckpoint(checkpoints, cyxwiz::RunCheckpoint::LatestResume).has_value());
 
     Run resent;
     run_job(resent, false);

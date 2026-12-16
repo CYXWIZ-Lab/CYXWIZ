@@ -12,6 +12,7 @@ related:
   - data-input-dialog.md
   - node-dialogs.md
   - ../user-guide/graph-editor/compile-and-run.md
+  - ../user-guide/training/audio.md
 redirect_from: []
 ---
 
@@ -150,8 +151,11 @@ Data Input only loads images and audio:
   at. Compile refuses an image graph without one (*CW-C-0204*) and offers
   **Add a Resize**.
 - Audio features come from a **Mel Spectrogram**, **Spectrogram** or
-  **MFCC** node after the Data Loader. Compile refuses an audio graph
-  without one (*CW-C-0205*) and offers the three.
+  **MFCC** node after the Data Loader. Without one the model reads the raw
+  waveform, `[samples, 1]` per clip, which a strided **Conv1D** opens; a
+  **Dense** or **Batch Norm** first is refused (*CW-C-0205*), with the three
+  offered. The file types, the labels CSV and the file names are in
+  [Train on audio](../user-guide/training/audio.md).
 
 The added node goes after the Data Loader's data output (the labels keep
 their link) and opens its settings.
@@ -159,7 +163,10 @@ their link) and opens its settings.
 Data Input's Image options set only the layout, the folder and (flat
 layout) the labels CSV; its Audio options the layout, folder, labels CSV,
 sample rate and length ("seconds, padded or cut"). Audio is always mixed to
-mono. Under **Preprocessing (done by nodes)** the dialog names the Resize
+mono. A clip recorded at another rate is resampled to the sample rate
+band-limited, as torchaudio's `resample` does: sound above the new rate's
+Nyquist frequency (half the rate) is removed, not folded back into the lower
+frequencies. Under **Preprocessing (done by nodes)** the dialog names the Resize
 (*Resized by Resize 64x64, 64 x 64*) and Normalize nodes, or the audio
 feature node, with **Show on canvas** (and **Open it** for nodes with a
 dialog). When one is missing it offers **Add a Resize**, **Add Normalize**

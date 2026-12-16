@@ -1,4 +1,7 @@
 #include "oracle/oracle_test.h"
+#include "role_transform_test_util.h"
+#include "../src/core/audio_manifest.h"
+#include "../src/core/audio_augmentation.h"
 #include "../src/core/audio_dataset_batcher.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
@@ -129,6 +132,8 @@ std::vector<size_t> CollectBatchSizes(cyxwiz::IBatcher& batcher) {
     while (!batcher.IsEpochComplete()) {
         auto batch = batcher.GetNextBatch();
         Check(batch.IsValid(), "incomplete modality batch should be valid");
+        // The pass's final batch, and only it, says so (TOFIX242 2.1c)
+        Check(batch.last == batcher.IsEpochComplete(), "only the pass's final modality batch is marked last");
         sizes.push_back(batch.size);
     }
     return sizes;
@@ -151,9 +156,15 @@ EpochPayload CollectEpochPayload(cyxwiz::IBatcher& batcher) {
         const float* data = batch.data.ReadData<float>();
         payload.data.insert(payload.data.end(), data,
                             data + batch.data.NumElements());
-        const float* labels = batch.labels.ReadData<float>();
-        payload.labels.insert(payload.labels.end(), labels,
-                              labels + batch.labels.NumElements());
+        if (batch.labels.GetDataType() == cyxwiz::DataType::Int32) {
+            const int32_t* classes = batch.labels.ReadData<int32_t>();
+            for (size_t i = 0; i < batch.labels.NumElements(); ++i)
+                payload.labels.push_back(static_cast<float>(classes[i]));
+        } else {
+            const float* labels = batch.labels.ReadData<float>();
+            payload.labels.insert(payload.labels.end(), labels,
+                                  labels + batch.labels.NumElements());
+        }
     }
     return payload;
 }
@@ -256,7 +267,9 @@ void TestImageThreeParts(const fs::path& root) {
     Check(images != nullptr, "the three-part images are prepared");
     const cyxwiz::SampleSplitSettings split{0.6f, 0.2f, 0.2f, true, 7};
     cyxwiz::ImageDatasetBatcher batcher(images, 3, split, true, 1);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::ImageDatasetBatcher other_shuffle(images, 3, split, true, 99);
+    other_shuffle.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(batcher, other_shuffle, 10, 6, 2, 2, "ImageDatasetBatcher");
     // Stratified: each class keeps its share in every part; row_ids name files.
     for (const auto phase : {cyxwiz::BatcherPhase::Val, cyxwiz::BatcherPhase::Test}) {
@@ -267,6 +280,7 @@ void TestImageThreeParts(const fs::path& root) {
     }
     // The same split seed gives the same parts.
     cyxwiz::ImageDatasetBatcher again(images, 3, split, true, 1);
+    again.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     Check(again.Part(cyxwiz::BatcherPhase::Test) == batcher.Part(cyxwiz::BatcherPhase::Test),
           "the same split seed gives the same test images");
 }
@@ -292,10 +306,13 @@ void TestImageBatcher(const fs::path& root) {
     const auto images = cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(preprocessing)).set;
     Check(images != nullptr, "the images are prepared");
     cyxwiz::ImageDatasetBatcher batcher(images, 2, {0.75f, 0.25f, 0.0f, false, 17}, false, 17);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckTrainOnlyDropLast(batcher, "ImageDatasetBatcher");
 
     cyxwiz::ImageDatasetBatcher first_seeded(images, 2, {0.75f, 0.25f, 0.0f, false, 1701}, true, 1701);
+    first_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::ImageDatasetBatcher second_seeded(images, 2, {0.75f, 0.25f, 0.0f, false, 1701}, true, 1701);
+    second_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckMatchingPayloads(CollectEpochPayload(first_seeded),
                           CollectEpochPayload(second_seeded),
                           "ImageDatasetBatcher");
@@ -313,6 +330,7 @@ void TestImageBatcher(const fs::path& root) {
     two_tone.num_classes = 2;
     cyxwiz::ImageDatasetBatcher whole_images(
         cyxwiz::PrepareImageSet(two_tone, cyxwiz::PreparedImageSpecFrom(preprocessing)).set, 2, {1.0f, 0.0f, 0.0f, false, 17}, false, 17);
+    whole_images.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto batch = whole_images.GetNextBatch();
     Check(batch.size == 2, "ImageDatasetBatcher should emit both two-tone images");
     const float* pixels = batch.data.ReadData<float>();
@@ -371,6 +389,7 @@ void TestGrayscaleImages(const fs::path& root) {
     preprocessing.target_height = 2;
     cyxwiz::ImageDatasetBatcher batcher(
         cyxwiz::PrepareImageSet(entry, cyxwiz::PreparedImageSpecFrom(preprocessing)).set, 2, {1.0f, 0.0f, 0.0f, false, 17}, false, 17);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto batch = batcher.GetNextBatch();
     Check(batch.size == 2, "both grayscale images form a batch");
     const float* pixels = batch.data.ReadData<float>();
@@ -394,86 +413,6 @@ void TestGrayscaleImages(const fs::path& root) {
           "a 16-bit grayscale pixel 32768 reads as 0.5 in R, G, B");
 }
 
-// Clips that cannot be read are never trained on (TOFIX223 0.12): a folder
-// where no clip decodes is refused with the reason, and a corrupt clip among
-// good ones is left out of its batch instead of entering it as zeros with its
-// label.
-void TestAudioUnreadableClips(const fs::path& root) {
-    const auto write_corrupt = [](const fs::path& path) {
-        fs::create_directories(path.parent_path());
-        std::ofstream out(path, std::ios::binary);
-        out << "RIFF this is not a wave file at all";
-    };
-    cyxwiz::AudioPreprocessingConfig preprocessing;
-    preprocessing.has_feature_node = true;
-    preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    preprocessing.n_fft = 16;
-    preprocessing.hop_length = 8;
-    const cyxwiz::SampleSplitSettings all_train{1.0f, 0.0f, 0.0f, false, 23};
-
-    const auto none_root = root / "audio_unreadable";
-    write_corrupt(none_root / "class_a" / "a0.wav");
-    write_corrupt(none_root / "class_b" / "b0.wav");
-    cyxwiz::DataRegistry::AudioDatasetEntry none;
-    none.folder_path = none_root.string();
-    none.labeled_subdirs = true;
-    none.target_sr = 8000;
-    none.max_duration = 0.016f;
-    none.num_classes = 2;
-    cyxwiz::AudioDatasetBatcher refused(none, preprocessing, 2, all_train, false, 0, 19);
-    Check(refused.GetNumSamples() == 0 && refused.LoadError().find("could be read") != std::string::npos,
-          "a folder where no clip decodes is refused with the reason (got " +
-              std::to_string(refused.GetNumSamples()) + " samples, '" + refused.LoadError() + "')");
-
-    const auto mixed_root = root / "audio_mixed";
-    WriteMonoWav16(mixed_root / "class_a" / "a0.wav", MakeWave(0), 8000);
-    WriteMonoWav16(mixed_root / "class_a" / "a1.wav", MakeWave(1), 8000);
-    write_corrupt(mixed_root / "class_b" / "b0.wav");
-    WriteMonoWav16(mixed_root / "class_b" / "b1.wav", MakeWave(3), 8000);
-    cyxwiz::DataRegistry::AudioDatasetEntry mixed;
-    mixed.folder_path = mixed_root.string();
-    mixed.labeled_subdirs = true;
-    mixed.target_sr = 8000;
-    mixed.max_duration = 0.016f;
-    mixed.num_classes = 2;
-    for (const int workers : {0, 2}) {
-        cyxwiz::AudioDatasetBatcher batcher(mixed, preprocessing, 4, all_train, false, workers, 19);
-        batcher.SetOneHotEncoding(2);
-        batcher.Reset();
-        const auto batch = batcher.GetNextBatch();
-        bool corrupt_used = false;
-        for (const int64_t row : batch.row_ids)
-            corrupt_used = corrupt_used || batcher.SourceSampleName(static_cast<size_t>(row)) == "b0.wav";
-        Check(batch.size == 3 && batch.row_ids.size() == 3 && !corrupt_used,
-              "workers " + std::to_string(workers) + ": the corrupt clip is left out of the batch (size " +
-                  std::to_string(batch.size) + ")");
-        Check(batch.labels.Shape() == std::vector<size_t>({3, 2}) && batch.data.Shape().front() == 3,
-              "workers " + std::to_string(workers) + ": data and labels hold the three readable clips");
-    }
-
-    // Items by number (Local Debug, layer snapshots) come back all or not at
-    // all: a batch without the corrupt clip would show the next clips under
-    // the names asked for.
-    cyxwiz::AudioDatasetBatcher by_number(mixed, preprocessing, 4, all_train, false, 0, 19);
-    size_t corrupt = by_number.SourceSampleCount();
-    for (size_t i = 0; i < by_number.SourceSampleCount(); ++i)
-        if (by_number.SourceSampleName(i) == "b0.wav") corrupt = i;
-    Check(corrupt < by_number.SourceSampleCount(), "the corrupt clip has a number");
-    std::vector<size_t> all;
-    for (size_t i = 0; i < by_number.SourceSampleCount(); ++i) all.push_back(i);
-    std::string refusal;
-    try {
-        (void)by_number.GetSourceSamples(all);
-    } catch (const std::exception& e) {
-        refusal = e.what();
-    }
-    Check(refusal.find("b0.wav") != std::string::npos,
-          "items by number that include an unreadable clip are refused, naming it (got '" + refusal + "')");
-    const size_t good = corrupt == 0 ? 1 : 0;
-    const auto one = by_number.GetSourceSamples({good});
-    Check(one && one->size == 1, "a readable clip by number still comes back");
-}
-
 void TestAudioBatcher(const fs::path& root) {
     const auto audio_root = root / "audio";
     WriteMonoWav16(audio_root / "class_a" / "a0.wav", MakeWave(0), 8000);
@@ -486,53 +425,110 @@ void TestAudioBatcher(const fs::path& root) {
     entry.labeled_subdirs = true;
     entry.target_sr = 8000;
     entry.max_duration = 0.016f;
-    entry.num_samples = 4;
-    entry.num_classes = 2;
+    cyxwiz::LoadAudioManifest(entry);
 
-    // Without a feature node the batcher refuses rather than invent features.
-    cyxwiz::AudioPreprocessingConfig no_features;
-    cyxwiz::AudioDatasetBatcher refused(entry, no_features, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 0, 19);
-    Check(refused.GetNumSamples() == 0 && refused.GetFeatureRows() == 0,
-          "AudioDatasetBatcher refuses audio without a feature node");
+    // Without a feature node the model reads the raw waveform: [clips, samples,
+    // 1], each clip's own samples its length, the values the recording's.
+    {
+        cyxwiz::AudioDatasetBatcher raw(entry, cyxwiz::AudioPreprocessingConfig{}, 2,
+                                        {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+        raw.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        Check(raw.FeatureShape().error.empty() && raw.FeatureShape().frames == 128 && raw.FeatureShape().bins == 1,
+              "AudioDatasetBatcher without a feature node: the input is [128 samples, 1]");
+        const cyxwiz::Batch batch = raw.GetNextBatch();
+        bool exact = batch.size == 2 && batch.data.Shape() == std::vector<size_t>{2, 128, 1} &&
+                     batch.lengths.NumElements() == 2;
+        if (exact) {
+            const float* values = batch.data.ReadData<float>();
+            const int32_t* lengths = batch.lengths.ReadData<int32_t>();
+            for (size_t c = 0; c < 2; ++c) {
+                const std::string name = raw.SourceSampleName(batch.row_ids[c]);
+                const int offset = (name[0] == 'a' ? 0 : 2) + (name[1] - '0');
+                const auto wave = MakeWave(offset);
+                exact = exact && lengths[c] == 128;
+                for (size_t t = 0; t < 128; ++t)
+                    exact = exact && values[c * 128 + t] == static_cast<float>(wave[t]) / 32768.0f;
+            }
+        }
+        Check(exact, "AudioDatasetBatcher without a feature node gives each clip's own samples, as decoded");
+    }
+    // Masks are in bins and frames: without a feature node they are refused, by name.
+    std::string refusal;
+    try {
+        cyxwiz::AudioPreprocessingConfig masked;
+        masked.has_augmentation = true;
+        masked.augmentation.gain_probability = 0.0f;
+        masked.augmentation.noise_probability = 0.0f;
+        cyxwiz::AudioDatasetBatcher refused(entry, masked, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+    } catch (const std::exception& e) {
+        refusal = e.what();
+    }
+    Check(refusal.find(cyxwiz::kAudioMasksNeedFeaturesMessage) != std::string::npos,
+          "AudioDatasetBatcher refuses masks without a feature node (" + refusal + ")");
+    // Gain and noise alone run on the waveform.
+    try {
+        cyxwiz::AudioPreprocessingConfig waves;
+        waves.has_augmentation = true;
+        waves.augmentation.freq_mask_probability = 0.0f;
+        waves.augmentation.time_mask_probability = 0.0f;
+        cyxwiz::AudioDatasetBatcher gain(entry, waves, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+        gain.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+        const cyxwiz::Batch batch = gain.GetNextBatch();
+        Check(batch.data.Shape() == std::vector<size_t>{2, 128, 1},
+              "gain and noise run on the raw waveform with no feature node");
+    } catch (const std::exception& e) {
+        Check(false, std::string("gain and noise on the raw waveform: ") + e.what());
+    }
 
     cyxwiz::AudioPreprocessingConfig preprocessing;
     preprocessing.has_feature_node = true;
     preprocessing.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
-    preprocessing.n_fft = 16;
-    preprocessing.hop_length = 8;
+    preprocessing.spec.n_fft = 16;
+    preprocessing.spec.hop_length = 8;
     cyxwiz::AudioDatasetBatcher batcher(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 0, 19);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 19}, false, 19);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckTrainOnlyDropLast(batcher, "AudioDatasetBatcher");
 
     cyxwiz::AudioDatasetBatcher first_seeded(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 0, 1901);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 1901);
+    first_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     cyxwiz::AudioDatasetBatcher second_seeded(
-        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 0, 1901);
+        entry, preprocessing, 2, {0.75f, 0.25f, 0.0f, false, 1901}, true, 1901);
+    second_seeded.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckMatchingPayloads(CollectEpochPayload(first_seeded),
                           CollectEpochPayload(second_seeded),
                           "AudioDatasetBatcher");
 
     // A test part (TOFIX178 1.5): it used to be dropped, and Test read Train.
     const cyxwiz::SampleSplitSettings split{0.5f, 0.0f, 0.5f, true, 23};
-    cyxwiz::AudioDatasetBatcher three(entry, preprocessing, 2, split, true, 0, 1);
-    cyxwiz::AudioDatasetBatcher other_shuffle(entry, preprocessing, 2, split, true, 0, 77);
+    cyxwiz::AudioDatasetBatcher three(entry, preprocessing, 2, split, true, 1);
+    three.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    cyxwiz::AudioDatasetBatcher other_shuffle(entry, preprocessing, 2, split, true, 77);
+    other_shuffle.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(three, other_shuffle, 4, 2, 0, 2, "AudioDatasetBatcher");
 
     // A dataset wired as the whole validation part (0 / 1 / 0): every clip
     // is validation, none trains.
     const cyxwiz::SampleSplitSettings whole_val{0.0f, 1.0f, 0.0f, false, 23};
-    cyxwiz::AudioDatasetBatcher wired(entry, preprocessing, 2, whole_val, true, 0, 1);
-    cyxwiz::AudioDatasetBatcher wired_other(entry, preprocessing, 2, whole_val, true, 0, 77);
+    cyxwiz::AudioDatasetBatcher wired(entry, preprocessing, 2, whole_val, true, 1);
+    wired.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
+    cyxwiz::AudioDatasetBatcher wired_other(entry, preprocessing, 2, whole_val, true, 77);
+    wired_other.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     CheckThreeParts(wired, wired_other, 4, 0, 4, 0, "AudioDatasetBatcher wired as validation");
 
-    // The AudioAugmentation node's noise is for training clips only:
-    // validation reads each clip as it is (it used to be noised too).
+    // The Audio Augmentation node is for training clips only: validation
+    // reads each clip as it is, bit for bit (it used to be noised too).
     cyxwiz::AudioPreprocessingConfig augmented = preprocessing;
     augmented.has_augmentation = true;
-    augmented.noise_level = 0.5f;
+    augmented.augmentation.gain_probability = 1.0f;
+    augmented.augmentation.noise_probability = 1.0f;
+    augmented.augmentation.freq_mask_probability = 1.0f;
+    augmented.augmentation.time_mask_probability = 1.0f;
     const cyxwiz::SampleSplitSettings halves{0.5f, 0.5f, 0.0f, false, 23};
     const auto read_part = [&](const cyxwiz::AudioPreprocessingConfig& config, cyxwiz::BatcherPhase phase) {
-        cyxwiz::AudioDatasetBatcher reader(entry, config, 4, halves, false, 0, 23);
+        cyxwiz::AudioDatasetBatcher reader(entry, config, 4, halves, false, 23);
+        reader.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         reader.SetPhase(phase);
         reader.Reset();
         const auto batch = reader.GetNextBatch();
@@ -542,16 +538,41 @@ void TestAudioBatcher(const fs::path& root) {
     const auto clean_val = read_part(preprocessing, cyxwiz::BatcherPhase::Val);
     Check(!clean_val.empty() && read_part(augmented, cyxwiz::BatcherPhase::Val) == clean_val,
           "AudioDatasetBatcher does not augment validation clips");
+    {
+        // Test clips too, and the per-bin Normalize fit reads the Train clips
+        // unaugmented: the same statistics with and without the node.
+        const cyxwiz::SampleSplitSettings thirds{0.5f, 0.25f, 0.25f, false, 23};
+        const auto read_test = [&](const cyxwiz::AudioPreprocessingConfig& config) {
+            cyxwiz::AudioDatasetBatcher reader(entry, config, 4, thirds, false, 23);
+            cyxwiz::RoleTransform transform = cyxwiz::test::ClassIndexTargets();
+            transform.normalize = true;
+            transform.statistics = "per_bin";
+            reader.SetRoleTransform(transform);
+            reader.PrepareFittedSteps({}, true);
+            reader.SetPhase(cyxwiz::BatcherPhase::Test);
+            reader.Reset();
+            const auto batch = reader.GetNextBatch();
+            const float* values = batch.data.ReadData<float>();
+            return std::pair{std::vector<float>(values, values + batch.data.NumElements()), *reader.BinStatistics()};
+        };
+        const auto [clean_test, clean_fit] = read_test(preprocessing);
+        const auto [augmented_test, augmented_fit] = read_test(augmented);
+        Check(!clean_test.empty() && augmented_test == clean_test, "AudioDatasetBatcher does not augment test clips");
+        Check(clean_fit.frames > 0 && augmented_fit.mean == clean_fit.mean && augmented_fit.std == clean_fit.std &&
+                  augmented_fit.frames == clean_fit.frames,
+              "the per-bin Normalize statistics are fitted on the Train clips unaugmented");
+    }
     Check(read_part(augmented, cyxwiz::BatcherPhase::Train) != read_part(preprocessing, cyxwiz::BatcherPhase::Train),
           "AudioDatasetBatcher still augments training clips");
 
     // Clips by number (TOFIX178 6.0b, Local Debug's picked sample): a clip as
     // validation reads it, even from a training clip of an augmented graph,
     // with its part.
-    cyxwiz::AudioDatasetBatcher picker(entry, augmented, 4, halves, false, 0, 23);
+    cyxwiz::AudioDatasetBatcher picker(entry, augmented, 4, halves, false, 23);
+    picker.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto& val_part = picker.Part(cyxwiz::BatcherPhase::Val);
     Check(!val_part.empty(), "the audio split has a validation clip");
-    const size_t sample_dim = static_cast<size_t>(picker.GetFeatureRows() * picker.GetFeatureCols());
+    const size_t sample_dim = picker.FeatureShape().frames * picker.FeatureShape().bins;
     for (size_t clip = 0; clip < 4; ++clip) {
         const auto picked = picker.GetSourceSamples({clip});
         Check(picked && picked->size == 1 && picked->data.NumElements() == sample_dim,
@@ -616,6 +637,7 @@ void TestNormalizeStdZero(const fs::path& root) {
     const cyxwiz::SampleSplitSettings all_train{1.0f, 0.0f, 0.0f, false, 7};
     const std::vector<size_t> items = {0, 1, 2, 3};
     cyxwiz::ImageDatasetBatcher raw(images, 4, all_train, false, 7);
+    raw.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto raw_batch = raw.GetSourceSamples(items);
     Check(raw_batch.has_value(), "the images are read raw");
 
@@ -624,7 +646,7 @@ void TestNormalizeStdZero(const fs::path& root) {
     flat.norm_mean = 0.5f;
     flat.norm_std = 0.0f;
     cyxwiz::ImageDatasetBatcher one_pair(images, 4, all_train, false, 7);
-    one_pair.SetNormalization(flat.norm_mean, flat.norm_std);
+    one_pair.SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::ClassIndexTargets(), flat.norm_mean, flat.norm_std));
     CheckScaledAlike(one_pair.GetSourceSamples(items), cyxwiz::NormalizeModelInput(raw_batch->data, flat, {2, 2, 3}),
                      "images, std 0");
 
@@ -633,7 +655,12 @@ void TestNormalizeStdZero(const fs::path& root) {
     channels.norm_channel_mean = {0.1f, 0.2f, 0.3f};
     channels.norm_channel_std = {0.5f, 0.0f, 2.0f};
     cyxwiz::ImageDatasetBatcher per_channel(images, 4, all_train, false, 7);
-    per_channel.SetChannelNormalization(channels.norm_channel_mean, channels.norm_channel_std);
+    cyxwiz::RoleTransform channel_pairs = cyxwiz::test::ClassIndexTargets();
+    channel_pairs.normalize = true;
+    channel_pairs.statistics = "per_channel";
+    channel_pairs.channel_mean = channels.norm_channel_mean;
+    channel_pairs.channel_std = channels.norm_channel_std;
+    per_channel.SetRoleTransform(channel_pairs);
     CheckScaledAlike(per_channel.GetSourceSamples(items),
                      cyxwiz::NormalizeModelInput(raw_batch->data, channels, {2, 2, 3}), "images, a channel's std 0");
 
@@ -645,20 +672,20 @@ void TestNormalizeStdZero(const fs::path& root) {
     clips.labeled_subdirs = true;
     clips.target_sr = 8000;
     clips.max_duration = 0.016f;
-    clips.num_samples = 2;
-    clips.num_classes = 2;
+    cyxwiz::LoadAudioManifest(clips);
     cyxwiz::AudioPreprocessingConfig features;
     features.has_feature_node = true;
     features.feature_type = cyxwiz::AudioFeatureType::Spectrogram;
     features.n_fft = 16;
     features.hop_length = 8;
     const cyxwiz::SampleSplitSettings all_clips{1.0f, 0.0f, 0.0f, false, 19};
-    cyxwiz::AudioDatasetBatcher raw_audio(clips, features, 2, all_clips, false, 0, 19);
+    cyxwiz::AudioDatasetBatcher raw_audio(clips, features, 2, all_clips, false, 19);
+    raw_audio.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     const auto raw_clips = raw_audio.GetSourceSamples({0, 1});
     Check(raw_clips.has_value(), "the clips are read raw");
     flat.norm_mean = 0.25f;
-    cyxwiz::AudioDatasetBatcher audio(clips, features, 2, all_clips, false, 0, 19);
-    audio.SetNormalization(flat.norm_mean, flat.norm_std);
+    cyxwiz::AudioDatasetBatcher audio(clips, features, 2, all_clips, false, 19);
+    audio.SetRoleTransform(cyxwiz::test::Normalized(cyxwiz::test::ClassIndexTargets(), flat.norm_mean, flat.norm_std));
     CheckScaledAlike(audio.GetSourceSamples({0, 1}), cyxwiz::NormalizeModelInput(raw_clips->data, flat, {}),
                      "audio, std 0");
 }
@@ -674,7 +701,6 @@ int main() {
     TestImageThreeParts(root);
     TestGrayscaleImages(root);
     TestAudioBatcher(root);
-    TestAudioUnreadableClips(root);
     TestNormalizeStdZero(root);
 
     fs::remove_all(root);

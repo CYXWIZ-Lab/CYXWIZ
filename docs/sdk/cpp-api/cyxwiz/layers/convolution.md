@@ -23,7 +23,10 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 `class cyxwiz::Conv1DLayer : public cyxwiz::Layer`
 
-- `Conv1DLayer(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true)`
+torch.nn.Conv1d on [L, C, N] (the batch last): L_out = floor((L + 2 padding - dilation (kernel_size - 1) - 1) / stride) + 1. groups splits the channels into that many groups, each convolved with its own out_channels / groups filters (groups = in_channels: depthwise); the weights are [out_channels, in_channels / groups, kernel_size], torch's layout. With lengths (SetSequenceLengths, for the next Forward and its Backward) row b reads its input steps 0 .. lengths[b] - 1 only: the others are read as 0 (selected out, never multiplied, so NaN or Inf there change nothing), its output steps from SequenceLengthAfterWindow(lengths[b]) on are 0, and no gradient flows from or to a padded step. So a row of a padded batch gives at its own output steps what it gives alone, with torch's zero padding at its own end. Without lengths every step is real.
+
+- `Conv1DLayer(int in_channels, int out_channels, int kernel_size, int stride = 1, int padding = 0, int dilation = 1, bool use_bias = true, int groups = 1)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
 - `Tensor Forward(const Tensor& input) override`
 - `Tensor Backward(const Tensor& grad_output) override`
 - `std::map<std::string, Tensor> GetParameters() override`
@@ -35,6 +38,8 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `int GetStride() const`
 - `int GetPadding() const`
 - `int GetDilation() const`
+- `int GetGroups() const`
+- `SequenceWindow Window() const`
 
 ## Conv2DLayer
 

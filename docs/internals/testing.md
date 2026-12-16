@@ -7,7 +7,7 @@ audience: contributor
 status: stable
 since: 1.0.7
 owner: internals
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-09
 related:
   - test-index.md
   - parity-oracle.md
@@ -151,6 +151,10 @@ How it works:
   test device: cpu Intel (float64)
   ```
 
+  The precision in brackets is the device's (`DeviceInfo::supports_fp64`):
+  float32 on a GPU without float64, such as Intel Iris Xe. `default` prints
+  it too.
+
   Check that line before you trust a result. Oracle tests also print their
   `device:` line ([The parity oracle](parity-oracle.md)).
 - The Python tests do the same through
@@ -173,7 +177,12 @@ cyxwiz::test::SkipUnlessTestDeviceAllows(cyxwiz::DeviceType::CUDA, "the NVIDIA p
 
 It prints `skipped: <reason>` and exits with 77, which ctest reports as a
 skip. A switch device that is not on the machine skips the test the same
-way. An unavailable GPU route is a skip, never a pass on another device.
+way, and the line says why: the build has no such back end, ArrayFire cannot
+load the back end on this machine (for `cuda`: no NVIDIA GPU or driver), or
+the device number is not there. An unavailable GPU route is a skip, never a
+pass on another device. A Catch2 case for a back end the switch hides (an
+`[oneapi]` case under `cpu`) skips with "the test device switch hides
+oneAPI", not "not installed".
 
 **One GPU test at a time.** Several GPU tests at once can bring down the
 display driver. When the switch names a GPU, or is `default`, each test
@@ -199,6 +208,7 @@ end, the resolved back end, the physical device and any fallback reason.
 | `scripts/checks/check_random_sources.py` | ctest `random_sources_check` | `std::shuffle`, `std::*_distribution` and non-Philox ArrayFire engines, which differ between compilers or devices |
 | `scripts/checks/check_test_device_switch.py` | ctest `test_device_switch_check` | A folder with tests that does not add the test device switch, a test that runs another program directly, a test that reads `CYXWIZ_TEST_ARRAYFIRE_BACKEND` or sets the GPU-hiding variables itself, and a C++ switch, Python switch and ctest rules that hide different stacks |
 | `scripts/checks/check_icon_headers.py` | ctest `icon_headers_check` | An icon macro that does not draw the glyph its comment names |
+| `scripts/checks/check_no_fftw.py` | ctest `no_fftw_link_check` | `cyxwiz-backend` or the Engine loading FFTW (GPL) or importing an FFTW function; the Fourier transforms run on ArrayFire. Skipped without `dumpbin`, `objdump`/`nm` or `otool`/`nm` |
 | `scripts/checks/check_oracle_coverage.py`, `check_oracle_fixtures.py` | ctest `oracle_coverage`, `oracle_fixture_manifest` | A public component with no oracle row; a fixture changed by hand |
 | `scripts/compiler_warnings/report.py` | CI | New compiler warnings against `baseline.json` |
 | `scripts/check_private_details.py` | by hand before a push | Private details (addresses, machine names) from a local pattern list |
@@ -223,9 +233,17 @@ The workflows are in `.github/workflows/`:
   PyTorch).
 - `cpu-base-native.yml`, `cpu-base-posix.yml`: build and check the CPU base
   packages.
-- `compiler-warnings.yml`: the warning report.
+- `compiler-warnings.yml`: the warning report. It compiles every target,
+  test programs included, on Windows, Linux and macOS, which takes three to
+  four hours. A push to the integration branch lets a running report finish
+  and the newest push waits for it; a pull request cancels its older run.
 - `installer-*.yml`, `release.yml`: installer candidates and releases (see
   [Release process](release-process.md)).
+
+On macOS the workflows set `VCPKG_FORCE_DOWNLOADED_BINARIES=1`, so vcpkg
+builds the dependencies with its own pinned CMake rather than the runner's
+Homebrew CMake: boost-locale (needed by Arrow's Parquet support through
+Thrift) does not configure under CMake 4.5.
 
 GPU routes and live PyTorch runs are not in CI. They run on maintainers'
 machines with `scripts/oracle/nightly_oracle.py`

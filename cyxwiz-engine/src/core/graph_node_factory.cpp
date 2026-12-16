@@ -104,7 +104,9 @@ MLNode CreateGraphNode(NodeType type,
         }
 
         case NodeType::MaxPool2D:
-        case NodeType::AvgPool2D: {
+        case NodeType::AvgPool2D:
+        case NodeType::MaxPool1D:
+        case NodeType::AvgPool1D: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -528,7 +530,6 @@ MLNode CreateGraphNode(NodeType type,
             node.parameters["sentence_id_column"] = "";
             node.parameters["max_sequence_length"] = "0";
             node.parameters["ignore_index"] = "-100";
-            node.parameters["create_attention_mask"] = "true";
             break;
         }
 
@@ -1002,11 +1003,6 @@ MLNode CreateGraphNode(NodeType type,
 
         // ========== Audio Processing Nodes ==========
 
-        case NodeType::AudioInput: {
-            PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
-            break;
-        }
-
         case NodeType::Spectrogram:
         case NodeType::MelSpectrogram:
         case NodeType::MFCC: {
@@ -1028,7 +1024,12 @@ MLNode CreateGraphNode(NodeType type,
         case NodeType::QHead:  // TOFIX216
         case NodeType::SAC:
         case NodeType::TD3:
-        case NodeType::DQN: {
+        case NodeType::DQN:
+        case NodeType::TaskObservations:  // TOFIX257 part B
+        case NodeType::TaskRewards:
+        case NodeType::TaskEnds:
+        case NodeType::TaskStart:
+        case NodeType::TaskActions: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

@@ -95,6 +95,15 @@ public:
     std::map<std::string, Tensor> GetGradients();
 
     /**
+     * @brief Set the gradients a backward computed elsewhere (the fused
+     * kernels of a chain of Dense layers, FusedMlp::BackwardIntoLayers), as
+     * Backward leaves them: GetGradients reports them.
+     * @param weight_grad [out_features, in_features]
+     * @param bias_grad [out_features]; ignored without a bias
+     */
+    void SetGradients(Tensor weight_grad, Tensor bias_grad);
+
+    /**
      * @brief Initialize weights using Xavier/Glorot initialization
      */
     void InitializeWeights();

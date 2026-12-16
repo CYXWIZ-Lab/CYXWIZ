@@ -8,6 +8,7 @@
 #include "../src/core/threshold_calibration.h"
 #include "../src/core/model_decision.h"
 #include "../src/core/training_export_metadata.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <cyxwiz/model_evaluation.h>
 #include <nlohmann/json.hpp>
@@ -91,13 +92,16 @@ void CheckThreshold(const nlohmann::json& source, const nlohmann::json& f) {
     const int negatives = static_cast<int>(truth.size()) - positives;
     const auto roc = ModelEvaluation::ComputeROC(truth, scores);
     const auto sweep = SweepThresholds(roc, positives, negatives);
+    // The curve runs on the device: its thresholds are the scores in the device's
+    // precision (float32 on a GPU without float64, one float32 step of a score).
+    const double at_score = cyxwiz::test::DeviceTolerance(1e-12, 1e-7);
     Check(!sweep.thresholds.empty() && std::is_sorted(sweep.thresholds.begin(), sweep.thresholds.end()),
           "the sweep runs up the scores");
     int matched = 0;
     for (const auto& want : f.at("sweep")) {
         const double t = want.at("threshold").get<double>();
         for (size_t i = 0; i < sweep.thresholds.size(); ++i) {
-            if (!Near(sweep.thresholds[i], t, 1e-12)) continue;
+            if (!Near(sweep.thresholds[i], t, at_score)) continue;
             ++matched;
             Check(Near(sweep.precision[i], want.at("precision").get<double>()) &&
                       Near(sweep.recall[i], want.at("recall").get<double>()) && Near(sweep.f1[i], want.at("f1").get<double>()),
@@ -108,9 +112,9 @@ void CheckThreshold(const nlohmann::json& source, const nlohmann::json& f) {
                                                                    std::to_string(matched) + " of " +
                                                                    std::to_string(sweep.thresholds.size()));
     const double recall = ThresholdForRecall(roc, positives, negatives, 0.9);
-    Check(Near(recall, f.at("recall_0_9").get<double>(), 1e-12), "recall >= 0.9 at " + Num(recall));
+    Check(Near(recall, f.at("recall_0_9").get<double>(), at_score), "recall >= 0.9 at " + Num(recall));
     const double cost = LowestCostThreshold(roc, positives, negatives, 1.0, 5.0);
-    Check(Near(cost, f.at("cost_1_5").get<double>(), 1e-12), "lowest cost of 1 x FP + 5 x FN at " + Num(cost));
+    Check(Near(cost, f.at("cost_1_5").get<double>(), at_score), "lowest cost of 1 x FP + 5 x FN at " + Num(cost));
 }
 
 void CheckFloor(const nlohmann::json& f) {

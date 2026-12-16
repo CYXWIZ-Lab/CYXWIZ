@@ -69,8 +69,9 @@ float ToggleChipWidth(const char* label, const char* count);
 
 // One of a row of filter chips where exactly one is chosen (Variable
 // Explorer: All, Tables, ...): accent fill when chosen, faint fill
-// otherwise, the count muted. Returns true when clicked.
-bool FilterChip(const char* id, const char* label, const char* count, bool chosen);
+// otherwise, the count muted. Returns true when clicked. `label_colour`:
+// the label in a colour of the caller's (a chosen name that is at fault).
+bool FilterChip(const char* id, const char* label, const char* count, bool chosen, const ImVec4* label_colour = nullptr);
 float FilterChipWidth(const char* label, const char* count);
 
 // A tab of a row of jobs (Data Studio): the name, a dim caption under it, an

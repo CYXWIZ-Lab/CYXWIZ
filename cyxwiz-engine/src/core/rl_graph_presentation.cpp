@@ -40,7 +40,10 @@ std::vector<EnvironmentChoice> EnvironmentChoices(const std::vector<ListedEnviro
     std::vector<EnvironmentChoice> out;
     bool current_listed = current_key.empty();
     for (const auto& e : environments) {
-        out.push_back({e.key, e.info.id + " · " + e.provider_name});
+        // By its id, as Gymnasium names them; one that takes its task from the graph has no task of
+        // its own to name, so it is listed by what it is ("Task from the graph")
+        const bool by_name = !e.info.task_setting.empty() && !e.info.name.empty();
+        out.push_back({e.key, (by_name ? e.info.name : e.info.id) + " · " + e.provider_name});
         current_listed = current_listed || e.key == current_key;
     }
     std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.label < b.label; });

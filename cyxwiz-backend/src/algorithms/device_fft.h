@@ -12,7 +12,7 @@
 //
 // Semantics are ArrayFire's: along dimension 0 (each column of a matrix is
 // one signal), the forward transform unnormalised, the inverse scaled by the
-// given factor.
+// given factor. The real transform, DeviceRfft, is public (cyxwiz/audio_dsp.h).
 
 #include <arrayfire.h>
 

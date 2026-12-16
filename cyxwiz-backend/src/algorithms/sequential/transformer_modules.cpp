@@ -57,7 +57,8 @@ TransformerEncoderModule::TransformerEncoderModule(size_t d_model, size_t num_he
 }
 
 Tensor TransformerEncoderModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
+    layer_->SetSequenceLengths(std::move(lengths_));
+    lengths_.reset();
     return layer_->Forward(input);
 }
 
@@ -137,7 +138,6 @@ TransformerDecoderModule::TransformerDecoderModule(size_t d_model, size_t num_he
 }
 
 Tensor TransformerDecoderModule::Forward(const Tensor& input) {
-    input_cache_ = input.Clone();
     return layer_->Forward(input);
 }
 

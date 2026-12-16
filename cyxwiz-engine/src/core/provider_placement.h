@@ -10,6 +10,7 @@
 #include "execution_device_context.h"
 #include "graph_compiler.h"
 #include "recurrent_configuration_policy.h"
+#include "sequence_length_readers.h"
 #include "spatial_layer_shapes.h"
 #include "spatial_sequential_head.h"
 #include "transformer_configuration_policy.h"
@@ -57,9 +58,11 @@ inline void AddPair(std::vector<NeuralOpRequest>& requests, NeuralOp forward, Ne
 }
 
 // LSTM / GRU / RNN as ModelBuilder builds them: batch-first, a zero starting
-// state and no dropout between stacked layers. A bidirectional layer runs
-// each direction and level as a single-layer child (deeper levels read 2 *
-// hidden features).
+// state. A bidirectional layer runs each direction and level as a
+// single-layer child (deeper levels read 2 * hidden features; its dropout
+// sits between the children). A stacked unidirectional layer with dropout
+// trains on ArrayFire, which drops between its levels: the layer asks no
+// provider then (RecurrentLayerAsksProvider), so neither does the placement.
 inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
                                                       const NeuralDeviceTarget& target) {
@@ -83,6 +86,7 @@ inline std::vector<NeuralOpRequest> RecurrentRequests(const TrainingConfiguratio
     const size_t levels = SizeParam(layer, "num_layers", 1);
     std::vector<NeuralOpRequest> requests;
     if (!BoolParam(layer, "bidirectional")) {
+        if (levels > 1 && RecurrentDropout(layer.parameters) > 0.0f) return {};
         shape.layers = levels;
         AddPair(requests, forward, backward, target, shape);
         return requests;
@@ -134,10 +138,11 @@ inline std::vector<NeuralOpRequest> Conv2dRequests(const TrainingConfiguration& 
 }
 
 // MultiHeadAttention (its module declares a causal or no mask) and a
-// decoder-only TransformerDecoder's self-attention (causal).
+// decoder-only TransformerDecoder's self-attention (causal). `key_lengths`: a
+// non-causal attention over a padded batch passes the keys' lengths.
 inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguration& config,
                                                       const CompiledLayer& layer,
-                                                      const NeuralDeviceTarget& target) {
+                                                      const NeuralDeviceTarget& target, bool key_lengths) {
     if (layer.input_shape.size() != 2) return {};
     TransformerConfiguration c;
     if (ResolveTransformerConfiguration(layer.type, layer.parameters, c)) return {};
@@ -159,6 +164,7 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
     shape.training = true;
     shape.attention_dropout = c.dropout;
     shape.dropout_seed = 1;
+    shape.key_lengths = key_lengths;
     return {AttentionProviderRequest(NeuralOp::AttentionForward, target, shape),
             AttentionProviderRequest(NeuralOp::AttentionBackward, target, shape)};
 }
@@ -169,23 +175,37 @@ inline std::vector<NeuralOpRequest> AttentionRequests(const TrainingConfiguratio
 // and backward); empty when the layer never asks a provider or its shapes are
 // not known at compile time.
 inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfiguration& config, size_t index,
-                                                             const NeuralDeviceTarget& target) {
+                                                             const NeuralDeviceTarget& target, bool reads_lengths) {
     if (index >= config.layers.size()) return {};
     const auto& layer = config.layers[index];
     switch (layer.type) {
         case gui::NodeType::LSTM:
         case gui::NodeType::GRU:
         case gui::NodeType::RNN:
+            // A layer that reads a padded batch's lengths runs on ArrayFire:
+            // the providers run whole sequences (TOFIX242 2.5f, Q24).
+            if (reads_lengths) return {};
             return provider_placement_detail::RecurrentRequests(config, layer, target);
         case gui::NodeType::Conv2D:
             return provider_placement_detail::Conv2dRequests(config, index, target);
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:
-            return provider_placement_detail::AttentionRequests(config, layer, target);
+            // Padded keys: the fused kernels take the keys' lengths (TOFIX242
+            // 2.5h); a provider that does not declines, and the placement
+            // says why.
+            return provider_placement_detail::AttentionRequests(config, layer, target, reads_lengths);
         default:
             return {};
     }
+}
+
+// Callers placing a whole plan compute the flags once and use the overload above.
+inline std::vector<NeuralOpRequest> ProviderRequestsForLayer(const TrainingConfiguration& config, size_t index,
+                                                             const NeuralDeviceTarget& target) {
+    const bool reads = index < config.layers.size() && RunHasSequenceLengths(config) &&
+                       LayersReadingSequenceLengths(config)[index];
+    return ProviderRequestsForLayer(config, index, target, reads);
 }
 
 struct LayerProviderSelection {
@@ -270,6 +290,18 @@ inline LayerProviderSelection SelectLayerProvider(const std::vector<NeuralOpRequ
     return selection;
 }
 
+// Whether `reason` is a size the Engine's own planners leave to ArrayFire on
+// the expected provider's device, because ArrayFire measured faster there
+// than the provider's fused small-network kernels: a supervised model's chain
+// of Dense layers above its ceiling (dense_chain_plan.h) and a learner's
+// networks above their limit (rl/learner_networks.h), both
+// dense_chain_above_ceiling. Within the expected path's design: a placement
+// for it is no Strict + path blocker, and a run's record shows it as such,
+// with its reason, and not as a deviation.
+inline bool IsSizeLimitPathReason(const std::string& reason) {
+    return reason == BackendFallbackReasonName(BackendFallbackReason::DenseChainAboveCeiling);
+}
+
 // Stamps the compute path standard's fields on a placement entry: the
 // family, the path the registry of record expects for it on `requested` (the
 // device family the run was asked for), the path it is placed on, and, when
@@ -297,7 +329,7 @@ inline void StampComputePath(BackendPlacementEntry& placement, GpuOperationFamil
 // the run's record judges it at the end.
 inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeType type, DeviceType requested,
                                   const std::vector<NeuralOpRequest>& requests,
-                                  const LayerProviderSelection& selection, bool shapes_known) {
+                                  const LayerProviderSelection& selection, bool shapes_known, bool reads_lengths = false) {
     using backend_placement::LayerProviderAsk;
     const LayerProviderAsk ask = !requests.empty() ? LayerProviderAsk::Asks
                                  : shapes_known    ? LayerProviderAsk::Never
@@ -310,6 +342,10 @@ inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeTyp
     if (selection.provider) planned = selection.provider->ProviderId();
     else if (ask == LayerProviderAsk::ShapesUnknown && expects_provider) planned.clear();
     StampComputePath(placement, *family, requested, planned, selection.reason, selection.detail);
+    if (*family == GpuOperationFamily::Recurrent && reads_lengths && expects_provider && planned == "arrayfire") {
+        placement.path_detail = "ArrayFire reads each row's sequence length. The recurrent provider processes "
+                                "whole sequences only.";
+    }
 }
 
 // The Compile report's entry: names the provider when one serves every
@@ -319,11 +355,11 @@ inline void StampLayerComputePath(BackendPlacementEntry& placement, gui::NodeTyp
 // expected compute path. shapes_known: LayerProviderShapesKnown of the layer.
 inline void ApplyProviderPlacement(BackendPlacementEntry& placement, gui::NodeType type,
                                    const NeuralDeviceTarget& target, const std::vector<NeuralOpRequest>& requests,
-                                   bool shapes_known = true) {
+                                   bool shapes_known = true, bool reads_lengths = false) {
     const LayerProviderSelection selection = SelectLayerProvider(requests);
     placement.explanation += selection.note;
     placement.missing_provider = selection.missing_provider;
-    StampLayerComputePath(placement, type, target.platform, requests, selection, shapes_known);
+    StampLayerComputePath(placement, type, target.platform, requests, selection, shapes_known, reads_lengths);
     if (!selection.provider) return;
     placement.expected_backend = std::string("native provider ") + selection.provider->ProviderId();
     placement.fallback_backend = "ArrayFire";

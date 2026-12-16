@@ -23,8 +23,19 @@ constexpr uint16_t PLUGIN_API_VERSION_MAJOR = 1;
 // Engine's widgets and theme colours for plugin panels, ShowPanel,
 // RequestFullFrameRate, ICommandProvider, ISimulationProvider and
 // IEnvironmentProvider (TOFIX195), GetProjectDir, GetSetting / SetSetting and
-// IPreferencesProvider (TOFIX212).
-constexpr uint16_t PLUGIN_API_VERSION_MINOR = 4;
+// IPreferencesProvider (TOFIX212); 1.5: PluginManifest lost its signature
+// field (TOFIX185), so the manifest a plugin returns changed shape; 1.6: the
+// recurrent and attention layers' dropout and sequence lengths
+// (SequenceLengths, SequenceLengthReader) and NeuralOpRequest::key_lengths,
+// on top of 1.5; 1.7: an environment names its reward terms and endings
+// (PluginEnvironmentInfo::reward_terms, endings) and reports them each step
+// (PluginEnvironmentStepBuffers::reward_terms, ended_by), lists what it can
+// measure by name (PluginEnvironmentInfo::quantities, and
+// IEnvironmentBatch::SelectQuantities, ReadQuantities), and a plugin offers
+// the kinds of term its tasks are made of (ITaskProvider,
+// PluginEnvironmentInfo::task_setting) (TOFIX257). Plugins
+// built before 1.7 are refused (kFingerprintOldestApiMinor) and are rebuilt.
+constexpr uint16_t PLUGIN_API_VERSION_MINOR = 7;
 constexpr uint16_t PLUGIN_API_VERSION_PATCH = 0;
 static_assert(kFingerprintApiMajor == PLUGIN_API_VERSION_MAJOR && kFingerprintApiMinor == PLUGIN_API_VERSION_MINOR,
               "plugin_fingerprint.h must carry the plugin API version");
@@ -213,9 +224,6 @@ struct PluginManifest {
 
     // Platform-specific library path (relative to plugin directory)
     std::string library;                // e.g. "bin/myplugin.dll"
-
-    // Ed25519 signature of the DLL (hex-encoded)
-    std::string signature;
 
     // Plugin directory (set at load time, not from JSON)
     std::filesystem::path plugin_dir;

@@ -10,6 +10,7 @@
 #include "../../cyxwiz-engine/src/core/execution_device_preferences.h"
 #include "../../cyxwiz-engine/src/core/route_qualification_service.h"
 #include "../../cyxwiz-engine/src/core/route_recommendation.h"
+#include "../../cyxwiz-engine/tests/support/test_device_switch.h"
 #ifdef CYXWIZ_HAS_BACKEND_PACK_QUALIFICATION_ADAPTER
 #include "../../cyxwiz-engine/src/core/backend_pack_qualification_adapter.h"
 #endif
@@ -47,6 +48,15 @@ private:
     af::Backend backend_;
     int device_;
 };
+
+// The test device switch hides oneAPI from this process unless it names
+// oneAPI (or `default`): say so instead of "not installed".
+void SkipWhenTheSwitchHidesOneApi() {
+    if (!cyxwiz::test::TestDeviceAllows(cyxwiz::DeviceType::ONEAPI)) {
+        SKIP("the test device switch hides oneAPI (CYXWIZ_TEST_ARRAYFIRE_BACKEND=" +
+             cyxwiz::test::ProcessTestDevice().name + ")");
+    }
+}
 }  // namespace
 
 namespace {
@@ -1613,6 +1623,83 @@ TEST_CASE("Compute path evidence round-trips through the evidence file, and olde
         }
     }
 
+    SECTION("the fused kernels' speed measure round-trips; an entry without one is not measured") {
+        cyxwiz::ComputePathEvidence evidence;
+        evidence.family = "fused_mlp";
+        evidence.provider_id = "cyxwiz.nvidia-cublas-cell";
+        evidence.result = cyxwiz::ComputePathEvidenceResult::Verified;
+        evidence.fused_speed.bound = "crossed";
+        evidence.fused_speed.faster_up_to = 9'123'456;
+        evidence.fused_speed.measure_ms = 612.5;
+        evidence.fused_speed.points = {{1'949'696, 0.41, 0.93}, {7'976'960, 0.88, 0.95}, {15'976'704, 1.6, 1.0}};
+        cyxwiz::ComputePathEvidence parsed;
+        std::string error;
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(cyxwiz::ComputePathEvidenceJson(evidence), parsed, error));
+        CHECK(parsed.fused_speed.Measured());
+        CHECK(parsed.fused_speed.bound == "crossed");
+        CHECK(parsed.fused_speed.faster_up_to == 9'123'456u);
+        CHECK(parsed.fused_speed.measure_ms == Catch::Approx(612.5));
+        REQUIRE(parsed.fused_speed.points.size() == 3);
+        CHECK(parsed.fused_speed.points[1].work == 7'976'960u);
+        CHECK(parsed.fused_speed.points[1].fused_ms == Catch::Approx(0.88));
+        CHECK(parsed.fused_speed.points[2].arrayfire_ms == Catch::Approx(1.0));
+
+        // Through the evidence file, as Verify saves it
+        cyxwiz::RouteQualificationRecord record;
+        record.type = cyxwiz::DeviceType::CUDA;
+        record.device_id = 0;
+        record.operation_count = cyxwiz::kRouteQualificationOperationCount;
+        record.pass_count = record.operation_count;
+        record.certified = true;
+        record.compute_paths = {evidence};
+        cyxwiz::RouteQualificationSnapshot snapshot;
+        snapshot.matrix_id = cyxwiz::kRouteQualificationMatrixId;
+        snapshot.pack_id = "test-pack";
+        snapshot.routes = {record};
+        const auto path = root / "fused-speed.json";
+        REQUIRE(cyxwiz::SaveRouteQualificationSnapshotAtomic(path, snapshot, error));
+        cyxwiz::ClearRouteQualificationSnapshot();
+        const auto loaded = cyxwiz::LoadAndInstallRouteQualificationSnapshot(path);
+        INFO(loaded.message);
+        REQUIRE(loaded.loaded);
+        const auto installed = cyxwiz::GetRouteQualificationSnapshot();
+        REQUIRE(installed.has_value());
+        REQUIRE(installed->routes.front().compute_paths.size() == 1);
+        CHECK(installed->routes.front().compute_paths.front().fused_speed.faster_up_to == 9'123'456u);
+        CHECK(installed->routes.front().compute_paths.front().fused_speed.points.size() == 3);
+
+        // Evidence written before the measure existed: no key, or null
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"cyxwiz.nvidia-cublas-cell","result":"verified"})", parsed, error));
+        CHECK(parsed.fused_speed.Empty());
+        CHECK_FALSE(parsed.fused_speed.Measured());
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"cyxwiz.nvidia-cublas-cell","result":"verified","fused_speed":null})",
+            parsed, error));
+        CHECK(parsed.fused_speed.Empty());
+        // An entry with nothing measured writes no key
+        cyxwiz::ComputePathEvidence plain;
+        plain.family = "recurrent";
+        plain.provider_id = "cyxwiz.nvidia-cublas-cell";
+        CHECK(cyxwiz::ComputePathEvidenceJson(plain).find("fused_speed") == std::string::npos);
+        // A measure that could not be taken keeps why
+        cyxwiz::ComputePathEvidence unmeasured = evidence;
+        unmeasured.fused_speed = {};
+        unmeasured.fused_speed.bound = "none";
+        unmeasured.fused_speed.note = "not measured: the device ran out of memory";
+        REQUIRE(cyxwiz::ParseComputePathEvidenceJson(cyxwiz::ComputePathEvidenceJson(unmeasured), parsed, error));
+        CHECK_FALSE(parsed.fused_speed.Measured());
+        CHECK(parsed.fused_speed.note == "not measured: the device ran out of memory");
+        // A malformed measure rejects the entry, as other malformed fields do
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":{"faster_up_to":-5}})", parsed, error));
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":{"points":[{"work":1,"fused_ms":-1}]}})", parsed,
+            error));
+        CHECK_FALSE(cyxwiz::ParseComputePathEvidenceJson(
+            R"({"family":"fused_mlp","provider_id":"p","fused_speed":[1,2]})", parsed, error));
+    }
+
     SECTION("compute_paths that is not a list rejects the file, as other malformed fields do") {
         const auto path = root / "malformed.json";
         std::ofstream(path) << R"({"schema":1,"matrix_id":"m","routes":[{"backend":"cpu","device_id":0,
@@ -2747,6 +2834,13 @@ TEST_CASE("Device enumeration", "[device]") {
         }
         CHECK_FALSE(device.name.empty());
         CHECK(device.name_known != device.name_is_fallback);
+        // The precisions come from ArrayFire for every selectable device;
+        // ArrayFire's CPU backend always has float64.
+        CHECK(device.supports_fp64_known);
+        CHECK(device.supports_fp16_known);
+        if (device.type == cyxwiz::DeviceType::CPU) {
+            CHECK(device.supports_fp64);
+        }
         if (!device.memory_total_known) {
             CHECK(device.memory_total == 0);
         }
@@ -2817,8 +2911,23 @@ TEST_CASE("Direct device metadata query targets the requested backend and restor
     CHECK(info.device_id == other->device_id);
     CHECK(info.backend_available);
     CHECK(info.device_selectable);
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == other->supports_fp64);
     CHECK(af::getActiveBackend() == AF_BACKEND_CPU);
     CHECK(af::getDevice() == 0);
+}
+
+TEST_CASE("Device precision flags agree with ArrayFire on the active device",
+          "[device][arrayfire][precision]") {
+    const cyxwiz::Device* current = cyxwiz::Device::GetCurrentDevice();
+    REQUIRE(current != nullptr);
+    const bool has_double = af::isDoubleAvailable(af::getDevice());
+    const bool has_half = af::isHalfAvailable(af::getDevice());
+    const auto info = current->GetInfo();
+    CHECK(info.supports_fp64_known);
+    CHECK(info.supports_fp64 == has_double);
+    CHECK(info.supports_fp16_known);
+    CHECK(info.supports_fp16 == has_half);
 }
 
 TEST_CASE("oneAPI discovery survives unsupported metadata",
@@ -2835,6 +2944,7 @@ TEST_CASE("oneAPI discovery survives unsupported metadata",
     af::setBackend(original_backend);
     af::setDevice(original_device);
 
+    SkipWhenTheSwitchHidesOneApi();
     if (oneapi_count == 0) {
         SKIP("ArrayFire oneAPI backend is not installed on this machine");
     }
@@ -2896,6 +3006,7 @@ TEST_CASE("Exact activation validates CPU and rejects an invalid device",
 TEST_CASE("Exact activation switches CPU to oneAPI and back when installed",
           "[device][arrayfire][activation][oneapi]") {
     ArrayFireStateGuard restore;
+    SkipWhenTheSwitchHidesOneApi();
     int oneapi_count = 0;
     try {
         af::setBackend(AF_BACKEND_ONEAPI);
@@ -2947,6 +3058,9 @@ TEST_CASE("Run preflight preserves requested and effective selection truth",
     CHECK(context.activation_succeeded);
     CHECK(context.execution_validated);
     CHECK(context.selection_fallback_applied);
+    // A device index that is not on this machine: the cause is the device, with no stage or code in its reason
+    CHECK(context.selection_fallback_cause == cyxwiz::SelectionFallbackCause::DeviceNotFound);
+    CHECK(context.selection_fallback_reason.find("stage=") == std::string::npos);
     CHECK(context.preflight_stage == "complete");
     CHECK_FALSE(cyxwiz::GetPendingExecutionDeviceSelection().has_value());
 }
@@ -2967,6 +3081,8 @@ TEST_CASE("Run preflight never activates a stale saved hardware ordinal",
     CHECK(compatible.requested_backend == "arrayfire_cuda");
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.selection_fallback_applied);
+    CHECK(compatible.selection_fallback_cause == cyxwiz::SelectionFallbackCause::DeviceNotFound);
+    CHECK(compatible.selection_fallback_reason.find("is not among this machine's devices") != std::string::npos);
     CHECK(compatible.error.find(
               "is not among this machine's devices") !=
           std::string::npos);
@@ -3008,6 +3124,7 @@ TEST_CASE("Failed exact oneAPI evidence follows compatibility and strict policy"
             return route.type == cyxwiz::DeviceType::ONEAPI &&
                    route.device_id == 0;
         })) {
+        SkipWhenTheSwitchHidesOneApi();
         SKIP("ArrayFire oneAPI route 0 is not installed on this machine");
     }
     auto snapshot = cyxwiz::GetRouteQualificationSnapshot();
@@ -3038,6 +3155,11 @@ TEST_CASE("Failed exact oneAPI evidence follows compatibility and strict policy"
     CHECK(compatible.effective_backend == "arrayfire_cpu");
     CHECK(compatible.execution_validated);
     CHECK(compatible.selection_fallback_applied);
+    // Evidence exists and rejects the route: not "not verified", and the reason is the plain message
+    CHECK(compatible.requested_qualification.evidence_available);
+    CHECK(compatible.selection_fallback_cause == cyxwiz::SelectionFallbackCause::VerificationNotValid);
+    CHECK(compatible.selection_fallback_reason.find("Route failed isolated verification") != std::string::npos);
+    CHECK(compatible.selection_fallback_reason.find("stage=") == std::string::npos);
     CHECK(compatible.error.find("Route failed isolated verification") !=
           std::string::npos);
     CHECK_FALSE(compatible.requested_qualification.qualified);

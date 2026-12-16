@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: general
-last_reviewed: 2026-12-06
+last_reviewed: 2026-12-15
 related:
   - troubleshooting/index.md
   - troubleshooting/gpu-and-drivers.md
@@ -26,6 +26,25 @@ An entry is removed when its fix ships. Problems that are not bugs but
 limits of a feature are described on the feature's page.
 
 ## GPU runtimes
+
+### OpenCL on macOS (Intel GPU): the provider's fused small networks give wrong results
+
+- **Affects:** the OpenCL compute route on macOS with an Intel GPU (Apple's
+  OpenCL 1.2 runtime; seen on an Intel Iris Pro, driver dated 2022). CPU
+  training on the same Mac is not affected. Not seen on Windows or Linux.
+- **What happens:** Verify's check of the OpenCL provider's **RL networks
+  (fused MLP)** operation returns values that differ from ArrayFire's by
+  about the size of the values themselves (largest difference 1.03, limit
+  0.0001). The provider's other operations (attention, convolution,
+  recurrent layers, the joint Adam step, the PPO kernels) pass.
+- **Effect in CyxWiz:** none on results. Verify sees the failure and leaves
+  the provider out on that device for the fused small networks only; the RL
+  trainers' networks run on ArrayFire instead, which is slower. The
+  operations that passed still run on the provider. Preferences > Devices
+  shows the failed check under the route's **GPU provider** line.
+- **What to do:** nothing; the Mac's CPU route is as fast as its GPU route
+  for training on this hardware. Apple no longer develops OpenCL.
+- **Workaround in CyxWiz:** the per-operation veto described above.
 
 ### ArrayFire oneAPI: indexed min and max along rows return wrong results
 
@@ -64,9 +83,70 @@ limits of a feature are described on the feature's page.
 - **If you write your own ArrayFire code** for oneAPI: index slices with
   `af::lookup`, or `copy()` the slice first.
 - **Status:** reported upstream as
-  [arrayfire/arrayfire#3733](https://github.com/arrayfire/arrayfire/issues/3733).
-  The reproducer is in the source repository:
+  [arrayfire/arrayfire#3733](https://github.com/arrayfire/arrayfire/issues/3733)
+  and fixed in ArrayFire 3.10.1. CyxWiz still ships ArrayFire 3.10.0, so
+  the workaround stays for now. The reproducer is in the source repository:
   `scripts/arrayfire_probes/oneapi_slice_index`.
+
+### ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start
+
+- **Affects:** the OpenCL and oneAPI compute routes, ArrayFire 3.10.0. Seen
+  on Intel Iris Xe. CUDA and the CPU route are not affected.
+- **What happens:** when an index array is itself a slice with a non-zero
+  offset, such as `order(af::seq(8, 11))` with `order` holding unsigned
+  indices, using it as an index (`data(part)`, `matrix(part, af::span)`,
+  `target(part) = values`) takes the indices from the start of the whole
+  index array. `af::lookup(data, part)` is right.
+- **Effect in CyxWiz:** none found. CyxWiz picks rows with `af::lookup`
+  wherever the index is a slice (minibatches cut from a shuffled order in
+  GloVe and PPO training, k-means' first centres).
+- **If you write your own ArrayFire code** (Python scripts, plugins): use
+  `af::lookup`, or `copy()` the index slice first. A typical place to meet
+  it is cutting minibatches out of a shuffled order.
+- **Status:** fixed in ArrayFire 3.10.1 by the same change as the issue
+  above. CyxWiz still ships ArrayFire 3.10.0. The reproducer is in the
+  source repository: `scripts/arrayfire_probes/index_array_slice`.
+
+### ArrayFire OpenCL: after one failed calculation, the next ones fail too
+
+- **Affects:** the OpenCL compute route, ArrayFire 3.10.0. Seen on an
+  NVIDIA GeForce GTX 1050 Ti. CUDA and the CPU route are not affected.
+- **What happens:** when one GPU calculation fails on OpenCL (for example
+  the device runs out of memory, or the driver refuses to build a GPU
+  program), every later calculation in the same task fails with
+  "OpenCL Error (-51): Invalid Argument Size when calling clSetKernelArg",
+  or the Engine closes. Calculations in other tasks are not affected.
+- **Effect in CyxWiz:** a replay buffer too large for the device (SAC, TD3
+  and DQN nodes) is now refused before anything is asked of the GPU, with
+  "does not fit on the training device", and the device keeps working.
+  Each reinforcement-learning run has its own task, so such a run that
+  stopped with a device error does not break the next one.
+- **What to do:** if "OpenCL Error (-51)" keeps coming back after an
+  out-of-memory or another device error, save your project and restart the
+  Engine. In your own ArrayFire code on OpenCL, do not ask for arrays far
+  larger than the device's memory.
+- **Status:** not yet reported upstream; ArrayFire's current code has the
+  same fault. The reproducer is in the source repository:
+  `scripts/arrayfire_probes/opencl_failed_eval_state`.
+
+### Intel GPUs: maximum, minimum and Clip turn NaN into a number
+
+- **Affects:** OpenCL and oneAPI on Intel GPUs, ArrayFire 3.10.0. Seen on
+  Intel Iris Xe. The CPU route is not affected; other GPUs are not checked
+  yet.
+- **What happens:** ArrayFire's `af::max` and `af::min` of NaN and a number
+  give the number there, where PyTorch, IEEE 754 and the CPU route give NaN.
+  On the same GPU `sin(-0)` gives `+0` instead of `-0`.
+- **Effect in CyxWiz:** a NaN that reaches a **Clip** step comes out as the
+  bound, and one that reaches ReLU (also ReLU6 and Leaky ReLU) comes
+  out as 0, so a run that would show NaN on the CPU can show numbers on
+  these GPUs. Rows without NaN are not affected. The sign of a zero from
+  `sin` makes no difference to any result CyxWiz shows.
+- **What to do:** when a run on an Intel GPU looks wrong, check the data
+  for missing values first (Data Studio > Profile), or run it once on the
+  CPU route, which shows the NaN.
+- **Status:** not worked around yet. The reproducer is in the source
+  repository: `scripts/arrayfire_probes/oneapi_signed_zero`.
 
 ### oneAPI does not run on Intel UHD 630
 
@@ -91,30 +171,6 @@ limits of a feature are described on the feature's page.
 - **What to do:** for float64 results, choose a device that has it (NVIDIA
   CUDA or OpenCL, or the CPU route). See
   [Numerical accuracy](concepts/numerical-accuracy.md).
-
-## Training
-
-### A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL
-
-- **Affects:** the OpenCL route on NVIDIA GPUs, a dense graph with a
-  **BatchNorm** after **Flatten** (seen with the example
-  `call_center_sentiment.cyxgraph`) on a GeForce GTX 1050 Ti. The CPU route
-  trains the same graph to the end, with the same numbers epoch for epoch.
-- **What happens:** training stops at a validation pass with
-  "BatchNormModule::Forward failed on the ArrayFire device" and a `ptxas`
-  message "Kernel parameter size larger than 4352 bytes requires .target
-  sm_70 or higher". The longer the epochs, the sooner it stops: at epoch 5
-  with 82 batches per epoch, at epoch 15 with 12.
-- **Cause and status:** the BatchNorm kept its running mean and variance as
-  a calculation that grew with every training batch instead of as values, so
-  the GPU program built from it grew until the driver refused it. This
-  version keeps them as values (the same numbers); on the CPU route that
-  ended the slowdown it also caused, where each validation pass took longer
-  than the one before. Whether it also ends the stop on NVIDIA OpenCL is not
-  yet confirmed on that GPU.
-- **What to do:** until it is, train on the CPU route: in **File >
-  Preferences... > Devices**, select the circle in front of the CPU, then
-  **Use this device**.
 
 ## Text
 
@@ -174,8 +230,11 @@ limits of a feature are described on the feature's page.
     Conv1D, Average Pool 2D, Reshape) are left out of the model.
   - Keras: the **Output** node becomes an extra Dense layer of 10 units with
     softmax.
-  - TensorFlow, Keras and PyCyxWiz: the example training uses Adam and
-    cross-entropy whatever loss and optimizer nodes the graph has.
+  - TensorFlow, Keras and PyCyxWiz: the example training always uses Adam
+    and a cross-entropy on raw scores (TensorFlow and Keras with an input
+    shape of 784), whatever loss and optimizer nodes the graph has, so a
+    regression or BCE graph is exported with the wrong loss. Set the loss and
+    the optimizer by hand in the exported file, or export PyTorch.
   - PyTorch: in a graph with an extra Data Input (for example a separate
     validation or test set), the merges are written as a straight chain.
   - PyTorch: **Tensor Dot** and **Tensor Batch MatMul** are left out of the

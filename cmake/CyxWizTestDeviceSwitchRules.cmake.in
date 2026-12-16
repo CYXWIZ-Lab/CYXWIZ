@@ -16,6 +16,13 @@
 #
 # The tests are read from each folder's CTestTestfile.cmake and the files it
 # includes (catch_discover_tests' cases).
+#
+# ctest reads this file with no policies set, and a CMake older than 4.0
+# then treats IN_LIST as an error (CMP0057): use the project's policies here
+# and put the caller's back at the end.
+
+cmake_policy(PUSH)
+cmake_policy(VERSION 3.20)
 
 set(_cyxwiz_arrayfire_executables "@EXECUTABLES@")
 set(_cyxwiz_switch_test_files "@TEST_FILES@")
@@ -149,3 +156,5 @@ while(_cyxwiz_pending_files)
         endif()
     endforeach()
 endwhile()
+
+cmake_policy(POP)

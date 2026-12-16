@@ -10,16 +10,20 @@
 #include <vector>
 
 #include <spdlog/spdlog.h>
+#include "../arrayfire_matmul.h"
 
 namespace cyxwiz {
 
 RNNLayer::RNNLayer(int input_size, int hidden_size, int num_layers,
                    bool batch_first, bool bidirectional,
-                   const std::string& nonlinearity)
+                   const std::string& nonlinearity, float dropout)
     : input_size_(input_size), hidden_size_(hidden_size), num_layers_(num_layers),
-      bidirectional_(bidirectional), use_tanh_(nonlinearity == "tanh") {
+      bidirectional_(bidirectional), use_tanh_(nonlinearity == "tanh"), dropout_(dropout) {
     if (input_size <= 0 || hidden_size <= 0 || num_layers <= 0) {
         throw std::invalid_argument("RNNLayer needs positive input_size, hidden_size and num_layers");
+    }
+    if (!(dropout >= 0.0f && dropout < 1.0f)) {
+        throw std::invalid_argument("RNNLayer dropout must be in [0, 1)");
     }
     if (!batch_first) {
         throw std::invalid_argument("RNNLayer supports batch_first=true only");
@@ -84,6 +88,10 @@ void RNNLayer::ResetState() {
 }
 
 Tensor RNNLayer::Forward(const Tensor& input) {
+    // A padded batch's lengths, for this Forward and its Backward (one-shot):
+    // taken first, so a Forward that throws does not leave them for the next.
+    forward_lengths_ = std::move(lengths_);
+    lengths_.reset();
     const auto& shape = input.Shape();
     if (input.GetDataType() != DataType::Float32) {
         throw std::invalid_argument("RNNLayer::Forward expects Float32 input");
@@ -93,11 +101,14 @@ Tensor RNNLayer::Forward(const Tensor& input) {
     }
     cached_input_ = input;
     provider_forward_used_ = false;
+    if (forward_lengths_) {
+        recurrent_detail::RequireLengthsFit(*forward_lengths_, true, shape[0], shape[1], "RNNLayer");
+    }
 
     if (bidirectional_) {
         const Tensor output = recurrent_detail::BidirectionalForward(
             forward_levels_, reverse_levels_, input, /*batch_first=*/true,
-            /*dropout=*/0.0f, training_, dropout_masks_);
+            dropout_, training_, dropout_masks_, forward_lengths_);
         std::vector<Tensor> hidden_states;
         for (size_t level = 0; level < forward_levels_.size(); ++level) {
             hidden_states.push_back(forward_levels_[level]->GetHiddenState());
@@ -113,8 +124,13 @@ Tensor RNNLayer::Forward(const Tensor& input) {
     return ForwardArrayFire(input);
 }
 
+// The native neural provider serves unidirectional RNNs that need no
+// dropout between stacked layers, as for LSTMLayer.
 bool RNNLayer::TryProviderForward(const Tensor& input, Tensor& output) {
-    if (provider_disabled_after_failure_) {
+    // A padded batch runs on ArrayFire: the providers run whole sequences
+    // (their final states are at the last step), TOFIX242 2.5f, Q24.
+    if (forward_lengths_ || provider_disabled_after_failure_ ||
+        !RecurrentLayerAsksProvider(/*batch_first=*/true, training_, dropout_, static_cast<size_t>(num_layers_))) {
         return false;
     }
     const auto& shape = input.Shape();
@@ -147,6 +163,7 @@ bool RNNLayer::TryProviderForward(const Tensor& input, Tensor& output) {
     provider_forward_used_ = true;
     cached_inputs_.clear();
     cached_hidden_states_.clear();
+    dropout_masks_.clear();
     h_n_ = final_hidden;
     output = result;
     return true;
@@ -165,8 +182,12 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
 
         af::array layer_input = af::reorder(input.GetSemanticArray(), 1, 0, 2);  // [seq, batch, in]
         af::array h_final = af::constant(0.0f, af::dim4(static_cast<dim_t>(layers), batch_i, H));
+        // A padded batch: each row's state stays as it was after its last
+        // real step (PyTorch's packed sequence), so the pads never step it.
+        const af::array valid_steps = forward_lengths_ ? recurrent_detail::ValidSteps(*forward_lengths_) : af::array();
         cached_inputs_.clear();
         cached_hidden_states_.clear();
+        dropout_masks_.clear();
 
         for (int layer = 0; layer < num_layers_; ++layer) {
             const af::array W_hh_t = af::transpose(W_hh_[layer].GetSemanticArray());
@@ -176,7 +197,7 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
             const dim_t in = layer_input.dims(2);
 
             // Input projections of every step at once: [seq * batch, H].
-            af::array input_proj = af::matmul(
+            af::array input_proj = cyxwiz::DeviceMatMul(
                 af::moddims(layer_input, af::dim4(static_cast<dim_t>(seq_i) * batch_i, in)),
                 af::transpose(W_ih_[layer].GetSemanticArray()));
             input_proj = af::moddims(input_proj + b_rows, af::dim4(seq_i, batch_i, H));
@@ -187,8 +208,10 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
             for (int t = 0; t < seq_i; ++t) {
                 const af::array pre =
                     af::moddims(input_proj(t, af::span, af::span), af::dim4(batch_i, H)) +
-                    af::matmul(h, W_hh_t);
-                h = use_tanh_ ? af::tanh(pre) : (af::max)(pre, 0.0f);
+                    cyxwiz::DeviceMatMul(h, W_hh_t);
+                const af::array stepped = use_tanh_ ? af::tanh(pre) : (af::max)(pre, 0.0f);
+                h = forward_lengths_ ? af::select(recurrent_detail::StepRows(valid_steps, t, H), stepped, h)
+                                     : stepped;
                 h.eval();
                 h_states(t + 1, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
                 // Per-step barrier keeps the lazy JIT graph bounded.
@@ -198,8 +221,15 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
             cached_inputs_.push_back(Tensor::FromSemanticArray(
                 layer_input, {seq, batch, static_cast<size_t>(in)}));
             cached_hidden_states_.push_back(Tensor::FromSemanticArray(h_states, {seq + 1, batch, hidden}));
+            // A padded batch: h is frozen at each row's last real step
             h_final(layer, af::span, af::span) = af::moddims(h, af::dim4(1, batch_i, H));
             layer_input = h_states(af::seq(1, seq_i), af::span, af::span);
+            // Dropout on the output the next level reads (not on the last
+            // level's, not on h_n), training only: PyTorch's nn.RNN(dropout).
+            if (training_ && dropout_ > 0.0f && layer + 1 < num_layers_) {
+                dropout_masks_.push_back(recurrent_detail::MakeDropoutMask({seq, batch, hidden}, dropout_));
+                layer_input = layer_input * dropout_masks_.back().GetSemanticArray();
+            }
             layer_input.eval();
         }
 
@@ -207,7 +237,9 @@ Tensor RNNLayer::ForwardArrayFire(const Tensor& input) {
         h_n_ = Tensor::FromSemanticArray(h_final, {layers, batch, hidden});
         af::array output = af::reorder(layer_input, 1, 0, 2);
         output.eval();
-        return Tensor::FromSemanticArray(output, {batch, seq, hidden});
+        const Tensor result = Tensor::FromSemanticArray(output, {batch, seq, hidden});
+        // A padded batch: 0 past each row's length (the packed output)
+        return forward_lengths_ ? recurrent_detail::MaskPastLength(result, *forward_lengths_) : result;
     } catch (const af::exception& e) {
         throw std::runtime_error(std::string("RNNLayer::Forward failed on the ArrayFire device: ") +
                                  e.what());
@@ -218,7 +250,11 @@ Tensor RNNLayer::Backward(const Tensor& grad_output) {
     if (bidirectional_) {
         return recurrent_detail::BidirectionalBackward(
             forward_levels_, reverse_levels_, grad_output, /*batch_first=*/true,
-            static_cast<size_t>(hidden_size_), dropout_masks_);
+            static_cast<size_t>(hidden_size_), dropout_masks_, forward_lengths_.get());
+    }
+    if (forward_lengths_) {
+        // A padded batch: no gradient reaches a step past its row's length
+        return BackwardArrayFire(recurrent_detail::MaskPastLength(grad_output, *forward_lengths_));
     }
     if (provider_forward_used_) {
         provider_forward_used_ = false;
@@ -273,6 +309,9 @@ bool RNNLayer::TryProviderBackward(const Tensor& grad_output, Tensor& grad_input
 //   da = dh * act'(h_t)   (tanh: 1 - h_t^2; relu: h_t > 0)
 //   dW_ih += da^T x_t, dW_hh += da^T h_{t-1}, db_ih = db_hh += sum(da)
 //   dx_t = da W_ih, carry = da W_hh
+// A padded batch: a step past a row's length froze its state (h_{t+1} =
+// h_t), so there da is 0 (nothing reaches the weights or x_t) and the carry
+// passes through unchanged.
 Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
     if (cached_inputs_.size() != static_cast<size_t>(num_layers_)) {
         throw std::runtime_error("RNNLayer::Backward needs a Forward first");
@@ -290,6 +329,7 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
         const int H = hidden_size_;
 
         af::array layer_grad = af::reorder(grad_output.GetSemanticArray(), 1, 0, 2);
+        const af::array valid_steps = forward_lengths_ ? recurrent_detail::ValidSteps(*forward_lengths_) : af::array();
         for (int layer = num_layers_ - 1; layer >= 0; --layer) {
             const af::array W_ih = W_ih_[layer].GetSemanticArray();
             const af::array W_hh = W_hh_[layer].GetSemanticArray();
@@ -310,14 +350,17 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
                 const af::array h_t = af::moddims(h_cache(t + 1, af::span, af::span), af::dim4(batch_i, H));
                 const af::array dh =
                     af::moddims(layer_grad(t, af::span, af::span), af::dim4(batch_i, H)) + dh_next;
-                const af::array da = use_tanh_ ? dh * (1.0f - h_t * h_t)
-                                               : dh * (h_t > 0.0f).as(f32);
-                dW_ih = dW_ih + af::matmul(af::transpose(da), x_t);
-                dW_hh = dW_hh + af::matmul(af::transpose(da), h_prev);
+                const af::array da_step = use_tanh_ ? dh * (1.0f - h_t * h_t)
+                                                    : dh * (h_t > 0.0f).as(f32);
+                const af::array keep = forward_lengths_ ? recurrent_detail::StepRows(valid_steps, t, H) : af::array();
+                const af::array da = forward_lengths_ ? af::select(keep, da_step, 0.0) : da_step;
+                dW_ih = dW_ih + cyxwiz::DeviceMatMul(af::transpose(da), x_t);
+                dW_hh = dW_hh + cyxwiz::DeviceMatMul(af::transpose(da), h_prev);
                 db = db + af::moddims(af::sum(da, 0), af::dim4(H));
                 d_layer_input(t, af::span, af::span) =
-                    af::moddims(af::matmul(da, W_ih), af::dim4(1, batch_i, in_i));
-                dh_next = af::matmul(da, W_hh);
+                    af::moddims(cyxwiz::DeviceMatMul(da, W_ih), af::dim4(1, batch_i, in_i));
+                dh_next = forward_lengths_ ? af::select(keep, cyxwiz::DeviceMatMul(da, W_hh), dh)
+                                           : cyxwiz::DeviceMatMul(da, W_hh);
                 dW_ih.eval();
                 dW_hh.eval();
                 db.eval();
@@ -329,6 +372,10 @@ Tensor RNNLayer::BackwardArrayFire(const Tensor& grad_output) {
             grad_W_hh_[layer] = Tensor::FromSemanticArray(dW_hh, {hidden, hidden});
             grad_b_ih_[layer] = Tensor::FromSemanticArray(db, {hidden});
             grad_b_hh_[layer] = Tensor::FromSemanticArray(db.copy(), {hidden});
+            // The level below fed this one through its dropout mask.
+            if (layer > 0 && static_cast<size_t>(layer - 1) < dropout_masks_.size()) {
+                d_layer_input = d_layer_input * dropout_masks_[static_cast<size_t>(layer - 1)].GetSemanticArray();
+            }
             layer_grad = d_layer_input;
         }
 

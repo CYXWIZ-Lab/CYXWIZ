@@ -1,0 +1,68 @@
+{
+  "id": "audio_test_09_mfcc_tdnn",
+  "name": "Audio: TDNN on MFCC (whole clips)",
+  "description": "Spoken digits from whole recordings of any length, classified by a time-delay neural network (TDNN), the frame layers of x-vector speaker models, written as Conv1D layers over the frames. The Data Input keeps every clip whole (Clip length: Whole clip), so a batch is padded to its longest clip and carries each clip's own frames. MFCC gives 20 coefficients per frame; Normalize scales each by its mean and std over the Train clips' real frames. Three Conv1D layers widen the context each frame sees: kernel 5 (frames t-2 to t+2), kernel 3 at dilation 2 (t-2, t, t+2) and kernel 3 at dilation 3 (t-3, t, t+3), so the third layer's frame reads 15 frames of the input; two Conv1D with kernel 1 then work on each frame alone. Every layer keeps the frames (padding same) and reads each clip's own frames only. Global Avg Pool (Mean + std) is the statistics pooling: each channel's mean and standard deviation over the clip's own frames, 256 values, then a small Dense network classifies them. The sample is examples/datasets/spoken_digits (the digits 0-9 spoken by four speakers, 400 clips at 8 kHz, Free Spoken Digit Dataset): press Train. Point the Data Input at any folder of class folders of recordings, and set num_classes and the sample rate.",
+  "category": "Training Pipeline",
+  "tags": ["audio", "mfcc", "whole-clip", "tdnn", "conv1d", "dilation", "statistics-pooling", "speech", "classification", "training"],
+  "parameters": [
+    {"name": "batch_size", "type": "int", "default_value": "16", "description": "Training batch size", "min_value": "1", "max_value": "256"},
+    {"name": "learning_rate", "type": "float", "default_value": "0.001", "description": "Adam learning rate", "min_value": "0.0001", "max_value": "0.01"},
+    {"name": "epochs", "type": "int", "default_value": "40", "description": "Number of training epochs", "min_value": "1", "max_value": "200"},
+    {"name": "num_classes", "type": "int", "default_value": "10", "description": "Number of classes (10 for the spoken digits)", "min_value": "2", "max_value": "100"}
+  ],
+  "template": {
+    "nodes": [
+      {"id": "data_input", "type": "DataInput", "name": "Data Input", "pos": [0, 300], "params": {"source_type": "file", "folder_path": "examples/datasets/spoken_digits", "file_category": "audio", "audio_layout": "0", "sample_rate": "8000", "audio_clip_mode": "whole"}},
+      {"id": "data_split", "type": "DataSplit", "name": "Train/Val Split", "pos": [250, 300], "params": {"train_ratio": "0.8", "val_ratio": "0.1", "test_ratio": "0.1"}},
+      {"id": "data_loader", "type": "DataLoader", "name": "DataLoader", "pos": [500, 300], "params": {"batch_size": "$batch_size", "epochs": "$epochs", "shuffle": "true", "seed": "42", "early_stopping_patience": "10"}},
+
+      {"id": "mfcc", "type": "MFCC", "name": "MFCC", "pos": [750, 300], "params": {"n_mfcc": "20", "n_fft": "256", "hop_length": "128", "n_mels": "40", "power": "2", "scale": "db", "top_db": "80"}},
+      {"id": "normalize", "type": "Normalize", "name": "Normalize", "pos": [1000, 300], "params": {"statistics": "per_bin"}},
+
+      {"id": "frame1", "type": "Conv1D", "name": "Frame 1: k5", "pos": [1250, 300], "params": {"filters": "64", "kernel_size": "5", "padding": "same"}},
+      {"id": "relu1", "type": "ReLU", "name": "ReLU", "pos": [1500, 300]},
+      {"id": "frame2", "type": "Conv1D", "name": "Frame 2: k3 d2", "pos": [1750, 300], "params": {"filters": "64", "kernel_size": "3", "dilation": "2", "padding": "same"}},
+      {"id": "relu2", "type": "ReLU", "name": "ReLU", "pos": [2000, 300]},
+      {"id": "frame3", "type": "Conv1D", "name": "Frame 3: k3 d3", "pos": [2250, 300], "params": {"filters": "64", "kernel_size": "3", "dilation": "3", "padding": "same"}},
+      {"id": "relu3", "type": "ReLU", "name": "ReLU", "pos": [2500, 300]},
+      {"id": "frame4", "type": "Conv1D", "name": "Frame 4: k1", "pos": [2750, 300], "params": {"filters": "64", "kernel_size": "1"}},
+      {"id": "relu4", "type": "ReLU", "name": "ReLU", "pos": [3000, 300]},
+      {"id": "frame5", "type": "Conv1D", "name": "Frame 5: k1", "pos": [3250, 300], "params": {"filters": "128", "kernel_size": "1"}},
+      {"id": "relu5", "type": "ReLU", "name": "ReLU", "pos": [3500, 300]},
+
+      {"id": "stats", "type": "GlobalAvgPool", "name": "Statistics pooling", "pos": [3750, 300], "params": {"statistics": "mean_std"}},
+
+      {"id": "fc1", "type": "Dense", "name": "Dense 64", "pos": [4000, 300], "params": {"units": "64"}},
+      {"id": "relu6", "type": "ReLU", "name": "ReLU", "pos": [4250, 300]},
+      {"id": "fc2", "type": "Dense", "name": "Dense N", "pos": [4500, 300], "params": {"units": "$num_classes"}},
+
+      {"id": "loss", "type": "CrossEntropyLoss", "name": "CrossEntropy", "pos": [4750, 300]},
+      {"id": "optimizer", "type": "Adam", "name": "Adam", "pos": [5000, 300], "params": {"learning_rate": "$learning_rate"}},
+      {"id": "output", "type": "Output", "name": "Output", "pos": [5250, 300], "params": {"num_classes": "$num_classes"}}
+    ],
+    "links": [
+      {"from": "data_input", "to": "data_split"},
+      {"from": "data_split", "to": "data_loader"},
+      {"from": "data_loader", "to": "mfcc"},
+      {"from": "mfcc", "to": "normalize"},
+      {"from": "normalize", "to": "frame1"},
+      {"from": "frame1", "to": "relu1"},
+      {"from": "relu1", "to": "frame2"},
+      {"from": "frame2", "to": "relu2"},
+      {"from": "relu2", "to": "frame3"},
+      {"from": "frame3", "to": "relu3"},
+      {"from": "relu3", "to": "frame4"},
+      {"from": "frame4", "to": "relu4"},
+      {"from": "relu4", "to": "frame5"},
+      {"from": "frame5", "to": "relu5"},
+      {"from": "relu5", "to": "stats"},
+      {"from": "stats", "to": "fc1"},
+      {"from": "fc1", "to": "relu6"},
+      {"from": "relu6", "to": "fc2"},
+      {"from": "fc2", "to": "loss"},
+      {"from": "data_loader", "to": "loss", "from_pin": 1, "to_pin": 1},
+      {"from": "loss", "to": "optimizer"},
+      {"from": "optimizer", "to": "output"}
+    ]
+  }
+}

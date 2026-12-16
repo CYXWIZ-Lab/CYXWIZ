@@ -6,12 +6,20 @@
 #include "node_editor.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
+#include "ui_widgets.h"
+#include "../core/audio_clip_policy.h"
+#include "../core/audio_features.h"
+#include "../core/audio_formats.h"
+#include "../core/audio_manifest.h"
+#include "../core/audio_input_presentation.h"
 #include "../core/data_input_formats.h"
 #include "../core/data_input_presentation.h"
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/image_index.h"
+#include "../core/label_column_resolver.h"
 #include "../core/normalize_statistics.h"
+#include "../core/path_text.h"
 
 #include <arrow/api.h>
 #include <imgui_stdlib.h>
@@ -84,7 +92,7 @@ void DataInputDialog::SetSource(const std::string& path) {
     std::strncpy(source_buf_, path.c_str(), sizeof(source_buf_) - 1);
     source_buf_[sizeof(source_buf_) - 1] = '\0';
     std::error_code ec;
-    if (!path.empty() && fs::is_directory(path, ec)) {
+    if (!path.empty() && fs::is_directory(cyxwiz::PathFromText(path), ec)) {
         // A folder: its files say what it is (images, audio, text).
         std::strncpy(folder_path_, path.c_str(), sizeof(folder_path_) - 1);
         folder_path_[sizeof(folder_path_) - 1] = '\0';
@@ -427,7 +435,18 @@ void DataInputDialog::RenderLabelColumn() {
         ImGui::TextColored(t.text_faint, "The columns show once the file is read (Preview or Apply).");
         return;
     }
-    if (ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)")) {
+    const bool picked = ColumnPicker("##labelcol", label, sizeof(label), available_columns_, "(none)");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip(
+            "How training reads a class label: from the Train rows, whole numbers 0 to K-1 (K: the model's class\n"
+            "outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted\n"
+            "order (texts that are all numbers as numbers: 1, 2, 10). A fraction, more different values than the K\n"
+            "outputs, or a Validation / Test class the Train rows lack stops the run, naming the value and its rows.\n"
+            "A regression loss reads the values as they are, one per row: its last layer has one output.\n"
+            "When the table is loaded in memory and no step runs before the Data Split, compiling the graph\n"
+            "already checks every row (a fraction, more different values than outputs) and says so on this node.");
+    }
+    if (picked) {
         label_column_idx_ = -1;
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
             if (available_columns_[static_cast<size_t>(i)] == label) {
@@ -438,11 +457,10 @@ void DataInputDialog::RenderLabelColumn() {
         has_changes_ = true;
     }
     if (label_column_idx_ < 0) {
-        // A column named like a label: offer it.
+        // A column named like a label: offer it. Only an offer: "(none)" is
+        // no label, and nothing else picks a column by its name.
         for (int i = 0; i < static_cast<int>(available_columns_.size()); ++i) {
-            std::string lower = available_columns_[static_cast<size_t>(i)];
-            std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-            if (lower == "label" || lower == "labels" || lower == "class" || lower == "target" || lower == "y") {
+            if (cyxwiz::LooksLikeLabelColumnName(available_columns_[static_cast<size_t>(i)])) {
                 ImGui::SameLine();
                 const std::string& name = available_columns_[static_cast<size_t>(i)];
                 ImGui::TextColored(t.text_dim, "'%s' looks like the label", name.c_str());
@@ -457,7 +475,10 @@ void DataInputDialog::RenderLabelColumn() {
             }
         }
     }
-    ImGui::TextColored(t.text_dim, "Every other column is an input feature.");
+    ImGui::TextColored(t.text_dim, "%s",
+                       label_column_idx_ < 0
+                           ? "No label: every column is an input feature. A graph with a loss needs a label column."
+                           : "Every other column is an input feature.");
 }
 
 void DataInputDialog::RenderTextColumns() {
@@ -604,23 +625,113 @@ void DataInputDialog::RenderAudioLoading() {
                             "label / class / category.");
     }
 
+    // The set as loaded (its clips' lengths, its files' types), worked out
+    // again only when another set is loaded.
+    namespace audio_view = cyxwiz::audio_input_view;
+    const std::string loaded = node_ && node_->parameters.count("data_loaded") &&
+                                       node_->parameters.at("data_loaded") == "true"
+                                   ? loaded_dataset_name_
+                                   : std::string();
+    if (loaded != audio_facts_for_) {
+        audio_facts_for_ = loaded;
+        audio_facts_.reset();
+        std::vector<std::string> paths;
+        if (const auto entry = loaded.empty() ? std::nullopt
+                                              : cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(loaded);
+            entry && entry->manifest) {
+            audio_view::SetFacts facts;
+            facts.classes = entry->manifest->class_names.size();
+            facts.sample_rate = entry->target_sr;
+            for (const auto& row : entry->manifest->rows) {
+                paths.push_back(row.path);
+                if (row.Usable()) facts.seconds.push_back(row.Seconds());
+            }
+            audio_facts_ = std::move(facts);
+        }
+        audio_format_chips_ = audio_view::FormatChips(paths);
+    }
+    const audio_view::SetFacts* facts = audio_facts_ ? &*audio_facts_ : nullptr;
+
+    FieldLabel("Formats");
+    for (size_t i = 0; i < audio_format_chips_.size(); ++i) {
+        const auto& chip = audio_format_chips_[i];
+        if (i) ImGui::SameLine();
+        cyxwiz::ui::Chip(chip.text.c_str(), chip.read ? t.success : t.error);
+    }
+    ImGui::SetCursorPosX(kLabelWidth);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_dim, "One table for the scan, the labels CSV and this list. A file of a type that is not "
+                                   "read is counted under Audit, never loaded half way.");
+    ImGui::PopTextWrapPos();
+
     FieldLabel("Sample rate");
-    ImGui::SetNextItemWidth(120);
-    if (ImGui::InputInt("##samplerate", &sample_rate_)) {
-        if (sample_rate_ < 1) sample_rate_ = 1;
+    if (cyxwiz::ui::NumberField("##samplerate", &sample_rate_, 1, 384000, 1000, 70.0f,
+                                "Every clip is read at this rate"))
+        has_changes_ = true;
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(t.text_dim, "Hz \xC2\xB7 every clip is %d Hz now", sample_rate_);
+    ImGui::SetCursorPosX(kLabelWidth);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_dim, "A clip at another rate is resampled on the training device, band-limited as "
+                                   "torchaudio does. Several channels are averaged to mono.");
+    ImGui::PopTextWrapPos();
+
+    // The clip mode, its length and what it gives (mockup M1).
+    FieldLabel("Clip length");
+    int mode = static_cast<int>(clip_mode_);
+    if (cyxwiz::ui::SegmentedControl("##audio_clip_mode", audio_view::kClipModeLabels, 4, &mode)) {
+        clip_mode_ = static_cast<cyxwiz::AudioClipMode>(mode);
         has_changes_ = true;
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("Hz");
-    FieldLabel("Length");
-    ImGui::SetNextItemWidth(120);
-    if (ImGui::InputFloat("##duration", &duration_sec_, 0.5f, 1.0f, "%.1f")) {
-        if (duration_sec_ < 0.1f) duration_sec_ = 0.1f;
-        has_changes_ = true;
+    cyxwiz::ui::Tooltip((std::string("Which part of each recording the model reads.\n"
+                                     "Head: from its start, cut at the length or padded with silence after its end.\n"
+                                     "Centre: around its middle, cut at the length; a shorter one padded after its "
+                                     "end.\n"
+                                     "Random (Train): a window at a place drawn each epoch from the run's seed, the "
+                                     "epoch and the clip's row (a resume draws the same); Validation and Test take the "
+                                     "middle.\n"
+                                     "Whole clip: every recording whole; a batch is padded to its longest clip and "
+                                     "carries each clip's length, which ") +
+                         cyxwiz::kWholeClipLengthReaders + " read.")
+                            .c_str());
+    // No feature node: the model reads the raw waveform, and the card says so;
+    // a feature node whose settings are wrong gives no frame line.
+    cyxwiz::AudioPreprocessingConfig feature;
+    const audio_view::FeatureAfterInput after =
+        node_editor_ && node_ ? audio_view::FindFeatureAfterInput(node_editor_->GetNodes(), node_editor_->GetLinks(),
+                                                                  node_->id, feature)
+                              : audio_view::FeatureAfterInput::Invalid;
+    const audio_view::ClipView clip = audio_view::MakeClipView(
+        clip_mode_, duration_sec_, sample_rate_, facts,
+        after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+    if (clip.shows_length) {
+        ImGui::SetCursorPosX(kLabelWidth);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_dim, "Length");
+        ImGui::SameLine();
+        cyxwiz::ui::NumberFieldOptions length;
+        length.min = 0.1;
+        length.max = 600.0;
+        length.step = 0.5;
+        length.format = "%.2f";
+        length.width = 60.0f;
+        length.hint = "Head, Centre and Random cut or pad every clip to this length";
+        if (cyxwiz::ui::NumberField("##duration", &duration_sec_, length)) has_changes_ = true;
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_dim, "%s", clip.length_note.c_str());
     }
-    ImGui::SameLine();
-    ImGui::TextDisabled("seconds, padded or cut");
-    ImGui::TextColored(t.text_dim, "Audio is mixed to mono (channels averaged). WAV, FLAC, OGG and AIFF are read.");
+    ImGui::SetCursorPosX(kLabelWidth);
+    ImGui::BeginGroup();
+    cyxwiz::ui::BeginCard("##audio_clip_mode_text");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(clip.mode_text.c_str());
+    if (!clip.frame_text.empty()) ImGui::TextColored(t.info, "%s", clip.frame_text.c_str());
+    ImGui::PopTextWrapPos();
+    cyxwiz::ui::EndCard();
+    ImGui::EndGroup();
+    ImGui::TextColored(t.text_faint, "The mode and length start from Preferences > Training > Audio clips.");
 }
 
 void DataInputDialog::RenderDatasetRoleNote() {
@@ -657,7 +768,8 @@ void DataInputDialog::RenderPreprocessingNodes() {
             return type == NodeType::TextTokenizer || type == NodeType::TFIDFVectorizer ||
                    type == NodeType::CountVectorizer || type == NodeType::WordEmbeddings;
         if (image) return type == NodeType::Resize || type == NodeType::Normalize;
-        return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC;
+        return type == NodeType::Spectrogram || type == NodeType::MelSpectrogram || type == NodeType::MFCC ||
+               type == NodeType::Normalize;
     };
     const auto& nodes = node_editor_->GetNodes();
     const auto& links = node_editor_->GetLinks();
@@ -708,9 +820,12 @@ void DataInputDialog::RenderPreprocessingNodes() {
                 facts = param(*n, "width") + " x " + param(*n, "height");
                 break;
             case NodeType::Normalize:
-                role = "Normalized by";
+                role = image ? "Normalized by" : "Scaling";
                 normalized = true;
-                if (const std::string statistics = param(*n, "statistics"); statistics == "imagenet") {
+                if (!image) {
+                    facts = cyxwiz::audio_input_view::ScalingFacts(param(*n, "statistics").empty() ? "same"
+                                                                                                   : param(*n, "statistics"));
+                } else if (const std::string statistics = param(*n, "statistics"); statistics == "imagenet") {
                     facts = cyxwiz::ChannelSummary("ImageNet", cyxwiz::ImageNetChannelMean(),
                                                    cyxwiz::ImageNetChannelStd());
                 } else if (std::vector<float> mean, std_dev; statistics == "per_channel" &&
@@ -721,18 +836,13 @@ void DataInputDialog::RenderPreprocessingNodes() {
                     facts = "mean " + param(*n, "mean") + ", std " + param(*n, "std");
                 }
                 break;
-            case NodeType::MFCC:
-                role = "Features by";
-                facts = param(*n, "n_mfcc") + " coefficients";
+            default: {  // Spectrogram, Mel Spectrogram, MFCC
+                role = "Features";
+                cyxwiz::AudioPreprocessingConfig feature;
+                if (cyxwiz::ReadAudioFeatureNode(*n, feature).empty())
+                    facts = cyxwiz::audio_input_view::FeatureFacts(feature);
                 break;
-            case NodeType::MelSpectrogram:
-                role = "Features by";
-                facts = param(*n, "n_mels") + " mel bins, n_fft " + param(*n, "n_fft");
-                break;
-            default:
-                role = "Features by";
-                facts = "n_fft " + param(*n, "n_fft");
-                break;
+            }
         }
         ImGui::TextColored(t.text_dim, "%s", role.c_str());
         ImGui::SameLine();
@@ -774,9 +884,23 @@ void DataInputDialog::RenderPreprocessingNodes() {
         ImGui::SameLine();
         if (cyxwiz::ui::LinkButton("Add Normalize")) node_editor_->RequestStepAfter(resize->id, NodeType::Normalize);
     }
+    // Audio: nothing scales the features but a Normalize (mockup M1).
+    const MLNode* feature_node = nullptr;
+    for (const MLNode* n : found)
+        if (n->type != NodeType::Normalize && !feature_node) feature_node = n;
+    if (!text && !image && feature_node && !normalized) {
+        ImGui::TextColored(t.text_dim, "Scaling");
+        ImGui::SameLine();
+        ImGui::TextDisabled("none: the model reads the features as the node gives them");
+        ImGui::SameLine();
+        if (cyxwiz::ui::LinkButton("Add Normalize (per bin)"))
+            node_editor_->RequestStepAfter(feature_node->id, NodeType::Normalize, {}, {{"statistics", "per_bin"}});
+    }
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled(text ? "The tokenizer's settings live in its node only."
-                             : "These settings live in their nodes only; this dialog only loads the files.");
+    ImGui::TextDisabled(text    ? "The tokenizer's settings live in its node only."
+                        : image ? "These settings live in their nodes only; this dialog only loads the files."
+                                : "This dialog loads, cuts and pads the clips; nothing else. There is no hidden "
+                                  "scaling: what the model reads is what the nodes say.");
     ImGui::PopTextWrapPos();
     if (open_id >= 0) node_editor_->RequestOpenNode(open_id);
     if (focus_id >= 0) node_editor_->FocusNode(focus_id);

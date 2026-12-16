@@ -2,6 +2,8 @@
 #pragma once
 
 #include <string>
+#include <cstdint>
+#include <optional>
 #include <functional>
 #include <future>
 #include <memory>
@@ -84,10 +86,14 @@ private:
     AuthClient();
     ~AuthClient();
 
-    void SetState(AuthState state);
+    friend struct AuthClientTestAccess;
+    bool RefreshCurrentSession(bool scheduled);
+    void LogoutIfCurrent(std::optional<std::uint64_t> expected);
+    bool SaveSessionLocked();
+    void ClearSavedSessionLocked();
 
     // HTTP request helpers
-    AuthResult DoLogin(const std::string& endpoint, const std::string& json_body);
+    AuthResult DoLogin(const std::string& url, std::uint64_t revision, const std::string& json_body);
     void RefreshLoop();
 
     // Token storage path
@@ -95,6 +101,7 @@ private:
 
     // State
     mutable std::mutex mutex_;
+    std::uint64_t revision_ = 0;
     AuthState state_ = AuthState::Offline;
     std::string api_base_url_ = "http://127.0.0.1:3002/api";
     std::string jwt_token_;

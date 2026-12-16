@@ -43,10 +43,13 @@ std::filesystem::path SparseCacheArtifactPath(const MaterializationCacheConfig& 
                                               const std::string& cache_key);
 
 // The key of the table `feeder` prepares: the Data Input (its file's size
-// and time, or its rows when it has no file), and each step from it to
+// and signed native file-clock time, or its rows when file metadata cannot be
+// read), and each step from it to
 // `feeder` with its settings and the files it reads. Not cacheable when a
 // step keeps fitted state, runs SQL (a query can read any file) or is not a
-// table step. The Data Input's data must be loaded.
+// table step. The Data Input's data must be loaded. Replacements preserving
+// both size and exact timestamp are indistinguishable; this is not a content
+// digest or a guarantee against a source changing during preparation.
 PreparedDataKey ComputePreparedDataKey(const std::vector<gui::MLNode>& nodes,
                                        const std::vector<gui::NodeLink>& links,
                                        int feeder,

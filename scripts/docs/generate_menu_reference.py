@@ -97,6 +97,8 @@ WHEN_TEXT = {
     "training_not_paused": "unless training is paused",
     "training_running": "while training runs",
     "training_not_running": "unless training runs",
+    "training_waiting_for_gpu": "while the run waits for the GPU",
+    "training_not_waiting_for_gpu": "unless the run waits for the GPU",
     "signed_in": "when you are signed in",
     "signed_out": "when you are signed out",
     "no_project": "when no project is open",

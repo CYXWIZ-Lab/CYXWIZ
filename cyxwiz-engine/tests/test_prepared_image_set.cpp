@@ -4,7 +4,9 @@
 // labels CSV) with grey, RGBA, 16-bit, JPEG and unreadable files; no
 // example dataset.
 
+#include "../src/core/project_cache_dir.h"
 #include "../src/core/image_channel_stats.h"
+#include "role_transform_test_util.h"
 #include "../src/core/image_dataset_batcher.h"
 #include "../src/core/image_utils.h"
 #include "../src/core/normalize_from_training.h"
@@ -158,7 +160,7 @@ void CheckSet(const DataRegistry::ImageDatasetEntry& entry, const std::string& n
 }
 
 // Channel statistics on each device agree with the host over the readable rows.
-void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
+void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry, size_t expected_images) {
     const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
     Check(prepared.set != nullptr, "prepared for the statistics");
     const auto& set = *prepared.set;
@@ -180,7 +182,8 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
         af::setBackend(backend);
         size_t calls = 0;
         const ImageChannelStats stats = MeasureImageChannelStats(set, [&](size_t, size_t) { ++calls; });
-        Check(stats.images == 5 && images == 5 && stats.mean.size() == 3 && calls > 0, "five readable images measured");
+        Check(stats.images == expected_images && images == expected_images && stats.mean.size() == 3 &&
+                  stats.std_dev.size() == 3 && calls == 1, "one chunk of readable images measured");
         for (size_t c = 0; c < 3; ++c) {
             const double mean = sum[c] / n;
             const double sd = std::sqrt(squares[c] / n - mean * mean);
@@ -190,6 +193,12 @@ void CheckChannelStats(const DataRegistry::ImageDatasetEntry& entry) {
     }
     std::atomic<bool> cancel{true};
     Check(MeasureImageChannelStats(set, {}, &cancel).mean.empty(), "a cancelled measure gives nothing");
+    cancel = false;
+    const auto late = MeasureImageChannelStats(set, [&](size_t done, size_t total) {
+        cancel = done == total;
+    }, &cancel);
+    Check(cancel && late.images == 0 && late.mean.empty() && late.std_dev.empty(),
+          "cancellation on the final progress callback discards the measurement");
 }
 
 // Data Studio's Use in Normalize and Normalize from the training rows
@@ -272,6 +281,29 @@ void CheckTrainPartStats(const DataRegistry::ImageDatasetEntry& entry) {
 // The batcher trains from the set (1.3b): every readable image once per
 // epoch as its row / 255 with its label, the unreadable one and excluded files
 // left out - on every ArrayFire backend this machine has.
+void CheckFileLookup(const DataRegistry::ImageDatasetEntry& entry) {
+    const auto listing = ListImageSet(entry);
+    std::weak_ptr<const PreparedImageSet> mapping;
+    std::weak_ptr<const std::vector<std::string>> names;
+    std::function<std::string(int64_t)> lookup;
+    {
+        const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact}, 1);
+        Check(prepared.set && prepared.from_cache, "file lookup opens the existing cache");
+        mapping = prepared.set;
+        names = prepared.set->SharedFiles();
+        ImageDatasetBatcher batcher(prepared.set, 2, {1.0f, 0.0f, 0.0f, false, 5}, false);
+        batcher.ExcludeFiles({listing.files.front()});
+        lookup = batcher.RowFileLookup();
+    }
+    Check(mapping.expired() && !names.expired(), "only the file names survive the test batcher");
+    for (size_t i = 0; i < listing.files.size(); ++i)
+        Check(lookup(static_cast<int64_t>(i)) == listing.files[i], "exclusions preserve original file IDs");
+    Check(lookup(-1).empty() && lookup(static_cast<int64_t>(listing.files.size())).empty(),
+          "unknown row IDs have no file");
+    lookup = {};
+    Check(names.expired(), "dropping the last lookup releases the file names");
+}
+
 void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
     const auto prepared = PrepareImageSet(entry, {24, 16, ResizeMode::Exact});
     Check(prepared.set != nullptr, "prepared for the batcher");
@@ -282,13 +314,14 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
         af::setBackend(backend);
         const std::string name = backend == AF_BACKEND_CPU ? "cpu" : backend == AF_BACKEND_CUDA ? "cuda" : "opencl";
         ImageDatasetBatcher batcher(prepared.set, 2, {1.0f, 0.0f, 0.0f, false, 5}, true, 5);
+        batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
         Check(batcher.GetNumSamples() == 5, name + ": the unreadable image is left out");
         std::set<size_t> seen;
         while (!batcher.IsEpochComplete()) {
             const auto batch = batcher.GetNextBatch();
             Check(batch.data.Shape() == std::vector<size_t>({batch.size, 16, 24, 3}), name + ": [n, 16, 24, 3]");
             const float* pixels = batch.data.ReadData<float>();
-            const float* labels = batch.labels.ReadData<float>();
+            const int32_t* labels = batch.labels.ReadData<int32_t>();  // class indices
             for (size_t b = 0; b < batch.size; ++b) {
                 bool found = false;
                 for (size_t i = 0; i < set.Count() && !found; ++i) {
@@ -297,7 +330,7 @@ void CheckBatcher(const DataRegistry::ImageDatasetEntry& entry) {
                     for (size_t k = 0; k < set.RowBytes() && same; ++k)
                         // Within a float step: OpenCL may divide as a multiply.
                         same = std::abs(pixels[b * set.RowBytes() + k] - row[k] / 255.0f) <= 1e-6f;
-                    if (same && labels[b] == static_cast<float>(set.Labels()[i])) {
+                    if (same && labels[b] == set.Labels()[i]) {
                         found = seen.insert(i).second;
                     }
                 }
@@ -385,6 +418,7 @@ void CheckFixedTransforms(const DataRegistry::ImageDatasetEntry& entry) {
     Check(!fs::exists(base_path), "reusing it does not decode the images again");
 
     ImageDatasetBatcher batcher(again.set, 3, {1.0f, 0.0f, 0.0f, false, 1}, false, 1);
+    batcher.SetRoleTransform(cyxwiz::test::ClassIndexTargets());
     batcher.SetImageTransforms(split.per_batch);
     const auto batch = batcher.GetNextBatch();
     Check(batch.data.Shape() == std::vector<size_t>({batch.size, 8, 12, 1}), "the batcher reads one channel");
@@ -489,6 +523,9 @@ void CheckOpenCvSteps(const DataRegistry::ImageDatasetEntry& entry) {
 void CheckChangesAndStops(const fs::path& folder, const DataRegistry::ImageDatasetEntry& entry) {
     const PreparedImageSpec spec{8, 8, ResizeMode::Exact};
     const std::string before = PreparedImageSetKey(entry, spec);
+    const std::string fingerprint = ImageSetFingerprint(entry);
+    Check(fingerprint.size() == 64 && ImageSetFingerprint(entry) == fingerprint,
+          "a folder listed twice has one fingerprint");
     Check(PrepareImageSet(entry, spec).set != nullptr, "prepared before the edit");
     // An image edited in place (same name, folder time unchanged) is a new set.
     const fs::path edited = folder / "a" / "a0.png";
@@ -496,6 +533,7 @@ void CheckChangesAndStops(const fs::path& folder, const DataRegistry::ImageDatas
     fs::last_write_time(edited, fs::last_write_time(edited) + std::chrono::seconds(5));
     const std::string after = PreparedImageSetKey(entry, spec);
     Check(after != before, "an image edited in place changes the key");
+    Check(ImageSetFingerprint(entry) != fingerprint, "and the fingerprint a resumed run compares");
     auto rebuilt = PrepareImageSet(entry, spec);
     Check(rebuilt.set && !rebuilt.from_cache, "the edited set is decoded again");
 
@@ -645,7 +683,7 @@ int main() {
     const fs::path root = fs::temp_directory_path() / "cyxwiz_test_prepared_image_set";
     std::error_code ec;
     fs::remove_all(root, ec);
-    SetImageCacheProjectRoot((root / "project").string());
+    SetProjectCacheRoot((root / "project").string());
 
     // Class folders: a = colour PNG, grey PNG, unreadable; b = RGBA PNG, 16-bit PNG, JPEG.
     const fs::path folder = root / "folders";
@@ -669,6 +707,7 @@ int main() {
     folders.folder_path = folder.string();
     folders.layout = 0;
     CheckSet(folders, "class folders");
+    CheckFileLookup(folders);
 
     // A flat folder and a labels CSV with class names.
     const fs::path flat = root / "flat";
@@ -693,17 +732,24 @@ int main() {
     csv.labels_csv = (root / "labels.csv").string();
     csv.layout = 1;
     CheckSet(csv, "labels CSV");
+    CheckFileLookup(csv);
     CheckLabelsCsvRows(root);
 
     CheckClassOrder(root);
-    CheckChannelStats(folders);
+    CheckChannelStats(folders, 5);
     CheckTrainPartStats(folders);
+    DataRegistry::ImageDatasetEntry readable;
+    readable.folder_path = (root / "readable").string();
+    readable.layout = 0;
+    Write(root / "readable" / "a" / "one.png", Gradient(24, 16, CV_8UC3, 11));
+    Write(root / "readable" / "b" / "two.png", Gradient(24, 16, CV_8UC3, 12));
+    CheckChannelStats(readable, 2);
     CheckBatcher(folders);
     CheckFixedTransforms(folders);
     CheckOpenCvSteps(folders);
     CheckChangesAndStops(folder, folders);
 
-    SetImageCacheProjectRoot("");
+    SetProjectCacheRoot("");
     fs::remove_all(root, ec);
     std::cout << "test_prepared_image_set: all checks passed\n";
     return 0;

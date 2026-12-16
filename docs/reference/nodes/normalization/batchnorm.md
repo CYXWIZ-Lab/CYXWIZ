@@ -17,7 +17,7 @@ related:
 
 Normalize activations with batch statistics and running estimates.
 
-Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is BatchNorm1D: one per feature of [batch, features]. Training updates the running mean and variance; evaluation and testing reuse those estimates.
+Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchNorm2D: one mean and variance per channel over the batch and every pixel (torch BatchNorm2d). After Flatten it is BatchNorm1D: one per feature of [batch, features]. Inside a Conv1D section (after its first Conv1D, [L, C] per sample) it is BatchNorm1d on [N, C, L]: one per channel over the batch and the steps, and when the batches carry each row's length, over the real steps only, the padding left 0. Training updates the running mean and variance; evaluation and testing reuse those estimates.
 
 | | |
 | --- | --- |
@@ -30,7 +30,7 @@ Before Flatten or a global pool (after Conv2D, in [H, W, C] images) it is BatchN
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Input** | Tensor | Yes | 1 | Float32 activations: [H, W, C] images per sample before Flatten, [batch, features] after. |
+| **Input** | Tensor | Yes | 1 | Float32 activations: [H, W, C] images per sample before Flatten, [L, C] steps inside a Conv1D section, [batch, features] after. |
 
 ## Outputs
 
@@ -87,3 +87,43 @@ Committed graphs in the Engine repository that use this node:
 
 - `examples/cyxgraph/cats_dogs_classifier_v2.cyxgraph`: Cats vs Dogs Image Classifier v2
 - `examples/cyxgraph/speech_command_classifier.cyxgraph`: Speech Command Classifier
+- `examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`: Audio: M5-style CNN on the raw waveform (whole clips)
+- `examples/cyxgraph/call_center_sentiment.cyxgraph`: Call Center Audio Sentiment Classifier
+
+## Inside a Conv1D section
+
+Between a model's first Conv1D and the Flatten or global pool that ends its
+section, Batch Norm runs on `[L, C]` samples as `torch.nn.BatchNorm1d(C)` on
+`[N, C, L]`: one mean and variance per channel, over the batch and every
+step. Put it after each Conv1D, as raw-waveform networks such as M5 do (see
+`examples/cyxgraph/audio/test_11_raw_waveform_m5.cyxgraph`).
+
+When the batches carry each row's length (Whole clip audio, a Text
+Tokenizer's padded rows), it reads each row's real steps only, after the
+windows before it:
+
+- the mean and variance count the batch's real steps, the padding left out,
+  so a clip normalises the same in a batch of short clips as in a batch of
+  long ones;
+- the steps after a row's own stay 0, and get no gradient;
+- the running estimates follow torch's rule over the real steps (the
+  variance scaled by `R / (R - 1)` for `R` real steps); a batch with no real
+  step leaves them as they are.
+
+Evaluation and testing use the running estimates, so a clip then gives the
+same output in any batch.
+
+**One place it differs from PyTorch.** A training batch with a single real
+step in all (one clip in the batch, one step left) has no variance to
+measure. PyTorch raises an error there ("Expected more than 1 value per
+channel when training"); the Engine, as its Batch Norm does everywhere,
+gives the shift `beta` for that step, passes no gradient to its input, and
+updates the running variance with factor 1. With `gamma` 1.5, `beta` 0.25,
+momentum 0.1, the running mean 0 and variance 1, the step `x = 2` gives
+`0.25`; the running mean becomes `0.2` and the running variance `0.9`. A
+last batch of one short clip does not end the run. Keep the batch size at 2
+or more for statistics worth learning from.
+
+Before the first Conv1D, a Batch Norm reads each sample as one row of
+values: on audio it needs a Flatten before it (on the raw waveform it is
+refused with `CW-C-0205`).

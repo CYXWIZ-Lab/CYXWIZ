@@ -50,7 +50,10 @@ public:
     // The step goes through DispatchNeuralProviderOp (layer "Adam"): a
     // provider failure is false with the reason, or under the Fail provider
     // policy (a Strict run) NeuralProviderRouteError.
-    static bool StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why);
+    // global_norm (with max_grad_norm > 0): receives the gradients' global
+    // norm before the clip, one value left on the device (no host read).
+    static bool StepTogether(const std::vector<Group>& groups, float max_grad_norm, std::string& why,
+                             Tensor* global_norm = nullptr);
 
 protected:
     std::set<std::string> no_decay_parameters_;

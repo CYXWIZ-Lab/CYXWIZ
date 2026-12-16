@@ -40,20 +40,32 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 | `rows` (property) |  |
 | `valid` (property) |  |
 
+### `AudioFileFacts`
+
+| Member | What it does |
+|---|---|
+| `AudioFileFacts(/, *args, **kwargs)` |  |
+| `channels` (property) |  |
+| `error_message` (property) |  |
+| `frames` (property) |  |
+| `rms` (property) |  |
+| `sample_rate` (property) |  |
+| `valid` (property) |  |
+
 ### `AudioProcessing`
 
 | Member | What it does |
 |---|---|
 | `AudioProcessing(/, *args, **kwargs)` |  |
 | `add_noise(audio: AudioData, snr_db: float = 20.0, seed: int = 42) -> AudioData` |  |
+| `check_audio(filepath: os.PathLike \| str \| bytes) -> AudioFileFacts` |  |
 | `compute_mel_spectrogram(audio: AudioData, config: MelConfig = MelConfig()) -> AudioFeatures` |  |
 | `compute_mfcc(audio: AudioData, config: MFCCConfig = MFCCConfig()) -> AudioFeatures` |  |
 | `compute_spectrogram(audio: AudioData, config: SpectrogramConfig = SpectrogramConfig()) -> AudioFeatures` |  |
-| `load_audio(filepath: str, target_sr: int = 16000) -> AudioData` |  |
+| `load_audio(filepath: os.PathLike \| str \| bytes, target_sr: int = 16000) -> AudioData` |  |
 | `normalize(audio: AudioData) -> AudioData` |  |
-| `pitch_shift(audio: AudioData, semitones: float = 0.0) -> AudioData` |  |
+| `read_audio(filepath: os.PathLike \| str \| bytes, first_frame: int = 0, samples: int = 0, sample_rate: int = 0) -> AudioData` |  |
 | `resample(audio: AudioData, target_sr: int) -> AudioData` |  |
-| `time_stretch(audio: AudioData, rate: float = 1.0) -> AudioData` |  |
 | `trim_silence(audio: AudioData, threshold_db: float = -40.0) -> AudioData` |  |
 
 ### `MFCCConfig`
@@ -64,7 +76,6 @@ Derives from `MelConfig`.
 |---|---|
 | `MFCCConfig(self: MFCCConfig) -> None` |  |
 | `n_mfcc` (property) |  |
-| `use_energy` (property) |  |
 
 ### `MelConfig`
 

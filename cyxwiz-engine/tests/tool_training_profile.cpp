@@ -4,32 +4,40 @@
 // breakdown and the host syncs from the training trace.
 //
 // Usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N]
-//                                [--out result.json] [--device opencl:0] [--memory 1]
-// --device picks one of this machine's verified routes (cpu, cuda, opencl,
-// oneapi); without it the saved compute preference applies.
+//                                [--out result.json] [--memory 1]
+//                                [--chain-limit N]
+// The device is the test device, like every test's: CYXWIZ_TEST_ARRAYFIRE_BACKEND
+// (cpu when unset), qualified and pinned with the Strict policy. The tool runs
+// in a scratch user folder (scratch_user_folders.cpp), so the user's saved
+// routes and compute preference are not read.
 // Set CYXWIZ_PROFILE_STAGE_SYNC=1 to charge device time to the stage that
 // issued it (removes CPU/GPU overlap; compare both runs).
-#include "../src/core/compute_runtime_paths.h"
+// --chain-limit N: the supervised Dense chains' size limit for this run, in
+// rows x weights per call (fused_work_limit.h; 0: none, so every chain the
+// provider takes is fused; 1: every chain on ArrayFire), to time the fused
+// kernels against ArrayFire on whole runs (a measurement, not the shipped
+// limit).
+#include "../src/core/fused_work_limit.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/graph_job_memory_probe.h"
 #include "../src/core/graph_training_job.h"
-#include "../src/core/machine_compute_preference.h"
 #include "../src/core/model_builder.h"
 #include "../src/core/model_memory_estimate.h"
-#include "../src/core/route_qualification_snapshot.h"
 #include "../src/core/training_trace_collector.h"
+#include "oracle/training_oracle_test.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <map>
-#include <mutex>
+#include <numeric>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -50,53 +58,32 @@ double Percentile(std::vector<double> values, double p) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N] [--out file] [--device backend:id]\n";
+        std::cerr << "usage: cyxwiz-training-profile <graph.cyxgraph> [--batches N] [--warmup N] [--out file] [--memory 1] "
+                     "[--chain-limit N]\n";
         return 2;
     }
     const fs::path graph_path = argv[1];
     int batches = 100;
     int warmup = 10;
     fs::path out;
-    std::string device;
     bool memory_only = false;  // --memory 1: print the admission memory probe and exit
+    std::optional<std::uint64_t> chain_limit;  // --chain-limit N
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string flag = argv[i];
         if (flag == "--batches") batches = std::max(1, std::atoi(argv[i + 1]));
         else if (flag == "--warmup") warmup = std::max(0, std::atoi(argv[i + 1]));
         else if (flag == "--out") out = argv[i + 1];
-        else if (flag == "--device") device = argv[i + 1];
         else if (flag == "--memory") memory_only = std::string(argv[i + 1]) == "1";
+        else if (flag == "--chain-limit") {
+            chain_limit = std::strtoull(argv[i + 1], nullptr, 10);
+            cyxwiz::SetFusedWorkLimitForTesting(cyxwiz::FusedWorkConsumer::SupervisedChains, *chain_limit);
+        }
     }
 
-    // This machine's verified routes (Preferences > Devices > Verify), as the
-    // Engine and the node load them; unverified devices are refused.
-    const auto qualification =
-        cyxwiz::LoadAndInstallRouteQualificationSnapshot(cyxwiz::GetRouteQualificationCachePath());
-    if (!qualification.loaded) std::cerr << "route qualification: " << qualification.message << "\n";
-    const auto preference = cyxwiz::ApplyMachineComputePreference();
-    if (!preference.loaded) std::cerr << "compute preference: " << preference.message << "\n";
-    if (!device.empty()) {
-        const auto colon = device.find(':');
-        const std::string backend = device.substr(0, colon);
-        const int device_id = colon == std::string::npos ? 0 : std::atoi(device.c_str() + colon + 1);
-        const std::map<std::string, cyxwiz::DeviceType> backends = {
-            {"cpu", cyxwiz::DeviceType::CPU}, {"cuda", cyxwiz::DeviceType::CUDA},
-            {"opencl", cyxwiz::DeviceType::OPENCL}, {"oneapi", cyxwiz::DeviceType::ONEAPI}};
-        const auto type = backends.find(backend);
-        if (type == backends.end()) {
-            std::cerr << "unknown --device backend '" << backend << "' (cpu, cuda, opencl, oneapi)\n";
-            return 2;
-        }
-        // The route's verified identity, so the device preflight accepts it.
-        std::string fingerprint;
-        if (const auto snapshot = cyxwiz::GetRouteQualificationSnapshot()) {
-            for (const auto& route : snapshot->routes) {
-                if (route.type == type->second && route.device_id == device_id) fingerprint = route.physical_fingerprint;
-            }
-        }
-        if (fingerprint.empty()) std::cerr << "--device " << device << ": no verified route on this machine\n";
-        cyxwiz::CommitExecutionDeviceSelectionState({type->second, device_id, fingerprint});
-    }
+    cyxwiz::test::PinTrainingDevice();  // the test device, qualified, Strict
+    const auto pinned = cyxwiz::test::TrainingTestDevice();
+    std::cerr << "training device: " << cyxwiz::ExecutionDeviceSelectionBackendName(pinned.type) << " " << pinned.id
+              << " (Strict)\n";
 
     std::ifstream in(graph_path, std::ios::binary);
     if (!in) {
@@ -194,17 +181,25 @@ int main(int argc, char** argv) {
                 {"batch_size", batch_size},
                 {"tokens_per_sample", tokens_per_sample},
                 {"stage_sync", std::getenv("CYXWIZ_PROFILE_STAGE_SYNC") != nullptr},
+                {"chain_limit", chain_limit ? json(*chain_limit) : json(nullptr)},
                 {"device", trace.effective_backend + ":" + std::to_string(trace.effective_device_id) + " " +
                                trace.effective_device_name},
                 {"batch_ms_median", median},
+                {"batch_ms_mean", steady.empty() ? 0.0
+                                                 : std::accumulate(steady.begin(), steady.end(), 0.0) /
+                                                       static_cast<double>(steady.size())},
                 {"batch_ms_p10", Percentile(steady, 0.1)},
                 {"batch_ms_p90", Percentile(steady, 0.9)},
+                {"batch_ms_p99", Percentile(steady, 0.99)},
+                {"batch_ms_max", steady.empty() ? 0.0 : *std::max_element(steady.begin(), steady.end())},
                 {"tokens_per_second", median > 0 ? tokens * 1000.0 / median : 0.0},
                 {"wall_seconds_including_setup", wall_s},
                 {"host_syncs_per_batch", seen ? double(trace.arrayfire_host_sync_count) / seen.load() : 0.0},
                 {"host_sync_bytes_per_batch", seen ? double(trace.arrayfire_host_sync_bytes) / seen.load() : 0.0},
                 {"first_loss", losses.empty() ? 0.0f : losses.front()},
-                {"last_loss", losses.empty() ? 0.0f : losses.back()}};
+                {"last_loss", losses.empty() ? 0.0f : losses.back()},
+                // Every batch's reported loss: two builds compare curves with it.
+                {"loss_curve", losses}};
     json stages = json::array();
     double stage_total = 0.0;
     json layer_report = json::array();

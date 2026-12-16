@@ -235,6 +235,12 @@ void Note(const char* text) {
     ImGui::PopTextWrapPos();
 }
 
+RowClip WideRowClip() {
+    const ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float left = ImGui::GetWindowPos().x;
+    return {ImVec2(left, dl->GetClipRectMin().y), ImVec2(left + ImGui::GetWindowSize().x, dl->GetClipRectMax().y)};
+}
+
 void Section(const char* title) {
     if (!title || !title[0]) return;
     ImGui::TableNextRow();
@@ -249,12 +255,34 @@ void Section(const char* title) {
     cyxwiz::ui::FontScope font(cyxwiz::ui::Font::Medium);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->PushClipRect(ImGui::GetWindowPos(),
-                     ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x,
-                            ImGui::GetWindowPos().y + ImGui::GetWindowSize().y));
+    const RowClip clip = WideRowClip();
+    dl->PushClipRect(clip.min, clip.max);
     dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), at, ImGui::GetColorU32(t.text_dim), upper.c_str());
     dl->PopClipRect();
     ImGui::Dummy(ImVec2(1.0f, ImGui::GetTextLineHeight()));
+}
+
+bool SectionToggle(const char* title, bool open) {
+    if (!title || !title[0]) return open;
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    std::string upper(title);
+    for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    ImGui::Spacing();
+    cyxwiz::ui::FontScope font(cyxwiz::ui::Font::Medium);
+    ImGui::PushStyleColor(ImGuiCol_Text, t.text_dim);
+    ImGui::SetNextItemOpen(open, ImGuiCond_Always);
+    // The row spans the columns, but ImGui keeps the title inside the label column: drawn with the
+    // panel as its clip, as Section() draws its title, so a long heading is not cut
+    const RowClip clip = WideRowClip();
+    ImGui::PushClipRect(clip.min, clip.max, false);
+    const bool now = ImGui::TreeNodeEx(upper.c_str(), ImGuiTreeNodeFlags_NoTreePushOnOpen |
+                                                          ImGuiTreeNodeFlags_NoAutoOpenOnLog |
+                                                          ImGuiTreeNodeFlags_SpanAllColumns);
+    ImGui::PopClipRect();
+    ImGui::PopStyleColor();
+    return now;
 }
 
 void Status(const char* key) {

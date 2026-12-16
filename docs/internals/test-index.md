@@ -32,10 +32,10 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 411 | 271 |
-| Backend unit tests (`cyxwiz-tests`) | 69 files | all, through `cyxwiz-tests` |
+| Engine tests | 463 | 323 |
+| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
-| Python: pycyxwiz (the Python library) | 9 modules | see below |
+| Python: pycyxwiz (the Python library) | 10 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
 
@@ -51,6 +51,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_computation_truth_attention_padding` | Attention over padded token rows. | yes |
 | `test_computation_truth_batchnorm1d` | BatchNormModule (BatchNorm 1D on [batch, features]) against torch.nn.BatchNorm1d. | yes |
 | `test_computation_truth_classic_ml` | Classical supervised models (Group C classic ML nodes) against scikit-learn 1.8. | yes |
 | `test_computation_truth_clustering` | Clustering (the clustering panels and nodes) against PyTorch float64 references of scikit-learn's KMeans / DBSCAN / GaussianMixture / cluster metrics and scipy's linkage / fcluster / cophenet. | yes |
@@ -64,8 +65,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_optimizer_trajectory` | 50-step optimizer trajectories against PyTorch, in which epsilon matters. | yes |
 | `test_computation_truth_ppo` | Stable-Baselines3 loss and its gradients for Gaussian and categorical policies under three settings, log-probabilities, GAE, and the samplers' seeds and distributions, and orthogonal weight init. | yes |
 | `test_computation_truth_recurrent` | LSTMModule / GRUModule / RNNModule and bidirectional LSTMLayer / GRULayer / RNNLayer against PyTorch nn.LSTM / nn.GRU / nn.RNN. | yes |
+| `test_computation_truth_recurrent_dropout` | Dropout between stacked LSTM / GRU / RNN layers with PyTorch's rules. | yes |
+| `test_computation_truth_recurrent_states` | LSTMLayer / GRULayer / RNNLayer final and initial states against PyTorch nn.LSTM / nn.GRU / nn.RNN. | yes |
 | `test_computation_truth_roc_pr` | ROC and precision-recall curves (ModelEvaluation, on the ArrayFire device) against scikit-learn. | yes |
 | `test_computation_truth_sac` | Stable-Baselines3 2.7. | yes |
+| `test_computation_truth_sequence_batchnorm` | Batch Norm inside a Conv1D section. | yes |
+| `test_computation_truth_sequence_pool` | Pooling over time that reads each row's length. | yes |
+| `test_computation_truth_sequence_windows` | The Conv1D section's windows reading each row's length. | yes |
 | `test_computation_truth_signal` | cyxwiz::SignalProcessing against numpy.fft, scipy.signal and PyWavelets: fixtures/signal_scipy.json from reference/generate_signal_fixtures.py. | yes |
 | `test_computation_truth_spatial_layers` | *No description in the source yet.* | yes |
 | `test_computation_truth_statistical_tests` | cyxwiz::StatisticalTests against scipy and statsmodels. | yes |
@@ -79,7 +85,9 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_vec_normalize` | The Engine's VecNormalize (core/rl/vec_normalize) against Stable-Baselines3's. | yes |
 | `test_computation_truth_word_embeddings` | Word vectors. | yes |
 | `test_engine_node_parity` | Engine vs Server Node training parity. | yes |
+| `test_oracle_audio_dsp` | The audio DSP core (cyxwiz/audio_dsp.h) against torchaudio 2.10. | yes |
 | `test_oracle_data` | Level 3 of the oracle harness, tabular data end to end. | yes |
+| `test_oracle_resume` | The resume oracle: a run resumed from a checkpoint is the run that was never stopped. | yes |
 | `test_oracle_train` | Level 2 of the oracle harness. | yes |
 | `test_pipeline_operator_materializer_parity` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 
@@ -87,6 +95,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_audio_clip_policy` | The clip policy of an audio Data Input. | yes |
 | `test_bpe_piece_policy_operator` | Cases "Arrow tokenizer fits reloads and rejects conflicting BPE piece policies", "Arrow BPE starting units fit reload decode and reject explicit mismatch" | no |
 | `test_dqn_trainer` | The Engine's DQN, headless. | yes |
 | `test_fused_ppo` | PPO's provider kernels against the ArrayFire path. | yes |
@@ -97,10 +106,14 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_environment_switch` | A running interpreter moves to another project's environment: two venvs on the Python the build uses, each with its own site-packages. | yes |
 | `test_rl_dashboard_presentation` | What the RL Training Dashboard says: the header in plain words, the figure cards, the updates CSV. | yes |
 | `test_rl_device_presentation` | What the RL surfaces say about a PPO run's device. | yes |
+| `test_rl_engine_terms` | A task's Python terms without Python. | yes |
+| `test_rl_episode_terms` | The episode term log: each reward term summed per copy over an episode, the last episodes kept, endings counted. | yes |
 | `test_rl_graph_compile` | A reinforcement learning graph compiles. | yes |
 | `test_rl_graph_training` | Train on an RL graph, as the Engine's Train does it. | yes |
 | `test_rl_playback_presentation` | The Policy Playback panel's words: status, buttons, facts, where the copy is seen, the action in words, the policy's line. | yes |
 | `test_rl_provider_dispatch` | The RL provider calls go through the one provider dispatch. | yes |
+| `test_rl_task_document` | The task document: the terms of the five task nodes, the task's settings and its own numbers, composed into the text a plugin's ITaskProvider reads and read back. | yes |
+| `test_rl_task_presentation` | What the task nodes show (core/rl_task_presentation.h). | yes |
 | `test_route_probe_environment_child` | *No description in the source yet.* | yes |
 | `test_sac_trainer` | The Engine's SAC, headless. | yes |
 | `test_simulation_commands` | The graph run's commands (core/simulation_commands). | no |
@@ -168,6 +181,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_python_requirements` | Checks `core/python_detector.h` *(no description in the source yet)* | no |
 | `test_python_scan_cache` | Python scan cache: a start uses the last scan when nothing changed, and scans again when an interpreter changed, went away, none is usable, the saved path is not in it, or the Engine needs another ... | yes |
 | `test_python_setup_presentation` | Python setup view: chip and dialog wording for scanning, ready, choose and missing states. | yes |
+| `test_python_task_terms` | A task's Python terms in a run: the fixture bundle example-terms.cyxnode is listed by the Python node provider and its code runs only once approved. | yes |
 | `test_python_tokenizer` | Python tokenizer for the Script Editor colouring: both quote kinds, triple quotes, prefixes, escapes, numbers, decorators. | yes |
 | `test_runtime_console_commands` | Checks `core/runtime_console_commands.h` *(no description in the source yet)* | no |
 | `test_script_keys` | Script Editor run/debug keys: each key does one thing; the debugger's keys apply only during a debug session. | yes |
@@ -212,8 +226,10 @@ its own program and exits with a non-zero code when a check fails.
 | `test_text_loader_csv_preflight` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_text_preflight_nodes` | Checks `core/preflight_validator.h` *(no description in the source yet)* | no |
 | `test_text_smoke_graph_patterns` | Checks `gui/node_editor.h` *(no description in the source yet)* | no |
+| `test_text_token_vocabulary` | The Embedding that reads a Text Tokenizer's ids against the vocabulary they come from. | yes |
 | `test_text_tokenizer_operator` | Checks `core/node_executors/text_tokenizer_operator.h` *(no description in the source yet)* | no |
 | `test_text_vectorizer_fitted_state` | Checks `core/node_executors/count_vectorizer_operator.h` *(no description in the source yet)* | no |
+| `test_token_lengths` | Each padded row's real tokens: Batch::lengths, int32 [batch], counted by the batcher that holds the ids. | yes |
 | `test_transformer_constructor` | Seed the way training does. | yes |
 | `test_transformer_dropout` | Seed the way training does. | yes |
 | `test_ui_tokens` | Design tokens: the status vocabulary and the light and dark colour sets, checked for the words, icons and contrast the cyxwiz-engine-frontend skill requires. | yes |
@@ -264,7 +280,9 @@ its own program and exits with a non-zero code when a check fails.
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
 | `test_onnx_export` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. | yes |
+| `test_remote_model_weights` | Checks `network/remote_model_weights.h` *(no description in the source yet)* | yes |
 | `test_runtime_log_export` | Checks `core/runtime_log_export.h` *(no description in the source yet)* | no |
+| `test_training_checkpoint` | Checkpoint v2: one format, written by SaveTrainingCheckpoint and opened by OpenCheckpoint. | yes |
 | `test_tree_model_artifact` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
 | `test_tree_model_predictor_operator` | Checks `core/node_executors/decision_tree_trainer.h` *(no description in the source yet)* | no |
 | `test_warm_start_checkpoint` | Warm start from a checkpoint: weights only, tokenizer identity, exact parameter compatibility, and provenance written by later checkpoints. | yes |
@@ -300,6 +318,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_batcher_chunking` | Feature values do not depend on how a table is chunked. | yes |
 | `test_arrow_batcher_resident` | Device-resident training features. | yes |
 | `test_async_task_lifecycle` | Task-manager shutdown and owner lifetime. | no |
+| `test_audio_training` | Audio graphs from the Data Input to a trained model. | yes |
 | `test_batcher_refusals` | A batcher refuses what it cannot train on, with the reason, instead of returning something that trains silently wrong. | yes |
 | `test_branch_graph_training` | Branched graphs through the Engine's own path, against PyTorch: Data Input -&gt; Split -&gt; two Dense branches -&gt; Concatenate / Add -&gt; MSE. | yes |
 | `test_classification_probabilities` | ClassificationClassProbabilities: the per-class probabilities the Test step keeps for its curves. | yes |
@@ -310,23 +329,30 @@ its own program and exits with a non-zero code when a check fails.
 | `test_fit_on_train_rows` | Fit on the Train rows. | yes |
 | `test_freeze_actions` | The canvas Freeze actions and the Trainable / Frozen count on a small graph: stem convolution, BatchNorm, ReLU, a second convolution, a head. | yes |
 | `test_gradient_boosting_operator` | Checks `core/node_executors/gradient_boosting_operator.h` *(no description in the source yet)* | no |
+| `test_graph_compiler_loss_form` | The loss against the model's last operation: one case per cell of the loss / prediction-form table in loss_prediction_form.h. | yes |
 | `test_graph_training_job` | Headless graph training. | yes |
 | `test_graph_training_sequence_preflight` | Checks `core/user_folders.h` *(no description in the source yet)* | no |
 | `test_hyperparam_search` | Hyperparameter search logic with a stand-in trial function. | yes |
 | `test_hyperparam_search_presentation` | Hyperparameter Search's presentation. | yes |
+| `test_inference_server_lifecycle` | Only used with a stopped listener. | yes |
 | `test_kept_tests` | Kept tests: a test's per-row table saved once as a Parquet file in &lt;project&gt;/results/tests - the file name, the round trip with its metadata and kept name, never replacing a file, and the list newest ... | yes |
 | `test_learning_rate_range` | The learning rate range test. | yes |
+| `test_metric_accumulator` | MetricAccumulator: a pass's loss and metrics summed on the device and read once, against the same sums worked by hand. | yes |
 | `test_metric_graph_training` | Metric learning through the Engine's own path, against PyTorch. | yes |
 | `test_metric_learning_batch_contracts` | Checks `core/metric_learning_batch.h` *(no description in the source yet)* | no |
 | `test_metric_learning_inference_input` | Checks `inference/metric_learning_inference_input.h` *(no description in the source yet)* | no |
 | `test_metric_learning_inference_outputs` | Checks `core/metric_learning_inference_outputs.h` *(no description in the source yet)* | no |
 | `test_metric_learning_metrics` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | yes |
 | `test_ml_readiness` | Data Studio's ML readiness. | yes |
-| `test_modality_batcher_drop_last` | Checks `core/audio_dataset_batcher.h` *(no description in the source yet)* | yes |
+| `test_modality_batcher_drop_last` | Checks `core/audio_manifest.h` *(no description in the source yet)* | yes |
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
+| `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
+| `test_one_batch_type` | One batch type for every kind of data. | yes |
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
+| `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
+| `test_run_test_trained_labels` | Run Test reads the trained run's labels. | yes |
 | `test_scheduler_node_training` | Scheduler nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; SGD -&gt; scheduler node. | yes |
 | `test_sequence_tag_metrics` | Sequence-tag metrics on the device. | yes |
 | `test_sparse_feature_dataset_batcher` | Checks `core/prefetch_batcher.h` *(no description in the source yet)* | yes |
@@ -336,12 +362,14 @@ its own program and exits with a non-zero code when a check fails.
 | `test_training_batcher_setup` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
 | `test_training_core_link` | Links only cyxwiz-training-core + cyxwiz-backend (no Engine sources, no stubs): proves the core is self-contained, as a Server Node needs it. | no |
 | `test_training_executor_arrow_parquet` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | yes |
-| `test_training_executor_dataset_handle` | Checks `core/legacy_dataset_batchers.h` *(no description in the source yet)* | no |
+| `test_training_executor_dataset_handle` | Checks `core/crash_run_recorder.h` *(no description in the source yet)* | no |
+| `test_training_executor_one_entry` | One way into a training run. | yes |
 | `test_training_health` | Training health. 1. The recorder against numpy / torch (generate_training_health_fixtures.py). | yes |
 | `test_training_manager_session` | Train starts tables through an Arrow recipe (training_recipe.h). | no |
 | `test_training_progress_estimate` | Training progress fraction and remaining-time estimate (dashboard + Tasks). | no |
 | `test_training_report_window` | The Training Dashboard's batch points are the mean since the previous point: ReportWindow turns an epoch's running sums into them. | yes |
 | `test_training_scheduler_lifecycle` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
+| `test_training_trace_writer` | The training trace's file writer. | yes |
 | `test_trial_runner` | A search trial trains from Train's recipe. | no |
 
 ### Data: tables, files, images and media
@@ -351,6 +379,13 @@ its own program and exits with a non-zero code when a check fails.
 | `test_arrow_data_table` | Arrow &lt;-&gt; DataTable: the Table Viewer profiles its DataTable as Arrow, and opens Arrow results as a DataTable. | yes |
 | `test_arrow_integration` | Tests the complete Data Studio foundation. | no |
 | `test_asset_preview` | Asset Browser light preview: file kinds, the bounded CSV / TSV / Parquet / text peek, the large-file row estimate and the summary line. | yes |
+| `test_audio_deltas` | Delta features on the Spectrogram, Mel Spectrogram and MFCC nodes. | no |
+| `test_audio_ingress` | Audio from files to the batch's waveforms. | yes |
+| `test_audio_input_presentation` | What the audio screens say (mockup M1). | yes |
+| `test_audio_manifest` | The audio manifest (audio_manifest.h): what an audio Data Input holds, decided once when it is applied. | yes |
+| `test_audio_normalize` | Audio features are scaled only by the graph's Normalize: nothing hidden. | yes |
+| `test_audio_preparation` | What an audio run's checkpoint records about its recordings and their features, and who reads it. | yes |
+| `test_audio_wired_roles` | An audio Validation / Test dataset wired to the Data Split, as training and Run Test read it. | yes |
 | `test_cache_prune` | The prepared-data caches' rule. | yes |
 | `test_cloud_job_datasets` | The Engine's side of a CyxCloud dataset in a remote job. | yes |
 | `test_column_transform_operators` | Fitted column transforms. | yes |
@@ -416,6 +451,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_pipeline_operator_metadata` | Checks `core/node_executors/pipeline_operator_factory.h` *(no description in the source yet)* | no |
 | `test_portable_random` | cyxwiz::portable draws: the same numbers on every compiler and OS, and the right distribution. | yes |
 | `test_portfolio_weights` | The Portfolio Weights step against the exact KKT solutions of tests/computation_truth/reference/generate_optimization_fixtures.py ("portfolio"). | yes |
+| `test_prepared_audio_set` | The prepared audio set (prepared_audio_set.h). | yes |
 | `test_prepared_data_cache` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_prepared_image_set` | The prepared image set: every image of an image Data Input decoded once to uint8 [N, H, W, 3] at the Resize size and mode, kept in cache/images. | no |
 | `test_query_result_cache` | Saved query results: the key, saving and reading back (with the row-limit flag), the size limits, pruning, and one run for the same key asked twice at once. | yes |
@@ -436,7 +472,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_tabular_loader_apply_context` | Checks `gui/loaders/tabular_loader.h` *(no description in the source yet)* | no |
 | `test_tabular_publication` | Checks `core/arrow_dataset.h` *(no description in the source yet)* | no |
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
-| `test_time_series_analysis_operators` | Checks `core/node_executors/time_series_analysis_operators.h` *(no description in the source yet)* | no |
+| `test_time_series_analysis_operators` | Checks `core/formats/timeseries_dataset.h` *(no description in the source yet)* | no |
 | `test_time_series_recurrent_rows` | A recurrent layer first on time-series window rows. | yes |
 
 ### Graphs, nodes and pipelines
@@ -449,11 +485,12 @@ its own program and exits with a non-zero code when a check fails.
 | `test_decision_tree_operator` | Checks `core/node_executors/decision_tree_operator.h` *(no description in the source yet)* | no |
 | `test_example_graphs_compile` | The shipped examples compile: the text classifiers and the image ResNet. | yes |
 | `test_graph_compiler_deferred_nodes` | Checks `core/graph_compiler.h` *(no description in the source yet)* | yes |
+| `test_graph_compiler_label_width` | The labels against the model's outputs when the graph compiles. | yes |
 | `test_graph_topology_utils` | Checks `core/graph_topology_utils.h` *(no description in the source yet)* | no |
 | `test_layer_view_presentation` | The Studio Debugger's layer view model: views picked by the tensors' roles and shapes. | no |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
-| `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | no |
+| `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
 | `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
 | `test_node_palette` | Where the palettes put a node. | yes |
 | `test_node_presets` | Node presets: built-ins, the saved store's round trip, replacement by name, and applying a preset to a node. | yes |
@@ -479,7 +516,9 @@ its own program and exits with a non-zero code when a check fails.
 | Test | What it checks | ctest |
 | --- | --- | --- |
 | `test_cloud_gateway_address` | Where the Engine looks for the CyxCloud gateway. | yes |
+| `test_cloud_lifetimes` | Real GUI ownership paths against an isolated loopback service. | yes |
 | `test_cloud_source_presentation` | The Data Input dialog's CyxCloud source panel. | yes |
+| `test_job_manager_updates` | Real JobManager stream callbacks, without sockets or a GUI. | yes |
 | `test_remote_job_presentation` | Remote training screens: fit card, failure card, checkpoints, resume and progress. | no |
 | `test_server_address` | One server address for the Engine and the server node: the same rules as the cyxcloud CLI. | yes |
 | `test_server_address_view` | What the Servers screens show for the one server address: the rows, the kind of address, the problem line and the front door's /health reply. | yes |
@@ -499,10 +538,12 @@ its own program and exits with a non-zero code when a check fails.
 | `test_properties_presentation` | The Properties panel's view model on the nodes of the A7 test graph. | yes |
 | `test_quality_analyzer_presentation` | Quality Analyzer dialog view model. | yes |
 | `test_reservation_presentation` | Reservation card presentation. | no |
+| `test_resume_run_presentation` | Train &gt; Resume a run. | yes |
 | `test_runtime_log_presentation` | Checks `core/runtime_log_presentation.h` *(no description in the source yet)* | yes |
 | `test_runtime_timeline_layout` | Where the Runtime Timeline draws its events: on a time axis when they carry their time, packed in order when they do not. | yes |
 | `test_separate_windows` | Windows of their own. | yes |
 | `test_sequence_fusion_presentation` | Word + POS fusion presentation: the verdict the compiler and the Properties panel share. | no |
+| `test_settings_folder_move` | One settings folder on Linux and macOS (core/settings_folder_move). | yes |
 | `test_start_page_presentation` | Start page and Create Project model: recent project grouping and search, time labels, templates, and Create validation. | yes |
 | `test_studio_toolbar_presentation` | The Studio window's words, rules and folding (core/studio_toolbar_presentation). | yes |
 | `test_task_list_presentation` | What the Background Tasks window says. | yes |
@@ -515,6 +556,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_installer_catalog_arguments` | The add-on catalog the Engine was started with goes to the CyxWiz Installer its add-on buttons open (core/installer_catalog_arguments). | yes |
 | `test_installer_product_removal` | Checks `installer/installer_external_session.h` *(no description in the source yet)* | yes |
 | `test_installer_verification_summary` | Checks `core/backend_pack_decision_reconciliation.h` *(no description in the source yet)* | yes |
 
@@ -539,9 +581,19 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
+| `test_class_weights` | Class weights in the run's label policy. | yes |
+| `test_conv1d_branches` | Conv1D sections in graphs that branch. | yes |
+| `test_dense_chains` | A supervised model's chains of Dense layers, fused on CUDA (the NVIDIA provider's small-network kernels) and on ArrayFire elsewhere. | yes |
+| `test_engine_instance` | Each running Engine gets its own log. | yes |
+| `test_numeric_inference_input` | Checks `inference/numeric_inference_input.h` *(no description in the source yet)* | yes |
+| `test_role_transform` | The run's role transform. | yes |
+| `test_run_resolver` | One run resolver for every host. | yes |
+| `test_sequence_ignore_index` | One ignore_index for token tagging, as causal LM targets already had. | yes |
 | `test_tutorial_content` | The built-in tutorials. | yes |
 | `test_user_folders` | Where the Engine writes (core/user_folders.h). | yes |
+| `test_weight_download` | Checks `network/weight_download.h` *(no description in the source yet)* | yes |
 
 ## Backend unit tests
 
@@ -552,30 +604,32 @@ example `cyxwiz-tests "[tensor]"`.
 | File | What it checks |
 | --- | --- |
 | `tests/unit/test_activations.cpp` | Cases "Elementwise activations match PyTorch forward and autograd", "Softmax activation and module match PyTorch by axis", "PReLU activation matches PyTorch shared and channel parameters" and 16 more |
+| `tests/unit/test_adam_contract.cpp` | The joint Adam step's contract the provider modules that serve it apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_arrayfire_backend_smoke.cpp` | Cases "ArrayFire-capable Dense path returns clean forward and backward tensors", "ArrayFire recurrent paths return clean LSTM and GRU tensors", "Attention path returns clean self-attention tensor" and 3 more |
 | `tests/unit/test_arrayfire_backend_utils.cpp` | Cases "ArrayFire GPU decision follows active backend across device switches", "ArrayFire fallback reasons classify backend failures", "Scoped ArrayFire host sync attribution reaches observer and restores" |
-| `tests/unit/test_arrayfire_fallback_source_scan.cpp` | Cases "ArrayFire fallback raw warning strings stay behind the shared policy", "ArrayFire exception handlers report the device error", "ArrayFire backend availability decisions are not cached process-wide" and 7 more |
+| `tests/unit/test_arrayfire_fallback_source_scan.cpp` | Cases "The ArrayFire handler scan's listed files exist", "ArrayFire fallback raw warning strings stay behind the shared policy", "ArrayFire exception handlers report the device error" and 9 more |
 | `tests/unit/test_arrayfire_host_materialization.cpp` | Cases "Production ArrayFire host calls stay behind attributed owners", "Shared ArrayFire host boundary reports complete attribution" |
-| `tests/unit/test_audio_fftw_threads.cpp` | Spectrograms from several threads at once, as the audio batcher's workers compute features. |
+| `tests/unit/test_arrayfire_matmul.cpp` | DeviceMatMul: ArrayFire's OpenCL backend reads the result buffer of a one-column product (its BLAS's matrix-vector routine computes beta * y with beta 0), so a buffer the memory pool hands out with ... |
+| `tests/unit/test_attention_contract.cpp` | The attention contract every provider module applies (one header in the providers' folder, not a public one), and the oneAPI provider's floor. |
 | `tests/unit/test_backend_fallback_reason_taxonomy_scan.cpp` | Cases "Backend fallback reason names pin the persisted taxonomy contract", "Device-only ArrayFire exception handlers report the device error", "Backend fallback reason strings have exactly one defining header" |
-| `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 5 more |
+| `tests/unit/test_bpe_piece_policy.cpp` | Cases "Leading-space BPE merges boundaries without changing the v1 default", "Leading-space artifacts survive reload and reject mismatched boundaries atomically", "Leading-space BPE preserves whitespace all bytes special literals and long pieces" and 7 more |
 | `tests/unit/test_byte_bpe.cpp` | Cases "BPE learns ranked merges with deterministic byte IDs", "BPE preserves unseen bytes case spaces UTF8 and literal special spellings", "BPE pieces do not cross whitespace or document boundaries" and 3 more |
 | `tests/unit/test_c_api.cpp` | Cases "C API tensor matmul returns matrix product", "C API tensor matmul reports invalid shapes", "C API tensor factories validate public inputs" |
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
-| `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 5 more |
+| `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 9 more |
 | `tests/unit/test_conv_transpose2d_layer.cpp` | Cases "ConvTranspose2DLayer computes deterministic forward and backward values", "ConvTranspose2D initialization preserves singleton parameter shapes", "ConvTranspose2D output padding extends biased output and gradient" and 5 more |
 | `tests/unit/test_cyxmodel_format.cpp` | Cases "CyxModel packages tokenizer assets" |
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
 | `tests/unit/test_dense_layer.cpp` | Cases "DenseLayer supports unbiased rank-1 affine gradients", "DenseLayer rejects invalid state before compute", "DenseLayer with one input feature keeps [out, 1] weights through an optimizer step" and 21 more |
-| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "Physical identity uses stable provider fields and never names", "PCI identity is backend independent and requires vendor evidence" and 42 more |
+| `tests/unit/test_device.cpp` | Cases "Device kind and identity names preserve unknown values", "Physical identity uses stable provider fields and never names", "PCI identity is backend independent and requires vendor evidence" and 43 more |
 | `tests/unit/test_device_memory.cpp` | The CPU backend, whatever the machine's default is: these checks are about the bookkeeping, not about a graphics card. |
 | `tests/unit/test_device_process_selection.cpp` | The process-wide selected device vs ArrayFire's thread-local active backend. |
 | `tests/unit/test_dropout_layer.cpp` | Cases "Dropout eval and boundary probabilities match PyTorch", "Dropout backward follows the exact forward mask contract", "Dropout distribution matches PyTorch and backend seed replays" and 1 more |
 | `tests/unit/test_engine.cpp` | Cases "Backend lifecycle tolerates concurrent initialize calls" |
 | `tests/unit/test_flatten_layer.cpp` | Cases "FlattenLayer matches PyTorch forward and backward", "FlattenModule matches configured PyTorch start dimensions", "Flatten rejects invalid forward and backward contracts" and 3 more |
 | `tests/unit/test_fused_attention_benchmark.cpp` | Fused attention vs the ArrayFire path. |
-| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 8 more |
+| `tests/unit/test_gpu_execution_modes.cpp` | Cases "GPU execution mode and family names pin the declared spellings", "Declared execution modes record the audited truth", "The registry of record has one entry per family and device family" and 9 more |
 | `tests/unit/test_gui_tensor_shape_inference.cpp` | Cases "GUI pooling shape matches the runtime valid-window contract", "GUI reshape inference preserves the input element count" |
 | `tests/unit/test_language_model_training.cpp` | Cases "Causal LM batch shifts next-token targets", "Causal LM batch pads short sequences and ignores missing targets", "Causal LM batch ignores padding-token targets" and 33 more |
 | `tests/unit/test_linear_algebra.cpp` | Host LinearAlgebra on the ArrayFire device; PyTorch parity is in cyxwiz-engine/tests/computation_truth/test_computation_truth_linear_algebra.cpp. |
@@ -584,6 +638,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_loaded_library.cpp` | The lookup the backend uses to reach ArrayFire's per-backend functions (afcl_*, afcu_*) in libraries the unified loader already opened, by stem, whatever versioned file name and folder they were ... |
 | `tests/unit/test_loss.cpp` | The host-sync observer exists in debug builds only, like its test below. |
 | `tests/unit/test_main.cpp` | The main of the Catch2 suites. |
+| `tests/unit/test_mlp_contract.cpp` | The small-network ops' contract the provider modules that serve them apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_model_builder_upsampling.cpp` | Cases "Upsampling configuration rejects malformed persisted values", "Upsampling config uses persisted keys or exact legacy fields", "Upsampling sample inference validates metadata without allocation" and 1 more |
 | `tests/unit/test_model_evaluation.cpp` | Cases "Regression evaluation metrics match scikit-learn fixtures", "Regression evaluation rejects invalid public inputs", "Classification reports match sklearn fixtures" and 5 more |
 | `tests/unit/test_neural_device_resident.cpp` | Device-resident provider execution. |
@@ -595,9 +650,10 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 3 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
+| `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |
 | `tests/unit/test_rnn_layer.cpp` | Vanilla RNN on ArrayFire: shape contracts, a hand-checkable fixture and numerical gradient verification. |
 | `tests/unit/test_scheduler.cpp` | Cases "OneCycleLR with no rising phase starts on the falling one, as torch does", "Learning-rate schedulers match PyTorch sequences and reset", "Optimizer LRWarmup matches PyTorch update ordering" and 5 more |
-| `tests/unit/test_sequence_batcher.cpp` | Cases "SequenceBatcher builds causal LM shifted targets", "SequenceBatcher causal LM targets ignore missing and padded tokens", "SequenceBatcher preserves token-tagging batches by default" |
+| `tests/unit/test_sequence_batcher.cpp` | Cases "SequenceBatcher builds causal LM shifted targets", "SequenceBatcher causal LM targets ignore missing and padded tokens", "SequenceBatcher preserves token-tagging batches by default" and 1 more |
 | `tests/unit/test_sequence_layers.cpp` | Helper to check tensors are approximately equal |
 | `tests/unit/test_spatial_batch_layout.cpp` | Cases "Spatial sample shape excludes the runtime batch axis", "Spatial ingress takes image batches [N,H,W,C] like rows", "Spatial row boundaries preserve sample channel order on device" and 2 more |
 | `tests/unit/test_spatial_head.cpp` | Cases "Spatial head construction rejects ambiguous layouts", "Spatial Flatten preserves row ordering and backward lifecycle", "Built spatial heads train two batch sizes and reload weights" |
@@ -655,6 +711,7 @@ In `cyxwiz-backend/python/tests/`. Run with `python -m pytest cyxwiz-backend/pyt
 | `test_python_nodes` | Pycyxwiz.nodes: Softsign as a tier 1 activation (f and df only) and Snake as a tier 2 node with a setting, both written only in Python. |
 | `test_python_optimize` | Pycyxwiz.optimize and pycyxwiz.calculus against the Python truth. |
 | `test_python_system` | Pycyxwiz.system: the Engine's memory figures. |
+| `test_python_terms` | Reward terms of a reinforcement-learning task (pycyxwiz.nodes.reward_term). |
 | `test_python_text` | Pycyxwiz.text against the Python truth. |
 | `test_python_utilities` | Pycyxwiz.utilities against Python's own libraries. |
 

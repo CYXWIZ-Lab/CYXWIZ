@@ -5,7 +5,7 @@ CyxWiz documentation: `docs/known-issues.md` in the source repository
 (https://github.com/CYXWIZ-Lab/CYXWIZ/blob/HEAD/docs/known-issues.md). This file ships with every
 release package, next to `LICENSE`, so the short list below is here when you are offline.
 
-Last updated: 2026-12-06.
+Last updated: 2026-12-10.
 
 ## GPU runtimes
 
@@ -14,7 +14,21 @@ Last updated: 2026-12-06.
   instead of dim 1. Upstream: arrayfire/arrayfire#3732.
 - **ArrayFire oneAPI: indexing a slice with an index array ignores the slice's offset** (Intel
   GPUs, oneAPI, ArrayFire 3.10.0). No effect in CyxWiz. In your own code, use `af::lookup` or
-  `copy()` the slice first. Upstream: arrayfire/arrayfire#3733.
+  `copy()` the slice first. Upstream: arrayfire/arrayfire#3733, fixed in ArrayFire 3.10.1; CyxWiz
+  still ships 3.10.0.
+- **ArrayFire OpenCL and oneAPI: an index array that is a slice is read from its start** (Intel
+  GPUs, OpenCL and oneAPI, ArrayFire 3.10.0). No effect found in CyxWiz. In your own code, use
+  `af::lookup` or `copy()` the index slice first, for example when you cut minibatches out of a
+  shuffled order. Fixed in ArrayFire 3.10.1; CyxWiz still ships 3.10.0.
+- **ArrayFire OpenCL: after one failed calculation, the next ones fail too** (OpenCL, ArrayFire
+  3.10.0, seen on a GeForce GTX 1050 Ti). After an out-of-memory or another device error, later
+  calculations in the same task fail with "OpenCL Error (-51): Invalid Argument Size" or the Engine
+  closes. A replay buffer too large for the device is now refused before the GPU is asked. If the
+  error keeps coming back, save and restart the Engine.
+- **Intel GPUs: maximum, minimum and Clip turn NaN into a number** (OpenCL and oneAPI, ArrayFire
+  3.10.0, seen on Iris Xe). A NaN that reaches a Clip step comes out as the bound, and one that
+  reaches ReLU comes out as 0, where the CPU route shows NaN. Check the data for missing values, or
+  run once on the CPU route. Not worked around yet.
 - **oneAPI does not run on Intel UHD 630.** Use OpenCL on that GPU; the Engine recommends it on
   Intel GPUs.
 
@@ -22,13 +36,6 @@ Last updated: 2026-12-06.
 
 - **GPUs without float64 compute analysis in float32** (for example Intel Iris Xe). Results agree
   with the references to float32 precision. For float64, use NVIDIA CUDA or OpenCL, or the CPU.
-
-## Training
-
-- **A graph with a BatchNorm stops after some epochs on NVIDIA OpenCL** ("BatchNormModule::Forward
-  failed on the ArrayFire device", a `ptxas` "Kernel parameter size" message; seen on a GeForce
-  GTX 1050 Ti). This version fixes the cause found, not yet confirmed on that GPU; until it is,
-  train such a graph on the CPU route (File > Preferences... > Devices).
 
 ## Text
 
@@ -39,8 +46,11 @@ Last updated: 2026-12-06.
 
 - **TensorFlow, Keras and PyCyxWiz code can describe a different network than the graph** (the Code
   button): some layers are left out or written with fixed settings, and the training uses Adam and
-  cross-entropy. Export PyTorch where you can and compare the exported layers with the graph. The
-  full list is in the documentation's known issues.
+  a cross-entropy on raw scores whatever the graph's loss node is (TensorFlow and Keras also an
+  input shape of 784), so a regression (MSE, L1, Huber) or binary (BCE) graph gets the wrong loss.
+  Set the loss, optimizer and input shape in the exported script, or export PyTorch, which writes
+  the graph's own loss, optimizer and scheduler. The full list is in the documentation's known
+  issues.
 - **PyCyxWiz code's training loop does not run** (it calls names pycyxwiz does not have). Keep the
   exported model and write the loop as the Python library's training-loop guide shows.
 

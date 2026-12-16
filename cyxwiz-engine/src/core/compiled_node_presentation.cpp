@@ -1,6 +1,7 @@
 #include "compiled_node_presentation.h"
 #include "frozen_layers.h"
 #include "rl_graph_compile.h"
+#include "rl_graph_task.h"
 #include "normalize_statistics.h"
 
 #include "sequence_fusion_presentation.h"
@@ -56,11 +57,15 @@ void SetShapes(CompiledNodeCard& card, size_t batch, const std::vector<size_t>& 
                const std::vector<size_t>& out) {
     card.has_shapes = true;
     card.batch = batch;
-    card.input_sample = FormatCompiledShape(in);
-    card.output_sample = FormatCompiledShape(out);
-    card.input_batch = FormatCompiledShape(WithBatch(batch, in));
-    card.output_batch = FormatCompiledShape(WithBatch(batch, out));
-    card.output_memory = FormatCompiledBytes(Elements(WithBatch(batch, out)) * kBytesPerElement);
+    // No shape yet (recordings not loaded): "-", not "[]" and the bytes of one value.
+    const auto shape = [](const std::vector<size_t>& sample, const std::vector<size_t>& shown) {
+        return sample.empty() ? std::string("-") : FormatCompiledShape(shown);
+    };
+    card.input_sample = shape(in, in);
+    card.output_sample = shape(out, out);
+    card.input_batch = shape(in, WithBatch(batch, in));
+    card.output_batch = shape(out, WithBatch(batch, out));
+    card.output_memory = out.empty() ? "-" : FormatCompiledBytes(Elements(WithBatch(batch, out)) * kBytesPerElement);
 }
 
 void SetParameters(CompiledNodeCard& card, const CompiledNodeInputs& inputs, bool known, long long count) {
@@ -112,7 +117,8 @@ std::string FormatCompiledShape(const std::vector<size_t>& shape) {
 }
 
 std::map<size_t, long long> CountParametersPerLayer(
-    const std::vector<std::pair<std::string, long long>>& named_counts) {
+    const std::vector<std::pair<std::string, long long>>& named_counts,
+    const std::map<size_t, size_t>& layer_of_module) {
     std::map<size_t, long long> per_layer;
     for (const auto& [name, count] : named_counts) {
         if (name.rfind("layer", 0) != 0) continue;
@@ -123,7 +129,8 @@ std::map<size_t, long long> CountParametersPerLayer(
         size_t end = 5;
         while (end < name.size() && name[end] >= '0' && name[end] <= '9') ++end;
         if (end == 5) continue;
-        per_layer[static_cast<size_t>(std::stoull(name.substr(5, end - 5)))] += count;
+        const auto layer = layer_of_module.find(static_cast<size_t>(std::stoull(name.substr(5, end - 5))));
+        if (layer != layer_of_module.end()) per_layer[layer->second] += count;
     }
     return per_layer;
 }
@@ -226,6 +233,9 @@ CompiledNodeCard BuildCompiledNodeCard(const std::vector<gui::MLNode>& nodes,
         } else if (q_index >= 0) {
             card.role = "Layer " + std::to_string(q_index + 1) + " of " + std::to_string(rl.q_layers.size()) +
                         " of the Q network";
+        } else if (gui::TaskNodeGroup(node->type) >= 0 && rl_graph::FeedsEnvironment(links, *node, rl.environment_node_id) &&
+                   !RLTaskSetting(rl.environment_key).empty()) {
+            card.role = "Part of the task of the environment " + learner + " trains in";
         } else {
             card.role = "Not part of the RL training";
         }

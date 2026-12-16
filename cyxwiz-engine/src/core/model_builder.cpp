@@ -1,6 +1,7 @@
 #include "extension_node_registry.h"
 #include "guarded_extension_module.h"
 #include "model_builder.h"
+#include "label_policy.h"
 #include "frozen_layers.h"
 #include "dense_activation_configuration_policy.h"
 #include "error_codes.h"
@@ -12,8 +13,11 @@
 #include "upsampling_configuration_policy.h"
 #include "spatial_head_module.h"
 #include "stacked_metric_loss.h"
+#include "audio_features.h"
 #include "spatial_sequential_head.h"
 #include "sequence_conv_section.h"
+#include "sequence_length_readers.h"
+#include "sequence_pool_layers.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <cctype>
@@ -201,7 +205,7 @@ std::vector<float> ParseFloatVectorLiteral(const std::string& raw,
 }
 
 std::vector<float> ResolveCrossEntropyClassWeights(
-    const TrainingConfiguration& config) {
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
     const std::string* class_weight =
         FindLossParam(config, {"class_weight"});
     const std::string* explicit_weights =
@@ -214,11 +218,15 @@ std::vector<float> ResolveCrossEntropyClassWeights(
     if (class_weight) {
         const std::string mode = ToLowerAscii(TrimAscii(*class_weight));
         if (mode == "balanced") {
-            // Weights need the Train part's class counts: TrainingExecutor
-            // sets them once its batchers are built and rebuilds the loss, or
-            // refuses the run (ResolveBalancedClassWeights, TOFIX223 0.16).
-            // Built here before that, the loss is unweighted.
-            spdlog::debug("class_weight=balanced: loss built unweighted until the Train class counts are known");
+            // The run's label policy worked them out from its Train part's
+            // class counts (RunLabelPolicy, TOFIX242 2.4c). Without one there
+            // is no Train part to count (a compile, the model build before
+            // the run's data is read, a synthetic debug sample): that loss is
+            // unweighted and never the run's, so nothing is logged for it.
+            // The run builds its loss with the policy, the Local Debug step
+            // and Run Test with theirs; a training run without weights stops
+            // instead (TrainingExecutor, TOFIX223 0.16).
+            if (labels && !labels->class_weights.empty()) return labels->class_weights;
             return {};
         }
         if (mode == "manual") {
@@ -436,6 +444,19 @@ bool BuildSequential(
     const auto spatial_head = ResolveSpatialSequentialHead(config);
     const auto sequence_section = ResolveSequenceConvSection(config);
 
+    // Audio features are [N, frames, bins]: the layer that reads them first
+    // takes one frame's bins (LSTM / GRU / RNN, attention, Layer Norm), unless
+    // it takes the whole sample, as Flatten and Reshape do.
+    if (ReadsFrameSequences(config)) {
+        current_sequence_length = config.input_shape[0];
+        const auto first = std::find_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+            return !spatial::IsShapePreservingLayer(layer.type);
+        });
+        const bool whole_sample = first == config.layers.end() || first->type == gui::NodeType::Flatten ||
+                                  first->type == gui::NodeType::Reshape || first->type == gui::NodeType::View;
+        if (!whole_sample) current_input_size = config.input_shape[1];
+    }
+
     for (size_t i = 0; i < config.layers.size(); ++i) {
         const auto& layer_cfg = config.layers[i];
         const size_t module_count_before = model.Size();
@@ -490,8 +511,8 @@ bool BuildSequential(
             current_input_size = layer_cfg.input_shape.back();
         }
 
-        // Rows that hold an [L, C] sequence channel-major (time-series windows,
-        // audio features: torch [N, C, L]) reach a first recurrent layer as
+        // Rows that hold an [L, C] sequence channel-major (time-series windows:
+        // torch [N, C, L]) reach a first recurrent layer as
         // [N, L, C] time steps, as torch's x.view(N, C, L).transpose(1, 2)
         // (TOFIX223 0.20, audit SEQ-01: they reached LSTM / GRU / RNN as
         // [N, L*C] rows and the layer threw on the first batch).
@@ -724,7 +745,7 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<LSTMModule>(current_input_size, hidden_size,
                                       num_layers, bidirectional,
-                                      return_sequences);
+                                      return_sequences, RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -770,7 +791,7 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<GRUModule>(current_input_size, hidden_size,
                                      num_layers, bidirectional,
-                                     return_sequences);
+                                     return_sequences, RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features = hidden_size *
                                                (bidirectional ? 2 : 1);
@@ -785,9 +806,8 @@ bool BuildSequential(
             }
 
             case gui::NodeType::RNN: {
-                // tofix68 Studio RNN wiring. dropout is rejected fail-closed
-                // by the recurrent configuration policy before ModelBuilder
-                // runs; bidirectional uses RNNModule's split path.
+                // tofix68 Studio RNN wiring; bidirectional uses RNNModule's
+                // split path, dropout as LSTM / GRU (PyTorch's rules).
                 size_t hidden_size = 128;
                 size_t num_layers = 1;
                 bool return_sequences = false;
@@ -821,7 +841,8 @@ bool BuildSequential(
                 current_input_size = SequenceInputFeatures(layer_cfg, current_input_size);
                 model.Add<RNNModule>(current_input_size, hidden_size,
                                      num_layers, return_sequences,
-                                     nonlinearity, bidirectional);
+                                     nonlinearity, bidirectional,
+                                     RecurrentDropout(layer_cfg.parameters));
 
                 const size_t output_features =
                     hidden_size * (bidirectional ? 2 : 1);
@@ -1417,11 +1438,41 @@ bool BuildSequential(
                     }
                 }
                 const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, in_shape[1]);
-                model.Add<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out, g.kernel,
-                                        g.stride, g.padding, 1, g.use_bias);
-                CYXWIZ_BUILDER_INFO("  [{}] Conv1D({} -> {}, k={}, s={}, p={}) on [L={}, C={}]", i,
-                                    in_shape[1], g.channels_out, g.kernel, g.stride, g.padding,
+                auto conv = std::make_unique<Conv1DModule>(static_cast<int>(in_shape[1]), g.channels_out, g.kernel,
+                                                           g.stride, g.padding, g.dilation, g.use_bias, g.groups);
+                conv->SetLengthWindows(sequence_section->windows[i]);
+                model.AddModule(std::move(conv));
+                CYXWIZ_BUILDER_INFO("  [{}] Conv1D({} -> {}, k={}, s={}, p={}, d={}, groups={}) on [L={}, C={}]", i,
+                                    in_shape[1], g.channels_out, g.kernel, g.stride, g.padding, g.dilation, g.groups,
                                     in_shape[0], in_shape[1]);
+                break;
+            }
+
+            // Max / Avg Pool 1D inside the Conv1D section ([L,C,N], torch
+            // MaxPool1d / AvgPool1d); they read the rows' lengths through the
+            // windows before them, as Conv1D does.
+            case gui::NodeType::MaxPool1D:
+            case gui::NodeType::AvgPool1D: {
+                if (!sequence_section || i <= sequence_section->open_index ||
+                    i >= sequence_section->windows.size()) {
+                    throw std::runtime_error(layer_cfg.name + " at index " + std::to_string(i) +
+                                             " runs on a Conv1D's [L, C] output: put it after a Conv1D");
+                }
+                const auto g = spatial::ResolveGeometry(layer_cfg.type, layer_cfg.parameters, 0);
+                const bool max = layer_cfg.type == gui::NodeType::MaxPool1D;
+                std::unique_ptr<Module> pool;
+                if (max) {
+                    auto typed = std::make_unique<MaxPool1DModule>(g.kernel, g.stride, g.padding);
+                    typed->SetLengthWindows(sequence_section->windows[i]);
+                    pool = std::move(typed);
+                } else {
+                    auto typed = std::make_unique<AvgPool1DModule>(g.kernel, g.stride, g.padding);
+                    typed->SetLengthWindows(sequence_section->windows[i]);
+                    pool = std::move(typed);
+                }
+                model.AddModule(std::move(pool));
+                CYXWIZ_BUILDER_INFO("  [{}] {}(pool={}, s={}, p={})", i, max ? "MaxPool1D" : "AvgPool1D", g.kernel,
+                                    g.stride, g.padding);
                 break;
             }
 
@@ -1631,6 +1682,28 @@ bool BuildSequential(
             }
 
             case gui::NodeType::BatchNorm: {
+                // Inside the Conv1D section (TOFIX251 251.10d) it normalises
+                // each channel of [L,C,N] over the rows' real steps (torch
+                // BatchNorm1d on [N,C,L], the padding left out), reading the
+                // lengths through the windows before it.
+                if (sequence_section && IsSequenceSectionBatchNorm(*sequence_section, i)) {
+                    const auto& in_shape = sequence_section->input_shapes[i];
+                    if (in_shape.size() != 2) {
+                        throw std::runtime_error("BatchNorm at index " + std::to_string(i) +
+                                                 " needs its [L, C] input sample (the input rows' length is not "
+                                                 "known yet)");
+                    }
+                    const int channels = static_cast<int>(in_shape[1]);
+                    auto norm = std::make_unique<SequenceBatchNormModule>(
+                        channels, normalization_regularization_configuration.epsilon,
+                        normalization_regularization_configuration.momentum);
+                    norm->SetLengthWindows(sequence_section->windows[i]);
+                    model.AddModule(std::move(norm));
+                    CYXWIZ_BUILDER_INFO("  [{}] SequenceBatchNorm(channels={}, eps={}, momentum={}) on [L={}, C={}]",
+                                        i, channels, normalization_regularization_configuration.epsilon,
+                                        normalization_regularization_configuration.momentum, in_shape[0], channels);
+                    break;
+                }
                 // Before Flatten / a global pool it normalises each channel of
                 // [H,W,C,N] (torch BatchNorm2d); after it, each feature (BatchNorm1d).
                 if (spatial_head && i < spatial_head->input_shapes.size()) {
@@ -1732,17 +1805,27 @@ bool BuildSequential(
 
             // A global pool ends the spatial or sequence section like Flatten:
             // one value per channel, [N,C] rows (torch adaptive_avg/max_pool + flatten).
+            // Over a sequence's steps it pools each row's own steps
+            // (sequence_pool_layers.h); Global Avg Pool's mean + std
+            // statistics give [N,2C].
             case gui::NodeType::GlobalAvgPool:
             case gui::NodeType::GlobalMaxPool: {
                 const bool average = layer_cfg.type == gui::NodeType::GlobalAvgPool;
+                const SequencePoolStatistic statistic = GlobalPoolStatistic(layer_cfg.type, layer_cfg.parameters);
+                const size_t widths = statistic == SequencePoolStatistic::MeanStd ? 2 : 1;
                 if (sequence_section && sequence_section->close_index == i) {
-                    if (average) {
-                        model.Add<SequenceGlobalAvgPoolModule>();
-                    } else {
-                        model.Add<SequenceGlobalMaxPoolModule>();
-                    }
+                    // The Conv1D section's [L,C,N]: each row's steps after the
+                    // section's windows when the batch carries lengths.
+                    auto close = std::make_unique<SequencePoolModule>(statistic, SequenceTimeAxis::TimeFirst,
+                                                                      kSequencePoolStdEpsilon);
+                    close->SetLengthWindows(sequence_section->windows[i]);
+                    model.AddModule(std::move(close));
                     current_input_size = sequence_section->features;
-                } else if (spatial_head && spatial_head->flatten_index == i) {
+                } else if (PoolsSequenceSteps(config, i)) {
+                    model.Add<SequencePoolModule>(statistic, SequenceTimeAxis::BatchFirst, kSequencePoolStdEpsilon);
+                    current_input_size =
+                        widths * (layer_cfg.input_shape.empty() ? current_input_size : layer_cfg.input_shape.back());
+                } else if (spatial_head && spatial_head->flatten_index == i && widths == 1) {
                     if (average) {
                         model.Add<GlobalAvgPool2DModule>();
                     } else {
@@ -1752,7 +1835,8 @@ bool BuildSequential(
                 } else {
                     throw std::runtime_error(
                         std::string(average ? "Global Avg Pool" : "Global Max Pool") + " at index " +
-                        std::to_string(i) + " needs an [H,W,C] or [L,C] sample before it");
+                        std::to_string(i) + " needs an [H,W,C] or [L,C] sample or a sequence's steps before it" +
+                        (widths == 2 ? " (mean + std: a sequence's steps or a Conv1D's output)" : ""));
                 }
                 CYXWIZ_BUILDER_INFO("  [{}] {} -> [N,{}]", i,
                                     model.GetModule(model.Size() - 1)->GetName(), current_input_size);
@@ -1815,6 +1899,8 @@ bool BuildSequential(
                 ++frozen_modules;
                 if (auto* norm = dynamic_cast<BatchNormModule*>(module)) norm->SetKeepStatisticsWhenFrozen(keep_statistics);
                 if (auto* norm = dynamic_cast<BatchNorm2DModule*>(module)) norm->SetKeepStatisticsWhenFrozen(keep_statistics);
+                if (auto* norm = dynamic_cast<SequenceBatchNormModule*>(module))
+                    norm->SetKeepStatisticsWhenFrozen(keep_statistics);
             }
             if (frozen_modules) CYXWIZ_BUILDER_INFO("  [{}] {} is frozen", i, layer_cfg.name);
         }
@@ -1864,26 +1950,6 @@ bool BuildSequential(
     if (!g_quiet_build_log) model.Summary();
 
     return true;
-}
-
-int ResolveCrossEntropyIgnoreIndex(const TrainingConfiguration& config) {
-    auto it = config.loss_params.find("ignore_index");
-    if (it != config.loss_params.end() && !it->second.empty()) {
-        try {
-            return std::stoi(it->second);
-        } catch (...) {
-            spdlog::warn("TrainingExecutor: ignoring invalid CrossEntropy "
-                         "ignore_index='{}'", it->second);
-        }
-    }
-    if (config.sequence_batch.enabled &&
-        config.sequence_batch.create_causal_lm_targets) {
-        return config.sequence_batch.target_ignore_index;
-    }
-    if (config.sequence_batch.enabled) {
-        return config.sequence_batch.ignore_index;
-    }
-    return -100;
 }
 
 ResolvedOptimizerConfiguration ResolveOptimizerConfigurationImpl(
@@ -1961,8 +2027,17 @@ std::unique_ptr<Optimizer> BuildOptimizerFromConfigImpl(
     }
 }
 
+// The loss's ignore_index: a token-tagging or causal-LM run's label policy
+// holds the run's one value (its batcher filled the padded targets with it,
+// TOFIX242 2.4f); other runs take RunIgnoreIndex.
+int LossIgnoreIndex(const TrainingConfiguration& config, const LabelPolicy* labels) {
+    if (labels && (labels->mode == LabelMode::SequenceTags || labels->mode == LabelMode::CausalLM))
+        return labels->ignore_index;
+    return RunIgnoreIndex(config);
+}
+
 ResolvedLossConfiguration ResolveLossConfigurationImpl(
-    const TrainingConfiguration& config) {
+    const TrainingConfiguration& config, const LabelPolicy* labels = nullptr) {
     ResolvedLossConfiguration out;
     out.loss_type = config.loss_type;
     out.loss_name = config.GetLossName();
@@ -1971,9 +2046,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
     switch (config.loss_type) {
         case gui::NodeType::CrossEntropyLoss:
             out.ignore_index_applicable = true;
-            out.ignore_index = ResolveCrossEntropyIgnoreIndex(config);
+            out.ignore_index = LossIgnoreIndex(config, labels);
             out.class_weights_applicable = true;
-            out.class_weights = ResolveCrossEntropyClassWeights(config);
+            out.class_weights = ResolveCrossEntropyClassWeights(config, labels);
             out.label_smoothing_applicable = true;
             out.label_smoothing = ResolveLabelSmoothing(config);
             break;
@@ -1996,7 +2071,7 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             break;
         case gui::NodeType::NLLLoss:
             out.ignore_index_applicable = true;
-            out.ignore_index = ResolveCrossEntropyIgnoreIndex(config);
+            out.ignore_index = LossIgnoreIndex(config, labels);
             break;
         case gui::NodeType::SoftDiceLoss:
             out.smooth = ResolveLossFloatParam(
@@ -2034,9 +2109,9 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
     return out;
 }
 
-std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& config) {
+std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& config, const LabelPolicy* labels) {
     const ResolvedLossConfiguration resolved =
-        ResolveLossConfigurationImpl(config);
+        ResolveLossConfigurationImpl(config, labels);
     const Reduction reduction = resolved.reduction;
     switch (config.loss_type) {
         case gui::NodeType::CrossEntropyLoss: {
@@ -2314,18 +2389,37 @@ Tensor LoadEmbeddingWeightsTextFile(const std::string& path,
 
 } // namespace
 
+int RunIgnoreIndex(const TrainingConfiguration& config) {
+    auto it = config.loss_params.find("ignore_index");
+    if (it != config.loss_params.end() && !it->second.empty()) {
+        try {
+            return std::stoi(it->second);
+        } catch (...) {
+            spdlog::warn("TrainingExecutor: ignoring invalid {} ignore_index='{}'", config.GetLossName(), it->second);
+        }
+    }
+    if (config.sequence_batch.enabled &&
+        config.sequence_batch.create_causal_lm_targets) {
+        return config.sequence_batch.target_ignore_index;
+    }
+    if (config.sequence_batch.enabled) {
+        return config.sequence_batch.ignore_index;
+    }
+    return -100;
+}
+
 bool InspectEmbeddingWeightsFile(const std::string& path, size_t& rows, size_t& cols, std::string& error) {
     return ReadEmbeddingWeightsText(path, rows, cols, nullptr, error);
 }
 
 std::unique_ptr<Loss> BuildLossFromConfig(
-    const TrainingConfiguration& config) {
-    return BuildLossFromConfigImpl(config);
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
+    return BuildLossFromConfigImpl(config, labels);
 }
 
 ResolvedLossConfiguration ResolveLossConfiguration(
-    const TrainingConfiguration& config) {
-    return ResolveLossConfigurationImpl(config);
+    const TrainingConfiguration& config, const LabelPolicy* labels) {
+    return ResolveLossConfigurationImpl(config, labels);
 }
 
 std::unique_ptr<Optimizer> BuildOptimizerFromConfig(
@@ -2338,7 +2432,14 @@ ResolvedOptimizerConfiguration ResolveOptimizerConfiguration(
     return ResolveOptimizerConfigurationImpl(config);
 }
 
-BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config) {
+std::map<size_t, size_t> CompiledLayerOfModule(const std::vector<BuiltModuleProvenance>& provenance) {
+    std::map<size_t, size_t> layer_of_module;
+    for (const auto& entry : provenance)
+        if (entry.module_index) layer_of_module[*entry.module_index] = entry.compiled_layer_index;
+    return layer_of_module;
+}
+
+BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     BuiltModel out;
 
     try {
@@ -2351,7 +2452,7 @@ BuiltModel BuildSequentialFromConfig(const TrainingConfiguration& config) {
             return out;
         }
 
-        out.loss = BuildLossFromConfig(config);
+        out.loss = BuildLossFromConfig(config, labels);
         out.optimizer = BuildOptimizerFromConfig(config);
         if (!out.loss) {
             out.error_message = errors::FormatError(
@@ -2392,13 +2493,13 @@ QuietModelBuildScope::~QuietModelBuildScope() {
     g_quiet_build_log = previous_;
 }
 
-BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config) {
+BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
-        return BuildGraphExecutableFromConfig(config);
+        return BuildGraphExecutableFromConfig(config, labels);
     }
 
     BuiltExecutableModel out;
-    BuiltModel sequential = BuildSequentialFromConfig(config);
+    BuiltModel sequential = BuildSequentialFromConfig(config, labels);
     if (!sequential.ok()) {
         out.error_message = sequential.error_message;
         out.module_provenance = std::move(sequential.module_provenance);
@@ -2407,6 +2508,7 @@ BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& conf
 
     out.model = std::make_unique<SequentialExecutableModel>(
         std::move(sequential.model));
+    RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);
     out.module_provenance = std::move(sequential.module_provenance);
@@ -2431,7 +2533,7 @@ BuiltExecutableModel BuildNetworkFromLayers(const std::vector<CompiledLayer>& la
     return out;
 }
 
-BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config) {
+BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
     BuiltExecutableModel out;
 
     std::vector<int> layer_node_ids;
@@ -2460,7 +2562,7 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
 
     BuiltModel sequential;
     if (!config.layers.empty()) {
-        sequential = BuildSequentialFromConfig(config);
+        sequential = BuildSequentialFromConfig(config, labels);
         if (!sequential.ok()) {
             out.error_message = sequential.error_message;
             out.module_provenance = std::move(sequential.module_provenance);
@@ -2469,7 +2571,7 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
     } else {
         try {
             sequential.model = std::make_unique<SequentialModel>();
-            sequential.loss = BuildLossFromConfig(config);
+            sequential.loss = BuildLossFromConfig(config, labels);
             sequential.optimizer = BuildOptimizerFromConfig(config);
         } catch (const std::exception& e) {
             out.error_message = errors::FormatError(
@@ -2493,6 +2595,9 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
         config.graph_plan,
         std::move(layer_node_ids),
         config.graph_op_node_ids);
+    // A graph with branches reads padded rows' lengths too (the walk follows
+    // its edges, sequence_length_readers.h).
+    RouteSequenceLengths(*out.model, config);
     out.loss = std::move(sequential.loss);
     out.optimizer = std::move(sequential.optimizer);
     out.module_provenance = std::move(sequential.module_provenance);

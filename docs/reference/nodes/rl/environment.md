@@ -17,7 +17,7 @@ related:
 
 N copies of an environment to train in.
 
-Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the learner, PPO, SAC, TD3 or DQN. The environment's own settings come from its plugin.
+Picks an environment from the ones the Engine and the loaded plugins offer (CartPole-v1 is built in; the Simulation (MuJoCo) plugin adds InvertedPendulum-v5 and HalfCheetah-v5) and steps several copies side by side. Its observation feeds the policy and value (or Q) layers; its Environment pin goes to the learner, PPO, SAC, TD3 or DQN. The environment's own settings come from its plugin. An environment that takes its task from the graph (a plugin offers it) is put together from task nodes: wire Observations, Rewards, Ends, Start and Actions nodes into the five task pins and pick the model they are about; Properties says whether the task fits the model, and training does not start until it does. Any other environment ignores the task pins.
 
 | | |
 | --- | --- |
@@ -28,7 +28,13 @@ Picks an environment from the ones the Engine and the loaded plugins offer (Cart
 
 ## Inputs
 
-None: the node starts a branch of the graph.
+| Pin | Type | Required | Connections | Meaning |
+| --- | --- | --- | --- | --- |
+| **Observations** | Task terms | No | 1 | From an Observations node: what the policy observes. Only an environment that takes its task from the graph reads it. |
+| **Rewards** | Task terms | No | 1 | From a Rewards node: the terms a step's reward is the sum of. |
+| **Ends** | Task terms | No | 1 | From an Ends node: what ends an episode. |
+| **Start** | Task terms | No | 1 | From a Start node: how an episode starts. Optional. |
+| **Actions** | Task terms | No | 1 | From an Actions node: how the policy's actions reach the motors. Optional: without it they go as they are. |
 
 ## Outputs
 
@@ -43,6 +49,10 @@ None: the node starts a branch of the graph.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Environment | Environment | `environment` | Text | `cyxwiz.builtin:CartPole-v1` |   | The run | The environment, as &lt;provider>:&lt;id> (the built-in ones are cyxwiz.builtin) Required. |
 | Environment | Copies | `copies` | Integer | `8` | `1-1024` | The run | Copies stepped side by side; one rollout is copies x steps per copy. Required. |
+| Task | Model | `task_model` | Text | (empty) |   | The run | The model the graph's task is about, as its plugin names it. Picked in Properties from the plugin's models. |
+| Task | Task numbers | `task_fields` | Text (several lines) | (empty) |   | The run | The task's own numbers (how many model steps one step takes, the episode limit), as JSON. Set in Properties. |
+| Task | Task settings | `task_settings` | Text (several lines) | (empty) |   | The run | The task's settings, as a JSON list: named numbers its terms can use instead of typed ones. Set in Properties. |
+| Task | About the task | `task_about` | Text (several lines) | (empty) |   | The run | What a task opened from a task file says about itself (its name, its description), as JSON. Kept so that saving it as a task file gives the same task. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

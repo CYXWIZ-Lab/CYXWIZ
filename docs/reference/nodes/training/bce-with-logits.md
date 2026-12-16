@@ -28,8 +28,8 @@ Numerically stable binary cross-entropy loss for logits.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Logits** | Tensor | Yes | 1 | Binary logits |
-| **Targets** | Labels | Yes | 1 | Same-shaped binary Float32 targets |
+| **Logits** | Tensor | Yes | 1 | Raw scores (logits), one per row. BCE with Logits applies the sigmoid itself: a Sigmoid or Hardsigmoid right before it is left out of the trained model (the compile report says so on that node); Softmax then Tensor Log is refused |
+| **Targets** | Labels | Yes | 1 | Binary targets, one per row: a label column of 0 / 1 (or probabilities between 0 and 1) is read as it is; exactly two other whole values (1 / 2, -1 / +1) are numbered 0 and 1 in number order; two texts (no / yes) in sorted order. Anything else (a third value, a value outside 0..1 that is not one of two whole values) stops the run naming the values |
 
 ## Outputs
 
@@ -82,4 +82,5 @@ Input: raw logits. Sigmoid is applied internally.
 ## Tips
 
 - Standard choice for binary classification.
+- A Sigmoid right before it is left out of the trained model (the loss applies it)
 - Works well for multi-label classification too.

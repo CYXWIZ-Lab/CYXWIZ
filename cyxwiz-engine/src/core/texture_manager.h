@@ -3,7 +3,6 @@
 #include <cstdint>
 #include <vector>
 #include <unordered_map>
-#include <unordered_set>
 #include <deque>
 #include <string>
 
@@ -58,7 +57,7 @@ public:
     uint32_t LoadTextureFromFile(const std::string& filepath, int* out_width = nullptr, int* out_height = nullptr);
 
     /**
-     * Update an existing texture with new data
+     * Update a managed texture from the origin, within its existing size.
      * @param texture_id Existing texture ID
      * @param data Float pixel data
      * @param width Image width
@@ -87,7 +86,7 @@ public:
      * @param width Image width
      * @param height Image height
      * @param channels Number of channels
-     * @return Texture ID
+     * @return A borrowed texture ID, or 0 when disabled or creation failed.
      */
     uint32_t GetOrCreateCachedTexture(const std::string& cache_key,
                                        const float* data, int width, int height, int channels);
@@ -98,16 +97,17 @@ public:
     void ClearCache();
 
     /**
-     * Get memory usage estimate
-     * @return Bytes used by textures
+     * Get the pixel payload in bytes of all live managed textures, including
+     * uncached textures. Driver overhead and host buffers are excluded.
      */
     size_t GetMemoryUsage() const;
 
     /**
-     * Set maximum cache size
-     * @param max_textures Maximum number of cached textures
+     * Set maximum cache size on the GL thread, outside a draw pass.
+     * Reducing the limit evicts the oldest entries immediately. Zero
+     * clears and disables the cache while leaving uncached textures alone.
      */
-    void SetMaxCacheSize(size_t max_textures) { max_cache_size_ = max_textures; }
+    void SetMaxCacheSize(size_t max_textures);
 
 private:
     TextureManager() = default;
@@ -115,13 +115,17 @@ private:
 
     // Evict oldest textures when cache is full
     void EvictOldest();
+    void DestroyTracked(uint32_t texture_id);
 
     // Cache for dataset preview textures
     std::unordered_map<std::string, uint32_t> texture_cache_;
     std::deque<std::string> cache_order_;  // LRU order - O(1) pop_front
 
-    // All managed textures - O(1) lookup and insert
-    std::unordered_set<uint32_t> all_textures_;
+    struct Allocation {
+        int width, height;
+        size_t bytes;
+    };
+    std::unordered_map<uint32_t, Allocation> all_textures_;
 
     // Settings
     size_t max_cache_size_ = 100;

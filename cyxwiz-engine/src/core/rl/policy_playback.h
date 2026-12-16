@@ -29,7 +29,8 @@ enum class PlaybackSpeed { RealTime = 0, Times4 = 1, Fastest = 2 };
 
 // The settings a ghost plays with: the played copy's (the same ground and
 // disturbances), except those that change what the ghost observes (an
-// extra observation such as Look ahead), which keep the ghost's own values.
+// extra observation such as Look ahead), which keep the ghost's own values:
+// its Python observations always are its own, the Python rewards the played's.
 // observation_size(settings): what the environment gives with them (-1: not
 // valid). Nullopt with the reason when no mix gives the ghost's size.
 std::optional<std::map<std::string, std::string>> GhostSettings(

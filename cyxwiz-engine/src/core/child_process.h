@@ -16,4 +16,12 @@ namespace cyxwiz::core {
 // Returns the program's exit code, or -1 when it could not start.
 int RunHidden(const std::vector<std::string>& args, std::string* output = nullptr);
 
+#ifdef _WIN32
+// A Windows command line that CommandLineToArgvW (and the C runtime) reads
+// back as exactly these arguments: each one quoted when it has a space, tab
+// or quote or is empty, with the backslashes before a quote or the closing
+// quote doubled (C:\Program Files\x\ stays one argument).
+std::wstring WindowsCommandLine(const std::vector<std::wstring>& args);
+#endif
+
 }  // namespace cyxwiz::core

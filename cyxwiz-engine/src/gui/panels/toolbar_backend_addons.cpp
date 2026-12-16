@@ -2,7 +2,8 @@
 // Installer's Individual components (core/addon_pack_presentation). Install,
 // repair and uninstall open the installer, which runs the signed pack helper
 // (--plugin-pack-id, with --repair, --remove-pack-id); the Engine never
-// changes pack files itself.
+// changes pack files itself. An Engine started with a test or local catalog
+// passes it on (core/installer_catalog_arguments).
 
 #include "toolbar.h"
 
@@ -11,6 +12,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../../core/addon_pack_presentation.h"
+#include "../../core/installer_catalog_arguments.h"
 #include "../../core/window_manager.h"
 
 #include <imgui.h>
@@ -89,7 +91,8 @@ void ToolbarPanel::RenderBackendAddOns(
                                     ui::ButtonSize::Regular)) {
                 core::WindowManager::LaunchExecutable(
                     installer.string(),
-                    {"--runtime-root", runtime_root.string(), "--select", card.pack_id});
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
+                                               core::EngineInstallerCatalog()));
             }
             if (installer_available && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected.");
@@ -102,7 +105,8 @@ void ToolbarPanel::RenderBackendAddOns(
                                     ui::ButtonSize::Regular)) {
                 core::WindowManager::LaunchExecutable(
                     installer.string(),
-                    {"--runtime-root", runtime_root.string(), "--select", card.pack_id});
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--select", card.pack_id},
+                                               core::EngineInstallerCatalog()));
             }
             if (installer_available && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip("Opens the CyxWiz Installer with this add-on selected for repair.");
@@ -115,8 +119,9 @@ void ToolbarPanel::RenderBackendAddOns(
                                  ui::ButtonSize::Regular)) {
                 core::WindowManager::LaunchExecutable(
                     installer.string(),
-                    {"--runtime-root", runtime_root.string(), "--uninstall-pack",
-                     card.installed_pack_id});
+                    core::WithInstallerCatalog({"--runtime-root", runtime_root.string(), "--uninstall-pack",
+                                                card.installed_pack_id},
+                                               core::EngineInstallerCatalog()));
             }
             if (installer_available && ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(

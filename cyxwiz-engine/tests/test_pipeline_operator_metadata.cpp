@@ -587,7 +587,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     const auto& specialized =
         gui::properties_truth::SpecializedTruthCoverageNodeTypes();
     Check(!specialized.empty(),
-          "tofix48 specialized truth coverage inventory should not be empty");
+          "the specialized truth coverage inventory should not be empty");
 
     for (const auto type : specialized) {
         const auto* meta = metadata.GetMetadata(type);
@@ -810,7 +810,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
     };
     for (const auto type : expected_specialized) {
         Check(ContainsNodeType(specialized, type),
-              "tofix48 baseline specialized coverage missing node: " +
+              "the baseline specialized coverage misses node: " +
                   TypeId(type));
     }
 
@@ -1588,11 +1588,18 @@ void CheckConvolutionPoolingFamilyContract(
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::AdaptiveAvgPool);
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::DepthwiseConv2D);
     CheckSpatialLayerImplementedContract(metadata, gui::NodeType::Conv3D);
+    CheckSpatialLayerImplementedContract(metadata, gui::NodeType::MaxPool1D);
+    CheckSpatialLayerImplementedContract(metadata, gui::NodeType::AvgPool1D);
 
     for (const auto type : {gui::NodeType::Conv1D,
                             gui::NodeType::Conv3D}) {
         const auto* meta = metadata.GetMetadata(type);
-        Check(meta->parameters.size() == 6 &&
+        // Conv1D adds dilation and groups (TOFIX251 251.10b), both 1 by
+        // default so a graph saved before them computes as it did.
+        const bool conv1d = type == gui::NodeType::Conv1D;
+        Check(meta->parameters.size() == (conv1d ? 8u : 6u) &&
+                  (!conv1d || (ParameterMatches(meta, "dilation", "int", "1") &&
+                               ParameterMatches(meta, "groups", "int", "1"))) &&
                   ParameterMatches(meta, "filters", "int", "32") &&
                   ParameterMatches(meta, "kernel_size", "int", "3") &&
                   ParameterMatches(meta, "stride", "int", "1") &&
@@ -1616,7 +1623,9 @@ void CheckConvolutionPoolingFamilyContract(
           "DepthwiseConv2D takes kernel_size/stride/padding/depth_multiplier; its channels come from the input");
 
     for (const auto type : {gui::NodeType::MaxPool2D,
-                            gui::NodeType::AvgPool2D}) {
+                            gui::NodeType::AvgPool2D,
+                            gui::NodeType::MaxPool1D,
+                            gui::NodeType::AvgPool1D}) {
         const auto* meta = metadata.GetMetadata(type);
         Check(meta->parameters.size() == 3 &&
                   ParameterMatches(meta, "pool_size", "int", "2") &&
@@ -1627,9 +1636,14 @@ void CheckConvolutionPoolingFamilyContract(
                   TypeId(type));
     }
 
+    // Global Avg Pool's statistics: mean (as every graph saved before it) or
+    // mean + std (TOFIX251 251.10a); Global Max Pool has none.
+    const auto* global_avg = metadata.GetMetadata(gui::NodeType::GlobalAvgPool);
     Check(metadata.GetMetadata(gui::NodeType::GlobalMaxPool)->parameters.empty() &&
-              metadata.GetMetadata(gui::NodeType::GlobalAvgPool)->parameters.empty(),
-          "global pooling nodes have no parameters");
+              global_avg->parameters.size() == 1 && ParameterMatches(global_avg, "statistics", "enum", "mean") &&
+              global_avg->parameters.front().enum_values == std::vector<std::string>{"mean", "mean_std"} &&
+              global_avg->parameters.front().enum_labels.size() == 2,
+          "Global Max Pool has no parameters; Global Avg Pool has statistics, mean or mean_std (default mean)");
     const auto* adaptive = metadata.GetMetadata(gui::NodeType::AdaptiveAvgPool);
     Check(adaptive->parameters.size() == 1 &&
               ParameterMatches(adaptive, "output_size", "int", "1"),
@@ -1884,13 +1898,16 @@ void CheckImplementedRecurrentConfigurationContract(
 
     auto recurrent_dropout = supported;
     recurrent_dropout["dropout"] = "0.2";
+    auto bad_dropout = supported;
+    bad_dropout["dropout"] = "1";
     for (const auto type : {gui::NodeType::LSTM, gui::NodeType::GRU,
                             gui::NodeType::RNN}) {
+        Check(!cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, recurrent_dropout),
+              "recurrent dropout 0.2 is supported (between stacked layers): " + TypeId(type));
         const auto reason =
-            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(
-                type, recurrent_dropout);
-        Check(reason && reason->find("not wired") != std::string::npos,
-              "nonzero recurrent dropout must fail closed: " + TypeId(type));
+            cyxwiz::ResolvePipelineUnsupportedSequentialModelConfigurationReason(type, bad_dropout);
+        Check(reason && reason->find("from 0 up to (not including) 1") != std::string::npos,
+              "recurrent dropout 1 must fail closed: " + TypeId(type));
     }
 }
 
@@ -5198,7 +5215,6 @@ int main() {
         gui::NodeType::FeatureImportanceNode,
         gui::NodeType::Normalize,
         gui::NodeType::OneHotEncode,
-        gui::NodeType::AudioInput,
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
@@ -5280,7 +5296,6 @@ int main() {
         gui::NodeType::StreamingDataset,
         gui::NodeType::FashionMNISTDataset,
         gui::NodeType::CIFAR100Dataset,
-        gui::NodeType::AudioFolderDataset,
         gui::NodeType::TimeSeriesCSV,
         gui::NodeType::TextCorpusDataset,
     };
@@ -5309,7 +5324,6 @@ int main() {
         gui::NodeType::StreamingDataset,
         gui::NodeType::FashionMNISTDataset,
         gui::NodeType::CIFAR100Dataset,
-        gui::NodeType::AudioFolderDataset,
         gui::NodeType::TimeSeriesCSV,
         gui::NodeType::TextCorpusDataset,
     };
@@ -5326,7 +5340,6 @@ int main() {
     const gui::NodeType training_contract_fail_closed_cases[] = {
         gui::NodeType::Normalize,
         gui::NodeType::OneHotEncode,
-        gui::NodeType::AudioInput,
         gui::NodeType::Spectrogram,
         gui::NodeType::MelSpectrogram,
         gui::NodeType::MFCC,
@@ -6122,6 +6135,10 @@ int main() {
           "retired Tensor Reshape (the Reshape node replaced it) is not registered");
     Check(metadata.GetMetadata(gui::NodeType::HDF5Dataset) == nullptr,
           "retired HDF5 Reader (Data Input replaced it) is not registered");
+    for (const auto retired : {gui::NodeType::AudioInput, gui::NodeType::AudioFolderDataset}) {
+        Check(metadata.GetMetadata(retired) == nullptr,
+              "retired audio source nodes (Data Input replaced them) are not registered: " + TypeId(retired));
+    }
     Check(metadata.GetMetadata(gui::NodeType::HuggingFaceDataset) == nullptr,
           "the removed Hugging Face Dataset node is not registered");
     Check(metadata.GetMetadata(gui::NodeType::Bidirectional) == nullptr,

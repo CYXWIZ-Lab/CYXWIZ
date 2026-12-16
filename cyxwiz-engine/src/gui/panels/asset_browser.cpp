@@ -1949,7 +1949,8 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
     } else if (kind == assets::FileKind::Image) {
         const float height = std::max(120.0f, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 2.0f);
         ImGui::BeginChild("##image_preview", ImVec2(0.0f, height));
-        quick_preview_renderer_.RenderFilePreview(item.absolute_path);
+        if (!embedded_image_renderer_) embedded_image_renderer_ = std::make_unique<::gui::PreviewRenderer>();
+        embedded_image_renderer_->RenderFilePreview(item.absolute_path);
         ImGui::EndChild();
     } else {
         ImGui::TextDisabled(assets::PeeksAsText(kind) ? "The file is empty." : "No preview for this kind of file.");

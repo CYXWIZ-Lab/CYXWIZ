@@ -471,13 +471,7 @@ void AccountSettingsPanel::RenderSecuritySection() {
     // Password change link
     ImGui::Text("Password");
     if (ImGui::Button(ICON_FA_KEY " Change Password")) {
-#ifdef _WIN32
-        std::system("start https://cyxwiz.com/dashboard/security");
-#elif __APPLE__
-        std::system("open https://cyxwiz.com/dashboard/security");
-#else
-        std::system("xdg-open https://cyxwiz.com/dashboard/security");
-#endif
+        auth::AuthManager::OpenWebsite("https://cyxwiz.com/dashboard/security");
     }
     ImGui::SameLine();
     ImGui::TextDisabled("Opens in web browser");
@@ -487,13 +481,7 @@ void AccountSettingsPanel::RenderSecuritySection() {
     // Two-factor authentication
     ImGui::Text("Two-Factor Authentication");
     if (ImGui::Button(ICON_FA_MOBILE_SCREEN " Manage 2FA")) {
-#ifdef _WIN32
-        std::system("start https://cyxwiz.com/dashboard/security/2fa");
-#elif __APPLE__
-        std::system("open https://cyxwiz.com/dashboard/security/2fa");
-#else
-        std::system("xdg-open https://cyxwiz.com/dashboard/security/2fa");
-#endif
+        auth::AuthManager::OpenWebsite("https://cyxwiz.com/dashboard/security/2fa");
     }
     ImGui::SameLine();
     ImGui::TextDisabled("Opens in web browser");

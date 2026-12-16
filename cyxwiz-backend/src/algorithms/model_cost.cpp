@@ -136,10 +136,13 @@ LayerCost CountMultiplyAdds(const LayerCostInput& layer) {
                                        (depthwise ? "" : "·" + std::to_string(in[2]));
             return Counted(Elements(out) * per_output, Product(out) + " · " + window);
         }
-        case LayerCostKind::Conv1D:
+        case LayerCostKind::Conv1D: {
             if (in.size() != 2 || out.size() != 2) return NotCounted("its input has no sequence shape yet");
-            return Counted(Elements(out) * layer.kernel * static_cast<long long>(in[1]),
-                           Product(out) + " · " + std::to_string(layer.kernel) + "·" + std::to_string(in[1]));
+            // Each output channel reads its group's C / groups input channels.
+            const long long reads = static_cast<long long>(in[1]) / std::max<long long>(1, layer.groups);
+            return Counted(Elements(out) * layer.kernel * reads,
+                           Product(out) + " · " + std::to_string(layer.kernel) + "·" + std::to_string(reads));
+        }
         case LayerCostKind::Conv3D: {
             if (in.size() != 4 || out.size() != 4) return NotCounted("its input has no volume shape yet");
             const long long k = layer.kernel;
@@ -196,6 +199,7 @@ LayerCostInput Shaped(LayerCostKind kind, const std::vector<size_t>& input, cons
 LayerCostInput Conv1DModule::CostInput(const std::vector<size_t>& input, const std::vector<size_t>& output) const {
     auto cost = Shaped(LayerCostKind::Conv1D, input, output);
     cost.kernel = kernel_size_;
+    cost.groups = groups_;
     return cost;
 }
 

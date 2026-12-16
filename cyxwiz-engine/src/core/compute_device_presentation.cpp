@@ -1,4 +1,5 @@
 #include "compute_device_presentation.h"
+#include "core/compute_path_veto.h"
 
 #include <cyxwiz/device.h>
 #include <cyxwiz/gpu_execution_modes.h>
@@ -490,8 +491,14 @@ std::optional<ComputeProviderView> BuildProvider(const ComputeRouteInput& input,
             if (Vetoes(it->result)) also.push_back(CheckLabel(it->family));
         view.text = FailureSentence(*first_failed);
         if (!also.empty()) view.text += " Also failed: " + JoinWords(also) + ".";
-        view.text += " The provider is left out on this device for every operation, and ArrayFire runs them "
-                     "instead, which is slower. Update the " + pack + ", then Verify again.";
+        if (NarrowedVetoFamilies(entries).empty()) {
+            view.text += " The provider is left out on this device for every operation, and ArrayFire runs them "
+                         "instead, which is slower. Update the " + pack + ", then Verify again.";
+        } else {
+            view.text += " The provider is left out on this device for the failed operations only, and ArrayFire "
+                         "runs those; its other operations still run on it. Update the " + pack +
+                         ", then Verify again.";
+        }
         view.badge = "Provider failed";
         result_detail = CheckResultWords(*first_failed);
         if (first_failed->result == ComputePathEvidenceResult::Failed && !first_failed->stage.empty())
@@ -510,9 +517,23 @@ std::optional<ComputeProviderView> BuildProvider(const ComputeRouteInput& input,
     } else if (verified > 0) {
         view.state = ComputeProviderState::Verified;
         std::vector<std::string> runs, not_checked;
+        const auto verified_here = [&entries](const char* family) {
+            return std::any_of(entries.begin(), entries.end(), [family](const ComputePathEvidence& entry) {
+                return entry.family == family && entry.result == ComputePathEvidenceResult::Verified;
+            });
+        };
         for (const auto& entry : entries) {
             const FamilyWords* words = WordsOf(entry.family);
-            const std::string part = words ? (words->runs ? words->runs : "") : entry.family;
+            std::string part = words ? (words->runs ? words->runs : "") : entry.family;
+            // A word several checks share ("PPO": sampling, the loss and the
+            // advantages) only when all of them are verified here; else the
+            // check's own ("PPO advantages"), so a part is never overstated
+            if (words && words->runs &&
+                std::any_of(std::begin(kFamilyWords), std::end(kFamilyWords), [&](const FamilyWords& other) {
+                    return other.runs && std::string(other.runs) == words->runs && !verified_here(other.family);
+                })) {
+                part = words->progress;
+            }
             if (part.empty()) continue;
             auto& list = entry.result == ComputePathEvidenceResult::Verified ? runs : not_checked;
             if (std::find(list.begin(), list.end(), part) == list.end()) list.push_back(part);
@@ -769,6 +790,42 @@ bool Contains(const std::vector<std::string>& values, const std::string& value) 
         std::find(values.begin(), values.end(), value) != values.end();
 }
 
+// The CUDA compute capability Verify's NVIDIA provider check read on this card,
+// as major * 10 + minor (61 = 6.1): its Version() ends "... / devices N / sm_61".
+// Only when that provider saw one CUDA device, since it reads device 0.
+std::optional<int> CheckedCudaComputeCapability(const CardBuild& build) {
+    for (size_t i = 0; i < build.card.routes.size() && i < build.inputs.size(); ++i) {
+        if (build.card.routes[i].type != DeviceType::CUDA || !build.inputs[i].evidence) continue;
+        for (const auto& entry : build.inputs[i].evidence->compute_paths) {
+            const std::string& version = entry.module_version;
+            const size_t sm = version.rfind(" / sm_");
+            if (sm == std::string::npos || version.find(" / devices 1 / ") == std::string::npos) continue;
+            const std::string digits = version.substr(sm + 6);
+            if (digits.size() < 2 || !std::all_of(digits.begin(), digits.end(), [](char c) {
+                    return std::isdigit(static_cast<unsigned char>(c)) != 0;
+                })) {
+                continue;
+            }
+            return std::atoi(digits.c_str());
+        }
+    }
+    return std::nullopt;
+}
+
+// The CUDA runtime in the pack deprecates GPUs below compute capability 7.5
+// (docs/install/supported-gpus.md). Said; the recommended route stays the
+// verified one.
+std::string CudaDeprecationSentence(const CardBuild& build) {
+    const auto capability = CheckedCudaComputeCapability(build);
+    if (!capability || *capability >= 75) return {};
+    std::string sentence = " CUDA marks this GPU as deprecated (compute capability " +
+                           std::to_string(*capability / 10) + "." + std::to_string(*capability % 10) +
+                           ", below 7.5)";
+    const bool opencl = std::any_of(build.card.routes.begin(), build.card.routes.end(),
+                                    [](const ComputeRouteView& r) { return r.type == DeviceType::OPENCL; });
+    return sentence + (opencl ? "; OpenCL is the other route." : ".");
+}
+
 void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& fastest) {
     auto& card = build.card;
     const bool opencl_verified = std::any_of(
@@ -811,6 +868,7 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
         card.recommendation_reason = any_unverified
             ? "Not verified yet. Verify the routes on this device before training on it."
             : "No route on this device passed verification; training uses a verified route on another device.";
+        card.recommendation_reason += CudaDeprecationSentence(build);
         return;
     }
     best->recommended = true;
@@ -838,7 +896,7 @@ void Recommend(CardBuild& build, const std::optional<ComputeFastestRoute>& faste
         fastest->device_id == best->device_id) {
         reason += " This is the fastest verified route on this machine.";
     }
-    card.recommendation_reason = reason;
+    card.recommendation_reason = reason + CudaDeprecationSentence(build);
 }
 
 int KindRank(DeviceKind kind, bool cpu) {

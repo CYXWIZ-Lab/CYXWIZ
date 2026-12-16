@@ -454,4 +454,8 @@ EmptyView BuildEmpty(const std::string& file_path,
     return e;
 }
 
+bool NameFieldStale(const NameField& field, const gui::MLNode& node) {
+    return field.node_id != node.id || field.copied != node.name;
+}
+
 }  // namespace cyxwiz::properties_view

@@ -55,7 +55,9 @@ struct SacStepLosses {
 class SacLearner : public OffPolicyLearner {
 public:
     // target_entropy_auto: minus the actions, as SB3's "auto"; else the config's target_entropy
-    SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config);
+    // copies: the environment's copies, the rows of an exploring step
+    SacLearner(SacNetworks networks, size_t observation_size, size_t action_size, const SacConfig& config,
+               int copies);
     ~SacLearner() override;
 
     // The loop's side: a draw with fresh noise; a Step with fresh noise and

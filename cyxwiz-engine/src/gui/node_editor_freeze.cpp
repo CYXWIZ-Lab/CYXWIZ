@@ -123,6 +123,11 @@ void NodeEditor::ApplyUserNodeDefaults(MLNode& node) const {
         node.parameters[frozen::kStatistics] =
             defaults.frozen_batchnorm_keeps_statistics ? frozen::kStatisticsKeep : frozen::kStatisticsUpdate;
     }
+    // A new Data Loader's resume checkpoints (Preferences > Training)
+    if (node.type == NodeType::DataLoader) {
+        node.parameters["keep_resume_checkpoints"] =
+            std::to_string(cyxwiz::core::EngineConfig::Instance().GetTrainingDefaults().keep_resume_checkpoints);
+    }
     // A new SAC, TD3 or DQN node's replay buffer (Preferences > Simulation; Tuned for sets a task's own)
     if (cyxwiz::IsRLLearnerNode(node.type) && cyxwiz::IsOffPolicy(cyxwiz::RLAlgorithmOf(node.type)))
         node.parameters["buffer_size"] = std::to_string(cyxwiz::core::EngineConfig::Instance().ReplayBufferSize());

@@ -2,7 +2,8 @@
 
 #include "arrow_dataset.h"
 #include "arrow_number.h"
-#include "label_vocabulary.h"
+#include "label_policy.h"
+#include "run_resolver.h"
 #include "test_dataset_selection.h"
 #include "test_executor.h"
 #include "training_batcher_setup.h"
@@ -64,13 +65,22 @@ CrossValidationScores ScoresFrom(const TestingMetrics& m) {
 
 // The graph's test rows: what the Engine's own test batcher reads from the
 // table under the graph's split (none when the graph has no test share or a
-// separate Test input).
+// separate Test input). False with `error` when the split cannot be made.
 bool GraphTestRows(const TrainingConfiguration& config, const std::shared_ptr<ArrowDataset>& dataset,
                    const std::string& label_column, int batch_size, std::vector<char>& is_test, std::string& error) {
-    if (config.dataset_roles.test.IsSupplied() || !config.has_data_split || config.test_ratio <= 0.0f) return true;
+    // A graph without a Data Split has a test share too (the default shares,
+    // by the shared split rule); a time series only from its own split.
+    const bool splits = config.has_data_split || !config.is_time_series;
+    if (config.dataset_roles.test.IsSupplied() || !splits || config.test_ratio <= 0.0f) return true;
     TrainingConfiguration split = config;
     split.prefetch_factor = 0;
-    TrainingBatcherSet batchers = BuildArrowTrainingBatchers(split, dataset, label_column, batch_size);
+    TrainingBatcherSet batchers;
+    try {
+        batchers = BuildArrowTrainingBatchers(split, dataset, label_column, batch_size);
+    } catch (const std::exception& e) {
+        error = std::string("the graph's test rows could not be read: ") + e.what();
+        return false;
+    }
     if (!batchers.test || batchers.test->GetNumSamples() == 0) return true;
     batchers.test->Reset();
     while (!batchers.test->IsEpochComplete()) {
@@ -112,13 +122,19 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
 
     std::shared_ptr<arrow::Table> table = dataset->GetArrowTable();
     if (!table->GetColumnByName(label_column)) return fail("the target column '" + label_column + "' is not in the prepared table");
-    // Text labels: numbered once over the whole table (as training numbers them).
-    if (const auto text = TextLabelColumn(table, label_column)) {
-        const LabelVocabulary vocabulary = BuildLabelVocabulary({text});
-        auto encoded = EncodeLabelColumn(table, label_column, vocabulary);
-        if (!encoded.ok()) return fail("cannot number the classes of '" + label_column + "': " + encoded.status().ToString());
-        table = *encoded;
-        result.class_names = vocabulary.names;
+    // The classes numbered once over the whole table by the run's label
+    // policy (texts, or numbers it renumbers), so every fold numbers them
+    // alike, whichever rows its Train part has.
+    try {
+        if (const auto policy = TableLabelPolicy(config, table, label_column); policy && !policy->classes.empty()) {
+            auto numbered = WithClassColumn(table, *policy);
+            if (!numbered.ok())
+                return fail("cannot number the classes of '" + label_column + "': " + numbered.status().ToString());
+            table = *numbered;
+            result.class_names = policy->classes;
+        }
+    } catch (const std::exception& e) {
+        return fail(e.what());
     }
     const auto all = std::make_shared<ArrowDataset>(table, dataset->GetName());
     const size_t n = static_cast<size_t>(table->num_rows());
@@ -223,13 +239,21 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
             fold.save_best_checkpoint = false;
             fold.checkpoint_dir = scratch.string();
             fold.epochs = epochs;
-            ResolvedTabularDatasets data;
-            data.train_arrow = train_data;
-            data.dev_arrow = val_data;
-            auto built = BuildResolvedTabularTrainingBatchers(fold, data, batch_size);
-            if (!built.ok()) return fail("fold " + std::to_string(k + 1) + ": " + built.error_message);
-
-            TrainingExecutor executor(fold, TakeResolvedExternalBatchers(std::move(built.batchers)));
+            fold.dataset_name = kTrainName;
+            // The fold's run is made as every run is (run_resolver.h): its two
+            // tables are a supplied Training and Validation dataset.
+            RunDatasets tables;
+            tables.arrow = [&train_data, &val_data](const std::string& name) -> std::shared_ptr<ArrowDataset> {
+                if (name == kTrainName) return train_data;
+                if (name == kValidationName) return val_data;
+                return nullptr;
+            };
+            const TrainingRecipe recipe = ResolveRun(fold, tables);
+            std::string made_error = recipe.error;
+            const std::unique_ptr<TrainingExecutor> made =
+                recipe ? recipe.make(fold, batch_size, made_error) : nullptr;
+            if (!made) return fail("fold " + std::to_string(k + 1) + ": " + made_error);
+            TrainingExecutor& executor = *made;
             bool cancelled = false;
             CrossValidationProgress progress{run_number, runs, k + 1, settings.folds, share, 0, epochs, result.regression};
             if (callbacks.on_progress) callbacks.on_progress(progress);
@@ -268,14 +292,16 @@ CrossValidationOutcome RunCrossValidation(const TrainingConfiguration& config, c
                             (trained.terminal_reason.empty() ? std::string("training failed") : trained.terminal_reason));
             std::shared_ptr<IExecutableModel> model = executor.ReleaseModel();
             if (!model) return fail("fold " + std::to_string(k + 1) + ": training gave no model");
-            // The fold is scored with the loss it trained with: class_weight
-            // balanced was resolved from this fold's Train rows into manual
-            // weights, which the graph's configuration does not hold.
-            fold.loss_params = executor.GetConfig().loss_params;
+            // The fold is scored with the run it trained in: its classes and
+            // the loss's class weights worked out from this fold's Train rows
+            // (class_weight=balanced), which the graph's configuration does
+            // not hold (TOFIX242 2.4e).
+            const TrainedRun trained_run{executor.GetConfig(), executor.GetLabelPolicy()};
 
             const auto score = [&](const std::shared_ptr<ArrowDataset>& rows, CrossValidationScores& out) {
                 TestExecutor tester(fold, rows, label_column, TestDatasetScope::EntireProvidedDataset);
                 tester.SetModel(model);
+                tester.SetTrainedRun(trained_run);
                 tester.Test(batch_size);
                 const TestingMetrics m = tester.GetMetrics();
                 if (!m.is_complete) {

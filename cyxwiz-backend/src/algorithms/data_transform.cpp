@@ -386,8 +386,12 @@ std::vector<int64_t> DataTransform::Histogram(const std::vector<double>& data, i
         const af::array inside = af::where(x >= low && x <= high);
         if (inside.elements() == 0) return counts;
         // ArrayFire puts a value in bin floor((v - low) / width), clamped to the last.
-        const af::array h = af::histogram(x(inside), static_cast<unsigned>(bins), low, high).as(f64);
-        const std::vector<double> host = DeviceToHostValues(h, "DataTransform::Histogram");
+        // The counts come back as ArrayFire's u32, exact on every device (float32 would round above 2^24).
+        af::array h = af::histogram(x(inside), static_cast<unsigned>(bins), low, high);
+        h.eval();
+        std::vector<unsigned> host(static_cast<size_t>(h.elements()));
+        MaterializeArrayFireToHost(h, host.data(), ArrayFireHostSyncCategory::OutputMaterialization,
+                                   "DataTransform::Histogram", "arrayfire_column_major");
         for (size_t i = 0; i < counts.size() && i < host.size(); ++i) counts[i] = static_cast<int64_t>(host[i]);
     } catch (const af::exception& e) {
         if (error) *error = DeviceError("DataTransform::Histogram", e);
@@ -831,8 +835,9 @@ bool DataTransform::QuantileFit(const std::vector<double>& data, int n_quantiles
         return false;
     }
     try {
-        const af::array refs = QuantileReferences(HostValuesToDevice(data), n_quantiles).as(f64);
-        quantiles = DeviceToHostValues(refs, "DataTransform::QuantileFit");
+        // In the compute precision: DeviceToHostValues reads float64 or float32 back as double.
+        quantiles = DeviceToHostValues(QuantileReferences(HostValuesToDevice(data), n_quantiles),
+                                       "DataTransform::QuantileFit");
         return true;
     } catch (const af::exception& e) {
         error = DeviceError("DataTransform::QuantileFit", e);

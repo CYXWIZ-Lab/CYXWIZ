@@ -53,6 +53,9 @@ and [Agent LLM and local shells](../../main-window/agent-llm-and-shells.md).
    printed, the value of a last expression, warnings, and the error and
    traceback when it fails, with how long it took.
 
+The console collects each completed command once. Earlier output stays in
+the transcript when the next command starts.
+
 | Key | What it does |
 | --- | --- |
 | Enter | Runs the input when it is complete |

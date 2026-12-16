@@ -63,6 +63,36 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 - `std::string GetName() const override`: Layer name for debugging/serialization.
 
+## MaxPool1DLayer
+
+`class cyxwiz::MaxPool1DLayer : public cyxwiz::Layer`
+
+torch.nn.MaxPool1d(pool_size, stride, padding) on [L, C, N] (the batch last; ceil_mode False, dilation 1): L_out = floor((L + 2 padding - pool_size) / stride) + 1; padding at most half the pool size. Each window keeps its largest value; the window's step that takes the gradient is chosen by torch's rule, by construction (the same on every backend): the first real step whose value is greater than every earlier one's, or NaN (so a tie goes to the earliest step, a NaN to the last NaN). With lengths (SetSequenceLengths, for the next Forward and its Backward) row b reads its steps 0 .. lengths[b] - 1 only: the padded steps are never read, as torch's padding is not; its output steps from SequenceLengthAfterWindow(lengths[b]) on are 0 and no gradient flows from or to a padded step, so the row gives at its own steps what it gives alone. Overlapping windows add their gradients.
+
+- `MaxPool1DLayer(int pool_size, int stride = -1, int padding = 0)`: stride -1: the pool size.
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths of the input's steps for the next Forward; null: every step is real.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>&) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequenceWindow Window() const`
+
+## AvgPool1DLayer
+
+`class cyxwiz::AvgPool1DLayer : public cyxwiz::Layer`
+
+torch.nn.AvgPool1d(pool_size, stride, padding) on [L, C, N] (ceil_mode False, count_include_pad True): the window's sum over its steps inside the sequence, divided by pool_size (the zero padding counts). With lengths, as MaxPool1DLayer: a padded step is read as 0 (the clip alone has zero padding there), the output steps after a row's own are 0, no gradient flows from or to a padded step.
+
+- `AvgPool1DLayer(int pool_size, int stride = -1, int padding = 0)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>&) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequenceWindow Window() const`
+
 ## GlobalAvgPool2DLayer
 
 `class cyxwiz::GlobalAvgPool2DLayer : public cyxwiz::Layer`
@@ -99,3 +129,39 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>&) override`
 - `std::string GetName() const override`: Layer name for debugging/serialization.
+
+## SequencePoolStatistic
+
+`enum class cyxwiz::SequencePoolStatistic`
+
+What a SequencePoolLayer gives per row and feature, over the row's steps.
+
+- `Mean`: [N,F]: the mean
+- `Max`: [N,F]: the maximum; the gradient goes to the first step holding it
+- `MeanStd`: [N,2F]: the means, then the standard deviations (statistics pooling, x-vector)
+
+## SequenceTimeAxis
+
+`enum class cyxwiz::SequenceTimeAxis`
+
+Where the time axis is in the input.
+
+- `BatchFirst`: [N,T,F]: audio frames, token vectors, a recurrent or attention layer's steps
+- `TimeFirst`: [T,F,N]: a 1-D convolution's [L,C,N]
+
+## SequencePoolLayer
+
+`class cyxwiz::SequencePoolLayer : public cyxwiz::Layer`
+
+Pools each row of a padded batch over its own steps only; without lengths every step is real. With lengths (SetSequenceLengths, kept for the next Forward and its Backward) row b reads steps 0 .. lengths[b] - 1. Mean: the sum of its steps divided by lengths[b]. Max: the largest of its steps (a padded step never wins, whatever it holds); the gradient goes to the first step holding it, as torch.max(dim), on every backend (the step is found as the smallest one equal to the maximum, not taken from the reduction). A NaN among a row's real steps makes its maximum NaN with the gradient at the first NaN step, as torch.max(dim); its mean and std are NaN, as torch's. Std: the population std over its steps with the epsilon inside the root, sqrt(sum((x - mean)^2) / lengths[b] + std_epsilon), as BatchNorm and LayerNorm; a one-step row gives sqrt(std_epsilon) and a gradient of 0. The padded steps are never read (NaN or Inf there change nothing) and get a gradient of exactly 0. A row whose length is 0 pools to 0 with no gradient (the batchers never give one). A batch whose lengths are all T gives what it gives without lengths, bit for bit. Output [N,F] rows ([N,2F] for MeanStd: the means, then the stds).
+
+- `explicit SequencePoolLayer(SequencePoolStatistic statistic, SequenceTimeAxis axis = SequenceTimeAxis::BatchFirst, float std_epsilon = 1e-5f)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths)`: Lengths for the next Forward (and its Backward); null: every step is real.
+- `Tensor Forward(const Tensor& input) override`
+- `Tensor Backward(const Tensor& grad_output) override`
+- `std::map<std::string, Tensor> GetParameters() override`
+- `void SetParameters(const std::map<std::string, Tensor>&) override`
+- `std::string GetName() const override`: Layer name for debugging/serialization.
+- `SequencePoolStatistic Statistic() const`
+- `SequenceTimeAxis Axis() const`
+- `float StdEpsilon() const`

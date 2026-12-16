@@ -78,6 +78,25 @@ enum class BackendFallbackReason {
     //    damaged). Not "not installed": the fix is not to install a pack.
     ProviderFailedVerification,
     ProviderLoadFailed,
+    // Appended: the oneAPI provider declines attention whose score matrix
+    // (query x key tokens) is under its floor, where the host-staged provider
+    // measured slower than ArrayFire. Like the OpenCL floor, not a contract
+    // failure: the op stays on ArrayFire by design.
+    OneapiProviderBelowRetentionFloor,
+    // Appended: the OpenCL provider declines a small-network call (MlpForward,
+    // MlpBackward) whose work, rows times the weights of its networks, is
+    // above its ceiling, and a Conv2D backward whose weights (k*k*Cin*Cout)
+    // are above its ceiling, where it measured slower than ArrayFire. Not a
+    // contract failure: they stay on ArrayFire by design.
+    OpenclProviderAboveRetentionCeiling,
+    // Appended: a supervised model's chain of Dense layers whose fused call
+    // (rows times weights) is above the ceiling under which the fused
+    // small-network kernels measured faster than ArrayFire stays on
+    // ArrayFire; so do reinforcement learning networks on CUDA whose largest
+    // call (rows times one network's weights) is above their size limit. The
+    // Engine's planners decide it, not a provider: by design, within the
+    // expected path, not a contract failure.
+    DenseChainAboveCeiling,
 };
 
 constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
@@ -144,6 +163,12 @@ constexpr const char* BackendFallbackReasonName(BackendFallbackReason reason) {
         return "provider_failed_verification";
     case BackendFallbackReason::ProviderLoadFailed:
         return "provider_load_failed";
+    case BackendFallbackReason::OneapiProviderBelowRetentionFloor:
+        return "oneapi_provider_below_retention_floor";
+    case BackendFallbackReason::OpenclProviderAboveRetentionCeiling:
+        return "opencl_provider_above_retention_ceiling";
+    case BackendFallbackReason::DenseChainAboveCeiling:
+        return "dense_chain_above_ceiling";
     }
     return "backend_internal_error";
 }

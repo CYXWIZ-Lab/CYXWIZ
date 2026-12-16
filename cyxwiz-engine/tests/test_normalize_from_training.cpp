@@ -74,8 +74,7 @@ public:
     bool IsEpochComplete() const override { return true; }
     size_t GetNumBatches() const override { return 0; }
     size_t GetNumSamples() const override { return values_.size(); }
-    void SetNormalization(float, float) override {}
-    void SetOneHotEncoding(size_t) override {}
+    void SetRoleTransform(const RoleTransform&) override {}
     void SetFlatten(bool) override {}
     std::optional<std::vector<size_t>> TrainSourceItems() const override {
         std::vector<size_t> items(values_.size());
@@ -190,9 +189,10 @@ void CheckWhatCanBeMeasured() {
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::ImageCached, false, false).empty() &&
-              NormalizeMeasureRefusal(DatasetStorageKind::AudioCached, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::Unknown, false, false).empty(),
-          "tables, images and audio can be measured; data not loaded yet is left to the run start");
+          "tables and images can be measured; data not loaded yet is left to the run start");
+    Check(NormalizeMeasureRefusal(DatasetStorageKind::AudioCached, false, false) == kNormalizeTrainingNotForAudio,
+          "audio is not: its padding would count");
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, true, false) ==
               "Normalize cannot measure this data's training rows (sequence batches of tokens): choose Statistics: "
               "Same for every channel and type the mean and std",

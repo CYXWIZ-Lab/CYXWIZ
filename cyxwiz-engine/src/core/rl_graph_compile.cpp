@@ -1,8 +1,11 @@
 #include "rl_graph_compile.h"
 
 #include "rl_graph_presentation.h"
+#include "rl_graph_task.h"
+#include "rl/learner_networks.h"
 
 #include <cyxwiz/error_codes.h>
+#include <cyxwiz/fused_mlp.h>
 #include <cyxwiz/neural_provider.h>
 
 #include <algorithm>
@@ -17,6 +20,7 @@ namespace {
 
 std::mutex g_lookup_mutex;
 RLEnvironmentLookup g_lookup;
+RLTaskSettingLookup g_task_setting_lookup;
 
 bool LookupEnvironment(const std::string& key, const std::map<std::string, std::string>& settings,
                        plugin::PluginEnvironmentInfo& info, std::string& error) {
@@ -50,6 +54,16 @@ const gui::NodeLink* LinkInto(const std::vector<gui::NodeLink>& links, const gui
 void SetRLEnvironmentLookup(RLEnvironmentLookup lookup) {
     std::lock_guard<std::mutex> lock(g_lookup_mutex);
     g_lookup = std::move(lookup);
+}
+
+void SetRLTaskSettingLookup(RLTaskSettingLookup lookup) {
+    std::lock_guard<std::mutex> lock(g_lookup_mutex);
+    g_task_setting_lookup = std::move(lookup);
+}
+
+std::string RLTaskSetting(const std::string& key) {
+    std::lock_guard<std::mutex> lock(g_lookup_mutex);
+    return g_task_setting_lookup ? g_task_setting_lookup(key) : std::string();
 }
 
 std::vector<int> HiddenUnits(const std::vector<CompiledLayer>& layers) {
@@ -174,27 +188,6 @@ int RLBatchSize(const RLTrainingConfiguration& c) {
 rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& config, DeviceType platform,
                                               int device_id) {
     rl_device::NetworkForecast forecast;
-    auto& registry = NeuralProviderRegistry::Instance();
-    // Why no provider takes a request: none serves the device (missing, or
-    // none offered), or the one that does declines it
-    const auto refused = [&](const NeuralOpRequest& r, const char* what) {
-        const auto serving = registry.ListServing(r.target);
-        if (serving.empty()) {
-            const NeuralProviderAbsence absence = WhyNoNeuralProviderServes(r.target, r.op);
-            if (absence.fixable) forecast.missing_provider = absence.Sentence();
-            else forecast.why = absence.name;
-            forecast.reason = BackendFallbackReasonName(absence.reason);
-            forecast.detail = absence.Sentence();
-        } else {
-            const NeuralCapability capability = serving.front()->QueryCapability(r);
-            forecast.why = std::string(serving.front()->ProviderId()) + " declined " + what + ": " + capability.detail;
-            forecast.reason = BackendFallbackReasonName(capability.reason);
-            std::string who = ComputeProviderDisplayName(serving.front()->ProviderId());
-            if (!who.empty()) who[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(who[0])));
-            forecast.detail = who + " does not take " + what + ": " + capability.detail + ".";
-        }
-        return forecast;
-    };
     if (platform == DeviceType::CPU) {
         const NeuralProviderAbsence absence = WhyNoNeuralProviderServes({platform, device_id}, NeuralOp::MlpForward);
         forecast.why = absence.name;
@@ -202,49 +195,85 @@ rl_device::NetworkForecast ForecastRLNetworks(const RLTrainingConfiguration& con
         forecast.detail = absence.Sentence();
         return forecast;
     }
+    // The networks and every call the run will send them, as the learner
+    // plans its run (learner_networks.h): the same questions, so the
+    // forecast and the run cannot disagree
+    const size_t copies = static_cast<size_t>(std::max(config.copies, 1));
+    const size_t batch = static_cast<size_t>(std::max(RLBatchSize(config), 1));
+    rl::LearnerNetworks learner;
+    switch (config.algorithm) {
+        case RLAlgorithm::SAC: learner = rl::SacNetworkCalls(copies, batch); break;
+        case RLAlgorithm::TD3: learner = rl::Td3NetworkCalls(copies, batch); break;
+        case RLAlgorithm::DQN: learner = rl::DqnNetworkCalls(copies, batch); break;
+        case RLAlgorithm::PPO:
+            learner = rl::PpoNetworkCalls(copies, static_cast<size_t>(std::max(config.ppo.n_steps, 1)), batch);
+            break;
+    }
     const bool sac = config.algorithm == RLAlgorithm::SAC;
     const size_t observations = std::max<size_t>(config.observation_size, 1);
     const size_t actions = std::max<size_t>(config.policy_outputs, 1);
-    // PPO: the policy (logits or means) and the value network. SAC: the actor
-    // (mean and log std per action); TD3: the actor (one action each); both
-    // with the Q network on [observation | action] (its twin and the targets
-    // are the same chain). DQN: the Q network, one value per choice (its
-    // target the same chain).
-    struct Network {
-        const std::vector<CompiledLayer>* layers;
-        size_t inputs, outputs;
-    };
-    std::vector<Network> networks;
-    if (config.algorithm == RLAlgorithm::DQN) {
-        networks.push_back({&config.q_layers, observations, actions});
-    } else {
-        networks.push_back({&config.policy_layers, observations, sac ? 2 * actions : actions});
-        networks.push_back(UsesTwinQ(config.algorithm) ? Network{&config.q_layers, observations + actions, 1}
-                                                       : Network{&config.value_layers, observations, 1});
-    }
-    const int batch = RLBatchSize(config);
-    for (const auto& n : networks) {
-        NeuralOpRequest r;
-        r.op = NeuralOp::MlpForward;
-        r.target.platform = platform;
-        r.target.device_id = device_id;
-        r.device_resident = true;
-        r.dtype = DataType::Float32;
-        r.batch = 1;
-        if (!MlpChain(*n.layers, n.inputs, n.outputs, r.mlp_layers, r.mlp_widths, r.mlp_activations,
-                      r.mlp_negative_slope, r.mlp_elu_alpha)) {
+    // Each network's chain from its role: the policy (logits or means; SAC's
+    // actor a mean and a log std per action), PPO's value network, a Q
+    // network (SAC's and TD3's on [observation | action], one value; DQN's on
+    // the observation, one value per choice)
+    std::vector<NeuralOpRequest> chains;
+    for (const rl::NetworkRole role : learner.roles) {
+        const std::vector<CompiledLayer>* layers = &config.policy_layers;
+        size_t inputs = observations, outputs = sac ? 2 * actions : actions;
+        if (role == rl::NetworkRole::Value) {
+            layers = &config.value_layers;
+            outputs = 1;
+        } else if (role == rl::NetworkRole::Q) {
+            layers = &config.q_layers;
+            if (UsesTwinQ(config.algorithm)) {
+                inputs = observations + actions;
+                outputs = 1;
+            }
+        }
+        NeuralOpRequest chain;
+        if (!MlpChain(*layers, inputs, outputs, chain.mlp_layers, chain.mlp_widths, chain.mlp_activations,
+                      chain.mlp_negative_slope, chain.mlp_elu_alpha)) {
             forecast.why = "a network is not a chain of Dense layers and fused activations";
+            // Their Dense layers' path is a model's (DenseMatmul): on CUDA the
+            // registry expects the provider there, so the record says why not
+            forecast.detail = forecast.why;
             forecast.not_a_chain = true;
             return forecast;
         }
-        const auto provider = registry.FindSupporting(r);
-        if (!provider) return refused(r, "this network");
-        r.op = NeuralOp::MlpBackward;  // the minibatch's backward, with its row limit
-        r.batch = static_cast<size_t>(std::max(batch, 1));
-        if (!registry.FindSupporting(r)) return refused(r, "the minibatch's backward");
-        if (forecast.provider_id.empty()) forecast.provider_id = provider->ProviderId();
+        chains.push_back(chain);
     }
-    forecast.fused = true;
+    // Above the fused networks' size limit on the device: ArrayFire, by
+    // design, before any provider is asked, as the run plans it
+    if (FusedMlp::Plan above; rl::AboveFusedNetworkLimit(
+            learner, chains, FusedWorkLimitFor({platform, device_id}, FusedWorkConsumer::RlNetworks), above)) {
+        forecast.reason = above.refusal.reason;
+        forecast.why = rl::NetworksNamed(learner, above.refused) + ": " + above.refusal.text;
+        forecast.detail = forecast.why;  // the run's record says it in the same words
+        forecast.above_limit = true;
+        return forecast;
+    }
+    const FusedMlp::Plan plan = FusedMlp::PlanChains(chains, learner.calls, {platform, device_id}, learner.one_by_one);
+    if (plan.launch != FusedMlp::Plan::Launch::ArrayFire) {
+        forecast.fused = true;
+        forecast.provider_id = plan.provider_id;
+        return forecast;
+    }
+    // Why not: none serves the device (missing, or none offered), or the one
+    // that does declines a call, in the run's words
+    const FusedMlp::Refusal& refusal = plan.refusal;
+    forecast.reason = refusal.reason;
+    if (refusal.no_provider) {
+        if (refusal.absence.fixable) forecast.missing_provider = refusal.absence.Sentence();
+        else forecast.why = refusal.absence.name;
+        forecast.detail = refusal.absence.Sentence();
+        return forecast;
+    }
+    const std::string which = rl::NetworksNamed(learner, plan.refused);
+    forecast.why = which.empty() ? refusal.text : which + ": " + refusal.text;
+    const auto serving = NeuralProviderRegistry::Instance().ListServing({platform, device_id});
+    std::string who = serving.empty() ? std::string() : ComputeProviderDisplayName(serving.front()->ProviderId());
+    if (!who.empty()) who[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(who[0])));
+    forecast.detail = who + " does not take the " + which + ": " + plan.detail + ".";
     return forecast;
 }
 
@@ -359,7 +388,13 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
     if (env) {
         rl->environment_node_id = env->id;
         rl->environment_key = Param(*env, "environment", "");
-        rl->environment_settings = rl_graph::StoredSettings(env->parameters);
+        // A task from the graph: the task nodes wired into the Environment node become the task its
+        // plugin takes, as one of the environment's settings (so the run, the playback, the stress
+        // test and the saved policy all get it)
+        const std::string task_setting = RLTaskSetting(rl->environment_key);
+        rl_graph::GraphTaskProblem task_problem;
+        const bool task_read =
+            rl_graph::EnvironmentSettings(nodes, links, *env, task_setting, rl->environment_settings, task_problem);
         try {
             rl->copies = std::stoi(Param(*env, "copies", "1"));
         } catch (...) {
@@ -368,9 +403,18 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
         if (rl->copies < 1 || rl->copies > 1024)
             error("Copies must be a whole number from 1 to 1024", env, errors::Compiler::InvalidParameter);
         std::string settings_error;
-        const bool found =
-            LookupEnvironment(rl->environment_key, rl->environment_settings, rl->environment, settings_error);
-        if (!found && !settings_error.empty()) {  // known, but its settings are not valid
+        const bool found = task_read && LookupEnvironment(rl->environment_key, rl->environment_settings,
+                                                          rl->environment, settings_error);
+        // Only of an environment that is known: one whose plugin is not loaded may well take its task
+        if (found && task_setting.empty() && rl_graph::HasTaskNodes(links, *env))
+            issue(IssueLevel::Warning,
+                  "The environment picked here has a task of its own: the task nodes wired into it are not used",
+                  env, errors::Compiler::InvalidConnectivity);
+        if (!task_read) {  // the task cannot be handed over as it is
+            const gui::MLNode* at = FindNodeById(task_problem.node_id, nodes);
+            error(task_problem.message, at ? at : env, errors::Compiler::InvalidParameter);
+            env = nullptr;
+        } else if (!found && !settings_error.empty()) {  // known, but its settings are not valid
             error(settings_error, env, errors::Compiler::InvalidParameter);
             env = nullptr;
         } else if (!found) {
@@ -632,6 +676,12 @@ TrainingConfiguration GraphCompiler::CompileReinforcementLearning(const std::vec
 
     // ---- Every RL node takes part
     for (const auto& n : nodes) {
+        if (gui::TaskNodeGroup(n.type) >= 0) {
+            if (!rl_graph::FeedsEnvironment(links, n, rl->environment_node_id))
+                issue(IssueLevel::Warning, n.name + " is not wired into the Environment that is trained on", &n,
+                      errors::Compiler::InvalidConnectivity);
+            continue;
+        }
         if (!IsRLGraphNode(n.type)) continue;
         if (n.id != rl->environment_node_id && n.id != rl->policy_head_node_id && n.id != rl->value_head_node_id &&
             n.id != rl->q_head_node_id && n.id != rl->learner_node_id)

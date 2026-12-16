@@ -155,6 +155,7 @@ void ImageThumbnails::Pump(int max_uploads) {
         ready.assign(std::make_move_iterator(done_.begin()), std::make_move_iterator(done_.begin() + n));
         done_.erase(done_.begin(), done_.begin() + n);
     }
+    if (!ready.empty()) wake_.notify_all();
     auto& textures = cyxwiz::TextureManager::Instance();
     for (auto& d : ready) {
         Entry& entry = entries_[d.path];
@@ -187,12 +188,23 @@ void ImageThumbnails::Work() {
         std::string path;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            wake_.wait(lock, [this] { return stop_ || !requests_.empty(); });
+            // A hidden or slow view can stop pumping uploads. Keep pending
+            // work as file paths instead of expanding it into RGBA buffers.
+            // One other worker can still finish an already-started decode.
+            wake_.wait(lock, [this] {
+                return stop_ || (!requests_.empty() && done_.size() < std::min(capacity_, kMaxQueued));
+            });
             if (stop_) return;
             path = std::move(requests_.back());  // the newest: what is on screen now
             requests_.pop_back();
         }
-        Decoded d = Decode(path);
+        Decoded d;
+        try {
+            d = Decode(path);
+        } catch (const cv::Exception&) {
+            d.failed = true;
+        }
+        d.path = std::move(path);
         std::lock_guard<std::mutex> lock(mutex_);
         if (stop_) return;
         done_.push_back(std::move(d));
@@ -201,7 +213,6 @@ void ImageThumbnails::Work() {
 
 ImageThumbnails::Decoded ImageThumbnails::Decode(const std::string& path) const {
     Decoded d;
-    d.path = path;
     // 8-bit BGR, as the Engine shows colour. EXIF orientation is ignored, as
     // training, the index and the viewer read the pixels as stored: a phone
     // photo shows here the way the model gets it.
@@ -213,11 +224,11 @@ ImageThumbnails::Decoded ImageThumbnails::Decode(const std::string& path) const 
     const double scale = std::min(1.0, static_cast<double>(size_) / std::max(image.cols, image.rows));
     d.width = std::max(1, static_cast<int>(image.cols * scale + 0.5));
     d.height = std::max(1, static_cast<int>(image.rows * scale + 0.5));
-    cv::Mat small;
-    cv::resize(image, small, cv::Size(d.width, d.height), 0, 0, cv::INTER_AREA);
-    cv::Mat rgba;
-    cv::cvtColor(small, rgba, cv::COLOR_BGR2RGBA);
-    d.rgba.assign(rgba.data, rgba.data + rgba.total() * rgba.elemSize());
+    if (image.cols != d.width || image.rows != d.height)
+        cv::resize(image, image, cv::Size(d.width, d.height), 0, 0, cv::INTER_AREA);
+    d.rgba.resize(static_cast<size_t>(d.width) * d.height * 4);
+    cv::Mat rgba(d.height, d.width, CV_8UC4, d.rgba.data());
+    cv::cvtColor(image, rgba, cv::COLOR_BGR2RGBA);
     return d;
 }
 

@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <cstdint>
+#include <filesystem>
 
 namespace cyxwiz {
 
@@ -23,21 +24,33 @@ struct CYXWIZ_API AudioData {
     int channels = 1;                 // Number of channels (stored as mono)
     size_t num_samples = 0;           // Number of samples
     float duration_seconds = 0.0f;    // Duration in seconds
-    std::string filepath;             // Source file path
+    std::string filepath;             // Source file path, UTF-8
     bool valid = false;
     std::string error_message;
 };
 
 /**
- * Spectrogram configuration
+ * What an audio file holds, found by decoding all of it
+ */
+struct CYXWIZ_API AudioFileFacts {
+    int sample_rate = 0;              // Hz
+    int channels = 0;
+    int64_t frames = 0;               // decoded (not the header's claim)
+    double rms = 0.0;                 // of the channels' average; 0: only silence
+    bool valid = false;
+    std::string error_message;        // why the file cannot be used, without its name
+};
+
+/**
+ * Spectrogram configuration (torch.stft's conventions)
  */
 struct CYXWIZ_API SpectrogramConfig {
-    int n_fft = 512;                  // FFT window size
-    int hop_length = 256;             // Hop between windows (default: n_fft / 2)
-    int win_length = 0;              // Window length (default: n_fft)
-    bool center = true;               // Pad signal to center frames
-    // Window type: 0 = Hann, 1 = Hamming, 2 = Rectangular
-    int window_type = 0;
+    int n_fft = 512;                  // FFT size
+    int hop_length = 256;             // Samples between frames (0: win_length / 2)
+    int win_length = 0;               // Window samples, at most n_fft (0: n_fft), centred in n_fft
+    bool center = true;               // Reflect-pad n_fft / 2 samples at each end: 1 + samples / hop_length
+                                      // frames. The clip must be longer than n_fft / 2 (n_fft without center)
+    int window_type = 0;              // Window type, periodic: 0 = Hann, 1 = Hamming, 2 = Rectangular
 };
 
 /**
@@ -54,7 +67,6 @@ struct CYXWIZ_API MelConfig : public SpectrogramConfig {
  */
 struct CYXWIZ_API MFCCConfig : public MelConfig {
     int n_mfcc = 13;                  // Number of MFCCs to return
-    bool use_energy = true;           // Replace first coefficient with log energy
 };
 
 /**
@@ -70,7 +82,10 @@ struct CYXWIZ_API AudioFeatures {
 
 // ============================================================================
 // Audio Processing Class
-// Uses libsndfile for I/O and FFTW3 for FFT
+// Uses libsndfile for I/O. The features and resampling are the audio DSP
+// core's (cyxwiz/audio_dsp.h: torchaudio's results), on the ArrayFire device
+// the calling thread is on; one clip at a time, the result read back to the
+// host. To compute on the device over a batch of clips, call the core.
 // ============================================================================
 
 class CYXWIZ_API AudioProcessing {
@@ -78,26 +93,55 @@ public:
     // ==================== Loading ====================
 
     /**
-     * Load audio from file (WAV, FLAC, OGG, AIFF via libsndfile)
-     * @param filepath Path to audio file
+     * Decode a part of an audio file: one channel (the file's channels
+     * averaged) at the file's own rate, from `first_frame`. With `samples` at
+     * least 1: only the frames the first `samples` samples at `sample_rate`
+     * are resampled from (audio::ResampleInputLength; sample_rate 0 = the
+     * file's), so a long recording costs the length that is used. With
+     * samples 0: to the end of the file. Memory follows the audio the file
+     * holds, not the frame count its header claims. Formats: those of the
+     * libsndfile build (WAV, AIFF, FLAC, Ogg Vorbis, Ogg Opus, MP3).
+     * @param filepath The file (a path, so any Unicode name)
+     * @return AudioData, at sample rate and original_sample_rate the file's;
+     *         invalid, with the reason, when the file cannot be opened or
+     *         decoded, or holds nothing at first_frame
+     */
+    static AudioData ReadAudio(const std::filesystem::path& filepath, int64_t first_frame = 0,
+                               int64_t samples = 0, int sample_rate = 0);
+
+    /**
+     * Decode a whole file, a block at a time (none of it is kept), and say
+     * what it holds. Invalid, with the reason: a file that cannot be opened or
+     * decoded to its end, is empty, holds samples that are not finite, or
+     * holds another number of frames than its header says (an MP3's header
+     * says none).
+     */
+    static AudioFileFacts CheckAudio(const std::filesystem::path& filepath);
+
+    /**
+     * Load a whole audio file: ReadAudio, then Resample
+     * @param filepath The file (a path, so any Unicode name)
      * @param target_sr Target sample rate (resamples if different, 0 = keep original)
      * @return AudioData with samples
      */
-    static AudioData LoadAudio(const std::string& filepath, int target_sr = 16000);
+    static AudioData LoadAudio(const std::filesystem::path& filepath, int target_sr = 16000);
 
     // ==================== Feature Extraction ====================
 
     /**
-     * Compute magnitude spectrogram (STFT) using FFTW3
+     * Compute the magnitude spectrogram, |STFT| (audio::Spectrogram with power
+     * 1)
      * @param audio Audio data
      * @param config Spectrogram configuration
-     * @return AudioFeatures [n_fft/2 + 1, time_frames]
+     * @return AudioFeatures [n_fft/2 + 1, time_frames]; invalid, with the
+     *         reason, for settings or a clip length the core refuses
      */
     static AudioFeatures ComputeSpectrogram(const AudioData& audio,
                                             const SpectrogramConfig& config = {});
 
     /**
-     * Compute mel spectrogram
+     * Compute the log mel spectrogram: ln(max(mel, 1e-10)) of the magnitude
+     * spectrogram projected on torchaudio's mel filterbank (HTK, no norm)
      * @param audio Audio data
      * @param config Mel spectrogram configuration
      * @return AudioFeatures [n_mels, time_frames]
@@ -106,7 +150,9 @@ public:
                                                const MelConfig& config = {});
 
     /**
-     * Compute MFCCs (Mel-Frequency Cepstral Coefficients)
+     * Compute MFCCs (Mel-Frequency Cepstral Coefficients): the type-2 ortho
+     * DCT of the log mel spectrogram (its first coefficient included); n_mfcc
+     * at most n_mels
      * @param audio Audio data
      * @param config MFCC configuration
      * @return AudioFeatures [n_mfcc, time_frames]
@@ -117,26 +163,21 @@ public:
     // ==================== Augmentation ====================
 
     /**
-     * Add Gaussian noise at a signal-to-noise ratio in dB. The noise is drawn
-     * from `seed` (cyxwiz::portable, the same on every platform): give each
-     * clip its own seed, or every clip gets the same noise.
+     * Add Gaussian noise at a signal-to-noise ratio in dB over the whole
+     * clip: the audio DSP core's AddNoise with CounterNormal's noise, keyed
+     * by `seed` (the same on every platform and device): give each clip its
+     * own seed, or every clip gets the same noise. A silent clip is returned
+     * unchanged; a failure returns valid = false with error_message.
      */
     static AudioData AddNoise(const AudioData& audio, float snr_db = 20.0f, uint32_t seed = 42);
-
-    /**
-     * Time stretch (change speed without changing pitch)
-     */
-    static AudioData TimeStretch(const AudioData& audio, float rate = 1.0f);
-
-    /**
-     * Pitch shift (simplified via resampling)
-     */
-    static AudioData PitchShift(const AudioData& audio, float semitones = 0.0f);
 
     // ==================== Utility ====================
 
     /**
-     * Resample audio to target sample rate (linear interpolation)
+     * Resample audio to target sample rate: band-limited, torchaudio's
+     * resample (Hann-windowed sinc, 6 zero crossings, rolloff 0.99) through
+     * the DSP core (cyxwiz/audio_dsp.h). Invalid, with the reason, for rates
+     * the core refuses
      */
     static AudioData Resample(const AudioData& audio, int target_sr);
 
@@ -149,20 +190,6 @@ public:
      * Trim silence from beginning and end
      */
     static AudioData TrimSilence(const AudioData& audio, float threshold_db = -40.0f);
-
-private:
-    // Window functions
-    static std::vector<float> HannWindow(int size);
-    static std::vector<float> HammingWindow(int size);
-
-    // Mel filterbank
-    static float HzToMel(float hz);
-    static float MelToHz(float mel);
-    static std::vector<std::vector<float>> CreateMelFilterbank(
-        int n_mels, int n_fft, int sample_rate, float fmin, float fmax);
-
-    // DCT for MFCC
-    static std::vector<std::vector<float>> DCTMatrix(int n_mfcc, int n_mels);
 };
 
 } // namespace cyxwiz

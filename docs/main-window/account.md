@@ -54,9 +54,11 @@ on your own computer. See [The server address](../server-and-cloud/server-addres
 
 The server answers with a sign-in token. The Engine keeps it, with your id,
 email, user name, name and role, in `session.json` in its settings folder
-(`%APPDATA%\CyxWiz\Engine` on Windows,
-`~/Library/Application Support/CyxWiz/Engine` on macOS,
-`~/.config/cyxwiz/engine` on Linux), so the next start signs you in again.
+(`%APPDATA%\CyxWiz\Engine` on Windows, `~/.cyxwiz/Engine` on Linux and
+macOS, readable only by your user there), so the next start signs you in
+again. An Engine that finds the file where an older Engine kept it
+(`~/.config/cyxwiz/engine` on Linux, `~/Library/Application Support/CyxWiz/Engine`
+on macOS) moves it once at start.
 
 - Every 5 minutes the Engine checks the token's expiry on your computer and
   asks the server for a new one when less than 2 hours remain.

@@ -99,8 +99,10 @@ to:
 The commercial licence is based on the CYXWIZ Commercial Source and
 Evaluation License, with the production and commercial rights set by a
 signed agreement. It covers the code CYXWIZ owns. Third-party components
-keep their own licences, and some cannot go into a closed product without a
-separate licence from their authors: FFTW, for example, is under the GNU GPL.
+keep their own licences, and each one's terms apply to a product that
+includes it. CyxWiz itself does not use FFTW, which is under the GNU GPL;
+some builds of ArrayFire do (see [FFTW in some ArrayFire
+builds](third-party-notices.md#fftw-in-some-arrayfire-builds)).
 
 To ask about it, contact CYXWIZ through [cyxwiz.ai](https://cyxwiz.ai).
 

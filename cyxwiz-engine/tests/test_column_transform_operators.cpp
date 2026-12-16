@@ -6,6 +6,7 @@
 // several columns, base e / 10 / 2, log(1 + x) or log(x), with its refusals.
 
 #include "../src/core/node_executors/preprocessing_operators.h"
+#include "computation_truth/test_device_selection.h"
 
 #include <arrow/api.h>
 
@@ -140,8 +141,12 @@ int main() {
     {
         PowerTransformOperator op;  // Yeo-Johnson, lambda found (scipy -0.4105)
         auto out = Run(op, {{"columns", "a,b"}}, table);
-        Expect(Column(out, "a"), {0.6032589141288834, 0.884281261923128, M, 1.1778284620017958, 1.525738202524031}, "Yeo-Johnson a", 2e-4);
-        Expect(Column(out, "b"), {0.0, -3.188248329217059, 5.484182931517227, M, 2.8249605329936855}, "Yeo-Johnson b", 2e-4);
+        // The lambda maximises a likelihood that is flat at its top: in float32 (a GPU
+        // without float64) it lands about sqrt(float32 epsilon) away, 2.2e-4 of b on an
+        // Iris Xe.
+        const double yeo_johnson = cyxwiz::test::DeviceTolerance(2e-4, 1e-3);
+        Expect(Column(out, "a"), {0.6032589141288834, 0.884281261923128, M, 1.1778284620017958, 1.525738202524031}, "Yeo-Johnson a", yeo_johnson);
+        Expect(Column(out, "b"), {0.0, -3.188248329217059, 5.484182931517227, M, 2.8249605329936855}, "Yeo-Johnson b", yeo_johnson);
         PowerTransformOperator box;  // Box-Cox (scipy lambda -0.1307)
         out = Run(box, {{"columns", "a"}, {"family", "box-cox"}}, table);
         Expect(Column(out, "a"), {0.0, 0.6626702252299034, M, 1.2679334797267825, 1.9883366130517623}, "Box-Cox a", 2e-4);

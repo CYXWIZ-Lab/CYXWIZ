@@ -68,7 +68,7 @@ codes CW-G-*` lists events of a whole family. See
 | `CW-C-0202` | DataCheckSuggested | "Check the data before a long training: Data Studio's Explore and Validate show missing values, class balance and column types" | A note. **Open Data Studio** to check the data. |
 | `CW-C-0203` | TextNotTokenized | "'...' gives text, and nothing turns it into numbers before the model" | **Add a Text Tokenizer** (or a TF-IDF or Count vectorizer). |
 | `CW-C-0204` | ImageNotResized | "'...' gives images, and no Resize sets their size" | **Add a Resize** after the Data Loader. |
-| `CW-C-0205` | AudioFeaturesMissing | "'...' gives audio, and no node turns it into features" | **Add Mel Spectrogram**, **Add Spectrogram** or **Add MFCC**. |
+| `CW-C-0205` | AudioFeaturesMissing | "'...' reads one row of values per clip, and with no Spectrogram, Mel Spectrogram or MFCC after '...' the raw waveform reaches it as samples x 1" | **Add Mel Spectrogram**, **Add Spectrogram** or **Add MFCC**, or open the model with a strided Conv1D; see [Train on the raw waveform](../user-guide/training/audio.md#train-on-the-raw-waveform). |
 | `CW-C-0206` | LearnsFromEveryRow | "'...' learns from every row before the Data Split, the Validation and Test rows too" | Move the step after the Data Split; see [Steps learn from the Train rows](../concepts/steps-learn-from-train-rows.md). |
 | `CW-C-0207` | ColumnRolesKeepOut | "Column roles keep ... column(s) out of the features: ..." | A note on the Data Input's column roles; change the roles if a column should be a feature. |
 | `CW-C-0301` | TensorShapeMismatch | "Cross Attention Key and Value must have the same length"; "Extension node '...' cannot take input ..." | Fix the shapes of the layers the message names. |

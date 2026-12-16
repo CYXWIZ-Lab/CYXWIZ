@@ -8,7 +8,8 @@ acted speech because recorded customer calls cannot be shared.
 
 ```
 Data Input (audio folder, 16 kHz, 3 s) -> Split 80/10/10 -> Loader (batch 32,
-  40 epochs, early stop after 10) -> Mel Spectrogram (512 / 256, 40 mels, log)
+  40 epochs, early stop after 10) -> Mel Spectrogram (512 / 256, 40 mels, natural log
+  of the magnitudes)
   -> Flatten -> BatchNorm -> Dense 256 -> ReLU -> Dropout 0.3
   -> Dense 128 -> ReLU -> Dropout 0.3 -> Class scores (3)
   -> CrossEntropy (targets from the Loader's labels) -> Adam 0.0001 -> Output (3)
@@ -74,32 +75,26 @@ skips it and takes the next one.
 
 ## What one run gave
 
-This PC, CPU route (ArrayFire CPU), 2026-12-06. The CPU and the OpenCL route
-gave the same numbers epoch for epoch, but on NVIDIA OpenCL this graph stops
-after a few epochs (see the Engine's known issues): train it on the CPU.
-
-**Quick sample** (`--max-per-class 150`: 360 train / 45 validation / 45 test
-clips): early stopping ended the run after 27 epochs (4 min 36 s) and kept
-epoch 17 (validation loss 1.040). **Held-out test accuracy 51.1 %** (45 clips).
-
-**Balanced default** (3,261 clips: 2,609 train / 326 validation / 326 test),
-the first 12 epochs; the run was stopped there because each validation pass
-took longer than the last (about 9 minutes at epoch 12; also a known issue):
+A GeForce GTX 1050 Ti over OpenCL, 2026-12-10, the balanced default (3,261
+clips: 2,609 train / 326 validation / 326 test, batches of 32, 82 an epoch).
+Early stopping ended the run after 32 of 40 epochs (9 min 10 s, 13-20 s an
+epoch with its validation pass) and kept epoch 22 (validation loss 0.958,
+accuracy 54.9 %). **Held-out test accuracy 52.5 %** (326 clips). The CPU route
+gives the same numbers epoch for epoch, more slowly.
 
 | Epoch | Train loss | Train acc | Val loss | Val acc |
 | --- | --- | --- | --- | --- |
-| 1 | 1.451 | 37.9 % | 1.152 | 41.7 % |
-| 2 | 1.262 | 43.8 % | 1.085 | 46.9 % |
-| 3 | 1.221 | 45.7 % | 1.058 | 48.8 % |
-| 4 | 1.170 | 44.8 % | 1.063 | 43.3 % |
-| 5 | 1.094 | 49.0 % | 1.028 | 47.9 % |
-| 6 | 1.052 | 51.0 % | 1.000 | 50.6 % |
-| 7 | 1.063 | 50.9 % | 1.004 | 50.6 % |
-| 8 | 1.052 | 52.0 % | 1.006 | 52.8 % |
-| 9 | 1.001 | 54.0 % | 1.044 | 48.5 % |
-| 10 | 1.007 | 53.0 % | 1.011 | 48.5 % |
-| 11 | 0.968 | 53.9 % | 1.000 | 50.6 % |
-| 12 | 0.956 | 54.4 % | 1.010 | 47.2 % |
+| 1 | 1.485 | 38.2 % | 1.059 | 46.9 % |
+| 2 | 1.275 | 44.3 % | 1.028 | 50.0 % |
+| 4 | 1.170 | 48.5 % | 1.013 | 47.2 % |
+| 8 | 0.999 | 53.6 % | 1.030 | 49.7 % |
+| 12 | 0.945 | 54.5 % | 1.009 | 48.8 % |
+| 16 | 0.883 | 58.0 % | 0.999 | 53.1 % |
+| 20 | 0.856 | 59.8 % | 0.988 | 49.4 % |
+| 22 | 0.828 | 62.1 % | 0.958 | 54.9 % |
+| 24 | 0.820 | 61.4 % | 0.976 | 53.4 % |
+| 28 | 0.769 | 64.4 % | 1.021 | 52.5 % |
+| 32 | 0.749 | 66.5 % | 1.026 | 52.1 % |
 
 Chance is 33 %. Tone is harder than words: the same sentence is spoken in
 every emotion, and a dense network on the whole spectrogram sees each frame
@@ -110,8 +105,8 @@ does worse.
 ## Your own audio
 
 Point Data Input at any folder with one sub-folder per class (`positive/`,
-`neutral/`, `negative/`) of WAV, FLAC, OGG or AIFF clips, for example segments of
-calls you are allowed to use. Set **sample_rate** to the clips' rate (8000 for
+`neutral/`, `negative/`) of WAV, FLAC, OGG, Opus, AIFF or MP3 clips, for example segments
+of calls you are allowed to use. Set **sample_rate** to the clips' rate (8000 for
 telephone audio) and **max_duration** to the segment length; longer clips are
 cut, shorter ones padded. More or fewer classes: one folder each, and set
 **num_classes** to match.

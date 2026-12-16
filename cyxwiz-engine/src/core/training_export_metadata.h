@@ -3,6 +3,7 @@
 #include "graph_compiler.h"
 #include "model_format.h"
 #include "normalize_from_training.h"
+#include "sequence_length_readers.h"
 #include <algorithm>
 #include <limits>
 #include <sstream>
@@ -37,7 +38,10 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     options.sequence_create_causal_lm_targets = sequence.create_causal_lm_targets;
     options.sequence_max_sequence_length = static_cast<size_t>(std::max(0, sequence.max_sequence_length));
     options.sequence_batch_first = sequence.batch_first;
-    options.sequence_create_attention_mask = sequence.create_attention_mask;
+    // The lengths contract (TOFIX242 2.5i): the run's pad id and which modules
+    // read the lengths, so the inference server reads them as training did.
+    options.token_pad_id = SequenceLengthsPadId(source);
+    if (options.token_pad_id) options.sequence_length_readers = SequenceLengthReaderFlags(source);
     options.sequence_word_pad_id = sequence.word_pad_id;
     options.sequence_pos_pad_id = sequence.pos_pad_id;
     options.sequence_tag_ignore_index = sequence.ignore_index;
@@ -57,7 +61,8 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     // Normalize's values measured on the Train part (TOFIX253 Part B), kept
     // with the model's other settings. Nothing reads them back from a
     // .cyxmodel yet: the Engine loads a model for Run Test from its
-    // checkpoint (which keeps them too, TrainingManager restores them) and
+    // checkpoint (whose fitted steps keep them too, TrainingManager restores
+    // them) and
     // Open Model File opens only the graph; serving a .cyxmodel with them is
     // TOFIX188's (the local inference server reads only `decision` today).
     if (const std::string normalization = NormalizationJson(source.preprocessing); !normalization.empty())

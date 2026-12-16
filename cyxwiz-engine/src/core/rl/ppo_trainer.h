@@ -9,6 +9,7 @@
 
 #include "../executable_model.h"
 #include "../../plugin/interfaces/i_environment_provider.h"
+#include "episode_terms.h"
 #include "rl_common.h"
 #include "training_environment.h"
 #include "vec_normalize.h"
@@ -82,6 +83,12 @@ struct PpoUpdateMetrics {
     // The environment batch's own numbers at this update (a curriculum's
     // level, how many episodes fell; IEnvironmentBatch::Stats), for the dashboard
     std::vector<plugin::PluginEnvironmentStat> environment_stats;
+    // For an environment that names them: each reward term's part of an episode's
+    // return and how episodes ended, over the same last 100 episodes as the mean
+    // return (the parts add up to it). Empty otherwise, and before the first
+    // episode ends.
+    std::vector<RewardTermPart> reward_terms;
+    std::vector<EpisodeEnding> endings;
 };
 
 // Stable-Baselines3's MlpPolicy initialisation (ortho_init): every weight
@@ -119,8 +126,12 @@ public:
     ~PpoTrainer();
 
     // Runs to total_timesteps, or until Stop. False with the reason on an
-    // environment or device failure.
+    // environment or device failure, or when an update's gradient became NaN
+    // or infinite: then the networks, the optimizers and the observation and
+    // reward statistics are put back as they were after the last good update
+    // (TakeTrained gives them) and EndedOnNonFiniteGradient is true.
     bool Train(const std::function<void(const PpoUpdateMetrics&)>& on_update, std::string& error);
+    bool EndedOnNonFiniteGradient() const { return ended_on_nonfinite_gradient_; }
 
     void Stop() { stop_ = true; }
     void Pause() { paused_ = true; }
@@ -151,6 +162,7 @@ private:
     NetworkRoute network_route_;  // the worker's own; each update carries its words (compute_path)
     std::atomic<bool> stop_{false};
     std::atomic<bool> paused_{false};
+    bool ended_on_nonfinite_gradient_ = false;
 };
 
 }  // namespace rl

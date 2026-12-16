@@ -57,7 +57,6 @@ namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 constexpr int64_t kRowGroup = 128 * 1024;
-const char* const kPipelines[] = {"load", "filter_select", "groupby", "sort", "scaler"};
 
 std::string Arg(int argc, char** argv, const std::string& name, const std::string& fallback = "") {
     for (int i = 2; i + 1 < argc; ++i) {
@@ -360,6 +359,7 @@ json RunChild(const std::string& self, const std::string& pipeline, const fs::pa
 int Suite(const std::string& self, const fs::path& dir, uint64_t budget_mb, const fs::path& out,
           const std::string& only, bool parquet_only, const std::string& device) {
 #ifdef _WIN32
+    const char* const kPipelines[] = {"load", "filter_select", "groupby", "sort", "scaler"};
     std::ofstream results(out, std::ios::app);
     int failures = 0;
     const std::pair<const char*, bool> inputs[] = {{"bench.parquet", false}, {"bench.csv", false}, {"bench.csv", true}};

@@ -148,7 +148,8 @@ opens them in the Table Viewer.
   ([Tokenizers](reference/tokenizers.md)); `pycyxwiz.text` splits words and
   scores sentiment ([Signals, statistics and text](signals-statistics-and-text.md)).
 - **Audio**: `cx.AudioProcessing` loads audio and computes spectrograms,
-  mel spectrograms and MFCCs ([Audio](reference/audio.md)).
+  mel spectrograms and MFCCs, with torchaudio's results
+  ([Audio](reference/audio.md)).
 - **Time series**: `pycyxwiz.timeseries.create_windows` makes sliding
   windows ([pycyxwiz.timeseries](reference/timeseries.md)).
 

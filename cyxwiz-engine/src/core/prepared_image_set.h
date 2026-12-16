@@ -24,11 +24,6 @@
 
 namespace cyxwiz {
 
-// Where image caches live: <project>/cache/<kind> with a project open, the
-// system temp folder's cyxwiz/<kind> without one ("quality", "images").
-void SetImageCacheProjectRoot(const std::string& root);
-std::filesystem::path ImageCacheDir(const std::string& kind);
-
 // The files of an image Data Input in dataset order, with their labels and
 // class names; no pixels are read.
 struct ImageSetListing {
@@ -40,6 +35,10 @@ ImageSetListing ListImageSet(const DataRegistry::ImageDatasetEntry& entry);
 
 // "path|bytes|time" of every file, sorted: changes when any file does.
 std::vector<std::string> ImageFileIdentityRows(const ImageSetListing& listing);
+// SHA-256 over the images a set reads: each file's path, size, modification
+// time and class, and the class names. A resume compares it, since a folder's
+// own time does not tell that a file in it changed.
+std::string ImageSetFingerprint(const DataRegistry::ImageDatasetEntry& entry);
 
 // Cheap: the folder's and its subfolders' times (and the labels CSV's), which
 // change when files are added, removed or renamed.
@@ -98,7 +97,9 @@ public:
     // Image i's pixels, [H, W, C] row-major; valid while the set lives.
     const uint8_t* Row(size_t i) const { return pixels_ + i * RowBytes(); }
     const std::vector<int>& Labels() const { return labels_; }
-    const std::vector<std::string>& Files() const { return files_; }
+    const std::vector<std::string>& Files() const { return *files_; }
+    // Test results may need file names after the pixel mapping has closed.
+    std::shared_ptr<const std::vector<std::string>> SharedFiles() const { return files_; }
     const std::vector<std::string>& ClassNames() const { return class_names_; }
     // Files that could not be read: black, label kept.
     const std::vector<std::string>& Unreadable() const { return unreadable_; }
@@ -118,7 +119,7 @@ private:
     size_t width_ = 0;
     size_t channels_ = 3;
     std::vector<int> labels_;
-    std::vector<std::string> files_;
+    std::shared_ptr<const std::vector<std::string>> files_;
     std::vector<std::string> class_names_;
     std::vector<std::string> unreadable_;
     const uint8_t* pixels_ = nullptr;

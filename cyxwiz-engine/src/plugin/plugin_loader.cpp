@@ -1,5 +1,5 @@
 #include "plugin_loader.h"
-#include "security/plugin_signature.h"
+#include "security/file_hash.h"
 #include "../core/user_folders.h"
 #include "../../../redist/bootstrapper/backend_pack_path.h"
 #include <nlohmann/json.hpp>
@@ -58,9 +58,8 @@ std::vector<std::filesystem::path> LibraryFolderFiles(const std::filesystem::pat
 // The library's content (SHA-512, first 16 bytes, hex): the start of its
 // copy's key, and what a reused copy is compared with. Empty when unreadable.
 std::string LibraryContentHex(const std::filesystem::path& library) {
-    const auto hash = security::PluginSignature::HashFile(library);
-    return hash.empty() ? std::string{}
-                        : security::PluginSignature::ToHex(hash.data(), std::min<size_t>(hash.size(), 16));
+    const auto hash = security::HashFile(library);
+    return hash.empty() ? std::string{} : security::ToHex(hash.data(), std::min<size_t>(hash.size(), 16));
 }
 
 // The library's content and, for the libraries beside it, name, size and
@@ -78,8 +77,7 @@ std::string LibraryContentKey(const std::string& library_hex, const std::vector<
         mix(std::to_string(static_cast<long long>(
             std::filesystem::last_write_time(files[i], ec).time_since_epoch().count())));
     }
-    if (files.size() > 1) key += "-" + security::PluginSignature::ToHex(
-                                       reinterpret_cast<const uint8_t*>(&others), sizeof(others));
+    if (files.size() > 1) key += "-" + security::ToHex(reinterpret_cast<const uint8_t*>(&others), sizeof(others));
     return key;
 }
 
@@ -245,7 +243,7 @@ std::string PackContentKey(const std::vector<const PackComponent*>& libraries) {
             others = (others ^ c) * 1099511628211ull;
     }
     if (libraries.size() > 1)
-        key += "-" + security::PluginSignature::ToHex(reinterpret_cast<const uint8_t*>(&others), sizeof(others));
+        key += "-" + security::ToHex(reinterpret_cast<const uint8_t*>(&others), sizeof(others));
     return key;
 }
 
@@ -401,9 +399,6 @@ PluginManifest ManifestFromJson(const nlohmann::json& j) {
     if (m.library.empty()) {
         m.library = j.value("library", "");
     }
-
-    // Signature
-    m.signature = j.value("signature", "");
 
     return m;
 }
@@ -758,9 +753,9 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
 
     loaded->dll_path = dll_path;
 
-    // 3a. Load a private copy (see ShadowCopyLibrary); the signature is
-    // checked on the copy, the bytes that run. An add-on's copies are checked
-    // against its signed inventory and held against writes until loaded.
+    // 3a. Load a private copy (see ShadowCopyLibrary). An add-on's copies are
+    // checked against its signed inventory and held against writes until
+    // loaded.
     std::unique_ptr<CopyLock> copy_lock;
     std::vector<std::filesystem::path> pack_copies;
     std::filesystem::path load_path;
@@ -780,7 +775,6 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
     }
     loaded->loaded_from = load_path;
     if (pack) {
-        // The signed inventory supersedes the manifest's own signature field.
         loaded->origin = LoadedPlugin::Origin::SignedPack;
         loaded->pack_id = pack->pack_id;
         loaded->package_version = pack->package_version;
@@ -791,27 +785,10 @@ std::unique_ptr<LoadedPlugin> PluginLoader::LoadFromDirectory(
         loaded->pack_checked_at = std::chrono::system_clock::now();
     }
 
-    // 3b. Verify Ed25519 signature (a developer plugin)
-    if (!pack) {
-        auto sig_result = security::PluginSignature::Verify(load_path, loaded->manifest.signature);
-        switch (sig_result.status) {
-            case security::SignatureStatus::Valid:
-                spdlog::info("Plugin {}: signature valid", loaded->manifest.id);
-                break;
-            case security::SignatureStatus::Invalid:
-                spdlog::error("Plugin {}: INVALID signature — {}", loaded->manifest.id, sig_result.message);
-                error_out = "Invalid signature: " + sig_result.message;
-                loaded->state = PluginState::Failed;
-                loaded->error_message = error_out;
-                return nullptr;
-            case security::SignatureStatus::Missing:
-                spdlog::warn("Plugin {}: unsigned (no signature in manifest)", loaded->manifest.id);
-                break;
-            case security::SignatureStatus::FileError:
-                spdlog::warn("Plugin {}: could not verify signature — {}", loaded->manifest.id, sig_result.message);
-                break;
-        }
-    }
+    // 3b. Any other plugin is a developer plugin, loaded on the user's word.
+    // plugin.json's "signature" is not read: trust is the signed add-on
+    // inventory alone (owner decision 2026-12-09, TOFIX185).
+    if (!pack) spdlog::warn("Plugin {}: developer plugin, not signed", loaded->manifest.id);
 
     // 4. Load DLL
     loaded->dll_handle = pack ? LoadPackDLL(pack_copies, loaded->pack_dependencies, error_out)

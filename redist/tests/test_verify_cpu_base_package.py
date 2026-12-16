@@ -279,14 +279,61 @@ class CpuBasePackageVerifierTests(unittest.TestCase):
             verify_cpu_base_package.note_symbol_store(base, "the Engine package smoke", first_step)
             (base / "sym").mkdir()
             (base / "sym" / "pingme.txt").write_text("", encoding="utf-8")
-            verify_cpu_base_package.note_symbol_store(base, "the route probe's constant", first_step)
-            verify_cpu_base_package.note_symbol_store(base, "the route probe's sum", first_step)
-            self.assertEqual(["the route probe's constant"], first_step)
+            verify_cpu_base_package.note_symbol_store(
+                base, "the route probe's constant", first_step,
+                lambda: [
+                    ("output", "probe started\n[error] 0 errors in the plan\nArrayFire Exception (Internal error:998)"),
+                    ("log", "stack trace follows\nprobe done"),
+                ],
+                {"_NT_SYMBOL_PATH": "srv*C:/symbols*https://msdl.microsoft.com/download/symbols"},
+            )
+            read_again: list[bool] = []
+            verify_cpu_base_package.note_symbol_store(
+                base, "the route probe's sum", first_step, lambda: read_again.append(True) or [], {}
+            )
+            self.assertEqual([], read_again, "after the first step nothing is read again")
+            # The first step only, with the symbol path it saw, then its ArrayFire
+            # and stack-trace lines before a plain error line, each named by its source
+            self.assertEqual(
+                [
+                    "the route probe's constant (_NT_SYMBOL_PATH=srv*C:/symbols*"
+                    "https://msdl.microsoft.com/download/symbols, _NT_ALT_SYMBOL_PATH unset; its lines: "
+                    "output: ArrayFire Exception (Internal error:998) | log: stack trace follows | "
+                    "output: [error] 0 errors in the plan)"
+                ],
+                first_step,
+            )
             with self.assertRaisesRegex(
                 verify_cpu_base_package.CpuBaseSmokeError,
-                "added sym/pingme.txt; sym/ first seen after: the route probe's constant",
+                r"added sym/pingme.txt; sym/ first seen after: the route probe's constant \(_NT_SYMBOL_PATH=",
             ):
                 verify_cpu_base_package.require_base_unchanged(base, before, first_step)
+
+    def test_symbol_evidence_without_errors_or_a_symbol_path(self) -> None:
+        self.assertEqual(
+            "_NT_SYMBOL_PATH unset, _NT_ALT_SYMBOL_PATH unset; its lines: none about errors or ArrayFire",
+            verify_cpu_base_package.symbol_store_evidence([("output", "all good\nchecksum=70")], {}),
+        )
+
+    def test_symbol_evidence_keeps_eight_short_lines_and_arrayfire_first(self) -> None:
+        errors = "\n".join(f"[error] step {i}" for i in range(20))
+        evidence = verify_cpu_base_package.symbol_store_evidence(
+            [("output", errors), ("log", "ArrayFire Exception " + "x" * 1000)], {}
+        )
+        lines = evidence.split("; its lines: ", 1)[1].split(" | ")
+        self.assertEqual(8, len(lines))
+        self.assertTrue(lines[0].startswith("log: ArrayFire Exception "), lines[0])
+        self.assertEqual(len("log: ") + 300, len(lines[0]), "each line is cut to 300 characters")
+
+    def test_a_check_with_no_sym_reads_nothing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="cyxwiz-cpu-base-") as temporary:
+            read: list[bool] = []
+            first_step: list[str] = []
+            verify_cpu_base_package.note_symbol_store(
+                Path(temporary), "the Engine package smoke", first_step, lambda: read.append(True) or [], {}
+            )
+            self.assertEqual(([], []), (first_step, read))
+            self.assertEqual("", verify_cpu_base_package.read_text_if_any(Path(temporary) / "missing.log"))
 
     def test_a_run_that_writes_only_the_user_folders_passes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="cyxwiz-cpu-base-") as temporary:

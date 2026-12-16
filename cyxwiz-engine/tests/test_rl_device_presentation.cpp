@@ -149,6 +149,12 @@ void CheckAdvice() {
           "no note on the CPU");
     Check(DashboardNote(Cuda(), {64, 64}, {64, 64}, "fused small-network kernels (cyxwiz.nvidia-cublas-cell)", "").empty(),
           "no note when the run uses the fused kernels");
+    Check(DashboardNote(Cuda(), {256, 256}, {256, 256},
+                        "ArrayFire operations (actor: 18,677,760 rows x weights per call. On a GPU, the " +
+                            std::string(kFusedNetworkLimitWords) + " 1,000 rows x weights (measured by Verify))",
+                        "")
+              .empty(),
+          "no small-network advice for networks above the fused kernels' size limit: ArrayFire is their faster path");
     Check(DashboardNote(Cuda(), {64, 64}, {64, 64}, "", "").empty() &&
               DashboardNote(Cuda(), {64, 64}, {64, 64}, "", missing).empty(),
           "no note before the run says how it computes");

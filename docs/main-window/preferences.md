@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-14
 related:
   - ../usage/preferences.md
   - ./editing-values.md
@@ -61,7 +61,7 @@ The rail groups the pages under four headings.
 | STUDIO | **Script Editor** | Tab size, whitespace, syntax colours, minimap, word wrap, auto indent, and how new files are saved |
 | STUDIO | **Python** | The Python interpreter, virtual environments for new projects, startup imports and scripts, the Python console |
 | STUDIO | **Nodes panel** | Grid or list view, and the **Recent** list |
-| TRAINING | **Training** | Fine-tuning with a frozen BatchNorm, and how the Training Dashboard charts behave |
+| TRAINING | **Training** | Fine-tuning with a frozen BatchNorm, the resume checkpoints a new Data Loader keeps, how a Data Input starts cutting audio clips, and how the Training Dashboard charts behave |
 | TRAINING | **Search** | Defaults for Hyperparameter Search and Neural Architecture Search |
 | TRAINING | **Studio Debugger** | How many layer-capture runs to keep, and how the layer views draw |
 | TRAINING | **Simulation** | Tick rate, the Simulation Monitor, and policy playback |

@@ -1,0 +1,37 @@
+{
+ "schema_version": 1,
+ "generator": "cyxwiz-engine/tests/computation_truth/reference/generate_class_weight_fixtures.py",
+ "torch_version": "2.10.0+cpu",
+ "reference": "torch.nn.CrossEntropyLoss(weight=w), mean reduction: int64 class-index targets (loss) and one-hot float targets (loss_one_hot_targets)",
+ "cases": {
+  "five_to_one": {
+   "train_labels": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    1
+   ],
+   "classes": 2,
+   "class_weights": [
+    0.6,
+    3.0
+   ],
+   "logits_by_class": [
+    [
+     0.75,
+     -0.5
+    ],
+    [
+     0.25,
+     1.25
+    ]
+   ],
+   "loss": 0.28259536623954773,
+   "unweighted_loss": 0.26215115189552307,
+   "loss_one_hot_targets": 0.28259530663490295,
+   "tolerance": 1e-06
+  }
+ }
+}

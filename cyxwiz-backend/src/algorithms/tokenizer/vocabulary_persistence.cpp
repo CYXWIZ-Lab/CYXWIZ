@@ -14,6 +14,24 @@ namespace cyxwiz {
 namespace {
 constexpr std::string_view kBPEHeader = "#cyxwiz-vocabulary-byte-bpe-v1";
 constexpr std::string_view kBPEV2Header = "#cyxwiz-vocabulary-byte-bpe-v2";
+constexpr std::string_view kBPEV3Header = "#cyxwiz-vocabulary-byte-bpe-v3";  // then a policy line: code_v3
+
+const char* PolicyName(ByteBPEPiecePolicy policy) {
+    switch (policy) {
+        case ByteBPEPiecePolicy::LeadingSpaceV2: return "leading_space_v2";
+        case ByteBPEPiecePolicy::CodeV3: return "code_v3";
+        case ByteBPEPiecePolicy::WhitespaceV1: break;
+    }
+    return "whitespace_v1";
+}
+
+bool ParsePolicy(const std::string& line, ByteBPEPiecePolicy& policy) {
+    if (line == "whitespace_v1") policy = ByteBPEPiecePolicy::WhitespaceV1;
+    else if (line == "leading_space_v2") policy = ByteBPEPiecePolicy::LeadingSpaceV2;
+    else if (line == "code_v3") policy = ByteBPEPiecePolicy::CodeV3;
+    else return false;
+    return true;
+}
 constexpr std::string_view kCharacterBPEHeader = "#cyxwiz-vocabulary-character-bpe-v1";
 constexpr std::string_view kEncodedHeader = "#cyxwiz-vocabulary-hex-v1";
 
@@ -41,13 +59,14 @@ bool Vocabulary::SaveToStream(std::ostream& output) const {
         });
     if (encoded) {
         const bool leading_space = byte_bpe_ && bpe_piece_policy_ == ByteBPEPiecePolicy::LeadingSpaceV2;
+        const bool code = byte_bpe_ && bpe_piece_policy_ == ByteBPEPiecePolicy::CodeV3;
         const bool characters = byte_bpe_ && bpe_initial_unit_ == BPEInitialUnit::UnicodeCharacter;
         output << (characters ? kCharacterBPEHeader :
-            (byte_bpe_ ? (leading_space ? kBPEV2Header : kBPEHeader) : kEncodedHeader)) << '\n';
+            (byte_bpe_ ? (code ? kBPEV3Header : leading_space ? kBPEV2Header : kBPEHeader) : kEncodedHeader)) << '\n';
         if (characters) {
-            output << (leading_space ? "leading_space_v2" : "whitespace_v1") << '\n';
+            output << PolicyName(bpe_piece_policy_) << '\n';
             output << bpe_alphabet_size_ << '\n';
-        } else if (leading_space) output << "leading_space_v2\n";
+        } else if (leading_space || code) output << PolicyName(bpe_piece_policy_) << '\n';
         output << idx_to_word_.size() << '\n';
     }
     constexpr char digits[] = "0123456789abcdef";
@@ -78,14 +97,12 @@ bool ReadArtifact(std::istream& input, std::vector<std::string>& tokens,
     std::string line;
     if (!ReadLine(input, line)) return false;
     const bool characters = line == kCharacterBPEHeader;
-    bpe = line == kBPEHeader || line == kBPEV2Header || characters;
+    bpe = line == kBPEHeader || line == kBPEV2Header || line == kBPEV3Header || characters;
     unit = characters ? BPEInitialUnit::UnicodeCharacter : BPEInitialUnit::Byte;
     alphabet_size = 256;
     policy = ByteBPEPiecePolicy::WhitespaceV1;
     if (characters) {
-        if (!ReadLine(input, line)) return false;
-        if (line == "leading_space_v2") policy = ByteBPEPiecePolicy::LeadingSpaceV2;
-        else if (line != "whitespace_v1") return false;
+        if (!ReadLine(input, line) || !ParsePolicy(line, policy)) return false;
         if (!ReadLine(input, line)) return false;
         const auto count = std::from_chars(line.data(), line.data() + line.size(), alphabet_size);
         if (count.ec != std::errc{} || count.ptr != line.data() + line.size() ||
@@ -93,6 +110,9 @@ bool ReadArtifact(std::istream& input, std::vector<std::string>& tokens,
     } else if (line == kBPEV2Header) {
         if (!ReadLine(input, line) || line != "leading_space_v2") return false;
         policy = ByteBPEPiecePolicy::LeadingSpaceV2;
+    } else if (line == kBPEV3Header) {
+        if (!ReadLine(input, line) || line != "code_v3") return false;
+        policy = ByteBPEPiecePolicy::CodeV3;
     }
     if (line == kEncodedHeader || bpe) {
         if (!ReadLine(input, line)) return false;

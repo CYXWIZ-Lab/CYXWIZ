@@ -24,7 +24,6 @@ struct SequenceTaggingContract {
     std::string tag_column;
     std::string sentence_id_column;
     int max_sequence_length = 0;  // 0 = the longest in the data
-    bool create_attention_mask = false;
 };
 
 // file_category values the compiler treats as token tagging.

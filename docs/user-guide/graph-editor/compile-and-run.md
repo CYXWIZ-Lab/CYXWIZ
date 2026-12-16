@@ -27,6 +27,9 @@ each change. The chip beside **Compile** reads **Checking...**, **Ready**,
 **N errors**, **Failed** (the graph could not be checked) or **Empty**. In
 Data Pipeline mode it reads **Not checked** until you press Compile.
 
+Changing a layer parameter or reconnecting an input triggers a fresh check.
+Moving a node on the canvas leaves the current result in place.
+
 To see every finding:
 
 1. Click **Compile** on the Studio bar, press **F7**, or choose **Train >
@@ -143,7 +146,8 @@ need to switch to **Local Training** to train.
 
 While training, the Studio bar shows **Epoch N / M**, **Pause** (it pauses
 after the current step; **Resume** goes on) and **Stop**. The same are in
-the **Train** menu and on the Training Dashboard.
+the **Train** menu and on the Training Dashboard. A run waiting for another
+run's GPU has not started, so it offers no **Pause**.
 
 When **Train** is greyed, hover it for the reason, for example "Train waits
 while a Data Input is loading its data. It can start when that ends." or

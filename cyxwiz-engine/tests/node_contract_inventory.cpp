@@ -64,6 +64,7 @@ const char* PinTypeId(gui::PinType type) {  // the inventory's lower-case id, no
         case gui::PinType::Dataset: return "dataset";
         case gui::PinType::Environment: return "environment";
         case gui::PinType::State: return "state";
+        case gui::PinType::Task: return "task";
     }
     return "unknown";
 }
