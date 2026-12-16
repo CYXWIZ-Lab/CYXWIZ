@@ -2042,6 +2042,60 @@ int main() {
         Check(leftover && HasStatus(*leftover, gui::properties_truth::TruthStatus::Stale),
               "undeclared parameter stays stale");
     }
+    {
+        // A Length Regulator's pins (TOFIX251 251.16): Durations from the
+        // Data Loader, Predicted durations unwired (Speak cannot run), its
+        // frames the audio pin's through the loss after it.
+        auto loader = MakeNode(1, gui::NodeType::DataLoader, "Loader");
+        AddOutput(loader, 11, "text");
+        AddOutput(loader, 12, "durations");
+        AddOutput(loader, 13, "audio");
+        auto mel = MakeNode(2, gui::NodeType::MelSpectrogram, "Mel");
+        AddInput(mel, 21, "Input");
+        AddOutput(mel, 22, "Output");
+        auto regulator = MakeNode(3, gui::NodeType::LengthRegulator, "Regulator");
+        AddInput(regulator, 31, "Encodings");
+        AddInput(regulator, 32, "Durations");
+        AddInput(regulator, 33, "Predicted durations");
+        AddOutput(regulator, 34, "Frames");
+        auto loss = MakeNode(4, gui::NodeType::L1Loss, "Loss");
+        AddInput(loss, 41, "Predictions");
+        AddInput(loss, 42, "Targets");
+        const std::vector<gui::MLNode> nodes = {loader, mel, regulator, loss};
+        std::vector<gui::NodeLink> links;
+        const auto link = [&](int from_node, int from_pin, int to_node, int to_pin) {
+            gui::NodeLink l;
+            l.id = static_cast<int>(links.size()) + 1;
+            l.from_node = from_node;
+            l.from_pin = from_pin;
+            l.to_node = to_node;
+            l.to_pin = to_pin;
+            links.push_back(l);
+        };
+        link(1, 12, 3, 32);
+        link(1, 13, 2, 21);
+        link(3, 34, 4, 41);
+        link(2, 22, 4, 42);
+        gui::properties_truth::NodeTruthContext context;
+        context.nodes = &nodes;
+        context.links = &links;
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::LengthRegulator),
+              "Length Regulator has truth rows of its own");
+        const auto report = gui::properties_truth::ResolveNodeTruth(regulator, context);
+        const auto* durations = FindProperty(report, "pin.durations");
+        Check(durations && durations->message ==
+                               "Training, Evaluate and Run Test: from 'Loader' (the Data Loader's durations pin).",
+              "Durations row names the Data Loader");
+        const auto* predicted = FindProperty(report, "pin.predicted_durations");
+        Check(predicted && predicted->message == "Not wired: Speak cannot run this model." &&
+                  HasStatus(*predicted, gui::properties_truth::TruthStatus::Missing),
+              "Predicted durations row: not wired, Speak cannot run");
+        const auto* frames = FindProperty(report, "pin.frames");
+        Check(frames && frames->message == "As many as the recordings in the batch ('audio' pin); each row's own "
+                                           "frames are the sum of its durations, and the layers after it mask the "
+                                           "rest.",
+              "Frames row names the audio pin");
+    }
     std::cout << "Properties truth resolver tests passed\n";
     return 0;
 }

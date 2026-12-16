@@ -2977,6 +2977,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::ExportJSON,
         NodeType::TreeModelPredictor,
         NodeType::WordEmbeddings,
+        NodeType::LengthRegulator,
     };
     return node_types;
 }
@@ -3053,6 +3054,121 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
 // this build has no aligner, when the durations pin of a Data Loader it
 // reaches is wired (Compile refuses it); unwired, they say what the pin will
 // give.
+// A Length Regulator's pins (TOFIX251 251.16, design tofix251_s16 section 7):
+// which pin feeds Training, Evaluate and Run Test, which feeds Speak, and how
+// many frames it makes. Read from the canvas's links.
+static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const auto find_node = [&](int id) -> const MLNode* {
+        if (!context.nodes) return nullptr;
+        for (const auto& n : *context.nodes)
+            if (n.id == id) return &n;
+        return nullptr;
+    };
+    const auto link_into = [&](size_t input) -> const NodeLink* {
+        if (!context.links || node.inputs.size() <= input) return nullptr;
+        for (const auto& link : *context.links)
+            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+        return nullptr;
+    };
+    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
+                         TruthStatus status) {
+        PropertyTruth truth;
+        truth.label = label;
+        truth.canonical_key = key;
+        truth.source_key = key;
+        truth.effective_value = std::move(value);
+        truth.owner = TruthOwner::Compiler;
+        truth.message = std::move(message);
+        AddStatus(truth, status);
+        report.properties.push_back(std::move(truth));
+    };
+    const std::string name = "Length Regulator '" + node.name + "'";
+
+    if (const NodeLink* durations = link_into(1)) {
+        const MLNode* source = find_node(durations->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        // The design's words name a Monotonic Alignment source too (251.16a);
+        // until it exists, the Data Loader's pin is the one source.
+        const bool loader = source && source->type == NodeType::DataLoader;
+        add("Durations", "pin.durations", from,
+            "Training, Evaluate and Run Test: from '" + from + "'" +
+                (loader ? std::string(" (the Data Loader's durations pin).") : std::string(".")),
+            TruthStatus::OK);
+    } else {
+        add("Durations", "pin.durations", "Not wired",
+            name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
+                   "column), or a Monotonic Alignment node's Durations output.",
+            TruthStatus::Missing);
+    }
+
+    const auto form = node.parameters.find("predicted_form");
+    const bool frames_form = form != node.parameters.end() && form->second == "frames";
+    if (const NodeLink* predicted = link_into(2)) {
+        const MLNode* head = find_node(predicted->from_node);
+        const std::string from = head ? head->name : std::string("its source");
+        add("Predicted durations", "pin.predicted_durations", from,
+            "Speak: from '" + from + "'; frames per character = " +
+                (frames_form ? std::string("max(1, round(p x duration scale))")
+                             : std::string("max(1, round((e^p - 1) x duration scale))")) +
+                ", 0 after the text.",
+            TruthStatus::OK);
+    } else {
+        add("Predicted durations", "pin.predicted_durations", "Not wired", "Not wired: Speak cannot run this model.",
+            TruthStatus::Missing);
+    }
+
+    // The part the losses after it read as their targets: the Data Loader pin
+    // upstream of the first loss its output reaches.
+    std::string part;
+    if (context.nodes && context.links) {
+        std::vector<int> queue = {node.id};
+        std::set<int> seen;
+        const MLNode* loss = nullptr;
+        while (!queue.empty() && !loss) {
+            const int at = queue.back();
+            queue.pop_back();
+            if (!seen.insert(at).second) continue;
+            for (const auto& link : *context.links) {
+                if (link.from_node != at) continue;
+                const MLNode* next = find_node(link.to_node);
+                if (next && cyxwiz::IsBuiltInLossNodeType(next->type)) {
+                    loss = next;
+                    break;
+                }
+                queue.push_back(link.to_node);
+            }
+        }
+        if (loss && loss->inputs.size() > 1) {
+            int pin = loss->inputs[1].id;
+            int at = loss->id;
+            std::set<int> walked;
+            for (bool found = true; found && part.empty() && walked.insert(at).second;) {
+                found = false;
+                for (const auto& link : *context.links) {
+                    if (link.to_node != at || link.to_pin != pin) continue;
+                    const MLNode* from = find_node(link.from_node);
+                    if (from && from->type == NodeType::DataLoader) {
+                        for (const auto& out : from->outputs)
+                            if (out.id == link.from_pin) part = out.name;
+                    } else if (from && !from->inputs.empty()) {
+                        at = from->id;
+                        pin = from->inputs.front().id;
+                        found = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    add("Frames", "pin.frames", part.empty() ? std::string("Not found") : part,
+        part.empty() ? name + " makes frames that no loss compares with the recordings: lead its output, through "
+                              "the layers after it, into a loss whose Targets come from the Data Loader's audio pin."
+                     : "As many as the recordings in the batch ('" + part +
+                           "' pin); each row's own frames are the sum of its durations, and the layers after it "
+                           "mask the rest.",
+        part.empty() ? TruthStatus::Missing : TruthStatus::OK);
+}
+
 static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
                                           const DatasetTruthFact* fact, const NodeTruthContext& context) {
     namespace view = cyxwiz::audio_input_view;
@@ -3256,6 +3372,8 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
                 BuildBackendPlacementTruth(*placement_fact));
         }
     }
+
+    if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||

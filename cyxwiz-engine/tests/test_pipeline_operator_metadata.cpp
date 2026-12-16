@@ -1740,6 +1740,28 @@ void CheckBlockedNormalizationFamilyContract(
           "canonical InstanceNorm eps should win when both saved keys exist");
 }
 
+// The Length Regulator (TOFIX251 251.16): three inputs, Predicted durations
+// not required (Speak reads it; training runs without it), one output; its
+// two settings; it compiles and trains.
+void CheckLengthRegulatorContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* regulator = metadata.GetMetadata(gui::NodeType::LengthRegulator);
+    Check(regulator && regulator->status == cyxwiz::NodeImplementationStatus::Implemented &&
+              regulator->badge.empty() && cyxwiz::CanAddNodeToGraph(*regulator),
+          "Length Regulator is implemented and can be added");
+    if (!regulator) return;
+    Check(regulator->category == cyxwiz::NodeCategory::Layers, "Length Regulator is a layer (a model node)");
+    CheckSupportAxis(regulator, "Compile", "supported", true, TypeId(gui::NodeType::LengthRegulator));
+    Check(regulator->inputs.size() == 3 && regulator->inputs[0].name == "Encodings" && regulator->inputs[0].required &&
+              regulator->inputs[1].name == "Durations" && regulator->inputs[1].required &&
+              regulator->inputs[2].name == "Predicted durations" && !regulator->inputs[2].required,
+          "Length Regulator inputs: Encodings, Durations, Predicted durations (not required)");
+    Check(regulator->outputs.size() == 1 && regulator->outputs[0].name == "Frames",
+          "Length Regulator output: Frames");
+    Check(regulator->parameters.size() == 2 && ParameterMatches(regulator, "predicted_form", "enum", "log1p") &&
+              ParameterMatches(regulator, "duration_scale", "float", "1.0"),
+          "Length Regulator settings: predicted_form (log1p), duration_scale (1.0)");
+}
+
 void CheckAttentionFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     // Cross Attention trains (TOFIX140 Group C): Query over Key / Value.
@@ -3657,6 +3679,7 @@ int main() {
     CheckBlockedUpsamplingFamilyContract(metadata);
     CheckBlockedNormalizationFamilyContract(metadata);
     CheckAttentionFamilyContract(metadata);
+    CheckLengthRegulatorContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();

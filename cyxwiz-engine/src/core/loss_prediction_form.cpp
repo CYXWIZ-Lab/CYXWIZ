@@ -110,6 +110,7 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::Embedding:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
