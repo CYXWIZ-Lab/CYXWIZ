@@ -16,7 +16,7 @@ Being placed in a group by the CyxWiz platform is not built yet.
 - This node's ticket for the group, in a file only you can read.
 - The job's data parts. The coordinator names each one either as a file in
   CyxCloud, which the node fetches through the front door (for example
-  `https://192.168.1.180`) with the job's access token, or as a path on the
+  `https://HOST`) with the job's access token, or as a path on the
   node. A relative path is read from the node's working folder, so each
   machine can keep the parts in its own place. Parts from CyxCloud are kept in
   the node's data folder (`CYXWIZ_NODE_DATA_DIR`, under `groups\<group>`)
@@ -30,7 +30,7 @@ Being placed in a group by the CyxWiz platform is not built yet.
 cyxwiz-server-daemon --group-coordinator=192.168.1.20:50061 --group-ticket-file=D:\cyxwiz\group.ticket
 ```
 
-Write the ticket to the file without a line end, and keep the file to its
+Spaces and line ends around the ticket are ignored. Keep the file to its
 owner (`chmod 600` on Linux and macOS). `--group-ticket=` on the command line
 is refused: every user of the machine could read it in the process list.
 
@@ -82,7 +82,7 @@ reproduced; the log says so.
 | --- | --- |
 | `--group-coordinator and --group-ticket-file go together` | Give both or neither. |
 | `Group ticket: ...` | The ticket file is missing, empty, or readable by others. |
-| `The group did not take this node: this ticket is not one of the group's` | The ticket is not in the coordinator's job, or has a line end or space the job's copy does not. |
+| `The group did not take this node: this ticket is not one of the group's` | The ticket is not in the coordinator's job. |
 | `The group did not take this node: this node built another model than the group's` | This node has another graph or another node version than the group's first node. |
 | `data part N from CyxCloud is not the file the job names (its SHA-256 differs)` | The file in CyxCloud is not the one the job was made for. Make the job file again from the current parts. |
 | A CyxCloud error naming the gateway (token, file, unreachable) | The access token in the job has expired or does not cover the file, or the node cannot reach the front door. Check with the CyxCloud CLI from the node. |
