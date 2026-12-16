@@ -1274,12 +1274,14 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Add] = {
         "Add",
         "Element-wise addition of multiple tensors. "
-        "All tensors must have the same shape (or broadcastable).",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them: "
+        "that axis is repeated to meet the other, as PyTorch broadcasts.",
         "Standard for residual/skip connections (ResNet).",
         {},
         {
             "Use for ResNet-style skip connections",
-            "Doesn't increase channel count"
+            "Doesn't increase channel count",
+            "Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis"
         },
         "Merge Operations"
     };
@@ -1288,7 +1290,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Multiply",
         "Element-wise multiplication of tensors. "
         "Used for attention weights and gating mechanisms.",
-        "All inputs must be broadcastable.",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them "
+        "(a [T, 1] gate scales every feature of its step), as PyTorch broadcasts.",
         {},
         {
             "Common in attention mechanisms",
@@ -1301,7 +1304,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Average",
         "Element-wise average of multiple tensors. "
         "Smoother than Add, useful for ensemble-like behavior.",
-        "All inputs must have same shape.",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them, "
+        "as PyTorch broadcasts.",
         {},
         {
             "Use for model ensembling",

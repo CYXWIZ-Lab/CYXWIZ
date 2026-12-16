@@ -3695,21 +3695,21 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Add, NodeCategory::MergeOps, "Add", ICON_FA_PLUS,
-        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise", "", "",
+        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Sum"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Multiply, NodeCategory::MergeOps, "Multiply", ICON_FA_XMARK,
-        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise", "", "",
+        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Product"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Average, NodeCategory::MergeOps, "Average", ICON_FA_CALCULATOR,
-        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise", "", "",
+        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Average"}},

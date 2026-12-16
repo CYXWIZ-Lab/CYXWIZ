@@ -3,6 +3,7 @@
 #include "graph_model.h"
 
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -47,6 +48,27 @@ struct CompiledGraphPlan {
     int loss_output_pin_id = -1;
     int optimizer_node_id = -1;
 };
+
+// Add, Multiply and Average broadcast as PyTorch does, on inputs of one rank:
+// where two shapes differ, one of them is 1 there (a speaker's [1, D] added to
+// every token of a [T, D] text). Any other pair is refused, naming both shapes.
+inline bool IsBroadcastingMerge(gui::NodeType type) {
+    return type == gui::NodeType::Add || type == gui::NodeType::Multiply || type == gui::NodeType::Average;
+}
+
+// The shape two merged inputs give: equal shapes give themselves; empty when
+// they do not meet (another rank, or two sizes other than 1 on an axis).
+inline std::optional<std::vector<size_t>> MergeBroadcastShape(const std::vector<size_t>& a,
+                                                              const std::vector<size_t>& b) {
+    if (a.size() != b.size()) return std::nullopt;
+    std::vector<size_t> merged = a;
+    for (size_t axis = 0; axis < a.size(); ++axis) {
+        if (a[axis] == b[axis]) continue;
+        if (a[axis] != 1 && b[axis] != 1) return std::nullopt;
+        merged[axis] = a[axis] == 1 ? b[axis] : a[axis];
+    }
+    return merged;
+}
 
 CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<gui::MLNode>& nodes,

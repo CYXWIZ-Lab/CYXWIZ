@@ -87,13 +87,35 @@ const CompiledGraphEdge* PredictionEdge(const CompiledGraphPlan& plan) {
     return nullptr;
 }
 
-void RequireSameShape(const Tensor& left,
-                      const Tensor& right,
-                      const char* context) {
-    if (left.Shape() != right.Shape()) {
-        throw std::runtime_error(std::string(context) +
-                                 ": tensor shapes must match exactly");
+std::string MergeShapeText(const std::vector<size_t>& shape) {
+    std::string text = "[";
+    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
+    return text + "]";
+}
+
+// Add / Multiply / Average: one rank, and where two inputs differ one of them
+// is 1 (MergeBroadcastShape, the compiler's rule). Equal shapes pass as before.
+void RequireMergeShapes(const std::vector<const Tensor*>& inputs) {
+    std::vector<size_t> merged = inputs.front()->Shape();
+    for (size_t i = 1; i < inputs.size(); ++i) {
+        const auto next = MergeBroadcastShape(merged, inputs[i]->Shape());
+        if (!next) {
+            throw std::runtime_error("GraphExecutableModel merge forward: inputs " + MergeShapeText(merged) +
+                                     " and " + MergeShapeText(inputs[i]->Shape()) +
+                                     " neither match nor broadcast (one rank; where they differ, one is 1)");
+        }
+        merged = *next;
     }
+}
+
+// The gradient of an input the merge broadcast: summed over each axis where
+// the input is 1 and the output is not, as autograd does. An input of the
+// output's shape takes the gradient as it is.
+Tensor SumOverBroadcastAxes(Tensor grad, const std::vector<size_t>& shape) {
+    for (size_t axis = 0; axis < shape.size(); ++axis) {
+        if (shape[axis] == 1 && grad.Shape()[axis] != 1) grad = grad.Sum(static_cast<int>(axis), true);
+    }
+    return grad;
 }
 
 int ParseIntParam(const std::map<std::string, std::string>& params,
@@ -132,9 +154,7 @@ Tensor RunMergeForward(gui::NodeType type, const std::vector<const Tensor*>& inp
     if (inputs.size() < 2) {
         throw std::runtime_error("GraphExecutableModel merge op needs at least two inputs");
     }
-    for (size_t i = 1; i < inputs.size(); ++i) {
-        RequireSameShape(*inputs.front(), *inputs[i], "GraphExecutableModel merge forward");
-    }
+    RequireMergeShapes(inputs);
 
     if (type == gui::NodeType::Add || type == gui::NodeType::Average) {
         Tensor output = inputs.front()->Clone();
@@ -230,14 +250,14 @@ std::vector<Tensor> RunMergeBackward(gui::NodeType type,
 
     if (type == gui::NodeType::Add) {
         for (size_t i = 0; i < inputs.size(); ++i) {
-            grads.push_back(grad_output.Clone());
+            grads.push_back(SumOverBroadcastAxes(grad_output.Clone(), inputs[i]->Shape()));
         }
         return grads;
     }
     if (type == gui::NodeType::Average) {
         const float scale = 1.0f / static_cast<float>(inputs.size());
         for (size_t i = 0; i < inputs.size(); ++i) {
-            grads.push_back(grad_output * scale);
+            grads.push_back(SumOverBroadcastAxes(grad_output * scale, inputs[i]->Shape()));
         }
         return grads;
     }
@@ -249,7 +269,7 @@ std::vector<Tensor> RunMergeBackward(gui::NodeType type,
                     grad = grad * *inputs[j];
                 }
             }
-            grads.push_back(std::move(grad));
+            grads.push_back(SumOverBroadcastAxes(std::move(grad), inputs[i]->Shape()));
         }
         return grads;
     }

@@ -179,7 +179,10 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 // i passes on. A linear stack walks config.layers; a graph with branches
 // walks its plan's edges (a graph operation passes on what reaches it through
 // any input when it keeps the time axis, the data path passes on what reaches
-// it). A graph with branches and no plan: nothing reaches any layer.
+// it). A merge that broadcasts takes its steps from the inputs that have them
+// all: an input of 1 step where the merge has more (a speaker's [1, D] added
+// to every token) passes nothing on. A graph with branches and no plan:
+// nothing reaches any layer.
 template <class After>
 std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after) {
     std::vector<bool> reaching(config.layers.size(), false);
@@ -199,12 +202,36 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
         return std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), node_id) !=
                config.graph_op_node_ids.end();
     };
+    // The sample shape an edge carries, where the compiler recorded it.
+    std::map<int, const CompiledGraphNode*> plan_node;
+    for (const auto& node : plan.nodes) plan_node[node.node_id] = &node;
+    const auto edge_shape = [&](const CompiledGraphEdge& edge) -> const std::vector<size_t>* {
+        if (const auto layer = layer_at.find(edge.from_node_id); layer != layer_at.end())
+            return &config.layers[layer->second].output_shape;
+        const auto shapes = config.graph_op_output_shapes.find(edge.from_node_id);
+        const auto from = plan_node.find(edge.from_node_id);
+        if (shapes == config.graph_op_output_shapes.end() || from == plan_node.end()) return nullptr;
+        const auto& pins = from->second->output_pin_ids;
+        const auto pin = std::find(pins.begin(), pins.end(), edge.from_pin_id);
+        const auto index = static_cast<size_t>(pin - pins.begin());
+        return pin == pins.end() || index >= shapes->second.size() ? nullptr : &shapes->second[index];
+    };
     std::map<int, bool> carries;  // node id -> what its outputs carry
     for (const auto& node : plan.nodes) {
         bool has_input = false, carried = false;
+        const std::vector<size_t>* merged = nullptr;
+        if (IsBroadcastingMerge(node.type)) {
+            const auto shapes = config.graph_op_output_shapes.find(node.node_id);
+            if (shapes != config.graph_op_output_shapes.end() && !shapes->second.empty())
+                merged = &shapes->second.front();
+        }
         for (const auto& edge : plan.edges) {
             if (edge.to_node_id != node.node_id) continue;
             has_input = true;
+            if (merged && !merged->empty() && merged->front() != 1) {
+                const std::vector<size_t>* shape = edge_shape(edge);
+                if (shape && !shape->empty() && shape->front() == 1) continue;  // broadcast over the steps
+            }
             const auto from = carries.find(edge.from_node_id);
             carried = carried || (from != carries.end() && from->second);
         }

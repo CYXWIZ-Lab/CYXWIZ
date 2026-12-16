@@ -5782,8 +5782,10 @@ TrainingConfiguration GraphCompiler::Compile(
         if (IsGraphRuntimeFanInOp(node->type) &&
             HasConnectedInputAfterFirst(*node, links)) {
             if (branched && ContainsWhenFiltered(training_path_ids, node->id)) {
-                // The merged sample shape: Concatenate adds along dim, the
-                // element-wise ops need equal shapes, TensorDot gives one value.
+                // The merged sample shape: Concatenate adds along dim, Add /
+                // Multiply / Average broadcast size-1 axes on inputs of one
+                // rank (MergeBroadcastShape), the masks need equal shapes,
+                // TensorDot gives one value.
                 std::vector<std::vector<size_t>> inputs;
                 for (size_t i = 0; i < node->inputs.size(); ++i) {
                     if (const auto* fed = source_shape(*node, i)) inputs.push_back(*fed);
@@ -5826,13 +5828,20 @@ TrainingConfiguration GraphCompiler::Compile(
                         }
                     }
                 } else {
+                    const bool broadcasts = IsBroadcastingMerge(node->type);
                     for (size_t i = 1; i < inputs.size(); ++i) {
-                        if (inputs[i] != merged) {
+                        const auto next = broadcasts ? MergeBroadcastShape(merged, inputs[i])
+                                                     : (inputs[i] == merged ? std::optional(merged) : std::nullopt);
+                        if (!next) {
                             mismatch = node->name + " needs inputs of one shape: [" +
                                        ShapeListText(merged) + "] and [" +
-                                       ShapeListText(inputs[i]) + "]";
+                                       ShapeListText(inputs[i]) + "]" +
+                                       (broadcasts ? " (inputs of one rank may differ where one of them is 1, as "
+                                                     "in PyTorch; Unsqueeze adds a size-1 axis)"
+                                                   : "");
                             break;
                         }
+                        merged = *next;
                     }
                 }
                 if (!mismatch.empty()) {

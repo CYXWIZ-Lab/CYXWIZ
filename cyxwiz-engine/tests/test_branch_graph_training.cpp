@@ -216,6 +216,23 @@ Graph BuildGraph(const json& c) {
         to_loss(7);
         return g;
     }
+    if (name.rfind("split_broadcast_", 0) == 0) {
+        // A size-1 slice merged with the rest, broadcast as torch does: Add
+        // and Average take Output 2 first, Multiply the size-1 Output 1 first.
+        const bool multiply = name == "split_broadcast_multiply";
+        const gui::NodeType type = multiply ? gui::NodeType::Multiply
+                                   : name == "split_broadcast_add" ? gui::NodeType::Add
+                                                                   : gui::NodeType::Average;
+        g.nodes.push_back(Node(5, type, "Merge", 2, 1));
+        g.nodes.push_back(Node(6, gui::NodeType::Flatten, "Flatten", 1, 1));
+        g.nodes.push_back(Node(7, gui::NodeType::Dense, "Dense C", 1, 1, {{"units", units("Dense C")}}));
+        g.links.push_back(Link(2, multiply ? 0 : 1, 5, 0));
+        g.links.push_back(Link(2, multiply ? 1 : 0, 5, 1));
+        g.links.push_back(Link(5, 0, 6, 0));
+        g.links.push_back(Link(6, 0, 7, 0));
+        to_loss(7);
+        return g;
+    }
     g.nodes.push_back(Node(3, gui::NodeType::Dense, "Dense A", 1, 1, {{"units", units("Dense A")}}));
     g.links.push_back(Link(2, 0, 3, 0));
     if (name == "split_one_branch") {
@@ -1045,7 +1062,7 @@ void RunCase(const json& c) {
     // A merge takes its inputs in pin order, as the compiler's shapes do, not
     // in the order its links were made: reversing the links into Concatenate
     // or Batch MatMul (A x B, not B x A) changes nothing.
-    if (name == "split_concat" || name == "split_bmm") {
+    if (name == "split_concat" || name == "split_bmm" || name.rfind("split_broadcast_", 0) == 0) {
         auto reversed = graph;
         std::vector<gui::NodeLink> into_concat;
         std::erase_if(reversed.links, [&](const gui::NodeLink& link) {
@@ -1092,6 +1109,60 @@ std::filesystem::path FixturePath(const char* argv0) {
 // Embedding and again inside a Conv1D section, where a Batch Norm keeps the
 // steps and the lengths (each channel over the rows' real steps) and the pool
 // closing the section reads them through it.
+// A merge that broadcasts takes the lengths of the inputs that have every
+// step: an input of 1 step (a window over all of them) passes none on, so a
+// layer after the merge reads no lengths that belong to another axis.
+// Tokens -> Embed [6, 8] -> Split on the steps 1 | 5 (no lengths after it),
+// and Embed -> Window [1, 8] (lengths kept); Add [5, 8] -> Recurrent.
+void CheckBroadcastMergeLengths() {
+    cyxwiz::TrainingConfiguration config;
+    config.token_padding = cyxwiz::TokenPadding{0};
+    const auto layer = [](int node_id, gui::NodeType type, const char* name, std::vector<size_t> output,
+                          std::map<std::string, std::string> parameters = {}) {
+        cyxwiz::CompiledLayer compiled;
+        compiled.node_id = node_id;
+        compiled.type = type;
+        compiled.name = name;
+        compiled.output_shape = std::move(output);
+        compiled.parameters = std::move(parameters);
+        return compiled;
+    };
+    config.layers = {layer(3, gui::NodeType::Embedding, "Embed", {6, 8}),
+                     layer(5, gui::NodeType::MaxPool1D, "Window", {1, 8}),
+                     layer(7, gui::NodeType::LSTM, "Recurrent", {5, 4}, {{"return_sequences", "true"}})};
+    config.graph_op_node_ids = {4, 6};
+    config.graph_op_output_shapes[4] = {{1, 8}, {5, 8}};
+    config.graph_op_output_shapes[6] = {{5, 8}};
+    auto& plan = config.graph_plan;
+    plan.available = true;
+    plan.data_node_id = 1;
+    const auto node = [](int id, gui::NodeType type, std::vector<int> in, std::vector<int> out,
+                         std::map<std::string, std::string> parameters = {}) {
+        cyxwiz::CompiledGraphNode compiled;
+        compiled.node_id = id;
+        compiled.type = type;
+        compiled.input_pin_ids = std::move(in);
+        compiled.output_pin_ids = std::move(out);
+        compiled.parameters = std::move(parameters);
+        return compiled;
+    };
+    plan.nodes = {node(1, gui::NodeType::DataInput, {}, {111}), node(3, gui::NodeType::Embedding, {301}, {311}),
+                  node(4, gui::NodeType::Split, {401}, {411, 412}, {{"dim", "1"}, {"split_size", "1"}}),
+                  node(5, gui::NodeType::MaxPool1D, {501}, {511}), node(6, gui::NodeType::Add, {601, 602}, {611}),
+                  node(7, gui::NodeType::LSTM, {701}, {711})};
+    plan.edges = {{1, 111, 3, 301}, {3, 311, 4, 401}, {3, 311, 5, 501},
+                  {4, 412, 6, 601}, {5, 511, 6, 602}, {6, 611, 7, 701}};
+    Check(cyxwiz::LayersReadingSequenceLengths(config).at(1),
+          "the window over every step keeps the lengths (the walk reaches it)");
+    Check(!cyxwiz::LayersReadingSequenceLengths(config).at(2),
+          "an Add that broadcasts a 1-step input over 5 steps passes none of its lengths on");
+    // The same window giving all 5 steps: its lengths are the merge's.
+    config.layers[1].output_shape = {5, 8};
+    Check(cyxwiz::LayersReadingSequenceLengths(config).at(2),
+          "an Add of two 5-step inputs passes the lengths of the one that has them");
+    std::cout << "  a broadcasting merge takes the lengths of its inputs with every step\n";
+}
+
 void CheckLengthsReachEveryPool() {
     std::cout << "every layer that passes steps passes the lengths, or the pool after it is warned\n";
     const std::vector<std::map<std::string, std::string>> settings = {
@@ -1279,6 +1350,11 @@ int main(int, char** argv) {
         Check(false, std::string("padded token rows through branches threw: ") + e.what());
     }
     try {
+        CheckBroadcastMergeLengths();
+    } catch (const std::exception& e) {
+        Check(false, std::string("lengths through a broadcasting merge threw: ") + e.what());
+    }
+    try {
         CheckPooledTokenRows();
         CheckLengthsReachEveryPool();
     } catch (const std::exception& e) {
@@ -1312,6 +1388,36 @@ int main(int, char** argv) {
     refused({{"dim", "0"}}, "batch");
     refused({{"split_size", "6"}}, "must be less than");
     refused({{"dim", "3"}}, "outside the input");
+
+    // Add / Multiply / Average broadcast only a size-1 axis on inputs of one
+    // rank: rows [5, 3] split 2 | 3 give [3, 3] and [2, 3], refused naming
+    // both; a flattened [3] beside [3, 3] is another rank, refused too.
+    {
+        json c = fixture.at("cases").at(5);
+        Check(c.at("name") == "split_broadcast_add", "the broadcast Add case is the sixth");
+        c["input"]["shape"] = {4, 5, 3};
+        c["split_size"] = 2;
+        const auto merge_refused = [](const Graph& graph, const std::string& text, const std::string& what) {
+            cyxwiz::GraphCompiler compiler;
+            const auto config = compiler.Compile(graph.nodes, graph.links, true);
+            bool reported = false;
+            for (const auto& issue : config.issues)
+                if (issue.level == cyxwiz::IssueLevel::Error && issue.node_name == "Merge" &&
+                    issue.message.find(text) != std::string::npos) reported = true;
+            if (!reported) PrintIssues(config);
+            Check(!config.is_valid && reported, what);
+        };
+        merge_refused(BuildGraph(c), "Merge needs inputs of one shape: [3, 3] and [2, 3] (inputs of one rank may",
+                      "Add of [3, 3] and [2, 3] refused naming both shapes");
+        c = fixture.at("cases").at(5);
+        auto ranks = BuildGraph(c);
+        std::erase_if(ranks.links, [](const gui::NodeLink& link) { return link.to_node == 5 && link.from_pin == 211; });
+        ranks.nodes.push_back(Node(8, gui::NodeType::Flatten, "Slice flat", 1, 1));
+        ranks.links.push_back(Link(2, 0, 8, 0));
+        ranks.links.push_back(Link(8, 0, 5, 1));
+        merge_refused(ranks, "Merge needs inputs of one shape: [3, 3] and [3]",
+                      "Add of [3, 3] and [3] refused: broadcasting needs one rank");
+    }
 
     // Concatenate inputs must agree outside dim: a mismatch is reported.
     {
