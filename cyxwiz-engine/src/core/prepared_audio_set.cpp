@@ -211,9 +211,9 @@ size_t PreparedAudioChunkClips(int64_t samples, const PreparedAudioSpec& spec, u
     return static_cast<size_t>(std::clamp<uint64_t>(budget / clip, 1, kChunkClips));
 }
 
-void PruneAudioCache() {
+void PruneAudioCache(const fs::path& folder) {
     NamedCacheFolder cache;
-    cache.folder.path = ProjectCacheDir("audio");
+    cache.folder.path = folder;
     cache.rules = AudioCacheRules(cache.folder.path);  // open sets are held
     const auto pruned = PruneNamedCacheFolder(cache);
     if (pruned.removed > 0)
@@ -609,7 +609,7 @@ PreparedAudioResult PrepareAudioSet(const DataRegistry::AudioDatasetEntry& entry
         return result;
     }
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    PruneAudioCache();
+    PruneAudioCache(path.parent_path());
     spdlog::info("Prepared audio: {} recordings ({}) in {:.1f} s on {}, {:.1f} MB -> {}", rows.size(),
                  features ? std::string(AudioFeatureName(node.feature_type)) + " features" : std::string("whole waveforms"),
                  result.seconds, device, static_cast<double>(fs::file_size(path, ec)) / 1048576.0, PathText(path));

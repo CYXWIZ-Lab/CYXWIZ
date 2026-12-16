@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../model_format.h"
+#include "cyxmodel_archive.h"
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -10,6 +11,14 @@
 
 namespace cyxwiz {
 namespace formats {
+
+// The serving metadata and text assets accompanying one verified model.
+// No tensor payloads or references into the archive survive extraction.
+struct CyxModelServingAssets {
+    ProbeResult metadata;
+    std::string tokenizer_config, tokenizer_vocab, tokenizer_model;
+    std::string token_vocab, pos_vocab, tag_vocab;
+};
 
 /**
  * CyxModel format handler
@@ -79,7 +88,8 @@ public:
         std::map<std::string, std::vector<int64_t>>& weight_shapes,
         std::map<std::string, std::vector<uint8_t>>* optimizer_state,
         const ImportOptions& options,
-        std::map<std::string, TensorDType>* weight_dtypes = nullptr
+        std::map<std::string, TensorDType>* weight_dtypes = nullptr,
+        CyxModelServingAssets* serving = nullptr
     );
 
 
@@ -102,7 +112,8 @@ public:
      * @param input_path Path to .cyxmodel file
      * @return ProbeResult with metadata
      */
-    ProbeResult Probe(const std::string& input_path);
+    // Optional graph bytes come from the same inventory as the metadata.
+    ProbeResult Probe(const std::string& input_path, std::string* graph_json = nullptr);
 
     /**
      * Extract only the graph JSON from a .cyxmodel file
@@ -194,6 +205,11 @@ public:
     );
 
 private:
+    static ProbeResult ProbeInventory(const CyxModelAssets& files, bool binary, ProbeResult result);
+    static void ReadTokenizer(const CyxModelAssets& files, std::string& config_json,
+                              std::string& vocab_text, std::string& model_data);
+    static void ReadVocabularies(const CyxModelAssets& files, std::string& token_vocab_text,
+                                 std::string& pos_vocab_text, std::string& tag_vocab_text);
     std::string last_error_;
 
     bool CreateArchive(const std::string& output_path,

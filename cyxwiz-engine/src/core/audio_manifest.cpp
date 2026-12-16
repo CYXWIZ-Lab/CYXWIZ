@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -51,85 +52,100 @@ AudioManifestRow RowOf(const AudioClip& clip) {
 }
 
 std::string Fingerprint(const AudioClipList& list) {
+    Sha256Hasher hasher;
+    std::string digest, error;
     std::string text = std::string(kFormat) + '\n';
-    for (const auto& name : list.class_names) text += "class|" + name + '\n';
-    for (const auto& clip : list.clips)
-        text += clip.name + '|' + std::to_string(clip.label) + '|' + std::to_string(clip.bytes) + '|' +
+    auto flush = [&] {
+        if (!hasher.Update(text, error))
+            throw std::runtime_error("the audio manifest's fingerprint cannot be computed: " + error);
+        text.clear();
+    };
+    for (const auto& name : list.class_names) {
+        text += "class|" + name + '\n';
+        if (text.size() >= 65536) flush();
+    }
+    for (const auto& clip : list.clips) {
+        text += clip.name;
+        text += '|' + std::to_string(clip.label) + '|' + std::to_string(clip.bytes) + '|' +
                 std::to_string(clip.modified) + '|' + clip.unusable + '\n';
+        if (text.size() >= 65536) flush();
+    }
     // A group column adds its name and each row's cell; a set without one
     // keeps the text, so the fingerprint, kept checks and prepared sets it had.
     if (!list.group_column.empty()) {
         text += "group_column|" + list.group_column + '\n';
-        for (const auto& clip : list.clips) text += "group|" + clip.name + '|' + clip.group + '\n';
+        for (const auto& clip : list.clips) {
+            text += "group|" + clip.name + '|' + clip.group + '\n';
+            if (text.size() >= 65536) flush();
+        }
     }
     // Paired speech: each row's cells, each with its length (a transcript can
     // hold the separator). Other sets never have these lines.
     if (list.paired) {
         text += "paired\n";
         const auto cell = [](const std::string& value) { return std::to_string(value.size()) + ':' + value; };
-        for (const auto& clip : list.clips)
+        for (const auto& clip : list.clips) {
             text += "pair|" + cell(clip.name) + '|' + cell(clip.text) + '|' + cell(clip.speaker) + '|' +
                     SpeechDurationsText(clip.durations) + '\n';
+            if (text.size() >= 65536) flush();
+        }
     }
-    Sha256Hasher hasher;
-    std::string digest, error;
-    if (!hasher.Update(text, error) || !hasher.Finish(digest, error))
+    if (!text.empty()) flush();
+    if (!hasher.Finish(digest, error))
         throw std::runtime_error("the audio manifest's fingerprint cannot be computed: " + error);
     return digest;
 }
 
-fs::path ManifestPath(const std::string& fingerprint) {
-    return ProjectCacheDir("audio") / (fingerprint + kExtension);
-}
-
 // The decode facts an earlier Apply kept for these rows; false when there are
 // none (or not a whole file of them).
-bool ReadKept(const std::string& fingerprint, std::vector<AudioManifestRow>& rows) {
-    std::ifstream in(ManifestPath(fingerprint), std::ios::binary);
+bool ReadKept(const fs::path& path, const AudioClipList& list, AudioManifest& manifest) {
+    std::ifstream in(path, std::ios::binary);
     if (!in) return false;
     try {
         const json kept = json::parse(in);
-        if (kept.at("format") != kFormat || kept.at("fingerprint") != fingerprint || kept.at("rows").size() != rows.size())
+        if (kept.at("format") != kFormat || kept.at("fingerprint") != manifest.fingerprint || kept.at("rows").size() != list.clips.size())
             return false;
-        std::vector<AudioManifestRow> read = rows;
-        for (size_t i = 0; i < rows.size(); ++i) {
+        for (size_t i = 0; i < list.clips.size(); ++i) {
+            auto& facts = manifest.rows.emplace_back(RowOf(list.clips[i]));
             const json& row = kept.at("rows").at(i);
-            row.at(0).get_to(read[i].sample_rate);
-            row.at(1).get_to(read[i].channels);
-            row.at(2).get_to(read[i].frames);
-            row.at(3).get_to(read[i].rms);
-            row.at(4).get_to(read[i].unusable);
+            row.at(0).get_to(facts.sample_rate);
+            row.at(1).get_to(facts.channels);
+            row.at(2).get_to(facts.frames);
+            row.at(3).get_to(facts.rms);
+            row.at(4).get_to(facts.unusable);
         }
-        rows = std::move(read);
         return true;
     } catch (const std::exception& e) {
+        manifest.rows.clear();  // discard partial facts before decoding from the listing
         spdlog::warn("Audio manifest {} cannot be read ({}); the recordings are checked again",
-                     PathText(ManifestPath(fingerprint)), e.what());
+                     PathText(path), e.what());
         return false;
     }
 }
 
-void Keep(const std::string& fingerprint, const std::vector<AudioManifestRow>& rows) {
-    json kept = {{"format", kFormat}, {"fingerprint", fingerprint}, {"rows", json::array()}};
-    for (const auto& row : rows)
+void Keep(const fs::path& path, const AudioManifest& manifest) {
+    json kept = {{"format", kFormat}, {"fingerprint", manifest.fingerprint}, {"rows", json::array()}};
+    for (const auto& row : manifest.rows)
         kept["rows"].push_back({row.sample_rate, row.channels, row.frames, row.rms, row.unusable});
-    const fs::path path = ManifestPath(fingerprint);
+    const auto thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path temporary = path.parent_path() / ("manifest.tmp." + std::to_string(thread) + "." + std::to_string(tick));
     try {
         fs::create_directories(path.parent_path());
-        fs::path temporary = path;
-        temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
         {
             std::ofstream out(temporary, std::ios::binary);
-            out << kept.dump();
+            out << kept;
             if (!out.flush()) throw std::runtime_error("the file cannot be written");
         }
         fs::rename(temporary, path);
     } catch (const std::exception& e) {
+        std::error_code ignored;
+        fs::remove(temporary, ignored);
         // The manifest in memory is whole; only the next Apply decodes again.
         spdlog::warn("Audio manifest {} was not kept: {}", PathText(path), e.what());
         return;
     }
-    PruneAudioCache();
+    PruneAudioCache(path.parent_path());
 }
 
 // Decodes every listed file once (a file several rows name, once) and fills
@@ -167,15 +183,17 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
 
 void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress) {
     const auto started = std::chrono::steady_clock::now();
+    const fs::path folder = ProjectCacheDir("audio");
     AudioClipList list = ListAudioClips(entry);
     auto manifest = std::make_shared<AudioManifest>();
     manifest->fingerprint = Fingerprint(list);
     manifest->rows.reserve(list.clips.size());
-    for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
-    const bool kept = ReadKept(manifest->fingerprint, manifest->rows);
+    const fs::path path = folder / (manifest->fingerprint + kExtension);
+    const bool kept = ReadKept(path, list, *manifest);
     if (!kept) {
+        for (const auto& clip : list.clips) manifest->rows.push_back(RowOf(clip));
         CheckFiles(list, manifest->rows, progress);
-        Keep(manifest->fingerprint, manifest->rows);
+        Keep(path, *manifest);
     }
     manifest->class_names = std::move(list.class_names);
     manifest->paired = list.paired;
@@ -196,10 +214,11 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
     }
 
     // Not a fact of the file but of the sample rate asked for.
-    for (auto& row : manifest->rows)
+    size_t usable = 0;
+    for (auto& row : manifest->rows) {
         if (row.Usable()) row.unusable = audio::ValidateResample(row.sample_rate, entry.target_sr);
-
-    const size_t usable = manifest->UsableRows().size();
+        if (row.Usable()) ++usable;
+    }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     spdlog::info("Audio '{}': {} of {} recordings usable, {} classes, {} in {:.1f} s", PathText(entry.folder_path), usable,
                  manifest->rows.size(), manifest->class_names.size(),

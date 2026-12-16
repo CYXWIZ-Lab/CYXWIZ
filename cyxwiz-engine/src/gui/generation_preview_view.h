@@ -4,8 +4,9 @@
 // run's generation previews, shared by the Training Dashboard (live, while the
 // run trains) and Data Studio > Results (finished runs), so both show the same
 // words. Latest: one card per prompt. Compare two points side by side. One
-// prompt over time. A rail says how the samples were made. The words come
-// from core/generation_preview_presentation.
+// prompt over time. A sentence says how the samples were made, four tiles say
+// what their numbers mean for this run, and every sample carries a verdict in
+// words. The words come from core/generation_preview_presentation.
 
 #include "../core/generation_preview_presentation.h"
 
@@ -30,7 +31,9 @@ public:
 private:
     void Refresh(bool force);
     void RenderToolbar();
-    void RenderSummary(const GenerationPreviewReport& report);
+    void RenderSummary(size_t index);
+    void RenderVerdict(const GenerationPreviewSample& sample, const GenerationPreviewReport& report);
+    void RenderPromptBox(const std::string& prompt, float height);
     void RenderLatest(const GenerationPreviewReport& report);
     void RenderCompare();
     void RenderHistory();
@@ -46,7 +49,8 @@ private:
     int shown_ = -1;      // report shown by Latest; -1 = the newest
     int left_ = -1, right_ = -1;  // Compare; -1 = the two newest
     int prompt_ = 0;      // One prompt over time
-    std::set<std::string> open_prompts_;  // "What the model saw" open per card
+    std::set<int> open_timelines_;  // "Same prompt over time" open per prompt card
+    double copied_until_ = 0.0;     // "Copied" notice after Copy as Markdown
     std::string export_note_;
     bool export_failed_ = false;
 };

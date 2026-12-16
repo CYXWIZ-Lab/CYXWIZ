@@ -47,6 +47,7 @@ Tokenize text, build/load vocabulary, and pad/truncate sequences.
 | document_id_col | `document_id_col` | Text | (empty) |   | The run | Unique document ID column (windows) |
 | split_col | `split_col` | Text | `split` |   | The run | Source split column (windows) |
 | Response column | `target_text_col` | Text | (empty) |   | The run | Supervised fine-tuning (causal_windows output only). Each row becomes one training window: the Text column (the prompt), then this column (the answer) plus EOS. The loss counts only the answer's tokens, so the model learns to answer the prompt instead of learning to repeat it. Needs an existing vocabulary file; a row longer than one window stops the run with its document id. Empty = ordinary windows where every token is a target. |
+| Rejected column | `rejected_text_col` | Text | (empty) |   | The run | Preference tuning (with the Response column). Each row becomes one pair: the prompt with the Response column as the chosen answer, and the prompt with this column as the rejected answer, kept together in one row. A preference loss then scores the two against each other. Empty = ordinary supervised windows. |
 | token_ids_col | `token_ids_col` | Text | `token_ids` | `String column containing IDs separated by spaces or commas; decode mode falls back to tok_0..tok_n when absent.` | The run | Token ID list column (decode) |
 | label_col | `label_col` | Text | (empty) |   | The run | Label column. |
 | max_length | `max_length` | Integer | `256` |   | The run | Max sequence length. |

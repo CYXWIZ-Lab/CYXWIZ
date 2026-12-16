@@ -340,6 +340,8 @@ bool TextTokenizerOperator::Configure(
     if (auto p=params.find("token_ids_col");p!=params.end()) token_ids_col_=p->second;
     target_text_col_.clear();
     if (auto p=params.find("target_text_col");p!=params.end()) target_text_col_=p->second;
+    rejected_text_col_.clear();
+    if (auto p=params.find("rejected_text_col");p!=params.end()) rejected_text_col_=p->second;
     if (output_mode_!="wide" && output_mode_!="causal_windows" &&
         output_mode_!="decode" && output_mode_!="roundtrip") {
         error="TextTokenizer: output_mode must be wide, causal_windows, decode, or roundtrip"; return false;
@@ -461,6 +463,10 @@ bool TextTokenizerOperator::Configure(
     if (!target_text_col_.empty() && (output_mode_!="causal_windows" || target_text_col_==text_col_ ||
         target_text_col_==document_id_col_ || target_text_col_==split_col_)) {
         error="TextTokenizer: target_text_col requires causal_windows and a column distinct from text/document_id_col/split_col"; return false;
+    }
+    if (!rejected_text_col_.empty() && (target_text_col_.empty() || rejected_text_col_==target_text_col_ ||
+        rejected_text_col_==text_col_ || rejected_text_col_==document_id_col_ || rejected_text_col_==split_col_)) {
+        error="TextTokenizer: rejected_text_col requires target_text_col and a column distinct from text/target_text_col/document_id_col/split_col"; return false;
     }
     if ((output_mode_ == "decode" || output_mode_ == "roundtrip") &&
         !label_col_.empty()) {
@@ -1012,7 +1018,16 @@ TextTokenizerOperator::Apply(const std::shared_ptr<arrow::Table>& input) {
             return arrow::Status::TypeError("TextTokenizer: target text column '" + target_text_col_ +
                                             "' must be string/large_string, got '" + bad_type + "'");
         }
-        return BuildTokenWindows(input,texts,tokenizer,&targets);
+        if (rejected_text_col_.empty()) return BuildTokenWindows(input,texts,tokenizer,&targets);
+        auto rejected_column = input->GetColumnByName(rejected_text_col_);
+        if (!rejected_column) return arrow::Status::KeyError("TextTokenizer: rejected text column '" + rejected_text_col_ + "' not found");
+        std::vector<std::string> rejected;
+        if (!ReadColumnAsStrings(rejected_column, rejected, bad_type, GetCancellationQuery())) {
+            ARROW_RETURN_NOT_OK(CheckCancellation(GetName()));
+            return arrow::Status::TypeError("TextTokenizer: rejected text column '" + rejected_text_col_ +
+                                            "' must be string/large_string, got '" + bad_type + "'");
+        }
+        return BuildTokenWindows(input,texts,tokenizer,&targets,&rejected);
     }
     if (output_mode_=="causal_windows") return BuildTokenWindows(input,texts,tokenizer);
 

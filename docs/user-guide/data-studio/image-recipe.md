@@ -34,6 +34,10 @@ The rows come in four groups, the same split training makes:
 | **Per batch, training images only** | Everything from the first random step on, drawn again for every batch on the GPU; validation and test images skip them. A Blur or Grayscale after a random step runs here too. |
 | **Last** | The Normalize, on the GPU with each batch |
 
+Preparation uses one image listing for the decoded set and its fixed
+transforms. If you switch projects while it runs, both sets and any cache
+cleanup stay in the project where preparation started.
+
 ## Read a row
 
 Each row shows the step's picture on a sample image (the image after that

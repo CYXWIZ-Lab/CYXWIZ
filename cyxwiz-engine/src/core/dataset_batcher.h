@@ -118,7 +118,15 @@ struct Batch {
     // every other batch, whose one input stays `data`.
     std::vector<BatchField> fields;
 
+    // Preference pairs (DPO): the rejected half of every row, the same shapes
+    // and padding as data, labels and lengths. Empty when the batch holds no
+    // pairs; a batch never mixes paired and unpaired rows.
+    Tensor paired_data;
+    Tensor paired_labels;
+    Tensor paired_lengths;
+
     bool IsValid() const { return size > 0; }
+    bool HasPair() const { return !paired_data.Shape().empty(); }
     bool HasFields() const { return !fields.empty(); }
     // The field named `name`, or null.
     const BatchField* FindField(const std::string& name) const {

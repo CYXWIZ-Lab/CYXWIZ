@@ -338,9 +338,13 @@ std::shared_ptr<SequentialModel> TrainingManager::GetActiveSequentialModel() con
     return std::shared_ptr<SequentialModel>(last_trained_model_, last_trained_model_->AsSequentialModel());
 }
 
-ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
+ActiveModelSnapshot TrainingManager::GetActiveModelSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    return active_model_info_;
+    return {last_trained_model_, active_model_info_, last_optimizer_, last_metrics_};
+}
+
+ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
+    return *GetActiveModelSnapshot().info;
 }
 
 bool TrainingManager::HasTrainedModel() const {
@@ -496,9 +500,8 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.error_message = built.error_message;
         return result;
     }
-    const auto& prepared = built.prepared;
     const std::filesystem::path resolved(built.resolved_checkpoint_path);
-    const std::optional<CheckpointMetadata> metadata = built.metadata;
+    const auto* metadata = &built.metadata;
 
     if (was_cancelled()) {
         result.error_message =
@@ -521,66 +524,64 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             return result;
         }
 
-        last_trained_model_ = std::move(loaded_model);
-        last_optimizer_.reset();
-        last_metrics_ = TrainingMetrics{};
-        last_metrics_.current_epoch = metadata->epoch;
-        last_metrics_.current_batch = metadata->global_step;
-        last_metrics_.train_loss = metadata->train_loss;
-        last_metrics_.train_accuracy = metadata->train_accuracy;
-        last_metrics_.train_mae = metadata->train_mae;
-        last_metrics_.train_rmse = metadata->train_rmse;
-        last_metrics_.val_loss = metadata->val_loss;
-        last_metrics_.val_accuracy = metadata->val_accuracy;
-        last_metrics_.val_mae = metadata->val_mae;
-        last_metrics_.val_rmse = metadata->val_rmse;
-        last_metrics_.loss_history = metadata->loss_history;
-        last_metrics_.accuracy_history = metadata->accuracy_history;
-        last_metrics_.mae_history = metadata->mae_history;
-        last_metrics_.rmse_history = metadata->rmse_history;
-        last_metrics_.val_loss_history = metadata->val_loss_history;
-        last_metrics_.val_accuracy_history = metadata->val_accuracy_history;
-        last_metrics_.val_mae_history = metadata->val_mae_history;
-        last_metrics_.val_rmse_history = metadata->val_rmse_history;
-        last_metrics_.has_validation_metrics =
+        auto metrics = std::make_shared<TrainingMetrics>();
+        metrics->current_epoch = metadata->epoch;
+        metrics->current_batch = metadata->global_step;
+        metrics->train_loss = metadata->train_loss;
+        metrics->train_accuracy = metadata->train_accuracy;
+        metrics->train_mae = metadata->train_mae;
+        metrics->train_rmse = metadata->train_rmse;
+        metrics->val_loss = metadata->val_loss;
+        metrics->val_accuracy = metadata->val_accuracy;
+        metrics->val_mae = metadata->val_mae;
+        metrics->val_rmse = metadata->val_rmse;
+        metrics->loss_history = metadata->loss_history;
+        metrics->accuracy_history = metadata->accuracy_history;
+        metrics->mae_history = metadata->mae_history;
+        metrics->rmse_history = metadata->rmse_history;
+        metrics->val_loss_history = metadata->val_loss_history;
+        metrics->val_accuracy_history = metadata->val_accuracy_history;
+        metrics->val_mae_history = metadata->val_mae_history;
+        metrics->val_rmse_history = metadata->val_rmse_history;
+        metrics->has_validation_metrics =
             !metadata->val_loss_history.empty() ||
             !metadata->val_accuracy_history.empty() ||
             !metadata->val_mae_history.empty() ||
             !metadata->val_rmse_history.empty() ||
             metadata->val_loss != 0.0f || metadata->val_accuracy != 0.0f ||
             metadata->val_mae != 0.0f || metadata->val_rmse != 0.0f;
-        last_metrics_.checkpoint_used = resolved.string();
+        metrics->checkpoint_used = resolved.string();
 
-        active_model_info_ = ActiveModelInfo{};
-        active_model_info_.origin = ActiveModelOrigin::LoadedCheckpoint;
+        auto info = std::make_shared<ActiveModelInfo>();
+        info->origin = ActiveModelOrigin::LoadedCheckpoint;
         // The model was built on this thread's active backend.
-        active_model_info_.model_device = CurrentThreadModelDevice();
-        active_model_info_.checkpoint_path = resolved.string();
-        active_model_info_.graph_fingerprint = graph_fingerprint;
-        active_model_info_.effective_dataset_name = config.dataset_name;
-        active_model_info_.effective_label_column =
+        info->model_device = CurrentThreadModelDevice();
+        info->checkpoint_path = resolved.string();
+        info->graph_fingerprint = graph_fingerprint;
+        info->effective_dataset_name = config.dataset_name;
+        info->effective_label_column =
             config.dataset_roles.train.label_column.empty()
                 ? config.target.primary_column
                 : config.dataset_roles.train.label_column;
-        active_model_info_.checkpoint_metadata = *metadata;
-        active_model_info_.evaluation_config = prepared;
+        info->checkpoint_metadata = *metadata;
+        info->evaluation_config = std::move(built.prepared);
         // The trained run's classes and class weights (checkpoint v2's
         // preparation.json); format 1.0 kept none: Run Test rebuilds them
         // from the training data's Train rows (owner Q17).
-        active_model_info_.label_policy = built.label_policy;
-        active_model_info_.trained_role_transform = built.role_transform;
+        info->label_policy = built.label_policy;
+        info->trained_role_transform = std::move(built.role_transform);
         if (built.format == 1)
             spdlog::info("TrainingManager: the checkpoint is of format 1.0 and keeps no label policy; Run Test "
                          "rebuilds the classes and class weights from the training data's Train rows");
         // The threshold / calibration kept with this checkpoint (TOFIX129 D11).
-        active_model_info_.evaluation_config->decision = ModelDecision{};
+        info->evaluation_config->decision = ModelDecision{};
         if (!metadata->decision_json.empty() &&
-            !ModelDecisionFromJson(metadata->decision_json, active_model_info_.evaluation_config->decision))
+            !ModelDecisionFromJson(metadata->decision_json, info->evaluation_config->decision))
             spdlog::warn("TrainingManager: the checkpoint's kept decision could not be read; testing without it");
         // The Data Split the checkpoint trained with, when it recorded one:
         // Run Test reads the test part from it, not from today's graph.
         if (metadata->split.known) {
-            auto& trained = *active_model_info_.evaluation_config;
+            auto& trained = *info->evaluation_config;
             trained.train_ratio = metadata->split.train;
             trained.val_ratio = metadata->split.val;
             trained.test_ratio = metadata->split.test;
@@ -592,11 +593,15 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             // audio recipe's Run Test refuses a Data Input that keeps others.
             trained.dataset_roles.policy.group_column = metadata->split.group_column;
         }
+        last_trained_model_ = std::move(loaded_model);
+        last_optimizer_.reset();
+        last_metrics_ = std::move(metrics);
+        active_model_info_ = std::move(info);
     }
 
     result.success = true;
     result.resolved_checkpoint_path = resolved.string();
-    result.metadata = *metadata;
+    result.metadata = std::move(built.metadata);
     spdlog::info(
         "TrainingManager: Loaded checkpoint '{}' for evaluation (epoch={}, val_loss={:.4f})",
         result.resolved_checkpoint_path,
@@ -1225,23 +1230,25 @@ void TrainingManager::TrainingThreadFunc(
                          last_range_test_.stop_reason.empty() ? "stopped" : last_range_test_.stop_reason);
         } else if (current_executor_ && (success || cancelled)) {
             // Transfer ownership of model and optimizer for later export
-            last_trained_model_ = current_executor_->ReleaseModel();
-            last_optimizer_ = current_executor_->ReleaseOptimizer();
-            last_metrics_ = final_metrics;
-            active_model_info_ = ActiveModelInfo{};
-            active_model_info_.origin = ActiveModelOrigin::TrainedInSession;
+            auto metrics = std::make_shared<TrainingMetrics>(final_metrics);
+            auto info = std::make_shared<ActiveModelInfo>();
+            info->origin = ActiveModelOrigin::TrainedInSession;
             // Training worker thread: its active backend holds the weights.
-            active_model_info_.model_device = CurrentThreadModelDevice();
-            active_model_info_.checkpoint_path = final_metrics.checkpoint_used;
+            info->model_device = CurrentThreadModelDevice();
+            info->checkpoint_path = final_metrics.checkpoint_used;
             const auto& completed_config = current_executor_->GetConfig();
-            active_model_info_.evaluation_config = completed_config;
-            active_model_info_.label_policy = current_executor_->GetLabelPolicy();
-            active_model_info_.effective_dataset_name =
+            info->evaluation_config = completed_config;
+            info->label_policy = current_executor_->GetLabelPolicy();
+            info->effective_dataset_name =
                 completed_config.dataset_name;
-            active_model_info_.effective_label_column =
+            info->effective_label_column =
                 completed_config.dataset_roles.train.label_column.empty()
                     ? completed_config.target.primary_column
                     : completed_config.dataset_roles.train.label_column;
+            last_trained_model_ = current_executor_->ReleaseModel();
+            last_optimizer_ = current_executor_->ReleaseOptimizer();
+            last_metrics_ = std::move(metrics);
+            active_model_info_ = std::move(info);
             spdlog::info("TrainingManager: Preserved trained model for export (success={}, stopped={})",
                          success, stop_requested_.load());
         }
@@ -1267,10 +1274,12 @@ void TrainingManager::TrainingThreadFunc(
 
 std::string TrainingManager::SetActiveModelDecision(const ModelDecision& decision) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!last_trained_model_ || !active_model_info_.evaluation_config) return "There is no trained model in use.";
-    active_model_info_.evaluation_config->decision = decision;
-    if (active_model_info_.checkpoint_path.empty()) return "";
-    const std::string written = WriteCheckpointDecision(active_model_info_.checkpoint_path,
+    if (!last_trained_model_ || !active_model_info_->evaluation_config) return "There is no trained model in use.";
+    auto info = std::make_shared<ActiveModelInfo>(*active_model_info_);
+    info->evaluation_config->decision = decision;
+    active_model_info_ = std::move(info);
+    if (active_model_info_->checkpoint_path.empty()) return "";
+    const std::string written = WriteCheckpointDecision(active_model_info_->checkpoint_path,
                                                         decision.Empty() ? std::string() : ModelDecisionToJson(decision));
     return written.empty() ? "" : "Kept for this session; the checkpoint could not be updated: " + written;
 }
@@ -1284,8 +1293,8 @@ void TrainingManager::ClearTrainedModel() {
     std::lock_guard<std::mutex> lock(mutex_);
     last_trained_model_.reset();
     last_optimizer_.reset();
-    last_metrics_ = TrainingMetrics();
-    active_model_info_ = ActiveModelInfo{};
+    last_metrics_ = std::make_shared<TrainingMetrics>();
+    active_model_info_ = std::make_shared<ActiveModelInfo>();
     spdlog::info("TrainingManager: Cleared preserved trained model");
 }
 

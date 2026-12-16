@@ -3615,6 +3615,22 @@ bool ContainsWhenFiltered(
     return node_ids.empty() || node_ids.count(node_id) > 0;
 }
 
+// A table whose training path runs a Text Tokenizer is a text graph: the
+// tokenizer decides what the model sees, so the Data Input's category (a
+// JSON Lines or CSV table with a text column, and for supervised windows a
+// response column too) must not make the compiler refuse the tokenizer or
+// size the input as a feature table. Found by fine-tuning on prompt and
+// response rows read straight from JSON Lines (CyxScout gap 10).
+bool TableTokenizedOnTrainingPath(PreprocessingDomain domain,
+                                  const std::vector<gui::MLNode>& nodes,
+                                  const std::unordered_set<int>& training_path_ids) {
+    if (domain != PreprocessingDomain::Tabular) return false;
+    return std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+        return node.type == gui::NodeType::TextTokenizer &&
+               ContainsWhenFiltered(training_path_ids, node.id);
+    });
+}
+
 // No Spectrogram, Mel Spectrogram or MFCC on the training path (TOFIX251
 // 251.10d): the model reads the raw waveform, [samples, 1] for clips of the
 // loaded set's length (in Whole clip mode the longest recording's), so the
@@ -5909,6 +5925,9 @@ TrainingConfiguration GraphCompiler::Compile(
         if (const auto domain = GraphCategoryPreprocessingDomain(cat)) {
             config.preprocessing_domain = *domain;
         }
+        if (TableTokenizedOnTrainingPath(config.preprocessing_domain, nodes, training_path_ids)) {
+            config.preprocessing_domain = PreprocessingDomain::Text;
+        }
     }
 
     // Get topologically sorted node IDs
@@ -7071,6 +7090,9 @@ TrainingConfiguration GraphCompiler::Compile(
 
         if (const auto domain = GraphCategoryPreprocessingDomain(cat)) {
             config.preprocessing_domain = *domain;
+        }
+        if (TableTokenizedOnTrainingPath(config.preprocessing_domain, nodes, training_path_ids)) {
+            config.preprocessing_domain = PreprocessingDomain::Text;
         }
         for (const auto& node : nodes) {
             if (!ContainsWhenFiltered(training_path_ids, node.id)) {

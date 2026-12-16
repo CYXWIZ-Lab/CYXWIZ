@@ -95,6 +95,8 @@ std::string ScalingFacts(const std::string& statistics);
 // keeps for this node (null: none yet); `bins`: the features' rows when the
 // graph compiles (0: not known).
 std::string StatisticsState(const std::string& statistics, const FittedStep* fitted, size_t bins);
+std::string NormalizeState(const std::string& statistics, const std::string& node,
+                           const TrainingConfiguration* trained, size_t bins);
 
 // The "What it does" rows of an audio feature node, Normalize, Global Avg Pool
 // or Global Max Pool (what it pools and whether it reads each row's length),

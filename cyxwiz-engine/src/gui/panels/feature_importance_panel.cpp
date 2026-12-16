@@ -26,39 +26,26 @@ FeatureImportancePanel::FeatureImportancePanel() {
     std::memset(export_path_, 0, sizeof(export_path_));
 }
 
-FeatureImportancePanel::~FeatureImportancePanel() {
-    if (compute_thread_ && compute_thread_->joinable()) {
-        is_computing_ = false;
-        compute_thread_->join();
-    }
-}
-
 void FeatureImportancePanel::Render() {
     if (!visible_) return;
 
     ImGui::SetNextWindowSize(ImVec2(900, 700), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin(ICON_FA_STAR " Feature Importance###FeatureImportance", &visible_)) {
+        const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
+        const auto& model = active.model;
+        run_.Refresh(model);
         RenderToolbar();
 
-        // The active model: the last trained model or a loaded checkpoint, the
-        // same one Test and Inference use. A result for another model is stale.
-        auto& training = TrainingManager::Instance();
-        const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
-        if (model.get() != result_model_ && !is_computing_.load()) {
-            has_result_ = false;
-            result_model_ = nullptr;
-        }
-
         ui::BeginSettingsColumn("feature_importance", 300.0f);
-        RenderModel(model != nullptr, training.GetActiveModelInfo(), model ? model->LayerCount() : 0);
-        SuggestTarget(training.GetActiveModelInfo().effective_label_column);
+        RenderModel(model != nullptr, *active.info, model ? model->LayerCount() : 0);
+        SuggestTarget(active.info->effective_label_column);
         RenderDataSelector();
         RenderConfiguration(model != nullptr, !model || model->AsSequentialModel() != nullptr);
         ui::BeginResultsArea();
-        if (is_computing_.load()) {
+        if (run_.Busy()) {
             RenderLoadingIndicator();
-        } else if (has_result_) {
+        } else if (run_.Result()) {
             RenderResults();
         } else if (!model) {
             ui::EmptyState(ICON_FA_STAR, "Nothing to measure yet",
@@ -74,10 +61,10 @@ void FeatureImportancePanel::Render() {
 }
 
 void FeatureImportancePanel::RenderToolbar() {
-    if (ui::SecondaryButton(ICON_FA_FILE_EXPORT " Export", has_result_, "Compute importance first")) {
+    if (ui::SecondaryButton(ICON_FA_FILE_EXPORT " Export", run_.CanExport(), "Compute importance first")) {
         ImGui::OpenPopup("ExportImportance");
     }
-    RenderExportOptions();
+    if (run_.CanExport()) RenderExportOptions();
 }
 
 void FeatureImportancePanel::RenderModel(bool has_model, const ActiveModelInfo& info, size_t layers) {
@@ -108,7 +95,7 @@ void FeatureImportancePanel::RenderModel(bool has_model, const ActiveModelInfo& 
     }
     ui::EndCard();
 
-    if (ui::SecondaryButton("Load checkpoint...", load_checkpoint_ != nullptr && !is_computing_.load(),
+    if (ui::SecondaryButton("Load checkpoint...", load_checkpoint_ != nullptr && !run_.Busy(),
                             "Wait for the computation to finish", ui::ButtonSize::Regular, -FLT_MIN)) {
         load_checkpoint_();
     }
@@ -134,7 +121,7 @@ void FeatureImportancePanel::RenderDataSelector() {
                         std::remove(selected_features_.begin(), selected_features_.end(), static_cast<int>(i)),
                         selected_features_.end());
                 }
-                has_result_ = false;
+                run_.Invalidate();
             }
         }
         ImGui::EndCombo();
@@ -149,7 +136,7 @@ void FeatureImportancePanel::RenderDataSelector() {
         for (size_t i = 0; i < headers.size(); i++) {
             if (ImGui::Selectable(headers[i].c_str(), target_column_ == static_cast<int>(i))) {
                 target_column_ = static_cast<int>(i);
-                has_result_ = false;
+                run_.Invalidate();
             }
         }
         ImGui::EndCombo();
@@ -161,14 +148,14 @@ void FeatureImportancePanel::RenderConfiguration(bool has_model, bool layer_stac
     const char* methods[] = {"Permutation Importance", "Drop-Column Importance", "Weight-Based"};
     ui::FieldLabel("Method");
     if (ImGui::Combo("##method", &method_, methods, IM_ARRAYSIZE(methods))) {
-        has_result_ = false;
+        run_.Invalidate();
     }
 
     // Method-specific options
     if (method_ == 0) {
         ui::FieldLabel("Repeats (more = less variance)");
         if (ImGui::SliderInt("##repeats", &n_repeats_, 1, 50)) {
-            has_result_ = false;
+            run_.Invalidate();
         }
     }
 
@@ -177,7 +164,7 @@ void FeatureImportancePanel::RenderConfiguration(bool has_model, bool layer_stac
         const char* scoring_methods[] = {"Accuracy", "MSE"};
         ui::FieldLabel("Scoring");
         if (ImGui::Combo("##scoring", &scoring_method_, scoring_methods, IM_ARRAYSIZE(scoring_methods))) {
-            has_result_ = false;
+            run_.Invalidate();
         }
     }
 
@@ -187,10 +174,10 @@ void FeatureImportancePanel::RenderConfiguration(bool has_model, bool layer_stac
                            ? "Weight-Based reads the first layer; a graph with branches feeds its inputs to several. "
                              "Use Permutation or Drop-Column."
                        : !current_table_            ? "Pick a dataset first"
-                       : target_column_ < 0         ? "Pick the target column"
+                       : method_ != 2 && target_column_ < 0 ? "Pick the target column"
                        : selected_features_.empty() ? "Select at least one feature"
                                                     : nullptr;
-    if (ui::PrimaryButton("Compute importance", reason == nullptr && !is_computing_.load(), reason,
+    if (ui::PrimaryButton("Compute importance", reason == nullptr && !run_.Busy(), reason,
                           ui::ButtonSize::Regular, -FLT_MIN)) {
         RunImportanceAnalysis();
     }
@@ -229,25 +216,27 @@ void FeatureImportancePanel::RenderResults() {
 }
 
 void FeatureImportancePanel::RenderImportanceChart() {
-    std::lock_guard<std::mutex> lock(result_mutex_);
+    const auto& result = *run_.Result();
 
-    if (!result_.success) {
-        ImGui::TextColored(ui::CurrentTokens().error, "Error: %s", result_.error_message.c_str());
+    if (!result.success) {
+        ImGui::TextColored(ui::CurrentTokens().error, "Error: %s", result.error_message.c_str());
         return;
     }
 
-    ImGui::Text("Method: %s", result_.method.c_str());
-    ImGui::Text("Baseline Score: %.4f", result_.baseline_score);
+    ImGui::Text("Method: %s", result.method.c_str());
+    ImGui::Text("Baseline Score: %.4f", result.baseline_score);
     ImGui::Spacing();
 
     // Prepare sorted data for horizontal bar chart
-    std::vector<int> sorted_indices = result_.ranking;
+    const auto& sorted_indices = result.ranking;
     std::vector<double> sorted_importances;
     std::vector<const char*> sorted_names;
+    sorted_importances.reserve(sorted_indices.size());
+    sorted_names.reserve(sorted_indices.size());
 
     for (int idx : sorted_indices) {
-        sorted_importances.push_back(result_.importances[idx]);
-        sorted_names.push_back(result_.feature_names[idx].c_str());
+        sorted_importances.push_back(result.importances[idx]);
+        sorted_names.push_back(result.feature_names[idx].c_str());
     }
 
     // Horizontal bar chart, most important at the top; the feature names
@@ -267,32 +256,21 @@ void FeatureImportancePanel::RenderImportanceChart() {
         ImPlot::PlotBars("Importance", sorted_importances.data(), positions.data(),
                          static_cast<int>(sorted_importances.size()), 0.6, ImPlotBarsFlags_Horizontal);
 
-        // Error bars if available
-        if (!result_.importances_std.empty() && method_ == 0) {
-            std::vector<double> sorted_std;
-            for (int idx : sorted_indices) {
-                sorted_std.push_back(result_.importances_std[idx]);
-            }
-
-            // ImPlot::SetNextErrorBarStyle(ImVec4(1, 0, 0, 1));
-            // ImPlot::PlotErrorBarsH() - simplified since ImPlot may not have horizontal error bars
-        }
-
         ImPlot::EndPlot();
     }
 }
 
 void FeatureImportancePanel::RenderRankingTable() {
-    std::lock_guard<std::mutex> lock(result_mutex_);
+    const auto& result = *run_.Result();
 
     const ui::Tokens& t = ui::CurrentTokens();
 
-    if (!result_.success) {
-        ImGui::TextColored(t.error, "Error: %s", result_.error_message.c_str());
+    if (!result.success) {
+        ImGui::TextColored(t.error, "Error: %s", result.error_message.c_str());
         return;
     }
 
-    int n_cols = result_.importances_std.empty() ? 3 : 4;
+    int n_cols = result.importances_std.empty() ? 3 : 4;
 
     if (ImGui::BeginTable("RankingTable", n_cols,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
@@ -302,18 +280,18 @@ void FeatureImportancePanel::RenderRankingTable() {
         ImGui::TableSetupColumn("Rank", ImGuiTableColumnFlags_WidthFixed, 50);
         ImGui::TableSetupColumn("Feature", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("Importance", ImGuiTableColumnFlags_WidthFixed, 100);
-        if (!result_.importances_std.empty()) {
+        if (!result.importances_std.empty()) {
             ImGui::TableSetupColumn("Std Dev", ImGuiTableColumnFlags_WidthFixed, 80);
         }
         ImGui::TableHeadersRow();
 
-        for (size_t rank = 0; rank < result_.ranking.size(); rank++) {
-            int idx = result_.ranking[rank];
+        for (size_t rank = 0; rank < result.ranking.size(); rank++) {
+            int idx = result.ranking[rank];
 
             ImGui::TableNextRow();
 
             // Color based on importance
-            float importance = static_cast<float>(result_.importances[idx]);
+            float importance = static_cast<float>(result.importances[idx]);
             ImVec4 color;
             if (importance >= 0.7f) {
                 color = t.success;  // high
@@ -327,14 +305,14 @@ void FeatureImportancePanel::RenderRankingTable() {
             ImGui::Text("%zu", rank + 1);
 
             ImGui::TableNextColumn();
-            ImGui::Text("%s", result_.feature_names[idx].c_str());
+            ImGui::Text("%s", result.feature_names[idx].c_str());
 
             ImGui::TableNextColumn();
-            ImGui::TextColored(color, "%.4f", result_.importances[idx]);
+            ImGui::TextColored(color, "%.4f", result.importances[idx]);
 
-            if (!result_.importances_std.empty()) {
+            if (!result.importances_std.empty()) {
                 ImGui::TableNextColumn();
-                ImGui::Text("+/- %.4f", result_.importances_std[idx]);
+                ImGui::Text("+/- %.4f", result.importances_std[idx]);
             }
         }
 
@@ -344,10 +322,10 @@ void FeatureImportancePanel::RenderRankingTable() {
     // Summary
     ImGui::Spacing();
     ImGui::Text("Top 3 Features:");
-    for (size_t i = 0; i < std::min(size_t(3), result_.ranking.size()); i++) {
-        int idx = result_.ranking[i];
-        ImGui::BulletText("%s (%.2f%%)", result_.feature_names[idx].c_str(),
-                         result_.importances[idx] * 100);
+    for (size_t i = 0; i < std::min(size_t(3), result.ranking.size()); i++) {
+        int idx = result.ranking[i];
+        ImGui::BulletText("%s (%.2f%%)", result.feature_names[idx].c_str(),
+                         result.importances[idx] * 100);
     }
 }
 
@@ -359,22 +337,22 @@ void FeatureImportancePanel::RenderExportOptions() {
         ImGui::InputText("File Path", export_path_, sizeof(export_path_));
 
         if (ImGui::Button("Save CSV")) {
-            std::lock_guard<std::mutex> lock(result_mutex_);
+            const auto& result = *run_.Result();
 
             std::ofstream file(export_path_);
             if (file) {
                 file << "Rank,Feature,Importance";
-                if (!result_.importances_std.empty()) {
+                if (!result.importances_std.empty()) {
                     file << ",Std_Dev";
                 }
                 file << "\n";
 
-                for (size_t rank = 0; rank < result_.ranking.size(); rank++) {
-                    int idx = result_.ranking[rank];
-                    file << (rank + 1) << "," << result_.feature_names[idx] << ","
-                         << result_.importances[idx];
-                    if (!result_.importances_std.empty()) {
-                        file << "," << result_.importances_std[idx];
+                for (size_t rank = 0; rank < result.ranking.size(); rank++) {
+                    int idx = result.ranking[rank];
+                    file << (rank + 1) << "," << result.feature_names[idx] << ","
+                         << result.importances[idx];
+                    if (!result.importances_std.empty()) {
+                        file << "," << result.importances_std[idx];
                     }
                     file << "\n";
                 }
@@ -410,14 +388,16 @@ void FeatureImportancePanel::SetDataset(std::shared_ptr<DataTable> table) {
     selected_features_.clear();
     target_column_ = -1;
     target_suggested_ = false;
-    has_result_ = false;
+    run_.Invalidate();
 
     feature_columns_.clear();
+    numeric_columns_.clear();
     if (current_table_) {
         const auto& headers = current_table_->GetHeaders();
         for (size_t i = 0; i < current_table_->GetColumnCount(); i++) {
             auto dtype = DataAnalyzer::DetectColumnType(*current_table_, i);
             if (dtype == ColumnDataType::Numeric || dtype == ColumnDataType::Integer) {
+                numeric_columns_.push_back(i);
                 feature_columns_.push_back(i < headers.size() ? headers[i] : "Column " + std::to_string(i));
                 selected_features_.push_back(static_cast<int>(feature_columns_.size()) - 1);
             }
@@ -425,145 +405,92 @@ void FeatureImportancePanel::SetDataset(std::shared_ptr<DataTable> table) {
     }
 }
 
-void FeatureImportancePanel::PrepareData() {
-    if (!current_table_ || target_column_ < 0) return;
-
-    X_data_.clear();
-    y_data_.clear();
-    feature_names_.clear();
-
-    // Get numeric column indices for selected features
+FeatureImportancePanel::Inputs FeatureImportancePanel::PrepareData(const ActiveModelInfo& info) const {
+    Inputs input;
+    // The picker already classified each column. Keep the original table order
+    // when a user deselects and then reselects a feature.
+    auto selected = selected_features_;
+    std::sort(selected.begin(), selected.end());
     std::vector<size_t> feature_indices;
-    int count = 0;
-    for (size_t i = 0; i < current_table_->GetColumnCount(); i++) {
-        auto dtype = DataAnalyzer::DetectColumnType(*current_table_, i);
-        if (dtype == ColumnDataType::Numeric || dtype == ColumnDataType::Integer) {
-            if (std::find(selected_features_.begin(), selected_features_.end(), count) != selected_features_.end()) {
-                feature_indices.push_back(i);
-                feature_names_.push_back(feature_columns_[count]);
-            }
-            count++;
-        }
+    for (const int index : selected) {
+        feature_indices.push_back(numeric_columns_[index]);
+        input.names.push_back(feature_columns_[index]);
     }
 
-    // Extract X data
-    size_t n_rows = current_table_->GetRowCount();
-    X_data_.resize(n_rows);
-
-    for (size_t row = 0; row < n_rows; row++) {
-        X_data_[row].resize(feature_indices.size());
-        for (size_t j = 0; j < feature_indices.size(); j++) {
-            auto val = DataAnalyzer::ToDouble(current_table_->GetCell(row, feature_indices[j]));
-            X_data_[row][j] = val.value_or(0.0);
-        }
-    }
-
+    // Weight importance reads only the names and the model parameters.
+    if (method_ == 2 || feature_indices.empty()) return input;
+    const size_t n_rows = current_table_->GetRowCount();
     // Extract y data: the classes the model's outputs stand for (TOFIX242
     // 2.7f, Q-b2). The analysed column is the active model's label: every cell
     // through the trained run's label policy (texts and renumbered numbers
     // alike). Otherwise texts in the policy's order and numbers as they are.
-    bool text_target = false;
-    for (size_t row = 0; row < n_rows && !text_target; row++) {
-        const auto cell = current_table_->GetCell(row, target_column_);
-        text_target = !DataAnalyzer::ToDouble(cell).has_value() &&
-                      !current_table_->GetCellAsString(row, static_cast<size_t>(target_column_)).empty();
-    }
-    std::vector<std::string> cells(n_rows);
-    for (size_t row = 0; row < n_rows; row++)
-        cells[row] = current_table_->GetCellAsString(row, static_cast<size_t>(target_column_));
-    const ActiveModelInfo info = TrainingManager::Instance().GetActiveModelInfo();
     const auto& headers = current_table_->GetHeaders();
-    const bool trained_label = info.label_policy && static_cast<size_t>(target_column_) < headers.size() &&
-                               headers[static_cast<size_t>(target_column_)] == info.effective_label_column;
-    y_data_ = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
-    // A row with no class (an empty cell, or a value the trained run does not
-    // know) has nothing to score against: it is left out, not counted wrong.
-    size_t kept = 0;
-    for (size_t row = 0; row < y_data_.size(); ++row) {
-        if (std::isnan(y_data_[row])) continue;
-        if (kept != row) {
-            X_data_[kept] = std::move(X_data_[row]);
-            y_data_[kept] = y_data_[row];
+    const size_t target = static_cast<size_t>(target_column_);
+    const bool trained_label = info.label_policy && target < headers.size() &&
+                               headers[target] == info.effective_label_column;
+    {
+        // Drop the string column before allocating the numeric feature matrix.
+        std::vector<std::string> cells(n_rows);
+        bool text_target = false;
+        for (size_t row = 0; row < n_rows; ++row) {
+            cells[row] = current_table_->GetCellAsString(row, target);
+            if (!text_target && !cells[row].empty())
+                text_target = !DataAnalyzer::ToDouble(current_table_->GetCell(row, target)).has_value();
         }
-        ++kept;
+        input.targets = AnalysisClassTargets(cells, text_target, trained_label ? info.label_policy.get() : nullptr);
     }
-    if (kept < y_data_.size())
-        spdlog::info("Feature importance: {} of {} rows have no class in '{}' (empty, or not one the model trained "
-                     "on) and are left out", y_data_.size() - kept, y_data_.size(),
-                     static_cast<size_t>(target_column_) < headers.size()
-                         ? headers[static_cast<size_t>(target_column_)]
-                         : std::string());
-    X_data_.resize(kept);
-    y_data_.resize(kept);
+    // Only materialize rows that have a scoreable target.
+    input.rows.reserve(n_rows);
+    for (size_t row = 0; row < n_rows; ++row) {
+        if (std::isnan(input.targets[row])) continue;
+        input.targets[input.rows.size()] = input.targets[row];
+        auto& values = input.rows.emplace_back(feature_indices.size());
+        for (size_t j = 0; j < feature_indices.size(); ++j)
+            values[j] = DataAnalyzer::ToDouble(current_table_->GetCell(row, feature_indices[j])).value_or(0.0);
+    }
+    if (input.rows.size() < n_rows)
+        spdlog::info("Feature importance: {} of {} rows have no class and are left out", n_rows - input.rows.size(), n_rows);
+    input.targets.resize(input.rows.size());
+    return input;
 }
 
 void FeatureImportancePanel::RunImportanceAnalysis() {
     auto& training = TrainingManager::Instance();
-    std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
-    if (is_computing_.load() || !model || !current_table_ || target_column_ < 0) return;
-    const std::optional<ProcessDeviceSelection> model_device = training.GetActiveModelInfo().model_device;
-
-    if (compute_thread_ && compute_thread_->joinable()) {
-        compute_thread_->join();
-    }
-
-    // Prepare data
-    PrepareData();
-
-    if (X_data_.empty() || y_data_.empty()) {
-        spdlog::error("No data for importance analysis");
-        return;
-    }
+    if (run_.Busy() || !current_table_ || (method_ != 2 && target_column_ < 0)) return;
     std::string busy;
     auto use = ActiveModelUse::TryClaim("Feature Importance", training.IsTrainingActive(),
                                         TestManager::Instance().IsTestingActive(), &busy);
+    const auto active = training.GetActiveModelSnapshot();
+    if (!active.model) return;
     if (!use) {
-        std::lock_guard<std::mutex> lock(result_mutex_);
-        result_ = FeatureImportanceResult{};
-        result_.error_message = busy + "; compute importance when it has finished.";
-        has_result_ = true;
-        result_model_ = model.get();
+        run_.Fail(active.model, busy + "; compute importance when it has finished.");
         return;
     }
 
-    is_computing_ = true;
-    progress_feature_ = 0;
-    total_features_ = static_cast<int>(X_data_[0].size());
-
-    result_model_ = model.get();
-    auto X = X_data_;
-    auto y = y_data_;
-    auto names = feature_names_;
-    int method = method_;
-    int repeats = n_repeats_;
-    std::string scoring = scoring_method_ == 0 ? "accuracy" : "mse";
-
-    compute_thread_ = std::make_unique<std::thread>([this, model, model_device, X, y, names, method, repeats,
-                                                     scoring, use]() mutable {
-        try {
-            // A new thread starts on ArrayFire's default backend, which can differ
-            // from the one holding the weights (as in the export dialog).
+    try {
+        auto input = PrepareData(*active.info);
+        if (input.names.empty() || (method_ != 2 && input.rows.empty())) {
+            run_.Fail(active.model, "No usable rows or features. Check the target and selected columns.");
+            return;
+        }
+        progress_feature_ = 0;
+        total_features_ = static_cast<int>(input.names.size());
+        auto compute = [this, model = active.model, model_device = active.info->model_device,
+                        input = std::move(input), method = method_, repeats = n_repeats_,
+                        scoring = std::string(scoring_method_ == 0 ? "accuracy" : "mse"), use = std::move(use)] {
+            (void)use;  // keep the active model claim through the last forward
+            FeatureImportanceResult result;
             if (model_device) {
                 const auto activation = Device(model_device->type, model_device->device_id).ActivateExact(false);
                 if (!activation.success) {
-                    std::lock_guard<std::mutex> lock(result_mutex_);
-                    result_ = FeatureImportanceResult{};
-                    result_.error_message = "Could not switch to the device that holds the model: " +
-                                            activation.message;
-                    has_result_ = true;
-                    use.reset();
-                    is_computing_ = false;
-                    return;
+                    result.error_message = "Could not switch to the device that holds the model: " + activation.message;
+                    return result;
                 }
             }
-            FeatureImportanceResult result;
-            // Any model's forward pass in evaluation mode (a layer stack or a
-            // graph with branches).
             model->SetTraining(false);
-            const FeatureImportanceAnalyzer::ModelForward forward = [&model](const Tensor& input) {
-                return model->Forward(input);
+            const FeatureImportanceAnalyzer::ModelForward forward = [&model](const Tensor& batch) {
+                return model->Forward(batch);
             };
-
             switch (method) {
                 case 0: {
                     // Permutation importance
@@ -575,7 +502,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                     };
 
                     result = FeatureImportanceAnalyzer::ComputePermutationImportance(
-                        forward, X, y, names, repeats, scoring, callback);
+                        forward, input.rows, input.targets, input.names, repeats, scoring, callback);
                     break;
                 }
 
@@ -583,7 +510,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                     // Drop-column importance
                     spdlog::info("Computing drop-column importance");
                     result = FeatureImportanceAnalyzer::ComputeDropColumnImportance(
-                        forward, X, y, names, scoring);
+                        forward, input.rows, input.targets, input.names, scoring);
                     break;
                 }
 
@@ -591,7 +518,7 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                     // Weight-based importance
                     spdlog::info("Computing weight-based importance");
                     if (SequentialModel* stack = model->AsSequentialModel()) {
-                        result = FeatureImportanceAnalyzer::ComputeWeightImportance(*stack, names);
+                        result = FeatureImportanceAnalyzer::ComputeWeightImportance(*stack, input.names);
                     } else {
                         result.success = false;
                         result.error_message = "Weight-Based reads the first layer; a graph with branches feeds its "
@@ -600,27 +527,16 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                     break;
                 }
             }
-
-            {
-                std::lock_guard<std::mutex> lock(result_mutex_);
-                result_ = std::move(result);
-                has_result_ = result_.success;
-            }
-
-            if (has_result_) {
-                spdlog::info("Feature importance complete. Top feature: {}",
-                            result_.feature_names[result_.ranking[0]]);
-            } else {
-                spdlog::error("Feature importance failed: {}", result_.error_message);
-            }
-
-        } catch (const std::exception& e) {
-            spdlog::error("Feature importance error: {}", e.what());
-        }
-
-        use.reset();
-        is_computing_ = false;
-    });
+            return result;
+        };
+        // Release the model claim and the input rows on completion, even if the panel is hidden.
+        run_.Start(active.model, std::async(std::launch::async, [task = std::move(compute)]() mutable {
+            auto work = std::move(task);
+            return work();
+        }));
+    } catch (const std::exception& e) {
+        run_.Fail(active.model, e.what());
+    }
 }
 
 } // namespace cyxwiz

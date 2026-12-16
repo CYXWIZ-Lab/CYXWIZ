@@ -339,6 +339,15 @@ std::string ScalingFacts(const std::string& statistics) {
     return "one mean and std typed on the node";
 }
 
+std::string NormalizeState(const std::string& statistics, const std::string& node,
+                           const TrainingConfiguration* trained, size_t bins) {
+    if (trained && statistics == "per_bin") {
+        for (auto it = trained->fitted_steps.rbegin(); it != trained->fitted_steps.rend(); ++it)
+            if (it->kind == kAudioBinStatistics && it->node == node) return StatisticsState(statistics, &*it, bins);
+    }
+    return StatisticsState(statistics, nullptr, bins);
+}
+
 std::string StatisticsState(const std::string& statistics, const FittedStep* fitted, size_t bins) {
     if (statistics == "per_bin") {
         const std::string kept = " kept with the model and its checkpoints, so Run Test, a warm start and a resume "

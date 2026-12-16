@@ -1,6 +1,6 @@
 #pragma once
 
-#include <cyxwiz/feature_importance.h>
+#include "feature_importance_run.h"
 #include "../dataset_source.h"
 #include <imgui.h>
 #include <functional>
@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 #include <atomic>
-#include <thread>
-#include <mutex>
 
 namespace cyxwiz {
 
@@ -33,7 +31,7 @@ struct ActiveModelInfo;
 class FeatureImportancePanel {
 public:
     FeatureImportancePanel();
-    ~FeatureImportancePanel();
+    ~FeatureImportancePanel() = default;
 
     void Render();
 
@@ -64,18 +62,23 @@ private:
     void RenderExportOptions();
 
     void RunImportanceAnalysis();
-    void PrepareData();
+    struct Inputs {
+        std::vector<std::vector<double>> rows;
+        std::vector<double> targets;
+        std::vector<std::string> names;
+    };
+    Inputs PrepareData(const ActiveModelInfo& info) const;
 
     bool visible_ = false;
 
     // Model: TrainingManager's active model, read each frame.
     std::function<void()> load_checkpoint_;
-    const IExecutableModel* result_model_ = nullptr;  // the model the current result is for
 
     // Dataset
     ui::DatasetSource source_;  // the picked dataset (Data Input or a node result)
     std::shared_ptr<DataTable> current_table_;
     std::vector<std::string> feature_columns_;
+    std::vector<size_t> numeric_columns_;  // table index for each feature in the picker
     std::vector<int> selected_features_;
     int target_column_ = -1;
     bool target_suggested_ = false;  // the model's label column was offered for this dataset
@@ -85,21 +88,10 @@ private:
     int n_repeats_ = 10;
     int scoring_method_ = 0;  // 0=Accuracy, 1=MSE
 
-    // Prepared data
-    std::vector<std::vector<double>> X_data_;
-    std::vector<double> y_data_;
-    std::vector<std::string> feature_names_;
-
-    // Results
-    FeatureImportanceResult result_;
-    bool has_result_ = false;
-
-    // Async computation
-    std::atomic<bool> is_computing_{false};
     std::atomic<int> progress_feature_{0};
     std::atomic<int> total_features_{0};
-    std::unique_ptr<std::thread> compute_thread_;
-    std::mutex result_mutex_;
+    // Destroy the async job before its progress counters.
+    FeatureImportanceRun run_;
 
     // Export
     char export_path_[256] = "";

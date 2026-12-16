@@ -303,11 +303,16 @@ void TestKeptCheck(const fs::path& root) {
     entry.target_sr = 8000;
     const std::string stopped = ThrownBy([&] { cyxwiz::LoadAudioManifest(entry, [](size_t, size_t) { return false; }); });
     Check(Has(stopped, "stopped") && !entry.manifest, "a load can be stopped (" + stopped + ")");
+    const auto start_cache = cyxwiz::ProjectCacheDir("audio");
+    const auto other = root / "other";
     cyxwiz::LoadAudioManifest(entry, [&](size_t done, size_t total) {
         ++calls;
+        cyxwiz::SetProjectCacheRoot(other);
         return done <= total;
     });
-    const fs::path kept = cyxwiz::ProjectCacheDir("audio") / (entry.manifest->fingerprint + ".cyxaudio");
+    const fs::path kept = start_cache / (entry.manifest->fingerprint + ".cyxaudio");
+    Check(!fs::exists(other / "cache"), "switching projects during a scan leaves the new project untouched");
+    cyxwiz::SetProjectCacheRoot(root / "project");
     Check(calls > 0 && fs::exists(kept) && kept.parent_path() == root / "project" / "cache" / "audio",
           "the first load checks the files and keeps what it found");
     calls = 0;
@@ -316,6 +321,16 @@ void TestKeptCheck(const fs::path& root) {
     Check(calls == 0 && again.num_samples == 40 && again.manifest->rows[7].rms == entry.manifest->rows[7].rms &&
               again.manifest->rows[7].frames == 800,
           "the second decodes none of them");
+    // The first row parses but is wrong. The next row fails mid-read.
+    // No partially restored data may leak into the fallback decode.
+    auto partial = nlohmann::json::parse(std::ifstream(kept));
+    partial["rows"][0][4] = "stale error";
+    partial["rows"][1][0] = "invalid rate";
+    std::ofstream(kept) << partial;
+    cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
+    Check(calls > 0 && again.num_samples == 40 && again.manifest->rows.size() == 40 &&
+              again.manifest->rows[0].Usable(), "partial cached facts are discarded before decoding");
+    calls = 0;
     std::ofstream(kept) << "{ broken";
     cyxwiz::LoadAudioManifest(again, [&](size_t, size_t) { return ++calls > 0; });
     Check(calls > 0 && again.num_samples == 40, "a kept check that cannot be read is made again");

@@ -21,6 +21,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 struct ImVec4;
@@ -45,6 +46,10 @@ namespace gui {
 // Opens `path` with the system handler, or shows it in the file manager when
 // `reveal` is set. Returns false when the launch failed.
 bool OpenPathWithSystem(const std::filesystem::path &path, bool reveal);
+
+// `text` with newlines inserted where the current font would wrap it at
+// `width` pixels (a read-only text field does not wrap by itself).
+std::string WrapForWidth(const std::string &text, float width);
 
 class Console : public scripting::IScriptOutputSink {
   // Lifetime token for background work this console owns (pip commands);
@@ -154,14 +159,18 @@ private:
   void RequestInspectorQuery(bool force = false);
   // Commands output (TOFIX159 B2).
   void AddCommandOutput(const cyxwiz::RuntimeConsoleOutputLine &line);
-  void RenderEventRow(const LogEntry &entry);
+  // A "show logs" result as a table (newest rows; older ones fold) and
+  // one row's message cell (wrap or one line, click for its fields, JSON).
+  void RenderEventTable(uint64_t block, const std::vector<const LogEntry *> &rows,
+                        const std::string &filter);
+  void RenderEventMessageCell(const LogEntry &entry);
+  void PutInPrompt(const std::string &text);
   // Shows the Logs session with `filter` as its structured filter.
   void OpenLogsWithFilter(const std::string &filter);
   bool commands_wrap_ = true;  // Wrap long messages, or one line each.
   // Logs tab (TOFIX159 B3): message line counts per row (width, lines), the
   // columns left out as empty, and the details' Show raw.
-  std::unordered_map<uint64_t, std::pair<float, int>> inspector_row_lines_;
-  std::string inspector_hidden_columns_;
+  bool logs_show_run_columns_ = false;  // Run and Device as columns too (Actions)
   bool inspector_raw_json_ = false;
   std::unordered_map<uint64_t, std::string> block_logs_filters_;  // block -> filter
   std::unordered_map<uint64_t, std::string> open_event_text_;     // row -> its message
@@ -207,11 +216,14 @@ private:
     bool success = true;
     bool cancelled = false;
     uint64_t task_id = 0;  // pip task, for Cancel
+    double seconds = -1.0; // how long it took; negative until it finishes
   };
   std::unordered_map<uint64_t, CommandBlockState> command_blocks_;
   uint64_t next_command_block_ = 0;
   uint64_t current_command_block_ = 0;  // set while a command executes
   uint64_t selected_command_block_ = 0;
+  std::unordered_set<uint64_t> expanded_command_blocks_;  // tables showing every row
+  std::string command_run_pending_;  // a command a link asked to run, next frame
   std::vector<cyxwiz::commands::CommandForm> command_forms_;
   std::vector<std::pair<std::string, std::string>> command_usages_;  // name, usage
   std::vector<size_t> command_matches_;

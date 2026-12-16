@@ -236,8 +236,9 @@ after the feature node and choose its **Statistics**:
 
 After any of them, the frames after a clip's own stay 0. **Per channel** and
 **ImageNet** are for images and are refused here. Properties shows, under the
-choices, whether the per-bin statistics are fitted yet, and **What it does**
-says what the node computes.
+choices, whether the active model has fitted per-bin statistics for this
+node name. Renaming the node or changing the active model refreshes the
+display immediately. **What it does** says what the node computes.
 
 ## Set the feature node
 
@@ -478,6 +479,9 @@ On a GPU the set stays in the device's memory for the run when it fits a
 quarter of it; otherwise, and on the CPU, each batch is read from the file
 (on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
+
+If you switch projects during a recording scan or preparation, the Engine
+saves results and cleans up old files in the project that started the work.
 
 A file in `cache/audio` that is damaged or cut short is not read: the Console
 says why and the set is prepared again. A set not used for 30 days goes, and

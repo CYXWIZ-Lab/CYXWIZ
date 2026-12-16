@@ -117,39 +117,10 @@ void Flow(float width, float right, bool first) {
     ImGui::SameLine();
 }
 
-// Wraps `text` at `width` (current font) so a read-only multiline field shows
-// the whole message without horizontal scrolling.
-// The first two lines of `text` wrapped at `width`; `more` when it goes on.
-struct TwoLines {
-  std::string first, second;
-  bool more = false;
-};
-TwoLines WrapTwoLines(const std::string &text, float width) {
-  TwoLines lines;
-  ImFont *font = ImGui::GetFont();
-  const float scale = ImGui::GetFontSize() / font->FontSize;
-  const char *begin = text.c_str();
-  const char *end = begin + text.size();
-  const auto next_line = [&](const char *&cursor) {
-    const char *newline = static_cast<const char *>(std::memchr(cursor, '\n', static_cast<size_t>(end - cursor)));
-    const char *limit = newline ? newline : end;
-    const char *wrap = font->CalcWordWrapPositionA(scale, cursor, limit, std::max(20.0f, width));
-    if (wrap == cursor) wrap = std::min(limit, cursor + 1);
-    std::string line(cursor, wrap);
-    cursor = wrap;
-    while (cursor < end && (*cursor == ' ' || *cursor == '\n')) {
-      const bool was_newline = *cursor == '\n';
-      ++cursor;
-      if (was_newline) break;
-    }
-    return line;
-  };
-  const char *cursor = begin;
-  lines.first = next_line(cursor);
-  if (cursor < end) lines.second = next_line(cursor);
-  lines.more = cursor < end;
-  return lines;
-}
+
+} // namespace
+
+namespace gui {
 
 std::string WrapForWidth(const std::string &text, float width) {
   if (width <= 0.0f)
@@ -185,9 +156,6 @@ std::string WrapForWidth(const std::string &text, float width) {
   return out;
 }
 
-} // namespace
-
-namespace gui {
 
 bool OpenPathWithSystem(const std::filesystem::path &path, bool reveal) {
   if (path.empty())
@@ -562,6 +530,10 @@ void Console::RenderInspectorFilters(const cyxwiz::RuntimeLogInspectorResult *re
     }
     Tooltip("Reset search, severity, field and structured filters and the selection.");
     ImGui::Separator();
+    ImGui::MenuItem("Show Run and Device columns", nullptr, &logs_show_run_columns_);
+    Tooltip("A run's lines sit under a header with its run, device and start time, and the "
+            "details show them; tick this to see Run and Device as columns as well.");
+    ImGui::Separator();
     const bool log_exists = !log_file_path_.empty() && std::filesystem::exists(log_file_path_);
     if (ImGui::MenuItem("Open log file", nullptr, false, log_exists)) {
       if (!OpenPathWithSystem(log_file_path_, false))
@@ -809,12 +781,14 @@ void Console::RenderLogsStatus(const cyxwiz::RuntimeLogInspectorResult *result) 
     };
     span(std::string(view.live ? ICON_FA_CIRCLE : ICON_FA_PAUSE) + " " + view.state,
          view.live ? kLive : kAmber);
-    span(view.showing, kMuted);
+    span("\xC2\xB7 " + view.sentence, kMuted);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
       ImGui::SetTooltip(
-          "Scanned %zu retained events.\nQuery worker: requested %llu, executed %llu, "
-          "coalesced %llu, stale results discarded %llu. The queue holds at most one "
-          "pending request.",
+          "%s\nOldest retained #%s, newest #%s.\nScanned %zu retained events; query worker: "
+          "requested %llu, executed %llu, coalesced %llu, stale discarded %llu.",
+          view.tooltip.c_str(),
+          cyxwiz::logs::FormatCount(query.store_stats.oldest_sequence).c_str(),
+          cyxwiz::logs::FormatCount(query.store_stats.newest_sequence).c_str(),
           query.scanned_count,
           static_cast<unsigned long long>(
               inspector_query_requests_.load(std::memory_order_relaxed)),
@@ -825,19 +799,11 @@ void Console::RenderLogsStatus(const cyxwiz::RuntimeLogInspectorResult *result) 
           static_cast<unsigned long long>(
               inspector_query_stale_.load(std::memory_order_relaxed)));
     }
-    span(view.retained, kMuted);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("Oldest retained #%s, newest #%s.",
-                        cyxwiz::logs::FormatCount(query.store_stats.oldest_sequence).c_str(),
-                        cyxwiz::logs::FormatCount(query.store_stats.newest_sequence).c_str());
+    if (view.has_losses) {
+      span(view.losses, kAmber);
+      Tooltip("Dropped: lost while the log was busy. Rejected: malformed events. "
+              "Suppressed: repeats collapsed by rate limiting.");
     }
-    span(view.evicted, kMuted);
-    Tooltip("Oldest events removed because the in-memory log holds a fixed number of "
-            "events. The Engine log keeps everything.");
-    span(view.losses, view.has_losses ? kAmber : kMuted);
-    Tooltip("Dropped: lost while the log was busy. Rejected: malformed events. "
-            "Suppressed: repeats collapsed by rate limiting.");
-    span(view.high_water, kMuted);
     if (!view.hidden.empty()) {
       span(view.hidden, kAmber);
       Flow(ui::ButtonWidth("Show retained", ui::ButtonSize::Small), right, false);
@@ -848,10 +814,6 @@ void Console::RenderLogsStatus(const cyxwiz::RuntimeLogInspectorResult *result) 
     }
     if (!view.truncation.empty())
       span(view.truncation, kAmber);
-    if (!inspector_hidden_columns_.empty() && !query.events.empty()) {
-      span(inspector_hidden_columns_ + " hidden: empty in these rows", kFaint);
-      Tooltip("A column shows again as soon as a shown row has a value for it.");
-    }
   } else {
     ImGui::TextColored(kMuted, "Loading runtime events...");
   }
@@ -884,51 +846,47 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
     ImGui::TextColored(kMuted, "%s", empty);
     return;
   }
+  ImFont *mono = cyxwiz::gui::GetCodeFont();
   const float char_w = ImGui::CalcTextSize("0").x;
   const auto &events = result->query.events;
-  // Columns that say nothing in these rows are left out (TOFIX159 B3): a
-  // column whose rows are all empty, or (Source) all the Engine's own logger.
-  bool any_source = false, any_code = false, any_run = false, any_device = false;
+  // Source and Code appear when a shown row has them (Source: a logger other
+  // than the Engine's own). Run and Device are in the run header and the
+  // details; they are columns only on request (Actions).
+  bool any_source = false, any_code = false;
   for (const auto &event : events) {
-    any_source = any_source || (!event.source.empty() && event.source != "cyxwiz");
+    any_source = any_source || !cyxwiz::logs::ShownSource(event).empty();
     any_code = any_code || !event.primary_error_code.empty();
-    any_run = any_run || !event.run_id.empty();
-    any_device = any_device || !cyxwiz::logs::DeviceLabel(event).empty();
   }
-  std::string hidden;
-  for (const auto &[shown, name] : {std::pair{any_source, "Source"}, std::pair{any_code, "Code"},
-                                    std::pair{any_run, "Run"}, std::pair{any_device, "Device"}})
-    if (!shown) hidden += (hidden.empty() ? "" : ", ") + std::string(name);
-  inspector_hidden_columns_ = hidden;
 
   enum Column { kTime, kLevel, kCategory, kSource, kCode, kRun, kDevice, kMessage };
   std::vector<Column> columns = {kTime, kLevel, kCategory};
   if (any_source) columns.push_back(kSource);
   if (any_code) columns.push_back(kCode);
-  if (any_run) columns.push_back(kRun);
-  if (any_device) columns.push_back(kDevice);
+  if (logs_show_run_columns_) {
+    columns.push_back(kRun);
+    columns.push_back(kDevice);
+  }
   columns.push_back(kMessage);
+  ImGui::PushFont(mono);
+  const float time_w = ImGui::CalcTextSize("00:00:00.000").x + 6.0f;
+  ImGui::PopFont();
   const auto column_width = [&](Column column) {
     switch (column) {
-    case kTime: return ImGui::CalcTextSize("00:00:00.000").x + 6.0f;
-    case kLevel: return char_w * 11.0f;
-    case kCategory: return char_w * 10.0f;
-    case kSource: return char_w * 10.0f;
+    case kTime: return time_w;
+    case kLevel: return char_w * 9.0f;
+    case kCategory: return char_w * 12.0f;
+    case kSource: return char_w * 12.0f;
     case kCode: return char_w * 11.0f;
-    case kRun: return char_w * 17.0f;
-    case kDevice: return char_w * 11.0f;
+    case kRun: return char_w * 20.0f;
+    case kDevice: return char_w * 14.0f;
     default: return 0.0f;
     }
   };
   const ImGuiStyle &style = ImGui::GetStyle();
-  float fixed = 0.0f;
-  for (Column column : columns) fixed += column_width(column) + style.CellPadding.x * 2.0f + 1.0f;
-  const float message_w =
-      std::max(80.0f, ImGui::GetContentRegionAvail().x - fixed - style.ScrollbarSize - style.CellPadding.x * 2.0f);
 
   // One table ID per column set: ImGui keeps column widths by index, so when
-  // Source / Run / Device appear (a training run starts) the old stretched
-  // Message width would land on Source and push Message off the right edge.
+  // Source or Code appear the old stretched Message width would land on the
+  // new column and push Message off the right edge.
   std::string table_id = "RuntimeLogTable";
   for (Column column : columns) table_id += static_cast<char>('a' + column);
   if (!ImGui::BeginTable(table_id.c_str(), static_cast<int>(columns.size()), flags))
@@ -943,58 +901,141 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
   }
   ImGui::TableHeadersRow();
 
-  // A message wraps to at most two lines, so rows have their own heights; the
-  // rows outside the view are one spacer row above and one below.
+  // One line per row: an event, a folded run of identical events, or a run
+  // header. Rows outside the view are one spacer row above and one below.
+  const auto rows = cyxwiz::logs::BuildDisplayRows(events);
   const float line_h = ImGui::GetTextLineHeight();
   const float row_pad = style.CellPadding.y * 2.0f;
-  std::vector<float> tops(events.size() + 1, 0.0f);
-  for (size_t i = 0; i < events.size(); ++i) {
-    auto &cached = inspector_row_lines_[events[i].sequence];
-    if (cached.first != message_w) {
-      const auto lines = WrapTwoLines(events[i].message, message_w);
-      cached = {message_w, lines.second.empty() ? 1 : 2};
-    }
-    tops[i + 1] = tops[i] + line_h * static_cast<float>(cached.second) + row_pad;
-  }
-  if (inspector_row_lines_.size() > events.size() * 2 + 512) inspector_row_lines_.clear();
-
-  const auto dash = [] { ImGui::TextColored(kFaint, "-"); };
+  const float row_h = line_h + row_pad;
+  const auto row_of_sequence = [&](uint64_t sequence) -> size_t {
+    for (size_t i = 0; i < rows.size(); ++i)
+      if (rows[i].kind == cyxwiz::logs::DisplayRow::Kind::Event)
+        for (size_t e = rows[i].first; e <= rows[i].last; ++e)
+          if (events[e].sequence == sequence) return i;
+    return rows.size();
+  };
   if (inspector_scroll_to_selected_ != 0) {
-    for (size_t i = 0; i < events.size(); ++i)
-      if (events[i].sequence == inspector_scroll_to_selected_)
-        ImGui::SetScrollY(std::max(0.0f, tops[i] - ImGui::GetWindowHeight() * 0.4f));
+    const size_t at = row_of_sequence(inspector_scroll_to_selected_);
+    if (at < rows.size())
+      ImGui::SetScrollY(std::max(0.0f, static_cast<float>(at) * row_h - ImGui::GetWindowHeight() * 0.4f));
     inspector_scroll_to_selected_ = 0;
   }
   const float view_top = ImGui::GetScrollY() - line_h * 2.0f;
   const float view_bottom = ImGui::GetScrollY() + ImGui::GetWindowHeight() + line_h * 2.0f;
-  const size_t first = static_cast<size_t>(
-      std::upper_bound(tops.begin(), tops.end(), std::max(0.0f, view_top)) - tops.begin()) - 1;
-  size_t last = first;
-  while (last < events.size() && tops[last] < view_bottom) ++last;
+  const size_t first = static_cast<size_t>(std::max(0.0f, view_top) / row_h);
+  size_t last = std::min(rows.size(), static_cast<size_t>(std::max(0.0f, view_bottom) / row_h) + 1);
   if (first > 0)
-    ImGui::TableNextRow(ImGuiTableRowFlags_None, tops[first]);
+    ImGui::TableNextRow(ImGuiTableRowFlags_None, static_cast<float>(first) * row_h);
+
+  const ImU32 header_bg = ImGui::GetColorU32(ImVec4(kPrompt.x, kPrompt.y, kPrompt.z, 0.16f));
+  const ImU32 chip_bg = ImGui::GetColorU32(ImVec4(kBorder.x, kBorder.y, kBorder.z, 0.55f));
+  const auto level_dot = [&](const ImVec4 &colour) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float r = 3.5f;
+    ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + r + 1.0f, at.y + line_h * 0.5f), r,
+                                                ImGui::GetColorU32(colour));
+    ImGui::Dummy(ImVec2(r * 2.0f + 6.0f, line_h));
+    ImGui::SameLine(0.0f, 0.0f);
+  };
+  const auto chip = [&](const std::string &text) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str());
+    const float pad = 5.0f;
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(at.x, at.y + 1.0f),
+                                              ImVec2(at.x + size.x + pad * 2.0f, at.y + line_h - 1.0f),
+                                              chip_bg, 4.0f);
+    ImGui::SetCursorScreenPos(ImVec2(at.x + pad, at.y));
+    ImGui::TextColored(kMuted, "%s", text.c_str());
+  };
+  // Key=value pairs in a message: muted key, monospace value, the rest as text.
+  const auto message_line = [&](const std::string &line, const ImVec4 &colour, float width) {
+    const ImVec2 start = ImGui::GetCursorScreenPos();
+    const float right_edge = start.x + width;
+    ImGui::PushClipRect(start, ImVec2(right_edge, start.y + line_h), true);
+    bool first_part = true;
+    for (const auto &part : cyxwiz::logs::SplitMessageValues(line)) {
+      if (!first_part) ImGui::SameLine(0.0f, 0.0f);
+      first_part = false;
+      switch (part.kind) {
+      case cyxwiz::logs::MessageSegment::Kind::Key:
+        ImGui::TextColored(kMuted, "%s=", part.text.c_str());
+        break;
+      case cyxwiz::logs::MessageSegment::Kind::Value:
+        ImGui::PushFont(mono);
+        ImGui::TextColored(kBright, "%s", part.text.c_str());
+        ImGui::PopFont();
+        break;
+      default:
+        ImGui::TextColored(colour, "%s", part.text.c_str());
+        break;
+      }
+    }
+    const bool overflow = ImGui::GetItemRectMax().x > right_edge;
+    ImGui::PopClipRect();
+    if (overflow)
+      ImGui::GetWindowDrawList()->AddText(ImVec2(right_edge - char_w * 2.0f, start.y),
+                                          ImGui::GetColorU32(kMuted), "\xE2\x80\xA6");
+    return overflow;
+  };
 
   for (size_t row = first; row < last; ++row) {
-    const auto &event = events[row];
-    const size_t level = cyxwiz::logs::LevelIndex(event.level);
-    const bool problem = cyxwiz::logs::IsProblemLevel(event.level);
-    const bool selected = inspector_selected_sequence_ == event.sequence;
-    const float height = tops[row + 1] - tops[row];
-    ImGui::TableNextRow(ImGuiTableRowFlags_None, height);
+    const auto &display = rows[row];
+    const auto &event = events[display.first];
+    const auto &last_event = events[display.last];
+    ImGui::TableNextRow(ImGuiTableRowFlags_None, row_h);
     ImGui::TableSetColumnIndex(0);
     ImGui::PushID(static_cast<int>(event.sequence));
+
+    if (display.kind == cyxwiz::logs::DisplayRow::Kind::RunHeader) {
+      ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, header_bg);
+      ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, header_bg);
+      const bool selected = inspector_selected_sequence_ == event.sequence;
+      if (ImGui::Selectable("##run", selected, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap,
+                            ImVec2(0.0f, line_h))) {
+        inspector_selected_sequence_ = selected ? 0 : event.sequence;
+        if (!selected) pending_scroll_selection_ = event.sequence;
+      }
+      Tooltip("The lines this run logged follow. Select the header for the run's device record.");
+      // The text runs across every column: drawn over the row rectangle
+      // (the selectable spans all columns), outside the first cell's clip.
+      const ImVec2 row_min = ImGui::GetItemRectMin();
+      const ImVec2 row_max = ImGui::GetItemRectMax();
+      const std::string header = cyxwiz::logs::RunHeaderText(event);
+      const size_t id_end = header.find(" \xC2\xB7 ");
+      const std::string id_part = header.substr(0, id_end);
+      const std::string rest = id_end == std::string::npos ? std::string() : header.substr(id_end);
+      ImDrawList *draw = ImGui::GetWindowDrawList();
+      draw->PushClipRect(row_min, ImVec2(row_max.x, row_max.y + 1.0f), false);
+      float x = row_min.x + style.CellPadding.x;
+      const float y = row_min.y + (row_max.y - row_min.y - line_h) * 0.5f;
+      draw->AddText(ImVec2(x, y), ImGui::GetColorU32(kPrompt), ICON_FA_CARET_DOWN);
+      x += ImGui::CalcTextSize(ICON_FA_CARET_DOWN).x + style.ItemSpacing.x;
+      draw->AddText(ImVec2(x, y), ImGui::GetColorU32(kBright), id_part.c_str());
+      x += ImGui::CalcTextSize(id_part.c_str()).x;
+      if (!rest.empty()) draw->AddText(ImVec2(x, y), ImGui::GetColorU32(kMuted), rest.c_str());
+      draw->PopClipRect();
+      ImGui::PopID();
+      continue;
+    }
+
+    const size_t level = cyxwiz::logs::LevelIndex(event.level);
+    const bool problem = cyxwiz::logs::IsProblemLevel(event.level);
+    const bool selected =
+        std::any_of(events.begin() + static_cast<std::ptrdiff_t>(display.first),
+                    events.begin() + static_cast<std::ptrdiff_t>(display.last) + 1,
+                    [this](const auto &e) { return e.sequence == inspector_selected_sequence_; });
     if (ImGui::Selectable("##row", selected,
                           ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowDoubleClick |
                               ImGuiSelectableFlags_AllowOverlap,
-                          ImVec2(0.0f, height - row_pad))) {
+                          ImVec2(0.0f, line_h))) {
       if (ImGui::IsMouseDoubleClicked(0)) {
-        inspector_selected_sequence_ = event.sequence;
-        ImGui::SetClipboardText(cyxwiz::logs::FormatRow(event).c_str());
-        SetLogsNotice("Copied row #" + cyxwiz::logs::FormatCount(event.sequence));
+        inspector_selected_sequence_ = last_event.sequence;
+        ImGui::SetClipboardText(cyxwiz::logs::FormatRow(last_event).c_str());
+        SetLogsNotice("Copied row #" + cyxwiz::logs::FormatCount(last_event.sequence));
       } else {
-        inspector_selected_sequence_ = selected ? 0 : event.sequence;
+        inspector_selected_sequence_ = selected ? 0 : last_event.sequence;
         if (!selected)
-          pending_scroll_selection_ = event.sequence;
+          pending_scroll_selection_ = last_event.sequence;
       }
     }
     if (selected) {
@@ -1004,24 +1045,26 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
                                                 ImGui::GetColorU32(kPrompt));
     }
     if (ImGui::BeginPopupContextItem("RuntimeLogContext")) {
-      inspector_selected_sequence_ = event.sequence;
+      inspector_selected_sequence_ = last_event.sequence;
       if (ImGui::MenuItem("Copy message")) {
-        ImGui::SetClipboardText(event.message.c_str());
+        ImGui::SetClipboardText(last_event.message.c_str());
         SetLogsNotice("Copied message");
       }
       if (ImGui::MenuItem("Copy row")) {
-        ImGui::SetClipboardText(cyxwiz::logs::FormatRow(event).c_str());
-        SetLogsNotice("Copied row #" + cyxwiz::logs::FormatCount(event.sequence));
+        ImGui::SetClipboardText(cyxwiz::logs::FormatRow(last_event).c_str());
+        SetLogsNotice("Copied row #" + cyxwiz::logs::FormatCount(last_event.sequence));
       }
       ImGui::EndPopup();
     }
     ImGui::SameLine(0.0f, 0.0f);
+    ImGui::PushFont(mono);
     const auto time = cyxwiz::logs::FormatLocalTime(event.timestamp_utc);
     ImGui::TextColored(selected ? kText : kMuted, "%s", time.c_str());
+    ImGui::PopFont();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-      ImGui::SetTooltip("%s UTC\n%s local",
-                        cyxwiz::logs::FormatUtcTimestamp(event.timestamp_utc).c_str(),
-                        cyxwiz::logs::FormatLocalTimestamp(event.timestamp_utc).c_str());
+      ImGui::SetTooltip("%s local\n%s UTC",
+                        cyxwiz::logs::FormatLocalTimestamp(event.timestamp_utc).c_str(),
+                        cyxwiz::logs::FormatUtcTimestamp(event.timestamp_utc).c_str());
     }
     ImGui::PopID();
 
@@ -1029,43 +1072,57 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
       ImGui::TableSetColumnIndex(static_cast<int>(c));
       switch (columns[c]) {
       case kLevel:
-        ImGui::TextColored(kLevelColors[level], "%s %s", kLevelIcons[level], cyxwiz::logs::kLevelLabels[level]);
+        level_dot(kLevelColors[level]);
+        ImGui::TextColored(problem ? kLevelColors[level] : kText, "%s", cyxwiz::logs::kLevelLabels[level]);
+        Tooltip(kLevelHelp[level]);
         break;
       case kCategory:
-        ImGui::TextUnformatted(event.category.c_str());
+        chip(event.category);
         break;
       case kSource:
-        if (event.source.empty()) dash();
-        else ImGui::TextUnformatted(event.source.c_str());
+        // The Engine's own logger says nothing; a plugin's or an executor's name does.
+        if (const std::string source = cyxwiz::logs::ShownSource(event); !source.empty())
+          ImGui::TextColored(kMuted, "%s", source.c_str());
         break;
       case kCode:
-        if (event.primary_error_code.empty()) dash();
-        else ImGui::TextColored(problem ? kRed : kText, "%s", event.primary_error_code.c_str());
+        if (!event.primary_error_code.empty())
+          ImGui::TextColored(problem ? kRed : kText, "%s", event.primary_error_code.c_str());
         break;
       case kRun:
-        if (event.run_id.empty()) dash();
-        else {
-          ImGui::TextUnformatted(event.run_id.c_str());
+        if (!event.run_id.empty()) {
+          ImGui::TextColored(kMuted, "%s", event.run_id.c_str());
           Tooltip(event.run_id.c_str());
         }
         break;
       case kDevice: {
         const auto device = cyxwiz::logs::DeviceLabel(event);
-        if (device.empty()) dash();
-        else {
-          ImGui::TextUnformatted(device.c_str());
+        if (!device.empty()) {
+          ImGui::TextColored(kMuted, "%s", device.c_str());
           if (!event.device_name.empty()) Tooltip(event.device_name.c_str());
         }
         break;
       }
       case kMessage: {
-        const auto lines = WrapTwoLines(cyxwiz::gui::DrawableText(ImGui::GetFont(), event.message), message_w);
-        const ImVec4 colour = problem || selected ? kBright : kText;
-        ImGui::TextColored(colour, "%s", lines.first.c_str());
-        if (!lines.second.empty())
-          ImGui::TextColored(colour, "%s%s", lines.second.c_str(), lines.more ? " ..." : "");
-        if (lines.more)
+        const auto line = cyxwiz::logs::FirstLine(cyxwiz::gui::DrawableText(ImGui::GetFont(), event.message));
+        const ImVec4 colour = problem ? kLevelColors[level] : (selected ? kBright : kText);
+        float count_w = 0.0f;
+        std::string count;
+        if (display.count > 1) {
+          count = cyxwiz::logs::FormatCount(display.count) + " \xC3\x97";
+          count_w = ImGui::CalcTextSize(count.c_str()).x + 14.0f;
+        }
+        const float cell_w = ImGui::GetContentRegionAvail().x;
+        const float text_w = std::max(40.0f, cell_w - count_w);
+        const ImVec2 cell_start = ImGui::GetCursorScreenPos();
+        const bool overflow = message_line(line.text, colour, text_w);
+        if (overflow || line.more_lines)
           Tooltip("The message goes on. Select the row to read all of it.");
+        if (display.count > 1) {
+          ImGui::SameLine(0.0f, 0.0f);
+          ImGui::SetCursorScreenPos(ImVec2(cell_start.x + cell_w - count_w + 4.0f, cell_start.y));
+          chip(count);
+          Tooltip(cyxwiz::logs::RepeatText(display.count, event.timestamp_utc, last_event.timestamp_utc).c_str());
+        }
         break;
       }
       default:
@@ -1073,11 +1130,11 @@ void Console::RenderInspectorTable(const cyxwiz::RuntimeLogInspectorResult *resu
       }
     }
   }
-  if (last < events.size())
-    ImGui::TableNextRow(ImGuiTableRowFlags_None, tops[events.size()] - tops[last]);
+  if (last < rows.size())
+    ImGui::TableNextRow(ImGuiTableRowFlags_None, static_cast<float>(rows.size() - last) * row_h);
   if (logs_auto_scroll_ && !inspector_paused_ &&
       inspector_last_rendered_high_water_ != result->query.high_water_sequence) {
-    ImGui::SetScrollY(ImGui::GetScrollMaxY() + tops[events.size()]);
+    ImGui::SetScrollY(ImGui::GetScrollMaxY() + static_cast<float>(rows.size()) * row_h);
   }
   inspector_last_rendered_high_water_ = result->query.high_water_sequence;
   ImGui::EndTable();
@@ -1172,35 +1229,44 @@ void Console::RenderInspectorDetails(const cyxwiz::RuntimeLogInspectorResult *re
     }
   }
 
-  // Fields, two pairs per line; click a value to copy it.
-  const auto fields = cyxwiz::logs::DetailFields(event);
-  if (ImGui::BeginTable("RuntimeLogFields", 4, ImGuiTableFlags_SizingStretchProp)) {
-    const float key_w = ImGui::CalcTextSize("Issue codes__").x;
-    ImGui::TableSetupColumn("k1", ImGuiTableColumnFlags_WidthFixed, key_w);
-    ImGui::TableSetupColumn("v1", ImGuiTableColumnFlags_WidthStretch);
-    ImGui::TableSetupColumn("k2", ImGuiTableColumnFlags_WidthFixed, key_w);
-    ImGui::TableSetupColumn("v2", ImGuiTableColumnFlags_WidthStretch);
-    for (size_t i = 0; i < fields.size(); ++i) {
-      if (i % 2 == 0)
-        ImGui::TableNextRow();
-      ImGui::TableNextColumn();
-      ImGui::TextColored(kMuted, "%s", fields[i].first.c_str());
-      ImGui::TableNextColumn();
-      ImGui::PushID(static_cast<int>(i));
-      ImGui::PushTextWrapPos(0.0f);
-      ImGui::TextUnformatted(fields[i].second.c_str());
-      ImGui::PopTextWrapPos();
-      if (ImGui::IsItemHovered()) {
-        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        ImGui::SetTooltip("Click to copy");
+  // Fields in groups (When, Where, What, Source), two pairs per line; click
+  // a value to copy it.
+  const auto groups = cyxwiz::logs::DetailGroups(event);
+  const float key_w = ImGui::CalcTextSize("Issue codes__").x;
+  int group_index = 0;
+  for (const auto &group : groups) {
+    ImGui::Spacing();
+    ImGui::TextColored(kFaint, "%s", group.title.c_str());
+    ImGui::PushID(group_index++);
+    if (ImGui::BeginTable("RuntimeLogFields", 4, ImGuiTableFlags_SizingStretchProp)) {
+      ImGui::TableSetupColumn("k1", ImGuiTableColumnFlags_WidthFixed, key_w);
+      ImGui::TableSetupColumn("v1", ImGuiTableColumnFlags_WidthStretch);
+      ImGui::TableSetupColumn("k2", ImGuiTableColumnFlags_WidthFixed, key_w);
+      ImGui::TableSetupColumn("v2", ImGuiTableColumnFlags_WidthStretch);
+      const auto &fields = group.fields;
+      for (size_t i = 0; i < fields.size(); ++i) {
+        if (i % 2 == 0)
+          ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextColored(kMuted, "%s", fields[i].first.c_str());
+        ImGui::TableNextColumn();
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(fields[i].second.c_str());
+        ImGui::PopTextWrapPos();
+        if (ImGui::IsItemHovered()) {
+          ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+          ImGui::SetTooltip("Click to copy");
+        }
+        if (ImGui::IsItemClicked()) {
+          ImGui::SetClipboardText(fields[i].second.c_str());
+          SetLogsNotice("Copied " + fields[i].first);
+        }
+        ImGui::PopID();
       }
-      if (ImGui::IsItemClicked()) {
-        ImGui::SetClipboardText(fields[i].second.c_str());
-        SetLogsNotice("Copied " + fields[i].first);
-      }
-      ImGui::PopID();
+      ImGui::EndTable();
     }
-    ImGui::EndTable();
+    ImGui::PopID();
   }
   ImGui::EndChild();
   ImGui::PopStyleColor(2);

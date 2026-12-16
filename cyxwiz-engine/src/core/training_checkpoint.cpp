@@ -1478,14 +1478,20 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
     }
     const auto view = OpenCheckpoint(folder, error);
     if (!view) return std::nullopt;
-    error = CheckpointAudioRefusal(view->Preparation().audio, run);
+    return view->WarmStart(model, expected_tokenizer_sha256, run, error);
+}
+
+std::optional<CheckpointMetadata> CheckpointView::WarmStart(IExecutableModel& model,
+                                                            const std::string& expected_tokenizer_sha256,
+                                                            const TrainingConfiguration& run, std::string& error) const {
+    error = CheckpointAudioRefusal(Preparation().audio, run);
     if (!error.empty()) return std::nullopt;
     if (!expected_tokenizer_sha256.empty()) {
         // Before the model is touched: a tokenizer mismatch leaves it as it is.
-        std::string recorded = view->Record().tokenizer_sha256;
-        std::string origin = view->Summary().format == 1 ? "metadata.json" : "the checkpoint's tokenizer";
-        if (recorded.empty() && view->Summary().format == 1) {
-            recorded = TokenizerFromRunPreviews(folder, error);
+        std::string recorded = Record().tokenizer_sha256;
+        std::string origin = Summary().format == 1 ? "metadata.json" : "the checkpoint's tokenizer";
+        if (recorded.empty() && Summary().format == 1) {
+            recorded = TokenizerFromRunPreviews(Path(), error);
             if (!error.empty()) return std::nullopt;
             origin = "the run's generation previews";
         }
@@ -1501,8 +1507,8 @@ std::optional<CheckpointMetadata> LoadWarmStartCheckpoint(const fs::path& checkp
         }
     }
     // The weights alone: the optimizer, schedule and data order start fresh.
-    if (!view->LoadModel(model, error)) return std::nullopt;
-    return view->Record();
+    if (!LoadModel(model, error)) return std::nullopt;
+    return Record();
 }
 
 void PruneRunCheckpoints(const fs::path& run_folder, int keep_resume) {

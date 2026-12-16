@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/training/checkpoints-and-early-stopping.md
   - ../user-guide/training/start-from-pretrained-weights.md
@@ -63,6 +63,11 @@ includes it, and is rebuilt as that graph, with the same outputs. Opening a pack
 graph onto the canvas, not its weights: train the graph, or load one of its
 checkpoints for testing. How to export and open a package is in
 [Exporting a model](../user-guide/deployment/export-a-model.md).
+
+For an older package folder without a graph, the model importer can rebuild
+a Dense stack with ReLU between layers. It pairs each weight and bias by
+layer number, including when two layers have the same shape. Keep the
+graph in a new package so the importer can rebuild the original model.
 
 The optimizer's state is not saved in a package. A package holds up to
 2 GB of content in up to 100,000 files; larger models do not fit.

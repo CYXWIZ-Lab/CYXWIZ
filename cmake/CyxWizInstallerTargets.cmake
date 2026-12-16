@@ -254,6 +254,7 @@ if(CYXWIZ_BUILD_TESTS)
     add_executable(test_console_commands_presentation
         "${_cyxwiz_installer_engine_dir}/tests/test_console_commands_presentation.cpp"
         "${_cyxwiz_installer_engine_dir}/src/core/console_commands_presentation.cpp"
+        "${_cyxwiz_installer_engine_dir}/src/core/runtime_log_presentation.cpp"
     )
     target_include_directories(test_console_commands_presentation PRIVATE
         "${_cyxwiz_installer_engine_dir}/src"
