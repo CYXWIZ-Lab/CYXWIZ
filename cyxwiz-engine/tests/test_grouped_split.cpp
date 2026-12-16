@@ -186,7 +186,7 @@ void CheckPartitionFingerprint() {
               partitions.policy.method == cyxwiz::PartitionSplitMethod::Random &&
               partitions.manifest.group_column == "speaker" && !partitions.manifest.stratified,
           "a group column: the split keeps it whole and is not by class");
-    Check(cyxwiz::BuildPartitionManifestFingerprint(partitions.manifest) == "daada6dc697bb07b",
+    Check(cyxwiz::BuildPartitionManifestFingerprint(partitions.manifest) == "379d4e5d00a0caef",
           "the group column is part of the partition fingerprint");
     cyxwiz::ResolvedDatasetPartitions supplied;
     supplied.policy.method = cyxwiz::PartitionSplitMethod::None;

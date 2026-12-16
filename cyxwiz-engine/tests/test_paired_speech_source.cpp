@@ -218,8 +218,10 @@ void TestRows(const fs::path& root) {
           "a reason without a line (the decoder's) is the audio's");
 
     // The cells are in the fingerprint: another text is a change, named.
+    // (Both rows of the file that is listed twice: with one edited they differ
+    // and the set is refused.)
     auto edited = lines;
-    edited[1] = "wavs/a.wav,\"Hello, there\",anna";
+    edited[1] = edited[9] = "wavs/a.wav,\"Hello, there\",anna";
     WriteBytes(csv, "\xEF\xBB\xBF" + Lines(edited, "\r\n"));
     Check(cyxwiz::AudioManifestChange(entry) == "'wavs/a.wav' has another text",
           "a transcript edited since Apply: " + cyxwiz::AudioManifestChange(entry));
