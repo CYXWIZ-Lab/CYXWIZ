@@ -1334,7 +1334,7 @@ void CheckMaskedTarget() {
     options.timestamp = false;
     options.output_activation_left_out_node_id = -1;
     options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
-    options.padded_target = "durations";
+    options.padded_targets = {"durations"};
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     Check(Contains(code, "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n") &&
               Contains(code, "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n") &&
@@ -1372,10 +1372,11 @@ void CheckMaskedTarget() {
     config.loss_type = T::HuberLoss;
     cyxwiz::CodeExportOptions from_run;
     cyxwiz::AddSequenceLengthsToExport(config, from_run);
-    Check(from_run.padded_target == "durations", "a run's padded target into Huber Loss is named for the export");
+    Check(from_run.padded_targets == std::vector<std::string>{"durations"},
+          "a run's padded target into Huber Loss is named for the export");
     config.loss_type = T::CrossEntropyLoss;
     cyxwiz::AddSequenceLengthsToExport(config, from_run);
-    Check(from_run.padded_target.empty(), "a loss that reads every position names no padded target");
+    Check(from_run.padded_targets.empty(), "a loss that reads every position names no padded target");
 }
 
 // A feature node the model does not read (TOFIX251 251.14): linked from the
@@ -1388,12 +1389,92 @@ void CheckUnreadFeatureNode() {
         options.timestamp = false;
         options.output_activation_left_out_node_id = -1;
         options.named_inputs = {{"text", g.PinId(g.loader, "text", false), 0, {}}};
-        options.padded_target = "durations";
+        options.padded_targets = {"durations"};
         return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options).code;
     };
     const std::string with = code_of(cyxwiz::test::paired_graph::DurationsGraph({{T::MelSpectrogram, "Mel"}}));
     const std::string without = code_of(cyxwiz::test::paired_graph::DurationsGraph({}));
     Check(!with.empty() && with == without, "an unread Mel leaves the PyTorch export as it is without it");
+}
+
+// A graph with several losses (TOFIX251 251.15, design section 19): PyTorch
+// writes a criterion per loss named after its target, a forward that returns
+// each loss's prediction in the losses' order (node id order, whatever the
+// node list's), and the loss as the sum of each loss times its weight, the
+// weights written as they are. A padded target keeps its masked_loss.
+void CheckSeveralLosses() {
+    using T = gui::NodeType;
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss);
+    g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    g.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
+    int adam = -1;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) adam = node.id;
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Duration head", {{"units", "1"}});
+    const int pool = g.Add(T::GlobalAvgPool, "Text pool");
+    const int scores = g.Add(T::Dense, "Speaker scores", {{"units", "3"}});
+    const int speaker_loss = g.Add(T::CrossEntropyLoss, "Speaker loss", {{cyxwiz::kLossWeightParameter, "2"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    g.Link(embedding, pool);
+    g.Link(pool, scores);
+    g.Link(scores, speaker_loss, 0, 0);
+    g.Field("speaker", speaker_loss, 1);
+    g.Link(speaker_loss, adam);
+    const auto export_of = [](const paired::Graph& graph, cyxwiz::CodeFramework framework) {
+        cyxwiz::CodeExportOptions options;
+        options.timestamp = false;
+        options.output_activation_left_out_node_id = -1;
+        options.named_inputs = {{"text", graph.PinId(graph.loader, "text", false), 0, {}}};
+        options.padded_targets = {"durations"};
+        return cyxwiz::ExportGraphCode(graph.nodes, graph.links, framework, options).code;
+    };
+    const std::string code = export_of(g, cyxwiz::CodeFramework::PyTorch);
+    Check(Contains(code, "    criterion_durations = nn.MSELoss(reduction='none')\n") &&
+              Contains(code, "    criterion_speaker = nn.CrossEntropyLoss(reduction='mean', ignore_index=-100, "
+                             "label_smoothing=0.0)\n") &&
+              !Contains(code, "    criterion = "),
+          "several losses: a criterion per loss, named after its target");
+    Check(Contains(code, "        return v" + std::to_string(head) + ", x  # one prediction per loss, in the losses' "
+                         "order\n"),
+          "several losses: the forward returns each loss's prediction, the durations' first");
+    Check(Contains(code, "    #     for batch_idx, (text, durations, durations_lengths, speaker) in "
+                         "enumerate(train_loader):\n") &&
+              Contains(code, "    #         durations_pred, speaker_pred = model(text)\n") &&
+              Contains(code, "    #         durations = torch.log1p(durations.float())  # Targets: log(1 + target)\n"),
+          "several losses: the loop unpacks each target once, a padded one with its lengths, and names each "
+          "prediction after its target");
+    Check(Contains(code, "    #         loss = 0.1 * masked_loss(criterion_durations, durations_pred, durations, "
+                         "durations_lengths, 'mean') + 2 * criterion_speaker(speaker_pred, speaker)\n"),
+          "several losses: the loss is each loss times its weight, summed");
+    paired::Graph reordered = g;
+    std::reverse(reordered.nodes.begin(), reordered.nodes.end());
+    Check(Contains(export_of(reordered, cyxwiz::CodeFramework::PyTorch),
+                   "    #         durations_pred, speaker_pred = model(text)\n"),
+          "several losses: in node id order, whatever the node list's order");
+    // One loss of the same graph: the export as before, one criterion.
+    paired::Graph one = g;
+    one.nodes.erase(std::remove_if(one.nodes.begin(), one.nodes.end(),
+                                   [&](const gui::MLNode& n) { return n.id == speaker_loss || n.id == scores ||
+                                                                      n.id == pool; }),
+                    one.nodes.end());
+    one.links.erase(std::remove_if(one.links.begin(), one.links.end(),
+                                   [&](const gui::NodeLink& l) {
+                                       for (const int id : {speaker_loss, scores, pool})
+                                           if (l.from_node == id || l.to_node == id) return true;
+                                       return false;
+                                   }),
+                    one.links.end());
+    const std::string single = export_of(one, cyxwiz::CodeFramework::PyTorch);
+    Check(Contains(single, "    criterion = nn.MSELoss(reduction='none')\n") &&
+              Contains(single, "    #         loss = masked_loss(criterion, output, durations, durations_lengths, "
+                               "'mean')\n") &&
+              Contains(single, "        return x\n") && !Contains(single, "_pred"),
+          "one loss: one criterion and one prediction, as before");
 }
 
 }  // namespace
@@ -1419,6 +1500,7 @@ int main() {
         CheckNamedInputsFromRun();
         CheckMaskedTarget();
     CheckUnreadFeatureNode();
+        CheckSeveralLosses();
     } catch (const std::exception& e) {
         std::cout << "  FAIL exception: " << e.what() << "\n";
         ++g_failures;

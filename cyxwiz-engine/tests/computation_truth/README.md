@@ -129,7 +129,7 @@ writes), so the export is tested too:
   rows (RMSprop, momentum, clipping) and a bidirectional LSTM classifier on
   token ids after an embedding (Adam, clipping; torch gets the ids as integers). Image rows are height, width, channel for
   the Engine; the generator gives torch the same rows channels first.
-- `speech_named_inputs`, a model on a paired speech Data Input's named pins
+- `speech_named_inputs`, a model on a paired speech Data Loader's named pins
   with a padded target: text -> Embedding -> Transformer Encoder (its pad
   keys hidden), the speaker's Embedding added to every token (Unsqueeze), a
   per-token head, MSE on the durations with Targets log(1 + target), the mean
@@ -143,6 +143,18 @@ writes), so the export is tested too:
   checks that first step (the output, the loss and every gradient, before
   clipping and the optimizer) within 1e-5, then the five steps as above. The
   running loss weighs each batch by its real tokens on both sides.
+- `speech_two_heads`, two losses on one encoder (TOFIX251 251.15): text ->
+  Embedding -> Transformer Encoder, a per-token head with MSE on the
+  durations (Targets log(1 + target), the mean over each row's real tokens,
+  weight 0.1), and the mean over each row's real tokens -> Dense 3 with Cross
+  Entropy on the speaker (weight 1). Its export's forward returns both
+  predictions and its loop sums each loss times its weight. The generator
+  holds the export against a model of torch's own modules (both outputs,
+  every gradient and the weighted loss, 1e-5) and records the first step;
+  the test checks the Engine's first step (both outputs, each loss and every
+  gradient after the weighted backward) within 1e-5, then the five steps.
+  The running loss is each loss's mean over the epoch so far (over its own
+  real elements) times its weight, summed, on both sides.
 
 After changing a zoo model or the export:
 

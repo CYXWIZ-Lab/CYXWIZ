@@ -117,9 +117,17 @@ optimizer's **Loss** input, which takes any number of links.
   extension loss beside another loss, a metric-learning loss beside another,
   token tagging and language models, two losses on one prediction, and two
   losses that read the labels in different ways.
-- Local Debug, Smoke Run, Explain and the code export run one loss: they
-  refuse a graph with several and name its losses. It trains and tests in
-  training and **Run Test**.
+- The PyTorch code export writes every loss: a criterion for each, named
+  after its target (`criterion_durations`, `criterion_speaker`; `head1`,
+  `head2` ... when the losses share the labels), a `forward` that returns
+  each loss's prediction in the losses' order (the order the loss nodes were
+  added), and an example loop whose loss is each loss times its weight,
+  summed, with every weight written (`0.1 * ... + 1 * ...`). The
+  TensorFlow, Keras and PyCyxWiz exports write one loss and refuse such a
+  graph by name.
+- Local Debug, Smoke Run and Explain run one loss: they refuse a graph with
+  several and name its losses. It trains and tests in training and
+  **Run Test**.
 
 ## The loss and the last activation
 

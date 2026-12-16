@@ -1309,10 +1309,18 @@ void CheckTwoLossTraining() {
     const cyxwiz::SmokeRunResult smoked = cyxwiz::SmokeRunExecutor{}.RunTextSmoke(config, g.nodes, g.links, "two_loss");
     Check(smoked.summary.rfind("Smoke Run runs one loss; " + names, 0) == 0,
           "Smoke Run refuses a graph with two losses by name (" + smoked.summary + ")");
+    // PyTorch writes both losses (no named parts: head1, head2 in the losses'
+    // order, each on the labels); the other frameworks refuse by name.
     const std::string code = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch).code;
-    Check(code.find("code export writes a graph with one loss, and this graph has 2 ('MSE', 'L1')") !=
+    Check(code.find("        return v5, x  # one prediction per loss, in the losses' order\n") != std::string::npos &&
+              code.find("    #         head1_pred, head2_pred = model(data)\n") != std::string::npos &&
+              code.find("    #         loss = 1 * criterion_head1(head1_pred, target.view_as(head1_pred)) + 0.5 * "
+                        "criterion_head2(head2_pred, target.view_as(head2_pred))\n") != std::string::npos,
+          "the PyTorch export writes both losses and their weighted sum");
+    const std::string keras = cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::Keras).code;
+    Check(keras.find("code export writes a graph with several losses (2: 'MSE', 'L1') for PyTorch only") !=
               std::string::npos,
-          "the code export refuses a graph with two losses by name");
+          "the Keras export refuses a graph with two losses by name");
     const cyxwiz::DebugTraceRecord explained =
         cyxwiz::DebugLossMetricExplainer{}.BuildTrace("two_loss", config, g.nodes, {});
     Check(!explained.issues.empty() &&
