@@ -417,7 +417,8 @@ When training starts, every recording is decoded once and the feature node's
 features are computed from it on the run's device, in parts. The Console
 counts them ("Preparing audio: 2400 of 11704 recordings") and **Stop** ends
 the preparation, in a training run and in **Run Test**. The result is kept in the project's `cache/audio` as one
-file, the prepared audio set.
+file, the prepared audio set. While the Engine writes it, a shorter temporary
+name in the same folder avoids adding extra length to deep project paths.
 
 The next run reads the set and decodes nothing ("Reading the 11704 prepared
 recordings from ..."), as long as the recordings, the clip mode and length,

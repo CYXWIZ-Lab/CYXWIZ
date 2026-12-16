@@ -590,17 +590,21 @@ void TestStop(const fs::path& root) {
     // opens a part-written set (it goes to a temporary file, renamed at the end).
     const fs::path final_path =
         cyxwiz::PreparedAudioSetPath(cyxwiz::PreparedAudioSetKey(entry, SpecOf(entry, Mel()), cyxwiz::PreparedAudioDeviceId()));
-    bool aside = false;
+    bool aside = false, fits = false;
     const auto stopped = cyxwiz::PrepareAudioSet(entry, SpecOf(entry, Mel()), 0, [&](size_t done, size_t) {
         ++calls;
         last_done = done;
         aside = !fs::exists(final_path) && FilesIn(cache, ".tmp.") == 1;
+        for (const auto& item : fs::directory_iterator(cache))
+            if (item.path().filename().string().find(".tmp.") != std::string::npos)
+                fits = item.path().native().size() <= final_path.native().size();
         return false;
     });
     Check(aside, "while it is written the set's own path holds nothing; a temporary file beside it does");
     Check(!stopped.set && stopped.error == "stopped" && calls == 1 && last_done < 300,
           "the call ends at the first chunk (" + std::to_string(last_done) + " of 300)");
-    Check(FilesIn(cache, ".arrow") == 0, "and leaves no file (" + std::to_string(FilesIn(cache, ".arrow")) + ")");
+    Check(fits, "the temporary path fits whenever the final cache path fits");
+    Check(FilesIn(cache, ".arrow") == 0 && FilesIn(cache, ".tmp.") == 0, "Stop removes the temporary file");
 
     cyxwiz::DataRegistry::Instance().RegisterAudioDataset("audio_stop", entry);
     auto config = Compile(AudioGraph("audio_stop", {{T::Flatten, {}}, {T::Dense, kScores}}));

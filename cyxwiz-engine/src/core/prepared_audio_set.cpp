@@ -333,18 +333,26 @@ namespace {
 // The set's file, written chunk by chunk to a temporary file beside it.
 class SetWriter {
 public:
-    SetWriter(const fs::path& path, const std::shared_ptr<arrow::Schema>& schema) : temp_(path) {
-        // Appended as a path: string() throws on Windows for a folder name
-        // outside the code page.
-        temp_ += ".tmp." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "." +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    SetWriter(const fs::path& path, const std::shared_ptr<arrow::Schema>& schema) {
+        // Keep the staging name shorter than the 64-digit cache key plus
+        // extension. Appending a suffix could cross the Windows path limit
+        // even when the final file fits. Keep the native parent path intact.
+        const auto thread = std::hash<std::thread::id>{}(std::this_thread::get_id());
+        const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+        temp_ = path.parent_path() / ("audio.tmp." + std::to_string(thread) + "." + std::to_string(tick));
         std::error_code ec;
         fs::create_directories(path.parent_path(), ec);
+        if (ec) throw std::runtime_error("cannot create " + PathText(path.parent_path()) + ": " + ec.message());
         auto stream = arrow::io::FileOutputStream::Open(PathText(temp_));
         if (!stream.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + ": " + stream.status().ToString());
         stream_ = *stream;
         auto writer = arrow::ipc::MakeFileWriter(stream_, schema);
-        if (!writer.ok()) throw std::runtime_error("cannot write " + PathText(temp_) + ": " + writer.status().ToString());
+        if (!writer.ok()) {
+            // Construction has not finished, so the destructor cannot clean up.
+            (void)stream_->Close();
+            fs::remove(temp_, ec);
+            throw std::runtime_error("cannot write " + PathText(temp_) + ": " + writer.status().ToString());
+        }
         writer_ = *writer;
     }
     ~SetWriter() {
