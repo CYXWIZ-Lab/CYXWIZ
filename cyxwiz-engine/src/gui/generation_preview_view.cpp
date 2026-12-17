@@ -114,7 +114,6 @@ void GenerationPreviewView::Refresh(bool force) {
     if (folder_.empty()) return;
     auto stamp = GenerationPreviewFolderStamp(folder_);
     if (!force && stamp == stamp_) return;
-    stamp_ = std::move(stamp);
     copied_until_ = 0.0;
     export_note_.clear();
     skipped_.clear();
@@ -125,8 +124,8 @@ void GenerationPreviewView::Refresh(bool force) {
                    ? reports_[static_cast<size_t>(index)].file : std::filesystem::path{};
     };
     const auto shown = selected(shown_), left = selected(left_), right = selected(right_);
-    reports_.clear();
-    reports_ = LoadGenerationPreviewReports(folder_, &skipped_);
+    ReloadGenerationPreviewReports(stamp_, stamp, reports_, &skipped_);
+    stamp_ = std::move(stamp);
     const auto restore = [&](const std::filesystem::path& path) {
         if (path.empty()) return -1;
         const auto it = std::find_if(reports_.begin(), reports_.end(), [&](const auto& r) { return r.file == path; });

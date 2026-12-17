@@ -43,7 +43,7 @@ private:
     std::filesystem::path folder_;
     std::vector<GenerationPreviewReport> reports_;
     std::vector<std::string> skipped_;
-    std::string stamp_;
+    GenerationPreviewFiles stamp_;
     double polled_ = -10.0;
     int view_ = 0;        // 0 latest, 1 compare, 2 one prompt over time
     int shown_ = -1;      // report shown by Latest; -1 = the newest

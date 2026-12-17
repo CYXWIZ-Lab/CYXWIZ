@@ -156,13 +156,33 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
 std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::filesystem::path& directory,
                                                                   std::vector<std::string>* skipped) {
     std::vector<GenerationPreviewReport> reports;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(directory, ec)) return reports;
-    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code status_error;
-        if (it->path().extension() != ".json" || !it->is_regular_file(status_error)) continue;
+    ReloadGenerationPreviewReports({}, GenerationPreviewFolderStamp(directory), reports, skipped);
+    return reports;
+}
+
+void ReloadGenerationPreviewReports(const GenerationPreviewFiles& previous, const GenerationPreviewFiles& current,
+                                    std::vector<GenerationPreviewReport>& reports, std::vector<std::string>* skipped) {
+    // Drop removed and superseded samples before parsing their replacements.
+    // Keep the existing sample storage for unchanged reports.
+    const auto find_file = [](const GenerationPreviewFiles& files, const auto& path) {
+        return std::lower_bound(files.begin(), files.end(), path,
+                                [](const auto& entry, const auto& key) { return entry.first < key; });
+    };
+    std::vector<bool> retained(current.size());
+    reports.erase(std::remove_if(reports.begin(), reports.end(), [&](const auto& report) {
+        const auto& path = report.file.native();
+        const auto before = find_file(previous, path);
+        const auto now = find_file(current, path);
+        if (before == previous.end() || now == current.end() || now->first != path || *before != *now) return true;
+        retained[static_cast<size_t>(now - current.begin())] = true;
+        return false;
+    }), reports.end());
+    reports.reserve(current.size());
+    for (size_t i = 0; i < current.size(); ++i) {
+        if (retained[i]) continue;
+        const std::filesystem::path path(current[i].first);
         std::string error;
-        if (auto report = LoadGenerationPreviewReport(it->path(), error)) {
+        if (auto report = LoadGenerationPreviewReport(path, error)) {
             reports.push_back(std::move(*report));
         } else if (skipped) {
             skipped->push_back(error);
@@ -177,7 +197,6 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
         const auto left = key(a), right = key(b);
         return left == right ? a.file.native() < b.file.native() : left < right;
     });
-    return reports;
 }
 
 std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesystem::path& checkpoints_root) {
@@ -208,29 +227,20 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
     return runs;
 }
 
-std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
+GenerationPreviewFiles GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    // The total size and newest time can stay unchanged when an older pass
-    // is replaced or renamed. Directory iteration order is unspecified.
-    std::vector<std::string> entries;
+    GenerationPreviewFiles files;
     for (fs::directory_iterator f(folder, ec), stop; !ec && f != stop; f.increment(ec)) {
         std::error_code inner;
         if (f->path().extension() != ".json" || !f->is_regular_file(inner)) continue;
-        const auto name = f->path().filename().u8string();
-        // libc++'s file clock counts in __int128: as long long for to_string
-        const auto time = static_cast<long long>(f->last_write_time(inner).time_since_epoch().count());
+        const auto time = f->last_write_time(inner);
+        if (inner) continue;
         const auto bytes = f->file_size(inner);
-        entries.push_back(std::string(name.begin(), name.end()) + ":" +
-                          std::to_string(time) + ":" + std::to_string(bytes));
+        if (!inner) files.emplace_back(f->path().native(), std::make_pair(time, bytes));
     }
-    std::sort(entries.begin(), entries.end());
-    std::string stamp;
-    for (const auto& entry : entries) {
-        stamp += entry;
-        stamp.push_back('\0');
-    }
-    return stamp;
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& reports,

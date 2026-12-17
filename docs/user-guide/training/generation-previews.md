@@ -142,7 +142,8 @@ Training Dashboard shows the tab **Generations (n)** next to **Overview**
 once the run has a preview folder; Data Studio's Results lists every run of
 the project that wrote previews, newest first.
 
-The view checks for report changes every two seconds while open. If you select
+The view checks for report changes every two seconds while open. It reuses
+reports whose filename, size and modification time are unchanged. If you select
 a specific pass under **Show** or **Compare two points**, it stays selected by
 filename when other reports arrive. If that file disappears, the view returns
 to its default for that selection. An unreadable or unsupported report appears
