@@ -21,6 +21,7 @@
 #include <parquet/arrow/writer.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -28,6 +29,8 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -549,6 +552,40 @@ int main() {
         Check(!balanced_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
                   failure.text.find("balanced") != std::string::npos,
               "balanced class weights are refused: " + failure.text);
+    }
+
+    std::cout << "a round's budget steps its open accumulation window\n";
+    {
+        // Four batches a step; the budget ends after the first batch (the
+        // progress call outlasts it): the rows trained are in the update.
+        json accumulating = json::parse(graph);
+        for (auto& node : accumulating["nodes"]) {
+            if (node.value("type", -1) == static_cast<int>(gui::NodeType::DataLoader))
+                node["parameters"]["grad_accum_steps"] = "4";
+        }
+        const fs::path rows = work / "labels_every.parquet";
+        cyxwiz::RoundFailure failure;
+        SelectArrayFireCpu();
+        auto session = cyxwiz::RoundTrainingSession::Open(Request(accumulating.dump(), rows), {}, failure);
+        Check(session != nullptr, "a graph with gradient accumulation opens " + failure.text);
+        const std::vector<float> theta = Exchanged(session->Layout(), session->InitialState());
+        cyxwiz::RoundData lease;
+        lease.leases.push_back({rows, 0, 0});
+        cyxwiz::RoundBudget brief;
+        brief.train_seconds = 1.0;
+        cyxwiz::RoundCallbacks slow;
+        bool slept = false;
+        slow.on_progress = [&slept](uint64_t, uint64_t, double) {
+            if (!std::exchange(slept, true)) std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+        };
+        cyxwiz::RoundOutcome outcome;
+        SelectArrayFireCpu();
+        Check(session->TrainRound({1, 0, 0}, theta, lease, brief, slow, outcome, failure), "the round trains " + failure.text);
+        Check(outcome.samples == 8 && outcome.steps == 1 && outcome.rows_done == std::vector<uint64_t>({8}),
+              "its one batch is stepped, not dropped: " + std::to_string(outcome.steps) + " steps, " +
+                  std::to_string(outcome.samples) + " samples");
+        Check(std::any_of(outcome.delta.begin(), outcome.delta.end(), [](float value) { return value != 0.0f; }),
+              "the update holds that batch");
     }
 
     std::cout << "the learning rate follows the group\n";

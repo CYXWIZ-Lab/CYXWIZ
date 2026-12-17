@@ -2857,7 +2857,7 @@ void TrainingExecutor::ClearGradientWindow() {
 void TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
                                            float batch_loss, float current_acc) {
     if (gradient_accumulated_batches_ == 0) return;
-    if (ShouldStop()) {
+    if (EndsUnfinished()) {
         // The run ends here: a part window is not a step it took
         ClearGradientWindow();
         return;
@@ -3809,8 +3809,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         check_finite();
     }
     // A window still open when a stop came is dropped (CloseGradientWindow):
-    // the epoch is then not whole.
-    const bool window_dropped = gradient_accumulated_batches_ > 0 && ShouldStop();
+    // the epoch is then not whole. A round's budget steps it instead.
+    const bool window_dropped = gradient_accumulated_batches_ > 0 && EndsUnfinished();
     CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
     // The epoch trained to its end (its sums read above or on its last
     // batch): what a stop that comes before its validation ends keeps (Train).

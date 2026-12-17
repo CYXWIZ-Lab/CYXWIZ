@@ -754,7 +754,11 @@ private:
     // A stop asked for, or a learning rate range test that has its curve (the
     // run's own end, not a stop: TOFIX242 2.2e), or a round that reached its
     // budget.
-    bool ShouldStop() const { return stop_requested_.load() || range_test_done_ || RoundBudgetReached(); }
+    bool ShouldStop() const { return EndsUnfinished() || RoundBudgetReached(); }
+    // A stop asked for or a range test's end: an open gradient-accumulation
+    // window is dropped. A round's budget is not one of these: its window is
+    // stepped, as the rows in it are counted as trained.
+    bool EndsUnfinished() const { return stop_requested_.load() || range_test_done_; }
 
     // The round in progress, if Train was entered through TrainRound.
     RoundRunResult RunRound(const RoundRun& round, int batch_size);
