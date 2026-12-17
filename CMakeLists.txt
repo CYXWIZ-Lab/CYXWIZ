@@ -105,11 +105,13 @@ set(CYXWIZ_COMPILE_JOBS ${_cyxwiz_compile_jobs} CACHE STRING
 set(CYXWIZ_LINK_JOBS 2 CACHE STRING "Ninja generators: links one build runs at once")
 # Visual Studio: one pool of CYXWIZ_COMPILE_JOBS compiler processes for the
 # whole solution (MSBuild's MultiToolTask), however many projects MSBuild builds
-# at once (-m), instead of /MP in every project times the MSBuild nodes.
+# at once (-m), instead of /MP in every project times the MSBuild nodes. The pool
+# is per build, not shared by every build on the machine
+# (EnforceProcessCountAcrossBuilds): a shared pool loses its places when a build
+# is killed, and every later build on the machine then waits with no compiler.
 if(CMAKE_GENERATOR MATCHES "^Visual Studio")
     list(APPEND CMAKE_VS_GLOBALS
         "UseMultiToolTask=true"
-        "EnforceProcessCountAcrossBuilds=true"
         "CL_MPCount=${CYXWIZ_COMPILE_JOBS}")
 endif()
 # Ninja: compiles and links in their own pools (a test links the whole Engine
