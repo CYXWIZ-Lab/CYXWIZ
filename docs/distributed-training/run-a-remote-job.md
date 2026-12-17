@@ -54,10 +54,13 @@ there is no pause. **Extend** adds time to the same block.
    device memory, price per hour, reputation and region; **Refresh** reloads
    the list, and the filters with **Search** narrow it. The card under the
    table repeats the node's details.
-4. In the node's card, set **How long**, **Epochs** and **Batch size**, and
-   read the quote: **Price** (per hour, fee included, or **Free** for a node
+4. In the node's card, set **How long** and read the quote: **Price** (per hour, fee included, or **Free** for a node
    rebuilding its reputation), **Held now**, **Your balance after the hold**
-   ("Not tracked yet") and **You pay**. Click **Reserve for ...**.
+   ("Not tracked yet") and **You pay**. Epochs and batch size are not set
+   here: the card shows what the graph's Data Loader node says ("50 epochs
+   · batch 16 · from the graph's Data Loader node"), and the node trains
+   with exactly that. Change them on the Data Loader node. Click
+   **Reserve for ...**.
 5. The reservation card shows **Time left**, counted from the central
    server's heartbeat ("From the central server, checked N s ago").
    You can close **Server Connection** while the reservation runs. The
@@ -70,9 +73,9 @@ there is no pause. **Extend** adds time to the same block.
    not be read; **Start training** stays off until it loads.
 8. Click **Start training**. The Engine sends the graph and serves the
    node its dataset files. Progress shows in the **P2P Training** panel.
-9. When the job finishes ("Job finished: ready for the next one"), set
-   **Epochs** and **Batch size** again if you like and click **Start new
-   training** to run another job in the same reservation.
+9. When the job finishes ("Job finished: ready for the next one"), click
+   **Start new training** to run another job in the same reservation. It
+   trains with the graph's Data Loader values at that moment.
 
 **Stop training...** asks first; the reservation stays and the node keeps
 the job's checkpoints.

@@ -160,6 +160,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
+    ${_cyxwiz_engine_src}/core/model_state_layout.cpp
+    ${_cyxwiz_engine_src}/core/round_update_codec.cpp
+    ${_cyxwiz_engine_src}/core/round_training_session.cpp
     ${_cyxwiz_engine_src}/core/dense_chain_runner.cpp
     ${_cyxwiz_engine_src}/core/graph_executable_model.cpp
     ${_cyxwiz_engine_src}/core/parquet_backed_dataset.cpp

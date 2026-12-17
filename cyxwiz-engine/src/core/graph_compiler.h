@@ -1034,6 +1034,15 @@ inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& confi
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
 }
 
+// How a graph iterates its training data (see GraphCompiler::ReadLoopSettings).
+struct GraphLoopSettings {
+    int batch_size = TrainingConfiguration{}.batch_size;
+    int epochs = TrainingConfiguration{}.epochs;
+    bool from_data_loader = false;  // false: the graph has no Data Loader node, these are the defaults
+    int data_loader_node_id = 0;    // the node the values come from
+    std::string data_loader_name;
+};
+
 class GraphCompiler {
 public:
     GraphCompiler() = default;
@@ -1072,6 +1081,13 @@ public:
     // Check if node is a model layer (trainable); also read by code export,
     // which refuses a model layer it does not write.
     bool IsModelLayer(gui::NodeType type) const;
+    // The batch size and epochs Compile takes for this graph, without
+    // compiling it: the values of the Data Loader node Compile reads, else
+    // the defaults. A value that is not a number keeps its default (Compile
+    // reports it).
+    GraphLoopSettings ReadLoopSettings(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links) const;
 
 private:
     // An RL graph: Environment -> layers -> Policy Head / Value Head -> PPO (rl_graph_compile.cpp)
