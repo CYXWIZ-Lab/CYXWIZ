@@ -962,6 +962,21 @@ void StudioDebuggerPanel::SelectGraphNode(int node_id) {
     }
 }
 
+void StudioDebuggerPanel::FollowCanvasNode(int node_id, const std::string& name, uint64_t graph_hash) {
+    // A saved run or a manual timeline selection owns its own selection.
+    if (!FollowingCanvas()) return;
+    if (node_id < 0) {
+        SelectGraphNode(-1);
+        inspector_pending_ = false;
+        return;
+    }
+    const int matching = has_session_ && session_.graph_hash == graph_hash ? node_id : -1;
+    const auto title = name + " #" + std::to_string(node_id);
+    if (selected_graph_node_ == matching && title == canvas_node_title_) return;
+    SelectGraphNode(matching);
+    canvas_node_title_ = title;
+}
+
 void StudioDebuggerPanel::InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash) {
     RebuildViewModelIfNeeded();
     // Integer IDs can be reused by another graph. A panel shortcut never runs preflight.

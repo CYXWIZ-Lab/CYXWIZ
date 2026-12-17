@@ -167,6 +167,9 @@ public:
     void ShowNodeExplanation(int node_id);
     // Navigation only. Never queue a debug run or reuse findings from a different graph.
     void InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash);
+    void FollowCanvasNode(int node_id, const std::string& name, uint64_t graph_hash);
+    bool FollowingCanvas() const { return !canvas_node_title_.empty(); }
+    void RenderCanvasFindings(int node_id, uint64_t graph_hash) const;
     void Clear();
 
     bool HasSession() const { return has_session_; }

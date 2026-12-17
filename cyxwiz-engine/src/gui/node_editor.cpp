@@ -3,6 +3,7 @@
 #include "ui_widgets.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
+#include "../core/studio_inspector_presentation.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
 #include "../core/studio_canvas_layout.h"
@@ -433,11 +434,15 @@ void NodeEditor::Render() {
     if (expanded) {
         ShowToolbar();
         navigation_.DrawCanvasLinks(*this);
+        navigation_.DrawViewControls(*this);
         UpdateTrainingFlow();
 
         // One rectangle for input, live metrics and the overlay itself.
+        ImVec2 room = ImGui::GetContentRegionAvail();
+        const float width = cyxwiz::studio_inspector::CanvasWidth(room.x, navigation_.Narrow());
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (room.x - width) * .5f);
+        room.x = width;
         const ImVec2 origin = ImGui::GetCursorScreenPos();
-        const ImVec2 room = ImGui::GetContentRegionAvail();
         const auto footer = MeasureCanvasFooter(room);
         constexpr float inset = 10.0f;
         // Keep all four corner choices. A compact navigator leaves the graph
@@ -510,9 +515,9 @@ void NodeEditor::Render() {
         ImGui::SetWindowFontScale(zoom_);
         ImNodes::EditorContextSetZoom(zoom_);
 
-        canvas_size_ = ImGui::GetContentRegionAvail();
+        canvas_size_ = room;
         canvas_origin_ = ImGui::GetCursorScreenPos();
-        ImNodes::BeginNodeEditor();
+        ImNodes::BeginNodeEditor(room.x);
 
         // Moving the view while the left button is down (the second press of
         // a double-click that opens the node's dialog) would drag the node
@@ -860,7 +865,7 @@ void NodeEditor::Render() {
             RenderMinimap();
         }
         RenderSavedPatternNotice(footer.height);
-        if ((first_view || (resized && storage.GetFloat(fit_zoom) == zoom_)) &&
+        if ((navigation_.TakeFit() || first_view || (resized && storage.GetFloat(fit_zoom) == zoom_)) &&
             !placed_this_frame_.empty() && !pending_context_reset_ && room.y > footer.height) {
             canvas_size_.y -= footer.height;
             FrameAll();
@@ -969,6 +974,7 @@ void NodeEditor::Render() {
         const bool reveal = node_buttons_.Action() != PanelAction::None &&
                             placed_this_frame_.count(target) && FindNodeById(target);
         if (reveal) {
+            navigation_.RememberPlace(*this, StudioPage::Canvas);
             frame_selected_subgraph_id_ = -1;
             ImNodes::ClearNodeSelection();
             ImNodes::SelectNode(target);
@@ -2106,7 +2112,7 @@ void NodeEditor::RenderNodes() {
             if (!font) font = ImGui::GetFont();
             if (task_body) {
                 task_node_canvas::Draw(draw_list, icon_pos, *task_body, node, title_color, SelectedTaskTerm(node.id),
-                                       ImNodes::IsNodeSelected(node.id), zoom_);
+                                       ImNodes::IsNodeSelected(node.id), zoom_, font, icon);
             } else if (!rect.fixed) {
                 if (ImGui::IsRectVisible(icon_pos, icon_max))
                     studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_, title_color, font, icon,
@@ -2161,18 +2167,21 @@ void NodeEditor::RenderNodes() {
             }
 
             // Named speech outputs retain the icon and individually measured pin rows.
-            if (show_name && !pin_labels.empty()) {
-                ImVec2 name_size = ImGui::CalcTextSize(node.name.c_str());
+            const bool speech_overview = !pin_labels.empty() && layout::AtZoom(zoom_) == layout::Detail::Overview;
+            if (show_name && !pin_labels.empty() && (!speech_overview || ImNodes::IsNodeSelected(node.id))) {
+                const auto name = layout::AtZoom(zoom_) == layout::Detail::Full
+                                      ? node.name + "  #" + std::to_string(node.id) : node.name;
+                ImVec2 name_size = ImGui::CalcTextSize(name.c_str());
                 float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
                 float name_y = icon_pos.y - name_size.y - 4.0f;
-                draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), node.name.c_str());
+                draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), name.c_str());
             }
 
             if (!pin_labels.empty()) {
                 float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
                 ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
                 ImVec2 icon_text_pos(
-                    icon_pos.x + (ICON_BOX_SIZE - icon_text_size.x) * 0.5f,
+                    icon_pos.x + ((speech_overview ? box.x : ICON_BOX_SIZE) - icon_text_size.x) * 0.5f,
                     icon_pos.y + (ICON_BOX_SIZE - icon_text_size.y) * 0.5f
                 );
                 draw_list->AddText(font, scaled_icon_size, icon_text_pos,
@@ -2184,7 +2193,7 @@ void NodeEditor::RenderNodes() {
             // (paler for a pin nothing gives in this build; the theme's dim
             // text cannot be read on it). The dots keep the node's colour.
             const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
-            for (size_t i = 0; i < pin_labels.size() && i < node.outputs.size(); ++i) {
+            for (size_t i = 0; !speech_overview && i < pin_labels.size() && i < node.outputs.size(); ++i) {
                 const auto& label = pin_labels[i];
                 const ImVec2 size = ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f, label.text.c_str());
                 const float row_top = icon_pos.y + label_rows.offset + label_rows.pitch * static_cast<float>(i);
@@ -2209,7 +2218,13 @@ void NodeEditor::RenderNodes() {
 
             // Reserve the action strip inside the measured rectangle, outside the drag handle.
             ImVec2 cursor_backup = ImGui::GetCursorScreenPos();
-            node_buttons_.Draw(node.id, node.name, body.ordinal, icon_pos, icon_max, footer, compact_actions);
+            using studio_cards::PanelAction;
+            const auto page = navigation_.InspectorPage();
+            const auto active = properties_panel_ && *properties_panel_->GetVisiblePtr() && selected_node_id_ == node.id
+                ? (page == StudioPage::Debugger ? PanelAction::Debugger :
+                   page == StudioPage::Info ? PanelAction::Info : PanelAction::Properties)
+                : PanelAction::None;
+            node_buttons_.Draw(node.id, node.name, body.ordinal, icon_pos, icon_max, footer, compact_actions, active);
             ImGui::SetCursorScreenPos(icon_pos);
             std::string drag_id = "##knime_drag_" + std::to_string(node.id);
             ImGui::InvisibleButton(drag_id.c_str(), ImVec2(box.x, body_height));

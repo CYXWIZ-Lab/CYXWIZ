@@ -143,36 +143,53 @@ void NodeInfoPanel::Render() {
     ImGui::SetNextWindowSize(ImVec2(320, 450), ImGuiCond_FirstUseEver);
 
     if (ImGui::Begin(GetName(), &visible_)) {
+        RenderBody();
+    }
+    ImGui::End();
+}
+
+void NodeInfoPanel::RenderBody(const gui::MLNode* instance) {
+    // An explicit inspector target takes precedence over a browser hover.
+    // Keep the browser's pin and the standalone Info window independent.
+    const auto explicit_extension = instance && !instance->extension_type_id.empty()
+                                        ? BuildExtensionView(instance->extension_type_id)
+                                        : std::optional<ExtensionView>{};
+    {
         // A hover preview wins while it lasts (the browser may render after
         // this panel, so last frame's hover still counts); otherwise the
         // pinned node stays.
         const bool previewing_extension =
             preview_extension_ && ImGui::GetFrameCount() - preview_extension_frame_ <= 1 &&
             (!pinned_extension_ || pinned_extension_->type_id != preview_extension_->type_id);
-        const bool previewing = previewing_extension ||
+        const bool previewing = !instance && (previewing_extension ||
                                 (preview_metadata_ &&
                                  ImGui::GetFrameCount() - preview_frame_ <= 1 &&
-                                 preview_type_ != selected_type_);
-        const ExtensionView* extension = previewing_extension ? &*preview_extension_
+                                 preview_type_ != selected_type_));
+        const ExtensionView* extension = instance ? (explicit_extension ? &*explicit_extension : nullptr)
+                                         : previewing_extension ? &*preview_extension_
                                          : (!previewing && pinned_extension_) ? &*pinned_extension_
                                                                               : nullptr;
         if (extension) {
             metadata_ = &extension->metadata;
             facts_ = &extension->facts;
         } else {
-            metadata_ = previewing ? preview_metadata_ : pinned_metadata_;
+            metadata_ = instance ? NodeMetadataRegistry::Instance().GetMetadata(instance->type)
+                                 : previewing ? preview_metadata_ : pinned_metadata_;
             facts_ = nullptr;
         }
         if (metadata_) {
             ImGui::PushTextWrapPos(0.0f);
             if (previewing) {
                 ImGui::TextDisabled(ICON_FA_EYE " Preview - click the node to keep it here");
+            } else if (instance || canvas_node_id_ >= 0) {
+                ImGui::TextDisabled(ICON_FA_CIRCLE_CHECK " Selected node #%d", instance ? instance->id : canvas_node_id_);
             } else {
                 ImGui::TextDisabled(ICON_FA_CIRCLE_CHECK " Selected node");
             }
             // The canvas node's own values over the type's defaults (TOFIX249).
             values_ = nullptr;
-            const gui::MLNode* node = !previewing && !extension && canvas_node_id_ >= 0 && node_lookup_
+            const gui::MLNode* node = instance ? instance :
+                                      !previewing && !extension && canvas_node_id_ >= 0 && node_lookup_
                                           ? node_lookup_(canvas_node_id_)
                                           : nullptr;
             if (node && node->type == metadata_->type) {
@@ -212,7 +229,11 @@ void NodeInfoPanel::Render() {
             RenderPlaceholder();
         }
     }
-    ImGui::End();
+    if (instance) {
+        metadata_ = pinned_metadata_;
+        facts_ = nullptr;
+        values_ = nullptr;
+    }
 }
 
 const char* NodeInfoPanel::GetIcon() const {

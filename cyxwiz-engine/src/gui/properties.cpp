@@ -189,6 +189,7 @@ bool Properties::ConfigureNode(MLNode* node) {
     }
     selected_node_ = node;
     show_window_ = true;
+    if (node_editor_) node_editor_->Navigation().FocusInspector(StudioPage::Properties);
 
     auto& factory = NodeConfigDialogFactory::Instance();
     if (!factory.HasDialog(node->type)) {
@@ -362,11 +363,14 @@ void Properties::Render() {
             // widget IDs, and a text box still active when the selection
             // changes writes its buffer into the newly selected node.
             ImGui::PushID(node.id);
-            if (node_editor_) node_editor_->Navigation().DrawPropertiesLinks(*node_editor_, node.id);
+            const bool settings = !node_editor_ || node_editor_->Navigation().DrawInspector(*node_editor_, node);
             // SQL steps and subgraphs have their own views; an SQL step keeps
             // the generic sections under its Details (TOFIX146).
             const cyxwiz::NodeMetadata* metadata = view_metadata_ ? &*view_metadata_ : nullptr;
-            if (node.type == NodeType::SQLQuery) {
+            if (!settings) {
+                if (node_editor_->Navigation().InspectorPage() == StudioPage::Debugger)
+                    RenderCompiledCard(node);
+            } else if (node.type == NodeType::SQLQuery) {
                 RenderSqlStep(node, metadata);
             } else if (node.type == NodeType::Subgraph) {
                 RenderSubgraph(node, metadata);

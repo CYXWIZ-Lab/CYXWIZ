@@ -278,7 +278,7 @@ void StyleColorsLight(ImNodesStyle* dest = NULL);
 
 // The top-level function call. Call this before calling BeginNode/EndNode. Calling this function
 // will result the node editor grid workspace being rendered.
-void BeginNodeEditor();
+void BeginNodeEditor(float width = 0.f);
 void EndNodeEditor();
 
 // Add a navigable minimap to the editor; call before EndNodeEditor after all

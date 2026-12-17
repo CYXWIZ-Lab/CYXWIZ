@@ -1,8 +1,13 @@
 // The Studio window's words, rules and folding (core/studio_toolbar_presentation).
 #include "../src/core/studio_toolbar_presentation.h"
+#include "../src/core/studio_inspector_presentation.h"
 #include "../src/core/studio_canvas_layout.h"
 #include "../src/core/studio_model_presentation.h"
 #include "../src/gui/studio_geometry.h"
+#include "../src/gui/node_editor.h"
+#include "../src/gui/studio_canvas_cards.h"
+#include <imgui_internal.h>
+#include <filesystem>
 
 #include <cmath>
 #include <cstdlib>
@@ -24,9 +29,97 @@ void Check(bool condition, const std::string& message) {
 
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
+// Use the shipped fonts and the engine's actual glyph ranges. A nonempty
+// string alone would miss private codepoints rendered with the wrong font.
+void CheckCanvasCatalog() {
+    namespace canvas = cyxwiz::studio_canvas;
+    using namespace gui;
+    const auto fonts = std::filesystem::path(__FILE__).parent_path().parent_path() / "resources" / "fonts";
+    int draws = 0;
+    for (int p = 0; p <= static_cast<int>(IconPack::Phosphor); ++p) {
+        const auto pack = static_cast<IconPack>(p);
+        const auto ranges = NodeIconGlyphRanges(pack);
+        const auto file = fonts / (pack == IconPack::FontAwesome ? "fa-solid-900.ttf" : NodeIconFontFile(pack));
+        Check(std::filesystem::is_regular_file(file), "Missing node font " + file.string());
+        ImGui::CreateContext();
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = {640, 480};
+        io.Fonts->AddFontDefault();
+        auto* icons = io.Fonts->AddFontFromFileTTF(file.string().c_str(), 16.f, nullptr, ranges.data());
+        Check(icons && io.Fonts->Build(), "Build node font atlas");
+        for (int i = 0; i < static_cast<int>(NodeType::Unknown); ++i) {
+            MLNode node{};
+            node.id = i + 1;
+            node.type = static_cast<NodeType>(i);
+            node.name = "Long multi-byte node name \xCE\x94";
+            node.inputs.resize(i % 4);
+            node.outputs.resize(i % 7);
+            const auto* glyph = NodeIconFor(pack, node.type);
+            unsigned int codepoint = 0;
+            ImTextCharFromUtf8(&codepoint, glyph, nullptr);
+            Check(codepoint && icons->FindGlyphNoFallback(static_cast<ImWchar>(codepoint)),
+                  file.filename().string() + " missing glyph for type " + std::to_string(i));
+            ImGui::NewFrame();
+            auto* draw = ImGui::GetForegroundDrawList();
+            for (float zoom : {.45f, .60f, 1.f}) {
+                const auto box = canvas::Card(0, 0, zoom);
+                const auto footer = canvas::FooterHeight(box, zoom);
+                const auto before = draw->VtxBuffer.Size;
+                studio_cards::Draw(*draw, node, {50, 50}, {50 + box.width, 50 + box.height - footer},
+                                   zoom, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer);
+                Check(draw->VtxBuffer.Size > before, "Card produced draw geometry");
+                ++draws;
+            }
+            ImGui::Render();
+        }
+        ImGui::DestroyContext();
+    }
+    std::cout << "Canvas catalog: " << draws << " card draws across six icon packs\n";
+}
+
 }  // namespace
 
 int main() {
+    CheckCanvasCatalog();
+    namespace inspector = cyxwiz::studio_inspector;
+    {
+        gui::MLNode first{};
+        first.id = 1;
+        first.type = gui::NodeType::Dense;
+        first.name = "Dense";
+        first.category = gui::NodeCategory::Layers;
+        auto second = first;
+        second.id = 10;
+        auto activation = first;
+        activation.id = 6;
+        activation.name = "ReLU";
+        activation.type = gui::NodeType::ReLU;
+        activation.category = gui::NodeCategory::Activation;
+        const std::vector<gui::MLNode> nodes{first, activation, second};
+        const auto label = inspector::InstanceName(nodes, second);
+        Check(label == "Dense 2" && inspector::InstanceName(nodes, activation) == "ReLU 1",
+              "Number repeated layer types independently");
+        Check(inspector::Matches("dEnSe 2", second, label) && inspector::Matches("#10", second, label) &&
+              !inspector::Matches("#1", second, label), "Outline search supports exact instance IDs");
+        Check(inspector::Stage(second) == inspector::Group::Network, "Group layers in Network");
+        second.name = "Classifier";
+        Check(inspector::InstanceName(nodes, second) == "Classifier", "Preserve custom node labels");
+        second.type = gui::NodeType::DataLoader;
+        second.name = "DataLoader";
+        Check(inspector::Stage(second) == inspector::Group::Pipeline &&
+              inspector::DisplayName(second, 0) == "Loader", "Group loader in Data pipeline");
+        second.type = gui::NodeType::Output;
+        Check(inspector::Stage(second) == inspector::Group::Training, "Output belongs with training");
+        second.type = gui::NodeType::Dense;
+        second.category = gui::NodeCategory::Workflow;
+        Check(inspector::Stage(second) == inspector::Group::Other, "Keep uncategorized nodes visible");
+        Check(inspector::CanvasWidth(1200, true) == 466 && inspector::CanvasWidth(300, true) == 300 &&
+              inspector::CanvasWidth(1200, false) == 1200, "Narrow canvas never exceeds available room");
+        Check(std::is_sorted(inspector::zoom_presets.begin(), inspector::zoom_presets.end()) &&
+              inspector::zoom_presets.front() == 25 && inspector::zoom_presets.back() == 200,
+              "Order the Studio zoom presets");
+    }
     namespace model = cyxwiz::studio_model;
     const std::vector<model::Layer> dense{{1,64}, {5,128}, {7,64}, {9,10}};
     const auto start = model::Project(dense, .53f, .29f);

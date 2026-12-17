@@ -695,6 +695,27 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
     }
 }
 
+void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash) const {
+    // Read only. Never change the run, workflow filter or timeline in the full debugger.
+    if (!has_session_ || session_.graph_hash != graph_hash) {
+        ImGui::TextWrapped(has_session_ ? "The current run belongs to a different graph revision."
+                                       : "No trace for this node. Collect a run in Studio Debugger to inspect runtime values.");
+        return;
+    }
+    int seen = 0;
+    for (const auto& trace : session_.traces) {
+        if (trace.node_id != node_id) continue;
+        if (++seen <= 3)
+            ImGui::TextWrapped("%s  %s", trace.phase.c_str(), TraceStatusLabel(trace.status).c_str());
+    }
+    if (seen > 3) ImGui::TextWrapped("%d more records in Studio Debugger", seen - 3);
+    if (!seen) ImGui::TextWrapped("This run has no trace for node #%d.", node_id);
+    for (const auto& issue : session_.issues)
+        if (issue.node_id == node_id) ImGui::TextWrapped("%s", issue.message.c_str());
+    for (const auto& fix : session_.recommendations)
+        if (fix.node_id == node_id) ImGui::TextWrapped("%s", fix.title.c_str());
+}
+
 void StudioDebuggerPanel::RenderInspectorHeader() {
     std::string title = canvas_node_title_.empty() ? "Nothing selected" : canvas_node_title_;
     std::string status;
@@ -720,7 +741,7 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
     }
     ImGui::AlignTextToFramePadding();
     ImGui::PushStyleColor(ImGuiCol_Text, DebuggerBright());
-    ImGui::TextUnformatted(title.c_str());
+    ImGui::TextUnformatted(FollowingCanvas() ? canvas_node_title_.c_str() : title.c_str());
     ImGui::PopStyleColor();
     if (!status.empty()) {
         ImGui::SameLine();

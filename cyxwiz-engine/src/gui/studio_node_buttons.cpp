@@ -39,7 +39,7 @@ void PanelButtons::Begin(uint64_t generation, bool blocked) {
 }
 
 void PanelButtons::Draw(int id, const std::string& name, int ordinal, ImVec2 min, ImVec2 max,
-                        float height, bool compact) {
+                        float height, bool compact, PanelAction active) {
     const ImVec2 top(min.x, max.y - height);
     if (!ImGui::IsRectVisible(top, max) || height < 1 || max.x <= min.x) return;
     const studio::Rect bounds{min.x, min.y, max.x, max.y};
@@ -58,6 +58,13 @@ void PanelButtons::Draw(int id, const std::string& name, int ordinal, ImVec2 min
     for (int i = 0; i < count; ++i) {
         const auto& b = compact ? menuButton : buttons[i];
         ImVec2 p(top.x + i * width, top.y);
+        if (active != PanelAction::None && (compact || b.action == active)) {
+            const auto tone = active == PanelAction::Debugger ? IconTone::Gold :
+                              active == PanelAction::Info ? IconTone::Blue : IconTone::Accent;
+            const auto cue = ui::InterfaceIconColor(tone);
+            draw->AddRectFilled(p, {p.x + width, max.y}, ui::ToU32(ui::Mix(t.bg_bar, cue, .20f)), 4);
+            draw->AddLine({p.x + 2, max.y - 1}, {p.x + width - 2, max.y - 1}, ui::ToU32(cue), 2);
+        }
         if (!blocked_) {
             ImGui::SetCursorScreenPos(p);
             ImGui::PushID(static_cast<int>(b.action));

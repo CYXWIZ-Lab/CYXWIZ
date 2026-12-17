@@ -420,6 +420,8 @@ private:
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;
     uint64_t local_debug_graph_hash_ = 0;
+    uint64_t InspectorGraphHash();
+    uint64_t inspector_generation_ = 0, inspector_revision_ = 0, inspector_hash_ = 0;
     double local_debug_checked_at_ = -1.0;
     // Twice a second: is the canvas still the graph the run used?
     void UpdateLocalDebugStatus();

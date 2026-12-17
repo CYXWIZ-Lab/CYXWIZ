@@ -485,6 +485,19 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
 
 } // anonymous namespace
 
+uint64_t MainWindow::InspectorGraphHash() {
+    if (!node_editor_ || !studio_debugger_panel_ || !studio_debugger_panel_->HasSession()) return 0;
+    // Both views can be visible. Only sort and hash the graph again after a change.
+    const auto generation = node_editor_->GraphGeneration();
+    const auto revision = live_compile_ ? live_compile_->GraphRevision() : 0;
+    if (!live_compile_ || !inspector_hash_ || generation != inspector_generation_ || revision != inspector_revision_) {
+        inspector_hash_ = HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks());
+        inspector_generation_ = generation;
+        inspector_revision_ = revision;
+    }
+    return inspector_hash_;
+}
+
 MainWindow::MainWindow()
     : first_time_layout_(true) {
 
@@ -761,16 +774,39 @@ MainWindow::MainWindow()
 
             if (!node) return;
             using studio_cards::PanelAction;
-            if (action == PanelAction::Properties && properties_) {
-                *properties_->GetVisiblePtr() = true;
-                ::gui::BringToFront("Properties");
-            } else if (action == PanelAction::Info) {
+            if (!properties_ || action == PanelAction::None || action == PanelAction::Menu) return;
+            const auto page = action == PanelAction::Info ? StudioPage::Info :
+                              action == PanelAction::Debugger ? StudioPage::Debugger : StudioPage::Properties;
+            node_editor_->Navigation().FocusInspector(page);
+            *properties_->GetVisiblePtr() = true;
+            if (page == StudioPage::Info && WindowIsOutside(node_info_panel_->GetName())) {
                 node_info_panel_->Show();
                 ::gui::BringToFront(node_info_panel_->GetName());
-            } else if (action == PanelAction::Debugger && studio_debugger_panel_) {
+            } else if (page == StudioPage::Debugger && studio_debugger_panel_ &&
+                       WindowIsOutside("###StudioDebuggerPanel")) {
                 studio_debugger_panel_->InspectCanvasNode(
-                    node->id, node->name, HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()));
+                    node->id, node->name, InspectorGraphHash());
                 ::gui::BringToFront("###StudioDebuggerPanel");
+            } else {
+                ::gui::BringToFront("Properties");
+            }
+        });
+        node_editor_->Navigation().ConnectInspector([this](StudioPage page, const MLNode& node, bool standalone) {
+            if (page == StudioPage::Info) {
+                if (standalone) {
+                    node_info_panel_->Show();
+                    ::gui::BringToFront(node_info_panel_->GetName());
+                } else {
+                    node_info_panel_->RenderBody(&node);
+                }
+            } else if (page == StudioPage::Debugger && studio_debugger_panel_) {
+                const auto hash = InspectorGraphHash();
+                if (standalone) {
+                    studio_debugger_panel_->InspectCanvasNode(node.id, node.name, hash);
+                    ::gui::BringToFront("###StudioDebuggerPanel");
+                } else {
+                    studio_debugger_panel_->RenderCanvasFindings(node.id, hash);
+                }
             }
         });
         // The Info panel reads the shown node's values each frame (TOFIX249).
@@ -3046,6 +3082,12 @@ void MainWindow::Render() {
     TimedRender("export dialog", export_dialog_);
     TimedRender("import dialog", import_dialog_);
     TimedRender("deployment dialog", deployment_dialog_);
+    if (studio_debugger_panel_ && studio_debugger_panel_->FollowingCanvas() && node_editor_) {
+        const auto* selected = node_editor_->GetNodeForConfiguration(node_editor_->GetSelectedNodeId());
+        const auto hash = selected ? InspectorGraphHash() : 0;
+        studio_debugger_panel_->FollowCanvasNode(selected ? selected->id : -1,
+                                                selected ? selected->name : std::string(), hash);
+    }
     TimedRender("studio debugger", studio_debugger_panel_);
 
     // Render Model Analysis panels (Phase 2)
@@ -3475,6 +3517,7 @@ void MainWindow::BuildInitialDockLayout() {
 
     // Dock windows to their designated areas
     // Window names must EXACTLY match the names in ImGui::Begin() calls in each panel
+    ImGui::DockBuilderDockWindow("Graph outline", dock_id_left);
     ImGui::DockBuilderDockWindow("Asset Browser", dock_id_left);
     ImGui::DockBuilderDockWindow(gui::NodeEditor::kWindowId, dock_id_center_left);
     ImGui::DockBuilderDockWindow("Script Editor", dock_id_center_left); // Tabbed with CyxWiz Studio

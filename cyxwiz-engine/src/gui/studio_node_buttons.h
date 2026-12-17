@@ -14,7 +14,8 @@ enum class PanelAction { None, Properties, Info, Debugger, Menu };
 class PanelButtons {
 public:
     void Begin(uint64_t generation, bool blocked);
-    void Draw(int id, const std::string& name, int ordinal, ImVec2 min, ImVec2 max, float height, bool compact);
+    void Draw(int id, const std::string& name, int ordinal, ImVec2 min, ImVec2 max, float height,
+              bool compact, PanelAction active);
     void Finish(studio::Rect canvas, studio::Rect minimap, const std::vector<studio::Rect>& metrics);
     bool Captured() const { return captured_; }
     int Target() const { return target_; }

@@ -3,6 +3,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
 #include "../core/studio_canvas_layout.h"
+#include "../core/studio_inspector_presentation.h"
 #include "ui_tokens.h"
 
 #include <algorithm>
@@ -138,7 +139,20 @@ void Art(ImDrawList& d, const MLNode& n, ImVec2 lo, ImVec2 hi, ImU32 ink, ImU32 
             }
         }
     } else {
-        const float sz = std::min(w, h) * .65f;
+        // The declared ports describe this instance even before a dataset is loaded.
+        // Keep the symbol clear of the pin columns, including for wide glyphs.
+        const auto pins = [&](size_t count, float x, float end) {
+            const size_t rows = std::min(count, static_cast<size_t>(h / 7.f));
+            for (size_t i = 0; i < rows; ++i) {
+                const auto p = at(x, (i + 1.f) / (rows + 1.f));
+                const auto q = at(end, .5f);
+                d.AddLine(p, q, grid, 1.2f);
+                d.AddCircleFilled(p, 1.8f, ink);
+            }
+        };
+        pins(n.inputs.size(), .08f, .27f);
+        pins(n.outputs.size(), .92f, .73f);
+        const float sz = std::min(w * .32f, h * .65f);
         const auto size = icons->CalcTextSizeA(sz, FLT_MAX, 0, glyph);
         d.AddText(icons, sz, ImVec2(lo.x + (w - size.x) * .5f, lo.y + (h - size.y) * .5f), ink, glyph);
     }
@@ -210,10 +224,7 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
     auto centered = [&](ImFont* f, float s, float y, ImU32 c, const std::string& v) {
         d.AddText(f, s, ImVec2(lo.x + (w - width(f, s, v)) * .5f, y - s * .5f), c, v.c_str());
     };
-    std::string name = show_name ? n.name : "";
-    if ((name == "Dense" || name == "ReLU") && ordinal > 0) name += " " + std::to_string(ordinal);
-    if (name == "Train/Val/Test Split") name = "Data Split";
-    if (name == "DataLoader") name = "Loader";
+    std::string name = show_name ? cyxwiz::studio_inspector::DisplayName(n, ordinal) : "";
     if (name == "CrossEntropy" && width(font, fs, name) > w - 8) name = "Loss";
     const bool fits = !name.empty() && width(font, fs, name) <= w - 8;
     const bool caption = compact && (!fits || h < 42);
@@ -232,11 +243,17 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
         const float pad = w * .065f, head = h * .24f;
         d.AddRectFilled(lo, ImVec2(hi.x, lo.y + head), ui::ToU32(tint), r, ImDrawFlags_RoundCornersTop);
         const float y = lo.y + (head - fs) * .5f;
-        const bool with_icon = width(font, fs, name) + fs + 6 <= w - 2 * pad || !fits;
-        if (with_icon) d.AddText(icons, fs, ImVec2(lo.x + pad, y), ink, glyph);
-        const float x = lo.x + pad + (with_icon ? fs + 6 : 0);
+        const float icon_width = icons->CalcTextSizeA(fs, FLT_MAX, 0, glyph).x;
+        const float x = lo.x + pad + icon_width + 6;
+        d.AddText(icons, fs, ImVec2(lo.x + pad, y), ink, glyph);
         const std::string id = "#" + std::to_string(n.id);
-        if (show_name && !fits) name = id;
+        const float available = hi.x - pad - x;
+        if (show_name && width(font, fs, name) > available) {
+            const char* cut = nullptr;
+            font->CalcTextSizeA(fs, std::max(0.f, available - width(font, fs, "...")), 0.f,
+                                name.c_str(), nullptr, &cut);
+            name = cut && cut > name.c_str() ? name.substr(0, cut - name.c_str()) + "..." : id;
+        }
         d.AddText(font, fs, ImVec2(x, y), ui::ToU32(ui::ReadableOn(t, tint)), name.c_str());
         const float ix = hi.x - pad - width(font, 11, id);
         if (level == layout::Detail::Full && ix > x + width(font, fs, name) + 6 && name != id)
@@ -249,6 +266,8 @@ void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, fl
         if (value.empty()) {
             key = "Ports";
             value = std::to_string(n.inputs.size()) + " in / " + std::to_string(n.outputs.size()) + " out";
+            if (width(font, vs, value) > w - 6)
+                value = std::to_string(n.inputs.size()) + " -> " + std::to_string(n.outputs.size());
         }
         const float vw = width(font, vs, value);
         const float baseline = lo.y + h * .89f;
