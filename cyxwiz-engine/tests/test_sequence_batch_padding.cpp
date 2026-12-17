@@ -153,6 +153,26 @@ void BatcherChecks() {
         Require(full.MeanBatchSteps() == static_cast<double>(kContext), "windows: mean steps at full length");
     }
 
+    // Rounded up to a multiple (few distinct shapes for the device's buffer
+    // cache), never past the context; the same targets, the rest ignored.
+    {
+        SequenceBatcherConfig rounded = CausalConfig(2, true);
+        rounded.pad_step_multiple = 4;
+        SequenceBatcher short_batches(windows, rounded);
+        SequenceBatcher full(windows, CausalConfig(2, false));
+        const auto a = Drain(short_batches), b = Drain(full);
+        Require(Steps(a) == std::vector<size_t>({kContext, kContext, kContext}),
+                "rounded: 6 and 5 round up to 8, the context caps the long row");
+        SequenceBatcher small({Window(3), Window(2, 2)}, rounded);
+        const auto c = Drain(small);
+        Require(Steps(c) == std::vector<size_t>({4}), "rounded: 3 rounds up to 4");
+        SequenceBatcher small_full({Window(3), Window(2, 2)}, CausalConfig(2, false));
+        const auto d = Drain(small_full);
+        if (!c.empty() && !d.empty()) RequireSameBatch(c[0], d[0], "rounded batch");
+        for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+            RequireSameBatch(a[i], b[i], "rounded windows batch " + std::to_string(i));
+    }
+
     // A window ending in pad ids (a Text Tokenizer's padded row): its padding
     // is not a real token, so the batch stops at its last real one.
     {

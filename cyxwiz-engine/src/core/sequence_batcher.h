@@ -47,6 +47,13 @@ struct SequenceBatcherConfig {
     // every batch at the full length: off where a layer reads the padding
     // (SequenceBatchesPadToLongest in training_batcher_setup.h decides).
     bool pad_to_longest_row = false;
+    // With pad_to_longest_row, a batch's length rounded up to a multiple of
+    // this (at most the full length): few distinct shapes, so the device's
+    // buffer cache holds a few sizes, not one per length (on an Iris Pro,
+    // hundreds of sizes filled its memory and stalled the driver).
+    size_t pad_step_multiple = 1;
+    // ...only when the full length is past this (a short one has few lengths).
+    size_t pad_step_above = 0;
     int64_t word_pad_id = 0;
     int64_t pos_pad_id = 0;
     int64_t tag_ignore_index = -100;
@@ -347,7 +354,9 @@ private:
         if (!config_.pad_to_longest_row) return sequence_length_;
         size_t steps = 1;
         for (size_t row = 0; row < rows; ++row) steps = std::max(steps, row_steps_[order[first + row]]);
-        return steps;
+        const size_t multiple =
+            sequence_length_ > config_.pad_step_above ? std::max<size_t>(1, config_.pad_step_multiple) : 1;
+        return std::min(sequence_length_, (steps + multiple - 1) / multiple * multiple);
     }
 
     // A sample's real tokens in its row (TOFIX242 2.5d): a tagged sentence's
