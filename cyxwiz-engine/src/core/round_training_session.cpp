@@ -6,7 +6,7 @@
 #include "sequence_arrow_batcher.h"
 #include "training_batcher_setup.h"
 #include "training_executor.h"
-#include "training_resume_checkpoint.h"
+#include "training_checkpoint.h"
 
 #include <arrow/api.h>
 #include <spdlog/spdlog.h>
@@ -25,6 +25,14 @@ std::string Lower(std::string text) {
     std::transform(text.begin(), text.end(), text.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return text;
+}
+
+// The label column holds texts: each part of a group's data would number
+// its classes on its own.
+bool HoldsTextLabels(const std::shared_ptr<arrow::Table>& table, const std::string& label_column) {
+    if (!table || label_column.empty()) return false;
+    const auto column = table->GetColumnByName(label_column);
+    return column && IsTextLabelType(*column->type());
 }
 
 RoundFailure Failure(TrainingFailureKind kind, std::string text) {
@@ -99,7 +107,7 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
                               "column '" + column + "' holds text, and every part of the data would build its own vocabulary");
             return nullptr;
         }
-    } else if (TextLabelColumn(sample->second->GetArrowTable(), label_column)) {
+    } else if (HoldsTextLabels(sample->second->GetArrowTable(), label_column)) {
         failure = Failure(TrainingFailureKind::Refused,
                           "the label column '" + label_column + "' holds text; in a group every part of the data "
                           "would number the classes on its own. Store the labels as class numbers");
