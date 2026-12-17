@@ -132,7 +132,7 @@ struct PluginProgramFacts {
     bool of_another = false;  // another add-on brings it and lets this plugin start it
 };
 // "It brings Scan Viewer, which stays open when the Engine closes."; one of another add-on: "It can start
-// Scan Viewer from another add-on, which..."; empty for none.
+// Scan Viewer from another add-on, which..."; for none, that an add-on installed later can bring one.
 std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs);
 
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions);
