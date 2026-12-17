@@ -579,6 +579,15 @@ TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& roun
     round_steps_ = 0;
     round_samples_ = 0;
     round_seconds_ = 0.0;
+    // A round waiting for the GPU ends when the round is stopped: its stop
+    // flag was cleared above, and the batches that poll should_stop have
+    // not started.
+    const std::function<bool()> host_cancel = gpu_wait_hooks_.should_cancel;
+    if (round.should_stop) {
+        gpu_wait_hooks_.should_cancel = [host_cancel, &round] {
+            return (host_cancel && host_cancel()) || round.should_stop();
+        };
+    }
     try {
         Train(round.round, batch_size, [this, &round](int, int, int, float loss, float) {
             if (round.on_progress) round.on_progress(round_steps_, round_samples_, loss);
@@ -587,6 +596,7 @@ TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& roun
     } catch (const std::exception& e) {
         result.error = e.what();
     }
+    gpu_wait_hooks_.should_cancel = host_cancel;
     round_run_ = nullptr;
     round_started_ = false;
 
