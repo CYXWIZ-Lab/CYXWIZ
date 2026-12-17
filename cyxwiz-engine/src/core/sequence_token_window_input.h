@@ -8,33 +8,18 @@
 #include <sstream>
 
 namespace cyxwiz {
-// Typed host ingress only. Target shifting and mask construction remain in
-// SequenceBatcher; integer IDs must never be fitted as string vocabulary items.
-// Each window's SequenceSample::row is first_row + its row in `table` (a row
-// group read alone passes the group's first row in its file).
-inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
-                                  int token_column, int configured_context,
-                                  std::vector<SequenceSample>& samples,
-                                  Vocabulary& vocabulary, int& context,
-                                  std::string& error, int64_t first_row = 0) {
+// The source schema is fixed across Parquet row groups and Arrow slices.
+// The builder checks vocabulary and context once, including all external roles.
+// Keep the per-row bounds, token, supervision and mask checks on every group.
+inline bool AppendTokenWindowRows(const std::shared_ptr<arrow::Table>& table, int token_column, int context,
+                                  size_t vocabulary_size, int64_t pad_id, std::vector<SequenceSample>& samples,
+                                  std::string& error, int64_t first_row) {
     auto fail=[&](const std::string& message) { error="Token windows: "+message; return false; };
-    if(!table) return fail("could not read token-window table or Parquet row group");
+    if(!table || token_column<0 || token_column>=table->num_columns() ||
+       table->column(token_column)->type()->id()!=arrow::Type::LIST)
+        return fail("token_ids must be list<int64>");
     auto metadata=table->schema()->metadata();
     if(!metadata) return fail("missing schema metadata; use Parquet/Arrow with the saved schema");
-    auto get=[&](const char* key)->std::string { auto value=metadata->Get(key); return value.ok()?*value:std::string{}; };
-    if(get("cyxwiz.token_windows.version")!="1") return fail("unsupported or missing window version");
-    const auto length=get("cyxwiz.token_windows.context");
-    auto parsed=std::from_chars(length.data(),length.data()+length.size(),context);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=length.data()+length.size() || context<1)
-        return fail("invalid context metadata");
-    if(configured_context>0 && configured_context!=context) return fail("configured context differs from exported windows; rebuild windows explicitly");
-    std::istringstream artifact(get("cyxwiz.token_windows.vocabulary"));
-    if(!vocabulary.LoadFromStream(artifact)) return fail("invalid or missing vocabulary artifact");
-    const auto strategy=get("cyxwiz.token_windows.tokenizer_type");
-    if(strategy!="0" && strategy!="1" && strategy!="2" && strategy!="3" && strategy!="4" && strategy!="5" && strategy!="6") return fail("invalid tokenizer strategy");
-    if((strategy=="3")!=vocabulary.IsByteBPE()) return fail("tokenizer strategy/artifact mismatch");
-    if(strategy=="4" && vocabulary.IsByteBPE()) return fail("tokenizer strategy/artifact mismatch");
-    if(vocabulary.PadIndex()<0 || static_cast<size_t>(vocabulary.PadIndex())>=vocabulary.Size()) return fail("invalid PAD ID");
     auto column=table->column(token_column);
     auto type=std::static_pointer_cast<arrow::ListType>(column->type());
     if(type->value_type()->id()!=arrow::Type::INT64) return fail("token_ids must be list<int64>");
@@ -43,7 +28,8 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
     const auto valid_col=table->GetColumnByName("__valid_targets");
     // Supervised windows (TextTokenizer target_text_col) carry a per-target mask;
     // the metadata and the column must agree so a mask is never silently dropped.
-    const auto supervision=get("cyxwiz.token_windows.supervision");
+    const auto mode=metadata->Get("cyxwiz.token_windows.supervision");
+    const auto supervision=mode.ok()?*mode:std::string{};
     if(!supervision.empty() && supervision!="response_only" && supervision!="preference_pairs")
         return fail("unsupported supervision '"+supervision+"'");
     const bool paired=supervision=="preference_pairs";
@@ -71,6 +57,7 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
     if(!start_col || !end_col || !valid_col || start_col->type()->id()!=arrow::Type::INT64 ||
        end_col->type()->id()!=arrow::Type::INT64 || valid_col->type()->id()!=arrow::Type::INT64)
         return fail("missing int64 window bounds/target counts");
+    if(samples.empty()) samples.reserve(static_cast<size_t>(table->num_rows()));
     for(int64_t row=0;row<table->num_rows();++row) {
         const auto item=column->GetScalar(row);
         const auto start=start_col->GetScalar(row), end=end_col->GetScalar(row), valid=valid_col->GetScalar(row);
@@ -101,7 +88,7 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
         sample.word_ids.reserve(static_cast<size_t>(ids->length()));
         for(int64_t i=0;i<ids->length();++i) {
             const int64_t id=ids->Value(i);
-            if(ids->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary.Size() || id==vocabulary.PadIndex())
+            if(ids->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary_size || id==pad_id)
                 return fail("invalid, null or padded token ID in an unpadded window");
             sample.word_ids.push_back(id);
         }
@@ -125,7 +112,7 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
             if(supervised==0 || supervised!=expected) return fail("rejected target count differs from __rejected_valid_targets or is zero");
             for(int64_t i=0;i<other->length();++i) {
                 const int64_t id=other->Value(i);
-                if(other->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary.Size() || id==vocabulary.PadIndex())
+                if(other->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary_size || id==pad_id)
                     return fail("invalid, null or padded token ID in a rejected window");
                 sample.rejected_word_ids.push_back(id);
             }
@@ -133,7 +120,38 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
         sample.row = first_row + row;
         samples.push_back(std::move(sample));
     }
-    if(samples.empty()) return fail("no supervised windows");
+    if(table->num_rows()==0) return fail("no supervised windows");
     return true;
+}
+
+// Typed host ingress only. Target shifting and mask construction remain in
+// SequenceBatcher; integer IDs must never be fitted as string vocabulary items.
+// Each window's SequenceSample::row is first_row + its row in `table` (a row
+// group read alone passes the group's first row in its file).
+inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
+                                  int token_column, int configured_context,
+                                  std::vector<SequenceSample>& samples,
+                                  Vocabulary& vocabulary, int& context,
+                                  std::string& error, int64_t first_row = 0) {
+    auto fail=[&](const std::string& message) { error="Token windows: "+message; return false; };
+    if(!table) return fail("could not read token-window table or Parquet row group");
+    auto metadata=table->schema()->metadata();
+    if(!metadata) return fail("missing schema metadata; use Parquet/Arrow with the saved schema");
+    auto get=[&](const char* key)->std::string { auto value=metadata->Get(key); return value.ok()?*value:std::string{}; };
+    if(get("cyxwiz.token_windows.version")!="1") return fail("unsupported or missing window version");
+    const auto length=get("cyxwiz.token_windows.context");
+    auto parsed=std::from_chars(length.data(),length.data()+length.size(),context);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=length.data()+length.size() || context<1)
+        return fail("invalid context metadata");
+    if(configured_context>0 && configured_context!=context) return fail("configured context differs from exported windows; rebuild windows explicitly");
+    std::istringstream artifact(get("cyxwiz.token_windows.vocabulary"));
+    if(!vocabulary.LoadFromStream(artifact)) return fail("invalid or missing vocabulary artifact");
+    const auto strategy=get("cyxwiz.token_windows.tokenizer_type");
+    if(strategy!="0" && strategy!="1" && strategy!="2" && strategy!="3" && strategy!="4" && strategy!="5" && strategy!="6") return fail("invalid tokenizer strategy");
+    if((strategy=="3")!=vocabulary.IsByteBPE()) return fail("tokenizer strategy/artifact mismatch");
+    if(strategy=="4" && vocabulary.IsByteBPE()) return fail("tokenizer strategy/artifact mismatch");
+    if(vocabulary.PadIndex()<0 || static_cast<size_t>(vocabulary.PadIndex())>=vocabulary.Size()) return fail("invalid PAD ID");
+    return AppendTokenWindowRows(table, token_column, context, vocabulary.Size(), vocabulary.PadIndex(),
+                                 samples, error, first_row);
 }
 } // namespace cyxwiz

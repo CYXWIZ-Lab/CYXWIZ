@@ -319,7 +319,8 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     result.token_vocabulary_size = vocabulary.Size();
     result.word_pad_id = vocabulary.PadIndex();
     auto streamed = std::make_unique<ParquetSequenceBatcher>(
-        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher);
+        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher,
+        vocabulary.Size(), std::move(first_samples));
     result.sample_count = streamed->GetNumSamples();
     result.batcher = std::move(streamed);
     return result;
