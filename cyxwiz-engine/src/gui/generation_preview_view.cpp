@@ -26,9 +26,14 @@ std::string FourDecimals(double value) {
 }
 
 std::string ShortPoint(const GenerationPreviewReport& report) {
-    if (report.point == "baseline") return "Before";
-    if (report.point == "step") return "Step " + std::to_string(report.step);
-    return std::to_string(report.epoch);
+    std::string label;
+    if (report.point == "baseline") label = "Before";
+    else if (report.point == "step") label = "Step " + std::to_string(report.step);
+    else if (report.point == "chat") label = "Chat";
+    else if (report.point == "try") label = "Try";
+    else label = std::to_string(report.epoch);
+    if (report.pass_number > 1) label += " #" + std::to_string(report.pass_number);
+    return label;
 }
 
 std::string FirstLine(const std::string& text) { return text.substr(0, text.find('\n')); }

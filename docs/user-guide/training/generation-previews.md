@@ -143,7 +143,9 @@ once the run has a preview folder; Data Studio's Results lists every run of
 the project that wrote previews, newest first.
 
 The view checks for report changes every two seconds while open. It reuses
-reports whose filename, size and modification time are unchanged. If you select
+reports whose filename, size and modification time are unchanged. When the
+same point runs again, **2 #3** means epoch 2, pass 3. The tooltip and
+comparison headings also show the pass number. If you select
 a specific pass under **Show** or **Compare two points**, it stays selected by
 filename when other reports arrive. If that file disappears, the view returns
 to its default for that selection. An unreadable or unsupported report appears

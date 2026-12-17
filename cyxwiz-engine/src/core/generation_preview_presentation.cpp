@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -62,6 +63,23 @@ std::string WithThousands(long long value) {
 
 int PointOrder(const std::string& point) { return point == "baseline" ? 0 : 1; }
 
+std::string ReportStem(const std::string& point, int epoch, long long step) {
+    if (point == "baseline" || point == "try" || point == "chat") return point;
+    if (point == "step") return "step_" + std::to_string(step);
+    return "epoch_" + std::to_string(epoch);
+}
+
+int PassNumber(const GenerationPreviewReport& report) {
+    const auto stem = report.file.stem().u8string();
+    const std::string name(stem.begin(), stem.end());
+    const auto prefix = ReportStem(report.point, report.epoch, report.step) + "_";
+    if (name.compare(0, prefix.size(), prefix) != 0) return 1;
+    int pass = 0;
+    const auto* end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data() + prefix.size(), end, pass);
+    return parsed.ec == std::errc{} && parsed.ptr == end && pass >= 2 ? pass : 1;
+}
+
 }  // namespace
 
 std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::filesystem::path& path,
@@ -98,6 +116,7 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         report.epoch = document.value("epoch", 0);
         report.total_epochs = document.value("total_epochs", 0);
         report.step = document.value("step", 0LL);
+        report.pass_number = PassNumber(report);
         report.weights = document.value("weights", "current");
         report.mode = document.value("mode", "continuation");
         report.chat_template = document.value("template", "");
@@ -277,11 +296,7 @@ bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& 
 
 std::filesystem::path GenerationPreviewReportPath(const std::filesystem::path& directory, const std::string& point,
                                                   int epoch, long long step) {
-    std::string stem = point == "baseline" ? "baseline"
-                       : point == "try"    ? "try"
-                       : point == "chat"   ? "chat"
-                       : point == "step"   ? "step_" + std::to_string(step)
-                                           : "epoch_" + std::to_string(epoch);
+    const auto stem = ReportStem(point, epoch, step);
     auto path = directory / (stem + ".json");
     std::error_code ec;
     for (int n = 2; std::filesystem::exists(path, ec); ++n) path = directory / (stem + "_" + std::to_string(n) + ".json");
@@ -350,7 +365,7 @@ GenerationPreviewSummary SummarizeGenerationPreview(const GenerationPreviewRepor
     return summary;
 }
 
-std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
+static std::string PointDescription(const GenerationPreviewReport& report) {
     if (report.point == "baseline") return "Before training";
     if (report.point == "try") return "Try: epoch " + std::to_string(report.epoch) + " " + report.weights + " weights";
     if (report.point == "chat")
@@ -361,6 +376,12 @@ std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
     if (report.total_epochs > 0)
         return "Epoch " + std::to_string(report.epoch) + " of " + std::to_string(report.total_epochs);
     return "Epoch " + std::to_string(report.epoch);
+}
+
+std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
+    auto label = PointDescription(report);
+    if (report.pass_number > 1) label += " · pass " + std::to_string(report.pass_number);
+    return label;
 }
 
 std::string GenerationPreviewStopLabel(const GenerationPreviewSample& sample, int max_new_tokens) {

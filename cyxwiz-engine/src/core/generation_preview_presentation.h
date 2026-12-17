@@ -62,6 +62,7 @@ struct GenerationPreviewReport {
     std::optional<double> validation_loss;  // Of the epoch, when the run had validation.
     std::vector<GenerationPreviewSample> samples;
     std::filesystem::path file;
+    int pass_number = 1;  // The writer's retry suffix, independent of the other files still present.
 };
 
 constexpr int kGenerationPreviewReportSchema = 2;
