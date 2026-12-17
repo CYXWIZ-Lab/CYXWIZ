@@ -476,7 +476,20 @@ bool CyxWizApp::Initialize() {
     gui::SetEveryWindowMayLeave(cyxwiz::core::EngineConfig::Instance().EveryWindowMayLeave());
 
     // Setup Platform/Renderer backends
+#ifdef _WIN32
+    // Windows can deliver a wheel tick before the pending cursor move. Queue its
+    // position first so ImGui routes the tick to the panel under the pointer.
+    // The GLFW backend chains this callback before submitting the wheel itself.
+    glfwSetScrollCallback(window_, [](GLFWwindow* window, double, double) {
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        ImGui_ImplGlfw_CursorPosCallback(window, x, y);
+    });
+#endif
     ImGui_ImplGlfw_InitForOpenGL(window_, true);
+#ifdef _WIN32
+    ImGui_ImplGlfw_SetCallbacksChainForAllWindows(true);  // Include detached panels.
+#endif
     ImGui_ImplOpenGL3_Init(glsl_version);
     gui::NameSeparateWindows();
     cyxwiz::plot::CapturePlotsInSeparateWindows();

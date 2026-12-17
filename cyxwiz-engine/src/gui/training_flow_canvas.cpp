@@ -304,7 +304,24 @@ void TrainingFlowCanvas::DrawLink(size_t index, const ImVec2* curve, ImDrawList*
             draw_list->AddCircleFilled(end, r, ui::ToU32(dot));
         }
     }
-    if (tagged) tags_.push_back({index, PointAt(total * 0.5f), back});
+    if (!tagged) return;
+    ImVec2 anchor = PointAt(total * .5f);
+    if (link.labels && (anchor.y < canvas_min_.y || anchor.y > canvas_max_.y)) {
+        // At high zoom the middle of the curve can fall below the footer.
+        // Follow the nearest visible part instead of pinning a detached tag.
+        float best = FLT_MAX;
+        for (size_t i = 0; i < points_.size(); ++i) {
+            const auto p = points_[i];
+            if (p.x < canvas_min_.x || p.x > canvas_max_.x || p.y < canvas_min_.y || p.y > canvas_max_.y) continue;
+            const float distance = std::abs(lengths_[i] - total * .5f);
+            if (distance < best) {
+                anchor = p;
+                best = distance;
+            }
+        }
+        if (best == FLT_MAX) return;
+    }
+    tags_.push_back({index, anchor, back});
 }
 
 void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2& map_max) {
@@ -323,6 +340,7 @@ void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2&
     const ImU32 pill = ui::ToU32(ui::WithAlpha(t.bg_panel, 0.94f));
     const studio::Rect canvas{canvas_min_.x, canvas_min_.y, canvas_max_.x, canvas_max_.y};
     const studio::Rect map{map_min.x, map_min.y, map_max.x, map_max.y};
+    const auto search = studio::SearchBox(canvas, map, std::max(28.f, ImGui::GetTextLineHeight() + 12.f));
     const float tag_size = std::clamp(base * .82f * zoom_, 11.f, 15.f);
     // Preserve the actual curve. When its center is crowded, move the
     // annotation above the cards. Hover still exposes omitted information.
@@ -333,6 +351,7 @@ void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2&
         auto overlaps = [&](float left, float top, float right, float bottom) {
             return r.left < right+4 && r.right > left-4 && r.top < bottom+4 && r.bottom > top-4;
         };
+        if (search.right > search.left && overlaps(search.left, search.top, search.right, search.bottom)) return false;
         for (const auto& prev : occupied)
             if (overlaps(prev.left, prev.top, prev.right, prev.bottom)) return false;
         occupied.push_back(r);
@@ -346,11 +365,10 @@ void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2&
         const float w = size.x + 22.0f * tag_scale, h = 19.0f * tag_scale;
         ImVec2 at = tag.at;
         const auto& link = graph_.links[tag.index];
-        if (link.labels && canvas.right - canvas.left > w + 12)
-            at.x = std::clamp(at.x, canvas.left+w * .5f+6, canvas.right-w * .5f-6);
         // Loss travels on the wire to the optimizer. Keep the tag clear
         // of the minimap header even when the wire crosses its corner.
         float top = at.y - h * 0.5f;
+        if (link.labels && !studio::FitWireLabel(at.x, top, w, h, canvas)) continue;
         studio::AvoidMinimap(at.x, top, w, h, map.top - 5.0f, canvas, map);
         if (!place(at.x, top, w, h)) {
             if (link.labels || at.x < canvas.left || at.x > canvas.right) continue;
@@ -389,6 +407,11 @@ void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2&
             for (int row = 0; row < 4 && !placed; ++row) {
                 float x = cx, y = top + row * step;
                 studio::AvoidMinimap(x, y, w, h, box.min.y - 26.0f * zoom_, canvas, map);
+                // On the last row above a card, use the space directly under
+                // Search before giving up. Keep checking nodes and wire tags.
+                if (step < 0 && x + w * .5f > search.left && x - w * .5f < search.right &&
+                    y + h > search.top && y < search.bottom + 5.f)
+                    y = search.bottom + 5.f;
                 if (place(x, y, w, h)) {
                     cx = x;
                     top = y;

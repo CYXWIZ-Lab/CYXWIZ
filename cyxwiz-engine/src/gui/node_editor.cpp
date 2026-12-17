@@ -440,6 +440,7 @@ void NodeEditor::Render() {
         const ImVec2 room = ImGui::GetContentRegionAvail();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const auto footer = MeasureCanvasFooter(room);
+        const ImVec2 graph_max(origin.x + room.x, origin.y + std::max(0.f, room.y - footer.height));
         constexpr float inset = 10.0f;
         // Keep all four corner choices. A compact navigator leaves the graph
         // center available even when the footer wraps in a short dock.
@@ -486,7 +487,7 @@ void NodeEditor::Render() {
         // Change the transform once, before either the nodes or their flow
         // read it. An active child overlay (search, minimap) owns its wheel.
         if (!mouse_in_minimap_bounds && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-            ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + room.x, origin.y + room.y - footer.height))) {
+            ImGui::IsMouseHoveringRect(origin, graph_max)) {
             const float wheel = ImGui::GetIO().MouseWheel;
             if (wheel != 0.f && (wheel > 0 || zoom_ > cyxwiz::studio_toolbar::kZoomMin)) {
                 const float old = zoom_;
@@ -613,16 +614,14 @@ void NodeEditor::Render() {
             }
         }
 
-        training_flow_->BeforeEndNodeEditor(
-            zoom_, level, canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x, canvas_origin_.y + canvas_size_.y));
+        training_flow_->BeforeEndNodeEditor(zoom_, level, canvas_origin_, graph_max);
         ImNodes::EndNodeEditor();
         // What follows is menus, dialogs and tooltips: they read at the
         // normal size at any zoom (a popup takes this window's font scale).
         ImGui::SetWindowFontScale(1.0f);
         training_flow_->AfterEndNodeEditor(minimap_screen_min_, minimap_screen_max_);
 
-        node_buttons_.Finish({canvas_origin_.x, canvas_origin_.y, canvas_origin_.x + canvas_size_.x,
-                              canvas_origin_.y + canvas_size_.y - footer.height},
+        node_buttons_.Finish({canvas_origin_.x, canvas_origin_.y, graph_max.x, graph_max.y},
                              {minimap_screen_min_.x, minimap_screen_min_.y, minimap_screen_max_.x, minimap_screen_max_.y},
                              training_flow_->MetricBounds());
         const bool on_action = node_buttons_.Captured();

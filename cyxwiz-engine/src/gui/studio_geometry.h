@@ -27,6 +27,18 @@ struct Rect {
     float left, top, right, bottom;
 };
 
+// Keep the label wire's entire tag inside the graph, above the footer.
+// Leave the wire itself at its real position as the camera moves.
+inline bool FitWireLabel(float& cx, float& top, float w, float h, Rect canvas) {
+    constexpr float gap = 6.f;
+    if (canvas.right - canvas.left < w || canvas.bottom - canvas.top < h) return false;
+    cx = canvas.right - canvas.left <= w + 2 * gap ? (canvas.left + canvas.right) * .5f :
+         std::clamp(cx, canvas.left + w * .5f + gap, canvas.right - w * .5f - gap);
+    top = canvas.bottom - canvas.top <= h + 2 * gap ? (canvas.top + canvas.bottom - h) * .5f :
+          std::clamp(top, canvas.top + gap, canvas.bottom - h - gap);
+    return true;
+}
+
 // All dimensions are screen pixels. Prefer a position above the caption,
 // then try the other sides and canvas edges before obscuring live readouts.
 inline Rect PanelOverlay(Rect canvas, Rect node, Rect map, const std::vector<Rect>& metrics,

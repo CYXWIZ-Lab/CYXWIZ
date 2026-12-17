@@ -83,6 +83,29 @@ void CheckCanvasCatalog() {
 
 int main() {
     CheckCanvasCatalog();
+    {
+        using namespace gui::studio;
+        const Rect graph{204, 166, 1474, 591};
+        float x = 840, y = 581;
+        Check(FitWireLabel(x, y, 80, 20, graph) && x == 840 && y + 20 == 585,
+              "Bottom wire label clears the footer at full detail");
+        y = 400;
+        Check(FitWireLabel(x, y, 80, 20, graph) && x == 840 && y == 400,
+              "Interior wire label stays on the curve");
+        x = 200;
+        y = 160;
+        Check(FitWireLabel(x, y, 80, 20, graph) && x == 250 && y == 172,
+              "Top and left edges use the same safe inset");
+        x = 1470;
+        y = 590;
+        Check(FitWireLabel(x, y, 80, 20, graph), "Label fits near bottom right");
+        AvoidMinimap(x, y, 80, 20, 491, graph, {1284, 496, 1464, 581});
+        Check(y + 20 <= 491 && y >= graph.top, "Keep the adjusted label clear of the minimap");
+        Check(FitWireLabel(x, y, 80, 20, {10, 30, 90, 50}) && x == 50 && y == 30,
+              "Exact-size dock needs no padding");
+        Check(!FitWireLabel(x, y, 80, 20, {10, 30, 89, 50}) &&
+              !FitWireLabel(x, y, 80, 20, {10, 30, 90, 49}), "Never draw a partial label");
+    }
     namespace inspector = cyxwiz::studio_inspector;
     {
         gui::MLNode first{};
