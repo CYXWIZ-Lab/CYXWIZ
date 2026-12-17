@@ -127,6 +127,7 @@ std::uint64_t Walk(const ProjectScan& scan, ProjectTree* tree, const CancelScan&
         item->relative_path = path.lexically_relative(root).string();
         item->is_directory = directory;
         item->file_size = size;
+        item->modified_ticks = error ? 0 : stamp.time_since_epoch().count();
         item->modified_time = error ? "Unknown" : ModifiedTime(stamp);
         item->type = directory ? AssetType::Folder : Classify(item->absolute_path, formats);
         auto* child = item.get();
@@ -136,6 +137,12 @@ std::uint64_t Walk(const ProjectScan& scan, ProjectTree* tree, const CancelScan&
     }
     if (ec) throw fs::filesystem_error("Scanning project files", root, ec);
     return hash ? hash : 1;  // Zero means cancelled.
+}
+
+void SortTree(AssetItem& parent, SortMode mode) {
+    SortFolder(parent, mode);
+    for (auto& child : parent.children)
+        if (child->is_directory) SortTree(*child, mode);
 }
 
 bool ApplyFilter(AssetItem& item, const std::string& lower) {
@@ -152,6 +159,25 @@ bool ApplyFilter(AssetItem& item, const std::string& lower) {
 
 }  // namespace
 
+void PreviewKey::Capture(const AssetItem& item) {
+    path = item.absolute_path;
+    bytes = item.file_size;
+    ticks = item.modified_ticks;
+    type = item.type;
+}
+
+bool PreviewKey::Matches(const AssetItem& item) const {
+    return ticks == item.modified_ticks && bytes == item.file_size &&
+           type == item.type && path == item.absolute_path;
+}
+
+const AssetItem* FindAsset(const AssetItem& root, const std::string& path) {
+    if (root.absolute_path == path) return &root;
+    for (const auto& child : root.children)
+        if (const auto* item = FindAsset(*child, path)) return item;
+    return nullptr;
+}
+
 AssetType DetermineAssetType(const std::string& path) {
     return Classify(path, data_input::ExternalFormats());
 }
@@ -166,8 +192,7 @@ ProjectTree ReadProjectTree(const ProjectScan& scan, SortMode sort, const Cancel
     tree.root->is_expanded = true;
     tree.signature = Walk(scan, &tree, stop);
     if (!tree.signature) return {};
-    tree.sort = sort;
-    SortChildren(*tree.root, sort);
+    SortTree(*tree.root, sort);
     return tree;
 }
 
@@ -202,37 +227,19 @@ std::vector<AssetItem*> SelectionRows(AssetItem& root, bool searching, AssetItem
     return rows;
 }
 
-void SortChildren(AssetItem& parent, SortMode mode) {
-    std::sort(parent.children.begin(), parent.children.end(),
-        [mode](const std::unique_ptr<AssetItem>& a, const std::unique_ptr<AssetItem>& b) {
-            // Directories always come first
-            if (a->is_directory != b->is_directory) {
-                return a->is_directory;
-            }
-
-            switch (mode) {
-                case SortMode::Name:
-                    return a->name < b->name;
-                case SortMode::Date:
-                    return a->modified_time > b->modified_time;  // Newest first
-                case SortMode::Size:
-                    return a->file_size > b->file_size;  // Largest first
-                case SortMode::Type:
-                    if (a->type != b->type) {
-                        return static_cast<int>(a->type) < static_cast<int>(b->type);
-                    }
-                    return a->name < b->name;
-                default:
-                    return a->name < b->name;
-            }
-        });
-
-    // Recursively sort children
-    for (auto& child : parent.children) {
-        if (child->is_directory) {
-            SortChildren(*child, mode);
-        }
-    }
+bool SortFolder(AssetItem& parent, SortMode mode) {
+    if (parent.child_order == mode) return false;
+    std::sort(parent.children.begin(), parent.children.end(), [mode](const auto& a, const auto& b) {
+        if (a->is_directory != b->is_directory) return a->is_directory;
+        if (mode == SortMode::Date && a->modified_ticks != b->modified_ticks)
+            return a->modified_ticks > b->modified_ticks;
+        if (mode == SortMode::Size && a->file_size != b->file_size)
+            return a->file_size > b->file_size;
+        if (mode == SortMode::Type && a->type != b->type) return a->type < b->type;
+        return a->name < b->name;
+    });
+    parent.child_order = mode;
+    return true;
 }
 
 }  // namespace cyxwiz::assets

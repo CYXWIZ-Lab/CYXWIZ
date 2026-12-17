@@ -77,6 +77,8 @@ private:
     // panel, below it in a narrow one. A bounded peek only; data enters the
     // Engine through a Data Input.
     void RenderFilePreview(const AssetItem& item, const ImVec2& size);
+    void StartScan(bool reload_previews);
+    void ClearPreviews();
     void RefreshFilePreview(const AssetItem& item);
     void RenderPreviewTable();
     void RenderPreviewLines();
@@ -102,8 +104,6 @@ private:
     void CollapseAll();
     void SetExpandedRecursive(AssetItem* item, bool expanded);
 
-    // Sorting helpers
-    void SortAssets();
 
     // Selection helpers
     bool IsSelected(AssetItem* item) const;
@@ -160,8 +160,14 @@ private:
     // File preview state: the peek (a loaded dataset's page is shown through
     // it too), its column type labels, and the pane's size per placement.
     bool show_dataset_preview_ = true;
-    std::string preview_path_;
-    std::string preview_modified_;
+    assets::PreviewKey preview_key_;
+    std::weak_ptr<const void> preview_source_;
+    std::chrono::steady_clock::time_point next_registry_check_{};
+    std::vector<float> preview_widths_;
+    ImFont* preview_font_ = nullptr;
+    float preview_font_size_ = 0.0f;
+    float preview_spacing_ = 0.0f;
+    std::size_t preview_column_start_ = 0;
     std::string preview_dataset_name_;
     std::string preview_registry_name_;  // the registry's name for the file when last read
     assets::FilePeek file_peek_;
@@ -207,7 +213,7 @@ private:
 
     // Quick Preview popup state
     bool show_quick_preview_ = false;
-    std::string quick_preview_path_;
+    assets::PreviewKey quick_preview_key_;
     gui::PreviewRenderer quick_preview_renderer_;
     // The pane and popup can both queue images for the same ImGui frame.
     std::unique_ptr<gui::PreviewRenderer> embedded_image_renderer_;

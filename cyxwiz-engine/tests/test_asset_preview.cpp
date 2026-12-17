@@ -40,6 +40,14 @@ void WriteText(const fs::path& path, const std::string& text) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    Check(PreviewColumns(0, 0).count == 0 && PreviewColumns(511, 0).count == 511,
+          "ordinary tables reserve the row-number column");
+    Check(PreviewColumns(512, 0).count == 128 && PreviewColumns(512, 384).count == 128,
+          "wide previews fit the renderer");
+    const auto tail = PreviewColumns(513, 512);
+    Check(tail.first == 512 && tail.count == 1 && PreviewColumns(513, 640).first == 0,
+          "last partial page and stale page offset");
+
     // --keep <dir>: write the fixtures there and leave them (sample files for
     // a screen check of the Asset Browser preview).
     const bool keep = argc > 2 && std::string(argv[1]) == "--keep";

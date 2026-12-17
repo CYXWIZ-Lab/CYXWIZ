@@ -43,7 +43,7 @@ The buttons above the search field, from the left (hover one for its name):
 | **Expand All** / **Collapse All** | Opens or closes every folder in the tree |
 | **Show hidden files** / **Hide hidden files** (eye) | Shows or hides files and folders whose name starts with a dot, and reads the tree again |
 | **Show the file preview** / **Hide the file preview** (columns) | Shows or hides the preview pane under the tree |
-| **Sort by** (`Name`, `Date`, `Size`, `Type`) | Sorts every folder: by name, newest first, largest first, or by kind of file then name. Folders always come before files. |
+| **Sort by** (`Name`, `Date`, `Size`, `Type`) | Sorts by name, newest first, largest first, or by file type. Folders come first. Ties use the name. Closed folders take the new order when you open them. |
 
 ## Double-click
 
@@ -63,6 +63,16 @@ The Script Editor opens `.py`, `.pyw`, `.cyx`, `.ipynb`, `.csv`, `.tsv`,
 The preview pane and **Quick Preview** can show different images at the same
 time. Each keeps its own image on the GPU and releases it when you switch
 that preview to a different image.
+
+When the Asset Browser detects a change in a file's size or modification
+time, it refreshes the open preview. **Date** sorting and change detection
+use the full timestamp, even when two files show the same minute. Press
+**F5** in the Asset Browser if an edit preserved both size and timestamp.
+
+For a dataset already loaded by **Data Input**, the pane shows the loaded
+rows. Reload the dataset to pick up edits on disk. For tables with more than
+511 columns, use **Next columns** and **Previous columns** to step through
+128 columns at a time.
 
 Under a file's preview, buttons take it further:
 

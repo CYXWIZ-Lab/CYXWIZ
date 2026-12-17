@@ -5,7 +5,6 @@
 #include <spdlog/spdlog.h>
 #include <filesystem>
 #include <algorithm>
-#include <sstream>
 
 namespace gui {
 
@@ -17,15 +16,25 @@ TextPreviewRenderer::TextPreviewRenderer() {
 TextPreviewRenderer::~TextPreviewRenderer() = default;
 
 void TextPreviewRenderer::SetContent(const std::string& content, SyntaxLanguage lang) {
-    if (content == current_content_ && lang == current_lang_) return;
+    if (is_initialized_ && content == current_content_ && lang == current_lang_) return;
 
     current_content_ = content;
     current_lang_ = lang;
     use_syntax_ = (lang != SyntaxLanguage::None);
 
+    line_starts_.clear();
     if (use_syntax_) {
         ApplyLanguage(lang);
         editor_.SetText(content);
+    } else {
+        // Match getline: keep blank lines, without inventing a row after a
+        // final newline. Offsets stay valid until the next SetContent.
+        for (std::size_t pos = 0; pos < current_content_.size();) {
+            line_starts_.push_back(pos);
+            const auto end = current_content_.find('\n', pos);
+            if (end == std::string::npos) break;
+            pos = end + 1;
+        }
     }
 
     is_initialized_ = true;
@@ -57,34 +66,26 @@ void TextPreviewRenderer::Render() {
 
 void TextPreviewRenderer::RenderPlainText() {
     const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
-    // Split into lines
-    std::vector<std::string> lines;
-    std::istringstream stream(current_content_);
-    std::string line;
-    while (std::getline(stream, line)) {
-        lines.push_back(line);
-    }
-
-    if (lines.empty()) {
+    if (line_starts_.empty()) {
         ImGui::TextColored(t.text_dim, "(empty)");
         return;
     }
 
     // Status line
-    ImGui::TextColored(t.text_dim, "%zu lines", lines.size());
+    ImGui::TextColored(t.text_dim, "%zu lines", line_starts_.size());
     ImGui::Separator();
 
     ImGui::BeginChild("##PlainTextContent", ImVec2(0, 0), false);
 
     // Calculate line number width
     int digits = 1;
-    size_t n = lines.size();
+    size_t n = line_starts_.size();
     while (n >= 10) { digits++; n /= 10; }
     float line_num_width = ImGui::CalcTextSize("0").x * (digits + 2);
 
     // Use clipper for performance with large files
     ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(lines.size()));
+    clipper.Begin(static_cast<int>(line_starts_.size()));
 
     while (clipper.Step()) {
         for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; i++) {
@@ -103,9 +104,12 @@ void TextPreviewRenderer::RenderPlainText() {
             ImGui::SameLine(line_num_width + ImGui::CalcTextSize("| ").x);
 
             // Content
-            if (i < static_cast<int>(lines.size())) {
-                ImGui::TextUnformatted(lines[i].c_str());
-            }
+            const auto index = static_cast<size_t>(i);
+            const auto first = line_starts_[index];
+            auto end = index + 1 < line_starts_.size() ? line_starts_[index + 1] - 1 : current_content_.size();
+            if (end > first && current_content_[end - 1] == '\n') --end;
+            if (end > first && current_content_[end - 1] == '\r') --end;
+            ImGui::TextUnformatted(current_content_.data() + first, current_content_.data() + end);
         }
     }
 

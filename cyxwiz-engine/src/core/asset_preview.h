@@ -6,6 +6,7 @@
 // registers the data: a Data Input is the one way data enters the Engine
 // (on-disk, lazily loaded, any size). No ImGui here.
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,6 +45,19 @@ bool PeeksAsText(FileKind kind);
 // CSV / TSV as its text. The Asset Browser's double-click, Open and
 // "Open as text" use this one rule.
 bool OpensInScriptEditor(const std::string& path);
+
+// ImGui allows 512 columns including the frozen row number.
+inline constexpr std::size_t kWidePageSize = 128;
+struct PreviewColumnRange {
+    std::size_t first;
+    std::size_t count;
+};
+
+inline PreviewColumnRange PreviewColumns(std::size_t total, std::size_t first) {
+    if (total <= 511) return {0, total};
+    if (first >= total) first = 0;
+    return {first, total - first < kWidePageSize ? total - first : kWidePageSize};
+}
 
 struct FilePeek {
     bool ok = false;

@@ -24,7 +24,7 @@ void Write(const fs::path& path, const char* content = "fixture") {
     Check(bool(out), "fixture write");
 }
 
-const AssetItem& Child(const AssetItem& parent, const std::string& name) {
+AssetItem& Child(AssetItem& parent, const std::string& name) {
     for (const auto& child : parent.children)
         if (child->name == name) return *child;
     throw std::runtime_error("missing " + name);
@@ -71,7 +71,7 @@ int main() try {
     Check(tree.root && tree.files == 6 && Recount(*tree.root) == tree.files, "filtered file count");
     Check(tree.root->children.front()->name == "cache", "folders first, sorted by name");
     Check(Child(*tree.root, "sample.ext25").type == AssetType::Dataset, "external format");
-    const auto& folder = Child(*tree.root, "data");
+    auto& folder = Child(*tree.root, "data");
     const auto& csv = Child(folder, "Batch.CSV");
     Check(csv.type == AssetType::Dataset && csv.file_size == 7 &&
           csv.relative_path == (fs::path("data") / "Batch.CSV").string(), "dataset metadata");
@@ -94,6 +94,10 @@ int main() try {
     Check(Child(*tree.root, "python").matches_filter, "clear filter");
     Check(SelectionRows(*tree.root, false).size() == tree.root->children.size(),
           "clearing a filter restores collapsed folders");
+    PreviewKey key;
+    key.Capture(csv);
+    Check(key.Matches(csv) && FindAsset(*tree.root, csv.absolute_path) == &csv, "preview identity");
+    const auto csv_path = csv.absolute_path;
     const auto folder_stamp = fs::last_write_time(root / "data");
     fs::last_write_time(root / "data", folder_stamp - std::chrono::seconds(10));
     Check(ProjectDiskSignature(scan) == tree.signature, "directory timestamp settling after writes");
@@ -101,6 +105,14 @@ int main() try {
     fs::last_write_time(root / "data" / "Batch.CSV", file_stamp - std::chrono::seconds(10));
     Check(ProjectDiskSignature(scan) != tree.signature, "timestamp changes on same-size files still count");
     tree = ReadProjectTree(scan, SortMode::Name);
+    const auto* edited = FindAsset(*tree.root, csv_path);
+    Check(edited && !key.Matches(*edited), "same-size edit invalidates preview");
+    key.Capture(*edited);
+    ++key.bytes;
+    Check(!key.Matches(*edited), "size change with preserved timestamp");
+    key.Capture(*edited);
+    ++key.ticks;
+    Check(!key.Matches(*edited), "single tick change under the same display minute");
     Write(root / "cache" / "new.bin");
     Write(root / "python" / "Lib" / "installed.py");
     Write(root / ".hidden" / "new.txt");
@@ -145,6 +157,26 @@ int main() try {
     std::cout << "Files " << tree.files << ", scan ms " << ms(loaded - start)
               << ", normal probe entries " << watched << " ms " << ms(probed - loaded)
               << ", setup probe entries " << pending << " ms " << ms(skipped - probed) << '\n';
+    auto& library = Child(Child(*tree.root, "python"), "Lib");
+    const auto switch_start = Clock::now();
+    Check(SortFolder(*tree.root, SortMode::Size), "new sort order applied to open folder");
+    const auto switch_end = Clock::now();
+    Check(library.child_order == SortMode::Name, "closed folder retains previous order until opened");
+    Check(!SortFolder(*tree.root, SortMode::Size), "unchanged order skips sorting");
+    Check(SortFolder(library, SortMode::Size), "newly opened folder gets requested order");
+    Check(library.children.front()->name == "installed.py", "largest file first");
+    auto& first = *library.children[0];
+    auto& second = *library.children[1];
+    first.modified_time = second.modified_time = "2026-12-17 10:30";
+    first.modified_ticks = 41;
+    second.modified_ticks = 42;
+    for (std::size_t i = 2; i < library.children.size(); ++i)
+        library.children[i]->modified_ticks = 40;
+    SortFolder(library, SortMode::Date);
+    Check(library.children.front().get() == &second, "date sort uses sub-minute timestamps");
+    std::cout << "Root sort entries " << tree.root->children.size()
+              << ", deferred folder entries " << library.children.size()
+              << ", root sort ms " << ms(switch_end - switch_start) << '\n';
     std::cout << "Asset tree checks passed\n";
     return 0;
 } catch (const std::exception& e) {

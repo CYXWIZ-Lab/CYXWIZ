@@ -8,11 +8,6 @@
 namespace gui {
 
 void HexPreviewRenderer::LoadFile(const std::string& filepath, size_t max_bytes) {
-    // Avoid reloading
-    static std::string last_path;
-    if (filepath == last_path && !data_.empty()) return;
-    last_path = filepath;
-
     data_.clear();
     file_size_ = 0;
 

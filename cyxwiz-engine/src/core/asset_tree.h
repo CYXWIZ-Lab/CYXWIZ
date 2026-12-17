@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,17 +41,31 @@ struct AssetItem {
     bool matches_filter = true;  // Visible by name or because a descendant matched.
     bool name_matches = true;
     std::vector<std::unique_ptr<AssetItem>> children;
+    std::optional<SortMode> child_order;
 
     // File metadata
     std::uintmax_t file_size = 0;   // Size in bytes
-    std::string modified_time;       // Last modified timestamp
+    std::int64_t modified_ticks = 0;
+    std::string modified_time;       // Display only, rounded to the minute
 };
+
+// An owned key survives replacement of the scanned tree.
+struct PreviewKey {
+    std::string path;
+    std::uintmax_t bytes = 0;
+    std::int64_t ticks = 0;
+    AssetType type = AssetType::Unknown;
+
+    void Capture(const AssetItem& item);
+    bool Matches(const AssetItem& item) const;
+};
+
+const AssetItem* FindAsset(const AssetItem& root, const std::string& path);
 
 struct ProjectTree {
     std::unique_ptr<AssetItem> root;
     std::uint64_t signature = 0;
     std::size_t files = 0;
-    SortMode sort = SortMode::Name;
 };
 
 struct ProjectScan {
@@ -64,7 +79,8 @@ using CancelScan = std::function<bool(std::size_t)>;
 ProjectTree ReadProjectTree(const ProjectScan& scan, SortMode sort, const CancelScan& stop = {});
 std::uint64_t ProjectDiskSignature(const ProjectScan& scan, const CancelScan& stop = {});
 AssetType DetermineAssetType(const std::string& path);
-void SortChildren(AssetItem& item, SortMode mode);
+// Reorders immediate children only. Returns false if the order is already current.
+bool SortFolder(AssetItem& item, SortMode mode);
 void FilterTree(AssetItem& root, std::string query);
 
 // A search shows parent folders for context. Bulk selection skips those

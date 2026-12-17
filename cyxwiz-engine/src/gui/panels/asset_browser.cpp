@@ -301,6 +301,7 @@ void AssetBrowserPanel::SetProjectRoot(const std::string& root) {
     const bool changed = root != project_root_;
     if (changed) {
         // A different project starts with a fresh view and a fresh fingerprint.
+        ClearPreviews();
         directory_root_.reset();
         file_count_ = 0;
         ClearSelection();
@@ -345,7 +346,16 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
         RestoreOpenFolders(*directory_root_, open_folders);
         force_tree_state_ = true;  // apply the restored open state this frame
     }
-    if (sort_mode_ != scan_->sort) SortAssets();
+    if (show_quick_preview_) {
+        const auto* current = assets::FindAsset(*directory_root_, quick_preview_key_.path);
+        if (!current || current->is_directory) {
+            show_quick_preview_ = false;
+            quick_preview_renderer_.Invalidate();
+        } else if (!quick_preview_key_.Matches(*current)) {
+            quick_preview_key_.Capture(*current);
+            quick_preview_renderer_.Invalidate();
+        }
+    }
     if (!current_search_query_.empty()) assets::FilterTree(*directory_root_, current_search_query_);
 
     // Old item pointers died with the old tree: re-point by path, or drop.
@@ -371,7 +381,7 @@ void AssetBrowserPanel::PollForExternalChanges() {
             if (change_probe_owner_.expired()) return;
             if (!have_disk_signature_ || signature != last_disk_signature_) {
                 spdlog::info("Asset browser: project files changed on disk; rescanning");
-                Refresh();
+                StartScan(false);
             }
         } catch (const std::exception& e) {
             spdlog::warn("Asset browser change check failed: {}", e.what());
@@ -390,6 +400,10 @@ void AssetBrowserPanel::PollForExternalChanges() {
 }
 
 void AssetBrowserPanel::Refresh() {
+    StartScan(true);
+}
+
+void AssetBrowserPanel::StartScan(bool reload_previews) {
     if (project_root_.empty()) {
         Clear();
         return;
@@ -414,7 +428,7 @@ void AssetBrowserPanel::Refresh() {
             if (auto result = owner.lock()) *result = std::move(tree);
         },
         nullptr,
-        [this](bool success, const std::string& error) {
+        [this, reload_previews](bool success, const std::string& error) {
             // The manager delivers this on the main thread only while this
             // particular scan is current, including on same-project refresh.
             scanning_task_id_ = 0;
@@ -427,11 +441,30 @@ void AssetBrowserPanel::Refresh() {
             file_count_ = scan_->files;
             last_disk_signature_ = scan_->signature;
             have_disk_signature_ = true;
+            if (reload_previews) {
+                preview_key_ = {};
+                quick_preview_renderer_.Invalidate();
+            }
             ApplyRescannedTree(std::move(scan_->root));
         }, owner);
 }
 
+void AssetBrowserPanel::ClearPreviews() {
+    preview_key_ = {};
+    preview_source_.reset();
+    preview_registry_name_.clear();
+    preview_dataset_name_.clear();
+    preview_column_types_.clear();
+    preview_widths_.clear();
+    file_peek_ = {};
+    embedded_image_renderer_.reset();
+    show_quick_preview_ = false;
+    quick_preview_key_ = {};
+    quick_preview_renderer_.Invalidate();
+}
+
 void AssetBrowserPanel::Clear() {
+    ClearPreviews();
     if (scanning_task_id_) AsyncTaskManager::Instance().Cancel(scanning_task_id_);
     scanning_task_id_ = 0;
     scan_.reset();
@@ -515,7 +548,6 @@ void AssetBrowserPanel::RenderToolbar() {
             bool is_selected = (static_cast<int>(sort_mode_) == i);
             if (ImGui::Selectable(sort_names[i], is_selected)) {
                 sort_mode_ = static_cast<SortMode>(i);
-                SortAssets();
             }
             if (is_selected) {
                 ImGui::SetItemDefaultFocus();
@@ -549,7 +581,9 @@ void AssetBrowserPanel::RenderDirectoryView() {
         return;
     }
 
-    // Render directory tree
+    // The scan sorted the tree in the background. A later sort change
+    // reaches closed folders only when their children are actually drawn.
+    assets::SortFolder(*directory_root_, sort_mode_);
     for (auto& child : directory_root_->children) {
         RenderAssetNode(*child);
     }
@@ -767,7 +801,8 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
             if (!IsDatasetFile(item) && IsPreviewableFile(item)) {
                 if (ImGui::MenuItem(ICON_FA_EYE " Quick Preview")) {
                     show_quick_preview_ = true;
-                    quick_preview_path_ = item.absolute_path;
+                    quick_preview_key_.Capture(item);
+                    quick_preview_renderer_.Invalidate();
                 }
             }
             // Open in CyxWiz Studio (for .cyxgraph files only)
@@ -874,6 +909,7 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
 
     // Recursively render children if node is open (and not a leaf)
     if (node_open && !is_leaf) {
+        assets::SortFolder(item, sort_mode_);
         for (auto& child : item.children) {
             RenderAssetNode(*child, depth + 1);
         }
@@ -1280,12 +1316,6 @@ void AssetBrowserPanel::SetExpandedRecursive(AssetItem* item, bool expanded) {
     }
 }
 
-void AssetBrowserPanel::SortAssets() {
-    if (directory_root_) {
-        assets::SortChildren(*directory_root_, sort_mode_);
-    }
-}
-
 bool AssetBrowserPanel::IsSelected(AssetItem* item) const {
     return selected_items_.find(item) != selected_items_.end();
 }
@@ -1384,12 +1414,12 @@ void AssetBrowserPanel::RenderQuickPreviewPopup() {
 
     ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
 
-    std::string title = "Quick Preview - " + fs::path(quick_preview_path_).filename().string() + "###QuickPreview";
+    std::string title = "Quick Preview - " + fs::path(quick_preview_key_.path).filename().string() + "###QuickPreview";
 
     if (ImGui::Begin(title.c_str(), &show_quick_preview_, ImGuiWindowFlags_NoDocking)) {
         // File info bar
-        auto content_type = ::gui::PreviewRenderer::DetectFileType(quick_preview_path_);
-        ImGui::TextColored(ui::CurrentTokens().accent_text, "%s", quick_preview_path_.c_str());
+        auto content_type = ::gui::PreviewRenderer::DetectFileType(quick_preview_key_.path);
+        ImGui::TextColored(ui::CurrentTokens().accent_text, "%s", quick_preview_key_.path.c_str());
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 80);
 
         // Type indicator
@@ -1410,7 +1440,7 @@ void AssetBrowserPanel::RenderQuickPreviewPopup() {
 
         // Render preview content
         ImGui::BeginChild("##QuickPreviewContent", ImVec2(0, 0), false);
-        quick_preview_renderer_.RenderFilePreview(quick_preview_path_);
+        quick_preview_renderer_.RenderFilePreview(quick_preview_key_.path);
         ImGui::EndChild();
     }
     ImGui::End();
@@ -1447,8 +1477,11 @@ void AssetBrowserPanel::PreviewSplitter(bool beside) {
 }
 
 void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
-    preview_path_ = item.absolute_path;
-    preview_modified_ = item.modified_time;
+    preview_key_.Capture(item);
+    preview_source_.reset();
+    preview_widths_.clear();
+    preview_column_start_ = 0;
+    if (embedded_image_renderer_) embedded_image_renderer_->Invalidate();
     preview_dataset_name_.clear();
     preview_column_types_.clear();
     preview_registry_name_.clear();
@@ -1458,40 +1491,50 @@ void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
     // service (real types, any size, nothing read again).
     if (IsDatasetFile(item)) {
         auto& registry = DataRegistry::Instance();
-        if (auto name = registry.FindTabularDatasetBySourcePath(preview_path_)) {
+        if (auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path)) {
             preview_registry_name_ = *name;
             DataPreviewRequest request;
             request.dataset_name = *name;
             request.row_limit = kPreviewRows;
-            const DataPreviewPage page = DataPreviewService::PreviewRegisteredTabular(registry, request);
+            auto page = DataPreviewService::PreviewRegisteredTabular(registry, request);
+            preview_source_ = page.source;
             if (page.ok) {
                 preview_dataset_name_ = *name;
                 file_peek_.ok = true;
                 file_peek_.table = true;
                 file_peek_.total_rows = page.total_rows;
-                for (const auto& column : page.schema) {
-                    file_peek_.columns.push_back(column.name);
+                for (auto& column : page.schema) {
+                    file_peek_.columns.push_back(std::move(column.name));
                     file_peek_.numeric.push_back(IsNumericType(column.type));
-                    preview_column_types_.push_back(column.type);
+                    preview_column_types_.push_back(std::move(column.type));
                 }
-                file_peek_.rows = page.rows;
+                file_peek_.rows = std::move(page.rows);
                 return;
             }
         }
     }
     // Otherwise a bounded read of the file itself.
-    file_peek_ = assets::PeekFile(preview_path_);
+    file_peek_ = assets::PeekFile(item.absolute_path);
     for (const bool numeric : file_peek_.numeric) preview_column_types_.push_back(numeric ? "num" : "text");
 }
 
 void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& size) {
-    bool stale = preview_path_ != item.absolute_path || preview_modified_ != item.modified_time;
-    // A Data Input loading (or dropping) this file changes what the preview shows.
-    if (!stale && IsDatasetFile(item)) {
-        const auto loaded = DataRegistry::Instance().FindTabularDatasetBySourcePath(item.absolute_path);
-        stale = loaded.value_or(std::string()) != preview_registry_name_;
+    bool stale = !preview_key_.Matches(item);
+    const auto now = std::chrono::steady_clock::now();
+    if (!stale && IsDatasetFile(item) && now >= next_registry_check_) {
+        // Looking up the source canonicalizes the path on disk. Poll for
+        // registration changes independently of the frame rate.
+        auto& registry = DataRegistry::Instance();
+        const auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path);
+        stale = name ? *name != preview_registry_name_ : !preview_registry_name_.empty();
+        if (!stale && name) {
+            const auto current = DataPreviewService::RegisteredSource(registry, *name);
+            stale = current.owner_before(preview_source_) || preview_source_.owner_before(current);
+        }
     }
     if (stale) RefreshFilePreview(item);
+    if (stale || now >= next_registry_check_)
+        next_registry_check_ = now + std::chrono::milliseconds(250);
     const ui::Tokens& t = ui::CurrentTokens();
     const assets::FileKind kind = assets::KindOfPath(item.absolute_path, false);
 
@@ -1583,7 +1626,20 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
 
 void AssetBrowserPanel::RenderPreviewTable() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const int columns = static_cast<int>(file_peek_.columns.size());
+    const auto total = file_peek_.columns.size();
+    auto page = assets::PreviewColumns(total, preview_column_start_);
+    if (page.count < total) {
+        ImGui::TextDisabled("Columns %zu-%zu of %zu", page.first + 1, page.first + page.count, total);
+        if (page.first && ui::LinkButton("Previous columns"))
+            preview_column_start_ -= assets::kWidePageSize;
+        if (page.first + page.count < total && ui::LinkButton("Next columns"))
+            preview_column_start_ += assets::kWidePageSize;
+        if (page.first != preview_column_start_) {
+            page = assets::PreviewColumns(total, preview_column_start_);
+            preview_widths_.clear();
+        }
+    }
+    const int columns = static_cast<int>(page.count);
     const int rows = static_cast<int>(file_peek_.rows.size());
     if (columns == 0) {
         ImGui::TextDisabled("No columns.");
@@ -1599,32 +1655,43 @@ void AssetBrowserPanel::RenderPreviewTable() {
     ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, ui::Mix(t.bg_window, t.bg_raised, 0.2f));
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoBordersInBody;
+    ImGui::PushID(static_cast<int>(page.first));
     if (ImGui::BeginTable("##peek_table", columns + 1, flags, ImVec2(0.0f, height))) {
         ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
         // Each column fits its header (name and type) and its cells; ImGui's
         // auto-fit leaves the header row out and clipped the type label.
         const float gap = ImGui::GetStyle().ItemSpacing.x;
-        for (int c = 0; c < columns; ++c) {
-            const auto column = static_cast<size_t>(c);
-            float width = ImGui::CalcTextSize(file_peek_.columns[column].c_str()).x;
-            if (column < preview_column_types_.size())
-                width += gap + ImGui::CalcTextSize(preview_column_types_[column].c_str()).x;
-            for (const auto& row : file_peek_.rows)
-                if (column < row.size()) width = std::max(width, ImGui::CalcTextSize(row[column].c_str()).x);
-            ImGui::TableSetupColumn(file_peek_.columns[column].c_str(), ImGuiTableColumnFlags_WidthFixed,
-                                    std::min(width, 320.0f));
+        if (preview_widths_.size() != page.count || preview_font_ != ImGui::GetFont() ||
+            preview_font_size_ != ImGui::GetFontSize() || preview_spacing_ != gap) {
+            preview_font_ = ImGui::GetFont();
+            preview_font_size_ = ImGui::GetFontSize();
+            preview_spacing_ = gap;
+            preview_widths_.resize(page.count);
+            for (size_t i = 0; i < page.count; ++i) {
+                const auto column = page.first + i;
+                float width = ImGui::CalcTextSize(file_peek_.columns[column].c_str()).x;
+                if (column < preview_column_types_.size())
+                    width += gap + ImGui::CalcTextSize(preview_column_types_[column].c_str()).x;
+                for (const auto& row : file_peek_.rows)
+                    if (column < row.size()) width = std::max(width, ImGui::CalcTextSize(row[column].c_str()).x);
+                preview_widths_[i] = std::min(width, 320.0f);
+            }
         }
+        for (size_t i = 0; i < page.count; ++i)
+            ImGui::TableSetupColumn(file_peek_.columns[page.first + i].c_str(),
+                                    ImGuiTableColumnFlags_WidthFixed, preview_widths_[i]);
         // Header: the name, then its type in the info tone.
         ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
         ImGui::TableSetColumnIndex(0);
         ImGui::TextDisabled("#");
         for (int c = 0; c < columns; ++c) {
-            ImGui::TableSetColumnIndex(c + 1);
-            ImGui::TextUnformatted(file_peek_.columns[static_cast<size_t>(c)].c_str());
-            if (static_cast<size_t>(c) < preview_column_types_.size()) {
+            if (!ImGui::TableSetColumnIndex(c + 1)) continue;
+            const auto index = page.first + static_cast<size_t>(c);
+            ImGui::TextUnformatted(file_peek_.columns[index].c_str());
+            if (index < preview_column_types_.size()) {
                 ImGui::SameLine();
-                ImGui::TextColored(t.info, "%s", preview_column_types_[static_cast<size_t>(c)].c_str());
+                ImGui::TextColored(t.info, "%s", preview_column_types_[index].c_str());
             }
         }
         for (int r = 0; r < rows; ++r) {
@@ -1632,13 +1699,15 @@ void AssetBrowserPanel::RenderPreviewTable() {
             ImGui::TableSetColumnIndex(0);
             ImGui::TextDisabled("%d", r + 1);
             const auto& row = file_peek_.rows[static_cast<size_t>(r)];
-            for (int c = 0; c < columns && static_cast<size_t>(c) < row.size(); ++c) {
-                ImGui::TableSetColumnIndex(c + 1);
-                ImGui::TextUnformatted(row[static_cast<size_t>(c)].c_str());
+            for (int c = 0; c < columns; ++c) {
+                const auto index = page.first + static_cast<size_t>(c);
+                if (index >= row.size()) break;
+                if (ImGui::TableSetColumnIndex(c + 1)) ImGui::TextUnformatted(row[index].c_str());
             }
         }
         ImGui::EndTable();
     }
+    ImGui::PopID();
     ImGui::PopStyleColor(2);
 
     // Where the rows came from.
