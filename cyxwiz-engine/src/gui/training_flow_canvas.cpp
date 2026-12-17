@@ -1,4 +1,5 @@
 #include "training_flow_canvas.h"
+#include "studio_geometry.h"
 
 #include "node_editor.h"
 #include "subgraph_presentation.h"
@@ -307,7 +308,7 @@ void TrainingFlowCanvas::DrawLink(size_t index, const ImVec2* curve, ImDrawList*
     if (tagged) tags_.push_back({index, PointAt(total * 0.5f), total, back});
 }
 
-void TrainingFlowCanvas::AfterEndNodeEditor() {
+void TrainingFlowCanvas::AfterEndNodeEditor(const ImVec2& map_min, const ImVec2& map_max) {
     ImNodes::EditorContextSetLinkDrawCallback(nullptr, nullptr);
     if (!frame_.active || !settings_.show_values || !canvas_draw_list_) return;
     const ui::Tokens& t = ui::CurrentTokens();
@@ -317,6 +318,8 @@ void TrainingFlowCanvas::AfterEndNodeEditor() {
     draw->PushClipRect(canvas_min_, canvas_max_, false);
 
     const ImU32 pill = ui::ToU32(ui::WithAlpha(t.bg_panel, 0.94f));
+    const studio::Rect canvas{canvas_min_.x, canvas_min_.y, canvas_max_.x, canvas_max_.y};
+    const studio::Rect map{map_min.x, map_min.y, map_max.x, map_max.y};
     const float tag_size = base * 0.82f * zoom_;
     if (tag_size >= kMinTextSize) {
         const float k = tag_size / 11.5f;  // the mockup's tag at 11.5 px
@@ -328,7 +331,12 @@ void TrainingFlowCanvas::AfterEndNodeEditor() {
             ImVec2 at = tag.at;
             // A wire too short for its tag: the tag sits under it.
             if (tag.length < std::max(kShortWire * zoom_, w + 16.0f * k)) at.y += kUnderWire * zoom_;
-            const ImVec2 min(at.x - w * 0.5f, at.y - h * 0.5f), max(at.x + w * 0.5f, at.y + h * 0.5f);
+            // Loss travels on the wire to the optimizer. Keep the tag clear
+            // of the minimap header even when the wire crosses its corner.
+            float top = at.y - h * 0.5f;
+            studio::AvoidMinimap(at.x, top, w, h, map.top - 5.0f, canvas, map);
+            at.y = top + h * 0.5f;
+            const ImVec2 min(at.x - w * 0.5f, top), max(at.x + w * 0.5f, top + h);
             draw->AddRectFilled(min, max, pill, h * 0.5f);
             const ImVec4 dot = !settings_.animate ? t.running : tag.backward ? t.warning : t.success;
             draw->AddCircleFilled(ImVec2(min.x + 8.0f * k, at.y), 2.6f * k, ui::ToU32(dot));
@@ -346,7 +354,8 @@ void TrainingFlowCanvas::AfterEndNodeEditor() {
             const float w = size.x + 20.0f * k, h = 24.0f * k;
             float top = box.max.y + kReadoutGap * zoom_;
             if (reserved_node_ == box.node_id) top = std::max(top, reserved_y_ + 4.0f * zoom_);  // under the badge
-            const float cx = (box.min.x + box.max.x) * 0.5f;
+            float cx = (box.min.x + box.max.x) * 0.5f;
+            studio::AvoidMinimap(cx, top, w, h, box.min.y - 26.0f * zoom_, canvas, map);
             draw->AddRectFilled(ImVec2(cx - w * 0.5f, top), ImVec2(cx + w * 0.5f, top + h), pill, h * 0.5f);
             draw->AddText(font, readout_size, ImVec2(cx - size.x * 0.5f, top + (h - size.y) * 0.5f),
                           ui::ToU32(t.text_bright), frame_.readout.c_str());

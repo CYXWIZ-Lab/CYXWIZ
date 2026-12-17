@@ -427,12 +427,27 @@ void NodeEditor::Render() {
         ShowToolbar();
         UpdateTrainingFlow();
 
-        // Check if mouse is over minimap (using stored bounds from previous frame)
-        // This needs to be done before ImNodes::BeginNodeEditor to prevent canvas panning
+        // One rectangle for input, live metrics and the overlay itself.
+        const ImVec2 origin = ImGui::GetCursorScreenPos();
+        const ImVec2 room = ImGui::GetContentRegionAvail();
+        constexpr float inset = 10.0f;
+        const bool map_visible = show_minimap_ && room.x >= minimap_size_.x + 2 * inset &&
+                                 room.y >= minimap_size_.y + kCanvasFooterHeight + 2 * inset;
+        if (map_visible) {
+            const bool left = minimap_position_ == MinimapPosition::TopLeft ||
+                              minimap_position_ == MinimapPosition::BottomLeft;
+            const bool top = minimap_position_ == MinimapPosition::TopLeft ||
+                             minimap_position_ == MinimapPosition::TopRight;
+            minimap_screen_min_ = ImVec2(origin.x + (left ? inset : room.x - minimap_size_.x - inset),
+                                         origin.y + (top ? inset : room.y - kCanvasFooterHeight - minimap_size_.y - inset));
+            minimap_screen_max_ = ImVec2(minimap_screen_min_.x + minimap_size_.x, minimap_screen_min_.y + minimap_size_.y);
+        } else {
+            minimap_screen_min_ = minimap_screen_max_ = ImVec2();
+            minimap_navigating_ = mouse_over_minimap_ = false;
+        }
         ImVec2 mouse_pos = ImGui::GetMousePos();
-        bool mouse_in_minimap_bounds = show_minimap_ &&
-            mouse_pos.x >= minimap_screen_min_.x && mouse_pos.x <= minimap_screen_max_.x &&
-            mouse_pos.y >= minimap_screen_min_.y && mouse_pos.y <= minimap_screen_max_.y;
+        const bool mouse_in_minimap_bounds = map_visible &&
+            ImGui::IsMouseHoveringRect(minimap_screen_min_, minimap_screen_max_, false);
 
         // If mouse is in minimap or minimap is being navigated, temporarily consume mouse input
         // This prevents ImNodes from handling panning when we're working with the minimap
@@ -579,7 +594,7 @@ void NodeEditor::Render() {
         // What follows is menus, dialogs and tooltips: they read at the
         // normal size at any zoom (a popup takes this window's font scale).
         ImGui::SetWindowFontScale(1.0f);
-        training_flow_->AfterEndNodeEditor();
+        training_flow_->AfterEndNodeEditor(minimap_screen_min_, minimap_screen_max_);
 
         // Hover queries are only valid after EndNodeEditor. Query once and
         // reuse the result for tooltips and context-menu routing.
@@ -812,8 +827,7 @@ void NodeEditor::Render() {
 
         RenderCanvasFooter();
         if (nodes_.empty() && pending_nodes_.empty()) RenderEmptyCanvas();
-        // Render minimap overlay in bottom-right corner, above the footer
-        if (show_minimap_) {
+        if (map_visible && show_minimap_) {
             RenderMinimap();
         }
         RenderSavedPatternNotice();
@@ -1230,42 +1244,7 @@ void NodeEditor::RenderMinimap() {
     // shows an empty overview instead of hiding the minimap.
     const ui::Tokens& t = ui::CurrentTokens();
 
-    // Get parent window position and size for calculating minimap position
-    ImVec2 parent_window_pos = ImGui::GetWindowPos();
-    // Get content region to properly account for toolbar/title bar
-    ImVec2 content_min = ImGui::GetWindowContentRegionMin();
-    ImVec2 content_max = ImGui::GetWindowContentRegionMax();
-    // Additional offset for the toolbar and separator rendered before the node canvas
-    float toolbar_offset = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y + 10.0f;
-    float content_top = parent_window_pos.y + content_min.y + toolbar_offset;
-    float content_bottom = parent_window_pos.y + content_max.y - kCanvasFooterHeight;
-    float content_left = parent_window_pos.x + content_min.x;
-    float content_right = parent_window_pos.x + content_max.x;
-    // A window of its own: on a canvas smaller than the minimap it drew over
-    // the panels beside, so it waits until the canvas has room.
-    if (content_right - content_left < minimap_size_.x + 20.0f ||
-        content_bottom - content_top < minimap_size_.y + 20.0f)
-        return;
-
-    // Define corner positions
-    const float padding = 10.0f;
-
-    auto getCornerPos = [&](MinimapPosition pos) -> ImVec2 {
-        switch (pos) {
-            case MinimapPosition::TopLeft:
-                return ImVec2(content_left + padding, content_top + padding);
-            case MinimapPosition::TopRight:
-                return ImVec2(content_right - minimap_size_.x - padding, content_top + padding);
-            case MinimapPosition::BottomLeft:
-                return ImVec2(content_left + padding, content_bottom - minimap_size_.y - padding);
-            case MinimapPosition::BottomRight:
-            default:
-                return ImVec2(content_right - minimap_size_.x - padding, content_bottom - minimap_size_.y - padding);
-        }
-    };
-
-    // Calculate minimap position (always use fixed corner position)
-    ImVec2 minimap_pos = getCornerPos(minimap_position_);
+    const ImVec2 minimap_pos = minimap_screen_min_;
 
     // A node under the minimap shows through it (TOFIX129 A4-6, owner
     // 2026-11-14): the minimap fades to a third while one is beneath it and
@@ -1347,19 +1326,25 @@ void NodeEditor::RenderMinimap() {
             ImGui::GetColorU32(t.text_dim),
             stats_text
         );
+        bool close_hovered = false;
         {
             const char* close_icon = ICON_FA_XMARK;
             const ImVec2 close_size = ImGui::CalcTextSize(close_icon);
             const ImVec2 close_pos(win_pos.x + win_size.x - close_size.x - 6.0f,
                                    win_pos.y + (header_height - close_size.y) * 0.5f);
-            const bool close_hovered = ImGui::IsMouseHoveringRect(
+            close_hovered = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(
                 ImVec2(close_pos.x - 3.0f, win_pos.y),
                 ImVec2(win_pos.x + win_size.x, win_pos.y + header_height));
             bg_draw_list->AddText(close_pos,
                                   ImGui::GetColorU32(close_hovered ? t.text : t.text_faint),
                                   close_icon);
-            if (close_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                show_minimap_ = false;
+            if (close_hovered) {
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                ImGui::SetTooltip("Hide minimap (M to show it again)");
+                if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                    show_minimap_ = false;
+                    minimap_navigating_ = false;
+                }
             }
         }
 
@@ -1367,10 +1352,6 @@ void NodeEditor::RenderMinimap() {
         ImDrawList* draw_list = ImGui::GetWindowDrawList();
         ImVec2 window_pos = ImGui::GetWindowPos();
         ImVec2 window_size = ImGui::GetWindowSize();
-
-        // Store screen-space bounds for input blocking in Render()
-        minimap_screen_min_ = window_pos;
-        minimap_screen_max_ = ImVec2(window_pos.x + window_size.x, window_pos.y + window_size.y);
 
         // Check if mouse is over minimap window (for external use)
         ImVec2 mouse_pos = ImGui::GetMousePos();
@@ -1596,7 +1577,7 @@ void NodeEditor::RenderMinimap() {
     }
 
     // Handle interactions when mouse is in minimap window
-    if (mouse_in_minimap && !minimap_navigating_) {
+    if (mouse_in_minimap && !close_hovered && !minimap_navigating_) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 
         // Draw crosshair at mouse position

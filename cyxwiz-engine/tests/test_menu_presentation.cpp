@@ -2,6 +2,7 @@
 // for every menu, checked on the model that drives the menus, the Command
 // Palette, the shortcut handler and Preferences > Shortcuts.
 #include "../src/core/menu_presentation.h"
+#include "../src/gui/studio_geometry.h"
 
 #include <cstdlib>
 #include <functional>
@@ -104,6 +105,24 @@ int main() {
               "fresh docks split only at desktop widths");
         Check(SplitStudio(StudioLayout::Split, 900) && !SplitStudio(StudioLayout::Tabbed, 1920),
               "explicit layout wins over width");
+        float left = 338, right = 385, data = 369, bottom = 390;
+        gui::studio::FitSplit(1880, 928, left, right, data, bottom);
+        Check(left == 338 && right == 385 && data == 369 && bottom == 390, "wide split unchanged");
+        gui::studio::FitSplit(1224, 600, left, right, data, bottom);
+        Check(1224 - left - right - data >= 500 && bottom <= 300, "saved desktop split fits a smaller window");
+        const gui::studio::Rect canvas{0, 0, 1000, 400}, map{810, 250, 990, 390};
+        float x = 900, y = 270;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, {});
+        Check(x == 900 && y == 270, "hidden minimap reserves no space");
+        gui::studio::AvoidMinimap(x, y, 160, 24, 150, canvas, map);
+        Check(x == 900 && y + 24 <= 150, "training readout clears bottom minimap");
+        x = 990;
+        y = 249;
+        gui::studio::AvoidMinimap(x, y, 78, 18, map.top - 5, canvas, map);
+        Check(x + 39 <= canvas.right && y + 18 < map.top, "loss tag clears map and canvas edge");
+        y = 90;
+        gui::studio::AvoidMinimap(x, y, 160, 24, 10, canvas, {810, 10, 990, 150});
+        Check(x + 80 < 810 && y == 90, "readout fits beside a top-right minimap");
         const std::vector<float> widths = {46, 52, 63, 47};
         for (int w = 150; w <= 1000; ++w) {
             const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);

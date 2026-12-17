@@ -74,7 +74,8 @@ void DataStudioPanel::Render() {
         float main_h = body_h;
         if (ImGui::GetContentRegionAvail().x < rail_width_ + kMinJobWidth) {
             RenderRail(0.0f, body_h * 0.35f);
-            main_h = std::max(120.0f, body_h - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y);
+            // Both child panes scroll. Keep the status line inside a short dock.
+            main_h = std::max(80.0f, body_h - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y);
         } else {
             RenderRail(body_h);
             ImGui::SameLine(0.0f, 0.0f);
@@ -95,6 +96,8 @@ void DataStudioPanel::RenderHeader() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(t.text_bright, "Data Studio");
     ImGui::SameLine(0.0f, 14.0f);
+    const float chip_min = ImGui::CalcTextSize("Graph").x + 18.0f;
+    if (ImGui::GetContentRegionAvail().x < chip_min) ImGui::NewLine();
 
     const float show_w = ui::ButtonWidth("Show graph", ui::ButtonSize::Small);
     const float publish_w = ui::ButtonWidth("Publish...", ui::ButtonSize::Regular);
@@ -108,7 +111,9 @@ void DataStudioPanel::RenderHeader() {
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const float label_w = ImGui::CalcTextSize("Graph").x;
     const float full_w = pad * 2.0f + label_w + 8.0f + ImGui::CalcTextSize(graph.c_str()).x;
-    const float w = std::min(full_w, std::max(pad * 2.0f + label_w, ImGui::GetContentRegionAvail().x - right - 14.0f));
+    const float available = ImGui::GetContentRegionAvail().x;
+    const bool inline_actions = available >= chip_min + right + 14.0f;
+    const float w = std::min(full_w, std::max(1.0f, inline_actions ? available - right - 14.0f : available));
     const float h = ImGui::GetFrameHeight();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(pos, ImVec2(pos.x + w, pos.y + h), ui::ToU32(t.bg_raised), 6.0f);
@@ -130,12 +135,14 @@ void DataStudioPanel::RenderHeader() {
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(t.text_faint, "%s", note);
     }
-    ImGui::SameLine(0.0f, 14.0f);
-    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    if (inline_actions) {
+        ImGui::SameLine(0.0f, 14.0f);
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - right));
+    }
     if (ui::SecondaryButton("Show graph", static_cast<bool>(open_node_editor_callback_), "CyxWiz Studio is not available"))
         open_node_editor_callback_();
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Open CyxWiz Studio on this graph");
-    ImGui::SameLine();
+    ui::NextInRow("Publish...");
     if (ui::PrimaryButton("Publish...", node_editor_ != nullptr && publish_ && !publish_->IsRunning(),
                           !node_editor_ ? "No graph is open" : "The Data Pipeline is running")) {
         job_ = studio::Job::Publish;

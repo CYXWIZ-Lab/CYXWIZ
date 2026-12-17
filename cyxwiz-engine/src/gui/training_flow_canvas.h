@@ -88,7 +88,7 @@ public:
     // Around ImNodes::EndNodeEditor: the glow under the nodes and the link
     // callback, then the tags and the readout above them.
     void BeforeEndNodeEditor(float zoom, const ImVec2& canvas_min, const ImVec2& canvas_max);
-    void AfterEndNodeEditor();
+    void AfterEndNodeEditor(const ImVec2& map_min, const ImVec2& map_max);
 
     // The one line on what moves on a hovered wire (beside the canvas's own hover).
     void LinkHoverTooltip(int link_id) const;

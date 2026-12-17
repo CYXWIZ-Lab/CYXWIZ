@@ -171,6 +171,7 @@
 
 #include <imgui.h>
 #include <imgui_internal.h>
+#include "studio_geometry.h"
 #include <cyxwiz/cyxwiz.h>
 #include <cyxwiz/word_embeddings.h>
 #include <spdlog/spdlog.h>
@@ -3076,6 +3077,48 @@ void MainWindow::Render() {
     ::gui::WindowMenus();
 }
 
+// ImGui keeps the non-central siblings at their saved pixel sizes. On a
+// smaller display the central Studio can lose nearly its entire width.
+// Only adjust the stock split arrangement, never re-dock tabs or windows.
+static void FitRestoredStudio(ImGuiDockNode* root, ImVec2 available) {
+    const auto split = [](ImGuiDockNode* node, ImGuiAxis axis) {
+        return node && node->SplitAxis == axis && node->ChildNodes[0] && node->ChildNodes[1];
+    };
+    if (!split(root, ImGuiAxis_X)) return;
+    auto* body = root->ChildNodes[1];
+    if (!split(body, ImGuiAxis_X)) return;
+    auto* middle = body->ChildNodes[0];
+    if (!split(middle, ImGuiAxis_Y)) return;
+    auto* studios = middle->ChildNodes[0];
+    if (!split(studios, ImGuiAxis_X)) return;
+
+    const auto dock = [](const char* name) -> ImGuiID {
+        if (const auto* window = ImGui::FindWindowByName(name)) return window->DockId;
+        const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name));
+        return saved ? saved->DockId : 0;
+    };
+    if (dock(NodeEditor::kWindowId) != studios->ChildNodes[0]->ID ||
+        dock("Data Studio") != studios->ChildNodes[1]->ID) return;
+
+    studio::FitSplit(available.x, available.y, root->ChildNodes[0]->SizeRef.x,
+                     body->ChildNodes[1]->SizeRef.x, studios->ChildNodes[1]->SizeRef.x,
+                     middle->ChildNodes[1]->SizeRef.y);
+
+    // The lower panes use a ratio. Let the dashboard keep a readable column
+    // when the window shrinks, without taking more than half from Console.
+    auto* bottom = middle->ChildNodes[1];
+    if (split(bottom, ImGuiAxis_X) && dock("Training Dashboard") == bottom->ChildNodes[1]->ID) {
+        float& console = bottom->ChildNodes[0]->SizeRef.x;
+        float& dashboard = bottom->ChildNodes[1]->SizeRef.x;
+        const float span = available.x - root->ChildNodes[0]->SizeRef.x - body->ChildNodes[1]->SizeRef.x;
+        const float total = console + dashboard;
+        if (span > 0 && total > 0 && dashboard < total * 0.5f) {
+            dashboard = std::max(dashboard, total * std::min(0.5f, 280.0f / span));
+            console = total - dashboard;
+        }
+    }
+}
+
 // Helper function to draw active tab indicator on a dock node
 static void DrawDockNodeActiveTabIndicator(ImGuiDockNode* node) {
     if (!node) return;
@@ -3268,6 +3311,13 @@ void MainWindow::RenderDockSpace() {
                     ImGui::SetWindowFocus(script_editor_->GetName());
             }
         }
+
+        auto* saved = ImGui::DockBuilderGetNode(dockspace_id);
+        const ImVec2 available = ImGui::GetContentRegionAvail();
+        if (!requested_layout_ && saved &&
+            (available.x < saved->Size.x || available.y < saved->Size.y ||
+             (first_time_layout_ && saved->Size.x <= 0.0f)))
+            FitRestoredStudio(saved, available);
 
         // Only explicit layout commands rebuild an existing arrangement.
         if (requested_layout_) {
@@ -3979,6 +4029,19 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         missing_values_.clear();  // a new attempt: its own check
         dashboard_missing_ = MissingValuesEntry{};  // and a refused run gets a fresh card
 
+        // Loading a Data Input or running its pipeline can put the dashboard
+        // into Preparing before these checks. A refusal has no worker to end it.
+        const auto blocked = [this](std::string reason = {}) {
+            if (training_plot_panel_ && training_plot_panel_->IsPreparing() &&
+                !cyxwiz::TrainingManager::Instance().IsTrainingActive()) {
+                const auto error = std::find_if(compile_result_issues_.begin(), compile_result_issues_.end(),
+                    [](const auto& issue) { return issue.level == cyxwiz::IssueLevel::Error && !issue.message.empty(); });
+                training_plot_panel_->SetPreparationFailed(error != compile_result_issues_.end() ? error->message :
+                    reason.empty() ? "Training blocked. See the compile report." : reason);
+            }
+            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, std::move(reason));
+        };
+
         // === Pre-flight compile gate ===
         // Run the same Compile pass the explicit Compile button uses, and
         // populate compile_result_* so the popup can render structured
@@ -3987,7 +4050,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // instead of silently logging.
         BuildCompileResult(nodes, links);
         if (!compile_result_success_) {
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked);
+            blocked();
             spdlog::error("StartTrainingFromGraph: blocked - graph has errors");
             return;
         }
@@ -4003,7 +4066,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             if (!node_editor_ || !node_editor_->StartRLTraining(compile_result_rl_, error)) {
                 if (error.empty()) error = "the node editor is not available";
                 spdlog::error("Train: {}", error);
-                ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, error);
+                blocked(error);
             }
             return;
         }
@@ -4037,8 +4100,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 {lvl, -1, "", msg, cyxwiz::errors::Ui::InvalidWorkflowState});
             if (strict) {
                 compile_result_success_ = false;
-                ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked,
-                                  "this project requires a Local Debug (F6) run first");
+                blocked("this project requires a Local Debug (F6) run first");
                 spdlog::error("StartTrainingFromGraph: blocked by "
                               "require_debug_before_train (hash mismatch)");
                 return;
@@ -4175,7 +4237,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 memory_preflight.evidence.node_name,
                 memory_preflight.status_detail,
                 cyxwiz::errors::Training::InvalidTrainingSetup});
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the prepared data would not fit in memory");
+            blocked("the prepared data would not fit in memory");
             spdlog::error(
                 "StartTrainingFromGraph: pre-start materialization memory "
                 "check blocked training: {}",
@@ -4246,7 +4308,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                                               "The data steps before the Data Split could not be started "
                                               "(a data pipeline run is in progress, or nothing feeds the Split).",
                                               cyxwiz::errors::Training::InvalidTrainingSetup});
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the data steps could not run");
+            blocked("the data steps could not run");
             return;
         }
 
@@ -4325,7 +4387,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                                                                : launch_result.status_title + ": " + detail;
             issue.error_code = cyxwiz::errors::Training::InvalidTrainingSetup;
             compile_result_issues_.push_back(std::move(issue));
-            ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked, "the training launch was refused");
+            blocked("the training launch was refused");
         }
 
     } catch (const std::exception& e) {

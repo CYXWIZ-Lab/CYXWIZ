@@ -685,7 +685,9 @@ void TrainingPlotPanel::RenderEmptyState() {
             const float text_width = ImGui::CalcTextSize(text).x;
             ImGui::SetCursorPosX(ImGui::GetCursorPosX() +
                                  std::max(0.0f, (width - text_width) * 0.5f));
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(color, "%s", text);
+            ImGui::PopTextWrapPos();
         };
         ImGui::Dummy(ImVec2(0.0f, 48.0f));
         {
