@@ -754,9 +754,38 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
     Check(std::count(seen.begin(), seen.end(), -1) == 0, "every row is served once");
     Check(class1_held_out == 60, "validation and test hold 60 rows of class 1");
 
+    const auto items = batchers.parquet_train->TrainSourceItems();
+    Check(items && items->size() == 800 && std::is_sorted(items->begin(), items->end()),
+          "train items stay in file order");
+    for (const size_t row : *items) Check(split->bucket.at(row) == 0, "train items use the train bucket");
+
+    // Mixed groups exercise the permutation and the in-place regression transform.
+    cyxwiz::ParquetArrowBatcher mixed(dataset, "label", 127, true, 1.0f, true);
+    auto transform = cyxwiz::test::FloatTargets(1);
+    transform.target_offsets = {1.0f};
+    transform.target_scales = {2.0f};
+    mixed.SetRoleTransform(transform);
+    mixed.BeginEpoch(123);
+    size_t served = 0;
+    while (!mixed.IsEpochComplete()) {
+        const auto batch = mixed.GetNextBatch();
+        Check(batch.size > 0 && batch.size == batch.row_ids.size(), "every mixed row has an id");
+        const auto* features = batch.data.Data<float>();
+        const auto* targets = batch.labels.Data<float>();
+        for (size_t i = 0; i < batch.size; ++i) {
+            const auto row = batch.row_ids[i];
+            Check(features[i * 2] == static_cast<float>(row) && features[i * 2 + 1] == static_cast<float>(row % 7),
+                  "mixed features match the original row");
+            Check(targets[i] == (row < 700 ? -0.5f : 0.0f), "mixed labels stay attached and scale once");
+        }
+        served += batch.size;
+    }
+    Check(served == kRows, "all mixed rows served including the partial batch");
+
     // Rows by number (TOFIX178 6.0b, Local Debug's picked sample): each file
     // row as the batchers read it, from its own row group, with its part.
-    const std::vector<size_t> picks{5, 565, 650, 705, 990};
+    // Repeat and reverse rows within a group, cross groups and revisit the first one.
+    const std::vector<size_t> picks{5, 3, 5, 565, 650, 705, 990, 0};
     const auto picked = batchers.parquet_val->GetSourceSamples(picks);
     Check(picked && picked->size == picks.size() && picked->data.Shape()[0] == picks.size(),
           "rows on disk are picked by number");
