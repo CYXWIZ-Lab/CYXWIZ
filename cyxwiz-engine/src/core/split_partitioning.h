@@ -393,6 +393,131 @@ inline std::vector<int8_t> AssignSplitPartitions(size_t rows, const std::vector<
     return partitions;
 }
 
+// The split with rows kept together (TOFIX251 251.11): every row of a group
+// (a speaker, a recording, a group column) lands in the same part, so nothing
+// of a group is learnt from and then tested on.
+//
+// The rule, for the rows given in their set order:
+//  1. A group is a value of `group_of_row`; a value below 0 is a group of its
+//     row alone. The caller numbers the groups (an audio set by their names'
+//     order), so the numbers, not the rows' order, decide a shuffled split.
+//  2. Each part's row total is the unstratified split's (CountsPerClass with
+//     one class: largest remainder, Train at least one row).
+//  3. The groups are taken in order of their number, shuffled with the split's
+//     portable draw (Fisher-Yates on std::mt19937_64(seed)); unshuffled, in
+//     order of their first row.
+//  4. Each group goes to the part asked for (a share above 0) whose rows are
+//     furthest below its total; ties go to Train, then Validation, then Test.
+//  5. While a part asked for has no group, the part holding the most groups
+//     (at least two; ties: the first) gives it its smallest group (ties: the
+//     one placed last).
+// No stratification: whole groups cannot also keep each class's share. With
+// fewer groups than parts asked for, some part stays empty (the caller refuses
+// that, naming the column); a part's share of the rows can differ from the
+// asked share by up to its largest group.
+struct GroupedSplit {
+    std::vector<int8_t> partitions;     // each row's part: 0 train, 1 validation, 2 test
+    std::array<uint64_t, 3> rows{};     // rows in each part
+    std::array<uint64_t, 3> groups{};   // groups in each part
+    std::array<bool, 3> asked{};        // the parts with a share above 0
+    size_t group_count = 0;             // the groups among the rows
+};
+
+inline GroupedSplit AssignGroupedSplitPartitions(const std::vector<int64_t>& group_of_row, float train,
+                                                 float val, float test, bool shuffle, uint32_t seed) {
+    GroupedSplit out;
+    const size_t rows = group_of_row.size();
+    out.partitions.assign(rows, 0);
+    if (rows == 0) return out;
+    const auto share = split_partition_detail::Normalize(train, val, test);
+    const double shares[3] = {share.train, share.val, share.test};
+    for (size_t p = 0; p < 3; ++p) out.asked[p] = shares[p] > 0.0;
+
+    // The groups: each one's rows, and the key that orders them (its number;
+    // a row alone after the numbered groups, by row).
+    struct Group {
+        int64_t number;
+        size_t first_row;
+        std::vector<size_t> members;
+    };
+    std::vector<Group> groups;
+    std::map<int64_t, size_t> index_of;
+    for (size_t row = 0; row < rows; ++row) {
+        const int64_t number = group_of_row[row];
+        if (number < 0) {
+            groups.push_back({-1, row, {row}});
+            continue;
+        }
+        const auto [it, fresh] = index_of.emplace(number, groups.size());
+        if (fresh) groups.push_back({number, row, {}});
+        groups[it->second].members.push_back(row);
+    }
+    out.group_count = groups.size();
+
+    std::vector<size_t> order(groups.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    if (shuffle) {
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            const bool alone_a = groups[a].number < 0, alone_b = groups[b].number < 0;
+            if (alone_a != alone_b) return alone_b;
+            if (!alone_a && groups[a].number != groups[b].number) return groups[a].number < groups[b].number;
+            return groups[a].first_row < groups[b].first_row;
+        });
+        std::mt19937_64 rng(seed);
+        cyxwiz::portable::Shuffle(order.begin(), order.end(), rng);
+    }  // unshuffled: `groups` is already in order of each one's first row
+
+    const auto target = split_partition_detail::CountsPerClass({static_cast<uint64_t>(rows)}, share, seed).front();
+    std::vector<int8_t> part_of(groups.size(), 0);
+    std::vector<size_t> position_of(groups.size(), 0);
+    for (size_t k = 0; k < order.size(); ++k) {
+        const size_t g = order[k];
+        int best = -1;
+        int64_t best_deficit = 0;
+        for (int p = 0; p < 3; ++p) {
+            if (!out.asked[p]) continue;
+            const int64_t deficit = static_cast<int64_t>(target[p]) - static_cast<int64_t>(out.rows[p]);
+            if (best < 0 || deficit > best_deficit) {
+                best = p;
+                best_deficit = deficit;
+            }
+        }
+        part_of[g] = static_cast<int8_t>(best);
+        position_of[g] = k;
+        out.rows[best] += groups[g].members.size();
+        ++out.groups[best];
+    }
+
+    for (;;) {
+        int empty = -1;
+        for (int p = 0; p < 3 && empty < 0; ++p)
+            if (out.asked[p] && out.groups[p] == 0) empty = p;
+        if (empty < 0) break;
+        int donor = -1;
+        for (int p = 0; p < 3; ++p)
+            if (out.groups[p] >= 2 && (donor < 0 || out.groups[p] > out.groups[donor])) donor = p;
+        if (donor < 0) break;
+        size_t smallest = groups.size();
+        for (size_t g = 0; g < groups.size(); ++g) {
+            if (part_of[g] != donor) continue;
+            if (smallest == groups.size() || groups[g].members.size() < groups[smallest].members.size() ||
+                (groups[g].members.size() == groups[smallest].members.size() &&
+                 position_of[g] > position_of[smallest]))
+                smallest = g;
+        }
+        const uint64_t moved = groups[smallest].members.size();
+        part_of[smallest] = static_cast<int8_t>(empty);
+        out.rows[donor] -= moved;
+        out.rows[empty] += moved;
+        --out.groups[donor];
+        ++out.groups[empty];
+    }
+
+    for (size_t g = 0; g < groups.size(); ++g)
+        for (const size_t row : groups[g].members) out.partitions[row] = part_of[g];
+    return out;
+}
+
 // Each row's class, numbered from 0 in order of first appearance: numbers
 // by value, text by string (a label not yet encoded, TOFIX178 S0-g2). The
 // same classes give the same ids whichever way the label is stored.

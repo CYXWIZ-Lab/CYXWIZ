@@ -13,6 +13,7 @@
 #include <cyxwiz/optimizers/adaptive.h>
 #include <cyxwiz/optimizers/lamb.h>
 #include <cyxwiz/optimizers/sgd.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/sequential.h>
 #include <cyxwiz/tensor.h>
 
@@ -21,11 +22,13 @@
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -613,6 +616,192 @@ void TestRegressionLossParity(const json& cases) {
                     test_case.at("expected").at("prediction_gradient"),
                     ReadTolerance(test_case), name + " backward");
     }
+}
+
+std::unique_ptr<cyxwiz::RegressionLoss> MakeRegressionLoss(const std::string& loss_type,
+                                                          cyxwiz::Reduction reduction, float parameter) {
+    if (loss_type == "mse") return std::make_unique<cyxwiz::MSELoss>(reduction);
+    if (loss_type == "l1") return std::make_unique<cyxwiz::L1Loss>(reduction);
+    if (loss_type == "smooth_l1") return std::make_unique<cyxwiz::SmoothL1Loss>(parameter, reduction);
+    Check(loss_type == "huber", "masked regression loss type " + loss_type);
+    return std::make_unique<cyxwiz::HuberLoss>(parameter, reduction);
+}
+
+std::shared_ptr<const cyxwiz::SequenceLengths> MaskLengths(const std::vector<int32_t>& lengths, size_t steps) {
+    cyxwiz::Tensor values({lengths.size()}, lengths.data(), cyxwiz::DataType::Int32);
+    return std::make_shared<const cyxwiz::SequenceLengths>(values, steps);
+}
+
+cyxwiz::Tensor DeviceFloatTensor(const std::vector<size_t>& shape, const std::vector<float>& values) {
+    cyxwiz::Tensor host(shape, values.data(), cyxwiz::DataType::Float32);
+    return cyxwiz::Tensor::FromSemanticArray(host.GetSemanticArray(), shape);
+}
+
+std::vector<float> ReadBack(const cyxwiz::Tensor& tensor, const std::string& context) {
+    const cyxwiz::ScopedArrayFireHostSyncAttribution readback(cyxwiz::ArrayFireHostSyncCategory::DebugSampleDump,
+                                                              context);
+    const float* values = tensor.ReadData<float>();
+    return std::vector<float>(values, values + tensor.NumElements());
+}
+
+std::string ThrownText(const std::function<void()>& call) {
+    try {
+        call();
+    } catch (const std::exception& error) {
+        return error.what();
+    }
+    return {};
+}
+
+// TOFIX251 251.14: a padded target's regression loss is PyTorch's masked
+// mean (level 1, fixture masked_regression_loss_matrix_f32): only each row's
+// real steps count, the count of real elements is the loss's device
+// denominator, a pad's values change nothing and its gradient is exactly 0,
+// all rows full is the unmasked loss, and nothing is read back.
+void TestMaskedRegressionLossParity(const json& cases) {
+    const auto& matrix = cases.at("masked_regression_loss_matrix_f32");
+    Check(matrix.is_array() && !matrix.empty(), "masked regression loss matrix fixture must be non-empty");
+    for (const auto& test_case : matrix) {
+        const std::string name = "masked " + test_case.at("name").get<std::string>();
+        const auto shape = ReadShape(test_case.at("predictions"), name + " predictions");
+        const auto prediction_values = ReadFloatValues(test_case.at("predictions"), name + " predictions");
+        const auto target_values = ReadFloatValues(test_case.at("targets"), name + " targets");
+        const auto lengths = test_case.at("lengths").get<std::vector<int32_t>>();
+        const auto reduction = ParseReduction(test_case.at("reduction").get<std::string>());
+        const float parameter = test_case.at("parameter").get<float>();
+        const std::string loss_type = test_case.at("loss_type").get<std::string>();
+        const auto tolerance = ReadTolerance(test_case);
+        const size_t batch = shape[0], steps = shape[1];
+        const size_t features = prediction_values.size() / (batch * steps);
+        auto is_pad = [&](size_t i) {
+            const size_t row = i / (steps * features), step = (i / features) % steps;
+            return static_cast<int32_t>(step) >= lengths[row];
+        };
+
+        const cyxwiz::Tensor predictions = DeviceFloatTensor(shape, prediction_values);
+        const cyxwiz::Tensor targets = DeviceFloatTensor(shape, target_values);
+        auto loss = MakeRegressionLoss(loss_type, reduction, parameter);
+        loss->SetSequenceLengths(MaskLengths(lengths, steps));
+
+        const size_t host_sync_count_before = g_host_sync_events == nullptr ? 0 : g_host_sync_events->size();
+        const auto actual_loss = loss->Forward(predictions, targets);
+        const cyxwiz::Tensor* denominator = loss->GetLastMeanReductionDenominator();
+        const auto actual_gradient = loss->Backward(predictions, targets);
+        Check(g_host_sync_events == nullptr || g_host_sync_events->size() == host_sync_count_before,
+              name + " read a value back from the device");
+
+        CheckTensor(actual_loss, test_case.at("expected").at("loss"), tolerance, name + " forward");
+        CheckTensor(actual_gradient, test_case.at("expected").at("prediction_gradient"), tolerance,
+                    name + " backward");
+        if (reduction == cyxwiz::Reduction::Mean) {
+            Check(denominator != nullptr, name + " gives no device denominator");
+            Check(ReadBack(*denominator, name + " denominator")[0] ==
+                      test_case.at("expected").at("real_elements").get<float>(),
+                  name + " denominator is not the count of real elements");
+        } else {
+            Check(denominator == nullptr, name + " gives a denominator for a reduction other than mean");
+        }
+        const auto gradient = ReadBack(actual_gradient, name + " gradient");
+        for (size_t i = 0; i < gradient.size(); ++i) {
+            if (is_pad(i)) Check(gradient[i] == 0.0f, name + " pad gradient " + std::to_string(i) + " is not 0");
+        }
+
+        // Other values on the pads: the loss and every gradient as before.
+        std::vector<float> other_predictions = prediction_values, other_targets = target_values;
+        for (size_t i = 0; i < other_predictions.size(); ++i) {
+            if (!is_pad(i)) continue;
+            other_predictions[i] += 7.0f;
+            other_targets[i] -= 5.0f;
+        }
+        const auto moved_loss = loss->Forward(DeviceFloatTensor(shape, other_predictions),
+                                              DeviceFloatTensor(shape, other_targets));
+        const auto moved_gradient = loss->Backward(DeviceFloatTensor(shape, other_predictions),
+                                                   DeviceFloatTensor(shape, other_targets));
+        CheckTensor(moved_loss, test_case.at("expected").at("loss"), tolerance, name + " forward, other pad values");
+        CheckTensor(moved_gradient, test_case.at("expected").at("prediction_gradient"), tolerance,
+                    name + " backward, other pad values");
+
+        // Every row full: the loss without lengths.
+        if (*std::min_element(lengths.begin(), lengths.end()) == static_cast<int32_t>(steps)) {
+            auto plain = MakeRegressionLoss(loss_type, reduction, parameter);
+            const auto plain_loss = ReadBack(plain->Forward(predictions, targets), name + " unmasked forward");
+            const auto plain_gradient = ReadBack(plain->Backward(predictions, targets), name + " unmasked backward");
+            const auto masked_loss = ReadBack(actual_loss, name + " masked forward");
+            for (size_t i = 0; i < plain_loss.size(); ++i)
+                CheckNear(masked_loss[i], plain_loss[i], tolerance, name + " all rows full against unmasked");
+            for (size_t i = 0; i < plain_gradient.size(); ++i)
+                CheckNear(gradient[i], plain_gradient[i], tolerance, name + " all rows full gradient against unmasked");
+        }
+    }
+}
+
+// The lengths a regression loss keeps (lead's ruling on Q2): kept for every
+// call until the next SetSequenceLengths, cleared by null, so a batch
+// without lengths after a masked one reads every element as a loss that
+// never had any. A batch with no real element gives 0, 0 and a count of 0.
+// The refusals name the loss and the shapes.
+void TestMaskedRegressionLossLengths() {
+    const std::vector<size_t> shape = {2, 3};
+    const std::vector<float> prediction_values = {1.0f, -2.0f, 3.0f, 0.5f, 4.0f, -1.0f};
+    const std::vector<float> target_values = {0.0f, 1.0f, 0.0f, 2.0f, 0.0f, 0.0f};
+    const cyxwiz::Tensor predictions = DeviceFloatTensor(shape, prediction_values);
+    const cyxwiz::Tensor targets = DeviceFloatTensor(shape, target_values);
+
+    cyxwiz::MSELoss loss(cyxwiz::Reduction::Mean);
+    loss.SetSequenceLengths(MaskLengths({1, 2}, 3));
+    const float masked = ReadBack(loss.Forward(predictions, targets), "kept lengths, first")[0];
+    // (1 - 0)^2 and (0.5 - 2)^2, (4 - 0)^2 over 3 real elements.
+    CheckNear(masked, (1.0f + 2.25f + 16.0f) / 3.0f, 1e-6f, "masked mean of a 2 x 3 batch");
+    const float again = ReadBack(loss.Forward(predictions, targets), "kept lengths, second")[0];
+    Check(again == masked, "the lengths are not kept for the next forward");
+
+    loss.SetSequenceLengths(nullptr);
+    const auto cleared = ReadBack(loss.Forward(predictions, targets), "cleared lengths");
+    Check(loss.GetLastMeanReductionDenominator() == nullptr, "an unmasked forward keeps the last denominator");
+    const auto cleared_gradient = ReadBack(loss.Backward(predictions, targets), "cleared lengths gradient");
+    cyxwiz::MSELoss fresh(cyxwiz::Reduction::Mean);
+    const auto plain = ReadBack(fresh.Forward(predictions, targets), "never masked");
+    const auto plain_gradient = ReadBack(fresh.Backward(predictions, targets), "never masked gradient");
+    Check(cleared == plain && cleared_gradient == plain_gradient,
+          "a batch without lengths after a masked one does not read every element");
+
+    for (auto reduction : {cyxwiz::Reduction::Mean, cyxwiz::Reduction::Sum}) {
+        cyxwiz::L1Loss empty(reduction);
+        empty.SetSequenceLengths(MaskLengths({0, 0}, 3));
+        const auto value = ReadBack(empty.Forward(predictions, targets), "no real element");
+        Check(std::isfinite(value[0]) && value[0] == 0.0f, "a batch with no real element does not give loss 0");
+        if (reduction == cyxwiz::Reduction::Mean) {
+            Check(ReadBack(*empty.GetLastMeanReductionDenominator(), "no real element count")[0] == 0.0f,
+                  "a batch with no real element does not weigh 0");
+        }
+        for (float g : ReadBack(empty.Backward(predictions, targets), "no real element gradient"))
+            Check(g == 0.0f, "a batch with no real element gives a gradient other than 0");
+    }
+
+    cyxwiz::L1Loss refuses(cyxwiz::Reduction::Mean);
+    refuses.SetSequenceLengths(MaskLengths({1, 2}, 3));
+    const cyxwiz::Tensor flat_targets = DeviceFloatTensor({2}, {0.0f, 1.0f});
+    std::string text = ThrownText([&] { refuses.Forward(flat_targets, flat_targets); });
+    Check(text == "L1 Loss: the targets [2] have no step axis, and lengths were given (a masked loss reads "
+                  "[batch, steps, ...])",
+          "targets without steps: " + text);
+    const cyxwiz::Tensor longer = DeviceFloatTensor({2, 4}, std::vector<float>(8, 0.0f));
+    text = ThrownText([&] { refuses.Forward(longer, targets); });
+    Check(text == "L1 Loss: the predictions have 4 steps and the targets 3. A masked loss compares step by step: "
+                  "the model's output must have the targets' steps",
+          "other steps: " + text);
+    text = ThrownText([&] { refuses.Backward(longer, targets); });
+    Check(text.find("the predictions have 4 steps and the targets 3") != std::string::npos,
+          "other steps in backward: " + text);
+    const cyxwiz::Tensor wider = DeviceFloatTensor({2, 3, 2}, std::vector<float>(12, 0.0f));
+    text = ThrownText([&] { refuses.Forward(wider, targets); });
+    Check(text == "L1 Loss requires matching prediction and target shapes: the predictions are [2, 3, 2] and the "
+                  "targets [2, 3]",
+          "other shapes: " + text);
+    refuses.SetSequenceLengths(MaskLengths({1, 2, 3}, 3));
+    text = ThrownText([&] { refuses.Forward(predictions, targets); });
+    Check(text == "L1 Loss: the lengths are for 3 rows of 3 steps, and the targets are [2, 3]",
+          "lengths of another batch: " + text);
 }
 
 void TestProbabilityLossParity(const json& cases) {
@@ -2198,6 +2387,8 @@ void TestArrayFireCpuTrainingCoreTruth(const json& cases) {
               "one immutable execution context must be bound before compute");
 
         TestRegressionLossParity(cases);
+        TestMaskedRegressionLossParity(cases);
+        TestMaskedRegressionLossLengths();
         TestProbabilityLossParity(cases);
         TestOverlapLossParity(cases);
         TestMetricLearningLossParity(cases);
@@ -2291,6 +2482,8 @@ void TestInstalledAcceleratorTrainingCoreTruth(
             const cyxwiz::ScopedActiveExecutionDeviceContext active_run;
             const cyxwiz::ScopedExecutionDeviceContext bound_context(context);
             TestRegressionLossParity(cases);
+            TestMaskedRegressionLossParity(cases);
+            TestMaskedRegressionLossLengths();
             TestProbabilityLossParity(cases);
             TestOverlapLossParity(cases);
             TestMetricLearningLossParity(cases);

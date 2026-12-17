@@ -177,6 +177,16 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
 // that is no sequence run.
 std::shared_ptr<const LabelPolicy> SequenceLabelPolicy(const TrainingConfiguration& config, size_t outputs);
 
+// Whether a sequence run's batches may be padded to their longest row
+// (SequenceBatcherConfig::pad_to_longest_row) instead of the full length:
+// every layer keeps each row's steps apart from its padding
+// (KeepsSequenceAxis: causal attention, the layers that read the lengths,
+// position-wise layers), so a shorter batch gives the same loss. Otherwise
+// `why_not` names the first layer that reads the padding or needs the full
+// length (a Flatten, a Dense over the steps, Cross Attention, ...). A
+// configuration without layers has nothing that reads the padding.
+bool SequenceBatchesPadToLongest(const TrainingConfiguration& config, std::string* why_not = nullptr);
+
 // The model's class outputs a label policy fills: the One-Hot node's count,
 // else the output width; 0 (not known) for pair / triplet class ids, which
 // only group rows (the outputs are an embedding).

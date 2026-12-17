@@ -31,6 +31,10 @@ void DataInputDialog::RenderPreviewPanel() {
         RenderImagePreview();
         return;
     }
+    if (paired_speech_) {
+        RenderPairedSpeechPreview();
+        return;
+    }
     // Shown, the tab reads its rows: the whole loaded dataset after Apply,
     // else a sample from the start of the file (board 7: it emptied to a
     // "Load Preview" button after Apply).

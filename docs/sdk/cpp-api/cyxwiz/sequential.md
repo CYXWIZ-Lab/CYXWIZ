@@ -1480,6 +1480,61 @@ Three inputs, in pin order: query [batch, tq, embed_dim], key and value [batch, 
 
 - `size_t CachedElementsPerSample(const std::vector<size_t>& sample_input_shape) const override`: For memory estimates: the elements one training forward keeps for the backward pass beyond the module's output, per sample of sample_input_shape (no batch axis), such as attention weights or a recurrent layer's per-step gates. 0 when the output, and the input the previous module already holds, are all it keeps.
 
+## LengthRegulatorModule
+
+`class cyxwiz::LengthRegulatorModule : public cyxwiz::Module, public cyxwiz::SequenceLengthsBySlotReader, public cyxwiz::SequenceLengthsMaker`
+
+The Length Regulator (FastSpeech): each token's vector repeated by its duration in frames.
+
+Three inputs, in pin order: Encodings float [batch, tokens, D]; Durations, whole frames per token, int32 or int64 [batch, tokens] (0 on padded tokens); Predicted durations, float [batch, tokens] or [batch, tokens, 1]. Returns Frames [batch, frames, D]: each row its tokens in order, token t repeated durations[b, t] times, then zero frames to the batch's frame count. The Durations input is read when it has a value this forward (an empty tensor: none); otherwise the frames per token come from Predicted by SpeakDurations. Predicted is never read while Durations has a value.
+
+Computed on the device as one alignment matrix A [batch, frames, tokens], A[b, j, t] = 1 when cumsum(d)[b, t] - d[b, t] &lt;= j &lt; cumsum(d)[b, t], and one batched matmul A x Encodings. BackwardInputs returns {A^T x dFrames, empty, empty}: whole frame counts have no gradient.
+
+Lengths (SequenceLengthsBySlotReader, one forward each): slot kTokenLengthsSlot, the tokens' (only SpeakDurations reads them: padded tokens get 0 frames); slot kFrameLengthsSlot, the frames' the output must match, whose MaxLength() is the batch's frame count (training: the recordings' padded length, no value read back). Without them the frame count is the longest row's sum, read back once (Speak). A row whose sum passes the frame count is cut there. MadeSequenceLengths() is each row's frames, min(sum of its durations, frame count), made on the device.
+
+- `enum class PredictedForm`: What the Predicted durations input carries: log(1 + frames) (the duration loss's log1p targets) or frames as they are.
+
+  - `Log1p`
+  - `Frames`
+
+- `static constexpr size_t kTokenLengthsSlot = 0`
+
+- `static constexpr size_t kFrameLengthsSlot = 1`
+
+- `explicit LengthRegulatorModule(PredictedForm predicted_form = PredictedForm::Log1p, float duration_scale = 1.0f)`: duration_scale (Speak only) in [0.25, 4]; throws std::invalid_argument outside it.
+
+- `Tensor Forward(const Tensor& input) override`: Forward pass.
+
+  Parameters:
+
+  - `input`: Input tensor
+
+  Returns: Output tensor
+
+- `Tensor Backward(const Tensor& grad_output) override`: Backward pass.
+
+  Parameters:
+
+  - `grad_output`: Gradient from next layer
+
+  Returns: Gradient w.r.t input
+
+- `size_t InputCount() const override`: Modules with several inputs (Cross Attention). The graph runtime passes one tensor per input pin, in pin order, and gets one gradient per input pin back. A single-input module keeps the defaults.
+
+- `Tensor ForwardInputs(const std::vector<Tensor>& inputs) override`
+
+- `std::vector<Tensor> BackwardInputs(const Tensor& grad_output) override`
+
+- `std::string GetName() const override`: Get module name for debugging.
+
+- `size_t SequenceLengthSlots() const override`
+
+- `void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+- `std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override`
+
+- `static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths, PredictedForm predicted_form, float duration_scale)`: The frames per token Speak reads from a duration head's prediction `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p)) for Frames, rounding halves away from zero; 0 on a padded token (`token_lengths`; null: every token is real). Int32 [batch, tokens], computed on the device.
+
 ## LinearAttentionModule
 
 `class cyxwiz::LinearAttentionModule : public cyxwiz::Module, public cyxwiz::SequenceLengthReader`

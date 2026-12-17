@@ -9,7 +9,8 @@
 //   - decision counts (classification, pair, triplet, next token): correct,
 //     total, and two refusal counts the caller's builder reports (a target
 //     outside the classes, a non-finite logit), checked at Read();
-//   - regression: |error| and error^2 sums in the target's original units.
+//   - regression: |error| and error^2 sums in the target's original units;
+//     a padded target's over its real elements only, with their count.
 // A non-finite loss shows in the summed loss (NaN and infinity propagate), so
 // Read() says whether every loss added so far was finite.
 
@@ -17,6 +18,7 @@
 #include "regression_target_transform.h"
 
 #include <cyxwiz/loss.h>
+#include <cyxwiz/sequence_lengths.h>
 #include <cyxwiz/tensor.h>
 
 #include <arrayfire.h>
@@ -43,6 +45,14 @@ public:
     // A regression batch: predictions and targets hold rows x width values.
     void AddRegression(const Tensor& predictions, const Tensor& targets, size_t rows, size_t width,
                        const RegressionTargetTransform& transform);
+    // A padded target's regression batch (TOFIX251 251.14): predictions
+    // [batch, steps, ...] (at most 4 axes) and targets of as many values (a
+    // [B, T] target against a [B, T, 1] prediction); only each row's first
+    // lengths[b] steps count. Their count, sum(m) x F (F the values a step),
+    // is added on the device as an s64 (exact on every device), so nothing is
+    // read per batch; Read adds it to regression_values. The errors are in the
+    // target's own units: a part target has no fitted scaler.
+    void AddMaskedRegression(const Tensor& predictions, const Tensor& targets, const SequenceLengths& lengths);
     // Continues a pass from saved totals (a run resumed inside an epoch): the
     // sums then read as the uninterrupted pass's, bit for bit.
     void Restore(const Totals& totals);
@@ -56,8 +66,10 @@ public:
 private:
     af::array sums_;    // compute precision: [loss_sum, device_weight_sum, |e| sum, e^2 sum]
     af::array counts_;  // s64: [correct, total, outside the classes, non-finite logits]
+    af::array regression_count_;  // s64 [1]: the real elements of masked regression batches
     bool has_sums_ = false;
     bool has_counts_ = false;
+    bool has_regression_count_ = false;
     double host_weight_sum_ = 0.0;
     uint64_t host_correct_ = 0;
     uint64_t host_total_ = 0;

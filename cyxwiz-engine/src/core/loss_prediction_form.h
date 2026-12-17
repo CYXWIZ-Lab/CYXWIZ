@@ -22,9 +22,9 @@ enum class PredictionForm {
     LogSoftmax,    // Softmax then Tensor Log: log-probabilities (0 or less)
 };
 
-// The last op found by walking back from the loss's prediction pin over the
-// shape-only nodes (Output, Identity, Dropout, Flatten, Reshape, View, Squeeze,
-// Unsqueeze).
+// The last op found by walking back from a loss's prediction pin (`head`, one
+// of plan.heads) over the shape-only nodes (Output, Identity, Dropout,
+// Flatten, Reshape, View, Squeeze, Unsqueeze).
 struct LastPredictionOp {
     PredictionForm form = PredictionForm::Unknown;
     int node_id = -1;          // the op (the Tensor Log for LogSoftmax)
@@ -33,7 +33,7 @@ struct LastPredictionOp {
     int softmax_node_id = -1;  // LogSoftmax: the Softmax before the Tensor Log
 };
 
-LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan);
+LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan, const CompiledLossHead& head);
 
 // The form one node gives, on its own (Tensor Log is Unknown here: it is
 // LogSoftmax only after a Softmax, which FindLastPredictionOp decides).

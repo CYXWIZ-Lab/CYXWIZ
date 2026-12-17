@@ -9,6 +9,7 @@
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
+#include "sequence_length_readers.h"
 #include "text_token_metadata.h"
 #include "worker_defaults.h"
 
@@ -277,9 +278,14 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
-    if (config.loss_type != gui::NodeType::CrossEntropyLoss) return false;
-    const auto it = config.loss_params.find("class_weight");
-    return it != config.loss_params.end() && LowerAscii(TrimAscii(it->second)) == "balanced";
+    // Any loss of the run (TOFIX251 251.15): the label policy's balanced
+    // weights serve every Cross Entropy that asks for them.
+    for (const CompiledLoss& loss : RunLosses(config)) {
+        if (loss.type != gui::NodeType::CrossEntropyLoss) continue;
+        const auto it = loss.params.find("class_weight");
+        if (it != loss.params.end() && LowerAscii(TrimAscii(it->second)) == "balanced") return true;
+    }
+    return false;
 }
 
 size_t RunClassOutputs(const TrainingConfiguration& config) {
@@ -449,6 +455,22 @@ std::shared_ptr<const LabelPolicy> SequenceLabelPolicy(const TrainingConfigurati
     policy->num_classes = outputs;
     policy->ignore_index = RunIgnoreIndex(config);
     return policy;
+}
+
+bool SequenceBatchesPadToLongest(const TrainingConfiguration& config, std::string* why_not) {
+    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
+        return reaching && KeepsSequenceAxis(config, i);
+    });
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        if (padded[i] && KeepsSequenceAxis(config, i)) continue;
+        if (why_not) {
+            const auto& layer = config.layers[i];
+            *why_not = "layer " + std::to_string(i) + (layer.name.empty() ? std::string() : " '" + layer.name + "'") +
+                       (padded[i] ? " reads the padded steps" : " is not on the padded steps' path");
+        }
+        return false;
+    }
+    return true;
 }
 
 TrainingBatcherSet BuildArrowTrainingBatchers(

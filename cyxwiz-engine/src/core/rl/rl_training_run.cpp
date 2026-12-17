@@ -62,6 +62,7 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
     graph_json_ = std::move(graph_json);
     stop_requested_ = false;
     paused_ = false;
+    learning_ = false;
     state_ = State::Running;
     worker_ = std::thread(&RLTrainingRun::Run, this);
     return true;
@@ -275,6 +276,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
     std::unique_ptr<IExecutableModel> policy, value;
     if (!BuildRLNetworks(c, policy, value, error)) return false;
     PpoTrainer trainer(std::move(env), std::move(policy), std::move(value), c.ppo);
+    trainer.ReportPartTo(&learning_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         trainer_ = &trainer;

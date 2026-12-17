@@ -70,6 +70,29 @@ void TestRetentionAndSnapshots() {
     Check(limited.truncated, "bounded snapshots should report truncation");
 }
 
+void TestProblemCountAndSnapshotBounds() {
+    cyxwiz::RuntimeLogStore store(2);
+    for (auto level : {cyxwiz::RuntimeLogLevel::Error, cyxwiz::RuntimeLogLevel::Critical,
+                       cyxwiz::RuntimeLogLevel::Warning}) {
+        auto event = MakeEvent("entry");
+        event.level = level;
+        Check(store.Append(std::move(event)), "problem fixture append");
+    }
+    auto invalid = MakeEvent(std::string(cyxwiz::RuntimeLogStore::kMaxMessageBytes + 1, 'x'));
+    invalid.level = cyxwiz::RuntimeLogLevel::Error;
+    Check(!store.Append(std::move(invalid)), "reject oversized error");
+    Check(store.GetStats().problem_count == 2, "count accepted problems including evicted rows");
+    cyxwiz::RuntimeLogSnapshotRequest request;
+    request.through_sequence = 2;
+    const auto window = store.Snapshot(request);
+    Check(window.events.size() == 1 && window.events.front().sequence == 2 &&
+              window.stats.problem_count == 2 && !window.truncated, "inclusive upper bound");
+    request.limit = 0;
+    Check(store.Snapshot(request).truncated, "zero limit with retained matches");
+    request.after_sequence = UINT64_MAX;
+    Check(!store.Snapshot(request).truncated, "empty range does not wrap around");
+}
+
 void TestValidationAndCounters() {
     cyxwiz::RuntimeLogStore store(4);
     auto oversized = MakeEvent(std::string(
@@ -201,6 +224,7 @@ int main() {
     TestLogCategories();
     TestCapacityValidation();
     TestRetentionAndSnapshots();
+    TestProblemCountAndSnapshotBounds();
     TestValidationAndCounters();
     TestConcurrentProducers();
     TestSpdlogSinkAndDiagnosticExtraction();

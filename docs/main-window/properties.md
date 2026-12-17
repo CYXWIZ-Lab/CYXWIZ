@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/graph-editor/node-properties.md
   - node-dialogs.md
@@ -101,6 +101,18 @@ different values (an id or a measurement), is not classes: the row says
 classes than the label's is marked **Conflicting** (training refuses it);
 more trains, and the row notes that an output no row has is never chosen.
 The count is read once per loaded table, not on every look.
+
+A paired speech Data Input lists its columns, durations and **Lower case**
+(the Durations row in Align mode is marked unsupported only while the
+**durations** pin of its Data Loader is wired), and under **What it does**
+a **Parts** row that names the Data Loader its parts leave by, or says how
+to link one. The Data Loader after it says the set leaves by its text,
+speaker, audio and durations pins and that it sets the batch size, epochs,
+shuffle and drop-last, and has under **What it does** a row per pin: its
+type, what it is wired to (*not wired* when nothing is) and, after Compile,
+the layers that read its lengths. A Data Loader whose pins do not fit the
+Data Input upstream says so in the warning colour, in Compile's words. See [Load recordings with their
+text](../user-guide/training/speech-data.md).
 
 A node with no settings says **No editable settings for this node type**.
 Plot and Dashboard nodes show the settings saved by their window, in words;

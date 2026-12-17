@@ -52,7 +52,9 @@ bool IsSequenceMetricName(const std::string& name) {
     return name == "Train Token Accuracy" ||
            name == "Val Token Accuracy" ||
            name == "Train Entity F1" ||
-           name == "Val Entity F1";
+           name == "Val Entity F1" ||
+           name == "Train Reward Accuracy" ||
+           name == "Val Reward Accuracy";
 }
 
 bool IsRegressionMetricName(const std::string& name) {
@@ -472,6 +474,7 @@ void TrainingPlotPanel::SetViewDefaults(const core::TrainingDashboardConfig& vie
     log_loss_scale_ = view.log_loss_axis;
     show_smoothed_curves_ = view.smooth;
     smoothing_window_ = view.smooth_window;
+    each_loss_default_ = view.show_each_loss;
 }
 
 TrainingPlotPanel::TrainingPlotPanel()
@@ -736,7 +739,9 @@ void TrainingPlotPanel::RenderKpiCards() {
     if (ImGui::BeginTable("##dash_kpis", columns, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_NoPadOuterX)) {
         for (const auto& card : cards) {
             ImGui::TableNextColumn();
-            const ImVec4 dot = card.series >= 0 && card.series < 4 ? dots[card.series] : c.info;
+            const ImVec4 dot = card.colour >= 0                     ? ui::SeriesColour(c, static_cast<size_t>(card.colour))
+                               : card.series >= 0 && card.series < 4 ? dots[card.series]
+                                                                     : c.info;
             std::string change = card.change;
             if (card.direction != 0) change = std::string(card.direction < 0 ? ICON_FA_CARET_DOWN : ICON_FA_CARET_UP) + " " + change;
             ui::KpiCard(card.id.c_str(), card.label.c_str(), dot, card.value.c_str(), card.tooltip.c_str(), change.c_str(),
@@ -781,6 +786,16 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
     f.avg_epoch_seconds = avg_epoch_time_;
     if (eta_estimator_.HasMeasuredEpochOverhead()) f.epoch_end_seconds = eta_estimator_.MeanEpochOverheadSeconds();
     f.total_seconds = total_training_time_;
+    for (const LossPart& part : loss_parts_) {
+        td::LossFacts loss;
+        loss.label = part.loss.label;
+        loss.weight = part.loss.weight;
+        loss.scope = part.loss.scope;
+        loss.latest_point = latest(part.train);
+        loss.train_epochs = series(part.train_epochs);
+        loss.val = series(part.val);
+        f.losses.push_back(std::move(loss));
+    }
     return f;
 }
 
@@ -885,6 +900,83 @@ void TrainingPlotPanel::AddCustomMetric(const std::string& metric_name, int epoc
     TrimDataIfNeeded(*it);
 }
 
+void TrainingPlotPanel::SetRunLosses(const std::vector<RunLoss>& losses) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    ++data_version_;
+    loss_parts_.clear();
+    total_shown_ = true;
+    if (losses.size() < 2) return;
+    const std::vector<std::string> labels = [&] {
+        std::vector<std::string> out;
+        for (const RunLoss& loss : losses) out.push_back(loss.label);
+        return out;
+    }();
+    const auto lines = training_dashboard::LossLines(labels);
+    for (size_t i = 0; i < losses.size(); ++i) {
+        LossPart part;
+        part.loss = losses[i];
+        for (const auto& line : lines) {
+            if (line.loss != static_cast<int>(i)) continue;
+            (line.validation ? part.val : part.train).name = line.name;
+        }
+        part.train_epochs.name = part.train.name;
+        part.shown = each_loss_default_;
+        loss_parts_.push_back(std::move(part));
+    }
+}
+
+void TrainingPlotPanel::AddLossPartPoint(double epoch, const std::vector<float>& values) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (loss_parts_.empty() || values.size() != loss_parts_.size()) return;
+    ++data_version_;
+    for (size_t i = 0; i < values.size(); ++i) {
+        MetricSeries& train = loss_parts_[i].train;
+        train.epochs.push_back(epoch);
+        train.values.push_back(values[i]);
+        TrimDataIfNeeded(train);
+    }
+}
+
+void TrainingPlotPanel::AddEpochLossParts(int epoch, const std::vector<float>& train, const std::vector<float>& val) {
+    std::lock_guard<std::mutex> lock(data_mutex_);
+    if (loss_parts_.empty() || train.size() != loss_parts_.size()) return;
+    ++data_version_;
+    for (size_t i = 0; i < train.size(); ++i) {
+        LossPart& part = loss_parts_[i];
+        part.train_epochs.epochs.push_back(epoch);
+        part.train_epochs.values.push_back(train[i]);
+        if (!HasPointInEpoch(part.train.epochs, epoch)) {
+            part.train.epochs.push_back(epoch);
+            part.train.values.push_back(train[i]);
+            TrimDataIfNeeded(part.train);
+        }
+        if (i < val.size()) {
+            part.val.epochs.push_back(epoch);
+            part.val.values.push_back(val[i]);
+            TrimDataIfNeeded(part.val);
+        }
+    }
+}
+
+std::vector<std::string> TrainingPlotPanel::LossLabels() const {
+    std::vector<std::string> labels;
+    for (const LossPart& part : loss_parts_) labels.push_back(part.loss.label);
+    return labels;
+}
+
+const TrainingPlotPanel::MetricSeries& TrainingPlotPanel::LossLineSeries(
+    const training_dashboard::LossLine& line) const {
+    if (line.loss < 0 || static_cast<size_t>(line.loss) >= loss_parts_.size())
+        return line.validation ? val_loss_ : train_loss_;
+    const LossPart& part = loss_parts_[static_cast<size_t>(line.loss)];
+    return line.validation ? part.val : part.train;
+}
+
+bool TrainingPlotPanel::LossLineShown(const training_dashboard::LossLine& line) const {
+    if (line.loss < 0 || static_cast<size_t>(line.loss) >= loss_parts_.size()) return total_shown_;
+    return loss_parts_[static_cast<size_t>(line.loss)].shown;
+}
+
 void TrainingPlotPanel::AddRunComparisonRecord(
     const TrainingRunComparisonRecord& record) {
     std::lock_guard<std::mutex> lock(data_mutex_);
@@ -911,6 +1003,8 @@ void TrainingPlotPanel::ClearLocked() {
     val_accuracy_.epochs.clear();
     val_accuracy_.values.clear();
     custom_metrics_.clear();
+    loss_parts_.clear();
+    total_shown_ = true;
     materialization_events_.clear();
     materialization_output_dataset_.clear();
     materialization_status_.clear();
@@ -1084,6 +1178,9 @@ void TrainingPlotPanel::SetTrainingComplete(
     test_loss_ = metrics.test_loss;
     test_accuracy_ = metrics.test_accuracy;
     test_mae_ = metrics.test_mae;
+    test_preference_ = metrics.preference_metrics;
+    test_margin_ = metrics.test_margin;
+    test_reward_accuracy_ = metrics.test_reward_accuracy;
 }
 
 void TrainingPlotPanel::SetRunData(const std::string& dataset, size_t train_rows, size_t validation_rows,
@@ -1176,6 +1273,10 @@ std::string TrainingPlotPanel::MetricsCsvLocked() const {
         column("TrainAccuracy", train_accuracy_), column("ValAccuracy", val_accuracy_),
         column("TrainLossEpoch", train_loss_epochs_), column("TrainAccuracyEpoch", train_accuracy_epochs_)};
     for (const auto& metric : custom_metrics_) columns.push_back(column(metric.name.c_str(), metric));
+    // Each loss of several (TOFIX251 251.15): its training and validation
+    // points; the total is TrainLoss / ValLoss above.
+    for (const auto& line : training_dashboard::LossLines(LossLabels()))
+        if (line.loss >= 0) columns.push_back(column(line.csv.c_str(), LossLineSeries(line)));
     return training_dashboard::MetricsCsv(columns);
 }
 
@@ -1449,7 +1550,8 @@ void TrainingPlotPanel::SetMaterializationClearResult(
 void TrainingPlotPanel::RenderLossPlot(float plot_height) {
     ui::BeginCard("##dash_loss_card");
     {
-        ui::CardTitle("Loss", log_loss_scale_ ? "training and validation, log axis" : "training and validation");
+        const std::string subtitle = training_dashboard::LossChartSubtitle(!loss_parts_.empty(), log_loss_scale_);
+        ui::CardTitle("Loss", subtitle.c_str());
         // Open this chart in its own dockable window.
         ImGui::SameLine();
         const char* pop_label = ICON_FA_WINDOW_RESTORE "##pop_loss";
@@ -1566,8 +1668,21 @@ plot::Prepared TrainingPlotPanel::ChartData(int chart) const {
         p.spec.title = "Loss";
         p.spec.y_label = "Loss";
         p.spec.log_y = log_loss_scale_;
-        add(train_loss_, d.train_loss, kTrainLossColour, false);
-        add(val_loss_, d.val_loss, kValLossColour, true);
+        // The lines and their looks from the presentation model: with one
+        // loss, training and validation loss as before; with several, the
+        // total and each loss, validation dashed (TOFIX251 251.15).
+        for (const auto& line : training_dashboard::LossLines(LossLabels())) {
+            if (!LossLineShown(line)) continue;
+            const MetricSeries& full = LossLineSeries(line);
+            const size_t part = static_cast<size_t>(line.loss);
+            const DrawnSeries& drawn = line.loss < 0 ? (line.validation ? d.val_loss : d.train_loss)
+                                                     : (line.validation ? d.part_val.at(part) : d.part_train.at(part));
+            const size_t before = p.series.size();
+            add(full, drawn, line.colour, line.markers);
+            if (p.series.size() == before) continue;
+            p.series.back().label = line.name;
+            p.series.back().dashed = line.dashed;
+        }
     } else if (chart == 1) {
         p.spec.title = "Accuracy";
         p.spec.y_label = "Accuracy (%)";
@@ -1625,10 +1740,18 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
         // Following: the window moves with training; otherwise the planned
         // epochs are set once and the user may pan (as before the port).
         o.x_range = {true, min_epoch, max_epoch, !follow_current_epoch_};
-        const ValueRange range = CalculateVisibleRange(d.train_loss.line, d.val_loss.line, min_epoch, max_epoch);
+        // Every line shown (each loss of several may lie above the total).
+        std::vector<const MetricSeries*> shown;
+        if (total_shown_) shown = {&d.train_loss.line, &d.val_loss.line};
+        for (size_t i = 0; i < loss_parts_.size() && i < d.part_train.size() && i < d.part_val.size(); ++i) {
+            if (!loss_parts_[i].shown) continue;
+            shown.push_back(&d.part_train[i].line);
+            shown.push_back(&d.part_val[i].line);
+        }
+        const ValueRange range = CalculateVisibleRange(shown, min_epoch, max_epoch);
         if (log_loss_scale_) {
             double min_positive = std::numeric_limits<double>::max();
-            for (const MetricSeries* series : {&d.train_loss.line, &d.val_loss.line}) {
+            for (const MetricSeries* series : shown) {
                 const size_t count = std::min(series->epochs.size(), series->values.size());
                 for (size_t i = 0; i < count; ++i) {
                     if (series->epochs[i] < min_epoch || series->epochs[i] > max_epoch || series->values[i] <= 0.0) continue;
@@ -1646,7 +1769,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
     } else if (chart == 1 && auto_scale_ && follow_current_epoch_ && !d.train_accuracy.line.epochs.empty()) {
         const auto [min_epoch, max_epoch] = CalculateEpochWindow(d.train_accuracy.line);
         o.x_range = {true, min_epoch, max_epoch};
-        const ValueRange range = CalculateVisibleRange(d.train_accuracy.line, d.val_accuracy.line, min_epoch, max_epoch);
+        const ValueRange range = CalculateVisibleRange({&d.train_accuracy.line, &d.val_accuracy.line}, min_epoch, max_epoch);
         double padding = (range.max - range.min) * 0.1;
         if (padding < 1.0) padding = 5.0;
         o.y_range = {true, std::max(0.0, range.min - padding), std::min(100.0, range.max + padding)};
@@ -1658,7 +1781,7 @@ void TrainingPlotPanel::DrawChart(int chart, const ImVec2& size, bool fit, bool 
         // set once: 0..2 while epoch 1 ran, for the rest of the run).
         const double max_epoch = CalculateEpochWindow(d.train_accuracy.line).second;
         o.x_range = {true, 0.0, max_epoch, true};
-        const ValueRange range = CalculateVisibleRange(d.train_accuracy.line, d.val_accuracy.line, 0.0, max_epoch);
+        const ValueRange range = CalculateVisibleRange({&d.train_accuracy.line, &d.val_accuracy.line}, 0.0, max_epoch);
         double padding = (range.max - range.min) * 0.1;
         if (padding < 1.0) padding = 5.0;
         o.y_range = {true, std::max(0.0, range.min - padding), std::min(100.0, range.max + padding)};
@@ -1764,6 +1887,23 @@ void TrainingPlotPanel::RenderControls() {
     ImGui::TextColored(c.text_dim, "Charts");
     row.Next(ChipToggleWidth("Loss"));
     ChipToggle("Loss", &show_loss_plot_);
+    // A graph with several losses: the loss chart's groups, shown or hidden
+    // (each loss starts as Preferences > Training says).
+    if (show_loss_plot_ && !loss_parts_.empty()) {
+        ImGui::PushID("##loss_groups");
+        const std::vector<std::string> chips = training_dashboard::LossChips(LossLabels());
+        for (size_t i = 0; i < chips.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            row.Next(ChipToggleWidth(chips[i].c_str()));
+            if (ChipToggle(chips[i].c_str(), i == 0 ? &total_shown_ : &loss_parts_[i - 1].shown)) ++data_version_;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(i == 0 ? "Show or hide the total (each loss times its weight, summed) in the loss chart"
+                                         : "Show or hide this loss (its own value, training and validation) in the "
+                                           "loss chart");
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
     row.Next(ChipToggleWidth("Accuracy"));
     ChipToggle("Accuracy", &show_accuracy_plot_);
     if (!custom_metrics_.empty()) {
@@ -1948,9 +2088,16 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
     find_latest("Val Token Accuracy", val_token_accuracy, has_val_token_accuracy);
     find_latest("Train Entity F1", train_entity_f1, has_train_entity_f1);
     find_latest("Val Entity F1", val_entity_f1, has_val_entity_f1);
+    // Preference Loss (DPO) runs only
+    double train_margin = 0.0, val_margin = 0.0, train_reward = 0.0, val_reward = 0.0;
+    bool has_train_margin = false, has_val_margin = false, has_train_reward = false, has_val_reward = false;
+    find_latest("Train Margin", train_margin, has_train_margin);
+    find_latest("Val Margin", val_margin, has_val_margin);
+    find_latest("Train Reward Accuracy", train_reward, has_train_reward);
+    find_latest("Val Reward Accuracy", val_reward, has_val_reward);
 
     if (!has_train_token_accuracy && !has_val_token_accuracy &&
-        !has_train_entity_f1 && !has_val_entity_f1) {
+        !has_train_entity_f1 && !has_val_entity_f1 && !has_train_margin && !has_val_margin) {
         return;
     }
 
@@ -1992,6 +2139,28 @@ void TrainingPlotPanel::RenderSequenceMetricsSummary() {
             ImGui::TextUnformatted("Entity F1");
             value_cell(has_train_entity_f1, train_entity_f1);
             value_cell(has_val_entity_f1, val_entity_f1);
+        }
+        if (has_train_margin || has_val_margin) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted("Margin");
+            ui::Tooltip("How much more the model prefers the chosen answer than the reference does, summed over "
+                        "the answer's tokens (the mean over the epoch's pairs).");
+            // A margin is a log-probability difference, not a percent
+            const auto margin_cell = [&](bool has_value, double value) {
+                ImGui::TableNextColumn();
+                if (has_value) ImGui::Text("%.4f", value);
+                else ImGui::TextColored(c.text_faint, "no data");
+            };
+            margin_cell(has_train_margin, train_margin);
+            margin_cell(has_val_margin, val_margin);
+
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted("Reward accuracy");
+            ui::Tooltip("Share of pairs where the model prefers the chosen answer.");
+            value_cell(has_train_reward, train_reward);
+            value_cell(has_val_reward, val_reward);
         }
         ImGui::EndTable();
     }
@@ -2575,6 +2744,9 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;
     h.test_mae = test_mae_;
+    h.test_preference = test_preference_;
+    h.test_margin = test_margin_;
+    h.test_reward_accuracy = test_reward_accuracy_;
     h.resumed_after_epoch = resumed_after_epoch_;
     h.resume_exact = resume_exact_;
     h.resume_not_exact_reason = resume_not_exact_reason_;
@@ -2835,8 +3007,8 @@ void TrainingPlotPanel::RenderStatistics() {
         ImGui::TableHeadersRow();
         ImGui::PopStyleColor();
 
-        const auto series_row = [&](const char* label, const MetricSeries& series) {
-            if (series.values.empty()) {
+        const auto series_row = [&](const char* label, const std::vector<double>& values, const ImVec4& colour) {
+            if (values.empty()) {
                 return;
             }
             ImGui::TableNextRow();
@@ -2845,19 +3017,23 @@ void TrainingPlotPanel::RenderStatistics() {
             const ImVec2 pos = ImGui::GetCursorScreenPos();
             ImGui::GetWindowDrawList()->AddCircleFilled(
                 ImVec2(pos.x + 4.0f, pos.y + line * 0.5f), 3.5f,
-                ImGui::GetColorU32(series.color));
+                ImGui::GetColorU32(colour));
             ImGui::Dummy(ImVec2(8.0f, line));
             ImGui::SameLine(0.0f, 6.0f);
             ImGui::TextUnformatted(label);
             ImGui::TableNextColumn();
-            ImGui::Text("%.6f", CalculateMean(series.values));
+            ImGui::Text("%.6f", CalculateMean(values));
             ImGui::TableNextColumn();
-            ImGui::Text("%.6f", CalculateMin(series.values));
+            ImGui::Text("%.6f", CalculateMin(values));
             ImGui::TableNextColumn();
-            ImGui::Text("%.6f", CalculateMax(series.values));
+            ImGui::Text("%.6f", CalculateMax(values));
         };
-        series_row("Train loss", train_loss_);
-        series_row("Val loss", val_loss_);
+        // The rows from the presentation model: train and val loss, or with
+        // several losses the total's and each loss's (TOFIX251 251.15).
+        for (const auto& line : training_dashboard::LossLines(LossLabels())) {
+            series_row(line.statistic.c_str(), LossLineSeries(line).values,
+                       ui::SeriesColour(c, static_cast<size_t>(line.colour)));
+        }
         ImGui::EndTable();
     }
     ImGui::PopStyleColor(2);
@@ -2902,8 +3078,7 @@ std::pair<double, double> TrainingPlotPanel::CalculateEpochWindow(const MetricSe
 }
 
 TrainingPlotPanel::ValueRange TrainingPlotPanel::CalculateVisibleRange(
-    const MetricSeries& primary,
-    const MetricSeries& secondary,
+    const std::vector<const MetricSeries*>& series,
     double min_epoch,
     double max_epoch) const
 {
@@ -2911,25 +3086,25 @@ TrainingPlotPanel::ValueRange TrainingPlotPanel::CalculateVisibleRange(
     range.min = std::numeric_limits<double>::max();
     range.max = std::numeric_limits<double>::lowest();
 
-    auto add_series = [&](const MetricSeries& series) {
-        const size_t count = std::min(series.epochs.size(), series.values.size());
+    auto add_series = [&](const MetricSeries& one) {
+        const size_t count = std::min(one.epochs.size(), one.values.size());
         for (size_t i = 0; i < count; ++i) {
-            const double epoch = series.epochs[i];
+            const double epoch = one.epochs[i];
             if (epoch < min_epoch || epoch > max_epoch) {
                 continue;
             }
-            range.min = std::min(range.min, series.values[i]);
-            range.max = std::max(range.max, series.values[i]);
+            range.min = std::min(range.min, one.values[i]);
+            range.max = std::max(range.max, one.values[i]);
             range.has_values = true;
         }
     };
 
-    add_series(primary);
-    add_series(secondary);
+    for (const MetricSeries* one : series) add_series(*one);
 
     if (!range.has_values) {
-        range.min = primary.values.empty() ? 0.0 : CalculateMin(primary.values);
-        range.max = primary.values.empty() ? 1.0 : CalculateMax(primary.values);
+        const bool none = series.empty() || series.front()->values.empty();
+        range.min = none ? 0.0 : CalculateMin(series.front()->values);
+        range.max = none ? 1.0 : CalculateMax(series.front()->values);
         range.has_values = true;
     }
 
@@ -2977,6 +3152,12 @@ const TrainingPlotPanel::DrawnCache& TrainingPlotPanel::Drawn() {
     build(val_accuracy_, drawn_.val_accuracy);
     drawn_.custom.clear();
     for (const auto& metric : custom_metrics_) drawn_.custom.push_back(reduce(metric));
+    drawn_.part_train.resize(loss_parts_.size());
+    drawn_.part_val.resize(loss_parts_.size());
+    for (size_t i = 0; i < loss_parts_.size(); ++i) {
+        build(loss_parts_[i].train, drawn_.part_train[i]);
+        build(loss_parts_[i].val, drawn_.part_val[i]);
+    }
     drawn_.version = data_version_;
     ++drawn_.build;
     drawn_.smoothing = smoothing_window_;

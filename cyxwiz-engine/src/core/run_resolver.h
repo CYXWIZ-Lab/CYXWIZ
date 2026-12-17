@@ -10,7 +10,9 @@
 //   1. a sequence graph (token / tag windows): the sequence batcher, from the
 //      table in memory or a row group at a time from the file on disk;
 //   2. a dataset the host owns as images, audio or text (`media`): the host's
-//      recipe for it, which reads its supplied roles itself;
+//      recipe for it, which reads its supplied roles itself; a graph on a
+//      paired speech Data Loader's named pins is read there only (else a
+//      failed recipe naming the set);
 //   3. a supplied Validation or Test dataset: one batcher per role;
 //   4. a sparse feature set: its sparse batchers;
 //   5. a table in memory; 6. a Parquet file kept on disk;

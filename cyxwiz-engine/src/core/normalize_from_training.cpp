@@ -306,8 +306,8 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
     step.state["std"] = pre.norm_per_channel ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
     step.state["per_channel"] = {pre.norm_per_channel ? 1.0 : 0.0};
     step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
-    step.words["unit"] = pre.norm_measured_unit;
-    step.words["measured_at"] = pre.norm_measured_at;
+    step.text["unit"] = {pre.norm_measured_unit};
+    step.text["measured_at"] = {pre.norm_measured_at};
     return step;
 }
 
@@ -321,8 +321,8 @@ bool RestoreNormalization(const FittedStep& step, GraphPreprocessingConfig& pre,
         return found == step.state.end() || found->second.empty() ? 0.0 : found->second.front();
     };
     const auto word = [&](const char* name) {
-        const auto found = step.words.find(name);
-        return found == step.words.end() ? std::string() : found->second;
+        const auto found = step.text.find(name);
+        return found == step.text.end() || found->second.empty() ? std::string() : found->second.front();
     };
     nlohmann::json j;
     j["statistics"] = "training";

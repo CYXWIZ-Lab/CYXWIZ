@@ -31,6 +31,8 @@
 #include "audio_features.h"
 #include "audio_clip_policy.h"
 #include "audio_shortest_clip.h"
+#include "audio_manifest.h"
+#include "paired_speech_text.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
@@ -44,6 +46,7 @@
 #include "recurrent_configuration_policy.h"
 #include "cyxwiz/recurrent_cuda_placement.h"
 #include "graph_compiler_dataset_hooks.h"
+#include "graph_node_factory.h"
 #include "../gui/node_import_guardrails.h"
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
@@ -69,6 +72,7 @@
 namespace cyxwiz {
 
 void CompileImageSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
+void CompileAudioGroupedSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes);
 void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::MLNode& dataset_node);
 void WarnEmbeddingBelowTokenizerCap(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes,
                                     const std::unordered_set<int>& training_path_ids);
@@ -82,6 +86,35 @@ std::string ShapeListText(const std::vector<size_t>& shape) {
         out += std::to_string(shape[i]);
     }
     return out;
+}
+
+// A padded target against what the loss's prediction gives (TOFIX251
+// 251.14). Their steps vary per batch, so the loss checks those at run time;
+// here the values of a step must be the target's, in its layout, or the
+// prediction has exactly one more axis of size 1 (a Dense 1 head on the
+// durations, ruling Q5). "" when they meet.
+std::string PaddedTargetShapeRefusal(const std::string& head, std::vector<size_t> prediction, const std::string& part,
+                                     const std::vector<size_t>& target) {
+    if (prediction.empty() || target.empty()) return {};
+    if (prediction.size() == target.size() + 1 && prediction.back() == 1) prediction.pop_back();
+    const std::vector<size_t> predicted_step(prediction.begin() + 1, prediction.end());
+    const std::vector<size_t> target_step(target.begin() + 1, target.end());
+    if (predicted_step == target_step) return {};
+    const auto values = [](const std::vector<size_t>& step) {
+        size_t count = 1;
+        for (const size_t size : step) count *= size;
+        return count;
+    };
+    const size_t given = values(predicted_step);
+    const size_t wanted = values(target_step);
+    if (given != wanted) {
+        const std::string unit = part == "audio" ? (wanted == 1 ? " bin" : " bins")
+                                                 : (wanted == 1 ? " value a step" : " values a step");
+        return "'" + head + "' gives " + std::to_string(given) + (given == 1 ? " value" : " values") +
+               " a step, and the " + part + " target has " + std::to_string(wanted) + unit;
+    }
+    return "'" + head + "' gives each step as [" + ShapeListText(predicted_step) + "], and the " + part +
+           " target as [" + ShapeListText(target_step) + "]: the loss compares them value by value";
 }
 }  // namespace
 
@@ -313,6 +346,7 @@ DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     if (category->second == "audio") return DatasetModality::Audio;
     if (category->second == "text") return DatasetModality::Text;
     if (category->second == "timeseries") return DatasetModality::TimeSeries;
+    if (category->second == "paired_speech") return DatasetModality::PairedSpeech;
     if (category->second == "tabular") return DatasetModality::Tabular;
     return DatasetModality::Unknown;
 }
@@ -494,6 +528,10 @@ void FinalizeResolvedPartitionContract(TrainingConfiguration& config) {
         : partitions.train.source_fingerprint;
     manifest.feature_schema_fingerprint =
         partitions.train.feature_schema_fingerprint;
+    // An audio labels CSV with a group column: its groups stay whole, and the
+    // split is not by class (TOFIX251 251.11; CompileAudioGroupedSplit).
+    if (const auto clips = GraphAudioClipsOf(config.dataset_name); clips && clips->manifest)
+        SetSplitGroupColumn(partitions, clips->manifest->group_column);
 
     const auto compatibility_with_train = [&](const DatasetSourceRef& role) {
         if (!role.IsSupplied()) return PartitionCompatibility::Compatible;
@@ -917,6 +955,47 @@ bool IsExtensionLossNode(const gui::MLNode& node) {
 // The graph's training objective: a built-in loss or an extension loss.
 bool IsLossNode(const gui::MLNode& node) {
     return IsBuiltInLossNodeType(node.type) || IsExtensionLossNode(node);
+}
+
+// A loss node's Targets input: the Labels pin every loss makes, or in an
+// older graph the input named Targets; null when it has none.
+const gui::NodePin* LossTargetsPin(const gui::MLNode& loss) {
+    for (const auto& pin : loss.inputs)
+        if (pin.type == gui::PinType::Labels) return &pin;
+    for (const auto& pin : loss.inputs)
+        if (pin.name == "Targets") return &pin;
+    return nullptr;
+}
+
+// A loss node's Predictions input: the pin named so, or in an older graph its
+// first input; null when it has none.
+const gui::NodePin* LossPredictionsPin(const gui::MLNode& loss) {
+    for (const auto& pin : loss.inputs)
+        if (pin.name == "Predictions") return &pin;
+    return loss.inputs.empty() ? nullptr : &loss.inputs.front();
+}
+
+// A node's category as the node registry has it (the node's own when the
+// registry does not know its type).
+gui::NodeCategory RegisteredCategory(const gui::MLNode& node) {
+    auto& registry = NodeMetadataRegistry::Instance();
+    if (!registry.IsInitialized()) registry.Initialize();
+    const NodeMetadata* metadata = registry.GetMetadata(node.type);
+    return metadata ? metadata->category : node.category;
+}
+
+// The pins of the parts of every Data Loader that gives a paired speech set's
+// parts in the graph (text, speaker, audio, durations; TOFIX251 251.13,
+// 251.13b).
+std::unordered_set<int> PairedSpeechFieldPinIds(const std::vector<gui::MLNode>& nodes) {
+    std::unordered_set<int> ids;
+    for (const auto& node : nodes) {
+        if (!gui::IsPairedSpeechDataLoader(node)) continue;
+        for (const auto& pin : node.outputs)
+            for (const char* name : gui::kPairedSpeechFieldPins)
+                if (pin.name == name) ids.insert(pin.id);
+    }
+    return ids;
 }
 
 bool IsTrueParameter(const gui::MLNode& node, const char* key) {
@@ -2113,8 +2192,13 @@ const char* AudioStepsWord(const TrainingConfiguration& config) {
 // Adaptive Avg Pool reads the padding as silence (a warning); a layer whose
 // size follows the number of frames (Flatten, Reshape, Conv2D ...) cannot
 // take batches of different lengths (an error).
-void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched) {
+// A paired speech set has no clip mode to choose (TOFIX251 251.13): its
+// batches are always as long as their longest recording, so its words name
+// no clip mode.
+void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_t>& features, bool branched,
+                          bool paired) {
     const std::string steps = AudioStepsWord(config);
+    const std::string clip = paired ? "recording" : "clip";
     // A branched graph: the layers that read the features themselves.
     for (size_t index = 0; index < config.layers.size(); ++index) {
         const auto& layer = config.layers[index];
@@ -2131,17 +2215,19 @@ void CheckWholeClipLayers(TrainingConfiguration& config, const std::vector<size_
                 [[fallthrough]];
             case gui::NodeType::AdaptiveAvgPool:
                 AddIssue(config, IssueLevel::Warning,
-                         "'" + layer.name + "' reads the padding after each shorter clip as " + steps +
-                             " of silence (zeros): with Whole clip on the Data Input, only " + kWholeClipLengthReaders +
-                             " on the " + steps + " skip it",
+                         "'" + layer.name + "' reads the padding after each shorter " + clip + " as " + steps +
+                             " of silence (zeros): " +
+                             (paired ? "in a paired speech batch" : "with Whole clip on the Data Input") + ", only " +
+                             kWholeClipLengthReaders + " on the " + steps + " skip it",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
             default:
                 AddIssue(config, IssueLevel::Error,
-                         "'" + layer.name + "' needs every clip to have the same number of " + steps +
-                             ", and Whole clip on the Data Input gives each batch the length of its longest clip: "
-                             "choose Head, Centre or Random there, or end the " + steps +
-                             " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
+                         "'" + layer.name + "' needs every " + clip + " to have the same number of " + steps + ", and " +
+                             (paired ? std::string("a paired speech batch is as long as its longest recording: end the ")
+                                     : "Whole clip on the Data Input gives each batch the length of its longest clip: "
+                                       "choose Head, Centre or Random there, or end the ") +
+                             steps + " first with an LSTM, GRU or RNN (return sequences off) or a Global Avg / Max Pool",
                          layer.node_id, layer.name, errors::Compiler::TensorShapeMismatch);
                 break;
         }
@@ -2176,8 +2262,14 @@ void CheckShortestClipSteps(TrainingConfiguration& config, const SequenceConvSec
 // needs a Flatten before it; on the raw waveform the first is refused on the
 // Data Input with CW-C-0205, whose quick fix adds a feature node after it.
 void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dataset_node) {
+    // A paired speech model that does not read the audio has no layer that
+    // reads its features (its feature node gives only the frames).
+    if (config.HasFields() && std::none_of(config.fields.begin(), config.fields.end(), [](const CompiledFieldPin& f) {
+            return f.name == "audio" && f.role != FieldRole::Unwired;
+        }))
+        return;
     const bool waveform = !config.audio_preprocessing.has_feature_node;
-    const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
+    const bool branched = config.RunsOnGraphRuntime();
     const std::vector<size_t> features = ReadsFrameSequences(config) ? config.input_shape : std::vector<size_t>{};
     bool first = true;  // only activations and Dropout so far
     for (const auto& layer : config.layers) {
@@ -2209,7 +2301,8 @@ void CheckAudioInputLayers(TrainingConfiguration& config, const gui::MLNode* dat
         }
     }
     if (config.audio_preprocessing.clip_mode == AudioClipMode::Whole && !features.empty())
-        CheckWholeClipLayers(config, features, branched);
+        CheckWholeClipLayers(config, features, branched,
+                             dataset_node && gui::IsPairedSpeechDataInput(*dataset_node));
 }
 
 void ApplyTextInputShape(TrainingConfiguration& config) {
@@ -2687,6 +2780,16 @@ void ExtractMetricSamplingConfiguration(const std::vector<gui::MLNode>& nodes,
     for (const auto& candidate : kMetricLossSpecs) {
         if (loss_node && loss_node->type == candidate.loss) spec = &candidate;
     }
+    // A paired speech set gives its parts on named pins (TOFIX251 251.13); the
+    // sampler stacks one input's rows by their class, which it has not.
+    if (config.HasFields() && (!builders.empty() || spec)) {
+        const gui::MLNode& named = builders.empty() ? *loss_node : *builders.front();
+        AddIssue(config, IssueLevel::Error,
+                 "'" + named.name + "' is metric learning, which pairs one input's rows by their class; a paired "
+                 "speech set gives its parts on named pins, which metric learning does not read: remove it",
+                 named.id, named.name, errors::Compiler::UnsupportedTrainingNode);
+        return;
+    }
     if (builders.empty()) {
         if (spec) {
             AddIssue(config, IssueLevel::Error,
@@ -3101,17 +3204,17 @@ bool ValidateTensorScalarMathParams(gui::NodeType type,
     return true;
 }
 
-const gui::MLNode* FindFirstLossNodeInSet(
+// Every loss node in `node_ids`, in node id order (TOFIX251 251.15): the
+// order the losses run, show and save in.
+std::vector<const gui::MLNode*> LossNodesInSet(
     const std::vector<gui::MLNode>& nodes,
     const std::unordered_set<int>& node_ids) {
-
-    for (const auto& node : nodes) {
-        if (IsLossNode(node) &&
-            node_ids.count(node.id) > 0) {
-            return &node;
-        }
-    }
-    return nullptr;
+    std::vector<const gui::MLNode*> losses;
+    for (const auto& node : nodes)
+        if (IsLossNode(node) && node_ids.count(node.id) > 0) losses.push_back(&node);
+    std::sort(losses.begin(), losses.end(),
+              [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
+    return losses;
 }
 
 const gui::MLNode* FindFirstOptimizerNodeInSet(
@@ -3125,45 +3228,6 @@ const gui::MLNode* FindFirstOptimizerNodeInSet(
         }
     }
     return nullptr;
-}
-
-void ValidateSingleDatasetReachableLossNode(
-    const std::vector<gui::MLNode>& nodes,
-    const std::unordered_set<int>& dataset_reachable,
-    TrainingConfiguration& config) {
-
-    if (dataset_reachable.empty()) {
-        return;
-    }
-
-    std::vector<const gui::MLNode*> reachable_losses;
-    for (const auto& node : nodes) {
-        if (IsLossNode(node) &&
-            dataset_reachable.count(node.id) > 0) {
-            reachable_losses.push_back(&node);
-        }
-    }
-
-    if (reachable_losses.size() <= 1) {
-        return;
-    }
-
-    std::ostringstream names;
-    for (size_t i = 0; i < reachable_losses.size(); ++i) {
-        if (i > 0) {
-            names << ", ";
-        }
-        names << "'" << reachable_losses[i]->name << "'";
-    }
-
-    AddIssue(
-        config,
-        IssueLevel::Error,
-        "Current Studio training supports exactly one dataset-reachable "
-        "loss node. Found " + std::to_string(reachable_losses.size()) +
-        " losses (" + names.str() + "). Multi-head/multi-task or "
-        "alternating-loss training needs a first-class loss aggregation "
-        "contract before it can compile truthfully.");
 }
 
 void ValidateSingleDatasetSourceForSelectedLoss(
@@ -3247,14 +3311,306 @@ void ValidateSingleDatasetSourceForSelectedLoss(
     AddIssue(
         config,
         IssueLevel::Error,
-        "Current Studio training supports exactly one dataset source on "
-        "the selected loss path. Found " +
-        std::to_string(selected_sources.size()) + " sources (" +
-        names.str() + ") feeding loss '" + selected_loss->name +
-        "'. Multi-input/shared-weight training needs a typed named-batch "
-        "contract before it can compile truthfully.",
+        "This model reads from " + std::to_string(selected_sources.size()) + " Data Inputs (" + names.str() +
+            ", into loss '" + selected_loss->name +
+            "'). Rows of two files are not joined: give several inputs from one Data Input (a paired speech set "
+            "has one pin per part).",
         selected_loss->id,
         selected_loss->name);
+}
+
+// A loss node as the objective reads it (TOFIX251 251.15): its settings,
+// weight and pins. The target part, the prediction's width, whether its
+// targets are numbers and the label are set as Compile learns them.
+CompiledLoss CompiledLossOf(const gui::MLNode& node) {
+    CompiledLoss loss;
+    loss.node_id = node.id;
+    loss.type = node.type;
+    loss.params = node.parameters;
+    loss.weight = LossWeightOf(node.parameters).value_or(1.0f);
+    if (const gui::NodePin* predictions = LossPredictionsPin(node)) loss.prediction_pin_id = predictions->id;
+    loss.continuous = node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
+                      node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss;
+    if (IsExtensionLossNode(node)) {
+        if (const auto descriptor = ExtensionNodeRegistry::Instance().Find(node.extension_type_id)) {
+            loss.extension_type_id = node.extension_type_id;
+            loss.extension_version = descriptor->version;
+            loss.extension_name = descriptor->metadata.name;
+            loss.continuous = descriptor->loss_target == ExtensionLossTarget::Continuous;
+        }
+    }
+    return loss;
+}
+
+// The parameters of one loss node that it does not read, and its Targets
+// setting: every loss of the graph, each on its own node.
+void ValidateLossParameters(const gui::MLNode& loss_node, const CompiledLoss& loss, TrainingConfiguration& config) {
+    if (IsBuiltInLossNodeType(loss_node.type) && !LossWeightOf(loss_node.parameters)) {
+        AddIssue(config, IssueLevel::Error,
+                 "Weight must be a number above 0 (it multiplies this loss in the total)", loss_node.id,
+                 loss_node.name, errors::Compiler::InvalidParameter);
+    }
+    const auto unsupported_sample_weight_params = PresentUnsupportedParameters(
+        loss_node.parameters,
+        {"sample_weight", "sample_weights"},
+        true);
+    if (!unsupported_sample_weight_params.empty()) {
+        AddIssue(
+            config,
+            IssueLevel::Warning,
+            "Sample-weight loss parameters are present but not "
+            "implemented for graph training and will be ignored: " +
+                JoinNames(unsupported_sample_weight_params) + ".",
+            loss_node.id,
+            loss_node.name);
+    }
+    if (loss_node.type != gui::NodeType::CrossEntropyLoss) {
+        std::vector<const char*> cross_entropy_only = {
+            "weight", "class_weight", "class_weights", "weights"};
+        if (loss_node.type != gui::NodeType::BCEWithLogits) {
+            cross_entropy_only.push_back("label_smoothing");
+        }
+        const auto class_weight_params = PresentUnsupportedParameters(
+            loss_node.parameters, cross_entropy_only, true);
+        if (!class_weight_params.empty()) {
+            AddIssue(
+                config,
+                IssueLevel::Warning,
+                "CrossEntropy loss parameters are supported only on "
+                "CrossEntropyLoss and will be ignored here: " +
+                    JoinNames(class_weight_params) + ".",
+                loss_node.id,
+                loss_node.name);
+        }
+    }
+    // Targets log(1 + target) (TOFIX251 251.14, ruling Q4): the durations
+    // only, which inference inverts. The audio after Normalize has values
+    // below -1, where it is not a number; a table's labels would need the
+    // inverse in Run Test and in inference.
+    if (const auto targets = loss_node.parameters.find(kLossTargetsParameter);
+        LossReadsTargetLengths(loss_node.type) && targets != loss_node.parameters.end() &&
+        !targets->second.empty() && targets->second != "as_is") {
+        if (targets->second != kLossTargetsLog1p) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node.name + "' has Targets '" + targets->second +
+                         "': choose as_is (as they are) or log1p (log(1 + target))",
+                     loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
+        } else if (loss.target_part != "durations") {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node.name + "' takes log(1 + target) of a paired speech set's durations only, "
+                     "and its target is " +
+                         (!loss.target_part.empty() ? "the " + loss.target_part + " part"
+                                                    : std::string("the dataset's labels")) +
+                         ": set Targets to as they are",
+                     loss_node.id, loss_node.name, errors::Compiler::InvalidParameter);
+        }
+    }
+    if (loss_node.type != gui::NodeType::BCEWithLogits) {
+        const auto pos_weight_params = PresentUnsupportedParameters(
+            loss_node.parameters,
+            {"pos_weight"},
+            true);
+        if (!pos_weight_params.empty()) {
+            AddIssue(
+                config,
+                IssueLevel::Warning,
+                "pos_weight is supported only on BCEWithLogits and "
+                "will be ignored here.",
+                loss_node.id,
+                loss_node.name);
+        }
+    }
+}
+
+// Each loss's label (TOFIX251 251.15, Q8): its node's name, then the named
+// part its targets read ("L1 Loss \xC2\xB7 audio"); two that read alike get
+// their node numbers ("MSE Loss (#15)").
+void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
+    for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i) {
+        CompiledLoss& loss = config.losses[i];
+        loss.label = loss_nodes[i]->name + (loss.target_part.empty() ? std::string() : " \xC2\xB7 " + loss.target_part);
+    }
+    std::map<std::string, int> uses;
+    for (const auto& loss : config.losses) ++uses[loss.label];
+    for (auto& loss : config.losses)
+        if (uses[loss.label] > 1) loss.label += " (#" + std::to_string(loss.node_id) + ")";
+}
+
+// What a graph with several losses cannot train (TOFIX251 251.15), each by
+// name: an extension loss (no weight), a metric-learning loss or a Preference
+// Loss beside another; two losses on one prediction; a loss that does not reach the
+// optimizer; gradient accumulation (ruling Q7); token batches; losses on the
+// labels that would read them two ways, or at two widths. A
+// last op a loss applies itself is not left out of a model with several
+// heads (CheckLossPredictionForm's Info becomes an Error there).
+void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const std::vector<const gui::MLNode*>& loss_nodes, const gui::MLNode* optimizer_node,
+                           bool reads_labels_continuous, TrainingConfiguration& config) {
+    if (loss_nodes.size() < 2 || config.losses.size() != loss_nodes.size()) return;
+    const auto quoted = [](const std::string& name) { return "'" + name + "'"; };
+    std::string names;
+    for (const gui::MLNode* loss : loss_nodes) names += (names.empty() ? "" : ", ") + quoted(loss->name);
+
+    for (const gui::MLNode* loss : loss_nodes) {
+        if (IsExtensionLossNode(*loss)) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " is an extension loss, which has no weight: a graph with several losses "
+                     "takes built-in losses",
+                     loss->id, loss->name, errors::Compiler::UnsupportedTrainingNode);
+        } else if (IsMetricLearningLossType(loss->type)) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " trains on stacked pairs or triplets: it trains alone", loss->id,
+                     loss->name, errors::Compiler::UnsupportedTrainingNode);
+        } else if (loss->type == gui::NodeType::PreferencePairLoss) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " trains on pairs of a chosen and a rejected answer: it trains alone",
+                     loss->id, loss->name, errors::Compiler::UnsupportedTrainingNode);
+        }
+    }
+
+    // Each loss on its own prediction pin.
+    std::map<int, const gui::MLNode*> by_prediction;  // the output pin feeding a Predictions pin -> its loss
+    for (const gui::MLNode* loss : loss_nodes) {
+        const gui::NodePin* predictions = LossPredictionsPin(*loss);
+        if (!predictions) continue;
+        for (const auto& link : links) {
+            if (link.to_node != loss->id || link.to_pin != predictions->id) continue;
+            const auto [first, inserted] = by_prediction.emplace(link.from_pin, loss);
+            if (inserted) continue;
+            const gui::MLNode* source = FindNodeById(nodes, link.from_node);
+            std::string pin_name = "output";
+            if (source)
+                for (const auto& pin : source->outputs)
+                    if (pin.id == link.from_pin) pin_name = pin.name;
+            AddIssue(config, IssueLevel::Error,
+                     quoted(first->second->name) + " and " + quoted(loss->name) + " read the same prediction (" +
+                         (source ? quoted(source->name) + " " : std::string()) + pin_name +
+                         "): give each loss its own prediction pin",
+                     loss->id, loss->name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
+    // Every loss into the optimizer, whose Loss pin takes each of them.
+    if (optimizer_node) {
+        for (const gui::MLNode* loss : loss_nodes) {
+            if (CollectReachableNodeIds(loss->id, links).count(optimizer_node->id) > 0) continue;
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss->name) + " does not reach the optimizer " + quoted(optimizer_node->name) +
+                         ": link its Loss output to the optimizer's Loss pin, which takes every loss",
+                     loss->id, loss->name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
+    // Ruling Q7: a window weighs its batches by one loss's count.
+    if (config.grad_accum_steps > 1) {
+        const gui::MLNode* loader = nullptr;
+        for (const auto& node : nodes)
+            if (node.type == gui::NodeType::DataLoader && !loader) loader = &node;
+        AddIssue(config, IssueLevel::Error,
+                 "Gradient accumulation sums batches by one loss's count, and this graph trains " +
+                     std::to_string(loss_nodes.size()) + " losses (" + names + "): set the Data Loader's " +
+                     training_contract::kGradientAccumulationStepsKey + " to 1",
+                 loader ? loader->id : loss_nodes.front()->id, loader ? loader->name : loss_nodes.front()->name,
+                 errors::Compiler::InvalidParameter);
+    }
+
+    // Token tagging and language models read one target per token from one loss.
+    if (config.sequence_batch.enabled) {
+        AddIssue(config, IssueLevel::Error,
+                 "Token tagging and language models train one loss, and this graph has " +
+                     std::to_string(loss_nodes.size()) + " (" + names + ")",
+                 loss_nodes[1]->id, loss_nodes[1]->name, errors::Compiler::UnsupportedTrainingNode);
+    }
+
+    // The labels are read one way per run (the first loss's).
+    const CompiledLoss* first_on_labels = nullptr;
+    bool first_continuous = false;
+    for (size_t i = 0; i < config.losses.size(); ++i) {
+        const CompiledLoss& loss = config.losses[i];
+        if (!loss.target_part.empty() || IsExtensionLossNode(*loss_nodes[i])) continue;
+        const bool continuous = i == 0 ? reads_labels_continuous : loss.continuous;
+        if (!first_on_labels) {
+            first_on_labels = &loss;
+            first_continuous = continuous;
+            continue;
+        }
+        const bool kind_differs = continuous != first_continuous ||
+                                  (!continuous && loss.type != first_on_labels->type);
+        if (kind_differs) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loss_nodes[i]->name) + " and " +
+                         quoted(FindNodeById(nodes, first_on_labels->node_id)->name) +
+                         " both read the labels, which a run reads one way: give them the same kind of loss "
+                         "(regression losses, or the same class loss)",
+                     loss_nodes[i]->id, loss_nodes[i]->name, errors::Compiler::LabelOutputShapeMismatch);
+        } else if (loss.output_size > 0 && first_on_labels->output_size > 0 &&
+                   loss.output_size != first_on_labels->output_size) {
+            AddIssue(config, IssueLevel::Error,
+                     "The prediction of " + quoted(loss_nodes[i]->name) + " gives " +
+                         std::to_string(loss.output_size) + " values a row, and that of " +
+                         quoted(FindNodeById(nodes, first_on_labels->node_id)->name) + " gives " +
+                         std::to_string(first_on_labels->output_size) +
+                         " for the same labels: give both the labels' width",
+                     loss_nodes[i]->id, loss_nodes[i]->name, errors::Compiler::LabelOutputShapeMismatch);
+        }
+    }
+}
+
+// A loss linked to the training optimizer that the Data Input does not reach
+// (TOFIX251 251.15) would not train: refused by name, not left out.
+void ValidateLossesOnDataInput(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                               const gui::MLNode* dataset_node, const std::vector<const gui::MLNode*>& loss_nodes,
+                               const gui::MLNode* optimizer_node, TrainingConfiguration& config) {
+    if (!dataset_node || !optimizer_node) return;
+    for (const auto& node : nodes) {
+        if (!IsLossNode(node) ||
+            std::find(loss_nodes.begin(), loss_nodes.end(), &node) != loss_nodes.end() ||
+            CollectReachableNodeIds(node.id, links).count(optimizer_node->id) == 0)
+            continue;
+        AddIssue(config, IssueLevel::Error,
+                 "'" + node.name + "' is linked to the optimizer '" + optimizer_node->name + "', and '" +
+                     dataset_node->name + "' does not reach it: every loss of a graph trains on its one Data Input",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+    }
+}
+
+// A paired speech set's parts leave by its Data Loader (TOFIX251 251.13b):
+// a Data Loader whose pins do not fit its source is refused by name, on the
+// Data Loader. The editor keeps a wired Data Loader's pins when a link or the
+// source upstream changes; a headless graph is never synced. `run_loader`:
+// the Data Loader the run batches by (null: none); `field_node`: the one that
+// gives the parts (null: none). C1-C3's words are the Data Loader's
+// Properties note too (DataLoaderPartsMismatch).
+void ValidateDataLoaderParts(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                             const gui::MLNode* dataset_node, const gui::MLNode* run_loader,
+                             const gui::MLNode* field_node, TrainingConfiguration& config) {
+    const auto quoted = [](const gui::MLNode& node) { return "'" + node.name + "'"; };
+    // C5: the parts leave by a Data Loader, and none is reached.
+    if (dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && !run_loader)
+        AddIssue(config, IssueLevel::Error,
+                 quoted(*dataset_node) + " is paired speech, and no Data Loader reaches it: its parts leave by a Data "
+                                         "Loader. Link it to a Data Split and then a Data Loader, or straight to a "
+                                         "Data Loader",
+                 dataset_node->id, dataset_node->name, errors::Compiler::InvalidConnectivity);
+    std::unordered_set<int> linked_outputs;
+    for (const auto& link : links) linked_outputs.insert(link.from_pin);
+    for (const auto& loader : nodes) {
+        if (loader.type != gui::NodeType::DataLoader) continue;
+        const bool wired = std::any_of(loader.outputs.begin(), loader.outputs.end(),
+                                       [&](const gui::NodePin& pin) { return linked_outputs.count(pin.id) > 0; });
+        const gui::MLNode* source = gui::DataInputUpstreamOf(loader, nodes, links);
+        // C1 (Data and Labels from paired speech), C2 (the parts from a source
+        // that is not) and C3 (the parts wired, no source).
+        if (std::string words = gui::DataLoaderPartsMismatch(loader, nodes, links); !words.empty()) {
+            AddIssue(config, IssueLevel::Error, std::move(words), loader.id, loader.name,
+                     errors::Compiler::InvalidConnectivity);
+        } else if (source && field_node && &loader != field_node && source == dataset_node && wired) {
+            AddIssue(config, IssueLevel::Error,
+                     quoted(loader) + " gives the parts of " + quoted(*source) + " too, and the run batches by " +
+                         quoted(*field_node) + ": read the parts from one Data Loader",
+                     loader.id, loader.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
 }
 
 bool ContainsWhenFiltered(
@@ -3295,6 +3651,26 @@ void ApplyAudioWaveformShape(TrainingConfiguration& config, const std::vector<gu
     config.audio_preprocessing.clip_mode = clips->clip_mode;
     const AudioFeatureShape shape = AudioFeatureShapeOf(config.audio_preprocessing, clips->sample_rate, clips->samples);
     if (shape.error.empty()) ApplyAudioInputShape(shape, config);
+}
+
+// The Spectrogram, Mel Spectrogram and MFCC nodes linked straight from the
+// audio pin of a Data Loader that gives a paired speech set's parts, in link
+// order (TOFIX251 251.14, Q15 R1; 251.13b). One the model does not read gives
+// the frames a run counts the durations in; its output can stay unlinked.
+std::vector<const gui::MLNode*> FeatureNodesOnAudioPin(const gui::MLNode& source, const std::vector<gui::MLNode>& nodes,
+                                                       const std::vector<gui::NodeLink>& links) {
+    std::vector<const gui::MLNode*> found;
+    if (!gui::IsPairedSpeechDataLoader(source)) return found;
+    for (const auto& pin : source.outputs) {
+        if (pin.name != "audio") continue;
+        for (const auto& link : links) {
+            if (link.from_pin != pin.id) continue;
+            const gui::MLNode* node = FindNodeById(nodes, link.to_node);
+            if (node && IsAudioFeatureNode(node->type) && std::find(found.begin(), found.end(), node) == found.end())
+                found.push_back(node);
+        }
+    }
+    return found;
 }
 
 // A run's audio order is fixed (TOFIX251 251.10d, B1): the Audio
@@ -4600,6 +4976,23 @@ CompiledLayer MakeSequenceFeatureFusionLayer(const gui::MLNode& word,
 }
 } // anonymous namespace
 
+void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config) {
+    try {
+        if (split_node.parameters.count("train_ratio")) config.train_ratio = std::stof(split_node.parameters.at("train_ratio"));
+        if (split_node.parameters.count("val_ratio")) config.val_ratio = std::stof(split_node.parameters.at("val_ratio"));
+        if (split_node.parameters.count("test_ratio")) config.test_ratio = std::stof(split_node.parameters.at("test_ratio"));
+        if (split_node.parameters.count("seed")) config.split_seed = std::stoi(split_node.parameters.at("seed"));
+        if (split_node.parameters.count("stratified"))
+            config.stratified = IsTruthyParameterValue(split_node.parameters.at("stratified"));
+        // The split's own Shuffle (SplitPolicy::shuffle): the Data Loader's
+        // shuffle orders the batches and no longer decides this.
+        if (split_node.parameters.count("shuffle"))
+            config.dataset_roles.policy.shuffle = IsTruthyParameterValue(split_node.parameters.at("shuffle"));
+    } catch (const std::exception& e) {
+        spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
+    }
+}
+
 TrainingConfiguration GraphCompiler::Compile(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -4631,17 +5024,24 @@ TrainingConfiguration GraphCompiler::Compile(
         dataset_node
             ? CollectReachableNodeIds(dataset_node->id, links)
             : std::unordered_set<int>{};
-    const gui::MLNode* loss_node = FindFirstLossNodeInSet(nodes, dataset_reachable);
-    if (!loss_node) {
-        loss_node = FindLossNode(nodes);
+    // Every loss the Data Input reaches, in node id order (TOFIX251 251.15):
+    // the graph trains on their weighted sum. With none, the graph's first
+    // loss node, for the refusals that name it. `loss_node` is the first.
+    std::vector<const gui::MLNode*> loss_nodes = LossNodesInSet(nodes, dataset_reachable);
+    if (loss_nodes.empty()) {
+        if (const gui::MLNode* any_loss = FindLossNode(nodes)) loss_nodes.push_back(any_loss);
     }
+    const gui::MLNode* loss_node = loss_nodes.empty() ? nullptr : loss_nodes.front();
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
+    // The training path: what the Data Input reaches on the way to any loss.
     std::unordered_set<int> training_path_ids;
-    if (dataset_node && loss_node) {
-        const auto loss_ancestors = CollectAncestorNodeIds(loss_node->id, links);
-        for (int node_id : dataset_reachable) {
-            if (loss_ancestors.count(node_id) > 0) {
-                training_path_ids.insert(node_id);
+    if (dataset_node) {
+        for (const gui::MLNode* loss : loss_nodes) {
+            const auto loss_ancestors = CollectAncestorNodeIds(loss->id, links);
+            for (int node_id : dataset_reachable) {
+                if (loss_ancestors.count(node_id) > 0) {
+                    training_path_ids.insert(node_id);
+                }
             }
         }
     }
@@ -4715,9 +5115,9 @@ TrainingConfiguration GraphCompiler::Compile(
         ValidateRequiredOutputsConnected(nodes, links, config);
         ValidateLossTargetsReachLabels(nodes, links, config);
         ValidateLossPredictionsReachModel(nodes, links, config);
+        ValidateLabelsStayOutOfModel(nodes, links, config);
         ValidateOptimizerReachesLoss(nodes, links, config);
-        ValidateSingleDatasetReachableLossNode(nodes, dataset_reachable, config);
-        ValidateSingleDatasetSourceForSelectedLoss(nodes, loss_node, links, config);
+        for (const gui::MLNode* loss : loss_nodes) ValidateSingleDatasetSourceForSelectedLoss(nodes, loss, links, config);
         ValidateExtensionNodes(nodes, training_path_ids, config);
         // Fitted values reach only the State input of the same kind of node
         // (TOFIX253); the canvas refuses such a link, a saved file may hold one.
@@ -5227,26 +5627,7 @@ TrainingConfiguration GraphCompiler::Compile(
                  "Train/Validation/Test partition contract for Data Loader.",
                  split_node->id,
                  split_node->name);
-        try {
-            if (split_node->parameters.count("train_ratio"))
-                config.train_ratio = std::stof(split_node->parameters.at("train_ratio"));
-            if (split_node->parameters.count("val_ratio"))
-                config.val_ratio = std::stof(split_node->parameters.at("val_ratio"));
-            if (split_node->parameters.count("test_ratio"))
-                config.test_ratio = std::stof(split_node->parameters.at("test_ratio"));
-            if (split_node->parameters.count("seed"))
-                config.split_seed = std::stoi(split_node->parameters.at("seed"));
-            if (split_node->parameters.count("stratified"))
-                config.stratified =
-                    IsTruthyParameterValue(split_node->parameters.at("stratified"));
-            // The split's own Shuffle (SplitPolicy::shuffle): the Data
-            // Loader's shuffle orders the batches and no longer decides this.
-            if (split_node->parameters.count("shuffle"))
-                config.dataset_roles.policy.shuffle =
-                    IsTruthyParameterValue(split_node->parameters.at("shuffle"));
-        } catch (const std::exception& e) {
-            spdlog::warn("GraphCompiler: DataSplit param parse error ({}) - using defaults", e.what());
-        }
+        ReadDataSplitParameters(*split_node, config);
     }
     if (config.has_data_split &&
         (config.dataset_roles.dev.IsSupplied() ||
@@ -5416,14 +5797,15 @@ TrainingConfiguration GraphCompiler::Compile(
     }
     ExtractSequenceBatchContract(nodes, training_path_ids, config);
     // One ignore index (TOFIX223 0.19, audit TXT-02; token tagging too since
-    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL), so
-    // the batcher fills the padded tags and the positions without a next token
-    // with that id, and the metrics leave it out. The NER Sequence Builder's
+    // TOFIX242 2.4f): the loss skips its ignore_index (Cross Entropy, NLL,
+    // Preference Loss), so the batcher fills the padded tags and the positions
+    // without a next token with that id, and the metrics leave it out. The NER Sequence Builder's
     // or the Data Loader's own value gives way to the loss's: two values left
     // the padding a target of the loss (-1 against -100 was refused at the
     // first batch; with ignore_index 0, padded LM positions were class -100).
     if (loss_node &&
-        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss)) {
+        (loss_node->type == gui::NodeType::CrossEntropyLoss || loss_node->type == gui::NodeType::NLLLoss ||
+         loss_node->type == gui::NodeType::PreferencePairLoss)) {
         const auto it = loss_node->parameters.find("ignore_index");
         if (it != loss_node->parameters.end() && !it->second.empty()) {
             try {
@@ -5465,6 +5847,18 @@ TrainingConfiguration GraphCompiler::Compile(
     if (dataset_node) {
         config.data_source_node_id = dataset_node->id;
     }
+    // The node whose pins carry a paired speech set's parts (TOFIX251
+    // 251.13b): the Data Loader the run batches by, when it gives the parts.
+    // The binding, the plan, the shape walk and the unread feature node read
+    // them there.
+    const gui::MLNode* run_loader =
+        dataset_node ? FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataLoader) : nullptr;
+    const gui::MLNode* field_node = dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && run_loader &&
+                                            gui::IsPairedSpeechDataLoader(*run_loader)
+                                        ? run_loader
+                                        : nullptr;
+    if (field_node) config.field_node_id = field_node->id;
+    ValidateDataLoaderParts(nodes, links, dataset_node, run_loader, field_node, config);
     if (loss_node) {
         config.loss_node_id = loss_node->id;
     }
@@ -5563,6 +5957,50 @@ TrainingConfiguration GraphCompiler::Compile(
     ApplyImageInputShape(config);
     ApplyAudioWaveformShape(config, nodes, training_path_ids);
 
+    // A paired speech model need not read the audio: a durations model reads
+    // the text (TOFIX251 251.14, Q15 R1). With no feature node on the training
+    // path, the one linked straight from the field node's audio pin gives the
+    // frames a run counts the durations in, read as a path node's below. It
+    // joins neither the path nor the model, and a node after it is not read.
+    // Two such nodes are refused: which one counts the frames is not clear.
+    // A paired set is read as audio whatever the host's domain hook says, as
+    // its refusal below is.
+    bool unread_features_refused = false;
+    if (field_node) {
+        const std::vector<const gui::MLNode*> on_pin = FeatureNodesOnAudioPin(*field_node, nodes, links);
+        const auto on_path = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+            return IsAudioFeatureNode(node.type) && ContainsWhenFiltered(training_path_ids, node.id);
+        });
+        std::vector<const gui::MLNode*> unread;
+        for (const gui::MLNode* node : on_pin)
+            if (!ContainsWhenFiltered(training_path_ids, node->id)) unread.push_back(node);
+        if (on_path != nodes.end()) {
+            for (const gui::MLNode* node : unread)
+                AddIssue(config, IssueLevel::Warning,
+                         "'" + node->name + "' is not read: the frames come from '" + on_path->name +
+                             "', which the model reads. Remove it",
+                         node->id, node->name, errors::Compiler::InvalidConnectivity);
+        } else if (unread.size() == 1) {
+            const gui::MLNode& feature = *unread.front();
+            ExtractPreprocessing(feature, config);
+            ApplyAudioFeatureShape(feature, config);
+            AddIssue(config, IssueLevel::Info,
+                     "The model does not read '" + feature.name + "': its settings give each recording's frames, "
+                     "which durations are counted in. Its output can stay unlinked",
+                     feature.id, feature.name);
+        } else if (unread.size() > 1) {
+            std::string names;
+            for (size_t i = 0; i < unread.size(); ++i)
+                names += (i == 0 ? "" : i + 1 == unread.size() ? " and " : ", ") + ("'" + unread[i]->name + "'");
+            AddIssue(config, IssueLevel::Error,
+                     names + " are linked from the audio pin of '" + field_node->name + "', and the model reads " +
+                         (unread.size() == 2 ? "neither" : "none of them") +
+                         ": which one gives the frames durations are counted in is not clear. Keep one",
+                     field_node->id, field_node->name, errors::Compiler::InvalidConnectivity);
+            unread_features_refused = true;
+        }
+    }
+
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
     ReportLegacyTextConfigNodes(config, nodes, links);
@@ -5579,9 +6017,19 @@ TrainingConfiguration GraphCompiler::Compile(
         config);
     for (const int id : sorted_ids) {
         const gui::MLNode* node = FindNodeById(id, nodes);
-        if (node && node->type == gui::NodeType::CrossAttention && ContainsWhenFiltered(training_path_ids, id)) {
+        if (node && (node->type == gui::NodeType::CrossAttention || node->type == gui::NodeType::LengthRegulator) &&
+            ContainsWhenFiltered(training_path_ids, id)) {
             config.multi_input_layer_node_ids.push_back(id);
         }
+    }
+    // Every loss, in node id order (TOFIX251 251.15): its settings now, its
+    // target part with the field binding, its prediction's width after the
+    // shape walk. One plan head per loss.
+    std::vector<int> loss_node_ids;
+    config.losses.clear();
+    for (const gui::MLNode* loss : loss_nodes) {
+        loss_node_ids.push_back(loss->id);
+        config.losses.push_back(CompiledLossOf(*loss));
     }
     config.graph_plan = BuildCompiledGraphPlan(
         nodes,
@@ -5589,8 +6037,15 @@ TrainingConfiguration GraphCompiler::Compile(
         sorted_ids,
         training_path_ids,
         config.data_source_node_id,
-        config.loss_node_id,
+        loss_node_ids,
         config.optimizer_node_id);
+    // A paired speech set's parts, each bound by its pin on the field node
+    // (TOFIX251 251.13, 251.13b); the text and durations pins' sample shapes
+    // for the walk below.
+    const std::map<int, std::vector<size_t>> field_start_shapes =
+        CompileFieldBinding(nodes, links, dataset_node, field_node, config);
+    config.graph_plan.field_pins = config.fields;
+    config.graph_plan.field_node_id = config.field_node_id;
     config.metric_learning_graph =
         AnalyzeMetricLearningGraphContract(config.graph_plan);
     config.bert_encoder_graph =
@@ -5608,8 +6063,12 @@ TrainingConfiguration GraphCompiler::Compile(
     // TRN-18): an activation the loss applies itself (a Softmax before Cross
     // Entropy / Focal, a Sigmoid before BCE with Logits) is left out of the
     // trained model; only that node, so a Softmax inside the model stays.
-    const LastPredictionOp last_prediction_op = FindLastPredictionOp(config.graph_plan);
-    if (loss_node && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
+    // Several heads (TOFIX251 251.15): no node is left out (the check below
+    // refuses such a last op by name).
+    const LastPredictionOp last_prediction_op = config.graph_plan.heads.empty()
+        ? LastPredictionOp{}
+        : FindLastPredictionOp(config.graph_plan, config.graph_plan.heads.front());
+    if (loss_node && loss_nodes.size() == 1 && LossAppliesLastOp(loss_node->type, last_prediction_op)) {
         config.output_activation_left_out_node_id = last_prediction_op.node_id;
     }
 
@@ -5624,11 +6083,13 @@ TrainingConfiguration GraphCompiler::Compile(
 
     // Extract model layers and preprocessing in execution order
     std::vector<size_t> current_shape = config.input_shape;
+    // Whether the shapes the data gives are known (no data source: as given).
+    const bool data_loaded = !dataset_node || GraphDatasetIsRegistered(config.dataset_name);
     bool sequence_fusion_emitted = false;
 
     // A branched graph (TOFIX140 A2): every node takes the sample shape of the
     // pin that feeds it, not of the node before it in sort order.
-    const bool branched = !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
+    const bool branched = config.RunsOnGraphRuntime();
     std::unordered_map<int, std::vector<size_t>> pin_shapes;
     // A Conv1D in a graph that branches (TOFIX251 251.10d audit; the feature
     // is TOFIX255 item 11): the Conv1D section is one chain of config.layers,
@@ -5662,8 +6123,13 @@ TrainingConfiguration GraphCompiler::Compile(
         }
         return nullptr;
     };
+    // On the field node (a paired speech set's Data Loader) the text and
+    // durations pins keep their tokens and the speaker pin its one id per row,
+    // whichever step records the node; its audio pin feeds the feature node.
     const auto record_outputs = [&](const gui::MLNode& n, const std::vector<size_t>& shape) {
         for (const auto& pin : n.outputs) pin_shapes[pin.id] = shape;
+        if (n.id == config.field_node_id)
+            for (const auto& [pin_id, part] : field_start_shapes) pin_shapes[pin_id] = part;
     };
     // The sample axis of a batched dim (dim 1 = the first sample axis).
     const auto sample_axis = [](int dim, size_t rank) -> std::optional<size_t> {
@@ -5687,7 +6153,7 @@ TrainingConfiguration GraphCompiler::Compile(
         }
 
         if (branched) {
-            if (node->id == config.data_source_node_id) {
+            if (node->id == config.data_source_node_id || node->id == config.field_node_id) {
                 record_outputs(*node, config.input_shape);
             } else if (const auto* fed = source_shape(*node, 0)) {
                 current_shape = *fed;
@@ -5816,15 +6282,27 @@ TrainingConfiguration GraphCompiler::Compile(
         if (IsGraphRuntimeFanInOp(node->type) &&
             HasConnectedInputAfterFirst(*node, links)) {
             if (branched && ContainsWhenFiltered(training_path_ids, node->id)) {
-                // The merged sample shape: Concatenate adds along dim, the
-                // element-wise ops need equal shapes, TensorDot gives one value.
+                // The merged sample shape: Concatenate adds along dim, Add /
+                // Multiply / Average broadcast size-1 axes on inputs of one
+                // rank (MergeBroadcastShape), the masks need equal shapes,
+                // TensorDot gives one value.
                 std::vector<std::vector<size_t>> inputs;
                 for (size_t i = 0; i < node->inputs.size(); ++i) {
                     if (const auto* fed = source_shape(*node, i)) inputs.push_back(*fed);
                 }
                 std::vector<size_t> merged = inputs.empty() ? current_shape : inputs.front();
                 std::string mismatch;
-                if (node->type == gui::NodeType::TensorDot) {
+                // Before the data is loaded a branch's shape may be unknown
+                // (a paired speech set's audio frames come from its loaded
+                // recordings): the merge's shape is unknown too, not a
+                // mismatch; the Data Input's not-loaded error says what to
+                // do (TOFIX251 251.13b).
+                const bool waits_for_data =
+                    !data_loaded && std::any_of(inputs.begin(), inputs.end(),
+                                                [](const std::vector<size_t>& shape) { return shape.empty(); });
+                if (waits_for_data) {
+                    merged.clear();
+                } else if (node->type == gui::NodeType::TensorDot) {
                     merged = {1};
                 } else if (node->type == gui::NodeType::TensorBatchMatMul) {
                     // Per sample [n, k] x [k, m] -> [n, m] (Input 1 times Input 2).
@@ -5860,13 +6338,20 @@ TrainingConfiguration GraphCompiler::Compile(
                         }
                     }
                 } else {
+                    const bool broadcasts = IsBroadcastingMerge(node->type);
                     for (size_t i = 1; i < inputs.size(); ++i) {
-                        if (inputs[i] != merged) {
+                        const auto next = broadcasts ? MergeBroadcastShape(merged, inputs[i])
+                                                     : (inputs[i] == merged ? std::optional(merged) : std::nullopt);
+                        if (!next) {
                             mismatch = node->name + " needs inputs of one shape: [" +
                                        ShapeListText(merged) + "] and [" +
-                                       ShapeListText(inputs[i]) + "]";
+                                       ShapeListText(inputs[i]) + "]" +
+                                       (broadcasts ? " (inputs of one rank may differ where one of them is 1, as "
+                                                     "in PyTorch; Unsqueeze adds a size-1 axis)"
+                                                   : "");
                             break;
                         }
+                        merged = *next;
                     }
                 }
                 if (!mismatch.empty()) {
@@ -5954,7 +6439,9 @@ TrainingConfiguration GraphCompiler::Compile(
             }
             CompiledLayer layer = ExtractLayerConfig(*node);
             layer.input_shape = current_shape;
-            if (node->type == gui::NodeType::LinearAttention) {
+            if (node->type == gui::NodeType::LengthRegulator) {
+                layer.output_shape = CompileLengthRegulator(*node, nodes, links, pin_shapes, config, layer);
+            } else if (node->type == gui::NodeType::LinearAttention) {
                 // [length, embed_dim] in and out (TOFIX140 Group C).
                 const int embed_dim = spatial::ParseIntParam(node->parameters, "embed_dim", 512);
                 const int heads = spatial::ParseIntParam(node->parameters, "num_heads", 8);
@@ -6048,7 +6535,10 @@ TrainingConfiguration GraphCompiler::Compile(
             }
 
             // Infer output shape
-            if (spatial::IsSequenceWindowLayer(node->type)) {
+            if (node->type == gui::NodeType::LengthRegulator) {
+                // Set above (CompileLengthRegulator): [frames, D], not its
+                // Encodings' [characters, D].
+            } else if (spatial::IsSequenceWindowLayer(node->type)) {
                 // sequence_conv_section.h: first in the model, the input rows
                 // are Conv1D's [L, C] sample; after an Embedding, [L, E]. The
                 // 1-D pools run after a Conv1D, inside its section.
@@ -6230,15 +6720,45 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    // In a branched graph the model output is whatever feeds the loss.
-    if (branched) {
+    // In a branched graph the model output is whatever feeds the loss (the
+    // first loss's); each loss's own prediction width is its (TOFIX251 251.15).
+    for (size_t i = 0; i < config.losses.size(); ++i) {
+        CompiledLoss& compiled_loss = config.losses[i];
+        if (!branched || i >= config.graph_plan.heads.size()) {
+            if (i == 0) compiled_loss.output_size = config.output_size;
+            continue;
+        }
+        const CompiledLossHead& head = config.graph_plan.heads[i];
+        const std::vector<size_t>* predicted = nullptr;
+        const std::vector<size_t>* wanted = nullptr;
+        const gui::MLNode* head_node = nullptr;
         for (const auto& edge : config.graph_plan.edges) {
-            if (edge.to_node_id != config.graph_plan.loss_node_id ||
-                edge.to_pin_id != config.graph_plan.prediction_pin_id) continue;
+            if (edge.to_node_id != head.loss_node_id) continue;
             const auto found = pin_shapes.find(edge.from_pin_id);
-            if (found != pin_shapes.end() && !found->second.empty()) {
-                config.output_size = found->second.back();
+            if (found == pin_shapes.end()) continue;
+            if (edge.to_pin_id == head.prediction_pin_id) {
+                predicted = &found->second;
+                head_node = FindNodeById(edge.from_node_id, nodes);
+            } else if (edge.to_pin_id == head.label_target_pin_id) {
+                wanted = &found->second;
             }
+        }
+        if (predicted && !predicted->empty()) {
+            compiled_loss.output_size = predicted->back();
+            if (i == 0) config.output_size = compiled_loss.output_size;
+        } else if (i == 0) {
+            compiled_loss.output_size = config.output_size;
+        }
+        // A padded target into a loss that reads each row's length (TOFIX251
+        // 251.14): the prediction gives the target's values a step.
+        if (compiled_loss.target_padded && LossReadsTargetLengths(compiled_loss.type) && predicted && wanted &&
+            head_node) {
+            const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
+            if (std::string refusal =
+                    PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.target_part, *wanted);
+                loss && !refusal.empty())
+                AddIssue(config, IssueLevel::Error, std::move(refusal), loss->id, loss->name,
+                         errors::Compiler::LabelOutputShapeMismatch);
         }
     }
 
@@ -6293,54 +6813,25 @@ TrainingConfiguration GraphCompiler::Compile(
                     break;
             }
         }
-
-        const auto unsupported_sample_weight_params = PresentUnsupportedParameters(
-            loss_node->parameters,
-            {"sample_weight", "sample_weights"},
-            true);
-        if (!unsupported_sample_weight_params.empty()) {
-            AddIssue(
-                config,
-                IssueLevel::Warning,
-                "Sample-weight loss parameters are present but not "
-                "implemented for graph training and will be ignored: " +
-                    JoinNames(unsupported_sample_weight_params) + ".",
-                loss_node->id,
-                loss_node->name);
-        }
-        if (loss_node->type != gui::NodeType::CrossEntropyLoss) {
-            std::vector<const char*> cross_entropy_only = {
-                "weight", "class_weight", "class_weights", "weights"};
-            if (loss_node->type != gui::NodeType::BCEWithLogits) {
-                cross_entropy_only.push_back("label_smoothing");
-            }
-            const auto class_weight_params = PresentUnsupportedParameters(
-                loss_node->parameters, cross_entropy_only, true);
-            if (!class_weight_params.empty()) {
-                AddIssue(
-                    config,
-                    IssueLevel::Warning,
-                    "CrossEntropy loss parameters are supported only on "
-                    "CrossEntropyLoss and will be ignored here: " +
-                        JoinNames(class_weight_params) + ".",
-                    loss_node->id,
-                    loss_node->name);
-            }
-        }
-        if (loss_node->type != gui::NodeType::BCEWithLogits) {
-            const auto pos_weight_params = PresentUnsupportedParameters(
-                loss_node->parameters,
-                {"pos_weight"},
-                true);
-            if (!pos_weight_params.empty()) {
-                AddIssue(
-                    config,
-                    IssueLevel::Warning,
-                    "pos_weight is supported only on BCEWithLogits and "
-                    "will be ignored here.",
-                    loss_node->id,
-                    loss_node->name);
-            }
+    }
+    // Every loss (TOFIX251 251.15): the first one's targets are read as the
+    // run's target contract says; each loss's parameters on its own node; the
+    // labels; what several losses cannot train.
+    if (!config.losses.empty()) config.losses.front().continuous = UsesContinuousTargetMetrics(config);
+    for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i)
+        ValidateLossParameters(*loss_nodes[i], config.losses[i], config);
+    LabelLosses(loss_nodes, config);
+    ValidateSeveralLosses(nodes, links, loss_nodes, optimizer_node, UsesContinuousTargetMetrics(config), config);
+    ValidateLossesOnDataInput(nodes, links, dataset_node, loss_nodes, optimizer_node, config);
+    // The class settings of a loss after the first, on its own node (the
+    // first's are checked below with the run's classes).
+    for (size_t i = 1; i < loss_nodes.size(); ++i) {
+        if (loss_nodes[i]->type == gui::NodeType::CrossEntropyLoss) {
+            ValidateCrossEntropyWeightParams(config, *loss_nodes[i]);
+            ValidateLabelSmoothing(config, *loss_nodes[i]);
+        } else if (loss_nodes[i]->type == gui::NodeType::BCEWithLogits) {
+            ValidateBCEWithLogitsPosWeight(config, *loss_nodes[i]);
+            ValidateLabelSmoothing(config, *loss_nodes[i]);
         }
     }
 
@@ -6355,8 +6846,8 @@ TrainingConfiguration GraphCompiler::Compile(
     ExtractMetricSamplingConfiguration(nodes, training_path_ids, loss_node, config);
     ExtractMetricEvaluationConfiguration(nodes, links, loss_node, config);
 
-    // The class-index losses (Cross Entropy, Focal, NLL): at least two
-    // outputs, and the Output node's class count is the output width.
+    // The class-index losses (Cross Entropy, Focal, NLL, Preference): at
+    // least two outputs, and the Output node's class count is the output width.
     if (UsesClassIndexTargets(config.loss_type)) {
         if (config.loss_type == gui::NodeType::CrossEntropyLoss) {
             config.preprocessing.has_onehot = true;
@@ -6450,18 +6941,31 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    // What the loss takes against what the last op gives (loss_prediction_form.h).
-    if (loss_node) {
-        const LossFormCheck form =
-            CheckLossPredictionForm(loss_node->type, last_prediction_op, config.output_size);
-        if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
-            form.verdict == LossFormVerdict::Error) {
+    // What each loss takes against what the last op before it gives
+    // (loss_prediction_form.h). With several losses a last op a loss applies
+    // itself stays in the model, so it is refused (TOFIX251 251.15).
+    for (size_t i = 0; i < loss_nodes.size(); ++i) {
+        const gui::MLNode& head_loss = *loss_nodes[i];
+        const LastPredictionOp last_op = i == 0 ? last_prediction_op
+                                         : i < config.graph_plan.heads.size()
+                                             ? FindLastPredictionOp(config.graph_plan, config.graph_plan.heads[i])
+                                             : LastPredictionOp{};
+        const size_t width = i == 0 ? config.output_size : config.losses.at(i).output_size;
+        const LossFormCheck form = CheckLossPredictionForm(head_loss.type, last_op, width);
+        if (form.verdict == LossFormVerdict::LeftOut && loss_nodes.size() > 1) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + head_loss.name + "' applies '" + last_op.node_name +
+                         "' itself, and a graph with several losses leaves no layer out of its model: remove '" +
+                         last_op.node_name + "'",
+                     last_op.node_id, last_op.node_name, errors::Compiler::LossPredictionForm);
+        } else if (form.verdict == LossFormVerdict::LeftOut || form.verdict == LossFormVerdict::Warning ||
+                   form.verdict == LossFormVerdict::Error) {
             const IssueLevel level = form.verdict == LossFormVerdict::Error     ? IssueLevel::Error
                                      : form.verdict == LossFormVerdict::Warning ? IssueLevel::Warning
                                                                                 : IssueLevel::Info;
             AddIssue(config, level, form.message,
-                     form.on_last_op ? last_prediction_op.node_id : loss_node->id,
-                     form.on_last_op ? last_prediction_op.node_name : loss_node->name,
+                     form.on_last_op ? last_op.node_id : head_loss.id,
+                     form.on_last_op ? last_op.node_name : head_loss.name,
                      errors::Compiler::LossPredictionForm);
         }
     }
@@ -6631,7 +7135,6 @@ TrainingConfiguration GraphCompiler::Compile(
         if (TableTokenizedOnTrainingPath(config.preprocessing_domain, nodes, training_path_ids)) {
             config.preprocessing_domain = PreprocessingDomain::Text;
         }
-
         for (const auto& node : nodes) {
             if (!ContainsWhenFiltered(training_path_ids, node.id)) {
                 continue;
@@ -6769,7 +7272,8 @@ TrainingConfiguration GraphCompiler::Compile(
     if (config.preprocessing_domain == PreprocessingDomain::Audio && config.audio_preprocessing.has_feature_node) {
         CYXWIZ_BUILDER_INFO("GraphCompiler: audio feature extraction driven by graph node (type={})",
                             static_cast<int>(config.audio_preprocessing.feature_type));
-    } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node) {
+    } else if (config.preprocessing_domain == PreprocessingDomain::Audio && dataset_node &&
+               !gui::IsPairedSpeechDataInput(*dataset_node)) {
         // No feature node: the model reads the raw waveform (TOFIX251 251.10d).
         AddIssue(config, IssueLevel::Info,
                  "'" + dataset_node->name + "' gives the model the raw waveform: no Spectrogram, Mel Spectrogram or "
@@ -6796,8 +7300,35 @@ TrainingConfiguration GraphCompiler::Compile(
                      "use Per clip (each clip's own samples) or Same for every channel, or add a feature node",
                      normalize->id, normalize->name, errors::Compiler::InvalidParameter);
     }
+    // Paired speech is read as features, unaugmented: what the speech
+    // batcher refuses at run time is refused here, in its words. Two unread
+    // feature nodes are refused above, by name.
+    if (const auto& sound = config.audio_preprocessing;
+        dataset_node && gui::IsPairedSpeechDataInput(*dataset_node) && !unread_features_refused) {
+        if (const std::string refusal = PairedSpeechFeaturesRefusal(sound.has_feature_node, sound.has_augmentation);
+            !refusal.empty()) {
+            const auto augmentation = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& node) {
+                return node.type == gui::NodeType::AudioAugmentation && ContainsWhenFiltered(training_path_ids, node.id);
+            });
+            const gui::MLNode& on =
+                sound.has_feature_node && augmentation != nodes.end() ? *augmentation : *dataset_node;
+            AddIssue(config, IssueLevel::Error, "'" + on.name + "': " + refusal, on.id, on.name,
+                     sound.has_feature_node ? errors::Compiler::UnsupportedTrainingNode
+                                            : errors::Compiler::InvalidConnectivity);
+        }
+    }
+    // Each padded part's lengths reach the layers its pin feeds (TOFIX251
+    // 251.13): a layer that reads lengths masks by one part's.
+    for (const SequenceLengthsClash& clash : SequenceLengthsClashes(config)) {
+        const CompiledLayer& layer = config.layers[clash.layer];
+        AddIssue(config, IssueLevel::Error,
+                 "'" + layer.name + "' is reached by the " + config.fields[clash.first].name + " and the " +
+                     config.fields[clash.second].name + " lengths: a layer masks by one.",
+                 layer.node_id, layer.name, errors::Compiler::InvalidConnectivity);
+    }
     if (config.preprocessing_domain == PreprocessingDomain::Audio) CheckAudioInputLayers(config, dataset_node);
     CheckAudioNodeOrder(config, nodes, links, training_path_ids);
+    if (config.preprocessing_domain == PreprocessingDomain::Audio) CompileAudioGroupedSplit(config, nodes);
 
     // The masks set features to 0 after Normalize: the mean when a per-clip or
     // per-bin Normalize centres them. Without one, 0 is a loud value for dB,
@@ -6985,7 +7516,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // A branched graph (a residual Add) does the same when the Reshape alone
     // reads the Data node's rows (another reader of the rows would then get
     // images): the graph plan's edges out of it start at the data pin (ORA-27).
-    const bool layer_stack = config.graph_op_node_ids.empty() && config.multi_input_layer_node_ids.empty();
+    const bool layer_stack = !config.RunsOnGraphRuntime();
     const auto reads_data_rows = [&config](const CompiledLayer& layer) {
         const auto& plan = config.graph_plan;
         if (!plan.available) return false;
@@ -7395,6 +7926,24 @@ const gui::MLNode* GraphCompiler::FindOutputNode(const std::vector<gui::MLNode>&
 // A trainable extension node with the layer role (a Python or plugin Dense,
 // for example) is a model layer for the graph's checks, as the built-in one
 // is; extension activations, like built-in ones, are not (TOFIX125).
+bool GraphCompiler::IsModelNode(const gui::MLNode& node) const {
+    switch (RegisteredCategory(node)) {
+        case gui::NodeCategory::Layers:
+        case gui::NodeCategory::Activation:
+        case gui::NodeCategory::Pooling:
+        case gui::NodeCategory::Normalization:
+        case gui::NodeCategory::Attention:
+        case gui::NodeCategory::Recurrent:
+        case gui::NodeCategory::ShapeOps:
+        case gui::NodeCategory::MergeOps:
+        case gui::NodeCategory::Upsampling:
+        case gui::NodeCategory::Regularization:
+            return true;
+        default:
+            return IsModelLayer(node.type) || IsTrainableExtensionLayer(node);
+    }
+}
+
 bool GraphCompiler::IsTrainableExtensionLayer(const gui::MLNode& node) const {
     if (node.type != gui::NodeType::PluginCustom) return false;
     const auto descriptor = ExtensionNodeRegistry::Instance().Find(node.extension_type_id);
@@ -7453,6 +8002,7 @@ bool GraphCompiler::IsModelLayer(gui::NodeType type) const {
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LinearAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::ConvTranspose2D:
         case gui::NodeType::Upsample:
         case gui::NodeType::PixelShuffle:
@@ -7560,6 +8110,74 @@ void CheckImageClassesAgainstOutputs(TrainingConfiguration& config, const gui::M
                      std::to_string(names.size()),
                  dataset_node.id, dataset_node.name, errors::Data::ClassLabelMismatch);
     }
+}
+
+// An audio split that keeps a group column's rows together (TOFIX251 251.11),
+// on the Data Split node when the graph has one: refused when the usable rows
+// have fewer groups than the parts asked for; a warning when a part's share
+// of the rows is more than 5 points from the asked one (whole groups cannot
+// be cut finer); the counts, and that the split is not by class.
+void CompileAudioGroupedSplit(TrainingConfiguration& config, const std::vector<gui::MLNode>& nodes) {
+    const std::string& column = config.dataset_roles.policy.group_column;
+    if (column.empty()) return;
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    if (!clips || !clips->manifest || clips->manifest->group_column != column) return;
+    const AudioManifest& manifest = *clips->manifest;
+    const gui::MLNode* split_node = FindNodeById(nodes, config.data_split_node_id);
+    const int node_id = split_node ? split_node->id : -1;
+    const std::string node_name = split_node ? split_node->name : std::string();
+
+    const std::vector<int64_t> groups = manifest.Groups();
+    std::vector<int64_t> group_of_row;
+    for (const size_t row : manifest.UsableRows()) group_of_row.push_back(groups[row]);
+    if (group_of_row.empty()) return;
+    const bool shuffled = config.dataset_roles.policy.shuffle;
+    const auto split = AssignGroupedSplitPartitions(group_of_row, config.train_ratio, config.val_ratio,
+                                                    config.test_ratio, shuffled,
+                                                    static_cast<uint32_t>(config.split_seed));
+    const size_t asked = static_cast<size_t>(std::count(split.asked.begin(), split.asked.end(), true));
+    const std::string quoted = "'" + column + "'";
+    const std::string values =
+        std::to_string(split.group_count) + (split.group_count == 1 ? " value" : " values");
+    if (split.group_count < asked) {
+        AddIssue(config, IssueLevel::Error,
+                 "Keeping " + quoted + " together: " + std::to_string(asked) + " parts need " +
+                     std::to_string(asked) + " groups; " + quoted + " has " + values +
+                     " among the usable rows. Set a part's ratio to 0, or pick another group column on the Data Input",
+                 node_id, node_name, errors::Data::InvalidSplit);
+        return;
+    }
+
+    const auto normalized = split_partition_detail::Normalize(config.train_ratio, config.val_ratio, config.test_ratio);
+    const double shares[3] = {normalized.train, normalized.val, normalized.test};
+    const double rows = static_cast<double>(group_of_row.size());
+    bool off = false;
+    std::string got, wanted;
+    for (size_t p = 0; p < 3; ++p) {
+        const double got_percent = 100.0 * static_cast<double>(split.rows[p]) / rows;
+        const double wanted_percent = 100.0 * shares[p];
+        off = off || (split.asked[p] && std::abs(got_percent - wanted_percent) > 5.0);
+        char text[2][16];
+        std::snprintf(text[0], sizeof(text[0]), "%.0f", got_percent);
+        std::snprintf(text[1], sizeof(text[1]), "%.0f", wanted_percent);
+        got += (p ? " / " : "") + std::string(text[0]);
+        wanted += (p ? " / " : "") + std::string(text[1]);
+    }
+    if (off)
+        AddIssue(config, IssueLevel::Warning,
+                 "Keeping " + quoted + " together gives " + got + " % of the rows (asked " + wanted + "), with " +
+                     values + " kept whole: more values, or other ratios, come closer",
+                 node_id, node_name, errors::Data::InvalidSplit);
+
+    char seed[32];
+    std::snprintf(seed, sizeof(seed), "%d", config.split_seed);
+    AddIssue(config, IssueLevel::Info,
+             "Audio: " + CountText(split.rows[0]) + " train · " + CountText(split.rows[1]) + " validation · " +
+                 CountText(split.rows[2]) + " test clips, each value of " + quoted + " in one part (" + values +
+                 (shuffled ? std::string(", seed ") + seed + ")." : std::string(", in file order).")) +
+                 (config.stratified ? " Not by class: Stratified does not apply when a group column keeps rows together."
+                                    : ""),
+             node_id, node_name);
 }
 
 // The image split's counts and messages (TOFIX178 1.5), on the Data Split
@@ -9016,8 +9634,15 @@ void GraphCompiler::ValidateRequiredOutputsConnected(
     for (const auto& link : links) {
         connected_output_pins.insert(link.from_pin);
     }
+    // A feature node linked from a paired speech Data Loader's audio pin may
+    // leave its output unlinked (TOFIX251 251.14): it gives the frames a run counts the
+    // durations in. Compile reads one and names the others.
+    std::unordered_set<int> frames_only;
+    for (const auto& node : nodes)
+        for (const gui::MLNode* feature : FeatureNodesOnAudioPin(node, nodes, links)) frames_only.insert(feature->id);
 
     for (const auto& node : nodes) {
+        if (frames_only.count(node.id)) continue;
         for (const auto& pin : node.outputs) {
             if (!pin.is_required) continue;
             if (connected_output_pins.count(pin.id) > 0) continue;
@@ -9081,6 +9706,9 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
     // wired Targets to something else (a model layer's Tensor output,
     // a random preprocessing tensor, etc.). That's the canonical "pin
     // is fooling user" case.
+    // A paired speech Data Loader's parts are targets too (TOFIX251 251.13,
+    // 251.13b): CompileFieldBinding binds the one that reaches the targets.
+    const std::unordered_set<int> field_pins = PairedSpeechFieldPinIds(nodes);
     for (const auto& node : nodes) {
         if (!IsLossNode(node)) continue;
 
@@ -9088,21 +9716,7 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
         // Targets input as PinType::Labels (see node_editor_nodes.cpp);
         // older graphs may have it as PinType::Tensor — fall back to
         // matching by name.
-        const gui::NodePin* targets_pin = nullptr;
-        for (const auto& pin : node.inputs) {
-            if (pin.type == gui::PinType::Labels) {
-                targets_pin = &pin;
-                break;
-            }
-        }
-        if (!targets_pin) {
-            for (const auto& pin : node.inputs) {
-                if (pin.name == "Targets") {
-                    targets_pin = &pin;
-                    break;
-                }
-            }
-        }
+        const gui::NodePin* targets_pin = LossTargetsPin(node);
         if (!targets_pin) continue;  // Loss with no Targets input — can't check.
 
         // If the Targets pin is unconnected, the required-input check
@@ -9130,7 +9744,7 @@ void GraphCompiler::ValidateLossTargetsReachLabels(
             for (int upstream_out_pin_id : it->second) {
                 auto pin_it = pin_by_id.find(upstream_out_pin_id);
                 if (pin_it == pin_by_id.end()) continue;
-                if (pin_it->second->type == gui::PinType::Labels) {
+                if (pin_it->second->type == gui::PinType::Labels || field_pins.count(upstream_out_pin_id) > 0) {
                     found_labels_source = true;
                     break;
                 }
@@ -9286,6 +9900,300 @@ void GraphCompiler::ValidateLossPredictionsReachModel(
     }
 }
 
+void GraphCompiler::ValidateLabelsStayOutOfModel(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
+    TrainingConfiguration& config) const
+{
+    // The model's forward hands the batch's features to every edge a data
+    // step has that does not end on the loss's targets (GraphExecutableModel
+    // ::Forward), so a Labels pin wired into a layer would feed it the
+    // features; and a model given its labels learns to copy them. Downstream
+    // of each Labels output: data and preprocessing steps are walked through,
+    // a loss or a metric (Training) ends the walk, a node of the model is
+    // refused by name. Labels that enter a step by its Labels input leave by
+    // its Labels output, which starts its own walk (a Data Split's or a Data
+    // Loader's other outputs carry the data); a step without one (One Hot
+    // Encode) gives them on what it has.
+    std::unordered_map<int, const gui::MLNode*> node_by_id;
+    for (const auto& node : nodes) node_by_id[node.id] = &node;
+    std::unordered_map<int, std::vector<const gui::NodeLink*>> next_links;  // output pin id -> its links
+    for (const auto& link : links) next_links[link.from_pin].push_back(&link);
+    const auto keeps_labels_apart = [](const gui::MLNode& node, int input_pin) {
+        const auto is_labels = [](const gui::NodePin& pin) { return pin.type == gui::PinType::Labels; };
+        return std::any_of(node.outputs.begin(), node.outputs.end(), is_labels) &&
+               std::any_of(node.inputs.begin(), node.inputs.end(),
+                           [&](const gui::NodePin& pin) { return pin.id == input_pin && is_labels(pin); });
+    };
+    std::unordered_set<int> refused;
+    for (const auto& source : nodes) {
+        for (const auto& pin : source.outputs) {
+            if (pin.type != gui::PinType::Labels) continue;
+            std::queue<const gui::NodeLink*> queue;
+            std::unordered_set<int> visited;  // input pins
+            if (const auto it = next_links.find(pin.id); it != next_links.end())
+                for (const auto* link : it->second) queue.push(link);
+            while (!queue.empty()) {
+                const gui::NodeLink& link = *queue.front();
+                queue.pop();
+                if (!visited.insert(link.to_pin).second) continue;
+                const auto found = node_by_id.find(link.to_node);
+                if (found == node_by_id.end()) continue;
+                const gui::MLNode& node = *found->second;
+                if (IsLossNode(node) || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
+                if (IsModelNode(node)) {
+                    if (refused.insert(node.id).second)
+                        AddIssue(config, IssueLevel::Error,
+                                 "'" + node.name + "' reads the labels ('" + source.name + "' " + pin.name +
+                                     "): a model that reads its labels learns to copy them. Wire Labels only to a "
+                                     "loss's targets or a metric.",
+                                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+                    continue;
+                }
+                if (keeps_labels_apart(node, link.to_pin)) continue;
+                for (const auto& out : node.outputs)
+                    if (const auto it = next_links.find(out.id); it != next_links.end())
+                        for (const auto* next : it->second) queue.push(next);
+            }
+        }
+    }
+}
+
+std::map<int, std::vector<size_t>> GraphCompiler::CompileFieldBinding(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
+    const gui::MLNode* dataset_node,
+    const gui::MLNode* field_node,
+    TrainingConfiguration& config) const
+{
+    // A paired speech set gives its parts on the field node's pins (TOFIX251
+    // 251.13, 251.13b); its settings are the Data Input's (`dataset_node`).
+    // From each pin, data and preprocessing steps are walked
+    // through (for the audio, the feature node and Normalize, which the
+    // batcher applies); a node of the model makes the part an input, a
+    // loss's targets reached through steps only make it that loss's target
+    // (a part may be both: an input of the model and another loss's target,
+    // 251.15). What a run cannot read is refused here, each by name.
+    std::map<int, std::vector<size_t>> start_shapes;
+    if (!dataset_node || !field_node || !gui::IsPairedSpeechDataInput(*dataset_node)) return start_shapes;
+    const gui::MLNode& source = *dataset_node;
+    const auto parameter = [&source](const char* key, const char* fallback) {
+        const auto it = source.parameters.find(key);
+        return it == source.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
+    };
+    const bool lowercase = parameter("audio_lowercase", "true") != "false";
+    AudioDurationsMode durations_mode = AudioDurationsMode::Align;
+    ReadAudioDurationsMode(parameter("audio_durations", "align"), durations_mode);
+
+    // The set as loaded (unknown until it is): the longest text in
+    // characters gives the text and durations pins their steps (1 until
+    // then, as a token graph without a length), whether it has speakers,
+    // and what the run fits on the Train rows (the batcher's own fits): the
+    // speaker map, the character vocabulary. Kept between compiles.
+    const auto clips = GraphAudioClipsOf(config.dataset_name);
+    const AudioManifest* manifest = clips && clips->manifest && clips->manifest->paired ? clips->manifest.get() : nullptr;
+    const PairedSpeechSetFacts facts =
+        manifest ? PairedSpeechSetFactsOf(*manifest, AudioTrainingSplit(config), lowercase, source.name)
+                 : PairedSpeechSetFacts{};
+    const size_t tokens = facts.longest_text;
+    const bool has_speakers = facts.has_speakers;
+
+    std::unordered_map<int, const gui::MLNode*> node_by_id;
+    for (const auto& node : nodes) node_by_id[node.id] = &node;
+    std::unordered_map<int, std::vector<const gui::NodeLink*>> links_from;  // output pin id -> its links
+    for (const auto& link : links) links_from[link.from_pin].push_back(&link);
+    struct Reach {
+        bool input = false, target = false;
+        std::vector<const gui::MLNode*> readers;  // the model's nodes it reaches first
+        std::vector<int> target_losses;           // the loss nodes whose targets it is
+    };
+    const auto walk = [&](int pin_id) {
+        Reach reach;
+        std::queue<const gui::NodeLink*> queue;
+        std::unordered_set<int> visited;
+        const auto push = [&](int from_pin) {
+            if (const auto it = links_from.find(from_pin); it != links_from.end())
+                for (const gui::NodeLink* link : it->second) queue.push(link);
+        };
+        push(pin_id);
+        while (!queue.empty()) {
+            const gui::NodeLink* link = queue.front();
+            queue.pop();
+            const auto found = node_by_id.find(link->to_node);
+            if (found == node_by_id.end()) continue;
+            const gui::MLNode& node = *found->second;
+            if (IsLossNode(node)) {
+                const gui::NodePin* targets = LossTargetsPin(node);
+                if (targets && link->to_pin == targets->id) {
+                    reach.target = true;
+                    reach.target_losses.push_back(node.id);
+                }
+                continue;
+            }
+            if (!visited.insert(node.id).second || RegisteredCategory(node) == gui::NodeCategory::Training) continue;
+            if (IsModelNode(node)) {
+                reach.input = true;
+                reach.readers.push_back(&node);
+                continue;
+            }
+            for (const auto& out : node.outputs) push(out.id);
+        }
+        return reach;
+    };
+
+    const std::string quoted = "'" + source.name + "'";
+    std::map<std::string, Reach> reached;
+    bool speaker_wired = false;
+    for (const char* name : gui::kPairedSpeechFieldPins) {
+        CompiledFieldPin field;
+        field.name = name;
+        const std::string part = name;
+        field.lengths_padded = part != "speaker";
+        field.dtype = part == "audio" ? DataType::Float32 : part == "durations" ? DataType::Int32 : DataType::Int64;
+        for (const auto& pin : field_node->outputs)
+            if (pin.name == part) field.pin_id = pin.id;
+        const bool wired = field.pin_id >= 0 && links_from.count(field.pin_id) > 0;
+        const Reach reach = field.pin_id >= 0 ? walk(field.pin_id) : Reach{};
+        field.role = reach.input ? FieldRole::Input : reach.target ? FieldRole::Target : FieldRole::Unwired;
+        if (field.pin_id >= 0 && part != "audio")
+            start_shapes[field.pin_id] = part == "speaker" ? std::vector<size_t>{} : std::vector<size_t>{tokens};
+
+        if (wired && part == "speaker" && manifest && !has_speakers) {
+            AddIssue(config, IssueLevel::Error,
+                     "The speaker pin is wired, but the set has no speaker column: pick its speaker column on " +
+                         quoted + ", or unwire the pin",
+                     source.id, source.name, errors::Compiler::InvalidConnectivity);
+        }
+        if (wired && part == "durations" && durations_mode == AudioDurationsMode::Align) {
+            AddIssue(config, IssueLevel::Error,
+                     std::string(kPairedDurationsNeedAligner) + ": choose From a column on " + quoted +
+                         ", or unwire the durations pin",
+                     source.id, source.name, errors::Compiler::UnsupportedTrainingNode);
+        }
+        reached[part] = reach;
+        speaker_wired = speaker_wired || (wired && part == "speaker");
+        config.fields.push_back(std::move(field));
+    }
+
+    // Each loss's target part (TOFIX251 251.15). A loss whose prediction is
+    // made from its own target would learn to copy it (ruling Q12, per loss:
+    // the durations may feed the model and the duration loss's targets when
+    // that loss's prediction is not made from them).
+    for (const char* name : gui::kPairedSpeechFieldPins) {
+        const std::string part = name;
+        const Reach& reach = reached[part];
+        for (const int loss_id : reach.target_losses) {
+            const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
+                                               [loss_id](const CompiledLoss& loss) { return loss.node_id == loss_id; });
+            if (compiled != config.losses.end()) {
+                compiled->target_part = part;
+                const CompiledFieldPin* field = config.FieldNamed(part);
+                compiled->target_padded = field && field->lengths_padded;
+            }
+            if (!reach.input) continue;
+            const gui::MLNode& loss = *node_by_id.at(loss_id);
+            const gui::NodePin* predictions = LossPredictionsPin(loss);
+            std::unordered_set<int> made_from;
+            for (const auto& link : links) {
+                if (!predictions || link.to_node != loss_id || link.to_pin != predictions->id) continue;
+                const auto ancestors = CollectAncestorNodeIds(link.from_node, links);
+                made_from.insert(ancestors.begin(), ancestors.end());
+            }
+            if (std::none_of(reach.readers.begin(), reach.readers.end(),
+                             [&made_from](const gui::MLNode* reader) { return made_from.count(reader->id) > 0; }))
+                continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss.name + " \xC2\xB7 " + part + "' reads the " + part +
+                         " as its target, and its prediction is made from the " + part +
+                         ": a model that reads its own target learns to copy it",
+                     loss.id, loss.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
+
+    // A padded target (TOFIX251 251.14): the audio and the durations train
+    // into a loss that reads each row's length (LossReadsTargetLengths: MSE,
+    // L1, Smooth L1 and Huber), which averages over the real steps only. Every
+    // other loss, extension losses too, reads each position of its targets,
+    // the padding too. The text holds token ids, classes: a class loss that
+    // reads each row's length is not in this version. Each loss on its own
+    // target (251.15).
+    for (const CompiledLoss& compiled : config.losses) {
+        if (!compiled.target_padded) continue;
+        const auto found = node_by_id.find(compiled.node_id);
+        if (found == node_by_id.end()) continue;
+        const gui::MLNode* loss_node = found->second;
+        const CompiledFieldPin* target = config.FieldNamed(compiled.target_part);
+        if (!target) continue;
+        const std::string after = target->name == "audio" ? "frames" : "text";
+        const auto reduction = loss_node->parameters.find("reduction");
+        if (!LossReadsTargetLengths(loss_node->type)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node->name + "' reads every position of its targets, and the " + target->name +
+                         " target is padded after each row's " + after +
+                         ". Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        } else if (target->name == "text") {
+            AddIssue(config, IssueLevel::Error,
+                     "The text target holds token ids, which are classes, and '" + loss_node->name +
+                         "' would learn them as numbers: a class loss that reads each row's length is not in this "
+                         "version",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        } else if (reduction != loss_node->parameters.end() && reduction->second == "none") {
+            AddIssue(config, IssueLevel::Error,
+                     "Reduction none gives a value per step; training needs one number: choose mean or sum",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
+        }
+    }
+
+    // The Validation and Test rows come from the Data Split's ratios.
+    if (config.dataset_roles.dev.IsSupplied() || config.dataset_roles.test.IsSupplied()) {
+        const gui::MLNode* split = FindNodeById(config.data_split_node_id, nodes);
+        AddIssue(config, IssueLevel::Error,
+                 quoted + " is paired speech, and a Validation or Test Dataset wired to the Data Split is not read for "
+                 "it yet: unwire it, and let the Data Split's ratios give the Validation and Test rows",
+                 split ? split->id : source.id, split ? split->name : source.name,
+                 errors::Compiler::InvalidConnectivity);
+    }
+
+    if (!manifest) return start_shapes;
+
+    // Q2: an unseen speaker reads as id -1, which no Embedding row and no
+    // class has: a wired speaker pin needs every speaker in Train.
+    // The speech batcher checks again when it fits the map (the file may
+    // change before the run), in the same words.
+    if (has_speakers && speaker_wired) {
+        if (std::string refusal = UnseenSpeakersRefusal(facts.unseen_validation, facts.unseen_test); !refusal.empty())
+            AddIssue(config, IssueLevel::Error, std::move(refusal), source.id, source.name, errors::Data::InvalidSplit);
+    }
+
+    // Q8: an Embedding the text or the speaker reaches first needs a row per
+    // id the run gives it.
+    for (const auto& [part, needed, what] :
+         {std::tuple{std::string("text"), facts.vocabulary,
+                     std::string("the text has ") + std::to_string(facts.vocabulary) +
+                         " tokens (the Train rows' characters and 4 special ones)"},
+          std::tuple{std::string("speaker"), facts.speakers,
+                     std::string("the Train rows have ") + std::to_string(facts.speakers) + " speakers"}}) {
+        if (needed == 0) continue;
+        for (const gui::MLNode* reader : reached[part].readers) {
+            if (reader->type != gui::NodeType::Embedding) continue;
+            long long rows = 10000;  // the model builder's default
+            if (const auto it = reader->parameters.find("num_embeddings"); it != reader->parameters.end()) {
+                try {
+                    rows = std::stoll(it->second);
+                } catch (const std::exception&) {
+                }
+            }
+            if (rows >= static_cast<long long>(needed)) continue;
+            AddIssue(config, IssueLevel::Error,
+                     "'" + reader->name + "' has " + std::to_string(rows) + " rows (num_embeddings), and " + what +
+                         ": set num_embeddings to at least " + std::to_string(needed),
+                     reader->id, reader->name, errors::Compiler::InvalidParameter);
+        }
+    }
+    return start_shapes;
+}
+
 void GraphCompiler::ValidateOptimizerReachesLoss(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -9424,6 +10332,196 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
     absolute(config.initialize_from_checkpoint);
     absolute(config.initialize_from_weights_file);
     absolute(config.checkpoint_dir);  // a DataLoader's typed checkpoint folder
+}
+
+// A Length Regulator (TOFIX251 251.16; design tofix251_s16 sections 3, 5, 7
+// and 17): its inputs, the part whose frames it makes, its output shape.
+std::vector<size_t> GraphCompiler::CompileLengthRegulator(
+    const gui::MLNode& node, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+    const std::unordered_map<int, std::vector<size_t>>& pin_shapes, TrainingConfiguration& config,
+    CompiledLayer& layer) const {
+    const std::string name = "Length Regulator '" + node.name + "'";
+    const auto refuse = [&](const std::string& words, const std::string& code) {
+        AddIssue(config, IssueLevel::Error, words, node.id, node.name, code);
+    };
+    const auto link_into = [&](size_t input) -> const gui::NodeLink* {
+        if (node.inputs.size() <= input) return nullptr;
+        for (const auto& link : links)
+            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+        return nullptr;
+    };
+    const auto shape_from = [&](const gui::NodeLink* link) -> const std::vector<size_t>* {
+        if (!link) return nullptr;
+        const auto found = pin_shapes.find(link->from_pin);
+        return found == pin_shapes.end() ? nullptr : &found->second;
+    };
+    // Whether `pin` (a part's pin) leads to `link`'s source, upstream through
+    // any nodes.
+    const auto comes_from = [&](const gui::NodeLink* link, int pin) {
+        if (!link || pin < 0) return false;
+        if (link->from_pin == pin) return true;
+        std::queue<int> queue;
+        std::unordered_set<int> seen;
+        queue.push(link->from_node);
+        while (!queue.empty()) {
+            const int at = queue.front();
+            queue.pop();
+            if (!seen.insert(at).second) continue;
+            for (const auto& in : links) {
+                if (in.to_node != at) continue;
+                if (in.from_pin == pin) return true;
+                queue.push(in.from_node);
+            }
+        }
+        return false;
+    };
+    const gui::NodeLink* encodings = link_into(0);
+    const gui::NodeLink* durations = link_into(1);
+    const gui::NodeLink* predicted = link_into(2);
+
+    // Encodings: one vector per character (R4).
+    const std::vector<size_t>* encoded = shape_from(encodings);
+    size_t characters = 1, features = 1;
+    if (encoded && encoded->size() == 2) {
+        characters = (*encoded)[0];
+        features = (*encoded)[1];
+    } else if (encodings && encoded) {
+        refuse(name + " needs Encodings of one vector per character, [batch, characters, features]; it gets [" +
+                   ShapeListText(*encoded) + "]: wire it after a layer that keeps the characters, such as a "
+                   "Transformer Encoder.",
+               errors::Compiler::TensorShapeMismatch);
+    } else if (!encodings) {
+        refuse(name + " needs Encodings of one vector per character, [batch, characters, features]; it gets "
+                   "nothing: wire it after a layer that keeps the characters, such as a Transformer Encoder.",
+               errors::Compiler::InvalidConnectivity);
+    }
+
+    // Durations (R1), both from the text's rows (R5).
+    const CompiledFieldPin* text = config.FieldNamed(kSpeechTextField);
+    const CompiledFieldPin* durations_part = config.FieldNamed(kSpeechDurationsField);
+    if (!durations) {
+        refuse(name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
+                   "column), or a Monotonic Alignment node's Durations output.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (encodings && (!comes_from(encodings, text ? text->pin_id : -1) ||
+                             !comes_from(durations, durations_part ? durations_part->pin_id : -1))) {
+        refuse(name + ": its Durations and its Encodings come from different texts: both must come from the Data "
+                   "Loader's text pin.",
+               errors::Compiler::InvalidConnectivity);
+    }
+
+    // Predicted durations: one value per character (R6), in the form the
+    // head's loss trains (R7); unwired, Speak cannot run the model (W1).
+    const std::string form = [&] {
+        const auto it = node.parameters.find("predicted_form");
+        return it == node.parameters.end() || it->second.empty() ? std::string("log1p") : it->second;
+    }();
+    if (form != "log1p" && form != "frames") {
+        refuse(name + ": Predicted Form must be log1p or frames, got '" + form + "'.",
+               errors::Compiler::InvalidParameter);
+    }
+    if (const auto scale = node.parameters.find("duration_scale");
+        scale != node.parameters.end() && !scale->second.empty()) {
+        float value = 0.0f;
+        try {
+            value = std::stof(scale->second);
+        } catch (const std::exception&) {
+            value = 0.0f;
+        }
+        if (!(value >= 0.25f && value <= 4.0f)) {
+            refuse(name + ": Duration Scale must be a number from 0.25 to 4, got '" + scale->second + "'.",
+                   errors::Compiler::InvalidParameter);
+        }
+    }
+    if (!predicted) {
+        AddIssue(config, IssueLevel::Warning,
+                 name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a duration "
+                        "head to Predicted durations to make it speak.",
+                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+    } else {
+        const std::vector<size_t>* head = shape_from(predicted);
+        const bool characters_known = encoded && encoded->size() == 2;
+        const bool one_each = head && !head->empty() && (!characters_known || (*head)[0] == characters) &&
+                              (head->size() == 1 || (head->size() == 2 && (*head)[1] == 1));
+        if (head && !one_each) {
+            refuse(name + " needs Predicted durations of one value per character, [batch, characters] or [batch, "
+                       "characters, 1]; it gets [" +
+                       ShapeListText(*head) + "]: use a Time Distributed head with 1 unit.",
+                   errors::Compiler::TensorShapeMismatch);
+        }
+        for (const CompiledLoss& loss : config.losses) {
+            if (loss.target_part != kSpeechDurationsField) continue;
+            const bool trains_head = std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
+                return link.to_node == loss.node_id && link.to_pin == loss.prediction_pin_id &&
+                       link.from_pin == predicted->from_pin;
+            });
+            if (!trains_head) continue;
+            const bool loss_log1p = LossTargetsLog1p(loss.params);
+            if (loss_log1p == (form == "log1p")) continue;
+            const std::string loss_name = [&] {
+                const gui::MLNode* found = FindNodeById(loss.node_id, nodes);
+                return found ? found->name : loss.label;
+            }();
+            refuse(name + " reads Predicted durations as " + (form == "log1p" ? "log(1 + frames)" : "frames") +
+                       ", and '" + loss_name + "' trains that head on " +
+                       (loss_log1p ? "log(1 + frames)" : "frames as they are") + ": set the same form on both.",
+                   errors::Compiler::InvalidParameter);
+        }
+    }
+
+    // The frames it makes: the padded part the losses after it read as their
+    // targets (R2: none; R3: two), found downstream through any nodes.
+    std::vector<int> losses_after;
+    {
+        std::queue<int> queue;
+        std::unordered_set<int> seen;
+        queue.push(node.id);
+        while (!queue.empty()) {
+            const int at = queue.front();
+            queue.pop();
+            if (!seen.insert(at).second) continue;
+            for (const auto& link : links) {
+                if (link.from_node != at) continue;
+                const auto compiled = std::find_if(config.losses.begin(), config.losses.end(),
+                                                   [&](const CompiledLoss& loss) { return loss.node_id == link.to_node; });
+                if (compiled != config.losses.end()) {
+                    if (link.to_pin == compiled->prediction_pin_id) losses_after.push_back(compiled->node_id);
+                    continue;
+                }
+                queue.push(link.to_node);
+            }
+        }
+    }
+    std::vector<std::string> parts;
+    const CompiledLoss* frames_loss = nullptr;
+    for (const CompiledLoss& loss : config.losses) {
+        if (std::find(losses_after.begin(), losses_after.end(), loss.node_id) == losses_after.end()) continue;
+        if (!loss.target_padded || loss.target_part.empty()) continue;
+        if (std::find(parts.begin(), parts.end(), loss.target_part) == parts.end()) parts.push_back(loss.target_part);
+        if (!frames_loss) frames_loss = &loss;
+    }
+    size_t frames = 1;
+    if (parts.empty()) {
+        refuse(name + " makes frames that no loss compares with the recordings: lead its output, through the "
+                   "layers after it, into a loss whose Targets come from the Data Loader's audio pin.",
+               errors::Compiler::InvalidConnectivity);
+    } else if (parts.size() > 1) {
+        refuse(name + " leads into losses that read different parts ('" + parts[0] + "' and '" + parts[1] +
+                   "'); its frames can match only one: keep the losses after it on one part.",
+               errors::Compiler::InvalidConnectivity);
+    } else {
+        layer.frames_part = parts.front();
+        // The frames' steps as the shape walk has them (the longest
+        // recording's; each batch's own come with it at run time). A feature
+        // node the sort reaches after the regulator is not known yet: 1 then
+        // (only the summary shows it; no check reads this axis).
+        for (const auto& link : links) {
+            if (link.to_node != frames_loss->node_id || link.to_pin == frames_loss->prediction_pin_id) continue;
+            const auto found = pin_shapes.find(link.from_pin);
+            if (found != pin_shapes.end() && !found->second.empty()) frames = found->second.front();
+        }
+    }
+    return {frames, features};
 }
 
 } // namespace cyxwiz

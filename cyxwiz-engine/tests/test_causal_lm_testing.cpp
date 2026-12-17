@@ -11,6 +11,8 @@
 #include <map>
 #include "core/model_builder.h"
 #include "core/execution_device_context.h"
+#include "core/preference_step.h"
+#include "core/test_results_presentation.h"
 #include <arrow/api.h>
 #include <nlohmann/json.hpp>
 #include <fstream>
@@ -99,6 +101,113 @@ void CheckSupervisedRunTest() {
     Check(std::abs(m.test_loss - expected) < 1e-4, "Run Test loss is the answer-only cross-entropy");
 }
 
+// Run Test on a Preference Loss (DPO) graph: the pair loss, margin and reward
+// accuracy against the run's reference model, as the run's validation scores
+// it, not cross-entropy on the chosen window. With the reference saved from
+// the tested model every margin is 0: the loss is ln 2 and no pair is preferred.
+void CheckPreferenceRunTest() {
+    arrow::StringBuilder fit_ids, fit_splits, fit_texts;
+    Check(fit_ids.Append("fit").ok() && fit_splits.Append("train").ok() && fit_texts.Append("abcdxyz").ok(), "fit rows");
+    std::shared_ptr<arrow::Array> a, b, c;
+    Check(fit_ids.Finish(&a).ok() && fit_splits.Finish(&b).ok() && fit_texts.Finish(&c).ok(), "fit finish");
+    const auto vocab = std::filesystem::temp_directory_path() / "cyxwiz_preference_runtest_vocab.txt";
+    std::filesystem::remove(vocab);
+    std::map<std::string, std::string> params = {{"text_col", "text"}, {"document_id_col", "document_id"},
+        {"split_col", "split"}, {"output_mode", "causal_windows"}, {"tokenizer_type", "3"}, {"lowercase", "false"},
+        {"max_length", "8"}, {"min_word_freq", "1"}, {"max_vocab_size", "260"}, {"vocab_file", vocab.string()},
+        {"vocab_build_if_missing", "true"}};
+    std::string error;
+    {
+        cyxwiz::TextTokenizerOperator fit;
+        Check(fit.Configure(params, error), "fit configure");
+        Check(fit.Apply(arrow::Table::Make(arrow::schema({arrow::field("document_id", arrow::utf8()),
+            arrow::field("split", arrow::utf8()), arrow::field("text", arrow::utf8())}), {a, b, c})).ok(), "fit vocabulary");
+    }
+    arrow::StringBuilder ids, splits, prompts, chosen, rejected;
+    for (auto v : {"P1", "P2", "P3"}) Check(ids.Append(v).ok() && splits.Append("train").ok(), "ids");
+    for (auto v : {"ab", "c", "x"}) Check(prompts.Append(v).ok(), "prompts");
+    for (auto v : {"cd", "d", "y"}) Check(chosen.Append(v).ok(), "chosen");
+    for (auto v : {"z", "xy", "a"}) Check(rejected.Append(v).ok(), "rejected");
+    std::shared_ptr<arrow::Array> i_ids, i_splits, i_prompts, i_chosen, i_rejected;
+    Check(ids.Finish(&i_ids).ok() && splits.Finish(&i_splits).ok() && prompts.Finish(&i_prompts).ok() &&
+          chosen.Finish(&i_chosen).ok() && rejected.Finish(&i_rejected).ok(), "finish rows");
+    params["vocab_build_if_missing"] = "false"; params["text_col"] = "prompt";
+    params["target_text_col"] = "chosen"; params["rejected_text_col"] = "rejected";
+    cyxwiz::TextTokenizerOperator op;
+    Check(op.Configure(params, error), "pair configure");
+    auto windows = op.Apply(arrow::Table::Make(arrow::schema({arrow::field("document_id", arrow::utf8()),
+        arrow::field("split", arrow::utf8()), arrow::field("prompt", arrow::utf8()),
+        arrow::field("chosen", arrow::utf8()), arrow::field("rejected", arrow::utf8())}),
+        {i_ids, i_splits, i_prompts, i_chosen, i_rejected}));
+    Check(windows.ok(), "pair windows");
+    std::filesystem::remove(vocab);
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(*windows, "preference_runtest");
+
+    cyxwiz::TrainingConfiguration config;
+    config.sequence_batch.enabled = true; config.sequence_batch.create_causal_lm_targets = true;
+    config.sequence_batch.token_column = "token_ids";
+    config.sequence_batch.max_sequence_length = 8; config.shuffle = false; config.drop_last = false; config.has_data_split = false;
+    config.sequence_batch.sentence_id_column = "document_id";
+    config.loss_type = gui::NodeType::PreferencePairLoss;
+    config.loss_params["ignore_index"] = "-100"; config.loss_params["reduction"] = "mean";
+    config.loss_params["beta"] = "0.5";
+    config.optimizer_type = gui::NodeType::SGD;
+    auto built = cyxwiz::BuildSequenceBatcherFromArrowDataset(dataset, config, 2);
+    Check(built.success(), "pair batcher");
+    cyxwiz::ApplySequenceBatcherBuildResultToTrainingConfig(built, config);
+    config.input_size = 8; config.output_size = built.id_to_label.size();
+    cyxwiz::CompiledLayer embedding;
+    embedding.type = gui::NodeType::Embedding;
+    embedding.parameters["num_embeddings"] = std::to_string(config.output_size);
+    embedding.parameters["embedding_dim"] = "6";
+    cyxwiz::CompiledLayer head;
+    head.type = gui::NodeType::TimeDistributed;
+    head.units = static_cast<int>(config.output_size);
+    head.parameters["units"] = std::to_string(config.output_size);
+    config.layers = {embedding, head};
+    auto policy_built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(policy_built.ok() && policy_built.optimizer, "policy build");
+    std::shared_ptr<cyxwiz::IExecutableModel> policy(std::move(policy_built.model));
+
+    // No reference: refused with the run's message
+    {
+        cyxwiz::TestExecutor run(config, dataset, "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
+        run.SetModel(policy);
+        std::string thrown;
+        try { run.Test(2); } catch (const std::exception& e) { thrown = e.what(); }
+        Check(thrown.find("Preference tuning needs a reference model") != std::string::npos && !run.IsTesting() &&
+              !run.GetMetrics().is_complete, "a preference Run Test without a reference is refused");
+    }
+
+    const auto folder = std::filesystem::temp_directory_path() / "cyxwiz_preference_runtest_reference";
+    std::filesystem::remove_all(folder);
+    cyxwiz::TrainingCheckpointState state;
+    state.identity.run_id = "preference-runtest";
+    state.tokenizer = cyxwiz::CheckpointTokenizerFromConfig(config);  // the run's vocabulary, as a run keeps it
+    Check(cyxwiz::SaveTrainingCheckpoint(folder, cyxwiz::CheckpointKind::Best, *policy, *policy_built.optimizer, state,
+                                         error), ("save the reference: " + error).c_str());
+    // Each source of the reference: the loss's Reference checkpoint, and the
+    // Data Loader's Initialize from checkpoint
+    for (int source = 0; source < 2; ++source) {
+        auto with_reference = config;
+        if (source == 0) with_reference.loss_params["reference_checkpoint"] = folder.string();
+        else with_reference.initialize_from_checkpoint = folder.string();
+        cyxwiz::TestExecutor run(with_reference, dataset, "", cyxwiz::TestDatasetScope::EntireProvidedDataset);
+        run.SetModel(policy);
+        run.Test(2);
+        const auto m = run.GetMetrics();
+        Check(m.is_complete && m.causal_lm_mode && m.preference_mode, "preference Run Test completes");
+        Check(m.total_samples == 3 && m.preference_pairs == 3, "every pair is tested");
+        Check(std::abs(m.test_loss - std::log(2.0f)) < 1e-5, "the Run Test loss is the pair loss (ln 2 at margin 0)");
+        Check(std::abs(m.test_margin) < 1e-5 && m.test_reward_accuracy == 0.0f, "margin 0, no pair preferred");
+        const auto view = cyxwiz::test_report::BuildView(m, nullptr);
+        Check(view.tiles.size() == 2 && view.tiles[0].label == "Margin" && view.tiles[1].label == "Reward accuracy" &&
+              !view.tiles[0].help.empty() && view.chips.front().text.rfind("pair loss", 0) == 0,
+              "the Results view shows the pair loss, Margin and Reward accuracy");
+    }
+    std::filesystem::remove_all(folder);
+}
+
 int main(int argc, char** argv) {
     try {
         if (argc == 3) {
@@ -166,6 +275,7 @@ int main(int argc, char** argv) {
         }
         Check(argc==1,"Usage: test_causal_lm_testing [fixture.json new_report.json]");
         CheckSupervisedRunTest();
+        CheckPreferenceRunTest();
         arrow::StringBuilder tokens, groups;
         for (auto text : {"x x y", "x y", "x y", "x y", "x y x", "x y"})
             Check(tokens.Append(text).ok(),"tokens");
@@ -211,6 +321,12 @@ int main(int argc, char** argv) {
         cyxwiz::TestExecutor summed(sum_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
         summed.SetModel(model); summed.Test(1);
         Check(std::abs(summed.GetMetrics().test_loss-(-std::log(.6)-2*std::log(.2)))<1e-5,"sum loss");
+        // The loss node's Weight, as the training run's own figures take it.
+        auto weighted_config=config;
+        weighted_config.loss_params["loss_weight"]="2";
+        cyxwiz::TestExecutor weighted(weighted_config,dataset,"",cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+        weighted.SetModel(model); weighted.Test(2);
+        Check(std::abs(weighted.GetMetrics().test_loss-2*(-std::log(.6)-2*std::log(.2))/3)<2e-5,"weighted mean loss");
         // A non-finite test loss from finite outputs is reported (with a
         // warning in the log), not a failed run, as Run Test does for rows
         // (owner 2026-12-03): logits at the float limit, "y" at the other

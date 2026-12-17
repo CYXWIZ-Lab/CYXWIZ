@@ -102,6 +102,7 @@ void GenerationPreviewView::SetFolder(const std::filesystem::path& folder) {
     shown_ = left_ = right_ = -1;
     prompt_ = 0;
     open_timelines_.clear();
+    copied_until_ = 0.0;
     export_note_.clear();
     Refresh(true);
 }
@@ -111,11 +112,29 @@ void GenerationPreviewView::Refresh(bool force) {
     if (!force && now - polled_ < 2.0) return;
     polled_ = now;
     if (folder_.empty()) return;
-    const auto stamp = GenerationPreviewFolderStamp(folder_);
+    auto stamp = GenerationPreviewFolderStamp(folder_);
     if (!force && stamp == stamp_) return;
-    stamp_ = stamp;
+    stamp_ = std::move(stamp);
+    copied_until_ = 0.0;
+    export_note_.clear();
     skipped_.clear();
+    // A previously skipped pass can reappear ahead of the chosen report.
+    // Carry only the explicit file choices across the reload.
+    const auto selected = [&](int index) {
+        return index >= 0 && static_cast<size_t>(index) < reports_.size()
+                   ? reports_[static_cast<size_t>(index)].file : std::filesystem::path{};
+    };
+    const auto shown = selected(shown_), left = selected(left_), right = selected(right_);
+    reports_.clear();
     reports_ = LoadGenerationPreviewReports(folder_, &skipped_);
+    const auto restore = [&](const std::filesystem::path& path) {
+        if (path.empty()) return -1;
+        const auto it = std::find_if(reports_.begin(), reports_.end(), [&](const auto& r) { return r.file == path; });
+        return it == reports_.end() ? -1 : static_cast<int>(it - reports_.begin());
+    };
+    shown_ = restore(shown);
+    left_ = restore(left);
+    right_ = restore(right);
 }
 
 void GenerationPreviewView::Render() {
@@ -130,17 +149,18 @@ void GenerationPreviewView::Render() {
         return;
     }
     shown_ = std::clamp(shown_, -1, static_cast<int>(reports_.size()) - 1);
-    const size_t shown_index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
-    const auto& report = reports_[shown_index];
 
     const bool wide = ImGui::GetContentRegionAvail().x >= 1000.0f;
-    if (wide && ImGui::BeginTable("##gen_view", 2, ImGuiTableFlags_SizingStretchProp)) {
+    if (wide) {
+        if (!ImGui::BeginTable("##gen_view", 2, ImGuiTableFlags_SizingStretchProp)) return;
         ImGui::TableSetupColumn("main", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("rail", ImGuiTableColumnFlags_WidthFixed, 300.0f);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
     }
     RenderToolbar();
+    const size_t shown_index = shown_ < 0 ? reports_.size() - 1 : static_cast<size_t>(shown_);
+    const auto& report = reports_[shown_index];
     if (view_ == 0) {
         RenderSummary(shown_index);
         RenderLatest(report);
@@ -165,14 +185,14 @@ void GenerationPreviewView::RenderToolbar() {
     ui::SegmentedControl("##gen_views", views, 3, &view_);
     const bool copied = ImGui::GetTime() < copied_until_;
     const char* copy_label = copied ? "Copied" : "Copy as Markdown";
-    if (ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small))) {
-        if (ui::SecondaryButton(copy_label)) {
-            const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
-            ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
-            copied_until_ = ImGui::GetTime() + 2.5;
-        }
-        ui::Tooltip("Copy the shown pass: how it was made, the tiles, every prompt and sample with its verdict.");
+    // SameLineRight leaves the cursor on the next row if the toolbar is full.
+    ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small));
+    if (ui::SecondaryButton(copy_label)) {
+        const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
+        ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
+        copied_until_ = ImGui::GetTime() + 2.5;
     }
+    ui::Tooltip("Copy the shown pass with its settings, prompts, samples and verdicts.");
     if (view_ != 0) return;
     // Latest: which pass to show.
     ImGui::SameLine(0.0f, 16.0f);
@@ -340,20 +360,29 @@ void GenerationPreviewView::RenderCompare() {
     }
     int left = left_ < 0 ? n - 2 : std::min(left_, n - 1);
     int right = right_ < 0 ? n - 1 : std::min(right_, n - 1);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float separator = ImGui::CalcTextSize("against").x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+    const float half = (available - separator) * 0.5f;
+    const bool stacked = half < ImGui::GetFontSize() * 8.0f;
     const auto pick = [&](const char* id, int& index, int& stored) {
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth(stacked ? -1.0f : std::min(220.0f, half));
         if (ImGui::BeginCombo(id, GenerationPreviewPointLabel(reports_[static_cast<size_t>(index)]).c_str())) {
-            for (int i = 0; i < n; ++i)
-                if (ImGui::Selectable(GenerationPreviewPointLabel(reports_[static_cast<size_t>(i)]).c_str(), i == index))
+            for (int i = 0; i < n; ++i) {
+                const auto& pass = reports_[static_cast<size_t>(i)];
+                ImGui::PushID(i);
+                if (ImGui::Selectable(GenerationPreviewPointLabel(pass).c_str(), i == index))
                     stored = index = i;
+                ui::Tooltip(pass.file.filename().string().c_str());
+                ImGui::PopID();
+            }
             ImGui::EndCombo();
         }
     };
     ImGui::Spacing();
     pick("##left", left, left_);
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     ImGui::TextColored(t.text_dim, "against");
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     pick("##right", right, right_);
     const auto& a = reports_[static_cast<size_t>(left)];
     const auto& b = reports_[static_cast<size_t>(right)];

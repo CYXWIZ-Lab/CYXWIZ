@@ -3728,7 +3728,8 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const std::string dataset_name = config.dataset_name;
         const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
-        if (!dataset)
+        // A paired speech set has no table: the runner refuses it by name.
+        if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
         const std::shared_ptr<cyxwiz::FoldsView> view = launch.view;
@@ -3856,6 +3857,9 @@ cyxwiz::layer_view::OutputRule OutputRuleFor(const cyxwiz::TrainingConfiguration
     const T last = config.layers.empty() ? T::Dense : config.layers.back().type;
     if (last == T::Softmax) return Rule::Probabilities;
     if (last == T::Sigmoid) return Rule::Probability;
+    // A graph with several losses (TOFIX251 251.15): its last layer need not
+    // be the first loss's head, so the loss does not say what it gives.
+    if (cyxwiz::RunLosses(config).size() > 1) return Rule::Unknown;
     switch (config.loss_type) {
         case T::BCEWithLogits: return Rule::Sigmoid;
         case T::CrossEntropyLoss: return Rule::Softmax;
@@ -5821,8 +5825,9 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             } else if (const auto* image = reg.GetImageDatasetEntry(dataset)) {
                 facts.backing_label = "image folder, loaded lazily";
                 facts.rows = static_cast<long long>(image->num_images);
-            } else if (reg.IsAudioDataset(dataset)) {
-                facts.backing_label = "audio folder, loaded lazily";
+            } else if (const auto audio = reg.CopyAudioDatasetEntry(dataset)) {
+                facts.backing_label = audio->paired ? "paired speech file, recordings loaded lazily"
+                                                    : "audio folder, loaded lazily";
             } else {
                 facts.backing_label = "loaded";
             }
@@ -5849,7 +5854,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.validation_freq = static_cast<int>(config.validation_freq);
         facts.seed = static_cast<unsigned long long>(config.dataloader_seed);
         facts.grad_accum_steps = static_cast<int>(config.grad_accum_steps);
-        facts.loss = config.GetLossName();
+        facts.loss = cyxwiz::RunLossName(config);
         facts.optimizer = config.GetOptimizerName();
         facts.learning_rate = config.learning_rate;
         facts.normalize = config.preprocessing.has_normalization;

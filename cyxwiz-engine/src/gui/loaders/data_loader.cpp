@@ -109,7 +109,8 @@ DataLoader* GetByRegisteredDataset(const std::string& name) {
     FileCategory category = FileCategory::Tabular;
     switch (entry->modality) {
         case cyxwiz::DatasetModality::Image: category = FileCategory::Image; break;
-        case cyxwiz::DatasetModality::Audio: category = FileCategory::Audio; break;
+        case cyxwiz::DatasetModality::Audio:
+        case cyxwiz::DatasetModality::PairedSpeech: category = FileCategory::Audio; break;  // AudioLoader holds both
         case cyxwiz::DatasetModality::Text: category = FileCategory::Text; break;
         case cyxwiz::DatasetModality::Tabular: break;
         default: return nullptr;  // only the old map: no loader owns it
@@ -142,6 +143,7 @@ const std::vector<DataLoader*>& All() {
 FileCategory FileCategoryFromString(const std::string& s) {
     if (s == "image")      return FileCategory::Image;
     if (s == "audio")      return FileCategory::Audio;
+    if (s == "paired_speech") return FileCategory::Audio;  // recordings with their text, the audio loader's
     if (s == "text")       return FileCategory::Text;
     if (s == "timeseries") return FileCategory::TimeSeries;
     return FileCategory::Tabular;  // "tabular" + unknown default

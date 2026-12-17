@@ -104,6 +104,8 @@ example `category = "training" and level >= warn`.
 
 ## The list and the details
 
+While Logs is hidden, its badge counts new errors and critical events. Opening Logs clears the count. During a burst, the count can include older events that have already left the buffer.
+
 The list shows **Time**, **Level**, **Category** and **Message**, one line
 per event. **Source** and **Code** appear when a shown row has a value for
 them (Source only for a logger other than the Engine's own). A cell with

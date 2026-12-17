@@ -58,6 +58,9 @@ ExplainOutcome ExplainSample(IExecutableModel& model, const TrainingConfiguratio
                              const ExplainRequest& request) {
     ExplainOutcome out;
     try {
+        // A graph with several losses (TOFIX251 251.15) has no one score to explain.
+        if (std::string refusal = OneLossFeatureRefusal(config, "Explain"); !refusal.empty())
+            throw std::invalid_argument(refusal + ".");
         if (!config.layers.empty() && (config.layers.front().type == gui::NodeType::Embedding ||
                                        config.layers.front().type == gui::NodeType::Concatenate))
             throw std::invalid_argument(

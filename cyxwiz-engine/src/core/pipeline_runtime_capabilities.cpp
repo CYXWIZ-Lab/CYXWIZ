@@ -478,6 +478,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::HuberLoss, std::nullopt, false},
         {"NLLLoss", "NLLLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::NLLLoss, std::nullopt, false},
+        {"PreferencePairLoss", "PreferencePairLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::PreferencePairLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -1260,6 +1262,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled as a trainable CPU-backed transformer normalization layer"},
         {gui::NodeType::CrossAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable two-input attention layer (Query over Key / Value) in the graph runtime"},
+        {gui::NodeType::LengthRegulator, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a three-input layer without weights (Encodings, Durations, Predicted durations) in the graph "
+         "runtime"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,
@@ -1400,6 +1405,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
          "compiled into training loss configuration"},
         {gui::NodeType::NLLLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration"},
+        // Chosen and rejected token windows of one batch, against a frozen
+        // reference model.
+        {gui::NodeType::PreferencePairLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the chosen and rejected token windows"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,

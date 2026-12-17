@@ -35,6 +35,12 @@ measure a model: point the graph's Data Input at the full dataset for that.
 - `patients_missing.csv` (`make_patients_missing.py`): 300 made-up rows with
   empty cells, NaN and rows without a label, for the missing-values example
   (`cyxgraph/missing_values_fix.cyxgraph`).
+- `spoken_digits/utterances.csv`: the 400 spoken-digit clips as a labels CSV
+  (`file`, `label`, `text`: the digit as a word, `speaker`), from the clips'
+  file names; the same Free Spoken Digit Dataset recordings and licence
+  (CC BY-SA 4.0). Load it as **Flat folder + labels CSV** with **Group
+  column** `speaker` to keep each speaker in one part of the split (the user
+  guide's *Train on audio*, "Keep each speaker in one part").
 
 ## Downloaded, not shipped
 

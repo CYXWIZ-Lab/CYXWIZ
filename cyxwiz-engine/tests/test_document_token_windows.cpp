@@ -9,6 +9,7 @@ static void Require(bool value,const char* expression) { ++checks; if(!value) th
 #include "core/node_executors/text_tokenizer_operator.h"
 #include "core/gcc_diagnostics.h"
 #include "core/sequence_arrow_batcher.h"
+#include "core/sequence_token_window_input.h"
 #include "core/arrow_dataset.h"
 #include "core/split_partitioning.h"
 #include <arrow/api.h>
@@ -131,7 +132,9 @@ void CheckReloadAndTargets() {
     auto legacy_batch=legacy.batcher->GetNextBatch(); REQUIRE(legacy_batch.size==2);
     const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.labels).Data<int64_t>();
     REQUIRE(legacy_targets[0]==std::distance(legacy.id_to_label.begin(),beta));
-    REQUIRE(legacy_targets[3]==std::distance(legacy.id_to_label.begin(),gamma));
+    // The second row's first target, one batch length on (its longest row's)
+    const size_t legacy_steps=legacy_batch.labels.Shape().at(1);
+    REQUIRE(legacy_targets[legacy_steps]==std::distance(legacy.id_to_label.begin(),gamma));
     std::filesystem::remove(path);
 }
 
@@ -315,10 +318,12 @@ static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher) {
         auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
         REQUIRE(batch.last == batcher.IsEpochComplete());  // only the pass's final batch (TOFIX242 2.1c)
+        // Each row's real tokens: a batch is as long as its own longest row
         const auto* ids = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const auto* lengths = static_cast<const Tensor&>(batch.lengths).Data<int32_t>();
         const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size; ++r)
-            rows.emplace_back(ids + r * length, ids + (r + 1) * length);
+            rows.emplace_back(ids + r * length, ids + r * length + lengths[r]);
     }
     return rows;
 }
@@ -348,6 +353,15 @@ static void CheckRowsNamed(IBatcher& batcher, const std::shared_ptr<arrow::Table
 }
 
 void CheckWindowsOnDisk() {
+    // A failed first Parquet row-group read returns a null table during batcher setup.
+    std::vector<SequenceSample> samples;
+    Vocabulary vocabulary;
+    int context=0;
+    std::string read_error;
+    REQUIRE_FALSE(ReadTokenWindowSamples(nullptr,0,0,samples,vocabulary,context,read_error));
+    REQUIRE(read_error.find("could not read")!=std::string::npos);
+    REQUIRE(samples.empty());
+
     auto all = Windows();
     auto path = std::filesystem::temp_directory_path() / "cyxwiz_windows_on_disk.parquet";
     {
@@ -452,13 +466,14 @@ void CheckSupervisedWindows() {
     auto built=BuildSequenceBatcherFromArrowDataset(loaded,cfg,2);
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
-    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,8});
+    // Padded to the longer window (5 ids), not the context
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
     const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,103,104,3,-100,-100,-100,-100, 3,-100,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,103,104,3,-100, 3,-100,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* word=static_cast<const Tensor&>(batch.data).Data<int64_t>();
-    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[8]==124);
-    REQUIRE(word[5]==built.word_pad_id);
+    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[5]==124);
+    REQUIRE(word[7]==built.word_pad_id);
 
     // Reader: column without metadata, metadata without column, and a wrong count all fail.
     auto no_key=table->schema()->metadata()->Copy(); REQUIRE(no_key->Delete("cyxwiz.token_windows.supervision").ok());
@@ -519,6 +534,22 @@ void CheckPreferenceWindows() {
     REQUIRE(table->num_rows()==2);
     REQUIRE(table->GetColumnByName("rejected")==nullptr);
     REQUIRE(*table->schema()->metadata()->Get("cyxwiz.token_windows.supervision")=="preference_pairs");
+    // At context 256 this budget covers two single responses but not two pairs.
+    {
+        auto limited=p;
+        limited["max_length"]="256";
+        PipelineOperatorExecutionContext context;
+        context.memory.policy.hard_limit_bytes=20000;
+        TextTokenizerOperator pair_op;
+        REQUIRE(pair_op.Configure(limited,error));
+        pair_op.SetExecutionContext(context);
+        REQUIRE(pair_op.Apply(input).status().IsCapacityError());
+        limited.erase("rejected_text_col");
+        TextTokenizerOperator single_op;
+        REQUIRE(single_op.Configure(limited,error));
+        single_op.SetExecutionContext(context);
+        REQUIRE(single_op.Apply(input->RemoveColumn(4).ValueOrDie()).ok());
+    }
     auto chosen=std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("token_ids")->chunk(0));
     REQUIRE(chosen->value_length(0)==5); REQUIRE(chosen->value_length(1)==2);
     auto rejected=std::static_pointer_cast<arrow::ListArray>(table->GetColumnByName("rejected_token_ids")->chunk(0));
@@ -544,23 +575,45 @@ void CheckPreferenceWindows() {
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
     REQUIRE(batch.HasPair());
-    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,8});
-    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,8});
+    // Both halves padded to the pair batch's longest window (5 ids)
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,5});
     const auto* word=static_cast<const Tensor&>(batch.paired_data).Data<int64_t>();
     REQUIRE(word[0]==101); REQUIRE(word[2]==124); REQUIRE(word[3]==3); REQUIRE(word[4]==built.word_pad_id);
-    REQUIRE(word[8]==103); REQUIRE(word[10]==3);
+    REQUIRE(word[5]==103); REQUIRE(word[7]==3);
     const auto* target=static_cast<const Tensor&>(batch.paired_labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,124,3,-100,-100,-100,-100,-100, 104,3,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,124,3,-100,-100, 104,3,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* lengths=static_cast<const Tensor&>(batch.paired_lengths).Data<int32_t>();
     REQUIRE(lengths[0]==4); REQUIRE(lengths[1]==3);
     // The chosen half is unchanged.
     const auto* chosen_target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[8]==3);
+    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[5]==3);
 
     // Reader: the rejected columns and the metadata must agree.
     auto no_rejected=table->RemoveColumn(table->schema()->GetFieldIndex("rejected_token_ids")).ValueOrDie();
     REQUIRE_FALSE(BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(no_rejected,"no_rejected"),cfg,2).success());
+    // A projection can leave only part of the rejected half under response-only metadata.
+    auto response_metadata=table->schema()->metadata()->Copy();
+    REQUIRE(response_metadata->Set("cyxwiz.token_windows.supervision","response_only").ok());
+    auto response_only=table->ReplaceSchemaMetadata(response_metadata);
+    const char* rejected_fields[]={"rejected_token_ids","__rejected_target_mask","__rejected_valid_targets"};
+    for(const auto* field:rejected_fields)
+        response_only=response_only->RemoveColumn(response_only->schema()->GetFieldIndex(field)).ValueOrDie();
+    auto ordinary=BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(response_only,"ordinary"),cfg,2);
+    REQUIRE(ordinary.success());
+    REQUIRE_FALSE(ordinary.batcher->GetNextBatch().HasPair());
+    for(const auto* field:rejected_fields) {
+        auto partial=response_only;
+        for(int copies=1;copies<=2;++copies) {
+            partial=partial->AddColumn(partial->num_columns(),table->schema()->GetFieldByName(field),
+                                       table->GetColumnByName(field)).ValueOrDie();
+            auto invalid=BuildSequenceBatcherFromArrowDataset(std::make_shared<ArrowDataset>(partial,"partial"),cfg,2);
+            REQUIRE_FALSE(invalid.success());
+            REQUIRE(invalid.error_message.find(field)!=std::string::npos);
+        }
+    }
     // Misuse: rejected without a response column, the same column twice, an empty rejected answer.
     auto bad=p; bad.erase("target_text_col"); TextTokenizerOperator alone; REQUIRE_FALSE(alone.Configure(bad,error));
     bad=p; bad["rejected_text_col"]="chosen"; TextTokenizerOperator same; REQUIRE_FALSE(same.Configure(bad,error));

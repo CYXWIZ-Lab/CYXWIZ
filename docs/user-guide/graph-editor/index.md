@@ -56,6 +56,8 @@ flowchart LR
   dialogs, defaults and presets.
 - [Compile and run a graph](compile-and-run.md): the compile report, run
   modes, and what Train does first.
+- [The canvas while a graph trains](canvas-while-training.md): the lights,
+  tags and readout during a run.
 - [Fix missing values before training](fix-missing-values.md)
 - [Fit on the training rows, apply to the test rows](fit-on-training-apply-to-test.md):
   a scaler's State link to its copy on the test rows.

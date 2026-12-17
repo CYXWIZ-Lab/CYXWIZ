@@ -1,5 +1,6 @@
 #include "properties_presentation.h"
 
+#include "graph_node_factory.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
 #include "fitted_state_link.h"
@@ -361,6 +362,16 @@ View Build(const Inputs& in) {
         v.settings_note = v.loose_truths.empty() && !v.data
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
+    }
+    // A Data Loader that gives a paired speech set's parts, with that set
+    // upstream: the batch leaves by its pins (TOFIX251 251.13, 251.13b);
+    // pins that do not fit the source: Compile's words for it.
+    if (node.type == gui::NodeType::DataLoader && in.nodes && in.links) {
+        if (std::string mismatch = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !mismatch.empty()) {
+            v.settings_note = std::move(mismatch);
+            v.settings_note_warns = true;
+        } else if (gui::IsPairedSpeechDataLoader(node) && gui::PairedSpeechSourceOf(node, *in.nodes, *in.links))
+            v.settings_note = kPairedSpeechLoaderNote;
     }
 
     // Cards

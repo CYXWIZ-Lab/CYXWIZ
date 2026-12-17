@@ -66,6 +66,7 @@ class PlotWindow;
 
 namespace gui {
 class Properties;
+class TrainingFlowCanvas;
 
 // Icon pack selection for node icons
 enum class IconPack {
@@ -313,6 +314,16 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
+    // Pins that follow parameters (a SQL step's table inputs, a Data Loader's
+    // paired speech parts) brought in line, every frame and when a dialog
+    // applies; a link on a removed pin is removed, and each one is named in
+    // the log and returned ("Removed the link ..."). `category_changed`: the
+    // Data Input whose category the Data Input dialog just changed; the Data
+    // Loaders it reaches take their parts even when wired.
+    std::vector<std::string> SyncParameterDrivenPins(int category_changed = -1);
+    // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
+    // the graph as it is, with that node's parameters as they were before.
+    void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);
     // Data Studio's image recipe edits a step's settings with Properties' editor.
     Properties* GetPropertiesPanel() const { return properties_panel_; }
     // The background compile of this graph (TOFIX123): link tooltips show
@@ -1227,10 +1238,6 @@ private:
     bool IsSubgraphNode(int node_id) const;
     SubgraphData* GetSubgraphData(int node_id);
     bool IsPreparationRecipeNode(int node_id) const;
-    // SQL step input pins follow its alias list (one named pin per input).
-    // Returns the ids of removed pins so their links can be dropped.
-    std::vector<int> SyncSqlStepInputPins(MLNode& node);
-    void SyncParameterDrivenPins();
     // Marks a subgraph as a Preparation Recipe after validating the recipe
     // contract, or turns it back into a visual group. Returns false and shows
     // the reason when the subgraph does not qualify.
@@ -1418,12 +1425,15 @@ private:
     };
     DeferredFocus deferred_focus_;
 
-    // Training animation state
+    // A training run: the canvas shows it (training_flow_canvas)
     std::atomic<bool> is_training_{false};
     std::function<bool()> graph_preparation_busy_callback_;
     std::function<bool()> training_data_loading_callback_;
 
-    float training_animation_time_ = 0.0f;
+    std::unique_ptr<TrainingFlowCanvas> training_flow_;
+    // The run and the graph onto the canvas, once a frame before it draws
+    // (defined in training_flow_canvas.cpp)
+    void UpdateTrainingFlow();
 
     // Zoom state
     float zoom_ = 1.0f;

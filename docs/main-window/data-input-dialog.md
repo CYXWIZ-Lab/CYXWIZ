@@ -19,8 +19,8 @@ redirect_from: []
 **Data Input** is the one way data enters a graph. It reads a file or a
 folder: a table (CSV, TSV, JSON Lines, Parquet, Feather, Arrow / IPC, a ZIP
 of text documents, a dataset in an HDF5 file), text, one long text file cut
-into documents, a token-tagging table, a time series, a folder of images or
-a folder of audio. Databases come in
+into documents, a token-tagging table, a time series, recordings with their
+text (paired speech), a folder of images or a folder of audio. Databases come in
 through Data Studio's [SQL Workbench](../user-guide/data-studio/sql-workbench.md),
 not through Data Input. Open the dialog by double-clicking the node; the
 buttons every dialog shares are in [Node dialogs](node-dialogs.md).
@@ -83,6 +83,7 @@ and **Browse folder...**. Under it, **Detected** says what it is:
 | **Text** | A table file or a folder of text files | A text column and a label column |
 | **Token tagging** | A table file | Token, tag, POS and sentence columns |
 | **Time series** | A table file | A label column and a **Time column** |
+| **Paired speech** | A table file of recordings and their text | Audio, text, speaker, group and durations columns |
 | Images | A folder of images | **Labels from**: class folders, or a flat folder and a labels CSV |
 | Audio | A folder of audio | Labels, sample rate, length |
 
@@ -123,6 +124,30 @@ When the file has columns with the usual names (`tokens`, `pos_tags`,
 in the file is marked in red. The vocabularies for words, POS and tags are
 built from the data when training reads it.
 
+### Paired speech
+
+With **Paired speech**, each row of the table file is a recording and the
+text spoken in it. The Source tab shows, in order: **Reading the file**
+(**Delimiter**: **From the file**, **Comma**, **Tab**, **Semicolon**,
+**Pipe**; **First row is the header**; quotes), **Columns** (**Audio**,
+**Text**, **Speaker**, **Group**, each a picker of the file's own
+columns), **Durations** (**Align in the Engine** or **From a column**),
+**Text into tokens** (**Characters**, **Lower case**, **Vocabulary**),
+**Mel targets** with **Sample rate**, and after Apply **Checked**,
+**Speakers**, **Output pins** and, with a Data Split after the input,
+**Parts**. **First rows** ends it. **Output pins** lists the four pins the
+set gives on the Data Loader after the input, with their types: *text · Int64
+[batch, tokens] + lengths*, *speaker · Int64 [batch]*, *audio · Float32
+[batch, frames, bins] + lengths, from the Mel node after it*, *durations · Int32 [batch, tokens]*
+from the aligner while training (greyed: this build has no aligner) or
+from the column; before Apply it follows **Mel targets**. Its last line names
+that Data Loader, or says that none is linked yet. A file shaped as
+LJSpeech's `metadata.csv` gets a line naming it and **Use these
+settings**. While Apply reads the rows, **Stop** ends it. Every field's
+hover gives its meaning. A graph on the node's pins compiles, trains and
+runs Run Test. See [Load recordings with their
+text](../user-guide/training/speech-data.md).
+
 ### Class names of an image folder
 
 Once an image folder is loaded, its Source tab has **Class names**: a row
@@ -155,6 +180,13 @@ every tab:
 When an Apply fails while an earlier load stays, the strip keeps the
 earlier load and says the last Apply failed.
 
+**Apply** and **OK** reuse the loaded data when neither a setting nor the
+source changed. They read the source again when the file was written since
+it was loaded, or a file was added to, removed from or renamed in the
+folder or one of its class folders. For recordings, a file written again in
+place counts too. For images and text folders it does not: change a setting,
+or use **Unload from memory** first.
+
 ## Rows and columns
 
 - **Include all columns**, or pick the columns to load.
@@ -168,10 +200,10 @@ or with a [Row Filter](row-filter-dialog.md) or SQL Query node.
 ## Memory and Audit
 
 - **Memory** shows **Current Status:** (*In Memory*, *On disk (Parquet)*,
-  *Lazy-loaded*, *On Disk (streaming)* or *Not Loaded*), the rows and
-  columns, and **Unload from memory**. Under **Advanced**, **Force
-  disk-backed cache** keeps even a small table on disk instead of in
-  memory. See [Loaded data](../concepts/loaded-data.md) and
+  *Lazy-loaded*, *On Disk (streaming)* or *Not Loaded*), the rows, a
+  table's columns, and **Unload from memory**. For a table, **Force
+  disk-backed cache** under **Advanced** keeps even a small one on disk
+  instead of in memory. See [Loaded data](../concepts/loaded-data.md) and
   [Data bigger than memory](../concepts/data-bigger-than-memory.md).
 - **Audit** (**Dataset audit**) checks the loaded dataset: *Failed*,
   *Warnings* or *Passed*, with the dataset name, rows, columns, what read

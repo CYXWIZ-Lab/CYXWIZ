@@ -10,6 +10,7 @@
 
 #include "icons.h"
 #include "separate_windows.h"
+#include "training_flow_canvas.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
@@ -419,6 +420,7 @@ void NodeEditor::ShowToolbar() {
 
     // The run group at its widest, so the bar does not refold as a run's line grows.
     const auto metrics = training_active ? training_mgr.GetLiveMetrics() : cyxwiz::TrainingRunLive{};
+    training_flow_->TakeModelRun(training_active, training_paused, metrics);  // the canvas reads the same copy
     const bool waiting_gpu = training_active && !metrics.waiting_for_gpu.empty();
     const char* pause_label = ICON_FA_PAUSE " Pause##run_pause";
     const char* resume_label = ICON_FA_PLAY " Resume##run_resume";

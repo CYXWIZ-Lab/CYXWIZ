@@ -2,7 +2,10 @@
 
 #include "graph_model.h"
 
+#include <cyxwiz/tensor.h>
+
 #include <map>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -24,6 +27,10 @@ struct CompiledGraphNode {
     std::map<std::string, std::string> parameters{};
     std::vector<int> input_pin_ids{};
     std::vector<int> output_pin_ids{};
+    // The input pins the node's metadata marks not required (TOFIX251
+    // 251.16: a Length Regulator's Predicted durations): a layer with several
+    // inputs runs with an empty tensor there when nothing is wired.
+    std::vector<int> optional_input_pin_ids{};
 };
 
 struct CompiledGraphEdge {
@@ -33,20 +40,86 @@ struct CompiledGraphEdge {
     int to_pin_id = -1;
 };
 
+// What Compile bound a named part of the batch to (TOFIX251 251.13): a
+// paired speech Data Input gives each part on its own pin (text, speaker,
+// audio, durations; gui::kPairedSpeechFieldPins), and each pin feeds the
+// model (Input), the loss's targets through data steps only (Target), or
+// nothing that trains (Unwired).
+enum class FieldRole { Unwired, Input, Target };
+
+struct CompiledFieldPin {
+    std::string name;  // the part's name, as Batch::fields names it
+    int pin_id = -1;   // the field node's output pin; -1: the node has no such pin
+    FieldRole role = FieldRole::Unwired;
+    bool lengths_padded = false;  // rows padded at the end; the part carries each row's length
+    DataType dtype = DataType::Float32;
+
+    bool operator==(const CompiledFieldPin&) const = default;
+};
+
+// One loss node of the plan and its pins (TOFIX251 251.15): the model gives
+// a prediction on each head's Predictions pin, and its backward is seeded on
+// every head at once.
+struct CompiledLossHead {
+    int loss_node_id = -1;
+    int prediction_pin_id = -1;
+    int label_target_pin_id = -1;
+    int loss_output_pin_id = -1;
+
+    bool operator==(const CompiledLossHead&) const = default;
+};
+
 struct CompiledGraphPlan {
     bool available = false;
     std::vector<CompiledGraphNode> nodes;
     std::vector<CompiledGraphEdge> edges;
 
+    // A source with named parts: each part's pin and role, in pin order
+    // (TrainingConfiguration::fields). Empty: the batch is one input.
+    std::vector<CompiledFieldPin> field_pins;
+    // The node whose output pins carry those parts (TrainingConfiguration::
+    // field_node_id); -1 without parts. A named forward gives each part on
+    // its pin there, and nothing runs at, or flows back through, that node.
+    int field_node_id = -1;
+
     int data_node_id = -1;
+    // -1 for a dataset.v2 Data Input (its one output is Dataset; a paired
+    // speech set's parts leave by its Data Loader, field_pins).
     int data_pin_id = -1;
     int label_pin_id = -1;
-    int prediction_pin_id = -1;
-    int label_target_pin_id = -1;
-    int loss_node_id = -1;
-    int loss_output_pin_id = -1;
+    // Every loss node, in the losses' order (TrainingConfiguration::losses):
+    // one for a one-loss graph. The first is the one a single-head reader
+    // (the code export, the prediction form check) takes.
+    std::vector<CompiledLossHead> heads;
     int optimizer_node_id = -1;
+
+    bool IsLossNode(int node_id) const {
+        for (const auto& head : heads)
+            if (head.loss_node_id == node_id) return true;
+        return false;
+    }
 };
+
+// Add, Multiply and Average broadcast as PyTorch does, on inputs of one rank:
+// where two shapes differ, one of them is 1 there (a speaker's [1, D] added to
+// every token of a [T, D] text). Any other pair is refused, naming both shapes.
+inline bool IsBroadcastingMerge(gui::NodeType type) {
+    return type == gui::NodeType::Add || type == gui::NodeType::Multiply || type == gui::NodeType::Average;
+}
+
+// The shape two merged inputs give: equal shapes give themselves; empty when
+// they do not meet (another rank, or two sizes other than 1 on an axis).
+inline std::optional<std::vector<size_t>> MergeBroadcastShape(const std::vector<size_t>& a,
+                                                              const std::vector<size_t>& b) {
+    if (a.size() != b.size()) return std::nullopt;
+    std::vector<size_t> merged = a;
+    for (size_t axis = 0; axis < a.size(); ++axis) {
+        if (a[axis] == b[axis]) continue;
+        if (a[axis] != 1 && b[axis] != 1) return std::nullopt;
+        merged[axis] = a[axis] == 1 ? b[axis] : a[axis];
+    }
+    return merged;
+}
 
 CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<gui::MLNode>& nodes,
@@ -54,7 +127,7 @@ CompiledGraphPlan BuildCompiledGraphPlan(
     const std::vector<int>& sorted_node_ids,
     const std::unordered_set<int>& training_path_ids,
     int data_node_id,
-    int loss_node_id,
+    const std::vector<int>& loss_node_ids,
     int optimizer_node_id);
 
 } // namespace cyxwiz

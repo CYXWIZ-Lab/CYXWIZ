@@ -83,6 +83,12 @@ for.
 The canvas does not check for loops when you link. **Compile** reports
 them.
 
+The canvas lets you link **Labels** into a Tensor input, but **Compile**
+accepts Labels only on their way to a loss's targets or a metric, through
+data and preprocessing steps such as One Hot Encode. Labels wired into a
+layer, an activation or a merge of the model are refused, naming that node:
+a model that reads its labels learns to copy them.
+
 ### Pin colours
 
 On the canvas a pin's colour shows the node's state, not its type:

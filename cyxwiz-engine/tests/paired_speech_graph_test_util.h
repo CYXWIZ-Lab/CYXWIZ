@@ -1,0 +1,199 @@
+#pragma once
+
+// Graphs on a paired speech set's named pins (TOFIX251 251.13; on its Data
+// Loader since 251.13b), for the tests that compile, train and resume them:
+// the paired Data Input, its Data Split and Data Loader, and the acceptance
+// graph (the design's Q4 (b)): text
+// -> Embedding -> Global Avg Pool, audio -> Mel Spectrogram -> Global Avg
+// Pool, Concatenate -> Dense -> Cross Entropy on the speaker pin; and a
+// durations model (TOFIX251 251.14). Training core only: a test that links
+// nothing else can use it.
+
+#include "../src/core/graph_compiler.h"
+#include "../src/core/graph_node_factory.h"
+
+#include <algorithm>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace cyxwiz::test::paired_graph {
+
+using T = ::gui::NodeType;
+using Params = std::map<std::string, std::string>;
+
+struct Graph {
+    std::vector<::gui::MLNode> nodes;
+    std::vector<::gui::NodeLink> links;
+    int next_node = 1, next_pin = 1, next_link = 1;
+    int speech = -1, split = -1, loader = -1, loss = -1;
+
+    int Add(T type, const std::string& name, const Params& params = {}) {
+        ::gui::MLNode node = ::gui::CreateGraphNode(type, name, next_node, next_pin);
+        for (const auto& [key, value] : params) node.parameters[key] = value;
+        // A Data Loader's outputs follow its batch_parts, as a load builds them.
+        if (type == T::DataLoader) ::gui::BuildDataLoaderOutputs(node, next_pin);
+        nodes.push_back(std::move(node));
+        return nodes.back().id;
+    }
+    ::gui::MLNode& Node(int id) {
+        return *std::find_if(nodes.begin(), nodes.end(), [id](const ::gui::MLNode& n) { return n.id == id; });
+    }
+    int PinId(int node, const std::string& name, bool input) const {
+        for (const auto& n : nodes) {
+            if (n.id != node) continue;
+            for (const auto& pin : input ? n.inputs : n.outputs)
+                if (pin.name == name) return pin.id;
+        }
+        return -1;
+    }
+    void Link(int from, int to, size_t from_pin = 0, size_t to_pin = 0) {
+        LinkPins(from, Node(from).outputs.at(from_pin).id, to, Node(to).inputs.at(to_pin).id);
+    }
+    void LinkPins(int from, int from_pin, int to, int to_pin) { links.push_back({next_link++, from, from_pin, to, to_pin}); }
+    // A part of the paired set (a pin of its Data Loader) to an input of `to`.
+    void Field(const std::string& part, int to, size_t to_pin = 0) {
+        LinkPins(loader, PinId(loader, part, false), to, Node(to).inputs.at(to_pin).id);
+    }
+};
+
+// The paired Data Input of `dataset` -> Data Split (50 / 25 / 25, file
+// order) -> Data Loader (batches of 4, 2 epochs) that gives the set's parts
+// (text, speaker, audio, durations); a loss named "Loss" (Cross Entropy
+// unless `loss_type` says) and Adam. `speech_params` and `split_params` add to or replace the nodes'
+// parameters.
+inline Graph PairedBase(const Params& speech_params = {}, const std::string& dataset = "speech",
+                        const Params& split_params = {}, const Params& loader_params = {},
+                        T loss_type = T::CrossEntropyLoss) {
+    Graph g;
+    Params params = {{"file_category", "paired_speech"}, {"dataset_name", dataset},
+                     {"data_loaded", "true"},            {"configured", "true"}};
+    for (const auto& [key, value] : speech_params) params[key] = value;
+    Params split = {{"train_ratio", "0.5"}, {"val_ratio", "0.25"}, {"test_ratio", "0.25"},
+                    {"shuffle", "false"},   {"stratified", "false"}};
+    for (const auto& [key, value] : split_params) split[key] = value;
+    Params loader = {{"batch_size", "4"}, {"epochs", "2"}, {::gui::kBatchPartsParameter, ::gui::kPairedSpeechBatchParts}};
+    for (const auto& [key, value] : loader_params) loader[key] = value;
+    g.speech = g.Add(T::DataInput, "Speech", params);
+    g.split = g.Add(T::DataSplit, "Split", split);
+    g.loader = g.Add(T::DataLoader, "Loader", loader);
+    g.Link(g.speech, g.split);
+    g.Link(g.split, g.loader);
+    g.loss = g.Add(loss_type, "Loss");
+    const int adam = g.Add(T::Adam, "Adam");
+    g.Link(g.loss, adam);
+    return g;
+}
+
+struct Acceptance {
+    Graph g;
+    int text_embedding = -1, concat = -1, scores = -1, adam = -1;
+};
+
+// The acceptance graph: text -> Embedding -> pool, audio -> Mel -> pool,
+// Concatenate -> Dense (3 speakers) -> Cross Entropy; `target` (a part's
+// name, or empty) to the loss's Targets.
+inline Acceptance AcceptanceGraph(const std::string& target = "speaker", const Params& speech_params = {},
+                                  const std::string& text_rows = "64", Graph base = PairedBase()) {
+    Acceptance a{std::move(base)};
+    Graph& g = a.g;
+    for (const auto& [key, value] : speech_params) g.Node(g.speech).parameters[key] = value;
+    a.text_embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", text_rows}, {"embedding_dim", "8"}});
+    const int text_pool = g.Add(T::GlobalAvgPool, "Text pool");
+    const int mel = g.Add(T::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}});
+    const int audio_pool = g.Add(T::GlobalAvgPool, "Audio pool");
+    a.concat = g.Add(T::Concatenate, "Join", {{"dim", "1"}});
+    a.scores = g.Add(T::Dense, "Scores", {{"units", "3"}});
+    g.Field("text", a.text_embedding);
+    g.Link(a.text_embedding, text_pool);
+    g.Field("audio", mel);
+    g.Link(mel, audio_pool);
+    g.Link(text_pool, a.concat, 0, 0);
+    g.Link(audio_pool, a.concat, 0, 1);
+    g.Link(a.concat, a.scores);
+    g.Link(a.scores, g.loss, 0, 0);
+    if (!target.empty()) g.Field(target, g.loss, 1);
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) a.adam = node.id;
+    return a;
+}
+
+// A durations model (TOFIX251 251.14): text -> Embedding (64 rows of 8) ->
+// TimeDistributed 1 ('Head') -> the loss of `base` (MSE Loss by default),
+// the durations from a column on its Targets. The audio pin is linked to each
+// of `features` (a type and a name; n_fft 256, hop 128, a Mel's 12 bands),
+// whose output stays unlinked: the model does not read them, and one gives
+// the frames the durations are counted in.
+inline Graph DurationsGraph(const std::vector<std::pair<T, std::string>>& features,
+                            Graph g = PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::MSELoss)) {
+    const int embedding = g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", "8"}});
+    const int head = g.Add(T::TimeDistributed, "Head", {{"units", "1"}});
+    g.Field("text", embedding);
+    g.Link(embedding, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    for (const auto& [type, name] : features) {
+        Params params = {{"n_fft", "256"}, {"hop_length", "128"}};
+        if (type == T::MelSpectrogram) params["n_mels"] = "12";
+        g.Field("audio", g.Add(type, name, params));
+    }
+    return g;
+}
+
+// A Length Regulator graph (TOFIX251 251.16), the durations From a column:
+// text -> Embedding (64 rows of `width`, 'Text embedding') -> Length
+// Regulator ('Regulator', Durations from the durations pin) -> Time
+// Distributed `bins` ('Frames head') -> the base's loss ('Loss', L1 Loss) on
+// the audio through a Mel Spectrogram ('Mel', `bins` bands; n_fft 256, hop
+// 128); with `duration_head`, Embedding -> Time Distributed 1 ('Duration
+// head') -> Predicted durations, and into an MSE Loss ('Duration loss',
+// targets log1p) on the durations. Both losses step Adam.
+struct SpeechFrames {
+    Graph g;
+    int embedding = -1, regulator = -1, frames_head = -1, mel = -1, duration_head = -1, duration_loss = -1;
+    int adam = -1;
+};
+
+inline SpeechFrames SpeechFramesGraph(size_t width = 8, size_t bins = 12, bool duration_head = true) {
+    SpeechFrames s{PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, T::L1Loss)};
+    Graph& g = s.g;
+    for (const auto& node : g.nodes)
+        if (node.type == T::Adam) s.adam = node.id;
+    s.embedding =
+        g.Add(T::Embedding, "Text embedding", {{"num_embeddings", "64"}, {"embedding_dim", std::to_string(width)}});
+    s.mel = g.Add(T::MelSpectrogram, "Mel",
+                  {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", std::to_string(bins)}});
+    s.regulator = g.Add(T::LengthRegulator, "Regulator");
+    s.frames_head = g.Add(T::TimeDistributed, "Frames head", {{"units", std::to_string(bins)}});
+    g.Field("text", s.embedding);
+    g.Field("audio", s.mel);
+    g.Link(s.embedding, s.regulator, 0, 0);
+    g.Field("durations", s.regulator, 1);
+    g.Link(s.regulator, s.frames_head);
+    g.Link(s.frames_head, g.loss, 0, 0);
+    g.Link(s.mel, g.loss, 0, 1);
+    if (duration_head) {
+        s.duration_head = g.Add(T::TimeDistributed, "Duration head", {{"units", "1"}});
+        s.duration_loss = g.Add(T::MSELoss, "Duration loss", {{"targets", "log1p"}});
+        g.Link(s.embedding, s.duration_head);
+        g.Link(s.duration_head, s.regulator, 0, 2);
+        g.Link(s.duration_head, s.duration_loss, 0, 0);
+        g.Field("durations", s.duration_loss, 1);
+        g.Link(s.duration_loss, s.adam);
+    }
+    return s;
+}
+
+inline cyxwiz::TrainingConfiguration Compile(const Graph& g) {
+    return cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, false);
+}
+
+inline std::string ErrorsOf(const cyxwiz::TrainingConfiguration& config) {
+    std::string text;
+    for (const auto& issue : config.issues)
+        if (issue.level == cyxwiz::IssueLevel::Error) text += "[" + issue.node_name + "] " + issue.message + "; ";
+    return text;
+}
+
+}  // namespace cyxwiz::test::paired_graph

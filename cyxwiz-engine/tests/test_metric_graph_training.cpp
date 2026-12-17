@@ -669,6 +669,23 @@ int RunChecks(char** argv) {
                   close(result.pair_metrics->negative_distance_mean, "negative_distance_mean"),
               "Test-step pair metrics match torch");
         Check(close(result.test_loss, "loss"), "Test-step loss matches torch, got " + std::to_string(result.test_loss));
+
+        // The loss node at Weight 0.5: the Test step's loss is the run's,
+        // 0.5 x the loss, as training reports it.
+        Graph weighted = BuildGraph(gui::NodeType::TripletDatasetBuilder, gui::NodeType::TripletLoss, "1.0",
+                                    learning_rate, "random", true);
+        for (auto& node : weighted.nodes)
+            if (node.type == gui::NodeType::TripletLoss) node.parameters[cyxwiz::kLossWeightParameter] = "0.5";
+        const auto weighted_config = CompileValid(weighted, fixture, "the weighted Test-step graph");
+        cyxwiz::SeedCurrentArrayFireRandomEngine(static_cast<uint64_t>(kModelSeed));
+        cyxwiz::TestExecutor weighted_tester(weighted_config, dataset, "label",
+                                             cyxwiz::TestDatasetScope::EntireProvidedDataset);
+        cyxwiz::TestingMetrics weighted_result;
+        weighted_tester.Test(weighted_config.batch_size, nullptr,
+                             [&](const cyxwiz::TestingMetrics& m) { weighted_result = m; });
+        Check(weighted_result.is_complete &&
+                  std::abs(weighted_result.test_loss - 0.5 * expected.at("loss").get<double>()) <= tolerance,
+              "Test-step loss at Weight 0.5 is half the loss, got " + std::to_string(weighted_result.test_loss));
     }
 
     // Validation: with a validation split, every validated epoch carries the

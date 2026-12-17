@@ -70,6 +70,17 @@ struct TrainingRunPlan {
     std::map<std::string, double> optimizer_hyperparameters;  // its exported settings (betas, momentum ...)
     std::string loss;                                    // the loss's name
     std::map<std::string, std::string> loss_parameters;  // its settings (class_weight, label_smoothing ...)
+    // A graph with several losses (TOFIX251 251.15): every loss, by its node;
+    // `loss` and `loss_parameters` are the first's. Empty with one loss, so a
+    // one-loss runtime.json is as before.
+    struct Loss {
+        int node_id = -1;
+        std::string label;                              // as Compile names it ("MSE Loss · durations")
+        std::string name;                               // the loss's own name (MSE, L1 ...)
+        std::map<std::string, std::string> parameters;  // its node's settings, the weight's too
+        double weight = 1.0;
+    };
+    std::vector<Loss> losses;
     // A learning rate schedule laid over the run's epochs (the optimizer
     // node's one_cycle, warmup_cosine ...): its length is the epochs times the
     // steps an epoch. Empty: none (a scheduler node's own length does not
@@ -86,8 +97,13 @@ struct TrainingEpochProgress {
     int epoch = 0;        // the epoch in progress
     int next_batch = 0;   // batches of it already trained
     MetricTotals totals;  // the loss, weights, counts and regression errors so far
+    // A graph with several losses (TOFIX251 251.15): the sums of the losses
+    // after the first, in the losses' order (`totals` is the first's). Empty
+    // with one loss.
+    std::vector<MetricTotals> loss_totals;
     std::uint64_t sample_count = 0;
     SequenceTagMetrics metrics;  // token tagging's counts (made on the host)
+    PreferenceMarginTotals margins;  // a preference (DPO) run's pairs so far
 };
 
 // The run's best checkpoint as a resume checkpoint names it: a resumed run
@@ -101,6 +117,15 @@ struct TrainingBestRecord {
 };
 
 // runtime.json: where the run is and what it has done.
+// One loss of a graph with several (TOFIX251 251.15): its training value per
+// epoch and its validation value per validated epoch, each the loss's own
+// (not times its weight).
+struct LossPartHistory {
+    std::vector<float> train;
+    std::vector<float> val;
+    bool operator==(const LossPartHistory&) const = default;
+};
+
 struct TrainingResumeRuntime {
     TrainingRunPlan plan;
     int completed_epoch = 0;
@@ -122,6 +147,13 @@ struct TrainingResumeRuntime {
     std::vector<float> loss_history, accuracy_history, mae_history, rmse_history;
     std::vector<float> val_loss_history, val_accuracy_history, val_mae_history, val_rmse_history;
     std::vector<double> learning_rate_history;
+    // A graph with several losses: each loss's histories, in the losses'
+    // order (runtime.json histories.losses); empty with one loss.
+    std::vector<LossPartHistory> loss_histories;
+    // Preference Loss (DPO) runs; empty for any other loss (and in a
+    // checkpoint written before these were kept).
+    std::vector<float> margin_history, reward_accuracy_history;
+    std::vector<float> val_margin_history, val_reward_accuracy_history;
     std::optional<TrainingEpochProgress> in_epoch;  // set: taken inside an epoch
     std::optional<TrainingBestRecord> best;         // the run's best so far (resume checkpoints)
 };
@@ -180,6 +212,9 @@ struct CheckpointDataSplit {
     std::vector<std::string> excluded_files;  // images a Quality node left out
     // The Data Split's own Shuffle (on in checkpoints that did not record it).
     bool shuffle{true};
+    // The column whose rows the split kept together (SplitPolicy::group_column);
+    // empty: none, and absent from the file (checkpoints before it read as none).
+    std::string group_column;
 };
 
 // What a checkpoint records about its run, as dialogs and Run Test show it:

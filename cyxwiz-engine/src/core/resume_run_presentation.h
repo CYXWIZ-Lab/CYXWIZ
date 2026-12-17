@@ -10,6 +10,7 @@
 #include "training_checkpoint.h"
 
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -23,6 +24,9 @@ struct ResumeRunRequest {
     int epochs = 0;
     int batch_size = 0;
     int grad_accum_steps = 1;
+    // Every built-in loss's weight by its node (TOFIX251 251.15), so a resume
+    // of a run with several losses names a changed weight.
+    std::map<int, float> loss_weights;
 };
 // From the graph's Data Loader (its defaults when it has none).
 ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
@@ -69,6 +73,14 @@ struct ResumedEpoch {
     double train_loss = -1.0, val_loss = -1.0;
     double train_accuracy = -1.0, val_accuracy = -1.0;  // fractions
     double train_mae = -1.0, train_rmse = -1.0, val_mae = -1.0, val_rmse = -1.0;
+    // A graph with several losses (TOFIX251 251.15): each loss's own, in the
+    // losses' order; val_losses empty when the epoch did not validate. Both
+    // empty with one loss.
+    std::vector<float> train_losses, val_losses;
+    // Preference Loss (DPO): the mean margin and the reward accuracy (a fraction)
+    double train_margin = -1.0, val_margin = -1.0;
+    double train_reward_accuracy = -1.0, val_reward_accuracy = -1.0;
+    bool has_margin = false, has_val_margin = false;  // a margin may be below 0
 };
 // The epochs 1 .. completed_epoch of a resumed run's restored histories
 // (`restored`: the histories, completed_epoch and plan.validation_freq). The

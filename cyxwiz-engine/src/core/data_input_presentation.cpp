@@ -37,8 +37,9 @@ std::string FormatSeconds(double seconds) {
 namespace {
 
 // What one row of each kind of data is called.
-const char* RowWord(Backend backend) {
-    switch (backend) {
+const char* RowWord(const StripInput& in) {
+    if (in.paired_speech) return "recordings with text";
+    switch (in.backend) {
         case Backend::ImageFolder: return "images";
         case Backend::AudioFolder: return "clips";
         case Backend::Text: return "samples";
@@ -46,8 +47,9 @@ const char* RowWord(Backend backend) {
     }
 }
 
-std::string KindWord(Backend backend) {
-    switch (backend) {
+std::string KindWord(const StripInput& in) {
+    if (in.paired_speech) return "paired speech";
+    switch (in.backend) {
         case Backend::ImageFolder: return "images";
         case Backend::AudioFolder: return "audio";
         case Backend::Text: return "text";
@@ -57,6 +59,10 @@ std::string KindWord(Backend backend) {
 
 // How the loaded data is held.
 std::string Holding(const StripInput& in) {
+    // Its features are prepared as an audio set's are; its parts leave by its
+    // Data Loader's pins.
+    if (in.paired_speech)
+        return "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins";
     switch (in.backend) {
         case Backend::ParquetDisk: return "kept on disk (Parquet, " + FormatSize(in.bytes) + "), read a row group at a time";
         case Backend::ImageFolder: return "decoded once at the Resize size into cache/images when training starts";
@@ -72,6 +78,7 @@ std::string Holding(const StripInput& in) {
 
 Strip BuildStrip(const StripInput& in) {
     Strip s;
+    s.removed_links = in.removed_links;
     s.title = in.source.empty() ? "No file or folder chosen"
                                 : std::filesystem::path(in.source).filename().string();
     if (s.title.empty()) s.title = in.source;  // a path ending in a separator
@@ -116,12 +123,12 @@ Strip BuildStrip(const StripInput& in) {
     s.tone = LoadTone::Loaded;
     s.state = in.load_seconds >= 0.0 ? "Loaded in " + FormatSeconds(in.load_seconds) : "Loaded";
     if (!in.dataset_name.empty()) {
-        const std::string kind = in.time_column.empty() ? KindWord(in.backend) : "time series by " + in.time_column;
+        const std::string kind = in.time_column.empty() ? KindWord(in) : "time series by " + in.time_column;
         s.detail = "as " + in.dataset_name + " (" + kind + ")";
     }
-    s.facts.push_back({FormatCount(in.rows), RowWord(in.backend)});
+    s.facts.push_back({FormatCount(in.rows), RowWord(in)});
     if (in.left_out > 0) s.facts.push_back({FormatCount(in.left_out), "left out (see Audit)"});
-    if (in.classes >= 0) s.facts.push_back({FormatCount(in.classes), in.classes == 1 ? "class" : "classes"});
+    if (in.classes >= 0 && !in.paired_speech) s.facts.push_back({FormatCount(in.classes), in.classes == 1 ? "class" : "classes"});
     if (in.cols > 1) s.facts.push_back({FormatCount(in.cols), "columns"});
     if (in.file_size > 0) s.facts.push_back({FormatSize(in.file_size), "on disk"});
     if (in.audit_errors > 0 || in.audit_warnings > 0)
@@ -130,8 +137,17 @@ Strip BuildStrip(const StripInput& in) {
                            "audit errors / warnings"});
     s.note = Holding(in);
     // An Apply that failed while an earlier load stays registered.
-    if (in.failed) s.note = "The last Apply failed: " + in.failure;
+    if (in.failed) {
+        s.note = "The last Apply failed: " + in.failure;
+        s.note_warns = true;
+    }
     return s;
+}
+
+std::string WithKeptSet(std::string failure) {
+    while (!failure.empty() && (failure.back() == ' ' || failure.back() == '\n')) failure.pop_back();
+    if (!failure.empty() && failure.back() != '.' && failure.back() != '!' && failure.back() != '?') failure += '.';
+    return failure + (failure.empty() ? "" : " ") + "The set loaded before stays in use.";
 }
 
 }  // namespace cyxwiz::data_input_view

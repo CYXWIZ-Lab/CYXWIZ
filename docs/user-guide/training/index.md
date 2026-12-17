@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - train-and-watch.md
   - checkpoints-and-early-stopping.md
@@ -89,6 +89,9 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Load recordings with their text](speech-data.md): a table of recordings
+  and the text spoken in each (paired speech), checked row by row, and
+  trained and tested through its Data Loader's named pins.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.

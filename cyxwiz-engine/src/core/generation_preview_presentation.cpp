@@ -78,8 +78,16 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         error = path.filename().string() + " is not valid JSON (" + exception.what() + ")";
         return std::nullopt;
     }
-    if (!document.is_object() || document.value("schema", 0) != kGenerationPreviewReportSchema) {
+    if (!document.is_object() || !document.contains("schema")) {
         error = path.filename().string() + " was written by an older Engine";
+        return std::nullopt;
+    }
+    if (!document.at("schema").is_number_integer() || document.at("schema") != kGenerationPreviewReportSchema) {
+        error = path.filename().string() + " has an unsupported report schema";
+        return std::nullopt;
+    }
+    if (!document.contains("samples") || !document.at("samples").is_array()) {
+        error = path.filename().string() + " has no samples array";
         return std::nullopt;
     }
     try {
@@ -114,7 +122,10 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         report.cancelled = document.value("cancelled", false);
         if (document.contains("validation_loss") && document.at("validation_loss").is_number())
             report.validation_loss = document.at("validation_loss").get<double>();
-        for (const auto& item : document.value("samples", nlohmann::json::array())) {
+        // value() would copy every sample including the two token arrays.
+        const auto& samples = document.at("samples");
+        report.samples.reserve(samples.size());
+        for (const auto& item : samples) {
             GenerationPreviewSample sample;
             sample.prompt_index = item.value("prompt_index", 0);
             sample.sample_index = item.value("sample_index", 0);
@@ -148,7 +159,8 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
     std::error_code ec;
     if (!std::filesystem::is_directory(directory, ec)) return reports;
     for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec) || it->path().extension() != ".json") continue;
+        std::error_code status_error;
+        if (it->path().extension() != ".json" || !it->is_regular_file(status_error)) continue;
         std::string error;
         if (auto report = LoadGenerationPreviewReport(it->path(), error)) {
             reports.push_back(std::move(*report));
@@ -157,8 +169,13 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
         }
     }
     std::sort(reports.begin(), reports.end(), [](const auto& a, const auto& b) {
-        return std::make_tuple(PointOrder(a.point), a.epoch, a.step, a.file.filename().string()) <
-               std::make_tuple(PointOrder(b.point), b.epoch, b.step, b.file.filename().string());
+        // Repeated passes in this directory use the same stem, then _2, _3, ... _10.
+        // Compare length before spelling so the newest retry remains last.
+        const auto key = [](const GenerationPreviewReport& r) {
+            return std::make_tuple(PointOrder(r.point), r.epoch, r.step, r.file.native().size());
+        };
+        const auto left = key(a), right = key(b);
+        return left == right ? a.file.native() < b.file.native() : left < right;
     });
     return reports;
 }
@@ -178,9 +195,12 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
         run.graph = it->path().parent_path().parent_path().filename().string();
         std::error_code inner;
         for (fs::directory_iterator f(it->path(), inner), stop; !inner && f != stop; f.increment(inner)) {
-            if (f->path().extension() != ".json") continue;
+            std::error_code status_error;
+            if (f->path().extension() != ".json" || !f->is_regular_file(status_error)) continue;
+            const auto time = f->last_write_time(status_error);
+            // File times can predate the platform's file clock epoch.
+            if (run.files == 0 || time > run.time) run.time = time;
             ++run.files;
-            run.time = std::max(run.time, f->last_write_time(inner));
         }
         if (run.files > 0) runs.push_back(std::move(run));
     }
@@ -191,18 +211,26 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
 std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    size_t files = 0;
-    fs::file_time_type newest{};
-    uintmax_t bytes = 0;
+    // The total size and newest time can stay unchanged when an older pass
+    // is replaced or renamed. Directory iteration order is unspecified.
+    std::vector<std::string> entries;
     for (fs::directory_iterator f(folder, ec), stop; !ec && f != stop; f.increment(ec)) {
-        if (f->path().extension() != ".json") continue;
         std::error_code inner;
-        ++files;
-        newest = std::max(newest, f->last_write_time(inner));
-        bytes += f->file_size(inner);
+        if (f->path().extension() != ".json" || !f->is_regular_file(inner)) continue;
+        const auto name = f->path().filename().u8string();
+        // libc++'s file clock counts in __int128: as long long for to_string
+        const auto time = static_cast<long long>(f->last_write_time(inner).time_since_epoch().count());
+        const auto bytes = f->file_size(inner);
+        entries.push_back(std::string(name.begin(), name.end()) + ":" +
+                          std::to_string(time) + ":" + std::to_string(bytes));
     }
-    return std::to_string(files) + ":" + std::to_string(bytes) + ":" +
-           std::to_string(static_cast<long long>(newest.time_since_epoch().count()));
+    std::sort(entries.begin(), entries.end());
+    std::string stamp;
+    for (const auto& entry : entries) {
+        stamp += entry;
+        stamp.push_back('\0');
+    }
+    return stamp;
 }
 
 bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& reports,

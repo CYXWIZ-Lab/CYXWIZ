@@ -314,6 +314,8 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.plot_boundary_pca_map = s.value("plot_boundary_pca_map", defaults.plot_boundary_pca_map);
             studio_.plot_boundary_held_row = s.value("plot_boundary_held_row", defaults.plot_boundary_held_row);
             studio_.plot_boundary_only_wrong = s.value("plot_boundary_only_wrong", defaults.plot_boundary_only_wrong);
+            studio_.animate_training = s.value("animate_training", true);
+            studio_.wire_values = s.value("wire_values", true);
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -327,6 +329,7 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             training_dashboard_.smooth = d.value("smooth", false);
             training_dashboard_.smooth_window =
                 std::clamp(d.value("smooth_window", 5), TD::kMinSmoothWindow, TD::kMaxSmoothWindow);
+            training_dashboard_.show_each_loss = d.value("show_each_loss", true);
         }
         training_defaults_ = TrainingDefaultsConfig{};
         if (config.contains("training_defaults") && config["training_defaults"].is_object()) {
@@ -722,13 +725,16 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                             {"plot_boundary_test_rows", studio_.plot_boundary_test_rows},
                             {"plot_boundary_pca_map", studio_.plot_boundary_pca_map},
                             {"plot_boundary_held_row", studio_.plot_boundary_held_row},
-                            {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong}};
+                            {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong},
+                            {"animate_training", studio_.animate_training},
+                            {"wire_values", studio_.wire_values}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},
                                         {"log_loss_axis", training_dashboard_.log_loss_axis},
                                         {"smooth", training_dashboard_.smooth},
-                                        {"smooth_window", training_dashboard_.smooth_window}};
+                                        {"smooth_window", training_dashboard_.smooth_window},
+                                        {"show_each_loss", training_dashboard_.show_each_loss}};
 
         config["studio_debugger"] = {
             {"capture_when", studio_debugger_.capture_when == LayerCaptureWhen::LocalDebug ? "local_debug"

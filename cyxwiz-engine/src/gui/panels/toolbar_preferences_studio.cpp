@@ -36,6 +36,16 @@ void ToolbarPanel::RenderStudioPreferences() {
     ImGui::Spacing();
     ImGui::Checkbox("Show the canvas minimap", &studio.minimap);
     ImGui::TextDisabled("View > Minimaps > Studio Minimap (M) shows or hides it for the session.");
+    ImGui::Checkbox("Animate the canvas while training", &studio.animate_training);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Lights run along the training path: the data forward, the gradients back. Off: the path's "
+                        "links take the running colour and hold still.");
+    ImGui::PopTextWrapPos();
+    ImGui::Checkbox("Show values on the wires", &studio.wire_values);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("While a graph trains: the batch shapes, the loss and the accuracy or mean return on the "
+                        "canvas.");
+    ImGui::PopTextWrapPos();
 
     // A Plot node on images (TOFIX137): what a new Plot window shows; each
     // node's window can change its own.

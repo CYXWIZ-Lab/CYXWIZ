@@ -25,7 +25,8 @@ bool PrefixMatches(const std::vector<size_t>& prediction,
 bool IsClassIndexLoss(gui::NodeType loss_type) {
     return loss_type == gui::NodeType::CrossEntropyLoss ||
            loss_type == gui::NodeType::FocalLoss ||
-           loss_type == gui::NodeType::NLLLoss;
+           loss_type == gui::NodeType::NLLLoss ||
+           loss_type == gui::NodeType::PreferencePairLoss;
 }
 
 } // namespace

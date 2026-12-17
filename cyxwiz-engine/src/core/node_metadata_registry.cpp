@@ -2,6 +2,7 @@
 #include "global_pool_statistics.h"
 #include "user_folders.h"
 #include "frozen_layers.h"
+#include "loss_node_types.h"
 #include "data_convert_formats.h"
 #include "pipeline_runtime_capabilities.h"
 #include "training_parameter_contract.h"
@@ -705,6 +706,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "multiclass_classification",
         "Use for class labels when the model outputs log probabilities.");
     apply_task_type_guidance(
+        NodeType::PreferencePairLoss,
+        "language_model",
+        "Use for chosen and rejected answer pairs on a language model.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -1273,7 +1278,20 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {"csv", "tsv", "parquet", "feather", "arrow", "ipc", "input", "load", "read", "import", "file"}, 0, false,
         "Configure and load a project dataset through the Data Input dialog",
         "The dialog owns source discovery, parsing options, schema inspection, "
-        "column roles, preview, and loading. The node emits one Dataset artifact.",
+        "column roles, preview, and loading. The node emits one Dataset artifact. "
+        "A table file is used as a table, text, token tagging, a time series, or paired speech "
+        "(recordings with the text spoken in them, checked row by row). "
+        "Paired speech gives its parts on the Data Loader after it (through a Data Split, or linked straight), "
+        "on four pins in place of Data and Labels: text, speaker, audio and durations. They make a model with "
+        "several inputs: wire each part into its own branch or to the loss's Targets (the audio through a Mel "
+        "Spectrogram, Spectrogram or MFCC, with no Audio Augmentation). Compile refuses a paired speech Data "
+        "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
+        "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
+        "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
+        "Durations in Align mode come from the aligner, which this build does not have: the Data Loader's "
+        "durations label is greyed then, and Compile refuses the pin wired. Properties has a Parts row naming "
+        "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
+        "and removes their links, each link named.",
         "",
         {}, {{"Dataset", PinType::Dataset, true,
               "Loaded dataset with source, schema, column-role, row-count, and backing-store metadata."}},
@@ -1297,10 +1315,22 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
 
     RegisterNode({NodeType::DataLoader, NodeCategory::DataPipeline, "Data Loader", ICON_FA_DATABASE,
         {"batch", "loader", "dataloader", "shuffle", "epoch", "training"}, 0, false,
-        "Creates runtime batchers from resolved dataset partitions", "", "",
+        "Creates runtime batchers from resolved dataset partitions",
+        "Gives Data and Labels. Under a paired speech Data Input it gives the set's parts instead, on four "
+        "pins each labelled inside the node: text (Int64 [batch, tokens] + lengths), speaker (Int64 [batch]), "
+        "audio (Float32 [batch, frames, bins] + lengths, from the Mel node after it) and durations (Int32 "
+        "[batch, tokens]). The text, audio and durations carry each row's length, read only by the layers "
+        "their own pin feeds; a layer two padded pins reach is refused (a layer masks by one). While none of "
+        "its pins is wired the node follows the Data Input upstream; the pins stay when a link upstream is "
+        "removed, and Compile names a Data Loader whose pins do not fit its source (Properties says the same). "
+        "Properties has a row per part pin: its type and shape, what it is wired to, and the layers that read "
+        "its lengths.",
+        "",
         {{"Partitions", PinType::Dataset, true, "Resolved partition set from Data Split"}},
-        {{"Data", PinType::Tensor, true, "Batched training features"},
-         {"Labels", PinType::Labels, false, "Batched training labels"}},
+        {{"Data", PinType::Tensor, true, "Batched training features (not for paired speech: its parts have their own pins)"},
+         {"Labels", PinType::Labels, false,
+          "Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model; "
+          "not for paired speech)"}},
         {{"epochs", "int", "10", "Training epochs", {}, "1-10000", "", "Training", false, false},
          {"batch_size", "int", "32", "Samples per batch", {}, "1-100000", "", "Training", false, false},
          {"shuffle", "bool", "true", "Shuffle the Train rows every epoch, from the seed; a table kept on disk draws each batch from several row groups at once (as many as a quarter of the data budget holds, at least 4). It orders the batches only: which rows are training, validation and test is the Data Split's own Shuffle", {}, "", "", "Training", false, false},
@@ -1359,7 +1389,7 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         {{"train_ratio", "float", "0.8", "Training fraction", {}, "0-1", "", "Split", false, false},
          {"val_ratio", "float", "0.1", "Validation fraction", {}, "0-1", "", "Split", false, false},
          {"test_ratio", "float", "0.1", "Held-out test fraction", {}, "0-1", "", "Split", false, false},
-         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk", {}, "", "", "Split", false, false},
+         {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
          {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false}},
@@ -3433,6 +3463,40 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Use Bias", "Advanced", false, true}},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::LengthRegulator, NodeCategory::Layers, "Length Regulator", ICON_FA_EXPAND,
+        {"length_regulator", "length regulator", "durations", "speech", "tts", "fastspeech", "frames"}, 0, false,
+        "Repeats each character's vector by its duration in frames: [characters, D] -> [frames, D]",
+        "FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero "
+        "frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate "
+        "and Run Test read Durations (the Data Loader's durations pin, durations From a column); Speak reads "
+        "Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. "
+        "Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames "
+        "stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the "
+        "Encodings only.",
+        "Text Embedding -> Transformer Encoder -> Length Regulator -> Transformer Encoder -> Time Distributed "
+        "(Mel bins) -> L1 Loss on the audio; a Time Distributed (1) duration head into Predicted durations and an "
+        "MSE Loss on the durations (targets log1p)",
+        {{"Encodings", PinType::Tensor, true,
+          "One vector per character [characters, D], from a layer that keeps the characters (Transformer Encoder, "
+          "Embedding, an Add of the speaker)."},
+         {"Durations", PinType::Tensor, true,
+          "Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a "
+          "column). Read in training, Evaluate and Run Test."},
+         {"Predicted durations", PinType::Tensor, false,
+          "A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by "
+          "Speak only; without it the model trains and cannot speak."}},
+        {{"Frames", PinType::Tensor, true,
+          "[frames, D]: each row's characters repeated by their frames, zero frames after them."}},
+        {{"predicted_form", "enum", "log1p",
+          "What Predicted durations carry: log1p = log(1 + frames) (a duration loss with targets log1p); frames = "
+          "frames as they are. Must match the targets of the loss that trains the head.",
+          {"log1p", "frames"}, "", "Predicted Form", "Durations", false, false},
+         {"duration_scale", "float", "1.0",
+          "Speak only: each character's frames are multiplied by it before rounding (above 1 slower speech, below "
+          "1 faster).",
+          {}, "0.25-4.0", "Duration Scale", "Durations", false, false}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::LinearAttention, NodeCategory::Attention, "Linear Attention", ICON_FA_BULLSEYE,
         {"attention", "linear_attention", "linear-attention", "kernel attention", "transformer"}, 0, false,
         "Trainable self-attention whose cost grows linearly with sequence length",
@@ -3726,21 +3790,21 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Add, NodeCategory::MergeOps, "Add", ICON_FA_PLUS,
-        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise", "", "",
+        {"add", "sum", "merge", "tensor"}, 0, false, "Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Sum"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Multiply, NodeCategory::MergeOps, "Multiply", ICON_FA_XMARK,
-        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise", "", "",
+        {"multiply", "mul", "product", "merge", "tensor"}, 0, false, "Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Product"}},
         {}, NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Average, NodeCategory::MergeOps, "Average", ICON_FA_CALCULATOR,
-        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise", "", "",
+        {"average", "mean", "merge", "tensor"}, 0, false, "Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch)", "", "",
         {{"Input 1", PinType::Tensor, true, "First input"}, {"Input 2", PinType::Tensor, true, "Second input"},
          {"Input 3+", PinType::Tensor, false, "Optional additional inputs", true, 0, -1}},
         {{"Output", PinType::Tensor, true, "Average"}},
@@ -4060,13 +4124,31 @@ void NodeMetadataRegistry::InitializeActivationNodes() {
 // Training Nodes
 // =============================================================================
 void NodeMetadataRegistry::InitializeTrainingNodes() {
+    // MSE, L1, Smooth L1 and Huber Loss read each row's length (TOFIX251
+    // 251.14): their reduction over a padded target, and log(1 + target).
+    ParameterDefinition regression_reduction{
+        "reduction", "enum", "mean",
+        "mean: the average of every value; on a padded target (a paired speech set's audio or durations) the "
+        "average over each row's real steps only, as PyTorch's masked mean. sum: the sum of the same values. none: "
+        "a value each, which training refuses (it needs one number)",
+        {"mean", "sum", "none"}, ""};
+    ParameterDefinition regression_targets{
+        cyxwiz::kLossTargetsParameter, "enum", "as_is",
+        "What the loss compares the predictions with: the targets as they are, or log(1 + target), taken on the "
+        "device when each batch is read. log(1 + target) is for a paired speech set's durations only (the "
+        "durations as log frames, so long and short sounds weigh alike); Compile refuses it on any other target. "
+        "MAE and RMSE are then in the same log units",
+        {"as_is", cyxwiz::kLossTargetsLog1p}, ""};
+    regression_targets.display_name = "Targets";
+    regression_targets.enum_labels = {"As they are", "log(1 + target)"};
+
     RegisterNode({NodeType::MSELoss, NodeCategory::Training, "MSE Loss", ICON_FA_CHART_LINE,
         {"mse", "loss", "regression", "criterion", "objective", "optimization"},
-        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused", "", "",
+        0, false, "Squared-error loss for same-shaped numeric predictions and targets. On images or audio the targets are the numbers of the labels CSV, or of class folders named by numbers (7, 21); folders named by words are refused. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
-        {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
+        {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::CrossEntropyLoss, NodeCategory::Training, "CrossEntropy / Token CE", ICON_FA_CHART_PIE,
@@ -4163,32 +4245,32 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::L1Loss, NodeCategory::Training, "L1 Loss", ICON_FA_CHART_LINE,
         {"l1", "mae", "mean absolute error", "absolute", "regression",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Absolute-error loss for same-shaped regression values", "", "",
+        0, false, "Absolute-error loss for same-shaped regression values. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
-        {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""}},
+        {regression_reduction, regression_targets},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::SmoothL1Loss, NodeCategory::Training, "Smooth L1 Loss", ICON_FA_CHART_LINE,
         {"smooth l1", "smoothl1", "huber", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Smooth L1 loss for robust regression", "", "",
+        0, false, "Smooth L1 loss for robust regression. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
-        {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
+        {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Quadratic-to-linear transition width", {}, ""}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::HuberLoss, NodeCategory::Training, "Huber Loss", ICON_FA_CHART_LINE,
         {"huber", "smooth l1", "smoothl1", "regression", "robust",
          "criterion", "objective", "optimization", "loss"},
-        0, false, "Huber loss implemented by the equivalent Smooth L1 objective", "", "",
+        0, false, "Huber loss implemented by the equivalent Smooth L1 objective. A padded target (a paired speech set's audio or durations pin) is averaged over each row's real steps only", "", "",
         {{"Predictions", PinType::Tensor, true, "Numeric model predictions"},
-         {"Targets", PinType::Labels, true, "Same-shaped numeric target values"}},
+         {"Targets", PinType::Labels, true, "Same-shaped numeric target values. A paired speech set's audio or durations pin, padded after each row's steps, is read over each row's real steps only: the prediction gives the same values a step (or one more axis of size 1)"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
-        {{"reduction", "enum", "mean", "Reduction", {"mean", "sum", "none"}, ""},
+        {regression_reduction, regression_targets,
          {"beta", "float", "1.0", "Huber delta / Smooth L1 transition width", {}, ""}},
         NodeImplementationStatus::Implemented});
 
@@ -4203,10 +4285,23 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). Token tagging: the padded tags hold this id and the token accuracy and entity scores leave it out. One value for the padding, the loss and the metrics: it replaces the NER Sequence Builder's or the Data Loader's own ignore_index", {}, ""}},
         NodeImplementationStatus::Implemented});
 
+    RegisterNode({NodeType::PreferencePairLoss, NodeCategory::Training, "Preference Loss (DPO)", ICON_FA_CHART_PIE,
+        {"preference", "dpo", "rlhf", "pairs", "chosen", "rejected",
+         "language model", "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Preference tuning (DPO) for language models: trains on token-window pairs from the Tokenizer's Rejected column, scoring the chosen answer against the rejected one, each relative to a frozen reference model.", "", "",
+        {{"Logits", PinType::Tensor, true, "Token scores [N,T,C] of the chosen window; the rejected window is read from the same batch"},
+         {"Labels", PinType::Labels, true, "Next-token targets [N,T] of the chosen window; the batch carries the rejected half"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
+         {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
+         {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,
         {"adam", "optimizer", "optimization", "training"}, 0, false,
         "Adaptive moment estimation optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4225,7 +4320,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::SGD, NodeCategory::Training, "SGD", ICON_FA_GRADUATION_CAP,
         {"sgd", "stochastic gradient descent", "optimizer", "optimization", "training"},
         0, false, "Stochastic gradient descent with momentum, Nesterov and weight decay", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.01", "Positive parameter-update step size", {}, ""},
          {"momentum", "float", "0.9", "Momentum coefficient in [0, 1)", {}, ""},
@@ -4249,7 +4344,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::AdamW, NodeCategory::Training, "AdamW", ICON_FA_GRADUATION_CAP,
         {"adamw", "adam", "weight decay", "optimizer", "optimization", "training"},
         0, false, "Adam optimizer with decoupled weight decay", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4271,7 +4366,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::RMSprop, NodeCategory::Training, "RMSprop", ICON_FA_GRADUATION_CAP,
         {"rmsprop", "optimizer", "adaptive", "optimization", "training"},
         0, false, "Adaptive optimizer using a moving average of squared gradients", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.001", "Positive parameter-update step size", {}, ""},
          {"alpha", "float", "0.99", "Squared-gradient moving-average coefficient in [0, 1)", {}, ""},
@@ -4290,7 +4385,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::Adagrad, NodeCategory::Training, "Adagrad", ICON_FA_GRADUATION_CAP,
         {"adagrad", "ada grad", "optimizer", "adaptive", "optimization", "training"},
         0, false, "Per-parameter adaptive learning rates from accumulated squared gradients", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.01", "Positive initial parameter-update step size", {}, ""},
          {"epsilon", "float", "1e-10", "Positive denominator stability constant", {}, ""},
@@ -4307,7 +4402,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
     RegisterNode({NodeType::NAdam, NodeCategory::Training, "NAdam", ICON_FA_GRADUATION_CAP,
         {"nadam", "nesterov adam", "adam", "optimizer", "optimization", "training"},
         0, false, "Nesterov-accelerated Adam optimizer", "", "",
-        {{"Loss", PinType::Loss, true, "Scalar training loss used for backpropagation"}},
+        {{"Loss", PinType::Loss, true, "The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step)", false, 0, gui::PIN_UNLIMITED}},
         {{"State", PinType::Optimizer, false, "Optional optimizer-state handle"}},
         {{"learning_rate", "float", "0.002", "Positive parameter-update step size", {}, ""},
          {"beta1", "float", "0.9", "First-moment decay coefficient in [0, 1)", {}, ""},
@@ -4574,6 +4669,19 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
          {"threshold", "float", "0.5", "Where same / different is decided (see the help)", {}, "", "Threshold",
           "Serving"}},
         NodeImplementationStatus::Implemented});
+
+    // Several losses in one graph (TOFIX251 251.15): every built-in loss has a
+    // weight, first in its settings; the graph trains on the sum of its losses,
+    // each times its weight. The optimizers' Loss pin takes a link from each.
+    ParameterDefinition loss_weight{
+        cyxwiz::kLossWeightParameter, "float", "1",
+        "What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, "
+        "with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains "
+        "as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and "
+        "each loss's own value (not times its weight). A resume refuses a changed weight",
+        {}, "", "Weight"};
+    for (auto& [type, metadata] : metadata_)
+        if (cyxwiz::IsBuiltInLossNodeType(type)) metadata.parameters.insert(metadata.parameters.begin(), loss_weight);
 }
 
 // =============================================================================
@@ -4977,7 +5085,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), and read by Train, "
         "Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_fft / 2 + 1] per clip"
         " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
+        "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"Spectrogram", PinType::Tensor, true, "[batch, frames, n_fft / 2 + 1] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::Spectrogram),
@@ -4990,7 +5099,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "starts into the project's prepared audio set (on every batch with Random (Train) or an Audio Augmentation's gain or noise), "
         "and read by Train, Run Test and Local Debug; a pipeline run does not compute it. The model reads [frames, n_mels] per clip"
         " (2 or 3 times as many values with Deltas); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
+        "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MelSpec", PinType::Tensor, true, "[batch, frames, n_mels] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::MelSpectrogram),
@@ -5003,7 +5113,8 @@ void NodeMetadataRegistry::InitializeAudioNodes() {
         "once when training starts into the project's prepared audio set (on every batch with Random (Train) or an "
         "Audio Augmentation's gain or noise), and read by Train, Run Test and Local Debug; a pipeline run does not compute them. The model reads [frames, n_mfcc] per "
         "clip (2 or 3 times as many values with Deltas: 13 MFCCs with deltas and delta-deltas give 39); each clip's own frames, the frames after a shorter clip's 0 and its length carried with the batch. "
-        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them", "", "",
+        "Nothing scales them: put a Normalize after this node (Per bin or Per clip) to centre and scale them. Linked from a paired speech set's audio pin with its output unlinked, "
+        "the model does not read it: its settings give the frames the durations are counted in", "", "",
         {{"Waveform", PinType::Tensor, true, "Waveform"}},
         {{"MFCC", PinType::Tensor, true, "[batch, frames, n_mfcc] (x 2 or x 3 with deltas)"}},
         AudioFeatureParameters(NodeType::MFCC),

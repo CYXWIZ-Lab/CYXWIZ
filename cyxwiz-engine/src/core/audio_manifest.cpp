@@ -1,6 +1,8 @@
 #include "audio_manifest.h"
 
 #include "audio_clip_list.h"
+#include "datasets/class_order.h"
+#include "paired_speech_text.h"
 #include "path_text.h"
 #include "prepared_audio_set.h"
 #include "project_cache_dir.h"
@@ -42,6 +44,10 @@ AudioManifestRow RowOf(const AudioClip& clip) {
     row.bytes = clip.bytes;
     row.modified = clip.modified;
     row.unusable = clip.unusable;
+    row.text = clip.text;
+    row.speaker = clip.speaker;
+    row.durations = clip.durations;
+    row.line = clip.line;
     return row;
 }
 
@@ -63,6 +69,26 @@ std::string Fingerprint(const AudioClipList& list) {
         text += '|' + std::to_string(clip.label) + '|' + std::to_string(clip.bytes) + '|' +
                 std::to_string(clip.modified) + '|' + clip.unusable + '\n';
         if (text.size() >= 65536) flush();
+    }
+    // A group column adds its name and each row's cell; a set without one
+    // keeps the text, so the fingerprint, kept checks and prepared sets it had.
+    if (!list.group_column.empty()) {
+        text += "group_column|" + list.group_column + '\n';
+        for (const auto& clip : list.clips) {
+            text += "group|" + clip.name + '|' + clip.group + '\n';
+            if (text.size() >= 65536) flush();
+        }
+    }
+    // Paired speech: each row's cells, each with its length (a transcript can
+    // hold the separator). Other sets never have these lines.
+    if (list.paired) {
+        text += "paired\n";
+        const auto cell = [](const std::string& value) { return std::to_string(value.size()) + ':' + value; };
+        for (const auto& clip : list.clips) {
+            text += "pair|" + cell(clip.name) + '|' + cell(clip.text) + '|' + cell(clip.speaker) + '|' +
+                    SpeechDurationsText(clip.durations) + '\n';
+            if (text.size() >= 65536) flush();
+        }
     }
     if (!text.empty()) flush();
     if (!hasher.Finish(digest, error))
@@ -155,20 +181,6 @@ void CheckFiles(const AudioClipList& list, std::vector<AudioManifestRow>& rows, 
 
 }  // namespace
 
-std::vector<size_t> AudioManifest::UsableRows() const {
-    std::vector<size_t> usable;
-    for (size_t i = 0; i < rows.size(); ++i)
-        if (rows[i].Usable()) usable.push_back(i);
-    return usable;
-}
-
-std::vector<int> AudioManifest::Labels() const {
-    std::vector<int> labels;
-    labels.reserve(rows.size());
-    for (const auto& row : rows) labels.push_back(row.label);
-    return labels;
-}
-
 void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManifestProgress& progress) {
     const auto started = std::chrono::steady_clock::now();
     const fs::path folder = ProjectCacheDir("audio");
@@ -184,6 +196,22 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
         Keep(path, *manifest);
     }
     manifest->class_names = std::move(list.class_names);
+    manifest->paired = list.paired;
+    if (!list.group_column.empty()) {
+        // Numbered by name, not by row: the same CSV in another row order
+        // splits alike (AssignGroupedSplitPartitions).
+        manifest->group_column = list.group_column;
+        for (const auto& clip : list.clips)
+            if (!clip.group.empty()) manifest->group_names.push_back(clip.group);
+        auto& names = manifest->group_names;
+        std::sort(names.begin(), names.end());
+        names.erase(std::unique(names.begin(), names.end()), names.end());
+        SortClassNames(names);
+        std::map<std::string, int> index_of;
+        for (size_t g = 0; g < names.size(); ++g) index_of[names[g]] = static_cast<int>(g);
+        for (size_t i = 0; i < list.clips.size(); ++i)
+            if (!list.clips[i].group.empty()) manifest->rows[i].group = index_of.at(list.clips[i].group);
+    }
 
     // Not a fact of the file but of the sample rate asked for.
     size_t usable = 0;
@@ -196,10 +224,10 @@ void LoadAudioManifest(DataRegistry::AudioDatasetEntry& entry, const AudioManife
                  manifest->rows.size(), manifest->class_names.size(),
                  kept ? "checked before (cache/audio)" : "each decoded once", seconds);
     for (const auto& row : manifest->rows)
-        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.unusable);
+        if (!row.Usable()) spdlog::debug("Audio: '{}' is left out: {}", row.path, row.WhyLeftOut());
     if (usable == 0)
         throw std::runtime_error("none of the " + std::to_string(manifest->rows.size()) +
-                                 " recordings can be used, the first because: " + manifest->rows.front().unusable);
+                                 " recordings can be used, the first because: " + manifest->rows.front().WhyLeftOut());
     entry.num_samples = usable;
     entry.num_classes = manifest->class_names.size();
     entry.class_names = manifest->class_names;
@@ -223,20 +251,29 @@ std::string AudioManifestChange(const DataRegistry::AudioDatasetEntry& entry) {
     for (const auto& name : was.class_names)
         if (std::find(now.class_names.begin(), now.class_names.end(), name) == now.class_names.end())
             return "the class '" + name + "' was removed";
+    // Each file's first row: a later one is "listed again" and holds no facts.
     std::map<std::string, const AudioManifestRow*> before;
-    for (const auto& row : was.rows) before[row.path] = &row;
+    for (const auto& row : was.rows) before.emplace(row.path, &row);
     std::map<std::string, const AudioClip*> after;
     for (const auto& clip : now.clips) {
-        after[clip.name] = &clip;
+        if (!after.emplace(clip.name, &clip).second) continue;
         const auto it = before.find(clip.name);
         if (it == before.end()) return "'" + clip.name + "' was added";
         if (it->second->bytes != clip.bytes || it->second->modified != clip.modified)
             return "'" + clip.name + "' was changed (its size or write time is another)";
         if (it->second->label != clip.label) return "'" + clip.name + "' has another label";
+        const int group = it->second->group;
+        const std::string was_group =
+            group >= 0 && static_cast<size_t>(group) < was.group_names.size() ? was.group_names[group] : std::string();
+        if (was_group != clip.group)
+            return "'" + clip.name + "' has another " + (now.group_column.empty() ? "group" : now.group_column);
+        if (it->second->text != clip.text) return "'" + clip.name + "' has another text";
+        if (it->second->speaker != clip.speaker) return "'" + clip.name + "' has another speaker";
+        if (it->second->durations != clip.durations) return "'" + clip.name + "' has other durations";
     }
     for (const auto& row : was.rows)
         if (!after.count(row.path)) return "'" + row.path + "' was removed";
-    return "the rows of the labels CSV changed";
+    return was.paired ? "the rows of the paired speech file changed" : "the rows of the labels CSV changed";
 }
 
 }  // namespace cyxwiz

@@ -94,6 +94,26 @@ int main() {
         images.nodes[0].labels_csv.clear();
         Check(Build(images).sources[0].source_note == "image folder, class folders", "Bring in: class folders");
 
+        // Audio is never shown as a table: a folder of clips, a paired speech file.
+        Input audio;
+        GraphNode digits = Node(2, NodeType::DataInput, "Spoken digits");
+        digits.folder_path = "D:/data/spoken_digits";
+        digits.dataset_name = "digits";
+        GraphNode speech = Node(3, NodeType::DataInput, "Speech");
+        speech.file_path = "D:/data/speech/metadata.csv";
+        speech.dataset_name = "speech";
+        audio.nodes = {digits, speech};
+        Dataset clips{"digits", "", 400, 1, false};
+        clips.unit = "clips";
+        Dataset recordings{"speech", "", 398, 1, false};
+        recordings.unit = "recordings with text";
+        audio.datasets = {clips, recordings};
+        const View heard = Build(audio);
+        Check(heard.sources.size() == 2 && heard.sources[0].size == "400 clips" &&
+                  heard.sources[0].source_note == "audio folder" && heard.sources[1].size == "398 recordings with text" &&
+                  heard.sources[1].source_note == "paired speech file" && heard.sources[1].file == speech.file_path,
+              "Bring in: an audio folder and a paired speech file, by what their rows are: " + heard.sources[1].size);
+
         // The index table: "indexing" while it builds, then a row under its Data Input.
         images.image_index_progress["cat_dog"] = "12,480 of 25,000";
         const View building = Build(images);

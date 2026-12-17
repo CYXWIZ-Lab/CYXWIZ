@@ -18,6 +18,7 @@
 // writes, PollAsyncLoadResult reads).
 
 #include "../../core/audio_clip_mode.h"
+#include "../../core/dataset_audit.h"
 
 #include <atomic>
 #include <cyxwiz/tensor.h>
@@ -84,7 +85,7 @@ struct AsyncLoadState {
     int audit_errors = 0;            // metadata/data sanity audit result
     int audit_warnings = 0;
     std::string audit_message;       // compact status suffix for the UI
-    std::vector<std::string> audit_issue_lines;
+    std::vector<cyxwiz::DatasetAuditIssue> audit_issues;  // for the Audit tab
 };
 
 // Snapshot of dialog state the loader needs at Apply time. Copied by
@@ -152,6 +153,17 @@ struct ApplyContext {
     std::string audio_labels_csv;
     std::string audio_filename_col;
     std::string audio_label_col;
+    std::string audio_group_col;  // empty: none (rows kept together by the split)
+    // Paired speech (TOFIX251 251.11): source_path is the CSV / TSV / pipe
+    // file of recordings with their transcripts, read with delimiter
+    // ('\0': found from its first line), has_header and quote_char;
+    // audio_filename_col is its audio column. Read whole.
+    bool audio_paired = false;
+    std::string audio_text_col;
+    std::string audio_speaker_col;
+    std::string audio_durations_col;
+    cyxwiz::AudioDurationsMode audio_durations_mode = cyxwiz::AudioDurationsMode::Align;
+    bool audio_lowercase = true;
     bool audio_labeled_subdirs = true;
     int audio_target_sr = 16000;
     float audio_max_duration = 5.0f;  // the length cap of Head, Centre and Random

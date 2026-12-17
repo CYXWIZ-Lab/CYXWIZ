@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "graph_run_identity.h"
+#include "loss_node_types.h"
 #include "language_model_checkpoints.h"
 #include "training_parameter_contract.h"
 
@@ -59,6 +60,9 @@ ResumeRunRequest ResumeRequestFromGraph(const std::vector<gui::MLNode>& nodes, c
             IntParameter(node, training_contract::kGradientAccumulationStepsKey, defaults.grad_accum_steps));
         break;
     }
+    for (const auto& node : nodes)
+        if (IsBuiltInLossNodeType(node.type))
+            request.loss_weights[node.id] = LossWeightOf(node.parameters).value_or(1.0f);
     return request;
 }
 
@@ -97,6 +101,10 @@ ResumeRunList BuildResumeRunList(const std::filesystem::path& folder, const Resu
             plan.batch_size = now.batch_size;
             plan.grad_accum_steps = now.grad_accum_steps;
             plan.execution_device.clear();
+            for (auto& loss : plan.losses) {
+                const auto weight = now.loss_weights.find(loss.node_id);
+                if (weight != now.loss_weights.end()) loss.weight = static_cast<double>(weight->second);
+            }
             const ResumePlanCheck check = CheckResumePlan(saved_identity, summary.plan, run_identity, plan);
             row.refusal = check.refusal;
             if (!check.notes.empty()) row.note = check.notes.front();
@@ -164,6 +172,17 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
     const auto at = [](const std::vector<float>& series, size_t index) {
         return index < series.size() ? static_cast<double>(series[index]) : -1.0;
     };
+    // Earlier checkpoints have losses but no preference series. Continuing
+    // appends one metric pair per new loss, so a short series covers the tail.
+    const auto preference_at = [](size_t i, size_t losses, const std::vector<float>& margins,
+                                  const std::vector<float>& rewards, double& margin, double& reward) {
+        if (margins.size() != rewards.size() || margins.size() > losses || i >= losses) return false;
+        const size_t first = losses - margins.size();
+        if (i < first) return false;
+        margin = margins[i - first];
+        reward = rewards[i - first];
+        return true;
+    };
     for (int epoch = 1; epoch <= completed; ++epoch) {
         const size_t i = static_cast<size_t>(epoch - 1);
         if (i >= restored.loss_history.size()) break;
@@ -173,6 +192,11 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         e.train_accuracy = at(restored.accuracy_history, i);
         e.train_mae = at(restored.mae_history, i);
         e.train_rmse = at(restored.rmse_history, i);
+        for (const LossPartHistory& loss : restored.loss_histories)
+            if (i < loss.train.size()) e.train_losses.push_back(loss.train[i]);
+        if (e.train_losses.size() != restored.loss_histories.size()) e.train_losses.clear();
+        e.has_margin = preference_at(i, restored.loss_history.size(), restored.margin_history,
+                                     restored.reward_accuracy_history, e.train_margin, e.train_reward_accuracy);
         out.push_back(e);
     }
     // The validation series: one entry for each epoch that validated.
@@ -190,6 +214,11 @@ std::vector<ResumedEpoch> ResumedEpochs(const TrainingResumeRuntime& restored) {
         e.val_accuracy = at(restored.val_accuracy_history, v);
         e.val_mae = at(restored.val_mae_history, v);
         e.val_rmse = at(restored.val_rmse_history, v);
+        for (const LossPartHistory& loss : restored.loss_histories)
+            if (v < loss.val.size()) e.val_losses.push_back(loss.val[v]);
+        if (e.val_losses.size() != restored.loss_histories.size()) e.val_losses.clear();
+        e.has_val_margin = preference_at(v, restored.val_loss_history.size(), restored.val_margin_history,
+                                         restored.val_reward_accuracy_history, e.val_margin, e.val_reward_accuracy);
     }
     return out;
 }

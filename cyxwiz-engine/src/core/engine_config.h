@@ -144,6 +144,8 @@ struct StudioConfig {
     bool plot_boundary_pca_map = false;      // view with three or more features: the PCA map, else a slice
     bool plot_boundary_held_row = false;     // the others held at a training row, else their median
     bool plot_boundary_only_wrong = false;   // only the wrong rows on top
+    bool animate_training = true;     // lights along the training path while a graph trains
+    bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
     bool operator==(const StudioConfig&) const = default;
 };
 
@@ -160,6 +162,9 @@ struct TrainingDashboardConfig {
     bool log_loss_axis = false;
     bool smooth = false;
     int smooth_window = 5;  // points in the moving average
+    // A graph with several losses (TOFIX251 251.15): each loss's line shown in
+    // the loss chart when a run starts (its chip), else the total only.
+    bool show_each_loss = true;
     bool operator==(const TrainingDashboardConfig&) const = default;
 };
 

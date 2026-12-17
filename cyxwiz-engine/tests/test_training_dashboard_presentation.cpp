@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -366,6 +367,15 @@ int main() {
     Check(head.active_model == "Active model: the final state of the run, epoch 10" && head.active_model_detail.empty(),
           "final state: " + head.active_model);
 
+    // A preference (DPO) run: the held-out test adds its margin and reward accuracy.
+    td::HeaderFacts pref = h;
+    pref.test_preference = true;
+    pref.test_margin = 1.25;
+    pref.test_reward_accuracy = 0.75;
+    head = td::BuildHeader(done, pref);
+    Check(head.test == "Held-out test: accuracy 94.15%, loss 0.2220, margin 1.2500, reward accuracy 75.00%",
+          "preference: " + head.test);
+
     // A GPU that failed its check: the run fell back to the CPU.
     td::HeaderFacts fb = h;
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cpu", 0, "", "compatibility", true};
@@ -533,6 +543,87 @@ int main() {
     Check(td::Thousands(23145) == "23,145" && td::Thousands(999) == "999" && td::Thousands(1234567) == "1,234,567",
           "thousands");
     Check(td::PerEpoch(0.217) == "0.22s" && td::PerEpoch(3.4) == "3.4s" && td::PerEpoch(75) == "1m 15s", "per epoch");
+
+    // One loss (TOFIX251 251.15): the loss chart, its statistics, CSV and
+    // chips exactly as before.
+    for (const std::vector<std::string>& one : {std::vector<std::string>{}, std::vector<std::string>{"MSE"}}) {
+        const auto lines = td::LossLines(one);
+        Check(lines.size() == 2 && lines[0].loss == -1 && !lines[0].validation && lines[0].name == "Training Loss" &&
+                  lines[0].statistic == "Train loss" && lines[0].csv == "TrainLoss" && lines[0].colour == 4 &&
+                  !lines[0].dashed && !lines[0].markers,
+              "one loss: the training line as before (coral, solid, no markers)");
+        Check(lines.size() == 2 && lines[1].loss == -1 && lines[1].validation && lines[1].name == "Validation Loss" &&
+                  lines[1].statistic == "Val loss" && lines[1].csv == "ValLoss" && lines[1].colour == 1 &&
+                  !lines[1].dashed && lines[1].markers,
+              "one loss: the validation line as before (blue, solid, markers)");
+        Check(td::LossChips(one).empty(), "one loss: no loss chips");
+    }
+    Check(td::LossChartSubtitle(false, false) == "training and validation" &&
+              td::LossChartSubtitle(false, true) == "training and validation, log axis",
+          "one loss: the loss card's line as before");
+    // The one-loss run's cards above are pinned by value; with no losses its
+    // card set is the same (losses empty is the one-loss Dashboard).
+    Check(td::BuildCards(done).size() == 5 && Find(td::BuildCards(done), "##kpi_loss")->label == "Loss \xC2\xB7 epoch 10",
+          "one loss: five cards, the Loss card as before");
+
+    // Two losses: a mel loss over real frames and a durations loss over real
+    // tokens at weight 0.1, after 2 epochs.
+    td::RunFacts two = Run(2, 0);
+    two.training = false;
+    td::LossFacts mel{"L1 Loss \xC2\xB7 audio", 1.0f, td::LossScope::RealFrames, td::Point{2.0, 0.61},
+                      {{1.0, 2.0}, {0.80, 0.61}}, {{1.0, 2.0}, {0.85, 0.70}}};
+    td::LossFacts durations{"MSE \xC2\xB7 durations", 0.1f, td::LossScope::RealTokens, td::Point{2.0, 1.2},
+                            {{1.0, 2.0}, {1.50, 1.20}}, {{1.0, 2.0}, {1.60, 1.30}}};
+    two.losses = {mel, durations};
+    cards = td::BuildCards(two);
+    const td::Card* total = Find(cards, "##kpi_loss");
+    Check(total && total->label == "Total loss \xC2\xB7 epoch 2" && total->value == "1.8785",
+          "two losses: the total's card, named the total");
+    Check(total && total->line2 == "1 \xC3\x97 L1 Loss \xC2\xB7 audio + 0.1 \xC3\x97 MSE \xC2\xB7 durations",
+          "two losses: the total's sum from the labels and weights: " + (total ? total->line2 : ""));
+    Check(total && total->tooltip.find("best 1.8785 at epoch 2") != std::string::npos, "the total's best in its hover");
+    const td::Card* first_loss = Find(cards, "##kpi_loss_part_0");
+    const td::Card* second_loss = Find(cards, "##kpi_loss_part_1");
+    Check(first_loss && first_loss->label == "L1 Loss \xC2\xB7 audio \xC2\xB7 epoch 2" && first_loss->value == "0.6100" &&
+              first_loss->line2 == "over real frames only" && first_loss->colour == 1 &&
+              first_loss->change == "0.1900 since epoch 1",
+          "two losses: the mel loss's card, its own value over real frames");
+    Check(second_loss && second_loss->value == "1.2000" && second_loss->line2 == "over real tokens only" &&
+              second_loss->colour == 3 && second_loss->tooltip.find("counts 0.1 \xC3\x97 in the total") != std::string::npos,
+          "two losses: the durations loss's card, its own value (not times 0.1) over real tokens");
+    Check(cards.size() == 6 && cards[0].id == "##kpi_loss" && cards[1].id == "##kpi_loss_part_0" &&
+              cards[2].id == "##kpi_loss_part_1",
+          "two losses: the total, then each loss, then the other cards");
+    const td::Card* total_val = Find(cards, "##kpi_val_loss");
+    Check(total_val && total_val->label == "Total validation loss", "two losses: the validation card is the total's");
+
+    const std::vector<std::string> labels = {"L1 Loss \xC2\xB7 audio", "MSE \xC2\xB7 durations"};
+    const auto lines = td::LossLines(labels);
+    Check(lines.size() == 6, "two losses: the total and each loss, training and validation");
+    const auto alike = td::LossLines({"Head 1", "head-1"});
+    Check(alike.size() == 6 && alike[2].csv == "head_1_train_loss" && alike[4].csv == "head_1_2_train_loss" &&
+              alike[5].csv == "head_1_2_val_loss",
+          "two labels of one word keep their own CSV columns");
+    if (lines.size() == 6) {
+        Check(lines[0].name == "Total, training" && lines[0].colour == 4 && !lines[0].dashed &&
+                  lines[1].name == "Total, validation" && lines[1].colour == 4 && lines[1].dashed && lines[1].markers,
+              "the total: coral, training solid, validation dashed");
+        Check(lines[2].loss == 0 && !lines[2].validation && lines[2].colour == 1 && !lines[2].dashed &&
+                  lines[3].loss == 0 && lines[3].validation && lines[3].colour == 1 && lines[3].dashed &&
+                  lines[4].colour == 3 && lines[5].colour == 3 && lines[5].dashed,
+              "each loss in its own colour, its validation dashed (ruling Q14)");
+        Check(lines[0].statistic == "Total train" && lines[1].statistic == "Total val" &&
+                  lines[2].statistic == "L1 Loss \xC2\xB7 audio train" && lines[5].statistic == "MSE \xC2\xB7 durations val",
+              "the Statistics rows: the total's, then each loss's");
+        Check(lines[0].csv == "TrainLoss" && lines[1].csv == "ValLoss" && lines[2].csv == "l1_loss_audio_train_loss" &&
+                  lines[5].csv == "mse_durations_val_loss",
+              "the CSV columns: the total as before, each loss's file-safe: " + lines[2].csv + ", " + lines[5].csv);
+    }
+    Check(td::LossChips(labels) == std::vector<std::string>{"Total", labels[0], labels[1]}, "the chips: Total, then each loss");
+    Check(td::LossChartSubtitle(true, true) == "training and validation, each loss and the total, log axis",
+          "two losses: the loss card's line");
+    Check(td::LossColour(0) == 1 && td::LossColour(4) == 0 && td::LossColour(5) == 1, "loss colours cycle after five");
+    Check(td::LossScopeWords(td::LossScope::EveryRow) == "over every row", "a table's loss: over every row");
 
     if (g_failures) {
         std::printf("%d training dashboard checks failed\n", g_failures);

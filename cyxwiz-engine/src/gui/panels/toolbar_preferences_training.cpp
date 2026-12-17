@@ -124,6 +124,11 @@ void ToolbarPanel::RenderTrainingPreferences() {
     ui::NumberField("##dash_smooth_window", &view.smooth_window, TD::kMinSmoothWindow, TD::kMaxSmoothWindow, 1,
                     44.0f);
     ImGui::EndDisabled();
+    ImGui::Checkbox("Show each loss", &view.show_each_loss);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A graph with several losses: the loss chart starts with each loss's line (its own value, "
+                          "training solid and validation dashed) beside the total. Off: the total only; the chips "
+                          "above the charts show a loss for the session.");
     if (!(view == saved_view)) {
         engine_config.SetTrainingDashboard(view);
         engine_config.Save();

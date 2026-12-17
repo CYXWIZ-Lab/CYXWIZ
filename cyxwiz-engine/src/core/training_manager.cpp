@@ -25,6 +25,26 @@
 namespace cyxwiz {
 
 namespace {
+
+// The Dashboard's losses of a graph with several (TOFIX251 251.15): each
+// one's label, weight and what it averages over; none with one loss.
+std::vector<TrainingPlotPanel::RunLoss> DashboardLosses(const TrainingConfiguration& config) {
+    std::vector<TrainingPlotPanel::RunLoss> out;
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return out;
+    for (const CompiledLoss& loss : losses) {
+        TrainingPlotPanel::RunLoss shown;
+        shown.label = loss.label;
+        shown.weight = loss.weight;
+        // A padded target is read by each row's length (the loss refuses it
+        // otherwise): the audio's frames, or a text part's tokens.
+        if (loss.target_padded)
+            shown.scope = loss.target_part == "audio" ? training_dashboard::LossScope::RealFrames
+                                                      : training_dashboard::LossScope::RealTokens;
+        out.push_back(std::move(shown));
+    }
+    return out;
+}
 std::optional<ProcessDeviceSelection> CurrentThreadModelDevice() {
     if (const auto* device = Device::GetCurrentDevice()) {
         return ProcessDeviceSelection{device->GetType(), device->GetDeviceId()};
@@ -99,8 +119,26 @@ TrainingMetrics TrainingManager::GetCurrentMetrics() const {
 }
 
 TrainingRunLive TrainingManager::GetLiveMetrics() const {
-    std::lock_guard<std::mutex> lock(metrics_mutex_);
-    return static_cast<const TrainingRunLive&>(cached_metrics_);
+    TrainingRunLive live;
+    {
+        std::lock_guard<std::mutex> lock(metrics_mutex_);
+        live = static_cast<const TrainingRunLive&>(cached_metrics_);
+    }
+    // While a run trains, what only the executor knows between its callbacks:
+    // the pass it is in, the rows it has trained and the latest Dashboard
+    // point. The canvas shows them; this record had none until the run ended.
+    if (is_training_.load()) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (current_executor_) {
+            const TrainingRunLive run = current_executor_->GetLiveMetrics();
+            live.pass = run.pass;
+            live.samples_trained = run.samples_trained;
+            live.report_loss = run.report_loss;
+            live.report_accuracy = run.report_accuracy;
+            live.train_mae = run.train_mae;
+        }
+    }
+    return live;
 }
 
 std::vector<EpochHealth> TrainingManager::HealthEpochsSince(size_t from) const {
@@ -586,6 +624,9 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
             trained.split_seed = metadata->split.seed;
             trained.dataset_roles.policy.shuffle = metadata->split.shuffle;
             trained.image_excluded_files = metadata->split.excluded_files;
+            // The groups it kept whole (none in checkpoints before them): the
+            // audio recipe's Run Test refuses a Data Input that keeps others.
+            trained.dataset_roles.policy.group_column = metadata->split.group_column;
         }
         last_trained_model_ = std::move(loaded_model);
         last_optimizer_.reset();
@@ -757,6 +798,11 @@ void TrainingManager::TrainingThreadFunc(
         restored.val_accuracy_history = run.val_accuracy_history;
         restored.val_mae_history = run.val_mae_history;
         restored.val_rmse_history = run.val_rmse_history;
+        restored.loss_histories = run.loss_histories;
+        restored.margin_history = run.margin_history;
+        restored.reward_accuracy_history = run.reward_accuracy_history;
+        restored.val_margin_history = run.val_margin_history;
+        restored.val_reward_accuracy_history = run.val_reward_accuracy_history;
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         {
@@ -775,6 +821,7 @@ void TrainingManager::TrainingThreadFunc(
         if (auto panel = plot_panel.lock()) {
             for (const auto& e : epochs_done) {
                 panel->AddEpochLoss(e.epoch, e.train_loss, e.val_loss);
+                panel->AddEpochLossParts(e.epoch, e.train_losses, e.val_losses);
                 if (regression) {
                     panel->AddCustomMetric("Train MAE", e.epoch, e.train_mae);
                     panel->AddCustomMetric("Train RMSE", e.epoch, e.train_rmse);
@@ -785,6 +832,14 @@ void TrainingManager::TrainingThreadFunc(
                 } else if (e.train_accuracy >= 0.0) {
                     panel->AddEpochAccuracy(e.epoch, e.train_accuracy * 100.0,
                                             e.val_accuracy >= 0.0 ? e.val_accuracy * 100.0 : -1.0);
+                }
+                if (e.has_margin) {
+                    panel->AddCustomMetric("Train Margin", e.epoch, e.train_margin);
+                    panel->AddCustomMetric("Train Reward Accuracy", e.epoch, e.train_reward_accuracy * 100.0);
+                }
+                if (e.has_val_margin) {
+                    panel->AddCustomMetric("Val Margin", e.epoch, e.val_margin);
+                    panel->AddCustomMetric("Val Reward Accuracy", e.epoch, e.val_reward_accuracy * 100.0);
                 }
             }
         }
@@ -856,6 +911,19 @@ void TrainingManager::TrainingThreadFunc(
                 cached_metrics_.val_token_accuracy = seq_metrics.val_token_accuracy;
                 cached_metrics_.train_entity_f1 = seq_metrics.train_entity_f1;
                 cached_metrics_.val_entity_f1 = seq_metrics.val_entity_f1;
+                cached_metrics_.preference_metrics = seq_metrics.preference_metrics;
+                cached_metrics_.train_margin = seq_metrics.train_margin;
+                cached_metrics_.val_margin = seq_metrics.val_margin;
+                cached_metrics_.train_reward_accuracy = seq_metrics.train_reward_accuracy;
+                cached_metrics_.val_reward_accuracy = seq_metrics.val_reward_accuracy;
+                if (seq_metrics.preference_metrics) {
+                    cached_metrics_.margin_history.push_back(seq_metrics.train_margin);
+                    cached_metrics_.reward_accuracy_history.push_back(seq_metrics.train_reward_accuracy);
+                    if (val_loss >= 0.0f) {
+                        cached_metrics_.val_margin_history.push_back(seq_metrics.val_margin);
+                        cached_metrics_.val_reward_accuracy_history.push_back(seq_metrics.val_reward_accuracy);
+                    }
+                }
                 cached_metrics_.train_token_count = seq_metrics.train_token_count;
                 cached_metrics_.val_token_count = seq_metrics.val_token_count;
             }
@@ -867,6 +935,9 @@ void TrainingManager::TrainingThreadFunc(
                 TrainingTraceStage::UIPlotUpdate, epoch, 0, 0,
                 train_loss, train_acc);
             panel->AddEpochLoss(epoch, static_cast<double>(train_loss), static_cast<double>(val_loss));
+            // Each loss of several (TOFIX251 251.15), its validation when the epoch validated.
+            panel->AddEpochLossParts(epoch, objective_metrics.train_loss_parts,
+                                     val_loss >= 0.0f ? objective_metrics.val_loss_parts : std::vector<float>{});
             if (regression_mode) {
                 panel->ShowAccuracyPlot(false);
                 panel->AddCustomMetric("Train MAE", epoch,
@@ -911,6 +982,17 @@ void TrainingManager::TrainingThreadFunc(
                 if (entity_metrics) {
                     panel->AddCustomMetric("Train Entity F1", epoch,
                         static_cast<double>(seq_metrics.train_entity_f1) * 100.0);
+                }
+                // Preference Loss (DPO): margin as it is, reward accuracy in percent.
+                if (seq_metrics.preference_metrics) {
+                    panel->AddCustomMetric("Train Margin", epoch, static_cast<double>(seq_metrics.train_margin));
+                    panel->AddCustomMetric("Train Reward Accuracy", epoch,
+                        static_cast<double>(seq_metrics.train_reward_accuracy) * 100.0);
+                    if (val_loss >= 0.0f) {
+                        panel->AddCustomMetric("Val Margin", epoch, static_cast<double>(seq_metrics.val_margin));
+                        panel->AddCustomMetric("Val Reward Accuracy", epoch,
+                            static_cast<double>(seq_metrics.val_reward_accuracy) * 100.0);
+                    }
                 }
                 if (val_loss >= 0.0f || val_acc >= 0.0f) {
                     panel->AddCustomMetric("Val Token Accuracy", epoch,
@@ -970,6 +1052,7 @@ void TrainingManager::TrainingThreadFunc(
                     exec->GetConfig().log_interval);
                 panel->SetBatchComposition(exec->GetConfig().batch_size,
                                            exec->GetConfig().grad_accum_steps);
+                panel->SetRunLosses(DashboardLosses(exec->GetConfig()));
                 panel->SetGenerationPreviewFolder({});
             }
             // Per-batch callback — keeps the Training Dashboard responsive during
@@ -1034,6 +1117,7 @@ void TrainingManager::TrainingThreadFunc(
                         panel->AddLossPoint(frac_epoch,
                                             static_cast<double>(exec ? point.report_loss : batch_loss),
                                             -1.0);
+                        panel->AddLossPartPoint(frac_epoch, point.report_loss_parts);
                         if (!regression_mode) {
                             panel->AddAccuracyPoint(
                                 frac_epoch,

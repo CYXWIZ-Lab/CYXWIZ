@@ -450,9 +450,14 @@ View Build(const Input& in) {
             row.tone = Tone::Error;
         } else if (const Dataset* d = DatasetOfInput(in, n)) {
             row.state = "loaded";
-            row.size = d->images ? Thousands(static_cast<int64_t>(d->rows)) + " images"
-                                 : Thousands(static_cast<int64_t>(d->rows)) + " \xC3\x97 " + std::to_string(d->columns);
+            row.size = d->images        ? Thousands(static_cast<int64_t>(d->rows)) + " images"
+                       : !d->unit.empty() ? Thousands(static_cast<int64_t>(d->rows)) + " " + d->unit
+                                         : Thousands(static_cast<int64_t>(d->rows)) + " \xC3\x97 " + std::to_string(d->columns);
             if (d->images && row.source_note.empty() && !n.folder_path.empty()) row.source_note = "image folder, class folders";
+            // Audio is never shown as a table: a folder of clips, or a table
+            // file of recordings with their text.
+            if (d->unit == "clips" && row.source_note.empty()) row.source_note = "audio folder";
+            if (d->unit == "recordings with text") row.source_note = "paired speech file";
             row.dataset = d->name;
             row.tone = Tone::Ok;
         } else {

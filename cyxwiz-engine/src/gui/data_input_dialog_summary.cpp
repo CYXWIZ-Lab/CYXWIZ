@@ -36,6 +36,7 @@ void DataInputDialog::RenderDataStrip() {
     in.cols = loaded_cols_;
     in.classes = loaded_classes_;
     in.backend = static_cast<view::Backend>(loaded_backend_);
+    in.paired_speech = paired_speech_;
     if (in.loaded && in.backend == view::Backend::AudioFolder) {
         // A copy: a load on another thread may replace the entry.
         const auto entry = cyxwiz::DataRegistry::Instance().CopyAudioDatasetEntry(loaded_dataset_name_);
@@ -48,6 +49,7 @@ void DataInputDialog::RenderDataStrip() {
     }
     in.bytes = loaded_memory_bytes_;
     in.bytes_estimate = loaded_memory_is_estimate_;
+    in.removed_links = removed_links_;
     in.load_seconds = last_load_elapsed_ms_ >= 0.0f ? last_load_elapsed_ms_ / 1000.0 : -1.0;
     if (node_) {
         const auto count = [this](const char* key) {
@@ -104,7 +106,9 @@ void DataInputDialog::RenderDataStrip() {
             ImGui::TextColored(t.text_dim, "%s", fact.label.c_str());
         }
     }
-    if (!strip.note.empty()) ImGui::TextColored(t.text_faint, "%s", strip.note.c_str());
+    if (!strip.note.empty())
+        ImGui::TextColored(strip.note_warns ? t.warning : t.text_faint, "%s", strip.note.c_str());
+    for (const auto& removed : strip.removed_links) ImGui::TextColored(t.warning, "%s", removed.c_str());
     ImGui::PopTextWrapPos();
 }
 

@@ -32,9 +32,26 @@ struct SampleSplitParts {
 
 // `usable`: the sample numbers training reads (unreadable and left-out ones
 // already taken out), ascending. `labels`: every sample's class, by sample
-// number (a label below 0 counts as one more class).
+// number (a label below 0 counts as one more class). `groups`, when given:
+// every sample's group by sample number (a group below 0: the sample alone);
+// the samples of a group then stay in one part and the split is not
+// stratified (AssignGroupedSplitPartitions, TOFIX251 251.11).
 inline SampleSplitParts SplitSamples(const std::vector<size_t>& usable, const std::vector<int>& labels,
-                                   const SampleSplitSettings& split) {
+                                   const SampleSplitSettings& split, const std::vector<int64_t>& groups = {}) {
+    if (!groups.empty()) {
+        std::vector<int64_t> group_of_row;
+        group_of_row.reserve(usable.size());
+        for (const size_t sample : usable) group_of_row.push_back(sample < groups.size() ? groups[sample] : -1);
+        const auto grouped =
+            AssignGroupedSplitPartitions(group_of_row, split.train, split.val, split.test, split.shuffle, split.seed);
+        SampleSplitParts parts;
+        for (size_t row = 0; row < usable.size(); ++row) {
+            const int8_t p = grouped.partitions[row];
+            auto& part = p == 0 ? parts.train : p == 1 ? parts.val : parts.test;
+            part.push_back(usable[row]);
+        }
+        return parts;
+    }
     std::vector<uint32_t> class_of_row;
     if (split.stratified) {
         uint32_t unlabeled = 0;

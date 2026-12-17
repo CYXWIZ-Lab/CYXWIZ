@@ -1,0 +1,281 @@
+{
+  "id": "blobs_auxiliary_loss_classifier",
+  "name": "Classifier with an auxiliary loss",
+  "description": "A graph that trains on two losses: a shared Dense layer feeds the main head (Dense, ReLU, Dense) and an auxiliary head (one Dense) straight from the shared layer, each with its own Cross Entropy on the same classes. Both losses link to the optimizer, which trains on the main loss plus 0.3 x the auxiliary loss. Data: examples/datasets/metric_blobs.csv (480 rows, 8 features, 4 classes). Open it, then Compile (F7) and Train (F5).",
+  "category": "Classification",
+  "sample_shape": "[8]",
+  "tags": [
+    "branching",
+    "several-losses",
+    "auxiliary-loss",
+    "multi-head",
+    "classification",
+    "tabular"
+  ],
+  "parameters": [
+    {
+      "name": "shared_units",
+      "type": "int",
+      "default_value": "16",
+      "description": "Width of the shared layer both heads read"
+    },
+    {
+      "name": "head_units",
+      "type": "int",
+      "default_value": "8",
+      "description": "Width of the main head's hidden layer"
+    },
+    {
+      "name": "aux_weight",
+      "type": "float",
+      "default_value": "0.3",
+      "description": "Weight of the auxiliary loss in the total"
+    },
+    {
+      "name": "learning_rate",
+      "type": "float",
+      "default_value": "0.005",
+      "description": "Adam learning rate"
+    },
+    {
+      "name": "epochs",
+      "type": "int",
+      "default_value": "30",
+      "description": "Number of training epochs"
+    }
+  ],
+  "template": {
+    "nodes": [
+      {
+        "id": "in",
+        "type": "DataInput",
+        "name": "Metric blobs",
+        "pos": [
+          0,
+          240
+        ],
+        "params": {
+          "file_path": "examples/datasets/metric_blobs.csv",
+          "file_category": "tabular",
+          "file_type": "csv",
+          "has_header": "true",
+          "label_column": "class"
+        }
+      },
+      {
+        "id": "data_split",
+        "type": "DataSplit",
+        "name": "Split 70 / 15 / 15",
+        "pos": [
+          240,
+          240
+        ],
+        "params": {
+          "train_ratio": "0.7",
+          "val_ratio": "0.15",
+          "test_ratio": "0.15",
+          "seed": "42",
+          "stratified": "true"
+        }
+      },
+      {
+        "id": "loader",
+        "type": "DataLoader",
+        "name": "Loader",
+        "pos": [
+          480,
+          240
+        ],
+        "params": {
+          "batch_size": "32",
+          "epochs": "$epochs",
+          "shuffle": "true",
+          "drop_last": "false",
+          "num_workers": "0"
+        }
+      },
+      {
+        "id": "shared",
+        "type": "Dense",
+        "name": "Shared: Dense",
+        "pos": [
+          720,
+          240
+        ],
+        "params": {
+          "units": "$shared_units"
+        }
+      },
+      {
+        "id": "shared_relu",
+        "type": "ReLU",
+        "name": "Shared: ReLU",
+        "pos": [
+          940,
+          240
+        ],
+        "params": {}
+      },
+      {
+        "id": "main_hidden",
+        "type": "Dense",
+        "name": "Main: Dense",
+        "pos": [
+          1160,
+          120
+        ],
+        "params": {
+          "units": "$head_units"
+        }
+      },
+      {
+        "id": "main_relu",
+        "type": "ReLU",
+        "name": "Main: ReLU",
+        "pos": [
+          1380,
+          120
+        ],
+        "params": {}
+      },
+      {
+        "id": "main",
+        "type": "Dense",
+        "name": "Main: Classes (4)",
+        "pos": [
+          1600,
+          120
+        ],
+        "params": {
+          "units": "4"
+        }
+      },
+      {
+        "id": "main_loss",
+        "type": "CrossEntropyLoss",
+        "name": "Main loss",
+        "pos": [
+          1840,
+          120
+        ],
+        "params": {
+          "loss_weight": "1"
+        }
+      },
+      {
+        "id": "aux",
+        "type": "Dense",
+        "name": "Auxiliary: Classes (4)",
+        "pos": [
+          1160,
+          380
+        ],
+        "params": {
+          "units": "4"
+        }
+      },
+      {
+        "id": "aux_loss",
+        "type": "CrossEntropyLoss",
+        "name": "Auxiliary loss",
+        "pos": [
+          1840,
+          380
+        ],
+        "params": {
+          "loss_weight": "$aux_weight"
+        }
+      },
+      {
+        "id": "adam",
+        "type": "Adam",
+        "name": "Adam",
+        "pos": [
+          2080,
+          240
+        ],
+        "params": {
+          "learning_rate": "$learning_rate"
+        }
+      },
+      {
+        "id": "out",
+        "type": "Output",
+        "name": "Output",
+        "pos": [
+          2300,
+          240
+        ],
+        "params": {
+          "num_classes": "4"
+        }
+      }
+    ],
+    "links": [
+      {
+        "from": "in",
+        "to": "data_split"
+      },
+      {
+        "from": "data_split",
+        "to": "loader"
+      },
+      {
+        "from": "loader",
+        "to": "shared"
+      },
+      {
+        "from": "shared",
+        "to": "shared_relu"
+      },
+      {
+        "from": "shared_relu",
+        "to": "main_hidden"
+      },
+      {
+        "from": "main_hidden",
+        "to": "main_relu"
+      },
+      {
+        "from": "main_relu",
+        "to": "main"
+      },
+      {
+        "from": "shared_relu",
+        "to": "aux"
+      },
+      {
+        "from": "main",
+        "to": "main_loss"
+      },
+      {
+        "from": "loader",
+        "to": "main_loss",
+        "from_pin": 1,
+        "to_pin": 1
+      },
+      {
+        "from": "aux",
+        "to": "aux_loss"
+      },
+      {
+        "from": "loader",
+        "to": "aux_loss",
+        "from_pin": 1,
+        "to_pin": 1
+      },
+      {
+        "from": "main_loss",
+        "to": "adam"
+      },
+      {
+        "from": "aux_loss",
+        "to": "adam"
+      },
+      {
+        "from": "adam",
+        "to": "out"
+      }
+    ]
+  }
+}

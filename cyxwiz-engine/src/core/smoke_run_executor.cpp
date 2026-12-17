@@ -27,6 +27,9 @@ namespace {
 // A run's batches have no tag labels (PassMetrics reads them for token tagging).
 const std::vector<std::string> kNoTagLabels;
 
+constexpr const char* kSmokeRunPreferenceNote =
+    "the Smoke Run scores the chosen window with cross-entropy; the preference loss needs a full run";
+
 std::vector<size_t> ShapeOf(const Tensor& t) {
     return t.Shape();
 }
@@ -116,6 +119,16 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         return options.should_stop && options.should_stop();
     };
     result.requested_samples = max_samples;
+
+    // A graph with several losses (TOFIX251 251.15) steps in training.
+    if (std::string refusal = OneLossFeatureRefusal(config, "Smoke Run"); !refusal.empty()) {
+        result.summary = std::move(refusal);
+        result.issues.push_back({
+            IssueLevel::Error, -1, "SmokeRun", result.summary,
+            errors::Runtime::UnsupportedNode
+        });
+        return result;
+    }
 
     if (config.preprocessing_domain != PreprocessingDomain::Text) {
         result.summary = "Smoke Run currently supports text graphs in this slice.";
@@ -303,6 +316,9 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         : config.layers.back().type;
     // The run's loss over its batches, weighed as a training pass weighs them.
     MetricAccumulator::Totals run_totals;
+    // The loss node's Weight, as a training run reports and steps it.
+    const float loss_node_weight = RunLosses(config).front().weight;
+    const bool preference = config.loss_type == gui::NodeType::PreferencePairLoss;
 
     // Each batch is one training step (TOFIX242 2.3e, training_pass.h): the
     // forward, loss, backward and optimizer step a training run takes on a
@@ -368,7 +384,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         batch_metrics.Read("SmokeRun::ReadBatchLoss", "SmokeRun::ReadBatchAccuracy");
         const float loss_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - loss_start).count();
-        const float batch_loss = batch_metrics.Loss(loss.GetReduction());
+        const float batch_loss = loss_node_weight * batch_metrics.Loss(loss.GetReduction());
         const bool loss_ok = batch_metrics.totals.finite && std::isfinite(batch_loss);
         if (!loss_ok) {
             result.issues.push_back({
@@ -395,6 +411,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
             ShapeOf(predictions), ShapeOf(loss_tensor));
         loss_record.payload["batch"] = batch_index;
         loss_record.payload["loss"] = batch_loss;
+        if (preference) loss_record.payload["loss_note"] = kSmokeRunPreferenceNote;
         loss_record.payload["accuracy"] = result.last_accuracy;
         loss_record.payload["predictions_have_non_finite"] = pred_bad;
         loss_record.payload["prediction_shape"] = predictions.Shape();
@@ -427,7 +444,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         }
 
         const auto backward_start = std::chrono::steady_clock::now();
-        BackwardStep(model, loss, predictions, step);
+        BackwardStep(model, loss, predictions, step, loss_node_weight);
         const float backward_ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - backward_start).count();
 
@@ -494,7 +511,7 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         result.traces.push_back(std::move(grad_record));
     }
 
-    result.average_loss = static_cast<float>(run_totals.Loss(loss.GetReduction()));
+    result.average_loss = loss_node_weight * static_cast<float>(run_totals.Loss(loss.GetReduction()));
 
     const bool has_error = std::any_of(
         result.issues.begin(), result.issues.end(),
@@ -509,6 +526,15 @@ SmokeRunResult SmokeRunExecutor::RunTextSmoke(
         << ", batches=" << result.batches_seen
         << ", avg_loss=" << result.average_loss
         << ", last_acc=" << (result.last_accuracy * 100.0f) << "%";
+    // Preference Loss (DPO): the Smoke Run has no reference model, so its
+    // loss is not the graph's; it says so rather than report it as such.
+    if (preference) {
+        out << " (" << kSmokeRunPreferenceNote << ")";
+        result.issues.push_back({IssueLevel::Info, -1, "SmokeRun",
+                                 "The Smoke Run scores the chosen window with cross-entropy; the preference loss "
+                                 "needs a full run",
+                                 ""});
+    }
     result.summary = out.str();
 
     return result;

@@ -18,11 +18,20 @@
 //      its parameters are compared with the fixture's, put in the Engine's
 //      layouts by the same matcher.
 //
+// The model on a paired speech Data Loader's named pins (speech_named_inputs)
+// is trained the same way from its parts, its padded durations target
+// through the masked loss; its first step (output, loss, every gradient) is
+// held to torch's before the trajectory. The model with two losses on one
+// encoder (speech_two_heads, TOFIX251 251.15) is trained the same way: its
+// first step holds both outputs, each loss and every gradient of the
+// weighted backward to torch's.
+//
 //   test_oracle_train                      compare with the committed fixture
 //   test_oracle_train --write-exports DIR  write each model's export and spec
 //                                          (then run the generator)
 #include "training_oracle_test.h"
 #include "train_oracle_support.h"
+#include "../paired_speech_graph_test_util.h"
 #include "../../src/core/arrow_dataset.h"
 #include "../../src/core/code_export.h"
 #include "../../src/core/compute_path_record.h"
@@ -30,10 +39,13 @@
 #include "../../src/core/graph_compiler.h"
 #include "../../src/core/graph_compiler_dataset_hooks.h"
 #include "../../src/core/graph_node_factory.h"
+#include "../../src/core/loss_node_types.h"
+#include "../../src/core/paired_speech_text.h"
 #include "../../src/core/sequence_batcher.h"
 #include "../../src/core/sequence_length_readers.h"
 #include "../../src/core/sha256_digest.h"
 #include "../../src/core/training_executor.h"
+#include "../../src/core/training_pass.h"
 #include "../../src/core/weight_match.h"
 #include "../../src/core/weight_start.h"
 
@@ -597,6 +609,185 @@ json Spec(const ZooModel& model, const cyxwiz::GraphCodeExport& exported) {
     return spec;
 }
 
+// ------------------------------------------------------ named pins --
+
+// A graph on a paired speech Data Loader's named pins (TOFIX251 251.13) with a
+// padded target (251.14, design section 12): text -> Embedding 12 x 8 ->
+// Transformer Encoder (d 8, 2 heads, ff 16; the text's lengths), plus
+// speaker -> Embedding 3 x 8 -> Unsqueeze (a size-1 token axis), added to
+// every token; a per-token head (Time Distributed, 1 unit); MSE Loss on the
+// durations pin with Targets log(1 + target), over each row's real tokens;
+// Adam clip. The audio pin goes to a Mel Spectrogram whose output stays
+// unlinked: the model does not read it, and its frames are the ones the
+// durations are counted in. Its export takes forward(self, text, speaker)
+// and the loop unpacks the durations and their lengths. The generator holds that export
+// against a model written from torch's own modules (the output and every
+// gradient within 1e-5, the masked loss too) and records its first step and
+// its trajectory; the Engine trains the same graph from the same weights.
+const char* const kNamedInputsModel = "speech_named_inputs";
+
+cyxwiz::test::paired_graph::Graph NamedInputsGraph() {
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    for (auto& node : g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.parameters["learning_rate"] = "0.01";
+            node.parameters["grad_clip_norm"] = "1.0";
+        }
+    const int text = g.Add(NodeType::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int encoder = g.Add(NodeType::TransformerEncoder, "Text encoder",
+                              {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
+                               {"ffn_dropout", "0.0"}});
+    const int speaker = g.Add(NodeType::Embedding, "Speaker embedding", {{"num_embeddings", "3"}, {"embedding_dim", "8"}});
+    const int per_token = g.Add(NodeType::Unsqueeze, "Speaker per token", {{"dim", "0"}});
+    const int with_speaker = g.Add(NodeType::Add, "With speaker");
+    const int head = g.Add(NodeType::TimeDistributed, "Duration head", {{"units", "1"}});
+    g.Field("text", text);
+    g.Link(text, encoder);
+    g.Field("speaker", speaker);
+    g.Link(speaker, per_token);
+    g.Link(encoder, with_speaker, 0, 0);
+    g.Link(per_token, with_speaker, 0, 1);
+    g.Link(with_speaker, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    // Last, so the other nodes keep their ids and the export its v<id> names.
+    g.Field("audio", g.Add(NodeType::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
+    return g;
+}
+
+// The export the Studio writes for it: one compile, its parts and their
+// lengths (AddSequenceLengthsToExport).
+cyxwiz::GraphCodeExport NamedInputsExport(const cyxwiz::test::paired_graph::Graph& g) {
+    cyxwiz::CodeExportOptions options;
+    options.timestamp = false;
+    cyxwiz::GraphCompiler compiler;
+    const cyxwiz::TrainingConfiguration config =
+        compiler.Compile(g.nodes, g.links, /*allow_unloaded_data=*/true, cyxwiz::GraphCompiler::Purpose::ModelImport);
+    options.output_activation_left_out_node_id = config.output_activation_left_out_node_id;
+    cyxwiz::AddSequenceLengthsToExport(config, options);
+    return cyxwiz::ExportGraphCode(g.nodes, g.links, cyxwiz::CodeFramework::PyTorch, options);
+}
+
+// The generator's spec: the parts in pin order (text padded with 0 to 7
+// tokens, one speaker id per row), the target (durations 1 to 5 on each real
+// token of the text, 0 after; log(1 + target), the mean over the real
+// tokens), the rows and the modules.
+json NamedInputsSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::GraphCodeExport& exported) {
+    json modules = json::array();
+    for (const auto& module : exported.modules)
+        for (const auto& node : g.nodes)
+            if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
+    return {{"model", kNamedInputsModel},
+            {"summary", "a paired speech Data Loader's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, "
+                        "transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); speaker -> Embedding "
+                        "3 x 8 -> Unsqueeze, added to every token; a per-token head (1 unit); MSE on the padded "
+                        "durations (1-5, log(1 + target)), the mean over the real tokens; Adam clip"},
+            {"parts", json::array({{{"name", "text"}, {"kind", "tokens"}, {"ids", 12}, {"steps", 7}},
+                                   {{"name", "speaker"}, {"kind", "ids"}, {"ids", 3}}})},
+            {"target", {{"name", "durations"}, {"kind", "durations"}, {"of", "text"}, {"top", 5}, {"log1p", true},
+                        {"reduction", "mean"}}},
+            {"task", "regression"},
+            {"rows", 40},
+            {"batch_size", 8},
+            {"modules", modules}};
+}
+
+// Two losses on one encoder (TOFIX251 251.15, design section 23 row 5): text
+// -> Embedding 12 x 8 -> Transformer Encoder (as above), shared by a per-token
+// head (1 unit) with MSE Loss on the durations pin (Targets log(1 + target),
+// weight 0.1, the mean over each row's real tokens) and a Global Avg Pool
+// over the text's real tokens -> Dense 3 with Cross Entropy on the speaker
+// pin (weight 1); Adam clip. The audio pin goes to an unlinked Mel, as above.
+// Its export's forward(self, text) returns both predictions and the loop sums
+// each loss times its weight; the generator holds it against torch's own
+// model and records the first step and the trajectory.
+const char* const kTwoHeadsModel = "speech_two_heads";
+
+cyxwiz::test::paired_graph::Graph TwoHeadsGraph() {
+    namespace paired = cyxwiz::test::paired_graph;
+    paired::Graph g = paired::PairedBase({{"audio_durations", "column"}}, "speech", {}, {}, NodeType::MSELoss);
+    g.Node(g.loss).parameters[cyxwiz::kLossTargetsParameter] = cyxwiz::kLossTargetsLog1p;
+    g.Node(g.loss).parameters[cyxwiz::kLossWeightParameter] = "0.1";
+    int adam = -1;
+    for (auto& node : g.nodes)
+        if (node.type == NodeType::Adam) {
+            node.parameters["learning_rate"] = "0.01";
+            node.parameters["grad_clip_norm"] = "1.0";
+            adam = node.id;
+        }
+    const int text = g.Add(NodeType::Embedding, "Text embedding", {{"num_embeddings", "12"}, {"embedding_dim", "8"}});
+    const int encoder = g.Add(NodeType::TransformerEncoder, "Text encoder",
+                              {{"d_model", "8"}, {"num_heads", "2"}, {"dim_feedforward", "16"}, {"dropout", "0.0"},
+                               {"ffn_dropout", "0.0"}});
+    const int head = g.Add(NodeType::TimeDistributed, "Duration head", {{"units", "1"}});
+    const int pool = g.Add(NodeType::GlobalAvgPool, "Text pool");
+    const int scores = g.Add(NodeType::Dense, "Speaker scores", {{"units", "3"}});
+    const int speaker_loss = g.Add(NodeType::CrossEntropyLoss, "Speaker loss");
+    g.Field("text", text);
+    g.Link(text, encoder);
+    g.Link(encoder, head);
+    g.Link(head, g.loss, 0, 0);
+    g.Field("durations", g.loss, 1);
+    g.Link(encoder, pool);
+    g.Link(pool, scores);
+    g.Link(scores, speaker_loss, 0, 0);
+    g.Field("speaker", speaker_loss, 1);
+    g.Link(speaker_loss, adam);
+    // Last, so the other nodes keep their ids and the export its v<id> names.
+    g.Field("audio", g.Add(NodeType::MelSpectrogram, "Mel", {{"n_fft", "256"}, {"hop_length", "128"}, {"n_mels", "12"}}));
+    return g;
+}
+
+// The generator's spec: the text in pin order, the durations target (as
+// above, with its weight) and the speaker as the class target, with its.
+json TwoHeadsSpec(const cyxwiz::test::paired_graph::Graph& g, const cyxwiz::GraphCodeExport& exported) {
+    json modules = json::array();
+    for (const auto& module : exported.modules)
+        for (const auto& node : g.nodes)
+            if (node.id == module.node_id) modules.push_back({{"node", node.name}, {"module", module.name}});
+    return {{"model", kTwoHeadsModel},
+            {"summary", "a paired speech Data Loader's named pins, two losses on one encoder: text (pad 0, lengths "
+                        "1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys "
+                        "hidden); a per-token head (1 unit), MSE on the padded durations (1-5, log(1 + target)), the "
+                        "mean over the real tokens, weight 0.1; the mean over the real tokens -> Dense 3, Cross "
+                        "Entropy on the speaker, weight 1; Adam clip"},
+            {"parts", json::array({{{"name", "text"}, {"kind", "tokens"}, {"ids", 12}, {"steps", 7}}})},
+            {"target", {{"name", "durations"}, {"kind", "durations"}, {"of", "text"}, {"top", 5}, {"log1p", true},
+                        {"reduction", "mean"}, {"weight", 0.1}}},
+            {"class_target", {{"name", "speaker"}, {"ids", 3}, {"weight", 1.0}}},
+            {"task", "several_losses"},
+            {"rows", 40},
+            {"batch_size", 8},
+            {"modules", modules}};
+}
+
+// The export of a graph on named pins against the committed one, and the
+// generator's check of it against torch's own model.
+void CheckNamedExport(const json& fixture, const std::string& name,
+                      const cyxwiz::test::paired_graph::Graph& graph) {
+    std::cout << name << ": the export of a graph on named pins\n";
+    const auto exported = NamedInputsExport(graph);
+    const std::string committed = ReadText(FixtureDir() / (name + ".py"));
+    Check(!committed.empty(), name + ": the committed export is readable");
+    Check(exported.code == committed,
+          name + ": the Engine's PyTorch export is the committed one (if the export changed: "
+                 "test_oracle_train --write-exports, then the generator)");
+    const auto it = std::find_if(fixture.at("models").begin(), fixture.at("models").end(),
+                                 [&](const json& c) { return c.at("name") == name; });
+    Check(it != fixture.at("models").end(), name + ": the fixture has it");
+    if (it == fixture.at("models").end()) return;
+    Check(it->at("export_sha256") == Sha256Text(committed), name + ": the fixture was made from the committed export");
+    const json& reference = it->at("reference");
+    const double tolerance = reference.at("tolerance").get<double>();
+    Check(tolerance <= 1e-5 && reference.at("output_max_abs").get<double>() <= tolerance &&
+              reference.at("gradient_max_abs").get<double>() <= tolerance &&
+              reference.at("loss_max_abs").get<double>() <= tolerance,
+          name + ": the export's output, gradients and loss are torch's own model's within " +
+              std::to_string(tolerance));
+}
+
 int WriteExports(const fs::path& dir) {
     fs::create_directories(dir);
     for (const ZooModel& model : Zoo()) {
@@ -605,6 +796,18 @@ int WriteExports(const fs::path& dir) {
         std::ofstream(dir / (model.name + ".json"), std::ios::binary) << Spec(model, exported).dump(2) << "\n";
         std::cout << "wrote " << (dir / (model.name + ".py")).string() << "\n";
     }
+    const auto named = NamedInputsGraph();
+    const auto exported = NamedInputsExport(named);
+    const std::string name = kNamedInputsModel;
+    std::ofstream(dir / (name + ".py"), std::ios::binary) << exported.code;
+    std::ofstream(dir / (name + ".json"), std::ios::binary) << NamedInputsSpec(named, exported).dump(2) << "\n";
+    std::cout << "wrote " << (dir / (name + ".py")).string() << "\n";
+    const auto two = TwoHeadsGraph();
+    const auto two_exported = NamedInputsExport(two);
+    const std::string two_name = kTwoHeadsModel;
+    std::ofstream(dir / (two_name + ".py"), std::ios::binary) << two_exported.code;
+    std::ofstream(dir / (two_name + ".json"), std::ios::binary) << TwoHeadsSpec(two, two_exported).dump(2) << "\n";
+    std::cout << "wrote " << (dir / (two_name + ".py")).string() << "\n";
     return 0;
 }
 
@@ -676,6 +879,73 @@ std::unique_ptr<cyxwiz::IBatcher> TokenRows(const json& c, int batch_size) {
     return std::make_unique<cyxwiz::SequenceBatcher>(std::move(samples), batcher);
 }
 
+// A named-parts fixture's rows as the speech batcher hands them out
+// (speech_batcher.cpp): the text Int64 [B, steps] padded with 0 and its
+// lengths, the speaker Int64 [B], the durations Int32 [B, steps] padded with
+// 0 and the text's lengths; in order, Train only. Every batch keeps the
+// fixture's width (the speech batcher pads to the batch's longest row; the
+// encoder and the loss read the same real tokens either way, and the output
+// keeps torch's shape).
+class NamedPartsBatches final : public cyxwiz::IBatcher {
+public:
+    NamedPartsBatches(const json& c, size_t batch_size)
+        : text_(c.at("parts").at(cyxwiz::kSpeechTextField).at("values").get<std::vector<float>>()),
+          speaker_(c.at("parts").at(cyxwiz::kSpeechSpeakerField).at("values").get<std::vector<float>>()),
+          durations_(c.at("target").at("values").at("values").get<std::vector<float>>()),
+          lengths_(c.at("target").at("lengths").get<std::vector<int32_t>>()),
+          batch_size_(batch_size),
+          steps_(lengths_.empty() ? 0 : text_.size() / lengths_.size()) {}
+
+    cyxwiz::Batch GetNextBatch() override {
+        const size_t first = next_ * batch_size_;
+        if (first >= lengths_.size()) {
+            ended_ = true;
+            return cyxwiz::Batch{};
+        }
+        ++next_;
+        const size_t n = (std::min)(batch_size_, lengths_.size() - first);
+        std::vector<int64_t> text(n * steps_), speaker(n);
+        std::vector<int32_t> durations(n * steps_);
+        const std::vector<int32_t> lengths(lengths_.begin() + first, lengths_.begin() + first + n);
+        for (size_t i = 0; i < n * steps_; ++i) {
+            text[i] = static_cast<int64_t>(text_[first * steps_ + i]);
+            durations[i] = static_cast<int32_t>(durations_[first * steps_ + i]);
+        }
+        for (size_t r = 0; r < n; ++r) speaker[r] = static_cast<int64_t>(speaker_[first + r]);
+        const cyxwiz::Tensor row_lengths(std::vector<size_t>{n}, lengths.data(), cyxwiz::DataType::Int32);
+        cyxwiz::Batch batch;
+        batch.fields = {
+            {cyxwiz::kSpeechTextField, cyxwiz::Tensor(std::vector<size_t>{n, steps_}, text.data(), cyxwiz::DataType::Int64),
+             row_lengths},
+            {cyxwiz::kSpeechSpeakerField, cyxwiz::Tensor(std::vector<size_t>{n}, speaker.data(), cyxwiz::DataType::Int64),
+             cyxwiz::Tensor()},
+            {cyxwiz::kSpeechDurationsField,
+             cyxwiz::Tensor(std::vector<size_t>{n, steps_}, durations.data(), cyxwiz::DataType::Int32), row_lengths}};
+        for (size_t r = 0; r < n; ++r) batch.row_ids.push_back(static_cast<int64_t>(first + r));
+        batch.size = n;
+        batch.last = first + n == lengths_.size();
+        return batch;
+    }
+    void Reset() override {
+        next_ = 0;
+        ended_ = false;
+    }
+    bool IsEpochComplete() const override { return ended_; }
+    size_t GetNumBatches() const override { return (lengths_.size() + batch_size_ - 1) / batch_size_; }
+    size_t GetNumSamples() const override { return lengths_.size(); }
+    bool HasPhase(cyxwiz::BatcherPhase phase) const override { return phase == cyxwiz::BatcherPhase::Train; }
+    void SetRoleTransform(const cyxwiz::RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+
+private:
+    std::vector<float> text_, speaker_, durations_;
+    std::vector<int32_t> lengths_;
+    size_t batch_size_ = 1;
+    size_t steps_ = 0;
+    size_t next_ = 0;
+    bool ended_ = false;
+};
+
 std::vector<std::string> TagNames(const json& c) {
     std::vector<std::string> names;
     for (int k = 0; k < c.at("classes").get<int>(); ++k) names.push_back("tag" + std::to_string(k));
@@ -684,6 +954,15 @@ std::vector<std::string> TagNames(const json& c) {
 
 std::unique_ptr<cyxwiz::TrainingExecutor> MakeExecutor(const cyxwiz::TrainingConfiguration& config, const json& c,
                                                        int batch_size) {
+    if (c.contains("parts")) {
+        auto parts = std::make_shared<NamedPartsBatches>(c, static_cast<size_t>(batch_size));
+        return std::make_unique<cyxwiz::TrainingExecutor>(
+            config, cyxwiz::RunBatchers::RolesFrom([parts](const cyxwiz::TrainingConfiguration&, int) {
+                cyxwiz::RoleBatchers roles;
+                roles.train = parts;
+                return roles;
+            }));
+    }
     if (c.at("task") == "token_classification")
         return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Sequence(TokenRows(c, batch_size), TagNames(c)));
     return std::make_unique<cyxwiz::TrainingExecutor>(config, cyxwiz::RunBatchers::Table(Rows(c), "label"));
@@ -974,6 +1253,217 @@ void RunModel(const ZooModel& model, const json& c, const json& tolerance) {
     fs::remove_all(work);
 }
 
+// The named-pins model's first step, from the fixture's starting weights,
+// through the step's own functions (TrainingPassBatches, ForwardStep,
+// StepLossForward, BackwardStep): the output, the masked loss and every
+// parameter's gradient, before clipping and the optimizer, within the
+// reference's tolerance (1e-5).
+void CheckNamedInputsStepOne(const cyxwiz::TrainingConfiguration& config, const json& c) {
+    const std::string name = kNamedInputsModel;
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok() && built.loss != nullptr, name + ": the model builds (" + built.error_message + ")");
+    if (!built.ok() || !built.loss) return;
+    cyxwiz::weight_match::Report report;
+    std::string error;
+    const bool started = cyxwiz::StartFromWeightsFile(FixtureDir() / c.at("init_weights").get<std::string>(),
+                                                      *built.model, built.module_provenance, report, error);
+    Check(started && report.fresh == 0, name + ": every layer starts from the fixture's weights (" + error +
+                                            report.Summary() + ")");
+    if (!started) return;
+    built.model->SetTraining(true);
+    NamedPartsBatches batcher(c, static_cast<size_t>(config.batch_size));
+    cyxwiz::TrainingPassBatches batches(batcher, config);
+    cyxwiz::TrainingStepInput step;
+    Check(batches.Next(step) && step.target_lengths != nullptr,
+          name + ": the first batch, its durations target with the text's lengths");
+    if (!step.batch || !step.target_lengths) return;
+
+    const json& expected = c.at("step_one");
+    const double tolerance = c.at("reference").at("tolerance").get<double>();
+    const auto values = [](const cyxwiz::Tensor& tensor) {
+        const float* data = tensor.ReadData<float>();
+        return std::vector<float>(data, data + tensor.NumElements());
+    };
+    Difference worst;
+    const cyxwiz::Tensor output = cyxwiz::ForwardStep(*built.model, config, step);
+    Check(output.Shape() == expected.at("output").at("shape").get<std::vector<size_t>>(),
+          name + ": step one's output has torch's shape (" + cyxwiz::weight_match::ShapeText(output.Shape()) + ")");
+    Compare(values(output), expected.at("output").at("values").get<std::vector<float>>(), tolerance, 0.0,
+            "step one output", worst);
+    const cyxwiz::Tensor loss = cyxwiz::StepLossForward(*built.loss, output, step);
+    Compare(values(loss), {expected.at("loss").get<float>()}, tolerance, 0.0, "step one loss", worst);
+    cyxwiz::BackwardStep(*built.model, *built.loss, output, step);
+    std::string problem;
+    const auto want = ExpectedInEngineLayout(expected.at("gradients"), *built.model, built.module_provenance, problem);
+    const auto have = built.model->GetGradients();
+    size_t compared = 0;
+    for (const auto& [key, wanted] : want) {
+        const auto it = have.find(key);
+        if (it == have.end()) {
+            worst.excess = 1e30;
+            worst.where = "step one: the model has no gradient " + key;
+            continue;
+        }
+        Compare(values(it->second), wanted, tolerance, 0.0, "step one gradient " + key, worst);
+        ++compared;
+    }
+    Check(problem.empty() && compared == have.size() && compared > 0,
+          name + ": every parameter's gradient compared (" + std::to_string(compared) + " of " +
+              std::to_string(have.size()) + ") " + problem);
+    Check(worst.excess <= 1.0, name + ": step one's output, masked loss and gradients are torch's within " +
+                                   std::to_string(tolerance) + " (worst " + std::to_string(worst.abs) + " at " +
+                                   worst.where + ")");
+}
+
+// The two-heads model's first step (TOFIX251 251.15) from the fixture's
+// starting weights, through the objective the run trains with (RunObjective,
+// ObjectivePass): both outputs, each loss and every parameter's gradient of
+// the weighted backward, before clipping and the optimizer, within the
+// reference's tolerance (1e-5).
+void CheckTwoHeadsStepOne(const cyxwiz::TrainingConfiguration& config, const json& c) {
+    const std::string name = kTwoHeadsModel;
+    cyxwiz::test::PinTrainingDevice();
+    cyxwiz::BuiltExecutableModel built = cyxwiz::BuildExecutableFromConfig(config);
+    Check(built.ok() && built.loss != nullptr, name + ": the model builds (" + built.error_message + ")");
+    if (!built.ok() || !built.loss) return;
+    cyxwiz::weight_match::Report report;
+    std::string error;
+    const bool started = cyxwiz::StartFromWeightsFile(FixtureDir() / c.at("init_weights").get<std::string>(),
+                                                      *built.model, built.module_provenance, report, error);
+    Check(started && report.fresh == 0, name + ": every layer starts from the fixture's weights (" + error +
+                                            report.Summary() + ")");
+    if (!started) return;
+    built.model->SetTraining(true);
+    NamedPartsBatches batcher(c, static_cast<size_t>(config.batch_size));
+    cyxwiz::TrainingPassBatches batches(batcher, config);
+    cyxwiz::TrainingStepInput step;
+    Check(batches.Next(step) && step.target_lengths != nullptr && step.more_targets.size() == 1,
+          name + ": the first batch, its durations target with the text's lengths and the speaker target");
+    if (!step.batch || !step.target_lengths || step.more_targets.size() != 1) return;
+
+    const json& expected = c.at("step_one");
+    const double tolerance = c.at("reference").at("tolerance").get<double>();
+    const auto values = [](const cyxwiz::Tensor& tensor) {
+        const float* data = tensor.ReadData<float>();
+        return std::vector<float>(data, data + tensor.NumElements());
+    };
+    Difference worst;
+    const cyxwiz::RunObjective objective(config, *built.loss, nullptr);
+    const cyxwiz::Tensor output = cyxwiz::ForwardStep(*built.model, config, step);
+    const std::vector<cyxwiz::Tensor> predictions = objective.Predictions(*built.model, output);
+    Check(objective.Count() == 2 && predictions.size() == 2, name + ": two losses, a prediction each");
+    if (predictions.size() != 2) return;
+    for (size_t i = 0; i < predictions.size(); ++i) {
+        const json& want = expected.at("outputs").at(i);
+        Check(predictions[i].Shape() == want.at("shape").get<std::vector<size_t>>(),
+              name + ": step one's output " + std::to_string(i + 1) + " has torch's shape (" +
+                  cyxwiz::weight_match::ShapeText(predictions[i].Shape()) + ")");
+        Compare(values(predictions[i]), want.at("values").get<std::vector<float>>(), tolerance, 0.0,
+                "step one output " + std::to_string(i + 1), worst);
+    }
+    cyxwiz::ObjectivePass pass(objective, {}, false);
+    const std::vector<cyxwiz::Tensor> losses = pass.Forward(predictions, step);
+    for (size_t i = 0; i < losses.size(); ++i)
+        Compare(values(losses[i]), {expected.at("losses").at(i).get<float>()}, tolerance, 0.0,
+                "step one loss " + std::to_string(i + 1), worst);
+    objective.Backward(*built.model, predictions, step);
+    std::string problem;
+    const auto want = ExpectedInEngineLayout(expected.at("gradients"), *built.model, built.module_provenance, problem);
+    const auto have = built.model->GetGradients();
+    size_t compared = 0;
+    for (const auto& [key, wanted] : want) {
+        const auto it = have.find(key);
+        if (it == have.end()) {
+            worst.excess = 1e30;
+            worst.where = "step one: the model has no gradient " + key;
+            continue;
+        }
+        Compare(values(it->second), wanted, tolerance, 0.0, "step one gradient " + key, worst);
+        ++compared;
+    }
+    Check(problem.empty() && compared == have.size() && compared > 0,
+          name + ": every parameter's gradient compared (" + std::to_string(compared) + " of " +
+              std::to_string(have.size()) + ") " + problem);
+    Check(worst.excess <= 1.0, name + ": step one's outputs, each loss and the weighted backward's gradients are "
+                                      "torch's within " + std::to_string(tolerance) + " (worst " +
+                                      std::to_string(worst.abs) + " at " + worst.where + ")");
+}
+
+// The named-pins model trained by the Engine (TOFIX251 251.14): the graph
+// compiled as the Studio compiles it, its parameter nodes named after the
+// export's modules, started from the fixture's state-dict, then one epoch
+// over the fixture's parts in order: after each step the running loss (each
+// batch weighed by its real tokens) and every parameter against torch's.
+void CheckNamedTraining(const json& fixture, const std::string& name, cyxwiz::test::paired_graph::Graph g) {
+    std::cout << name << ": trained by the Engine from its named pins\n";
+    const auto it = std::find_if(fixture.at("models").begin(), fixture.at("models").end(),
+                                 [&](const json& c) { return c.at("name") == name; });
+    if (it == fixture.at("models").end()) return;  // CheckNamedInputsExport says so
+    const json& c = *it;
+    const bool two_heads = c.contains("losses");
+    const auto exported = NamedInputsExport(g);
+    for (const auto& module : exported.modules)
+        for (auto& node : g.nodes)
+            if (node.id == module.node_id) node.name = module.name;
+    cyxwiz::TrainingConfiguration config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+    Check(config.is_valid && !config.HasErrors() && !config.losses.empty() &&
+              config.losses.front().target_part == cyxwiz::kSpeechDurationsField,
+          name + ": the graph compiles, the durations its target: " + cyxwiz::test::paired_graph::ErrorsOf(config));
+    Check(!two_heads || (config.losses.size() == 2 && config.losses[1].target_part == cyxwiz::kSpeechSpeakerField &&
+                         config.losses[0].weight == 0.1f && config.losses[1].weight == 1.0f),
+          name + ": two losses, the speaker the second's target, weights 0.1 and 1");
+    if (!config.is_valid || config.HasErrors()) return;
+
+    const fs::path work = fs::temp_directory_path() / ("cyxwiz_oracle_train_" + name);
+    fs::remove_all(work);
+    fs::create_directories(work);
+    const int batch_size = c.at("batch_size").get<int>();
+    config.batch_size = batch_size;
+    config.train_ratio = 1.0f;
+    config.val_ratio = 0.0f;
+    config.test_ratio = 0.0f;
+    config.shuffle = false;
+    config.num_workers = 0;
+    config.save_best_checkpoint = false;
+    config.early_stopping_patience = 0;
+    config.log_interval = 1;
+    config.checkpoint_dir = (work / "checkpoints").string();
+    config.initialize_from_weights_file = (FixtureDir() / c.at("init_weights").get<std::string>()).string();
+
+    if (two_heads)
+        CheckTwoHeadsStepOne(config, c);
+    else
+        CheckNamedInputsStepOne(config, c);
+
+    const json& tolerance = fixture.at("tolerance");
+    const double atol = tolerance.at("atol").get<double>();
+    const double rtol = tolerance.at("rtol").get<double>();
+    // The attention's key bias: no gradient reaches it (a softmax ignores a
+    // constant per query), so only rounding noise moves it, and Adam scales
+    // that noise up to steps of about its learning rate, in a direction the
+    // noise picks on each side (the padded transformer cases take SGD for
+    // this). Over the run the two sides stay within 2 x rate x steps.
+    const size_t steps = c.at("steps").size();
+    const double noise_atol = std::max(tolerance.at("noise_atol").get<double>(),
+                                       2.0 * static_cast<double>(config.learning_rate) * static_cast<double>(steps));
+    const Trajectory run = Train(config, c, batch_size, atol, rtol, noise_atol, true);
+    Check(run.status == "completed", name + ": the run completes (" + run.status + ": " + run.reason + ")");
+    Check(run.layout_problem.empty(), name + ": every layer takes the fixture's values: " + run.layout_problem);
+    Check(run.steps == steps && run.values > 0, name + ": " + std::to_string(run.steps) + " of " +
+                                                    std::to_string(steps) + " steps compared, " +
+                                                    std::to_string(run.values) + " values");
+    Check(run.worst.excess <= 1.0, name + ": every step within tolerance (worst " + std::to_string(run.worst.excess) +
+                                       " tolerances, " + std::to_string(run.worst.abs) + " at " + run.worst.where +
+                                       ")");
+    cyxwiz::TrainingConfiguration mutated = config;
+    mutated.learning_rate *= 1.1f;
+    const Trajectory miss = Train(mutated, c, batch_size, atol, rtol, noise_atol, false);
+    Check(miss.worst.excess > 10.0, name + ": learning rate x 1.1 misses (" + std::to_string(miss.worst.excess) +
+                                        " tolerances at " + miss.worst.where + ")");
+    fs::remove_all(work);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -997,6 +1487,10 @@ int main(int argc, char** argv) {
             Check(it != fixture.at("models").end(), model.name + ": the fixture has it");
             if (it != fixture.at("models").end()) RunModel(model, *it, fixture.at("tolerance"));
         }
+        CheckNamedExport(fixture, kNamedInputsModel, NamedInputsGraph());
+        CheckNamedTraining(fixture, kNamedInputsModel, NamedInputsGraph());
+        CheckNamedExport(fixture, kTwoHeadsModel, TwoHeadsGraph());
+        CheckNamedTraining(fixture, kTwoHeadsModel, TwoHeadsGraph());
         const std::string device_problem = cyxwiz::test::TrainingDeviceProblem();
         Check(device_problem.empty(), "every run on the requested device: " + device_problem);
     } catch (const std::exception& e) {

@@ -24,6 +24,7 @@ struct Chip {
 struct Tile {
     std::string value;
     std::string label;
+    std::string help;  // hover text; empty: none
 };
 
 struct ClassRow {

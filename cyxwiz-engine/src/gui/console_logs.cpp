@@ -198,42 +198,23 @@ void Console::SetLogsNotice(std::string message) {
   logs_notice_until_ = ImGui::GetTime() + 2.5;
 }
 
-void Console::UpdateLogsProblemBadge() {
+void Console::UpdateLogsProblemBadge(bool expanded) {
+  const bool visible = expanded && show_window_ && workbench_.HasActiveSession() &&
+                       workbench_.ActiveKind() == ConsoleSessionKind::Logs;
   const double now = ImGui::GetTime();
-  if (now < logs_badge_next_check_)
+  if (visible == logs_were_visible_ && now < logs_badge_next_check_)
     return;
+  logs_were_visible_ = visible;
   logs_badge_next_check_ = now + 0.5;
 
-  std::optional<std::uint64_t> logs_id;
+  const auto stats = cyxwiz::RuntimeLogStore::Instance().GetStats();
+  const auto count = logs_problem_badge_.Update(stats.problem_count, visible);
   for (const auto &session : workbench_.Sessions()) {
     if (session.kind == ConsoleSessionKind::Logs) {
-      logs_id = session.id;
+      workbench_.SetProblemBadge(session.id, count);
       break;
     }
   }
-  if (!logs_id)
-    return;
-  auto &store = cyxwiz::RuntimeLogStore::Instance();
-  const uint64_t newest = store.GetStats().newest_sequence;
-  const bool logs_visible = show_window_ && workbench_.ActiveSessionId() == logs_id;
-  if (logs_visible || logs_badge_checked_sequence_ == 0) {
-    logs_badge_checked_sequence_ = newest;
-    logs_problem_badge_ = 0;
-    workbench_.SetProblemBadge(*logs_id, 0);
-    return;
-  }
-  if (newest <= logs_badge_checked_sequence_)
-    return;
-  cyxwiz::RuntimeLogSnapshotRequest request;
-  request.after_sequence = logs_badge_checked_sequence_;
-  request.limit = store.GetStats().capacity;
-  const auto snapshot = store.Snapshot(request);
-  for (const auto &event : snapshot.events) {
-    if (cyxwiz::logs::IsProblemLevel(event.level))
-      ++logs_problem_badge_;
-  }
-  logs_badge_checked_sequence_ = newest;
-  workbench_.SetProblemBadge(*logs_id, logs_problem_badge_);
 }
 
 void Console::RenderLogsSession(bool request_focus) {

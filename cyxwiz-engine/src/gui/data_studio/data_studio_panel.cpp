@@ -466,6 +466,8 @@ void DataStudioPanel::RefreshView() {
         d.columns = entry.columns;
         d.tabular = IsTabularDataset(entry);
         d.images = entry.modality == DatasetModality::Image && !d.tabular;
+        if (!d.tabular && entry.modality == DatasetModality::Audio) d.unit = "clips";
+        if (!d.tabular && entry.modality == DatasetModality::PairedSpeech) d.unit = "recordings with text";
         if (d.images) {
             const ImageIndexStatus index = GetImageIndexStatus(d.name);
             if (index.state == ImageIndexStatus::State::Building)

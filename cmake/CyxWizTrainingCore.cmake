@@ -100,6 +100,7 @@ endif()
 add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/training_executor.cpp
     ${_cyxwiz_engine_src}/core/training_pass.cpp
+    ${_cyxwiz_engine_src}/core/preference_step.cpp
     ${_cyxwiz_engine_src}/core/metric_accumulator.cpp
     ${_cyxwiz_engine_src}/core/run_execution_device.cpp
     ${_cyxwiz_engine_src}/core/optimizer_step.cpp
@@ -183,6 +184,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
     ${_cyxwiz_engine_src}/core/audio_augmentation.cpp
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
+    ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp

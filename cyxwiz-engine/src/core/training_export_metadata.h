@@ -21,7 +21,7 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     config.beta1 = source.beta1; config.beta2 = source.beta2; config.epsilon = source.epsilon;
     config.batch_size = source.batch_size;
     config.epochs = source.epochs;
-    config.loss_function = source.GetLossName();
+    config.loss_function = RunLossName(source);
     config.dataset_name = source.dataset_name;
     if (source.output_size > static_cast<size_t>((std::numeric_limits<int>::max)()))
         throw std::invalid_argument("Export output width exceeds metadata range");

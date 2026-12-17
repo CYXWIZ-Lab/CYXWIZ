@@ -56,7 +56,7 @@ loader does not recognise.
 The formats and their options are in
 [Data Input formats](../main-window/data-input-formats.md).
 
-## "... Previous loaded dataset remains active."
+## "... The set loaded before stays in use."
 
 Not a second error. A new **Apply** failed, and the node keeps the data it
 had loaded before. Fix the cause of the first part of the message and apply

@@ -2,12 +2,17 @@
 
 #include "classification_decision.h"
 #include "label_policy.h"
+#include "loss_node_types.h"
 #include "model_builder.h"
 #include "sequence_length_readers.h"
 #include "spatial_batch_layout.h"
 #include "spatial_sequential_head.h"
 #include "training_trace_collector.h"
 
+#include <arrayfire.h>
+
+#include <algorithm>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -22,6 +27,62 @@ StepKind StepKindOf(const LabelPolicy& policy) {
 TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& tokens)
     : batcher_(&batcher), kind_(StepKindOf(tokens)), ignore_index_(tokens.ignore_index) {}
 
+TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config)
+    : batcher_(&batcher) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    reads_.assign(losses.size(), TargetRead{});
+    if (!config.HasFields()) return;
+    for (size_t i = 0; i < losses.size(); ++i) {
+        reads_[i].part = losses[i].target_part;
+        reads_[i].float_targets = losses[i].continuous;
+        reads_[i].log1p_targets = losses[i].continuous && LossTargetsLog1p(losses[i].params);
+    }
+}
+
+TrainingStepInput TrainingStepInput::ForLoss(size_t loss) const {
+    if (loss == 0) {
+        TrainingStepInput first = *this;
+        first.more_targets.clear();
+        return first;
+    }
+    if (loss > more_targets.size()) throw std::out_of_range("the step has no targets for loss " + std::to_string(loss));
+    TrainingStepInput step = *this;
+    step.more_targets.clear();
+    step.targets = more_targets[loss - 1].targets;
+    step.target_lengths = more_targets[loss - 1].lengths;
+    return step;
+}
+
+const Tensor* TrainingPassBatches::ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
+    lengths = nullptr;
+    if (!read.part) return &batch_.labels;
+    // The part bound to the loss's targets, found by its compiled name.
+    const BatchField* part = batch_.FindField(*read.part);
+    if (!part) {
+        throw std::runtime_error(
+            read.part->empty()
+                ? "the batch has named parts (" + BatchShapesText(batch_) + "), and none is the loss's targets"
+                : "the batch has no '" + *read.part + "' part, which the loss's targets read (the batch has " +
+                      BatchShapesText(batch_) + ")");
+    }
+    // A padded part's lengths, one object for the step's loss forward and
+    // backward and its metrics (the mask made once, on the device).
+    lengths = part->HasLengths() ? std::make_shared<const SequenceLengths>(part->lengths, part->values.Shape().at(1))
+                                 : nullptr;
+    // A regression loss reads Float32: an integer part is cast on the
+    // device, once per batch, and log(1 + target) taken in the same pass
+    // when the loss asks for it. A classification loss takes the integer
+    // ids as they are, as it takes a class label's.
+    const DataType type = part->values.GetDataType();
+    if (read.log1p_targets || (read.float_targets && type != DataType::Float32 && type != DataType::Float64)) {
+        af::array values = af::flat(part->values.GetRowMajorFlatArray()).as(f32);
+        if (read.log1p_targets) values = af::log1p(values);
+        read.cast = Tensor::FromRowMajorFlatArray(values, part->values.Shape());
+        return &read.cast;
+    }
+    return &part->values;
+}
+
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
     batch_ = batcher_->GetNextBatch();
@@ -31,7 +92,12 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
-    step.targets = &batch_.labels;
+    step.targets = ReadTargets(reads_.front(), step.target_lengths);
+    for (size_t i = 1; i < reads_.size(); ++i) {
+        TrainingStepInput::LossTarget target;
+        target.targets = ReadTargets(reads_[i], target.lengths);
+        step.more_targets.push_back(std::move(target));
+    }
     step.ignore_index = ignore_index_;
     step.size = batch_.size;
     step.last = batch_.last;
@@ -79,12 +145,15 @@ size_t CountValidTargetTokens(const Tensor& targets, int64_t ignore_index) {
 std::optional<int> ClassificationMetricIgnoreIndex(const TrainingConfiguration& config) {
     // The run's one value, read alone: resolving the whole loss here worked
     // out its class weights too, without the run's label policy.
-    if (config.loss_type != gui::NodeType::CrossEntropyLoss && config.loss_type != gui::NodeType::NLLLoss)
+    if (config.loss_type != gui::NodeType::CrossEntropyLoss && config.loss_type != gui::NodeType::NLLLoss &&
+        config.loss_type != gui::NodeType::PreferencePairLoss)
         return std::nullopt;
     return RunIgnoreIndex(config);
 }
 
 Tensor ForwardRows(IExecutableModel& model, const TrainingConfiguration& config, const Batch& batch) {
+    // A source with named parts: each part on its own pin (TOFIX251 251.13).
+    if (batch.HasFields()) return model.ForwardFields(batch);
     if (!batch.HasSparseFeatures()) {
         // Batchers hand out batch-first rows, prefetch included; the layout
         // change happens here, on the thread that runs the model.
@@ -107,21 +176,84 @@ Tensor ForwardStep(IExecutableModel& model, const TrainingConfiguration& config,
     // A padded batch's lengths to the layers that read them, for this forward
     // only (TOFIX242 2.5f): one device tensor; the masks are made on the device.
     // A batch without lengths gives none (not counted from its ids, 2.5i).
-    if (model.ReadsSequenceLengths())
-        model.SetSequenceLengths(step.batch->HasLengths() ? std::make_shared<const SequenceLengths>(
-                                                                 step.batch->lengths, step.batch->data.Shape().at(1))
-                                                           : nullptr);
+    // A batch with named parts (TOFIX251 251.13): each padded input part's own
+    // lengths to the modules routed to it, the part found by its compiled
+    // name; a part the batch gives no lengths gives none. A Length
+    // Regulator's frames part too (TOFIX251 251.16), a loss's target only.
+    if (model.ReadsSequenceLengths()) {
+        if (step.batch->HasFields()) {
+            for (size_t f = 0; f < config.fields.size(); ++f) {
+                if (!IsLengthsField(config, f)) continue;
+                const BatchField* field = step.batch->FindField(config.fields[f].name);
+                model.SetSequenceLengths(f, field && field->HasLengths()
+                                                ? std::make_shared<const SequenceLengths>(
+                                                      field->lengths, field->values.Shape().at(1))
+                                                : nullptr);
+            }
+        } else {
+            model.SetSequenceLengths(step.batch->HasLengths()
+                                         ? std::make_shared<const SequenceLengths>(step.batch->lengths,
+                                                                                   step.batch->data.Shape().at(1))
+                                         : nullptr);
+        }
+    }
     if (step.Rows()) return ForwardRows(model, config, *step.batch);
     return model.Forward(step.batch->data);
 }
 
-void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step) {
-    Tensor grad = loss.Backward(predictions, *step.targets);
+void GiveLossTargetLengths(Loss& loss, const TrainingStepInput& step) {
+    if (auto* reader = dynamic_cast<SequenceLengthReader*>(&loss)) {
+        reader->SetSequenceLengths(step.target_lengths);
+    } else if (step.target_lengths) {
+        throw std::runtime_error("'" + loss.GetName() +
+                                 "' reads every position of its targets, and the targets are padded after each "
+                                 "row's steps. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss");
+    }
+}
+
+namespace {
+
+// The step's targets as the loss reads them: a padded [B, T] target against a
+// [B, T, 1] prediction seen as [B, T, 1] (`viewed` holds it); else the
+// targets as they are.
+const Tensor& LossTargets(const Tensor& predictions, const TrainingStepInput& step, Tensor& viewed) {
+    const Tensor& targets = *step.targets;
+    if (!step.target_lengths) return targets;
+    const auto& shape = predictions.Shape();
+    const auto& target_shape = targets.Shape();
+    if (shape.size() != target_shape.size() + 1 || shape.back() != 1 ||
+        !std::equal(target_shape.begin(), target_shape.end(), shape.begin()))
+        return targets;
+    viewed = targets.Reshape(shape);
+    return viewed;
+}
+
+}  // namespace
+
+Tensor StepLossForward(Loss& loss, const Tensor& predictions, const TrainingStepInput& step) {
+    GiveLossTargetLengths(loss, step);
+    Tensor viewed;
+    return loss.Forward(predictions, LossTargets(predictions, step, viewed));
+}
+
+Tensor StepLossGradient(Loss& loss, const Tensor& predictions, const TrainingStepInput& step, float weight) {
+    GiveLossTargetLengths(loss, step);
+    Tensor viewed;
+    Tensor grad = loss.Backward(predictions, LossTargets(predictions, step, viewed));
     // ArrayFire can flatten trailing-1 dimensions (e.g. [16,1] -> [16]):
     // the model's shape back, without a host copy.
     if (grad.Shape() != predictions.Shape() && grad.NumElements() == predictions.NumElements()) {
         grad = grad.Reshape(predictions.Shape());
     }
+    // The loss's weight in the total (TOFIX251 251.15): one multiply on the
+    // device, none at 1.
+    if (weight != 1.0f) grad = grad * weight;
+    return grad;
+}
+
+void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions, const TrainingStepInput& step,
+                  float weight) {
+    Tensor grad = StepLossGradient(loss, predictions, step, weight);
     if (!step.batch->HasSparseFeatures()) {
         model.Backward(grad);
         return;
@@ -137,6 +269,16 @@ void BackwardStep(IExecutableModel& model, Loss& loss, const Tensor& predictions
                                               std::to_string(sparse_view.columns) +
                                               " nnz=" + std::to_string(sparse_view.nnz) +
                                               " input_gradient=not_materialized");
+}
+
+void RethrowNamingBatch(const std::string& where, const Batch& batch) {
+    try {
+        throw;
+    } catch (const BatchStepError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw BatchStepError(where + " (" + BatchShapesText(batch) + "): " + error.what());
+    }
 }
 
 OptimizerStepSettings OptimizerStepSettingsFor(const TrainingConfiguration& config) {
@@ -158,7 +300,10 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
     if (step.Rows()) {
-        if (regression_) {
+        if (regression_ && step.target_lengths) {
+            // A padded target: only each row's real steps count (251.14).
+            sums.AddMaskedRegression(predictions, *step.targets, *step.target_lengths);
+        } else if (regression_) {
             sums.AddRegression(predictions, *step.targets, step.size, config_.output_size,
                                config_.regression_target_transform);
         } else {
@@ -203,7 +348,7 @@ float PassMetrics::EntityF1() {
 
 Tensor AddStepLoss(Loss& loss, const Tensor& predictions, const TrainingStepInput& step, PassMetrics& metrics,
                    bool counts) {
-    Tensor batch_loss = loss.Forward(predictions, *step.targets);
+    Tensor batch_loss = StepLossForward(loss, predictions, step);
     // The weight after the loss: a Mean loss's denominator is its last forward's.
     metrics.AddLoss(batch_loss, StepLossWeight(loss, step));
     metrics.Add(step, predictions, counts);
@@ -215,6 +360,163 @@ Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfigura
     Tensor predictions = ForwardStep(model, config, step);
     AddStepLoss(loss, predictions, step, metrics, true);
     return predictions;
+}
+
+TrainingConfiguration LossView(const TrainingConfiguration& config, const CompiledLoss& loss) {
+    TrainingConfiguration view = config;
+    view.loss_type = loss.type;
+    view.loss_params = loss.params;
+    view.loss_node_id = loss.node_id;
+    view.loss_extension_type_id = loss.extension_type_id;
+    view.loss_extension_version = loss.extension_version;
+    view.loss_extension_name = loss.extension_name;
+    if (loss.output_size > 0) view.output_size = loss.output_size;
+    view.target.value_kind = loss.continuous ? TargetValueKind::Continuous : TargetValueKind::Categorical;
+    // The labels' inverse transform is the labels' own: a part's target has none.
+    if (!loss.target_part.empty()) view.regression_target_transform = RegressionTargetTransform{};
+    view.losses = {loss};
+    return view;
+}
+
+RunObjective::RunObjective(const TrainingConfiguration& config, Loss& first, const LabelPolicy* labels)
+    : config_(config), compiled_(RunLosses(config)) {
+    // Compile refuses this; a configuration made in code is checked here.
+    if (compiled_.size() > 1 && config.grad_accum_steps > 1)
+        throw std::runtime_error("gradient accumulation sums batches by one loss's count, and this run trains " +
+                                 std::to_string(compiled_.size()) + " losses: set grad_accum_steps to 1");
+    views_.resize(compiled_.size());
+    owned_.resize(compiled_.size());
+    losses_.assign(compiled_.size(), &first);
+    for (size_t i = 1; i < compiled_.size(); ++i) {
+        views_[i] = std::make_unique<TrainingConfiguration>(LossView(config, compiled_[i]));
+        owned_[i] = BuildLossFromConfig(*views_[i], labels);
+        if (!owned_[i]) {
+            throw std::runtime_error("the loss '" + compiled_[i].label + "' could not be built");
+        }
+        losses_[i] = owned_[i].get();
+    }
+}
+
+std::vector<Tensor> RunObjective::Predictions(IExecutableModel& model, Tensor first) const {
+    std::vector<Tensor> predictions;
+    predictions.reserve(Count());
+    predictions.push_back(std::move(first));
+    for (size_t i = 1; i < Count(); ++i) predictions.push_back(model.Prediction(i));
+    return predictions;
+}
+
+void RunObjective::Backward(IExecutableModel& model, const std::vector<Tensor>& predictions,
+                            const TrainingStepInput& step) const {
+    if (Count() == 1) {
+        BackwardStep(model, LossAt(0), predictions.front(), step, compiled_.front().weight);
+        return;
+    }
+    if (step.batch->HasSparseFeatures()) {
+        throw std::runtime_error("a graph with several losses reads dense rows; this batch has sparse features");
+    }
+    std::vector<Tensor> gradients;
+    gradients.reserve(Count());
+    for (size_t i = 0; i < Count(); ++i)
+        gradients.push_back(StepLossGradient(LossAt(i), predictions[i], step.ForLoss(i), compiled_[i].weight));
+    model.BackwardHeads(gradients);
+}
+
+ObjectivePass::ObjectivePass(const RunObjective& objective, const std::vector<std::string>& tag_labels,
+                             bool sequences)
+    : objective_(objective) {
+    parts_.reserve(objective.Count());
+    for (size_t i = 0; i < objective.Count(); ++i)
+        parts_.push_back(std::make_unique<PassMetrics>(objective.ViewOf(i), tag_labels, sequences));
+}
+
+std::vector<Tensor> ObjectivePass::Forward(const std::vector<Tensor>& predictions,
+                                           const TrainingStepInput& step) const {
+    std::vector<Tensor> losses;
+    losses.reserve(parts_.size());
+    if (parts_.size() == 1) {
+        losses.push_back(StepLossForward(objective_.LossAt(0), predictions.front(), step));
+        return losses;
+    }
+    for (size_t i = 0; i < parts_.size(); ++i)
+        losses.push_back(StepLossForward(objective_.LossAt(i), predictions[i], step.ForLoss(i)));
+    return losses;
+}
+
+LossAggregationWeightValue ObjectivePass::Add(const std::vector<Tensor>& batch_losses,
+                                              const std::vector<Tensor>& predictions, const TrainingStepInput& step,
+                                              bool counts) {
+    // The weight after the loss: a Mean loss's denominator is its last forward's.
+    if (parts_.size() == 1) {
+        const LossAggregationWeightValue weight = StepLossWeight(objective_.LossAt(0), step);
+        parts_.front()->AddLoss(batch_losses.front(), weight);
+        parts_.front()->Add(step, predictions.front(), counts);
+        return weight;
+    }
+    LossAggregationWeightValue first;
+    for (size_t i = 0; i < parts_.size(); ++i) {
+        const TrainingStepInput loss_step = step.ForLoss(i);
+        const LossAggregationWeightValue weight = StepLossWeight(objective_.LossAt(i), loss_step);
+        parts_[i]->AddLoss(batch_losses[i], weight);
+        parts_[i]->Add(loss_step, predictions[i], counts);
+        if (i == 0) first = weight;
+    }
+    return first;
+}
+
+std::vector<Tensor> ObjectivePass::AddStep(const std::vector<Tensor>& predictions, const TrainingStepInput& step,
+                                           bool counts) {
+    std::vector<Tensor> losses = Forward(predictions, step);
+    Add(losses, predictions, step, counts);
+    return losses;
+}
+
+void ObjectivePass::Read(std::string_view sums_operation, std::string_view counts_operation) {
+    for (auto& part : parts_) part->Read(sums_operation, counts_operation);
+}
+
+float ObjectivePass::Loss(size_t i) const { return parts_[i]->Loss(objective_.LossAt(i).GetReduction()); }
+
+float ObjectivePass::Total() const {
+    // On the host after Read: each loss over its own real elements, times
+    // its weight (design section 17), not a mean of the batches' totals.
+    float total = 0.0f;
+    for (size_t i = 0; i < parts_.size(); ++i) {
+        const float weight = objective_.At(i).weight;
+        const float weighted = weight == 1.0f ? Loss(i) : weight * Loss(i);
+        total = i == 0 ? weighted : total + weighted;
+    }
+    return total;
+}
+
+std::string ObjectivePass::NonFiniteWords(std::string_view one_loss) const {
+    for (size_t i = 0; i < parts_.size(); ++i) {
+        if (parts_[i]->totals.finite) continue;
+        const std::string loss =
+            parts_.size() == 1 ? std::string(one_loss) : "the '" + objective_.At(i).label + "' loss";
+        return loss + " became " + (std::isnan(parts_[i]->totals.loss_sum) ? "NaN" : "infinite");
+    }
+    return {};
+}
+
+Tensor ObjectivePass::BatchTotal(const std::vector<Tensor>& batch_losses) const {
+    Tensor total;
+    for (size_t i = 0; i < batch_losses.size(); ++i) {
+        const float weight = objective_.At(i).weight;
+        Tensor weighted = weight == 1.0f ? batch_losses[i] : batch_losses[i] * weight;
+        total = i == 0 ? std::move(weighted) : total + weighted;
+    }
+    return total;
+}
+
+Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step,
+                    ObjectivePass& pass) {
+    std::vector<Tensor> heads;
+    heads.reserve(pass.Count());
+    heads.push_back(ForwardStep(model, config, step));
+    // The other heads of a graph with several losses (RunObjective::Predictions).
+    for (size_t i = 1; i < pass.Count(); ++i) heads.push_back(model.Prediction(i));
+    pass.AddStep(heads, step, true);
+    return std::move(heads.front());
 }
 
 }  // namespace cyxwiz

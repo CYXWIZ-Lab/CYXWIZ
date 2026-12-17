@@ -127,9 +127,10 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
 
     if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
-        fact.backing_store = "AudioDataset";
+        fact.backing_store = audio->paired ? "PairedSpeech" : "AudioDataset";
         fact.rows = audio->num_samples;
-        fact.has_labels = audio->labeled_subdirs || !audio->label_col.empty();
+        // Paired speech gives text per recording, no classes.
+        fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
         fact.has_class_count = true;
@@ -639,7 +640,7 @@ void Properties::RenderSettings(MLNode& node) {
     const bool any_loose = std::any_of(view_.loose_truths.begin(), view_.loose_truths.end(),
                                        [this](const cyxwiz::properties_view::Truth* tr) { return !shown_truth_keys_.count(tr->canonical_key); });
     if (view_.data || any_loose) RenderLooseTruths(node);
-    if (!view_.settings_note.empty()) Wrapped(t.text_dim, view_.settings_note);
+    if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
 
     if (!view_.truths.empty()) {
         const bool open = settings_details_open_.count(node.id) > 0;
@@ -713,9 +714,12 @@ void Properties::RenderInsideLayer() {
 }
 
 // "What it does" (mockup M1): what an audio feature node or Normalize
-// computes, gives, where and in which runs, and what it is checked against.
+// computes, gives, where and in which runs, and what it is checked against;
+// a paired speech Data Loader's named pins, one row each (mockup M2).
 void Properties::RenderWhatItDoes(MLNode& node) {
-    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr);
+    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
+                                                           node_editor_ ? &node_editor_->GetNodes() : nullptr,
+                                                           node_editor_ ? &node_editor_->GetLinks() : nullptr);
     if (rows.empty()) return;
     if (!Section("What it does", section_what_open_)) return;
     std::vector<cyxwiz::ui::KeyValue> facts;

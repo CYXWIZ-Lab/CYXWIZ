@@ -76,6 +76,7 @@ private:
     std::shared_ptr<FoldsView> learning_curve_ = std::make_shared<FoldsView>(FoldsView::Mode::LearningCurve);
 
     std::vector<GenerationPreviewRun> runs_;
+    std::string runs_project_;
     double runs_time_ = -1.0;
     int run_ = 0;  // index into runs_
     GenerationPreviewView preview_view_;

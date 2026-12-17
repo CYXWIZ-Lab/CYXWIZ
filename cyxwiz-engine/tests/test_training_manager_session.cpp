@@ -260,8 +260,13 @@ int main(int argc, char** argv) {
     {
         std::atomic<int> health_epochs{-1};
         std::atomic<float> samples_per_second{-1.0f};
+        std::atomic<int64_t> samples_trained{-1};
+        std::atomic<float> report_loss{0.0f};
         manager.SetOnProgress([&](int epoch, float, float) {
             if (epoch != 2) return;
+            const cyxwiz::TrainingRunLive live = manager.GetLiveMetrics();
+            samples_trained.store(live.samples_trained);
+            report_loss.store(live.report_loss);
             health_epochs.store(static_cast<int>(manager.GetCurrentMetrics().health.epochs.size()));
             samples_per_second.store(manager.GetLiveMetrics().samples_per_second);
         });
@@ -276,6 +281,13 @@ int main(int argc, char** argv) {
         // figure was never set, so it read 0 during every run.
         Check(samples_per_second.load() > 0.0f, "during the run the manager reports the samples per second (" +
                                                      std::to_string(samples_per_second.load()) + ")");
+        // The canvas's lights start at the first trained rows, and its loss
+        // and accuracy labels are the latest Dashboard point: both stayed 0
+        // in the manager's record until the run ended.
+        Check(samples_trained.load() > 0, "during the run the manager reports the rows trained (" +
+                                              std::to_string(samples_trained.load()) + ")");
+        Check(report_loss.load() > 0.0f, "during the run the manager reports the latest Dashboard loss (" +
+                                             std::to_string(report_loss.load()) + ")");
         std::cout << "PASS: the manager's metrics hold the run's series while it trains\n";
     }
 

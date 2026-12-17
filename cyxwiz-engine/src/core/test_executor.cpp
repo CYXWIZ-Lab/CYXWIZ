@@ -189,6 +189,10 @@ bool TestExecutor::Initialize(int /*batch_size*/) {
     // balanced weights, so Run Test's loss is the run's test loss (L2).
     try {
         loss_ = BuildLossFromConfig(trained_ ? trained_->config : config_, labels_.get());
+        // Every loss of the graph, the first being loss_ (TOFIX251 251.15),
+        // over this test's run (its resolved target transform): the trained
+        // run's losses are the same (TrainedGraphChange).
+        objective_ = std::make_unique<RunObjective>(config_, *loss_, labels_.get());
     } catch (const std::exception& e) {
         spdlog::error(
             "TestExecutor: failed to build configured loss: {}", e.what());
@@ -380,6 +384,8 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.total_samples = 0;
         m.correct_predictions = 0;
         m.test_loss = 0.0f;
+        m.loss_parts.clear();
+        m.loss_parts_note.clear();
         m.test_accuracy = 0.0f;
         m.regression_mode = regression_mode;
         m.test_mae = 0.0f;
@@ -395,6 +401,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.regression_predictions.clear();
         m.regression_width = 0;
         m.regression_note.clear();
+        m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
         m.source_dataset = source_dataset;
@@ -451,8 +458,11 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         // The run's evaluation (training_pass.h): forward, the loss with its
         // weight and the metrics summed on the device; the sums read on the
         // report cadence for the progress shown, and at the end.
-        PassMetrics metrics(config_, kNoTagLabels, false);
-        TrainingPassBatches batches(*rows);
+        // Every loss's sums (TOFIX251 251.15): the test loss is their total,
+        // accuracy, MAE and RMSE the first loss's (`metrics`).
+        ObjectivePass pass(*objective_, kNoTagLabels, false);
+        PassMetrics& metrics = pass.First();
+        TrainingPassBatches batches(*rows, config_);
         batches.Reset();
         TrainingStepInput step;
         const int total = static_cast<int>(total_batches);
@@ -460,7 +470,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         bool read_last = false;
         float running_accuracy = 0.0f;
         const auto read_sums = [&]() {
-            metrics.Read("TestExecutor::ReadTestLoss", "TestExecutor::ReadTestAccuracy");
+            pass.Read("TestExecutor::ReadTestLoss", "TestExecutor::ReadTestAccuracy");
         };
         while (!batches.Complete()) {
             if (ShouldStop()) break;
@@ -479,7 +489,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 TestExecutor* executor;
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
-            const Tensor predictions = EvaluateStep(*model_, *loss_, config_, step, metrics);
+            const Tensor predictions = EvaluateStep(*model_, config_, step, pass);
             KeepRowResults(*step.batch, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
@@ -488,7 +498,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
             if (report) {
                 read_sums();
                 if (!regression_mode) running_accuracy = metrics.Accuracy();
-                running_loss = metrics.Loss(loss_->GetReduction());
+                running_loss = pass.Total();
             }
             UpdateMetrics([&](TestingMetrics& m) {
                 m.current_batch = batch_num;
@@ -500,18 +510,29 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         }
         if (batch_num > 0) {
             if (!read_last) read_sums();
-            if (!metrics.totals.finite) {
-                spdlog::warn("TestExecutor: the test loss is {} (NaN / infinite values in the test data, or a "
-                             "diverged model)",
-                             std::isnan(metrics.totals.loss_sum) ? "NaN" : "infinite");
+            if (const std::string non_finite = pass.NonFiniteWords("the test loss"); !non_finite.empty()) {
+                spdlog::warn("TestExecutor: {} (NaN / infinite values in the test data, or a diverged model)",
+                             non_finite);
             }
-            const float loss = metrics.Loss(loss_->GetReduction());
+            const float loss = pass.Total();
+            // Each loss of a graph with several, and what the single figures are.
+            std::vector<TestLossPart> parts;
+            std::string parts_note;
+            if (pass.Count() > 1) {
+                for (size_t i = 0; i < pass.Count(); ++i)
+                    parts.push_back({objective_->At(i).label, objective_->At(i).weight, pass.Loss(i)});
+                parts_note = "The loss is the total of the graph's " + std::to_string(pass.Count()) +
+                             " losses, each times its weight; accuracy, MAE, RMSE and the per-row results are the "
+                             "first loss's ('" + objective_->At(0).label + "').";
+            }
             const float accuracy = metrics.Accuracy();
             const float mae = metrics.Mae();
             const float rmse = metrics.Rmse();
             const uint64_t values = metrics.totals.regression_values;
             UpdateMetrics([&](TestingMetrics& m) {
                 m.test_loss = loss;
+                m.loss_parts = parts;
+                m.loss_parts_note = parts_note;
                 if (regression_mode) {
                     m.test_mae = mae;
                     m.test_rmse = rmse;
@@ -534,7 +555,8 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         const bool keep_pass_accuracy = config_.decision.Empty() && config_.metric_sampling == MetricSampling::None;
         UpdateMetrics([pass_accuracy, keep_pass_accuracy](TestingMetrics& m) {
             FinishClassifierMetrics(m);
-            if (keep_pass_accuracy) m.test_accuracy = pass_accuracy;
+            // No rows kept (rows_note): no confusion matrix to decide from.
+            if (keep_pass_accuracy || !m.rows_note.empty()) m.test_accuracy = pass_accuracy;
         });
     }
 
@@ -645,6 +667,15 @@ void TestExecutor::WatchLayerFeatures(bool on) {
 }
 
 void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions) {
+    // A graph that reads several inputs (TOFIX251 251.13, ruling Q6): the
+    // pass's loss and accuracy only; its rows are counted, not kept.
+    if (batch.HasFields()) {
+        UpdateMetrics([&batch](TestingMetrics& m) {
+            m.total_samples += static_cast<int64_t>(batch.size);
+            m.rows_note = kTestRowsNotKept;
+        });
+        return;
+    }
     const size_t output_width = config_.output_size;
     // The samples' dataset rows; a batch without them leaves row_ids shorter
     // than the samples, which readers take as "rows not known".
@@ -783,10 +814,11 @@ void TestExecutor::KeepRowResults(const Batch& batch, const Tensor& predictions)
 void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     // The loss over the builder's pairs / triplets, as training evaluates it
     // (training_pass.h): weighted by each batch's pairs / triplets, summed on
-    // the device and read once.
+    // the device and read once; the run's total, its loss times the loss
+    // node's Weight.
     MetricBatchSampler sampler(rows, config_.metric_sampling, config_.metric_mining,
                                static_cast<uint64_t>(std::max(config_.dataloader_seed, 0)));
-    PassMetrics sums(config_, kNoTagLabels, false);
+    ObjectivePass pass(*objective_, kNoTagLabels, false);
     TrainingPassBatches batches(sampler);
     batches.Reset();
     TrainingStepInput step;
@@ -794,13 +826,13 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
         if (!batches.Next(step)) break;
-        EvaluateStep(*model_, *loss_, config_, step, sums);
+        EvaluateStep(*model_, config_, step, pass);
         ++loss_batches;
     }
     float test_loss = 0.0f;
     if (loss_batches > 0) {
-        sums.Read("TestExecutor::ReadMetricLearningLoss", "TestExecutor::ReadMetricLearningCounts");
-        test_loss = sums.Loss(loss_->GetReduction());
+        pass.Read("TestExecutor::ReadMetricLearningLoss", "TestExecutor::ReadMetricLearningCounts");
+        test_loss = pass.Total();
     }
 
     // 1-NN classification + the Pair / Retrieval Metrics over the plain rows.

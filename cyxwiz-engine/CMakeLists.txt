@@ -241,7 +241,9 @@ set(ENGINE_SOURCES
     src/core/audio_clip_list.cpp
     src/core/audio_dataset_batcher.cpp
     src/core/audio_manifest.cpp
+    src/core/prepared_audio_reader.cpp
     src/core/prepared_audio_set.cpp
+    src/core/speech_batcher.cpp
     src/core/project_cache_dir.cpp
     src/core/waveform_batch.cpp
     src/core/worker_pool.cpp
@@ -487,6 +489,7 @@ set(ENGINE_SOURCES
     src/gui/node_editor_save_pattern.cpp
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
+    src/gui/training_flow_canvas.cpp  # the node canvas during a run
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp
@@ -538,6 +541,7 @@ set(ENGINE_SOURCES
     src/core/compile_report_presentation.cpp
     src/core/missing_values_presentation.cpp  # one-click fix for missing values (TOFIX223 0.3)
     src/core/studio_toolbar_presentation.cpp
+    src/core/training_flow_presentation.cpp  # the node canvas during a run
     src/core/data_input_presentation.cpp
     src/core/cloud_source_presentation.cpp
     src/core/cloud_connection.cpp
@@ -603,6 +607,7 @@ set(ENGINE_SOURCES
     src/gui/data_input_dialog_status_tabs.cpp
     src/gui/data_input_dialog_summary.cpp
     src/gui/data_input_dialog_sequence.cpp
+    src/gui/data_input_dialog_paired_speech.cpp
     src/gui/data_input_dialog_source_options.cpp
     src/gui/data_input_dialog_text_cut.cpp
     src/gui/data_input_dialog_cloud_source.cpp
@@ -974,6 +979,7 @@ set(ENGINE_HEADERS
     src/core/synthetic_batch.h
     src/core/training_executor.h
     src/core/training_pass.h
+    src/core/preference_step.h
     src/core/training_manager.h
     src/core/test_executor.h
     src/core/node_executors/pipeline_operator.h
@@ -2205,6 +2211,14 @@ target_include_directories(test_metric_accumulator PRIVATE ${CMAKE_CURRENT_SOURC
 target_compile_definitions(test_metric_accumulator PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
 set_target_properties(test_metric_accumulator PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME metric_accumulator COMMAND test_metric_accumulator)
+
+# ===== Test: a padded target trains as the masked mean (TOFIX251 251.14), training-core only =====
+add_executable(test_masked_regression_training tests/test_masked_regression_training.cpp)
+target_link_libraries(test_masked_regression_training PRIVATE cyxwiz-training-core cyxwiz-backend)
+target_compile_features(test_masked_regression_training PRIVATE cxx_std_20)
+target_include_directories(test_masked_regression_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_masked_regression_training PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(test_masked_regression_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
 # ===== Test: typed document token windows and Parquet/causal ingress =====
 add_executable(test_document_token_windows
@@ -5068,6 +5082,29 @@ endif()
 set_target_properties(test_studio_toolbar_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME studio_toolbar_presentation COMMAND test_studio_toolbar_presentation)
 
+# The node canvas during a training run: the wires' motion, tags, readout and cycle.
+add_executable(test_training_flow_presentation
+    tests/test_training_flow_presentation.cpp
+)
+target_link_libraries(test_training_flow_presentation PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_training_flow_presentation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_training_flow_presentation PRIVATE
+    cyxwiz-training-core
+    OpenSSL::Crypto
+    Arrow::arrow_shared
+    Parquet::parquet_shared
+    imgui::imgui
+    spdlog::spdlog
+    fmt::fmt
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+if(WIN32)
+    target_compile_definitions(test_training_flow_presentation PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_training_flow_presentation PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME training_flow_presentation COMMAND test_training_flow_presentation)
+
 # ===== Test: Test Results wording and exports (TOFIX129 B5) =====
 add_executable(test_test_results_presentation
     tests/test_test_results_presentation.cpp
@@ -5789,6 +5826,16 @@ add_executable(test_checkpoint_tokenizer
 configure_training_executor_harness(test_checkpoint_tokenizer)
 add_test(NAME CheckpointTokenizer COMMAND test_checkpoint_tokenizer)
 
+# ===== Test: Preference tuning step (DPO, next to test_sequence_logprob's math) =====
+add_executable(test_preference_step tests/test_preference_step.cpp)
+configure_training_executor_harness(test_preference_step)
+add_test(NAME PreferenceStep COMMAND test_preference_step)
+
+# ===== Test: sequence batches padded to their longest row =====
+add_executable(test_sequence_batch_padding tests/test_sequence_batch_padding.cpp)
+configure_training_executor_harness(test_sequence_batch_padding)
+add_test(NAME SequenceBatchPadding COMMAND test_sequence_batch_padding)
+
 add_executable(test_training_executor_arrow_parquet
     tests/test_training_executor_arrow_parquet.cpp
 )
@@ -5997,6 +6044,30 @@ add_executable(test_audio_manifest
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-engine-lib)
 target_link_libraries(test_audio_manifest PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
 configure_training_executor_harness(test_audio_manifest)
+
+# ===== Test: paired speech sources: recordings with their text, file shapes, unusable rows, refusals (TOFIX251 251.11) =====
+add_executable(test_paired_speech_source
+    tests/test_paired_speech_source.cpp
+)
+target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_paired_speech_source PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_paired_speech_source)
+
+# ===== Test: the paired speech batcher: text, speaker, durations and audio fields, order, resume, refusals (TOFIX251 251.12) =====
+add_executable(test_speech_batcher
+    tests/test_speech_batcher.cpp
+)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_batcher PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_batcher)
+
+# ===== Test: a graph on a paired speech Data Input's named pins trains, resumes and is tested (TOFIX251 251.13) =====
+add_executable(test_speech_training
+    tests/test_speech_training.cpp
+)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_speech_training PRIVATE cyxwiz-image-cv ${OpenCV_LIBS} imgui::imgui SndFile::sndfile)
+configure_training_executor_harness(test_speech_training)
 
 # ===== Test: audio graphs end to end: features on the run's device, [frames, bins] in every model layout, refusals (TOFIX251 251.5) =====
 add_executable(test_audio_training
@@ -6551,6 +6622,44 @@ if(WIN32)
     target_compile_definitions(test_computation_truth_sequence_pool PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 endif()
 set_target_properties(test_computation_truth_sequence_pool PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ===== Test: the Length Regulator (TOFIX251 251.16) =====
+# LengthRegulatorModule (cyxwiz/sequential.h): token vectors repeated by their
+# durations in frames, against torch.repeat_interleave per row and its
+# autograd, and the Speak rule on a duration head's prediction
+# (reference/generate_length_regulator_fixtures.py).
+set(CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/length_regulator_pytorch.json"
+)
+add_executable(test_computation_truth_length_regulator
+    tests/computation_truth/test_computation_truth_length_regulator.cpp
+)
+target_include_directories(test_computation_truth_length_regulator PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_length_regulator PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_length_regulator PRIVATE
+    CYXWIZ_LENGTH_REGULATOR_FIXTURE="${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_length_regulator_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_length_regulator>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_length_regulator>/computation_truth_fixtures/length_regulator_pytorch.json"
+    SOURCES "${CYXWIZ_LENGTH_REGULATOR_PYTORCH_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_length_regulator copy_test_computation_truth_length_regulator_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_length_regulator PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_length_regulator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -8357,6 +8466,19 @@ target_link_libraries(test_oracle_data PRIVATE cyxwiz-engine-lib)
 configure_training_executor_harness(test_oracle_data)
 target_link_libraries(test_oracle_data PRIVATE duckdb cyxwiz-image-cv ${OpenCV_LIBS})
 
+# ===== Oracle: the split with rows kept together (TOFIX251 251.11) =====
+# AssignGroupedSplitPartitions / SplitSamples with groups against its Python
+# port (fixtures/grouped_split_reference.json,
+# reference/generate_grouped_split_fixtures.py). Host only.
+add_executable(test_grouped_split
+    tests/test_grouped_split.cpp
+)
+target_link_libraries(test_grouped_split PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_grouped_split PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_grouped_split PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Oracle: a resumed run is the run never stopped (TOFIX242 2.6g) =====
 # Every kind of data the executor trains, resumed at every epoch end and
 # inside an epoch, against its own straight run; the optimizer and scheduler
@@ -9302,6 +9424,49 @@ target_link_libraries(test_machine_capability PRIVATE cyxwiz-training-core)
 add_executable(test_extension_graph_document tests/test_extension_graph_document.cpp)
 target_link_libraries(test_extension_graph_document PRIVATE cyxwiz-training-core)
 
+# ===== Test: a paired speech set's parts on its Data Loader, on load and as its source and category change; removed links named (TOFIX251 251.13, 251.13b) =====
+add_executable(test_data_loader_part_pins tests/test_data_loader_part_pins.cpp)
+target_link_libraries(test_data_loader_part_pins PRIVATE cyxwiz-training-core)
+add_test(NAME data_loader_part_pins COMMAND test_data_loader_part_pins)
+
+# ===== Test: a paired speech Data Input's pins bound at Compile, each refusal by its words (TOFIX251 251.13) =====
+add_executable(test_graph_compiler_paired tests/test_graph_compiler_paired.cpp)
+target_link_libraries(test_graph_compiler_paired PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (two registration
+# functions use about 250 KB of stack each).
+if(MSVC)
+    target_link_options(test_graph_compiler_paired PRIVATE /STACK:4194304)
+endif()
+add_test(NAME graph_compiler_paired COMMAND test_graph_compiler_paired)
+
+# ===== Test: the Length Regulator at Compile: the frames it makes, its shape, each refusal by its words (TOFIX251 251.16) =====
+add_executable(test_length_regulator_compile tests/test_length_regulator_compile.cpp)
+target_link_libraries(test_length_regulator_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_length_regulator_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
+
+# ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
+add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
+target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_link_libraries(test_length_regulator_graph_training PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
+endif()
+add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
+
+# ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
+add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
+target_link_libraries(test_graph_compiler_multi_loss PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_graph_compiler_multi_loss PRIVATE /STACK:4194304)
+endif()
+add_test(NAME graph_compiler_multi_loss COMMAND test_graph_compiler_multi_loss)
+
 # ===== Test: the compiler reports extension nodes, never skips them (TOFIX125) =====
 add_executable(test_extension_graph_compile tests/test_extension_graph_compile.cpp)
 target_link_libraries(test_extension_graph_compile PRIVATE cyxwiz-training-core)
@@ -9539,6 +9704,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_recurrent_dropout
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
+    test_computation_truth_length_regulator
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr
@@ -9574,11 +9740,15 @@ set(CYXWIZ_ORACLE_TESTS
     test_scheduler_node_training
     test_engine_node_parity
     test_graph_training_job
+    test_masked_regression_training
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last
     test_audio_ingress
     test_audio_manifest
+    test_paired_speech_source
+    test_speech_batcher
+    test_speech_training
     test_audio_training
     test_audio_clip_policy
     test_audio_normalize
@@ -9597,12 +9767,14 @@ set(CYXWIZ_ORACLE_TESTS
     test_training_batcher_setup
     test_training_executor_arrow_parquet
     test_training_executor_one_entry
+    test_grouped_split
 )
 
 # The tests that use no ArrayFire device (BeginHostOracleTest): one ctest
 # entry, labelled cpu and host.
 set(CYXWIZ_ORACLE_HOST_TESTS
     test_computation_truth_text
+    test_grouped_split
     test_computation_truth_utilities
     test_computation_truth_vec_normalize
 )

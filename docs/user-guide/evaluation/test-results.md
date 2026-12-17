@@ -64,6 +64,14 @@ other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
 numbers). A table read as a test has no loss or time, so they are not
 shown.
 
+A language model trained with the **Preference Loss (DPO)** shows the pair
+loss as its loss, the number of pairs tested, and two figures under the
+header (hover each for what it means): **Margin**, how much more the model
+prefers the chosen answer than the reference does, summed over the answer's
+tokens (the mean over the pairs), and **Reward accuracy**, the share of pairs
+where the model prefers the chosen answer. See
+[Preference tuning (DPO)](../training/fine-tune-language-models.md#preference-tuning-dpo).
+
 ## Sections
 
 | Section | What it shows |
