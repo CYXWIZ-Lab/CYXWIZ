@@ -1,5 +1,5 @@
 {
-  "_comment": "Template. Copy to config/lab.local.json (ignored by git) and describe your own lab machines there. See docs/architecture/distributed-test-lab.md.",
+  "_comment": "Template. Copy to config/lab.local.json (ignored by git) and describe your own lab machines there.",
   "machines": [
     {
       "name": "Development PC",
