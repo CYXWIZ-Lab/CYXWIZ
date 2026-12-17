@@ -163,8 +163,8 @@ void BatcherChecks() {
         const auto a = Drain(short_batches), b = Drain(full);
         Require(Steps(a) == std::vector<size_t>({kContext, kContext, kContext}),
                 "rounded: 6 and 5 round up to 8, the context caps the long row");
-        SequenceBatcher small({Window(3), Window(2, 2)}, rounded);
-        const auto c = Drain(small);
+        SequenceBatcher small_batch({Window(3), Window(2, 2)}, rounded);
+        const auto c = Drain(small_batch);
         Require(Steps(c) == std::vector<size_t>({4}), "rounded: 3 rounds up to 4");
         SequenceBatcher small_full({Window(3), Window(2, 2)}, CausalConfig(2, false));
         const auto d = Drain(small_full);
