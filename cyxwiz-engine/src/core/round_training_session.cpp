@@ -4,6 +4,7 @@
 #include "executable_model.h"
 #include "label_vocabulary.h"
 #include "sequence_arrow_batcher.h"
+#include "split_partitioning.h"
 #include "training_batcher_setup.h"
 #include "training_executor.h"
 #include "training_checkpoint.h"
@@ -65,6 +66,16 @@ RoundFailure Failure(TrainingFailureKind kind, std::string text) {
     return RoundFailure{kind, std::move(text)};
 }
 
+// A part that carries its own Train / Validation / Test marks (a pipeline
+// run's output): a round would train its Train rows only, and rows_done
+// would not say which.
+std::string MarkedPartRefusal(const ArrowDataset& part) {
+    const auto table = part.GetArrowTable();
+    if (!table || table->schema()->GetFieldIndex(kSplitPartitionColumn) < 0) return {};
+    return std::string("a part of the data carries its own training, validation and test marks (column ") +
+           kSplitPartitionColumn + "); a group's rounds train every leased row. Give the group the data before its split";
+}
+
 // What a round cannot honour: these belong to one node training alone.
 std::string RefusalFor(const TrainingConfiguration& config) {
     if (config.sequence_batch.enabled && !config.sequence_batch.create_causal_lm_targets) {
@@ -83,6 +94,23 @@ std::string RefusalFor(const TrainingConfiguration& config) {
     if (config.HasFields()) return "a graph that reads several named inputs trains on one node, not in a group";
     if (config.loss_type == gui::NodeType::PreferencePairLoss) {
         return "the preference step (chosen and rejected answers) trains on one node, not in a group";
+    }
+    // A round's rows are trained once each, in order (rows_done counts them so).
+    if (config.balance_classes) {
+        return "class balancing draws rows again or leaves them out, and a group's round trains each leased row "
+               "once, in order. Turn the Data Loader's class balancing off, or train on one node";
+    }
+    if (config.metric_sampling != MetricSampling::None) {
+        return "the Pair / Triplet Dataset Builder draws its rows itself, and a group's round trains each leased row "
+               "once, in order. Train it on one node";
+    }
+    if (config.is_time_series) {
+        return "a time series trains on windows across its rows and splits them by time; a group's round trains "
+               "leased rows. Train it on one node";
+    }
+    if (config.embedding_output) {
+        return "Embedding Output writes its file after training, and in a group every worker would write it after "
+               "every round. Remove it from the graph, or train on one node";
     }
     if (IsBalancedClassWeightRequest(config)) {
         return "class_weight=balanced cannot run in a group: every worker would weigh the classes by its own rows. "
@@ -120,6 +148,10 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
         failure = Failure(TrainingFailureKind::DataError,
                           "the file given for '" + config.dataset_name + "' is too large to hold in memory; a part "
                           "of a group's data must fit (split the dataset into smaller parts)");
+        return nullptr;
+    }
+    if (const std::string marked = MarkedPartRefusal(*sample->second); !marked.empty()) {
+        failure = Failure(TrainingFailureKind::Refused, marked);
         return nullptr;
     }
     const std::string label_column = config.dataset_roles.train.label_column;
@@ -332,6 +364,10 @@ std::shared_ptr<ArrowDataset> RoundTrainingSession::LoadLeases(const RoundData& 
                 failure = Failure(TrainingFailureKind::DataError, "the leased file could not be read: " + path);
                 return nullptr;
             }
+        }
+        if (const std::string marked = MarkedPartRefusal(*file); !marked.empty()) {
+            failure = Failure(TrainingFailureKind::DataError, path + ": " + marked);
+            return nullptr;
         }
         if (std::none_of(used.begin(), used.end(), [&](const auto& entry) { return entry.first == path; })) {
             used.emplace_back(path, file);

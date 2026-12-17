@@ -98,6 +98,13 @@ The node refuses these when it builds the model, with the reason:
   rows. Give Normalize fixed values.
 - The preference step (Preference Pair Loss), a learning-rate range test, or
   a warm start from a checkpoint named in the graph.
+- Anything that does not train each leased row once, in order: the Data
+  Loader's class balancing, the Pair / Triplet Dataset Builder, a time
+  series, or data that already carries its own training, validation and test
+  marks (a pipeline run's output; give the group the data before its split).
+  A round reports which rows it trained, so the coordinator can lease the
+  rest again.
+- Embedding Output: every node would write its file after every round.
 
 A graph whose Data Loader has no model seed trains, but its rounds cannot be
 reproduced; the log says so.

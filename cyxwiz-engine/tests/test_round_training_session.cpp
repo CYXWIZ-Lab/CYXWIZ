@@ -93,8 +93,9 @@ bool WriteBatches(const fs::path& path, const json& batches, int repeat = 1) {
 }
 
 // `labels.size()` rows of 8 float features and the class, the features a
-// fixed pattern of the row number.
-bool WriteLabelled(const fs::path& path, const std::vector<int>& labels) {
+// fixed pattern of the row number; `marked`: with a split's part column, as a
+// pipeline run writes it.
+bool WriteLabelled(const fs::path& path, const std::vector<int>& labels, bool marked = false) {
     std::vector<std::vector<float>> features(8);
     std::vector<int64_t> classes(labels.begin(), labels.end());
     for (size_t row = 0; row < labels.size(); ++row) {
@@ -112,6 +113,15 @@ bool WriteLabelled(const fs::path& path, const std::vector<int>& labels) {
     arrow::Int64Builder builder;
     if (!builder.AppendValues(classes).ok() || !builder.Finish(&arrays[8]).ok()) return false;
     fields.push_back(arrow::field("class", arrow::int64()));
+    if (marked) {
+        arrow::Int8Builder parts;
+        for (size_t row = 0; row < labels.size(); ++row) {
+            if (!parts.Append(static_cast<int8_t>(row % 10 == 9 ? 1 : 0)).ok()) return false;
+        }
+        arrays.emplace_back();
+        if (!parts.Finish(&arrays.back()).ok()) return false;
+        fields.push_back(arrow::field("__partition__", arrow::int8()));
+    }
     auto table = arrow::Table::Make(arrow::schema(fields), arrays);
     auto out = arrow::io::FileOutputStream::Open(path.string());
     return out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1024).ok() &&
@@ -554,6 +564,50 @@ int main() {
         Check(!balanced_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
                   failure.text.find("balanced") != std::string::npos,
               "balanced class weights are refused: " + failure.text);
+    }
+
+    std::cout << "a round trains each leased row once, in order\n";
+    {
+        const fs::path rows = work / "labels_every.parquet";
+        const fs::path marked = work / "labels_marked.parquet";
+        std::vector<int> labels(32);
+        for (int row = 0; row < 32; ++row) labels[row] = row % 4;
+        Check(WriteLabelled(marked, labels, true), "a file with its own split marks is written");
+        cyxwiz::RoundFailure failure;
+
+        json balancing = json::parse(graph);
+        for (auto& node : balancing["nodes"]) {
+            if (node.value("type", -1) == static_cast<int>(gui::NodeType::DataLoader)) {
+                node["parameters"]["balance_classes"] = "true";
+                node["parameters"]["balance_mode"] = "oversample";
+            }
+        }
+        SelectArrayFireCpu();
+        const bool balancing_opens = cyxwiz::RoundTrainingSession::Open(Request(balancing.dump(), rows), {}, failure) != nullptr;
+        Check(!balancing_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
+                  failure.text.find("class balancing") != std::string::npos,
+              "class balancing is refused: " + failure.text);
+
+        SelectArrayFireCpu();
+        const bool marked_opens = cyxwiz::RoundTrainingSession::Open(Request(graph, marked), {}, failure) != nullptr;
+        Check(!marked_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
+                  failure.text.find("__partition__") != std::string::npos,
+              "a first part with split marks is refused: " + failure.text);
+
+        SelectArrayFireCpu();
+        auto session = cyxwiz::RoundTrainingSession::Open(Request(graph, rows), {}, failure);
+        Check(session != nullptr, "a session on unmarked rows opens " + failure.text);
+        const std::vector<float> theta = Exchanged(session->Layout(), session->InitialState());
+        cyxwiz::RoundData lease;
+        lease.leases.push_back({marked, 0, 16});
+        cyxwiz::RoundBudget one_step;
+        one_step.max_steps = 1;
+        cyxwiz::RoundOutcome outcome;
+        SelectArrayFireCpu();
+        const bool marked_trained = session->TrainRound({1, 0, 0}, theta, lease, one_step, {}, outcome, failure);
+        Check(!marked_trained && failure.kind == cyxwiz::TrainingFailureKind::DataError &&
+                  failure.text.find("__partition__") != std::string::npos,
+              "a leased part with split marks is refused: " + failure.text);
     }
 
     std::cout << "a round's budget steps its open accumulation window\n";
