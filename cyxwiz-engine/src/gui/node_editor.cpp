@@ -430,16 +430,17 @@ void NodeEditor::Render() {
         // One rectangle for input, live metrics and the overlay itself.
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const ImVec2 room = ImGui::GetContentRegionAvail();
+        const auto footer = MeasureCanvasFooter(room);
         constexpr float inset = 10.0f;
         const bool map_visible = show_minimap_ && room.x >= minimap_size_.x + 2 * inset &&
-                                 room.y >= minimap_size_.y + kCanvasFooterHeight + 2 * inset;
+                                 room.y >= minimap_size_.y + footer.height + 2 * inset;
         if (map_visible) {
             const bool left = minimap_position_ == MinimapPosition::TopLeft ||
                               minimap_position_ == MinimapPosition::BottomLeft;
             const bool top = minimap_position_ == MinimapPosition::TopLeft ||
                              minimap_position_ == MinimapPosition::TopRight;
             minimap_screen_min_ = ImVec2(origin.x + (left ? inset : room.x - minimap_size_.x - inset),
-                                         origin.y + (top ? inset : room.y - kCanvasFooterHeight - minimap_size_.y - inset));
+                                         origin.y + (top ? inset : room.y - footer.height - minimap_size_.y - inset));
             minimap_screen_max_ = ImVec2(minimap_screen_min_.x + minimap_size_.x, minimap_screen_min_.y + minimap_size_.y);
         } else {
             minimap_screen_min_ = minimap_screen_max_ = ImVec2();
@@ -825,12 +826,12 @@ void NodeEditor::Render() {
         // Pop zoom style variables
         ImNodes::PopStyleVar(5);
 
-        RenderCanvasFooter();
-        if (nodes_.empty() && pending_nodes_.empty()) RenderEmptyCanvas();
+        RenderCanvasFooter(footer);
+        if (nodes_.empty() && pending_nodes_.empty()) RenderEmptyCanvas(footer.height);
         if (map_visible && show_minimap_) {
             RenderMinimap();
         }
-        RenderSavedPatternNotice();
+        RenderSavedPatternNotice(footer.height);
 
         // Process any pending node additions (deferred to avoid modifying nodes_ during ImNodes rendering)
         if (!pending_nodes_.empty()) {
@@ -919,7 +920,7 @@ void NodeEditor::Render() {
         ShowSearchBar();
 
         // Show node add search (top-right search box for quick node creation)
-        ShowNodeAddSearch();
+        ShowNodeAddSearch(footer.height);
 
         // Update properties panel with selected node
         const int num_selected = ImNodes::NumSelectedNodes();
@@ -1051,7 +1052,7 @@ void NodeEditor::Render() {
     RenderPlotNodes();
 }
 
-void NodeEditor::RenderEmptyCanvas() {
+void NodeEditor::RenderEmptyCanvas(float footer_height) {
     namespace st = cyxwiz::studio_toolbar;
     const ui::Tokens& t = ui::CurrentTokens();
     if (canvas_size_.x < 240.0f || canvas_size_.y < 160.0f) return;
@@ -1099,7 +1100,7 @@ void NodeEditor::RenderEmptyCanvas() {
                             style.WindowPadding.y * 2.0f;
 
     // Shown whole or not at all: never cut by the canvas edges or the footer
-    const float room_h = canvas_size_.y - kCanvasFooterHeight - 16.0f;
+    const float room_h = canvas_size_.y - footer_height - 16.0f;
     if (words_h + actions_h > room_h || std::max(words_w, actions_w) > canvas_size_.x - 16.0f) return;
     const float top = canvas_origin_.y + 8.0f;
     const float words_y = std::clamp(canvas_origin_.y + canvas_size_.y * 0.40f - words_h * 0.5f, top,

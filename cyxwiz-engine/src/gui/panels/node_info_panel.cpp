@@ -90,9 +90,10 @@ void Disclosure(const char* id, const char* label, bool* open, bool link) {
     ImGui::PushID(id);
     const float icon_w = ImGui::CalcTextSize(ICON_FA_CHEVRON_DOWN).x;
     const float gap = t.space_sm;
-    const ImVec2 label_size = ImGui::CalcTextSize(label);
+    const float wrap = std::max(1.0f, ImGui::GetContentRegionAvail().x - icon_w - gap);
+    const ImVec2 label_size = ImGui::CalcTextSize(label, nullptr, false, wrap);
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    const ImVec2 size(icon_w + gap + label_size.x, ImGui::GetTextLineHeight());
+    const ImVec2 size(icon_w + gap + label_size.x, label_size.y);
     if (ImGui::InvisibleButton("##disclosure", size)) *open = !*open;
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -103,7 +104,8 @@ void Disclosure(const char* id, const char* label, bool* open, bool link) {
     dl->AddText(ImGui::GetFont(), icon_px,
                 ImVec2(at.x, at.y + (ImGui::GetTextLineHeight() - icon_px) * 0.5f),
                 ui::ToU32(link ? t.accent_text : t.text_dim), *open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
-    dl->AddText(ImVec2(at.x + icon_w + gap, at.y), ui::ToU32(text), label);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(at.x + icon_w + gap, at.y),
+                ui::ToU32(text), label, nullptr, wrap);
     if (link && hovered) {
         const float y = at.y + label_size.y;
         dl->AddLine(ImVec2(at.x + icon_w + gap, y), ImVec2(at.x + icon_w + gap + label_size.x, y),
@@ -115,6 +117,7 @@ void Disclosure(const char* id, const char* label, bool* open, bool link) {
 // The header's labels follow one another and wrap to a new line instead of
 // running past the panel's edge (frontend skill; the approved mock wraps).
 void SameLineOrWrap(const std::string& text) {
+    if (ImGui::GetItemRectSize().y > ImGui::GetTextLineHeight()) return;
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text.c_str()).x) ImGui::NewLine();
 }
@@ -161,6 +164,7 @@ void NodeInfoPanel::Render() {
             facts_ = nullptr;
         }
         if (metadata_) {
+            ImGui::PushTextWrapPos(0.0f);
             if (previewing) {
                 ImGui::TextDisabled(ICON_FA_EYE " Preview - click the node to keep it here");
             } else {
@@ -179,6 +183,7 @@ void NodeInfoPanel::Render() {
             }
 
             RenderHeader();
+            ImGui::PopTextWrapPos();
             ImGui::Separator();
             // Shown at once: the brief and How it works; everything longer
             // under "More about this node", closed (owner 2026-12-06).

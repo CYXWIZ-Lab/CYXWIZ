@@ -1774,7 +1774,9 @@ void DataSplitDialog::RenderContent() {
     ImGui::SetNextItemWidth(120);
     if (ImGui::InputInt("##seed", &seed_)) has_changes_ = true;
     ImGui::SameLine();
-    ImGui::TextDisabled("the shuffled order the parts are cut from");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextDisabled("Sets the shuffle order before splitting.");
+    ImGui::PopTextWrapPos();
     if (ImGui::Checkbox("Shuffle the rows before splitting them (seeded)", &shuffle_)) has_changes_ = true;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Shuffle the rows before splitting them into training, validation and test (seeded).\n"

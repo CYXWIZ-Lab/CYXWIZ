@@ -943,7 +943,14 @@ private:
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what
     // the canvas is doing (graph locked, the mode); TOFIX178 UI-1.
-    void RenderCanvasFooter();
+    struct CanvasFooter {
+        std::string counts, selection, frozen, status;
+        float height = 0.0f;
+        bool stacked = false;
+        bool locked = false;
+    };
+    CanvasFooter MeasureCanvasFooter(ImVec2 room) const;
+    void RenderCanvasFooter(const CanvasFooter& footer);
     void FreezeSelectedNodes(bool freeze);
     void FreezeAllButLastLayers(size_t keep);
     void FreezeLayersLoadedFromFile();
@@ -956,7 +963,6 @@ private:
     bool freeze_last_popup_ = false;
     int freeze_keep_layers_ = 1;
     std::string freeze_message_;
-    static constexpr float kCanvasFooterHeight = 26.0f;
     int toolbar_fold_level_ = -1;  // the bar's last fold, logged when it changes
     void CarryDockFromOldName();
     bool dock_carried_ = false;
@@ -965,9 +971,9 @@ private:
     // notice on the canvas after a save.
     void OpenSavePatternDialog();
     void DrawSavePatternDialog();
-    void RenderSavedPatternNotice();
+    void RenderSavedPatternNotice(float footer_height);
     // An empty canvas says how to start (TOFIX129 A3-3).
-    void RenderEmptyCanvas();
+    void RenderEmptyCanvas(float footer_height);
     std::function<void()> open_nodes_panel_callback_;
     std::vector<StarterGraph> starter_graphs_;  // found once, on the first empty canvas
     // An example picked on the empty canvas, opened at the start of the next
@@ -1135,7 +1141,7 @@ private:
     ImVec2 GridAt(ImVec2 screen) const;
 
     // Node add search (top-right search box for quick node creation)
-    void ShowNodeAddSearch();
+    void ShowNodeAddSearch(float canvas_footer_height);
     void InitializeSearchableNodes();
     void UpdateNodeAddSearchResults();
     static int FuzzyMatch(const std::string& pattern, const std::string& str);  // Returns match score (0 = no match)

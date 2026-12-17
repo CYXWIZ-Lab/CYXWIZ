@@ -273,8 +273,11 @@ float ChipButtonWidth(const char* label, bool swatch) {
 
 bool ChipButton(const char* label, unsigned int swatch) {
     RefreshColors();
-    const float height = ImGui::GetFrameHeight() - 2.0f;
-    const float width = ChipButtonWidth(label, swatch != 0);
+    const float natural = ChipButtonWidth(label, swatch != 0);
+    const float width = std::max(1.0f, std::min(natural, ImGui::GetContentRegionAvail().x));
+    const float wrap = width < natural ? std::max(1.0f, width - (swatch ? 36.0f : 22.0f)) : 0.0f;
+    const float text_height = ImGui::CalcTextSize(label, nullptr, true, wrap).y;
+    const float height = ImGui::GetFrameHeight() - 2.0f + text_height - ImGui::GetTextLineHeight();
     const ImVec2 pos = ImGui::GetCursorScreenPos();
     const bool clicked = ImGui::InvisibleButton(label, ImVec2(width, height));
     const bool hovered = ImGui::IsItemHovered();
@@ -291,9 +294,9 @@ bool ChipButton(const char* label, unsigned int swatch) {
         text_x += 14.0f;
     }
     const char* end = ImGui::FindRenderedTextEnd(label);
-    dl->AddText(ImVec2(text_x, pos.y + (height - ImGui::GetTextLineHeight()) * 0.5f),
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(text_x, pos.y + (height - text_height) * 0.5f),
                 ImGui::GetColorU32(hovered ? kChipTextHover : kChipText),
-                label, end);
+                label, end, wrap);
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     return clicked;
 }

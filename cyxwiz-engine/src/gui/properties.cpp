@@ -34,6 +34,7 @@
 #include "node_editor.h"
 #include "node_config_dialog.h"
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -401,7 +402,7 @@ void Properties::RenderEmpty() {
     cyxwiz::ui::EmptyState(ICON_FA_SLIDERS, "Select a node to edit its properties",
                            "Double-click a node to open its dialog.");
     if (!node_editor_) return;
-    // The graph in one line (A7-4).
+    // Keep the graph name and counts together when they fit (A7-4).
     const auto e = cyxwiz::properties_view::BuildEmpty(
         node_editor_->GetCurrentFilePath(), node_editor_->GetNodes().size(), node_editor_->GetLinks().size(),
         live_compile_ ? live_compile_->State() : cyxwiz::LiveCompileState::NotCompiled,
@@ -409,21 +410,39 @@ void Properties::RenderEmpty() {
         node_editor_->GetExecutionMode() == gui::ExecutionMode::DuckDBPipeline);
     if (e.nodes == 0) return;
     ImGui::Dummy(ImVec2(0.0f, t.space_xl));
-    std::string line = e.graph_name + " \xC2\xB7 " + std::to_string(e.nodes) + (e.nodes == 1 ? " node, " : " nodes, ") +
-                       std::to_string(e.links) + (e.links == 1 ? " link" : " links");
-    float width = ImGui::CalcTextSize(line.c_str()).x;
-    ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowContentRegionMax().x - width) * 0.5f));
-    ImGui::TextColored(t.text_dim, "%s", line.c_str());
+    const float left = ImGui::GetCursorPosX();
+    const float room = ImGui::GetContentRegionAvail().x;
+    const auto center = [&](float width) { ImGui::SetCursorPosX(left + std::max(0.0f, (room - width) * 0.5f)); };
+    const auto summary = [&](const std::string& text) {
+        center(ImGui::CalcTextSize(text.c_str()).x);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_dim, "%s", text.c_str());
+        ImGui::PopTextWrapPos();
+    };
+    const auto counts = std::to_string(e.nodes) + (e.nodes == 1 ? " node, " : " nodes, ") +
+                        std::to_string(e.links) + (e.links == 1 ? " link" : " links");
+    const auto line = e.graph_name + " \xC2\xB7 " + counts;
+    if (ImGui::CalcTextSize(line.c_str()).x <= room) {
+        summary(line);
+    } else {
+        summary(e.graph_name);
+        summary(counts);
+    }
     if (e.status.empty()) return;
     const ImVec4 colour = e.kind == cyxwiz::CompiledStatusKind::Ok ? t.success
                           : e.kind == cyxwiz::CompiledStatusKind::Failed ? t.caution
                           : e.kind == cyxwiz::CompiledStatusKind::Pending ? t.running : t.pending;
-    width = cyxwiz::ui::ChipWidth(e.status.c_str()) + (e.first_error.empty() ? 0.0f : t.space_sm + ImGui::CalcTextSize(e.first_error.c_str()).x);
-    ImGui::SetCursorPosX(std::max(0.0f, (ImGui::GetWindowContentRegionMax().x - width) * 0.5f));
+    const float chip = cyxwiz::ui::ChipWidth(e.status.c_str());
+    const float width = chip + (e.first_error.empty() ? 0.0f : t.space_sm + ImGui::CalcTextSize(e.first_error.c_str()).x);
+    center(width <= room ? width : chip);
     cyxwiz::ui::Chip(e.status.c_str(), colour);
     if (!e.first_error.empty()) {
-        ImGui::SameLine(0.0f, t.space_sm);
-        ImGui::TextColored(t.text_dim, "%s", e.first_error.c_str());
+        if (width <= room) {
+            ImGui::SameLine(0.0f, t.space_sm);
+            ImGui::TextColored(t.text_dim, "%s", e.first_error.c_str());
+        } else {
+            summary(e.first_error);
+        }
     }
 }
 
@@ -448,14 +467,28 @@ void Properties::RenderHeader(MLNode& node) {
     }
     {
         cyxwiz::ui::FontScope medium(cyxwiz::ui::Font::Medium);
+        // Keep a single rename field and its normal keyboard and commit behaviour.
+        // At rest, draw the full name over the same multi-line click target.
+        const ImVec2 padding = ImGui::GetStyle().FramePadding;
+        const float room = std::max(1.0f, ImGui::GetContentRegionAvail().x - 2 * padding.x);
+        const float height = ImGui::CalcTextSize(name_buffer_, nullptr, false, room).y;
+        const float extra = std::max(0.0f, height - ImGui::GetTextLineHeight());
+        const bool wrap = extra > 0 && ImGui::GetActiveID() != ImGui::GetID("##node_name");
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(padding.x, padding.y + extra * 0.5f));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, t.bg_input);
         ImGui::PushStyleColor(ImGuiCol_FrameBgActive, t.bg_input);
-        ImGui::PushStyleColor(ImGuiCol_Text, t.text_bright);
+        ImGui::PushStyleColor(ImGuiCol_Text, wrap ? ImVec4(0, 0, 0, 0) : t.text_bright);
         ImGui::SetNextItemWidth(-FLT_MIN);
         ImGui::InputText("##node_name", name_buffer_, sizeof(name_buffer_), ImGuiInputTextFlags_EnterReturnsTrue);
         const bool commit = ImGui::IsItemDeactivatedAfterEdit();
         ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar();
+        if (wrap) {
+            const ImVec2 at = ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(),
+                ImVec2(at.x + padding.x, at.y + padding.y), ImGui::GetColorU32(t.text_bright), name_buffer_, nullptr, room);
+        }
         cyxwiz::ui::Tooltip("Click to rename; Enter or clicking away saves it");
         if (commit && node.name != name_buffer_) {
             node.name = name_buffer_;

@@ -25,6 +25,7 @@ struct Frame {
     std::set<std::string>* shown = nullptr;
     bool details = false;
     bool narrow = false;  // the panel is too narrow for chips beside a value
+    bool stacked = false;
 };
 Frame g_frame;
 
@@ -155,13 +156,20 @@ void BeginFrame(const cyxwiz::properties_view::View* view, std::set<std::string>
 
 Rows::Rows(const char* id) {
     const auto& t = cyxwiz::ui::CurrentTokens();
-    g_frame.narrow = ImGui::GetContentRegionAvail().x < kNarrowPanel;
+    const float available = ImGui::GetContentRegionAvail().x;
+    g_frame.narrow = available < kNarrowPanel;
+    const float label_width = LabelWidth();
+    const float status_width = StatusWidth();
+    const float value_width = ImGui::CalcTextSize("-0.0000").x + 2 * ImGui::GetStyle().FramePadding.x;
+    g_frame.stacked = g_frame.narrow && available < label_width + value_width + status_width + 4 * t.space_sm;
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(t.space_sm, t.space_xs));
     ok = ImGui::BeginTable(id, 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoPadOuterX);
     if (ok) {
-        ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, LabelWidth());
+        // Keep the three column indices used by custom editors. When labels
+        // share the editor column, the first column becomes a small indent.
+        ImGui::TableSetupColumn("##label", ImGuiTableColumnFlags_WidthFixed, g_frame.stacked ? t.space_xs : label_width);
         ImGui::TableSetupColumn("##editor", ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn("##status", ImGuiTableColumnFlags_WidthFixed, StatusWidth());
+        ImGui::TableSetupColumn("##status", ImGuiTableColumnFlags_WidthFixed, status_width);
     }
 }
 
@@ -177,8 +185,8 @@ namespace {
 void LabelCell(const char* label, bool required, const char* tooltip) {
     const auto& t = cyxwiz::ui::CurrentTokens();
     ImGui::TableNextRow();
-    ImGui::TableSetColumnIndex(0);
-    ImGui::AlignTextToFramePadding();
+    ImGui::TableSetColumnIndex(g_frame.stacked ? 1 : 0);
+    if (!g_frame.stacked) ImGui::AlignTextToFramePadding();
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextUnformatted(label);
     ImGui::PopTextWrapPos();
@@ -190,7 +198,7 @@ void LabelCell(const char* label, bool required, const char* tooltip) {
 }
 
 void EditorCell() {
-    ImGui::TableSetColumnIndex(1);
+    if (!g_frame.stacked) ImGui::TableSetColumnIndex(1);
     ImGui::SetNextItemWidth(-FLT_MIN);
 }
 

@@ -2,6 +2,7 @@
 // for every menu, checked on the model that drives the menus, the Command
 // Palette, the shortcut handler and Preferences > Shortcuts.
 #include "../src/core/menu_presentation.h"
+#include "../src/core/node_label_layout.h"
 #include "../src/gui/studio_geometry.h"
 
 #include <cstdlib>
@@ -108,6 +109,24 @@ int main() {
         float left = 338, right = 385, data = 369, bottom = 390;
         gui::studio::FitSplit(1880, 928, left, right, data, bottom);
         Check(left == 338 && right == 385 && data == 369 && bottom == 390, "wide split unchanged");
+        Check(gui::studio::BrowserWidth(338, 280, 1880, 760) == 338, "keep a wider user split");
+        Check(gui::studio::BrowserWidth(220, 280, 1224, 510) == 280, "large-text browser tabs fit");
+        using cyxwiz::nodes_panel::LabelLines;
+        const auto measure = [](std::string_view text) {
+            float width = 0;
+            for (unsigned char c : text) if ((c & 0xc0) != 0x80) width += 1;
+            return width;
+        };
+        using Lines = std::vector<std::string_view>;
+        Check(LabelLines("Deploy to Node Editor", 9, measure) == Lines{"Deploy to", "Node", "Editor"},
+              "long card keeps all three lines");
+        Check(LabelLines("InstanceNorm", 9, measure) == Lines{"Instance", "Norm"}, "camel case break");
+        Check(LabelLines("Squeeze-Excitation", 10, measure) == Lines{"Squeeze-", "Excitation"}, "hyphen break");
+        Check(LabelLines("Dense", 5, measure) == Lines{"Dense"}, "exact fit stays on one line");
+        Check(LabelLines("\xCE\xB1\xCE\xB2\xCE\xB3", 1, measure) == Lines{"\xCE\xB1", "\xCE\xB2", "\xCE\xB3"},
+              "UTF-8 extension name stays intact at narrow widths");
+        Check(LabelLines("abc", 0, measure) == Lines{"a", "b", "c"}, "always advances at zero available width");
+        Check(gui::studio::BrowserWidth(140, 280, 800, 350) <= 178, "keep canvas space on small displays");
         gui::studio::FitSplit(1224, 600, left, right, data, bottom);
         Check(1224 - left - right - data >= 500 && bottom <= 300, "saved desktop split fits a smaller window");
         const gui::studio::Rect canvas{0, 0, 1000, 400}, map{810, 250, 990, 390};
@@ -123,10 +142,28 @@ int main() {
         y = 90;
         gui::studio::AvoidMinimap(x, y, 160, 24, 10, canvas, {810, 10, 990, 150});
         Check(x + 80 < 810 && y == 90, "readout fits beside a top-right minimap");
-        x = 365;
-        y = 80;
-        gui::studio::AvoidMinimap(x, y, 250, 32, 62, {0, 0, 500, 222}, {310, 72, 490, 212});
-        Check(x == 365 && y >= 0 && y + 32 < 72, "large-text search leaves the minimap close button accessible");
+        const auto above = gui::studio::SearchBox({0, 0, 500, 222}, {310, 72, 490, 212}, 32);
+        Check(above.right == 490 && above.top >= 0 && above.bottom < 72,
+              "large-text search leaves the minimap close button accessible");
+        const gui::studio::Rect short_canvas{315, 135, 710, 314};
+        const auto box = gui::studio::SearchBox(short_canvas, {520, 164, 700, 304}, 32);
+        Check(box.left >= 315 && box.right < 520 && box.right - box.left >= 140 && box.bottom <= 314,
+              "compact search fits beside the map above the 20 px footer");
+        for (float map_x : {325.0f, 520.0f}) {
+            for (float map_y : {145.0f, 164.0f}) {
+                const gui::studio::Rect corner{map_x, map_y, map_x + 180, map_y + 140};
+                const auto field = gui::studio::SearchBox(short_canvas, corner, 32);
+                Check(field.right - field.left >= 140 && field.left >= 315 && field.right <= 710 &&
+                      field.top >= 135 && field.bottom <= 314 &&
+                      (field.left >= corner.right || field.right <= corner.left ||
+                       field.top >= corner.bottom || field.bottom <= corner.top),
+                      "short canvas supports search at all four minimap positions");
+            }
+        }
+        const auto no_map = gui::studio::SearchBox(short_canvas, {}, 32);
+        Check(no_map.right == 700 && no_map.right - no_map.left == 250, "search expands with minimap off");
+        const auto short_box = gui::studio::SearchBox({0, 0, 330, 70}, {}, 32);
+        Check(short_box.top >= 0 && short_box.bottom <= 70, "short search clears the footer");
         const std::vector<float> widths = {46, 52, 63, 47};
         for (int w = 150; w <= 1000; ++w) {
             const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);

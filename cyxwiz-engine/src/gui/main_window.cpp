@@ -3090,20 +3090,24 @@ static void FitRestoredStudio(ImGuiDockNode* root, ImVec2 available) {
     auto* middle = body->ChildNodes[0];
     if (!split(middle, ImGuiAxis_Y)) return;
     auto* studios = middle->ChildNodes[0];
-    if (!split(studios, ImGuiAxis_X)) return;
 
     const auto dock = [](const char* name) -> ImGuiID {
         if (const auto* window = ImGui::FindWindowByName(name)) return window->DockId;
         const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name));
         return saved ? saved->DockId : 0;
     };
-    if (dock(NodeEditor::kWindowId) != studios->ChildNodes[0]->ID ||
-        dock("Data Studio") != studios->ChildNodes[1]->ID) return;
+    if (split(studios, ImGuiAxis_X)) {
+        if (dock(NodeEditor::kWindowId) != studios->ChildNodes[0]->ID ||
+            dock("Data Studio") != studios->ChildNodes[1]->ID) return;
+        studio::FitSplit(available.x, available.y, root->ChildNodes[0]->SizeRef.x,
+                         body->ChildNodes[1]->SizeRef.x, studios->ChildNodes[1]->SizeRef.x,
+                         middle->ChildNodes[1]->SizeRef.y);
+    } else if (!studios->IsLeafNode() || dock(NodeEditor::kWindowId) != studios->ID ||
+               dock("Data Studio") != studios->ID) {
+        return;
+    }
 
-    studio::FitSplit(available.x, available.y, root->ChildNodes[0]->SizeRef.x,
-                     body->ChildNodes[1]->SizeRef.x, studios->ChildNodes[1]->SizeRef.x,
-                     middle->ChildNodes[1]->SizeRef.y);
-
+    // Both the split and tabbed Studio arrangements share this lower row.
     // The lower panes use a ratio. Let the dashboard keep a readable column
     // when the window shrinks, without taking more than half from Console.
     auto* bottom = middle->ChildNodes[1];
@@ -3117,6 +3121,42 @@ static void FitRestoredStudio(ImGuiDockNode* root, ImVec2 available) {
             console = total - dashboard;
         }
     }
+}
+
+// Size the stock browser from the native tab metrics. Leave manual splitter
+// drags alone until the viewport or the space needed by its labels changes.
+static void FitBrowserTabs(ImGuiDockNode* root, float width) {
+    if (!root || root->SplitAxis != ImGuiAxis_X || !root->ChildNodes[0]) return;
+    auto* left = root->ChildNodes[0];
+    if (!left->IsLeafNode() || left->Windows.Size < 2 || left->IsHiddenTabBar()) return;
+    const auto& style = ImGui::GetStyle();
+    float needed = 2.0f * (style.FramePadding.x + style.WindowBorderSize) +
+                   (left->Windows.Size - 1) * style.ItemInnerSpacing.x;
+    if (left->HasCloseButton) needed += ImGui::GetFontSize() + style.ItemInnerSpacing.x;
+    if (left->HasWindowMenuButton && style.WindowMenuButtonPosition != ImGuiDir_None)
+        needed += ImGui::GetFontSize() + style.ItemInnerSpacing.x;
+    bool nodes = false, assets = false;
+    for (auto* window : left->Windows) {
+        if (window->ID == ImHashStr("Nodes")) nodes = true;
+        if (window->ID == ImHashStr("Asset Browser")) assets = true;
+        needed += ImGui::TabItemCalcSize(window).x;
+    }
+    if (!nodes || !assets) return;
+    auto* state = ImGui::GetStateStorage();
+    const ImGuiID viewport_key = ImGui::GetID("##browser_viewport_width");
+    const ImGuiID tabs_key = ImGui::GetID("##browser_tabs_width");
+    if (state->GetFloat(viewport_key) == width && state->GetFloat(tabs_key) == needed) return;
+    state->SetFloat(viewport_key, width);
+    state->SetFloat(tabs_key, needed);
+
+    float occupied = style.DockingSeparatorSize;
+    for (auto* pane = root->CentralNode; pane && pane->ParentNode && pane->ParentNode != root; pane = pane->ParentNode) {
+        auto* parent = pane->ParentNode;
+        if (parent->SplitAxis != ImGuiAxis_X) continue;
+        auto* sibling = parent->ChildNodes[parent->ChildNodes[0] == pane ? 1 : 0];
+        if (sibling && sibling->IsVisible) occupied += sibling->SizeRef.x + style.DockingSeparatorSize;
+    }
+    left->SizeRef.x = studio::BrowserWidth(left->SizeRef.x, needed + 2.0f, width, occupied);
 }
 
 // Helper function to draw active tab indicator on a dock node
@@ -3337,6 +3377,7 @@ void MainWindow::RenderDockSpace() {
             first_time_layout_ = false;
         }
 
+        FitBrowserTabs(ImGui::DockBuilderGetNode(dockspace_id), available.x);
         ::gui::SetMainDockSpace(dockspace_id);
         ImGui::DockSpace(dockspace_id, ImVec2(0.0f, 0.0f), dockspace_flags);
 

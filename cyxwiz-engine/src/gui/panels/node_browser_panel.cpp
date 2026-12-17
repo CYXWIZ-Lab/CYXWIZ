@@ -1,4 +1,5 @@
 #include "node_browser_panel.h"
+#include "../../core/node_label_layout.h"
 #include "../python_bundle_ui.h"
 #include "../node_editor.h"
 #include "../../core/node_metadata_registry.h"
@@ -13,7 +14,6 @@
 #include "../icons.h"
 #include <imgui.h>
 #include <algorithm>
-#include <cctype>
 #include <cstring>
 #include <map>
 #include <string>
@@ -81,72 +81,28 @@ std::string PortList(const std::vector<np::PortLine>& ports) {
     return out;
 }
 
-// Up to two centred lines of `name` within `width`. A word wider than the
-// card breaks after a hyphen or before a capital ("Squeeze-" "Excitation",
-// "Instance" "Norm"); what is left past two lines ends in "...".
-void DrawCardName(ImDrawList* dl, const std::string& name, float x, float width, float y, ImU32 colour) {
-    const float max_width = width - 6.0f;
-    const auto fits = [&](size_t begin, size_t end) {
-        return ImGui::CalcTextSize(name.c_str() + begin, name.c_str() + end).x <= max_width;
-    };
-    struct Range {
-        size_t begin, end;
-    };
-    std::vector<Range> pieces;  // words, and the parts of a word too wide for a line
-    for (size_t at = 0; at < name.size();) {
-        const size_t space = name.find(' ', at);
-        const size_t end = space == std::string::npos ? name.size() : space;
-        size_t begin = at;
-        while (begin < end && !fits(begin, end)) {
-            size_t cut = end - 1;
-            while (cut > begin + 1 && !fits(begin, cut)) --cut;
-            for (size_t i = cut; i > begin + 2; --i) {
-                const char c = name[i - 1];
-                if (c == '-' || std::isupper(static_cast<unsigned char>(name[i])) != 0) {
-                    cut = i;
-                    break;
-                }
-            }
-            pieces.push_back({begin, cut});
-            begin = cut;
-        }
-        if (begin < end) pieces.push_back({begin, end});
-        at = end + 1;
-    }
-    std::vector<Range> lines;
-    for (const Range& piece : pieces) {
-        if (!lines.empty() && fits(lines.back().begin, piece.end)) {
-            lines.back().end = piece.end;
-        } else {
-            lines.push_back(piece);
-        }
-    }
-    if (lines.size() > 2) {
-        lines.resize(2);
-        lines[1].end = name.size();
-    }
-    const float line_height = ImGui::GetTextLineHeight();
-    for (size_t i = 0; i < lines.size(); ++i) {
-        std::string text = name.substr(lines[i].begin, lines[i].end - lines[i].begin);
-        if (!fits(lines[i].begin, lines[i].end)) {
-            const auto fits_text = [max_width](const std::string& s) { return ImGui::CalcTextSize(s.c_str()).x <= max_width; };
-            while (text.size() > 1 && !fits_text(text + "...")) text.pop_back();
-            text += "...";
-        }
-        const float w = ImGui::CalcTextSize(text.c_str()).x;
-        dl->AddText(ImVec2(x + (width - w) * 0.5f, y + line_height * static_cast<float>(i)), colour, text.c_str());
-    }
-}
-
-// One line of `text` within `width`, ending in "..." when it does not fit.
-std::string FitLine(const std::string& text, float width) {
-    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
-    std::string out = text;
-    while (out.size() > 1 && ImGui::CalcTextSize((out + "...").c_str()).x > width) out.pop_back();
-    return out + "...";
+float LabelWidth(std::string_view text) {
+    return ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
 }
 
 }  // namespace
+
+// The item, hover fill, favourite hit area and text all use the same height.
+struct NodeBrowserPanel::ItemLabel {
+    std::vector<std::string_view> lines;
+    float height;
+    float text_width;
+    std::string badge;
+    float badge_height = 0.0f;
+
+    void Draw(ImDrawList* dl, ImVec2 pos, ImU32 colour, bool centered) const {
+        for (const auto line : lines) {
+            const float offset = centered ? (text_width - LabelWidth(line)) * 0.5f : 0.0f;
+            dl->AddText(ImVec2(pos.x + offset, pos.y), colour, line.data(), line.data() + line.size());
+            pos.y += ImGui::GetTextLineHeight();
+        }
+    }
+};
 
 NodeBrowserPanel::NodeBrowserPanel() {
     auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
@@ -244,8 +200,11 @@ void NodeBrowserPanel::RenderSearchRow() {
         ImGui::SetKeyboardFocusHere();
         focus_search_next_frame_ = false;
     }
-    ui::SearchField("##NodeSearch", search_, sizeof(search_), "Search nodes (/)",
-                    ImGui::GetContentRegionAvail().x - clear_width, ImGuiInputTextFlags_EscapeClearsAll);
+    const float width = ImGui::GetContentRegionAvail().x - clear_width;
+    const float room = width - 2 * ImGui::GetStyle().FramePadding.x - LabelWidth(ICON_FA_MAGNIFYING_GLASS "  ");
+    const char* hint = LabelWidth("Search nodes (/)") <= room ? "Search nodes (/)" :
+                       LabelWidth("Search nodes") <= room ? "Search nodes" : "Search";
+    ui::SearchField("##NodeSearch", search_, sizeof(search_), hint, width, ImGuiInputTextFlags_EscapeClearsAll);
     // Esc in the field clears all of it, as Esc on the panel does.
     if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) ClearSearch();
     if (ImGui::IsItemHovered() && !has_text)
@@ -277,9 +236,11 @@ void NodeBrowserPanel::RenderFilterRow(size_t count) {
         }
         ImGui::EndPopup();
     }
+    const auto count_text = np::CountLine(count, search_[0] != '\0');
     ImGui::SameLine(0.0f, 10.0f);
+    if (LabelWidth(count_text) > ImGui::GetContentRegionAvail().x) ImGui::NewLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextColored(t.text_dim, "%s", np::CountLine(count, search_[0] != '\0').c_str());
+    ImGui::TextColored(t.text_dim, "%s", count_text.c_str());
 
     const char* views[] = {ICON_FA_TABLE_CELLS, ICON_FA_LIST};
     const float width = ui::SegmentedControlWidth(views, 2);
@@ -327,12 +288,16 @@ void NodeBrowserPanel::RenderStudioTools() {
         {"frame", "Frame", t.series[3], "A box to arrange nodes in.", "Drag onto the canvas.", true, nullptr},
     };
     const float gap = 6.0f;
-    const float width = (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f;
+    float widest = 0;
+    for (const auto& tool : tools) widest = std::max(widest, LabelWidth(tool.label));
+    const float room = ImGui::GetContentRegionAvail().x;
+    const int columns = std::clamp(static_cast<int>((room + gap) / (widest + 6.0f + gap)), 1, 3);
+    const float width = std::max(1.0f, (room - gap * (columns - 1)) / columns);
     const float height = ImGui::GetFrameHeight() + 4.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     for (int i = 0; i < 3; ++i) {
         const Tool& tool = tools[i];
-        if (i > 0) ImGui::SameLine(0.0f, gap);
+        if (i % columns != 0) ImGui::SameLine(0.0f, gap);
         ImGui::PushID(tool.id);
         const ImVec2 min = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("##tool", ImVec2(width, height));
@@ -377,9 +342,8 @@ void NodeBrowserPanel::RenderStudioTools() {
                               ImVec2(left + swatch, min.y + (height + swatch) * 0.5f), ui::ToU32(colour), 3.0f);
             dl->AddText(ImVec2(left + swatch + 5.0f, text_y), ui::ToU32(tool.enabled ? t.text : t.text_faint), tool.label);
         } else {
-            const std::string text = FitLine(tool.label, width - 4.0f);
-            dl->AddText(ImVec2(min.x + (width - ImGui::CalcTextSize(text.c_str()).x) * 0.5f, text_y),
-                        ui::ToU32(tool.enabled ? t.text : t.text_faint), text.c_str());
+            dl->AddText(ImVec2(min.x + (width - label_width) * 0.5f, text_y),
+                        ui::ToU32(tool.enabled ? t.text : t.text_faint), tool.label);
             dl->AddRectFilled(ImVec2(min.x + 6.0f, max.y - 3.0f), ImVec2(max.x - 6.0f, max.y), ui::ToU32(colour), 1.5f);
         }
         ImGui::PopID();
@@ -465,8 +429,13 @@ bool NodeBrowserPanel::FoldHeader(const std::string& name, size_t count, const I
     const bool open = forced || open_groups_.count(name) > 0;
     ImGui::PushID(name.c_str());
     const ImVec2 min = ImGui::GetCursorScreenPos();
-    const float height = ImGui::GetFrameHeight();
     const float width = ImGui::GetContentRegionAvail().x;
+    const float text_width = std::max(1.0f, width - ImGui::GetFontSize() - 20.0f);
+    const std::string tail = std::to_string(count) + (note ? std::string("  ") + note : std::string());
+    const bool stacked = LabelWidth(name) + 8.0f + LabelWidth(tail) > text_width;
+    const float title_height = ImGui::CalcTextSize(name.c_str(), nullptr, false, text_width).y;
+    const float detail_height = stacked ? ImGui::CalcTextSize(tail.c_str(), nullptr, false, text_width).y : 0;
+    const float height = title_height + detail_height + 2.0f * ImGui::GetStyle().FramePadding.y;
     if (ImGui::InvisibleButton("##fold", ImVec2(width, height)) && !forced) {
         if (open) open_groups_.erase(name);
         else open_groups_.insert(name);
@@ -475,7 +444,7 @@ bool NodeBrowserPanel::FoldHeader(const std::string& name, size_t count, const I
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (hovered && !forced) dl->AddRectFilled(min, ImVec2(min.x + width, min.y + height), ui::ToU32(t.hover), 4.0f);
-    const float text_y = min.y + (height - ImGui::GetTextLineHeight()) * 0.5f;
+    const float text_y = min.y + ImGui::GetStyle().FramePadding.y;
     float x = min.x + 2.0f;
     dl->AddText(nullptr, ImGui::GetFontSize() * 0.8f, ImVec2(x, text_y + ImGui::GetFontSize() * 0.1f),
                 ui::ToU32(t.text_dim), open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
@@ -484,10 +453,10 @@ bool NodeBrowserPanel::FoldHeader(const std::string& name, size_t count, const I
     dl->AddRectFilled(ImVec2(x, min.y + (height - box) * 0.5f), ImVec2(x + box, min.y + (height + box) * 0.5f),
                       ui::ToU32(swatch), 2.0f);
     x += box + 8.0f;
-    dl->AddText(ImVec2(x, text_y), ui::ToU32(t.text), name.c_str());
-    x += ImGui::CalcTextSize(name.c_str()).x + 8.0f;
-    const std::string tail = std::to_string(count) + (note ? std::string("  ") + note : std::string());
-    dl->AddText(ImVec2(x, text_y), ui::ToU32(t.text_dim), FitLine(tail, min.x + width - x).c_str());
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(x, text_y), ui::ToU32(t.text),
+                name.c_str(), nullptr, text_width);
+    const ImVec2 detail = stacked ? ImVec2(x, text_y + title_height) : ImVec2(x + LabelWidth(name) + 8.0f, text_y);
+    dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), detail, ui::ToU32(t.text_dim), tail.c_str(), nullptr, text_width);
     ImGui::PopID();
     return open;
 }
@@ -748,7 +717,22 @@ void NodeBrowserPanel::RenderNodeItem(const cyxwiz::NodeMetadata* metadata, floa
         }
     };
 
-    const float height = list_view_ ? ROW_ICON_SIZE + 8.0f : NODE_CARD_HEIGHT;
+    const bool can_add = np::CanAdd(*metadata);
+    const bool has_star = !extension && (can_add || metadata->is_favorite);
+    const float line = ImGui::GetTextLineHeight();
+    const float right = (has_star ? ImGui::GetFontSize() + 6.0f : 0.0f) +
+                        (np::CardMark(*metadata) != np::Mark::None ? 14.0f : 0.0f);
+    ItemLabel label;
+    label.text_width = std::max(1.0f, width - (list_view_ ? ROW_ICON_SIZE + 20.0f + right : 6.0f));
+    label.lines = np::LabelLines(metadata->name, label.text_width, LabelWidth);
+    const float name_height = line * static_cast<float>(label.lines.size());
+    if (metadata->IsTemplate()) {
+        label.badge = metadata->badge.empty() ? "Coming soon" : metadata->badge;
+        label.badge_height = ImGui::CalcTextSize(label.badge.c_str(), nullptr, false, label.text_width).y + 2.0f;
+    }
+    label.height = list_view_ ? std::max(ROW_ICON_SIZE, name_height + label.badge_height) + 8.0f
+                              : NODE_ICON_SIZE + 12.0f + std::max(line * 2, name_height) + label.badge_height;
+    const float height = label.height;
     const ImVec2 min = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##item", ImVec2(width, height));
     // Keep the layout, skip the work for items scrolled out of view.
@@ -757,13 +741,7 @@ void NodeBrowserPanel::RenderNodeItem(const cyxwiz::NodeMetadata* metadata, floa
         return;
     }
     const bool hovered = ImGui::IsItemHovered();
-    const bool can_add = np::CanAdd(*metadata);
-
-    // The favourite star (favourites are kept per NodeType; extension nodes
-    // share one): top right of a card, the end of a row.
-    // A favourite keeps its star when it can no longer be added, so it can
-    // be taken off.
-    const bool has_star = !extension && (can_add || metadata->is_favorite);
+    // A node which can no longer be added still keeps its remove-favourite target.
     const float star_size = ImGui::GetFontSize();
     const ImVec2 star_min = list_view_ ? ImVec2(min.x + width - star_size - 6.0f, min.y + (height - star_size) * 0.5f)
                                        : ImVec2(min.x + width - star_size - 4.0f, min.y + 3.0f);
@@ -815,8 +793,8 @@ void NodeBrowserPanel::RenderNodeItem(const cyxwiz::NodeMetadata* metadata, floa
     const ImVec2 max(min.x + width, min.y + height);
     if (pinned) ImGui::GetWindowDrawList()->AddRectFilled(min, max, ui::ToU32(t.selection), 6.0f);
     else if (hovered) ImGui::GetWindowDrawList()->AddRectFilled(min, max, ui::ToU32(t.hover), 6.0f);
-    if (list_view_) DrawRow(metadata, min, width, can_add, has_star, star_hovered, extension);
-    else DrawCard(metadata, min, width, can_add, has_star, star_hovered, extension);
+    if (list_view_) DrawRow(label, metadata, min, width, can_add, has_star, star_hovered, extension);
+    else DrawCard(label, metadata, min, width, can_add, has_star, star_hovered, extension);
     if (hovered) {
         if (extension) {
             if (on_extension_hover_) on_extension_hover_(extension->type_id);
@@ -827,11 +805,11 @@ void NodeBrowserPanel::RenderNodeItem(const cyxwiz::NodeMetadata* metadata, floa
     ImGui::PopID();
 }
 
-void NodeBrowserPanel::DrawCard(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add,
+void NodeBrowserPanel::DrawCard(const ItemLabel& label, const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add,
                                 bool has_star, bool star_hovered, const cyxwiz::ExtensionPaletteEntry* extension) {
     const ui::Tokens& t = ui::CurrentTokens();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImVec2 icon_min(min.x + (width - NODE_ICON_SIZE) * 0.5f, min.y + 4.0f);
+    const ImVec2 icon_min(min.x + (width - NODE_ICON_SIZE) * 0.5f, min.y + 4.0f + label.badge_height);
     DrawIcon(metadata, icon_min, NODE_ICON_SIZE, extension);
 
     // Inputs and outputs: a small triangle each side of the icon.
@@ -853,26 +831,24 @@ void NodeBrowserPanel::DrawCard(const cyxwiz::NodeMetadata* metadata, ImVec2 min
         dl->AddText(nullptr, ImGui::GetFontSize(), ImVec2(min.x + width - ImGui::GetFontSize() - 4.0f, min.y + 3.0f),
                     ui::ToU32(colour), ICON_FA_STAR);
     }
-    DrawCardName(dl, metadata->name, min.x, width, icon_min.y + NODE_ICON_SIZE + 4.0f,
-                 ui::ToU32(can_add ? t.text : t.text_faint));
-
-    // A template's badge ("Coming Soon"), whole, along the card's top.
-    if (metadata->IsTemplate()) {
-        const std::string badge = FitLine(metadata->badge.empty() ? "Coming soon" : metadata->badge, width - 8.0f);
-        const ImVec2 size = ImGui::CalcTextSize(badge.c_str());
-        const ImVec2 badge_min(min.x + (width - size.x) * 0.5f - 3.0f, min.y + 2.0f);
-        dl->AddRectFilled(badge_min, ImVec2(badge_min.x + size.x + 6.0f, badge_min.y + size.y + 2.0f),
+    label.Draw(dl, ImVec2(min.x + 3.0f, icon_min.y + NODE_ICON_SIZE + 4.0f),
+               ui::ToU32(can_add ? t.text : t.text_faint), true);
+    if (!label.badge.empty()) {
+        const float w = std::min(label.text_width, LabelWidth(label.badge));
+        const float left = min.x + (width - w) * 0.5f;
+        dl->AddRectFilled(ImVec2(left - 3, min.y + 2), ImVec2(left + w + 3, min.y + 2 + label.badge_height),
                           ui::ToU32(ui::WithAlpha(t.pending, 0.9f)), 3.0f);
-        dl->AddText(ImVec2(badge_min.x + 3.0f, badge_min.y + 1.0f), ui::ToU32(ui::ReadableOn(t, t.pending)), badge.c_str());
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(left, min.y + 3),
+                    ui::ToU32(ui::ReadableOn(t, t.pending)), label.badge.c_str(), nullptr, label.text_width);
     }
 }
 
-void NodeBrowserPanel::DrawRow(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add,
+void NodeBrowserPanel::DrawRow(const ItemLabel& label, const cyxwiz::NodeMetadata* metadata, ImVec2 min, float width, bool can_add,
                                bool has_star, bool star_hovered, const cyxwiz::ExtensionPaletteEntry* extension) {
     const ui::Tokens& t = ui::CurrentTokens();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const float height = ROW_ICON_SIZE + 8.0f;
-    const ImVec2 icon_min(min.x + 6.0f, min.y + 4.0f);
+    const float height = label.height;
+    const ImVec2 icon_min(min.x + 6.0f, min.y + (height - ROW_ICON_SIZE) * 0.5f);
     DrawIcon(metadata, icon_min, ROW_ICON_SIZE, extension);
     float right = min.x + width - 6.0f;
     if (has_star) {
@@ -882,22 +858,15 @@ void NodeBrowserPanel::DrawRow(const cyxwiz::NodeMetadata* metadata, ImVec2 min,
                     ui::ToU32(colour), ICON_FA_STAR);
         right -= 6.0f;
     }
-    if (const np::Mark mark = np::CardMark(*metadata); mark != np::Mark::None) {
-        right -= 8.0f;
-        dl->AddCircleFilled(ImVec2(right + 4.0f, min.y + height * 0.5f), 3.5f, ui::ToU32(MarkColour(mark)));
-        right -= 6.0f;
-    }
-    if (metadata->IsTemplate()) {
-        const std::string badge = metadata->badge.empty() ? "Coming soon" : metadata->badge;
-        const float w = ImGui::CalcTextSize(badge.c_str()).x;
-        right -= w;
-        dl->AddText(ImVec2(right, min.y + (height - ImGui::GetTextLineHeight()) * 0.5f), ui::ToU32(t.pending), badge.c_str());
-        right -= 8.0f;
-    }
+    if (const np::Mark mark = np::CardMark(*metadata); mark != np::Mark::None)
+        dl->AddCircleFilled(ImVec2(right - 4.0f, min.y + height * 0.5f), 3.5f, ui::ToU32(MarkColour(mark)));
     const float text_x = icon_min.x + ROW_ICON_SIZE + 8.0f;
-    const std::string name = FitLine(metadata->name, right - text_x);
-    dl->AddText(ImVec2(text_x, min.y + (height - ImGui::GetTextLineHeight()) * 0.5f),
-                ui::ToU32(can_add ? t.text : t.text_faint), name.c_str());
+    const float names = static_cast<float>(label.lines.size()) * ImGui::GetTextLineHeight();
+    const float top = min.y + (height - names - label.badge_height) * 0.5f;
+    label.Draw(dl, ImVec2(text_x, top), ui::ToU32(can_add ? t.text : t.text_faint), false);
+    if (!label.badge.empty())
+        dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(text_x, top + names + 2.0f),
+                    ui::ToU32(t.pending), label.badge.c_str(), nullptr, label.text_width);
 }
 
 void NodeBrowserPanel::DrawIcon(const cyxwiz::NodeMetadata* metadata, ImVec2 min, float size,

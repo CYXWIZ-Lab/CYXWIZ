@@ -15,6 +15,13 @@ inline void FitSplit(float width, float height, float& left, float& right, float
     if (height > 0) bottom = std::min(bottom, height * 0.50f);
 }
 
+// The canvas absorbs dock resizes. Keep at least a third of the usable
+// width available even when the default browser tabs need more space.
+inline float BrowserWidth(float current, float required, float available, float other_panels) {
+    const float limit = std::min(available * 0.30f, available * 0.66f - other_panels);
+    return std::max(current, std::min(required, limit));
+}
+
 struct Rect {
     float left, top, right, bottom;
 };
@@ -40,6 +47,34 @@ inline void AvoidMinimap(float& cx, float& top, float w, float h, float above,
     } else if (map.bottom + gap + h <= canvas.bottom) {
         top = map.bottom + gap;
     }
+}
+
+// The canvas here ends at the top of the footer. On short canvases use
+// the strip beside the map if there isn't a full row above or below it.
+inline Rect SearchBox(Rect canvas, Rect map, float height) {
+    constexpr float gap = 5.0f;
+    float right = canvas.right - 10.0f;
+    float left = std::max(canvas.left + 10.0f, right - 250.0f);
+    // Leave room for a result row when the user starts a search.
+    float top = std::clamp(canvas.bottom - 3.0f * height, canvas.top, canvas.top + 80.0f);
+    if (top + height > canvas.bottom) return {};
+    if (map.right > map.left && left < map.right + gap && right > map.left - gap &&
+        top < map.bottom + gap && top + height > map.top - gap) {
+        if (map.top - gap - height >= canvas.top) {
+            top = map.top - gap - height;
+        } else if (map.left - gap - canvas.left >= 150.0f) {
+            right = map.left - gap;
+            left = std::max(canvas.left + 10.0f, right - 250.0f);
+        } else if (right - map.right - gap >= 140.0f) {
+            left = map.right + gap;
+        } else if (map.bottom + gap + height <= canvas.bottom) {
+            top = map.bottom + gap;
+        } else {
+            return {};
+        }
+    }
+    if (right - left < 140.0f) return {};
+    return {left, top, right, top + height};
 }
 
 }  // namespace gui::studio

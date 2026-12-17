@@ -73,7 +73,10 @@ void DataStudioPanel::Render() {
         // letter per line); there the rail goes above the job instead.
         float main_h = body_h;
         if (ImGui::GetContentRegionAvail().x < rail_width_ + kMinJobWidth) {
-            RenderRail(0.0f, body_h * 0.35f);
+            // Leave a full first input (title, name and state) visible even
+            // with large text. The job below still gets a scrollable row.
+            const float first_input = 20.0f + ImGui::GetStyle().ItemSpacing.y + 3 * ImGui::GetTextLineHeight();
+            RenderRail(0.0f, std::min(body_h * 0.55f, std::max(first_input, body_h * 0.35f)));
             // Both child panes scroll. Keep the status line inside a short dock.
             main_h = std::max(ImGui::GetFrameHeight(), body_h - ImGui::GetItemRectSize().y - ImGui::GetStyle().ItemSpacing.y);
         } else {
@@ -182,10 +185,14 @@ void DataStudioPanel::RenderRail(float height, float max_height) {
             const float meta_w = ImGui::CalcTextSize(item.meta.c_str()).x + cap_w;
             const float icon_w = ImGui::CalcTextSize(KindIcon(item.kind)).x + 6.0f;
             const float line = ImGui::GetTextLineHeight();
-            const bool two_lines = meta_w > 0 && icon_w + ImGui::CalcTextSize(item.label.c_str()).x + meta_w + 10.0f > w;
+            const float text_width = std::max(1.0f, w - icon_w);
+            const bool below = meta_w > 0 && ImGui::CalcTextSize(item.label.c_str()).x + meta_w + 10.0f > text_width;
+            const float name_h = std::max(line, ImGui::CalcTextSize(item.label.c_str(), nullptr, false, text_width).y);
+            const float state_width = std::max(1.0f, text_width - cap_w);
+            const float state_h = below ? ImGui::CalcTextSize(item.meta.c_str(), nullptr, false, state_width).y : 0.0f;
             ui::PushListRowColours();
             if (ImGui::Selectable("##item", chosen, ImGuiSelectableFlags_AllowDoubleClick,
-                                  ImVec2(w + indent, two_lines ? 2 * line : line))) {
+                                  ImVec2(w + indent, name_h + state_h))) {
                 if (!item.dataset.empty()) SetActiveDataset(item.dataset);
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && item.node_id >= 0) ShowOnCanvas({item.node_id});
             }
@@ -199,13 +206,13 @@ void DataStudioPanel::RenderRail(float height, float max_height) {
             }
             ImDrawList* dl = ImGui::GetWindowDrawList();
             // The table training reads carries a cap before its count (TOFIX129 D7a).
-            const ImVec2 meta(two_lines ? pos.x + icon_w : pos.x + w - meta_w, pos.y + (two_lines ? line : 0.0f));
+            const ImVec2 meta(below ? pos.x + icon_w : pos.x + w - meta_w, pos.y + (below ? name_h : 0.0f));
             dl->AddText(ImVec2(pos.x + 2.0f, pos.y), ui::ToU32(t.text_faint), KindIcon(item.kind));
             if (item.training) dl->AddText(meta, ui::ToU32(t.info), ICON_FA_GRADUATION_CAP);
-            const ImVec4 clip(pos.x, pos.y, two_lines ? pos.x + w : meta.x - 10.0f, pos.y + line);
-            dl->AddText(nullptr, 0.0f, ImVec2(pos.x + icon_w, pos.y), ui::ToU32(item.dataset.empty() ? t.text_dim : t.text),
-                        item.label.c_str(), nullptr, 0.0f, &clip);
-            dl->AddText(ImVec2(meta.x + cap_w, meta.y), ui::ToU32(ToneColour(item.tone)), item.meta.c_str());
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(pos.x + icon_w, pos.y),
+                        ui::ToU32(item.dataset.empty() ? t.text_dim : t.text), item.label.c_str(), nullptr, text_width);
+            dl->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(meta.x + cap_w, meta.y),
+                        ui::ToU32(ToneColour(item.tone)), item.meta.c_str(), nullptr, below ? state_width : 0.0f);
             ImGui::PopID();
         }
         ImGui::Spacing();
