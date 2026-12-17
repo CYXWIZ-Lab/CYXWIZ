@@ -304,12 +304,29 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
 void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
     using Kind = menu::MenuItem::Kind;
     const auto help = [this](const menu::MenuItem& item) {
-        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled) && !ImGui::IsItemFocused()) return;
+        // Opening a popup gives its first row an ID even on a mouse click.
+        // ForTooltip handles real keyboard navigation and the hover delay.
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) return;
         status_hint_ = item.enabled ? item.hint : item.disabled_reason;
-        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip) &&
-            !ImGui::IsItemFocused()) return;
+        if (!ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled | ImGuiHoveredFlags_ForTooltip)) return;
+        const auto* viewport = ImGui::GetWindowViewport();
+        const float left = ImGui::GetWindowPos().x;
+        const float right = left + ImGui::GetWindowWidth();
+        const float room_left = left - viewport->WorkPos.x;
+        const float room_right = viewport->WorkPos.x + viewport->WorkSize.x - right;
+        const bool on_left = room_left > room_right;
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float room = std::max(room_left, room_right) - gap - 2.0f * ImGui::GetStyle().WindowPadding.x;
+        const float wrap = ImGui::GetFontSize() * 24.0f;
+        const bool beside = room >= ImGui::GetFontSize() * 12.0f;
+        if (beside) {
+            const bool above = ImGui::GetItemRectMin().y > viewport->GetWorkCenter().y;
+            const float y = above ? ImGui::GetItemRectMax().y : ImGui::GetItemRectMin().y;
+            ImGui::SetNextWindowPos(ImVec2(on_left ? left - gap : right + gap, y),
+                                    ImGuiCond_Always, ImVec2(on_left ? 1.0f : 0.0f, above ? 1.0f : 0.0f));
+        }
         if (ImGui::BeginTooltip()) {
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
+            ImGui::PushTextWrapPos(beside ? std::min(room, wrap) : wrap);
             ImGui::TextUnformatted(item.hint.c_str());
             if (!item.enabled) ImGui::TextColored(ui::CurrentTokens().warning, "%s", item.disabled_reason.c_str());
             ImGui::PopTextWrapPos();
@@ -468,7 +485,7 @@ void ToolbarPanel::RenderMenuBar() {
         if (chip_button("##command_search", nullptr, search_w, min, max)) Dispatch("view.command_palette", "");
         draw->AddText(ImVec2(min.x + pad, baseline), ImGui::GetColorU32(t.text_dim),
                       fit.search_label ? search_label.c_str() : ICON_FA_MAGNIFYING_GLASS);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) || ImGui::IsItemFocused())
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
             ImGui::SetTooltip("%s", search_label.c_str());
     }
     if (layout) {
@@ -476,7 +493,7 @@ void ToolbarPanel::RenderMenuBar() {
         if (chip_button("##layout", "##layout_menu", layout_w, min, max)) ImGui::OpenPopup("##layout_menu");
         draw->AddText(ImVec2(min.x + pad, baseline), ImGui::GetColorU32(t.text),
                       fit.compact_chips ? ICON_FA_TABLE_COLUMNS : layout_label);
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) || ImGui::IsItemFocused())
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##layout_menu"))
             ImGui::SetTooltip("%s", layout->hint.c_str());
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         if (ImGui::BeginPopup("##layout_menu")) {
@@ -487,7 +504,7 @@ void ToolbarPanel::RenderMenuBar() {
     if (!project.empty()) {
         ImVec2 min, max;
         if (chip_button("##project_chip", "##project_menu", project_w, min, max)) ImGui::OpenPopup("##project_menu");
-        if ((ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) || ImGui::IsItemFocused()) && !ImGui::IsPopupOpen("##project_menu"))
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##project_menu"))
             ImGui::SetTooltip("Project actions for %s\n%s", project.c_str(), pm.GetProjectFilePath().c_str());
         const float ty = text_y(ImGui::GetTextLineHeight());
         draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text_dim),
@@ -503,7 +520,7 @@ void ToolbarPanel::RenderMenuBar() {
     {
         ImVec2 min, max;
         if (chip_button("##account_chip", "##account_menu", account_w, min, max)) ImGui::OpenPopup("##account_menu");
-        if ((ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) || ImGui::IsItemFocused()) && !ImGui::IsPopupOpen("##account_menu"))
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##account_menu"))
             ImGui::SetTooltip("%s", is_logged_in_ ? chip.email.c_str() : "Sign in to CyxWiz");
         const float ty = text_y(ImGui::GetTextLineHeight());
         if (fit.compact_chips) {
