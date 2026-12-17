@@ -1200,6 +1200,11 @@ add_library(cyxwiz-engine-objects OBJECT
     ${ENGINE_HEADERS}
     src/core/backend_pack_qualification_adapter.cpp
 )
+# These large translation units exceed the standard COFF section limit in Debug.
+if(MSVC)
+    set_property(SOURCE src/core/pipeline_executor.cpp src/gui/main_window.cpp
+                 APPEND PROPERTY COMPILE_OPTIONS /bigobj)
+endif()
 add_library(cyxwiz-engine-lib STATIC $<TARGET_OBJECTS:cyxwiz-engine-objects>)
 target_link_libraries(cyxwiz-engine-lib INTERFACE cyxwiz-engine-objects)
 target_link_libraries(cyxwiz-engine-objects PUBLIC

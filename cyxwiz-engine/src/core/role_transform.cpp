@@ -129,10 +129,12 @@ Tensor ItemTargets(const RoleTransform& transform, const std::vector<int>& class
     const size_t n = classes.size();
     if (transform.form == TargetForm::ClassIndex) {
         // HostBatchTensor copies the values into tensor-owned storage.
-        if constexpr (std::is_same_v<int, int32_t>)
+        if constexpr (std::is_same_v<int, int32_t>) {
             return HostBatchTensor(batcher, "labels", {n}, classes.data(), DataType::Int32);
-        std::vector<int32_t> targets(classes.begin(), classes.end());
-        return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        } else {
+            std::vector<int32_t> targets(classes.begin(), classes.end());
+            return HostBatchTensor(batcher, "labels", {n}, targets.data(), DataType::Int32);
+        }
     }
     if (transform.form == TargetForm::OneHot) {
         const size_t width = transform.classes;
