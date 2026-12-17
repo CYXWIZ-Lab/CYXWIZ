@@ -696,7 +696,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
 }
 
 void StudioDebuggerPanel::RenderInspectorHeader() {
-    std::string title = "Nothing selected";
+    std::string title = canvas_node_title_.empty() ? "Nothing selected" : canvas_node_title_;
     std::string status;
     int node_id = -1;
     if (selected_trace_index_ >= 0 &&
@@ -740,7 +740,9 @@ void StudioDebuggerPanel::RenderInspectorPane() {
     if (!ImGui::BeginTabBar("StudioDebuggerInspectorTabs", ImGuiTabBarFlags_FittingPolicyScroll)) {
         return;
     }
-    if (ImGui::BeginTabItem("Inspector")) {
+    if (ImGui::BeginTabItem("Inspector", nullptr, inspector_pending_ ? ImGuiTabItemFlags_SetSelected
+                                                                     : ImGuiTabItemFlags_None)) {
+        inspector_pending_ = false;
         const bool layers_view = active_section_ == StudioDebuggerSection::Model &&
                                  section_view_[static_cast<int>(StudioDebuggerSection::Model)] == 0;
         if (layers_view && RenderLayersInspector()) {
@@ -749,7 +751,9 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             RenderInspectorHeader();
             const bool has_trace = selected_trace_index_ >= 0 &&
                 selected_trace_index_ < static_cast<int>(session_.traces.size());
-            if (!has_trace && selected_graph_node_ >= 0) {
+            if (!has_trace && selected_graph_node_ < 0 && !canvas_node_title_.empty()) {
+                ImGui::TextWrapped("No matching trace for this node. Run preflight to collect findings.");
+            } else if (!has_trace && selected_graph_node_ >= 0) {
                 ImGui::BeginChild("StudioDebuggerNodeFindings", ImVec2(0.0f, 0.0f), false);
                 ImGui::PushTextWrapPos(0.0f);
                 bool any = false;
@@ -835,7 +839,8 @@ void StudioDebuggerPanel::RenderWorkbenchBody() {
                 workspace();
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Inspector")) {
+            if (ImGui::BeginTabItem("Inspector", nullptr, inspector_pending_ ? ImGuiTabItemFlags_SetSelected
+                                                                     : ImGuiTabItemFlags_None)) {
                 RenderInspectorPane();
                 ImGui::EndTabItem();
             }

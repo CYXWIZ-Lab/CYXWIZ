@@ -4,6 +4,8 @@
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
 #include "node_editor_task_nodes.h"
+#include "studio_canvas_cards.h"
+#include "../core/studio_canvas_layout.h"
 #include "appearance_settings.h"
 #include "../core/freeze_actions.h"
 #include "../core/live_graph_compile.h"
@@ -380,6 +382,7 @@ void NodeEditor::Render() {
     if (rl_dashboard_) rl_dashboard_->Render();
     rl_playback_->Render();
 
+    navigation_.DrawOutline(*this);
     if (!show_window_) return;
 
     SyncParameterDrivenPins();
@@ -410,7 +413,11 @@ void NodeEditor::Render() {
         ImNodes::EditorContextFree(editor_context_);
         editor_context_ = ImNodes::EditorContextCreate();
         ImNodes::EditorContextSet(editor_context_);
-        if (pending_context_keep_view_) ImNodes::EditorContextResetPanning(panning);
+        if (pending_context_keep_view_) {
+            ImNodes::EditorContextResetPanning(panning);
+        } else {
+            canvas_size_ = ImVec2();  // Fit the new graph after its first measured frame.
+        }
         pending_context_reset_ = false;
         pending_context_keep_view_ = false;
     }
@@ -425,6 +432,7 @@ void NodeEditor::Render() {
     ::gui::TabMenu(kWindowId, &show_window_);
     if (expanded) {
         ShowToolbar();
+        navigation_.DrawCanvasLinks(*this);
         UpdateTrainingFlow();
 
         // One rectangle for input, live metrics and the overlay itself.
@@ -432,6 +440,9 @@ void NodeEditor::Render() {
         const ImVec2 room = ImGui::GetContentRegionAvail();
         const auto footer = MeasureCanvasFooter(room);
         constexpr float inset = 10.0f;
+        // Keep all four corner choices. A compact navigator leaves the graph
+        // center available even when the footer wraps in a short dock.
+        minimap_size_.y = std::clamp((room.y - footer.height) * .20f, 56.f, 90.f);
         const bool map_visible = show_minimap_ && room.x >= minimap_size_.x + 2 * inset &&
                                  room.y >= minimap_size_.y + footer.height + 2 * inset;
         if (map_visible) {
@@ -457,12 +468,45 @@ void NodeEditor::Render() {
             ImGui::GetIO().WantCaptureMouse = true;
         }
 
+        const bool first_view = canvas_size_.x == 0 && canvas_size_.y == 0 && !pending_positions_.empty();
+        // Docking settles over several frames. Follow the opening Fit while
+        // the user has left its transform alone, including when maximizing.
+        auto& storage = *ImGui::GetStateStorage();
+        const auto fit_zoom = ImGui::GetID("##OpeningFitZoom");
+        const auto fit_x = ImGui::GetID("##OpeningFitX");
+        const auto fit_y = ImGui::GetID("##OpeningFitY");
+        navigation_.BeginCanvas(*this);
+        const ImVec2 previous_pan = ImNodes::EditorContextGetPanning();
+        const bool resized = room.x != canvas_size_.x || room.y != canvas_size_.y;
+        if (zoom_ != storage.GetFloat(fit_zoom) || previous_pan.x != storage.GetFloat(fit_x) ||
+            previous_pan.y != storage.GetFloat(fit_y) || nodes_.empty())
+            storage.SetFloat(fit_zoom, 0.f);
+
+        // Change the transform once, before either the nodes or their flow
+        // read it. An active child overlay (search, minimap) owns its wheel.
+        if (!mouse_in_minimap_bounds && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+            ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + room.x, origin.y + room.y - footer.height))) {
+            const float wheel = ImGui::GetIO().MouseWheel;
+            if (wheel != 0.f && (wheel > 0 || zoom_ > cyxwiz::studio_toolbar::kZoomMin)) {
+                const float old = zoom_;
+                zoom_ = std::clamp(old + wheel * cyxwiz::studio_toolbar::kZoomStep,
+                                   cyxwiz::studio_toolbar::kZoomMin, cyxwiz::studio_toolbar::kZoomMax);
+                const ImVec2 pan = ImNodes::EditorContextGetPanning();
+                const float delta = 1.f - zoom_ / old;
+                ImNodes::EditorContextResetPanning(ImVec2(pan.x + (mouse_pos.x - origin.x - pan.x) * delta,
+                                                        pan.y + (mouse_pos.y - origin.y - pan.y) * delta));
+            }
+        }
+
         // Apply zoom to ImNodes style
         ImNodes::PushStyleVar(ImNodesStyleVar_GridSpacing, 32.0f * zoom_);
         ImNodes::PushStyleVar(ImNodesStyleVar_NodePadding, ImVec2(8.0f * zoom_, 8.0f * zoom_));
-        ImNodes::PushStyleVar(ImNodesStyleVar_PinCircleRadius, 4.0f * zoom_);
-        ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, 3.0f * zoom_);
-        ImNodes::PushStyleVar(ImNodesStyleVar_PinLineThickness, 1.0f * zoom_);
+        const float radius = std::clamp(4.8f * zoom_, 1.75f, 7.f);
+        ImNodes::PushStyleVar(ImNodesStyleVar_PinCircleRadius, radius);
+        ImNodes::PushStyleVar(ImNodesStyleVar_LinkThickness, std::clamp(2.2f * zoom_, 1.3f, 3.5f));
+        ImNodes::PushStyleVar(ImNodesStyleVar_PinLineThickness, std::max(1.f, zoom_));
+        ImNodes::PushStyleVar(ImNodesStyleVar_PinHoverRadius, std::clamp(10.f * zoom_, 3.f, 12.f));
+        ImNodes::PushStyleVar(ImNodesStyleVar_PinOffset, radius * .5f);
         ImGui::SetWindowFontScale(zoom_);
         ImNodes::EditorContextSetZoom(zoom_);
 
@@ -492,8 +536,9 @@ void NodeEditor::Render() {
                     pending_focus_node_id_);
                 if (position != cached_node_positions_.end()) {
                     const ImVec2 size = ImNodes::GetNodeDimensions(pending_focus_node_id_);
-                    CenterViewOn(ImVec2(position->second.x + size.x * 0.5f / zoom_,
-                                        position->second.y + size.y * 0.5f / zoom_));
+                    const auto offset = ImNodes::GetNodeDisplayOffset(pending_focus_node_id_);
+                    CenterViewOn(ImVec2(position->second.x + offset.x + size.x * .5f / zoom_,
+                                        position->second.y + offset.y + size.y * .5f / zoom_));
                 }
                 if (properties_panel_) {
                     properties_panel_->SetSelectedNode(&(*it));
@@ -535,34 +580,10 @@ void NodeEditor::Render() {
         // Render frames (visual organization boxes) before nodes
         RenderFrames();
 
+        node_buttons_.Begin(graph_generation_, mouse_in_minimap_bounds || minimap_navigating_);
         RenderNodes();
         const auto frame_actions = detail::DrawExpandedSubgraphFrames(
             nodes_, subgraphs_, zoom_, GetGraphReplacementBlockReason(), frame_selected_subgraph_id_);
-
-        // Handle mouse wheel zoom (skip if mouse is over minimap)
-        if (ImGui::IsWindowHovered() && !mouse_in_minimap_bounds) {
-            float wheel = ImGui::GetIO().MouseWheel;
-            if (wheel != 0.0f) {
-                // Real zoom implementation - adjust zoom factor
-                float old_zoom = zoom_;
-                zoom_ = std::clamp(zoom_ + wheel * cyxwiz::studio_toolbar::kZoomStep, cyxwiz::studio_toolbar::kZoomMin,
-                                   cyxwiz::studio_toolbar::kZoomMax);
-
-                // Zoom toward mouse position by adjusting panning
-                if (zoom_ != old_zoom) {
-                    // The grid point under the pointer stays under it.
-                    const ImVec2 panning = ImNodes::EditorContextGetPanning();
-                    const ImVec2 mouse_rel(mouse_pos.x - canvas_origin_.x - panning.x,
-                                           mouse_pos.y - canvas_origin_.y - panning.y);
-
-                    float zoom_factor = zoom_ / old_zoom;
-                    ImNodes::EditorContextResetPanning(ImVec2(
-                        panning.x - mouse_rel.x * (zoom_factor - 1.0f),
-                        panning.y - mouse_rel.y * (zoom_factor - 1.0f)
-                    ));
-                }
-            }
-        }
 
         // Handle right-click context menu (skip if mouse is over minimap)
         bool right_click_detected = false;
@@ -596,6 +617,13 @@ void NodeEditor::Render() {
         // normal size at any zoom (a popup takes this window's font scale).
         ImGui::SetWindowFontScale(1.0f);
         training_flow_->AfterEndNodeEditor(minimap_screen_min_, minimap_screen_max_);
+
+        node_buttons_.Finish({canvas_origin_.x, canvas_origin_.y, canvas_origin_.x + canvas_size_.x,
+                              canvas_origin_.y + canvas_size_.y - footer.height},
+                             {minimap_screen_min_.x, minimap_screen_min_.y, minimap_screen_max_.x, minimap_screen_max_.y},
+                             training_flow_->MetricBounds());
+        const bool on_action = node_buttons_.Captured();
+        if (on_action) node_under_press_ = -1;
 
         // Hover queries are only valid after EndNodeEditor. Query once and
         // reuse the result for tooltips and context-menu routing.
@@ -653,7 +681,7 @@ void NodeEditor::Render() {
         }
 
         // A pin tooltip is more specific than its parent node tooltip.
-        if (is_node_hovered && !is_pin_hovered) {
+        if (is_node_hovered && !is_pin_hovered && !on_action) {
             RenderHoveredNodeTooltip(hovered_node_id);
         }
 
@@ -661,7 +689,7 @@ void NodeEditor::Render() {
         // nodes open their registered dialog; simple nodes focus Properties.
         // A collapsed subgraph expands (TOFIX147).
         if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            node_under_press_ = is_node_hovered && !is_pin_hovered ? hovered_node_id : -1;
+            node_under_press_ = is_node_hovered && !is_pin_hovered && !on_action ? hovered_node_id : -1;
         }
 
         // Moving nodes is one undo step per drag: the graph as the press found
@@ -672,7 +700,7 @@ void NodeEditor::Render() {
                                    ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&  // a node's drag button
             ImGui::IsMouseHoveringRect(canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x,
                                                               canvas_origin_.y + canvas_size_.y));
-        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas) {
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) && press_on_canvas && !on_action) {
             press_snapshot_ = CaptureSnapshot();
             press_snapshot_generation_ = graph_generation_;
         }
@@ -705,7 +733,7 @@ void NodeEditor::Render() {
         // (TOFIX123): the compiler's own message, as in the Compile popup.
         // During a run, a line on what moves on it.
         int hovered_link_id = -1;
-        if (ImNodes::IsLinkHovered(&hovered_link_id)) {
+        if (!on_action && ImNodes::IsLinkHovered(&hovered_link_id)) {
             for (const auto& link : links_) {
                 if (!live_compile_ || link.id != hovered_link_id) continue;
                 for (const int end : {link.to_node, link.from_node}) {
@@ -824,7 +852,7 @@ void NodeEditor::Render() {
         }
 
         // Pop zoom style variables
-        ImNodes::PopStyleVar(5);
+        ImNodes::PopStyleVar(7);
 
         RenderCanvasFooter(footer);
         if (nodes_.empty() && pending_nodes_.empty()) RenderEmptyCanvas(footer.height);
@@ -832,6 +860,16 @@ void NodeEditor::Render() {
             RenderMinimap();
         }
         RenderSavedPatternNotice(footer.height);
+        if ((first_view || (resized && storage.GetFloat(fit_zoom) == zoom_)) &&
+            !placed_this_frame_.empty() && !pending_context_reset_ && room.y > footer.height) {
+            canvas_size_.y -= footer.height;
+            FrameAll();
+            canvas_size_ = room;
+            const auto pan = ImNodes::EditorContextGetPanning();
+            storage.SetFloat(fit_zoom, zoom_);
+            storage.SetFloat(fit_x, pan.x);
+            storage.SetFloat(fit_y, pan.y);
+        }
 
         // Process any pending node additions (deferred to avoid modifying nodes_ during ImNodes rendering)
         if (!pending_nodes_.empty()) {
@@ -920,7 +958,21 @@ void NodeEditor::Render() {
         ShowSearchBar();
 
         // Show node add search (top-right search box for quick node creation)
+        const auto camera = ImNodes::EditorContextGetPanning();
+        navigation_.RememberCamera(zoom_, camera.x, camera.y);
         ShowNodeAddSearch(footer.height);
+
+        // A panel action commits on release and uses the normal selection sync.
+        // No centering, configuration dialog or graph edit is implied.
+        using studio_cards::PanelAction;
+        const int target = node_buttons_.Target();
+        const bool reveal = node_buttons_.Action() != PanelAction::None &&
+                            placed_this_frame_.count(target) && FindNodeById(target);
+        if (reveal) {
+            frame_selected_subgraph_id_ = -1;
+            ImNodes::ClearNodeSelection();
+            ImNodes::SelectNode(target);
+        }
 
         // Update properties panel with selected node
         const int num_selected = ImNodes::NumSelectedNodes();
@@ -1024,10 +1076,10 @@ void NodeEditor::Render() {
         // The Info panel follows the canvas selection, as it follows a click
         // in the Nodes panel: once per newly selected node, any node type.
         const int info_id = frame_selected_subgraph_id_ >= 0 ? frame_selected_subgraph_id_ : selected_node_id_;
-        if (info_id != info_node_id_) {
+        if (info_id != info_node_id_ || reveal) {
             info_node_id_ = info_id;
             if (const MLNode* node = info_id > 0 ? FindNodeById(info_id) : nullptr; node && node_selected_callback_) {
-                node_selected_callback_(node);
+                node_selected_callback_(node, reveal && info_id == target ? node_buttons_.Action() : PanelAction::None);
                 info_shown_id_ = info_id;
                 info_shown_type_ = node->type;
                 info_shown_extension_ = node->extension_type_id;
@@ -1039,7 +1091,7 @@ void NodeEditor::Render() {
         if (info_shown_id_ > 0 &&
             (!shown || shown->type != info_shown_type_ || shown->extension_type_id != info_shown_extension_)) {
             info_shown_id_ = -1;
-            if (node_selected_callback_) node_selected_callback_(nullptr);
+            if (node_selected_callback_) node_selected_callback_(nullptr, PanelAction::None);
         }
     }
     ImGui::End();
@@ -1258,8 +1310,12 @@ void NodeEditor::RenderMinimap() {
         const ImVec2 panning = ImNodes::EditorContextGetPanning();
         for (const auto& [id, at] : cached_node_positions_) {
             if (hovered) break;
-            const ImVec2 lo(canvas_origin_.x + at.x * zoom_ + panning.x, canvas_origin_.y + at.y * zoom_ + panning.y - 22.0f * zoom_);
-            const ImVec2 hi(lo.x + 140.0f * zoom_, lo.y + 132.0f * zoom_);  // the box, its name above, its pins
+            if (!placed_this_frame_.count(id)) continue;
+            const auto offset = ImNodes::GetNodeDisplayOffset(id);
+            const auto size = ImNodes::GetNodeDimensions(id);
+            const ImVec2 lo(canvas_origin_.x + (at.x + offset.x) * zoom_ + panning.x,
+                            canvas_origin_.y + (at.y + offset.y) * zoom_ + panning.y);
+            const ImVec2 hi(lo.x + size.x, lo.y + size.y);
             if (lo.x < minimap_pos.x + minimap_size_.x && hi.x > minimap_pos.x &&
                 lo.y < minimap_pos.y + minimap_size_.y && hi.y > minimap_pos.y) {
                 fade = true;
@@ -1366,6 +1422,8 @@ void NodeEditor::RenderMinimap() {
         // This prevents mouse events from passing through to the node editor canvas
         ImGui::SetCursorPos(ImVec2(0, 0));
         ImGui::InvisibleButton("##MinimapInputCapture", window_size);
+        window_pos.y += header_height;
+        window_size.y -= header_height;
 
     // Calculate bounding box of all nodes in grid space
     float min_x = FLT_MAX, min_y = FLT_MAX;
@@ -1379,6 +1437,11 @@ void NodeEditor::RenderMinimap() {
         if (!placed_this_frame_.count(node.id)) continue;
         ImVec2 node_pos = cached_node_positions_.at(node.id);
         ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
+        const auto shift = ImNodes::GetNodeDisplayOffset(node.id);
+        node_pos.x += shift.x;
+        node_pos.y += shift.y;
+        node_dims.x /= zoom_;
+        node_dims.y /= zoom_;
 
         min_x = std::min(min_x, node_pos.x);
         min_y = std::min(min_y, node_pos.y);
@@ -1406,8 +1469,8 @@ void NodeEditor::RenderMinimap() {
     float graph_height = max_y - min_y;
 
     // Calculate scale to fit graph in minimap
-    float scale_x = (minimap_size_.x - 4.0f) / graph_width;
-    float scale_y = (minimap_size_.y - 4.0f) / graph_height;
+    float scale_x = (window_size.x - 4.0f) / graph_width;
+    float scale_y = std::max(1.f, window_size.y - 4.0f) / graph_height;
     float scale = std::min(scale_x, scale_y);
 
     // Center the graph in minimap content area
@@ -1441,6 +1504,11 @@ void NodeEditor::RenderMinimap() {
                     from_node = &node;
                     ImVec2 node_pos = cached_node_positions_.at(node.id);
                     ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
+                    const auto shift = ImNodes::GetNodeDisplayOffset(node.id);
+                    node_pos.x += shift.x;
+                    node_pos.y += shift.y;
+                    node_dims.x /= zoom_;
+                    node_dims.y /= zoom_;
                     from_pos = ImVec2(node_pos.x + node_dims.x, node_pos.y + node_dims.y * 0.5f);
                     break;
                 }
@@ -1451,6 +1519,11 @@ void NodeEditor::RenderMinimap() {
                     to_node = &node;
                     ImVec2 node_pos = cached_node_positions_.at(node.id);
                     ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
+                    const auto shift = ImNodes::GetNodeDisplayOffset(node.id);
+                    node_pos.x += shift.x;
+                    node_pos.y += shift.y;
+                    node_dims.x /= zoom_;
+                    node_dims.y /= zoom_;
                     to_pos = ImVec2(node_pos.x, node_pos.y + node_dims.y * 0.5f);
                     break;
                 }
@@ -1475,6 +1548,11 @@ void NodeEditor::RenderMinimap() {
         if (!placed_this_frame_.count(node.id)) continue;  // not placed yet
         ImVec2 node_pos = cached_node_positions_.at(node.id);
         ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
+        const auto shift = ImNodes::GetNodeDisplayOffset(node.id);
+        node_pos.x += shift.x;
+        node_pos.y += shift.y;
+        node_dims.x /= zoom_;
+        node_dims.y /= zoom_;
 
         ImVec2 mm_pos = gridToMinimap(node_pos);
         ImVec2 mm_size = ImVec2(
@@ -1582,7 +1660,7 @@ void NodeEditor::RenderMinimap() {
     }
 
     // Handle interactions when mouse is in minimap window
-    if (mouse_in_minimap && !close_hovered && !minimap_navigating_) {
+    if (mouse_in_minimap && mouse_pos.y >= window_pos.y && !close_hovered && !minimap_navigating_) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
 
         // Draw crosshair at mouse position
@@ -1742,9 +1820,64 @@ void NodeEditor::RenderNodes() {
         }
     }
 
-    // Expanded wrappers are represented by frames, not separate canvas nodes.
+    namespace layout = cyxwiz::studio_canvas;
+    struct Body {
+        std::optional<task_node_canvas::Body> task;
+        std::vector<cyxwiz::audio_input_view::CanvasPinLabel> labels;
+        float label_size = 0;
+        int ordinal = 0;
+    };
+    std::vector<Body> bodies;
+    std::vector<layout::Box> bounds;
+    bodies.reserve(nodes_.size());
+    bounds.reserve(nodes_.size());
+    constexpr float kInputPinPitch = 16.f, kOutputPinPitch = 14.f;
+    const float ICON_BOX_SIZE = 64.f * zoom_, label_pad = 4.f * zoom_;
+    int dense = 0, relu = 0;
     for (const auto& node : nodes_) {
         if (detail::IsExpandedSubgraph(node.id, subgraphs_)) continue;
+        auto& body = bodies.emplace_back();
+        if (node.type == NodeType::Dense) body.ordinal = ++dense;
+        if (node.type == NodeType::ReLU) body.ordinal = ++relu;
+        const auto pending = pending_positions_.find(node.id);
+        const auto cached = cached_node_positions_.find(node.id);
+        const auto origin = pending != pending_positions_.end() ? pending->second :
+                            cached != cached_node_positions_.end() ? cached->second : ImVec2();
+        const float x = origin.x * zoom_, y = origin.y * zoom_;
+        if (TaskNodeGroup(node.type) >= 0)
+            body.task = task_node_canvas::Measure(nodes_, links_, node, zoom_);
+        else
+            body.labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
+        if (!body.task && body.labels.empty()) {
+            bounds.push_back(layout::Card(x, y, zoom_));
+            continue;
+        }
+        ImVec2 size = body.task ? body.task->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
+        if (!body.labels.empty()) {
+            const auto rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), size.y, kOutputPinPitch * zoom_);
+            body.label_size = std::min(rows.pitch, ImGui::GetFontSize() * .8f);
+            float widest = 0;
+            for (const auto& label : body.labels)
+                widest = std::max(widest, ImGui::GetFont()->CalcTextSizeA(body.label_size, FLT_MAX, 0, label.text.c_str()).x);
+            size.x += widest + 2 * label_pad;
+        }
+        size.y += layout::ActionHeight(zoom_);
+        bounds.push_back({x + size.x*.5f, y + size.y*.5f, size.x, size.y, true});
+    }
+    layout::FitCards(bounds, zoom_);
+    const bool compact_actions = layout::CompactActions(bounds, zoom_);
+    const auto samples = layout::AtZoom(zoom_) == layout::Detail::Overview ?
+        studio_cards::Samples{} : studio_cards::CollectSamples(nodes_, links_);
+
+    size_t index = 0;
+    for (const auto& node : nodes_) {
+        if (detail::IsExpandedSubgraph(node.id, subgraphs_)) continue;
+        const Body& body = bodies[index];
+        const auto& rect = bounds[index++];
+        const ImVec2 box(rect.width, rect.height);
+        const float footer = layout::FooterHeight(rect, zoom_);
+        const float body_height = box.y - footer;
+        const ImVec2 offset = rect.fixed ? ImVec2() : ImVec2(32 - box.x / (2 * zoom_), 32 - box.y / (2 * zoom_));
         // Unified Canvas Phase 6: Check execution state for highlighting
         auto exec_state_it = node_execution_states_.find(node.id);
         bool has_exec_state = (exec_state_it != node_execution_states_.end());
@@ -1786,16 +1919,8 @@ void NodeEditor::RenderNodes() {
             }
         }
 
-        // ===== KNIME-STYLE RENDERING for ALL Nodes =====
-        bool is_knime_style = true;  // Apply to all node types
-
-        if (is_knime_style) {
-            // Make ImNodes node completely invisible - we draw our own icon box
-            ImU32 transparent = IM_COL32(0, 0, 0, 0);
-            // Pins sit just outside the icon box: centred on its edge, the box
-            // covered half of each and the rest was too small to hover (its
-            // tooltip seemed missing). Radius as pushed above, plus a gap.
-            ImNodes::PushStyleVar(ImNodesStyleVar_PinOffset, 4.0f * zoom_ + 1.0f);
+        {
+            const ImU32 transparent = IM_COL32(0, 0, 0, 0);
             // Remove node padding so pins sit flush with the icon box
             ImNodes::PushStyleVar(ImNodesStyleVar_NodePadding, ImVec2(0.0f, 0.0f));
             ImNodes::PushColorStyle(ImNodesCol_TitleBar, transparent);
@@ -1805,56 +1930,27 @@ void NodeEditor::RenderNodes() {
             ImNodes::PushColorStyle(ImNodesCol_NodeBackgroundHovered, transparent);
             ImNodes::PushColorStyle(ImNodesCol_NodeBackgroundSelected, transparent);
             ImNodes::PushColorStyle(ImNodesCol_NodeOutline, transparent);
-        } else {
-            ImNodes::PushColorStyle(ImNodesCol_TitleBar, title_color);
-            ImNodes::PushColorStyle(ImNodesCol_TitleBarHovered, title_color);
-            ImNodes::PushColorStyle(ImNodesCol_TitleBarSelected, title_color);
-        }
 
-        ImNodes::BeginNode(node.id);
-
-        if (is_knime_style) {
-            // Disable default node drag for KNIME nodes; we drag via icon handle
-            ImNodes::SetNodeDraggable(node.id, false);
-
-            // Settings - match Node Browser exactly
-            const float ICON_BOX_SIZE = 64.0f * zoom_;
-            const float CORNER_RADIUS = 6.0f;
-            // The row of one pin at 100 % (what the pins had before they followed the zoom)
-            constexpr float kInputPinPitch = 16.0f;
-            constexpr float kOutputPinPitch = 14.0f;
-            // A task node is a box of rows, one per term, instead of an icon
-            // (approved mockup); every other node keeps the square icon box.
-            std::optional<task_node_canvas::Body> task_body;
-            if (TaskNodeGroup(node.type) >= 0) task_body = task_node_canvas::Measure(nodes_, links_, node, zoom_);
-            ImVec2 box = task_body ? task_body->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
-            // A node with named field pins (a paired speech Data Loader, mockup
-            // M2) labels each output pin inside its box, right-aligned beside
-            // the pin in a small font, and the box widens by the longest label;
-            // the icon keeps the square on the left.
-            const auto pin_labels = task_body ? std::vector<cyxwiz::audio_input_view::CanvasPinLabel>{}
-                                              : cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
-            const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), box.y, kOutputPinPitch * zoom_);
-            const float label_size = (std::min)(label_rows.pitch, ImGui::GetFontSize() * 0.8f * zoom_);
-            const float label_pad = 4.0f * zoom_;
-            if (!pin_labels.empty()) {
-                float widest = 0.0f;
-                for (const auto& label : pin_labels)
-                    widest = (std::max)(widest, ImGui::GetFont()->CalcTextSizeA(label_size, FLT_MAX, 0.0f,
-                                                                                 label.text.c_str()).x);
-                box.x += widest + 2.0f * label_pad;
+            // SetNodeGridSpacePos creates the pool entry. Place it before BeginNode
+            // so a freshly loaded graph never flashes all its cards at (0, 0).
+            const auto pos = pending_positions_.find(node.id);
+            if (pos != pending_positions_.end()) {
+                ImNodes::SetNodeGridSpacePos(node.id, pos->second);
+                if (pending_positions_frames_ <= 0) pending_positions_.erase(pos);
             }
+            ImNodes::BeginNode(node.id, offset);
+            ImNodes::SetNodeDraggable(node.id, false);
+            const float CORNER_RADIUS = std::min(10.f * zoom_, box.x * .15f);
+            const auto& task_body = body.task;
+            const auto& pin_labels = body.labels;
+            const float label_size = body.label_size;
+            const auto label_rows = cyxwiz::studio_toolbar::FitPins(node.outputs.size(), body_height, kOutputPinPitch * zoom_);
 
             bool show_name = true;
             auto show_name_it = node.parameters.find("show_name");
             if (show_name_it != node.parameters.end()) {
                 show_name = (show_name_it->second == "true");
             }
-
-            // Minimal invisible title bar (required by ImNodes)
-            ImNodes::BeginNodeTitleBar();
-            ImGui::Dummy(ImVec2(box.x, 1));
-            ImNodes::EndNodeTitleBar();
 
             // Standard horizontal layout: [input] [icon] [output]
             // Using BeginGroup to keep everything on one line
@@ -1868,7 +1964,7 @@ void NodeEditor::RenderNodes() {
                 // many pins keeps them all beside its box. No item spacing
                 // between the rows (it does not follow the zoom).
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
-                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size(), box.y, kInputPinPitch * zoom_);
+                const auto pin_rows = cyxwiz::studio_toolbar::FitPins(node.inputs.size(), body_height, kInputPinPitch * zoom_);
                 if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.inputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
@@ -1941,7 +2037,7 @@ void NodeEditor::RenderNodes() {
                 // header, not half way down its rows.
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
                 const auto pin_rows = cyxwiz::studio_toolbar::FitPins(
-                    node.outputs.size(), task_body ? task_body->header_height : box.y, kOutputPinPitch * zoom_);
+                    node.outputs.size(), task_body ? task_body->header_height : body_height, kOutputPinPitch * zoom_);
                 if (pin_rows.offset > 0) ImGui::Dummy(ImVec2(0, pin_rows.offset));
                 for (const auto& pin : node.outputs) {
                     bool is_running = (exec_state == NodeExecutionState::Executing);
@@ -2005,9 +2101,16 @@ void NodeEditor::RenderNodes() {
             ImVec2 icon_max(icon_pos.x + box.x, icon_pos.y + box.y);
 
             ImU32 bg_color = title_color;
+            const char* icon = GetNodeIcon(node.type);
+            ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
+            if (!font) font = ImGui::GetFont();
             if (task_body) {
                 task_node_canvas::Draw(draw_list, icon_pos, *task_body, node, title_color, SelectedTaskTerm(node.id),
                                        ImNodes::IsNodeSelected(node.id), zoom_);
+            } else if (!rect.fixed) {
+                if (ImGui::IsRectVisible(icon_pos, icon_max))
+                    studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_, title_color, font, icon,
+                                       ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
             } else {
                 // Background with subtle border
                 draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
@@ -2057,19 +2160,15 @@ void NodeEditor::RenderNodes() {
                     role_color, role);
             }
 
-            // Draw node name ABOVE the icon (a task node has it in its header)
-            if (show_name && !task_body) {
+            // Named speech outputs retain the icon and individually measured pin rows.
+            if (show_name && !pin_labels.empty()) {
                 ImVec2 name_size = ImGui::CalcTextSize(node.name.c_str());
                 float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
                 float name_y = icon_pos.y - name_size.y - 4.0f;
                 draw_list->AddText(ImVec2(name_x, name_y), ui::ToU32(t.text), node.name.c_str());
             }
 
-            // Draw centered icon (55% of box height, like Node Browser)
-            const char* icon = GetNodeIcon(node.type);
-            ImFont* font = NodeIconFont(static_cast<IconPack>(NodeIconPack()));
-            if (!font) font = ImGui::GetFont();
-            if (!task_body) {
+            if (!pin_labels.empty()) {
                 float scaled_icon_size = ICON_BOX_SIZE * 0.55f;
                 ImVec2 icon_text_size = font->CalcTextSizeA(scaled_icon_size, FLT_MAX, 0.0f, icon);
                 ImVec2 icon_text_pos(
@@ -2108,11 +2207,12 @@ void NodeEditor::RenderNodes() {
                                    ui::ToU32(t.info), ICON_FA_SNOWFLAKE);
             }
 
-            // Drag handle: icon box only (keeps pin drag separate from node move)
+            // Reserve the action strip inside the measured rectangle, outside the drag handle.
             ImVec2 cursor_backup = ImGui::GetCursorScreenPos();
+            node_buttons_.Draw(node.id, node.name, body.ordinal, icon_pos, icon_max, footer, compact_actions);
             ImGui::SetCursorScreenPos(icon_pos);
             std::string drag_id = "##knime_drag_" + std::to_string(node.id);
-            ImGui::InvisibleButton(drag_id.c_str(), box);
+            ImGui::InvisibleButton(drag_id.c_str(), ImVec2(box.x, body_height));
 
             // Select node when clicked (InvisibleButton consumes click before ImNodes)
             if (ImGui::IsItemClicked(0)) {
@@ -2151,7 +2251,7 @@ void NodeEditor::RenderNodes() {
                 ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
                 knime_drag_offset_ = ImVec2(mouse_pos.x - node_pos.x, mouse_pos.y - node_pos.y);
             }
-            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (dragging_knime_node_id_ == node.id && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 ImVec2 mouse_pos = ImGui::GetMousePos();
                 ImVec2 new_pos(mouse_pos.x - knime_drag_offset_.x, mouse_pos.y - knime_drag_offset_.y);
                 ImNodes::SetNodeScreenSpacePos(node.id, new_pos);
@@ -2161,9 +2261,7 @@ void NodeEditor::RenderNodes() {
             }
             ImGui::SetCursorScreenPos(cursor_backup);
 
-            // Pop styles (7 color + 2 vars for KNIME-style)
             ImNodes::PopStyleVar();    // NodePadding
-            ImNodes::PopStyleVar();    // PinOffset
             ImNodes::PopColorStyle();  // NodeOutline
             ImNodes::PopColorStyle();  // NodeBackgroundSelected
             ImNodes::PopColorStyle();  // NodeBackgroundHovered
@@ -2171,392 +2269,18 @@ void NodeEditor::RenderNodes() {
             ImNodes::PopColorStyle();  // TitleBarSelected
             ImNodes::PopColorStyle();  // TitleBarHovered
             ImNodes::PopColorStyle();  // TitleBar
-
-        } else {
-            // ===== STANDARD NODE RENDERING =====
-            // Node title bar
-            ImNodes::BeginNodeTitleBar();
-            ImGui::TextUnformatted(node.name.c_str());
-            if (node.type == NodeType::Subgraph) {
-                if (IsPreparationRecipeNode(node.id)) {
-                    ImGui::TextColored(t.success, "Preparation Recipe");
-                } else {
-                    ImGui::TextDisabled("Visual group (does not run)");
-                }
-            }
-            ImNodes::EndNodeTitleBar();
-
-            // Input pins
-            for (const auto& pin : node.inputs) {
-                ImU32 pin_color;
-                ImU32 pin_hover;
-                ImNodesPinShape pin_shape;
-                switch (GetNodePinState(node.id)) {
-                    case NodePinState::CompileFailed:
-                        pin_color = ui::ToU32(t.caution);
-                        pin_hover = ui::ToU32(ui::Mix(t.caution, t.text_bright, 0.3f));
-                        pin_shape = ImNodesPinShape_CircleFilled;
-                        break;
-                    case NodePinState::CompilePassed:
-                        pin_color = ui::ToU32(t.success);
-                        pin_hover = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
-                        pin_shape = ImNodesPinShape_Circle;
-                        break;
-                    case NodePinState::Trained:
-                        pin_color = ui::ToU32(t.success);
-                        pin_hover = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
-                        pin_shape = ImNodesPinShape_CircleFilled;
-                        break;
-                    case NodePinState::Default:
-                    default:
-                        pin_color = ui::ToU32(t.pending);
-                        pin_hover = ui::ToU32(ui::Mix(t.pending, t.text_bright, 0.3f));
-                        pin_shape = ImNodesPinShape_Circle;
-                        break;
-                }
-
-                ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
-                ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
-                ImNodes::BeginInputAttribute(pin.id, pin_shape);
-                ImGui::TextUnformatted(pin.name.c_str());
-                ImNodes::EndInputAttribute();
-                ImNodes::PopColorStyle();
-                ImNodes::PopColorStyle();
         }
-
-        // Display key parameter based on node type
-        ImGui::Spacing();
-        switch (node.type) {
-            case NodeType::Dense: {
-                auto it = node.parameters.find("units");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Units: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::Conv2D: {
-                auto it = node.parameters.find("filters");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Filters: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::MaxPool2D:
-            case NodeType::MaxPool1D:
-            case NodeType::AvgPool1D: {
-                auto it = node.parameters.find("pool_size");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Pool: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::Dropout: {
-                auto it = node.parameters.find("rate");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Rate: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::BatchNorm: {
-                auto it = node.parameters.find("momentum");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Momentum: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::Output: {
-                auto it = node.parameters.find("num_classes");
-                if (it != node.parameters.end() && !it->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Classes: %s", it->second.c_str());
-                }
-                break;
-            }
-
-            // Data Pipeline Nodes
-            case NodeType::DataLoader: {
-                auto it = node.parameters.find("batch_size");
-                if (it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Batch: %s", it->second.c_str());
-                }
-                auto shuffle_it = node.parameters.find("shuffle");
-                if (shuffle_it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Shuffle: %s", shuffle_it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::DataSplit: {
-                auto train_it = node.parameters.find("train_ratio");
-                auto val_it = node.parameters.find("val_ratio");
-                auto test_it = node.parameters.find("test_ratio");
-                if (train_it != node.parameters.end() && val_it != node.parameters.end() && test_it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Split: %s/%s/%s",
-                        train_it->second.c_str(), val_it->second.c_str(), test_it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::Normalize: {
-                auto mean_it = node.parameters.find("mean");
-                auto std_it = node.parameters.find("std");
-                auto stat_it = node.parameters.find("statistics");
-                if (stat_it != node.parameters.end() && stat_it->second == "imagenet") {
-                    ImGui::TextColored(t.accent_text, "ImageNet");
-                } else if (stat_it != node.parameters.end() && stat_it->second == "per_channel") {
-                    ImGui::TextColored(t.accent_text, "Per channel");
-                } else if (stat_it != node.parameters.end() && stat_it->second == "per_bin") {
-                    ImGui::TextColored(t.accent_text, "Per bin, fitted on Train");
-                } else if (stat_it != node.parameters.end() && stat_it->second == "per_clip") {
-                    ImGui::TextColored(t.accent_text, "Per clip");
-                } else if (mean_it != node.parameters.end() && std_it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Mean: %s", mean_it->second.c_str());
-                    ImGui::TextColored(t.accent_text, "Std: %s", std_it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::OneHotEncode: {
-                auto it = node.parameters.find("num_classes");
-                if (it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Classes: %s", it->second.c_str());
-                }
-                break;
-            }
-
-            // Text Processing
-            case NodeType::TextTokenizer: {
-                const char* types[] = {"Whitespace", "Word", "Character", "Byte BPE"};
-                auto type_it = node.parameters.find("tokenizer_type");
-                int type_idx = 1;  // a value that is not a number shows no type (it is not a crash)
-                if (type_it != node.parameters.end() && !properties_rules::TryParseIntStrict(type_it->second, type_idx)) type_idx = -1;
-                if (type_idx >= 0 && type_idx < 4) {
-                    ImGui::TextColored(t.accent_text, "Type: %s", types[type_idx]);
-                }
-                auto len_it = node.parameters.find("max_length");
-                if (len_it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Max Len: %s", len_it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::TextVocabulary: {
-                auto it = node.parameters.find("max_vocab_size");
-                if (it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Max Vocab: %s", it->second.c_str());
-                }
-                break;
-            }
-            case NodeType::TextPadding: {
-                auto it = node.parameters.find("max_length");
-                if (it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Pad to: %s", it->second.c_str());
-                }
-                break;
-            }
-
-            // Upsampling
-            case NodeType::ConvTranspose2D: {
-                auto out_ch = node.parameters.find("out_channels");
-                auto k = node.parameters.find("kernel_size");
-                auto s = node.parameters.find("stride");
-                if (out_ch != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Out: %s ch", out_ch->second.c_str());
-                }
-                if (k != node.parameters.end() && s != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "K:%s S:%s", k->second.c_str(), s->second.c_str());
-                }
-                break;
-            }
-            case NodeType::Upsample: {
-                const char* modes[] = {"Nearest", "Bilinear"};
-                auto sf = node.parameters.find("scale_factor");
-                auto mode = node.parameters.find("mode");
-                if (sf != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Scale: %sx", sf->second.c_str());
-                }
-                int m = 0;
-                if (mode != node.parameters.end() && !properties_rules::TryParseIntStrict(mode->second, m)) m = -1;
-                if (m >= 0 && m < 2) {
-                    ImGui::TextColored(t.accent_text, "Mode: %s", modes[m]);
-                }
-                break;
-            }
-            case NodeType::PixelShuffle: {
-                auto it = node.parameters.find("upscale_factor");
-                if (it != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Factor: %sx", it->second.c_str());
-                }
-                break;
-            }
-
-            // Time-Series
-            case NodeType::TimeSeriesWindow: {
-                auto iw = node.parameters.find("input_width");
-                auto shift = node.parameters.find("shift");
-                if (iw != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Width: %s", iw->second.c_str());
-                }
-                if (shift != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Shift: %s", shift->second.c_str());
-                }
-                break;
-            }
-            case NodeType::TimeSeriesFeatures: {
-                auto lag = node.parameters.find("lag_values");
-                if (lag != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Lags: %s", lag->second.c_str());
-                }
-                auto rolling = node.parameters.find("rolling_windows");
-                if (rolling != node.parameters.end() && !rolling->second.empty()) {
-                    ImGui::TextColored(t.accent_text, "Rolling: %s", rolling->second.c_str());
-                }
-                break;
-            }
-            case NodeType::TimeSeriesSplit: {
-                auto tr = node.parameters.find("train_ratio");
-                auto vr = node.parameters.find("val_ratio");
-                if (tr != node.parameters.end() && vr != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Train: %s  Val: %s", tr->second.c_str(), vr->second.c_str());
-                }
-                break;
-            }
-
-            // Audio
-            case NodeType::Spectrogram:
-            case NodeType::MelSpectrogram: {
-                auto nfft = node.parameters.find("n_fft");
-                if (nfft != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "FFT: %s", nfft->second.c_str());
-                }
-                auto mels = node.parameters.find("n_mels");
-                if (mels != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "Mels: %s", mels->second.c_str());
-                }
-                break;
-            }
-            case NodeType::MFCC: {
-                auto n = node.parameters.find("n_mfcc");
-                if (n != node.parameters.end()) {
-                    ImGui::TextColored(t.accent_text, "MFCC: %s", n->second.c_str());
-                }
-                break;
-            }
-            case NodeType::AudioAugmentation: {
-                ImGui::TextColored(t.accent_text, "Audio Augment");
-                break;
-            }
-
-            // RL (TOFIX195 S4.3)
-            case NodeType::RLEnvironment: {
-                const auto env = node.parameters.find("environment");
-                const auto copies = node.parameters.find("copies");
-                if (env != node.parameters.end()) {
-                    const size_t colon = env->second.find(':');
-                    const std::string id = colon == std::string::npos ? env->second : env->second.substr(colon + 1);
-                    ImGui::TextColored(t.accent_text, "%s x %s", id.c_str(),
-                                       copies != node.parameters.end() ? copies->second.c_str() : "1");
-                }
-                break;
-            }
-            case NodeType::PPO:
-            case NodeType::SAC:  // TOFIX216
-            case NodeType::TD3:
-            case NodeType::DQN: {
-                const auto steps = node.parameters.find("total_timesteps");
-                if (steps != node.parameters.end()) ImGui::TextColored(t.accent_text, "%s steps", steps->second.c_str());
-                break;
-            }
-
-            default:
-                // For activation layers and other nodes without parameters, show nothing
-                break;
-        }
-        ImGui::Spacing();
-
-        // Output pins
-        for (const auto& pin : node.outputs) {
-            ImU32 pin_color;
-            ImU32 pin_hover;
-            ImNodesPinShape pin_shape;
-            switch (GetNodePinState(node.id)) {
-                case NodePinState::CompileFailed:
-                    pin_color = ui::ToU32(t.caution);
-                    pin_hover = ui::ToU32(ui::Mix(t.caution, t.text_bright, 0.3f));
-                    pin_shape = ImNodesPinShape_CircleFilled;
-                    break;
-                case NodePinState::CompilePassed:
-                    pin_color = ui::ToU32(t.success);
-                    pin_hover = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
-                    pin_shape = ImNodesPinShape_Circle;
-                    break;
-                case NodePinState::Trained:
-                    pin_color = ui::ToU32(t.success);
-                    pin_hover = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
-                    pin_shape = ImNodesPinShape_CircleFilled;
-                    break;
-                case NodePinState::Default:
-                default:
-                    pin_color = ui::ToU32(t.pending);
-                    pin_hover = ui::ToU32(ui::Mix(t.pending, t.text_bright, 0.3f));
-                    pin_shape = ImNodesPinShape_Circle;
-                    break;
-            }
-
-            ImNodes::PushColorStyle(ImNodesCol_Pin, pin_color);
-            ImNodes::PushColorStyle(ImNodesCol_PinHovered, pin_hover);
-            ImNodes::BeginOutputAttribute(pin.id, pin_shape);
-            const float text_width = ImGui::CalcTextSize(pin.name.c_str()).x;
-            ImGui::Indent(120.0f + ImGui::CalcTextSize(pin.name.c_str()).x - text_width);
-            ImGui::TextUnformatted(pin.name.c_str());
-            ImNodes::EndOutputAttribute();
-            ImNodes::PopColorStyle();
-            ImNodes::PopColorStyle();
-        }
-        // Pop standard node title bar styles
-            ImNodes::PopColorStyle();  // TitleBarSelected
-            ImNodes::PopColorStyle();  // TitleBarHovered
-            ImNodes::PopColorStyle();  // TitleBar
-        } // End of standard node rendering else block
 
         ImNodes::EndNode();
-
-        // Draw selection glow effect for selected nodes (skip for KNIME-style)
-        bool skip_glow = true;  // All nodes are KNIME-style now
-        if (!skip_glow && ImNodes::IsNodeSelected(node.id)) {
-            ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
-            ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
-            ImDrawList* draw_list = ImGui::GetWindowDrawList();
-
-            // Draw multi-layered glow effect (outer to inner)
-            float glow_size = 8.0f * zoom_;
-
-            for (int i = 3; i >= 0; --i) {
-                float offset = glow_size * (i + 1) * 0.4f;
-                int alpha = 15 * (4 - i);  // Fade out: 60, 45, 30, 15
-                ImU32 glow_color = ui::ToU32(ui::WithAlpha(t.accent_text, alpha / 255.0f));
-                draw_list->AddRect(
-                    ImVec2(node_pos.x - offset, node_pos.y - offset),
-                    ImVec2(node_pos.x + node_dims.x + offset, node_pos.y + node_dims.y + offset),
-                    glow_color,
-                    8.0f * zoom_,  // Corner rounding
-                    0,
-                    2.0f + i * 0.5f  // Thicker outer lines
-                );
-            }
-
-            // Draw bright inner border
-            draw_list->AddRect(
-                ImVec2(node_pos.x - 1, node_pos.y - 1),
-                ImVec2(node_pos.x + node_dims.x + 1, node_pos.y + node_dims.y + 1),
-                ui::ToU32(ui::WithAlpha(t.accent_text, 180.0f / 255.0f)),
-                6.0f * zoom_,
-                0,
-                2.0f
-            );
-        }
+        const auto displayed = ImNodes::GetNodeScreenSpacePos(node.id);
+        const ImVec2 visual_min(displayed.x + offset.x * zoom_, displayed.y + offset.y * zoom_);
 
         // Plot nodes show their data status below the node (TOFIX134 P2).
         if (node.type == NodeType::Plot || node.type == NodeType::Dashboard) {
             DrawPlotNodeStatus(node);
-        } else if (!node.description.empty()) {
-        // KNIME-style: Draw node description below the node (bound to node, moves with it)
-            ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
+        } else if (!node.description.empty() && layout::AtZoom(zoom_) != layout::Detail::Overview) {
+            // Keep notes below the body at readable scales.
+            ImVec2 node_pos = visual_min;
             ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
 
@@ -2567,7 +2291,7 @@ void NodeEditor::RenderNodes() {
 
             // Use larger, more readable font size
             ImFont* font = ImGui::GetFont();
-            float font_size = 14.0f * zoom_;
+            float font_size = std::clamp(14.f * zoom_, 12.f, 20.f);
             const char* text_start = node.description.c_str();
             const char* text_end = text_start + node.description.size();
 
@@ -2621,23 +2345,11 @@ void NodeEditor::RenderNodes() {
                 ui::ToU32(t.text), wrapped.c_str());
         }
 
-        // Apply any pending position AFTER the node has been created
-        // (ImNodes needs the node to exist before SetNodeGridSpacePos works)
-        // Keep applying positions while pending_positions_frames_ > 0 to ensure they stick
-        auto pos_it = pending_positions_.find(node.id);
-        if (pos_it != pending_positions_.end()) {
-            ImNodes::SetNodeGridSpacePos(node.id, pos_it->second);
-            // Only erase if we're done applying (frame counter reached 0)
-            if (pending_positions_frames_ <= 0) {
-                pending_positions_.erase(pos_it);
-            }
-        }
-
         // Render warning icon if node has warnings
         for (const auto& warning : validation_warnings_) {
             if (warning.node_id == node.id) {
                 // Get node position and dimensions
-                ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
+                ImVec2 node_pos = visual_min;
                 ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
 
                 // Position warning icon in top-right corner of node
@@ -2690,7 +2402,7 @@ void NodeEditor::RenderNodes() {
         // KNIME-style traffic light status indicator below node
         // =====================================================================
         {
-            ImVec2 node_pos = ImNodes::GetNodeScreenSpacePos(node.id);
+            ImVec2 node_pos = visual_min;
             ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
             ImDrawList* draw_list = ImGui::GetWindowDrawList();
             // A badge sits at the header's right edge.
@@ -2904,13 +2616,12 @@ void NodeEditor::RenderNodes() {
                         link_hovered = ui::ToU32(ui::Mix(t.caution, t.text_bright, 0.3f));
                         break;
                     case NodePinState::CompilePassed:
-                        link_color   = ui::ToU32(ui::WithAlpha(t.success, 200.0f / 255.0f));  // slightly translucent
-                        link_hovered = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
+                    case NodePinState::Trained: {
+                        const auto ink = training_flow_->IsLabelLink(link.id) ? t.warning : t.success;
+                        link_color = ui::ToU32(src_state == NodePinState::Trained ? ink : ui::WithAlpha(ink, .78f));
+                        link_hovered = ui::ToU32(ui::Mix(ink, t.text_bright, .3f));
                         break;
-                    case NodePinState::Trained:
-                        link_color   = ui::ToU32(t.success);  // solid green
-                        link_hovered = ui::ToU32(ui::Mix(t.success, t.text_bright, 0.3f));
-                        break;
+                    }
                     case NodePinState::Default:
                     default:
                         link_color   = ui::ToU32(ui::WithAlpha(t.pending, 170.0f / 255.0f));  // not compiled yet
@@ -2929,7 +2640,14 @@ void NodeEditor::RenderNodes() {
         ImNodes::PushColorStyle(ImNodesCol_LinkSelected, link_selected);
 
         const auto display = detail::DisplaySubgraphLink(link, nodes_, subgraphs_);
-        if (display) ImNodes::Link(display->id, display->from_pin, display->to_pin);
+        if (display) {
+            // The label path drops from a body pin and must clear the fixed-pixel
+            // action row on its first neighbor. The cubic reaches about a third
+            // of the control-point drop at that edge. Keep picking and flow on it.
+            const float bend = training_flow_->IsLabelLink(display->id)
+                ? 165.f * zoom_ + 3.f * cyxwiz::studio_canvas::ActionHeight(zoom_) : 0.f;
+            ImNodes::Link(display->id, display->from_pin, display->to_pin, bend);
+        }
 
         ImNodes::PopColorStyle();
         ImNodes::PopColorStyle();
@@ -3289,7 +3007,9 @@ void NodeEditor::NavigateToMatch(int direction) {
     auto pos_it = cached_node_positions_.find(node_id);
     if (pos_it != cached_node_positions_.end()) {
         const ImVec2 size = ImNodes::GetNodeDimensions(node_id);
-        CenterViewOn(ImVec2(pos_it->second.x + size.x * 0.5f / zoom_, pos_it->second.y + size.y * 0.5f / zoom_));
+        const auto offset = ImNodes::GetNodeDisplayOffset(node_id);
+        CenterViewOn(ImVec2(pos_it->second.x + offset.x + size.x * .5f / zoom_,
+                            pos_it->second.y + offset.y + size.y * .5f / zoom_));
     }
 
     spdlog::debug("Navigated to match {}/{}: node {}",

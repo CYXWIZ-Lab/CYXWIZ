@@ -15,6 +15,7 @@
 // graph, its compile or the run's configuration changes.
 
 #include "../core/training_flow_presentation.h"
+#include "studio_geometry.h"
 
 #include <imgui.h>
 
@@ -66,13 +67,18 @@ public:
 
     struct Settings {
         bool animate = true;      // lights and glow; off: the path's wires in the running colour, still
-        bool show_values = true;  // the tags and the readout
+        bool show_values = true;
+        int selected_node = -1;
     };
     // Returns whether the lights move this frame (the canvas then asks for
-    // the full frame rate). A snapshot of no run forgets the graph.
+    // the full frame rate). Idle cards reuse the clean compile's shapes.
     bool Update(const cyxwiz::training_flow::RunSnapshot& run, const Settings& settings, float delta_seconds);
     // A run of the graph's kind shows on the canvas.
     bool Shows() const { return frame_.active; }
+    bool IsLabelLink(int id) const {
+        const auto* link = Find(id);
+        return link && link->labels;
+    }
 
     // A wire's colours this frame; nullopt: the canvas's own (no run, or off the path).
     struct LinkColours {
@@ -92,6 +98,7 @@ public:
 
     // The one line on what moves on a hovered wire (beside the canvas's own hover).
     void LinkHoverTooltip(int link_id) const;
+    const std::vector<studio::Rect>& MetricBounds() const { return metric_bounds_; }
 
 private:
     static void DrawAlongLink(int link_id, const ImVec2* curve, ImDrawList* draw_list, void* self);
@@ -137,10 +144,10 @@ private:
     struct PlacedTag {
         size_t index;
         ImVec2 at;
-        float length;
         bool backward;
     };
     std::vector<PlacedTag> tags_;
+    std::vector<studio::Rect> metric_bounds_;
     std::vector<ImVec2> points_;
     std::vector<float> lengths_;
     std::vector<ImVec2> dash_;

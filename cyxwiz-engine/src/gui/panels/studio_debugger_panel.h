@@ -165,6 +165,8 @@ public:
     void SetSession(StudioDebuggerSnapshot session);
     void ShowRuntimeProfile();
     void ShowNodeExplanation(int node_id);
+    // Navigation only. Never queue a debug run or reuse findings from a different graph.
+    void InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash);
     void Clear();
 
     bool HasSession() const { return has_session_; }
@@ -439,6 +441,9 @@ private:
     bool run_in_progress_ = false;
     std::string run_status_message_;
     std::chrono::steady_clock::time_point next_training_trace_refresh_{};
+    void SelectGraphNode(int node_id);
+    std::string canvas_node_title_;
+    bool inspector_pending_ = false;
 };
 
 } // namespace cyxwiz

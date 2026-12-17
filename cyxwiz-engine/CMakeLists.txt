@@ -490,6 +490,10 @@ set(ENGINE_SOURCES
     src/gui/subgraph_document.cpp
     src/gui/subgraph_presentation.cpp
     src/gui/training_flow_canvas.cpp  # the node canvas during a run
+    src/gui/studio_canvas_cards.cpp
+    src/gui/studio_navigation.cpp
+    src/gui/studio_model.cpp
+    src/gui/studio_node_buttons.cpp
     src/gui/node_type_import_registry.cpp
     src/gui/node_editor_nodes.cpp
     src/gui/node_editor_validation.cpp

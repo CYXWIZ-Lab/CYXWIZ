@@ -67,6 +67,7 @@ void DataStudioPanel::Render() {
             view_time_ = now;
         }
         RenderHeader();
+        if (node_editor_) node_editor_->Navigation().DrawDataLinks(*node_editor_);
         const float status_h = ImGui::GetFrameHeightWithSpacing() + 2.0f;
         const float body_h = std::max(3.0f * ImGui::GetTextLineHeight(), ImGui::GetContentRegionAvail().y - status_h);
         // Side by side, a narrow panel left the job ~120 px (tables one

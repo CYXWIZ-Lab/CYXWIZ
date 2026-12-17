@@ -1,4 +1,5 @@
 #include "viewport.h"
+#include "node_editor.h"
 #include "panels/training_plot_panel.h"
 #include "ui_tokens.h"
 #include "../core/execution_device_preferences.h"
@@ -96,10 +97,12 @@ void Viewport::Render() {
     if (!show_window_) return;
 
     if (ImGui::Begin("Viewport", &show_window_)) {
+        if (editor_ && editor_->Navigation().DrawViewport(*editor_)) {
+            ImGui::End();
+            return;
+        }
         const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
-        ImGui::TextColored(t.accent_text,
-                           "System Information");
-        ImGui::Separator();
+        if (!editor_) ImGui::TextColored(t.accent_text, "System Information");
 
         if (ImGui::BeginTable("##engine_summary", 2,
                               ImGuiTableFlags_SizingStretchProp |

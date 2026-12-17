@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <vector>
 
 namespace gui::studio {
 
@@ -25,6 +26,38 @@ inline float BrowserWidth(float current, float required, float available, float 
 struct Rect {
     float left, top, right, bottom;
 };
+
+// All dimensions are screen pixels. Prefer a position above the caption,
+// then try the other sides and canvas edges before obscuring live readouts.
+inline Rect PanelOverlay(Rect canvas, Rect node, Rect map, const std::vector<Rect>& metrics,
+                         float width, float height, Rect search = {}) {
+    const float cx = (node.left + node.right - width) * .5f;
+    const float cy = (node.top + node.bottom - height) * .5f;
+    auto place = [&](float x, float y) {
+        x = std::max(canvas.left, std::min(x, canvas.right - width));
+        y = std::max(canvas.top, std::min(y, canvas.bottom - height));
+        return Rect{x, y, x + width, y + height};
+    };
+    const Rect above = place(cx, node.top - height - 32);
+    for (const Rect r : {above, place(cx, node.top - height - 68),
+                         place(cx, node.top - height - 108), place(cx, node.bottom + 8),
+                         place(node.right + 8, cy),
+                         place(node.left - width - 8, cy), place(cx, canvas.top),
+                         place(cx, canvas.bottom), place(search.left - width - 8, canvas.top),
+                         place(map.left - width - 8, canvas.bottom), place(canvas.left, canvas.top),
+                         place(canvas.right, canvas.top), place(canvas.left, canvas.bottom),
+                         place(canvas.right, canvas.bottom)}) {
+        auto overlaps = [r](Rect b) {
+            return b.left < b.right && b.top < b.bottom &&
+                   b.left < r.right + 4 && b.right > r.left - 4 &&
+                   b.top < r.bottom + 4 && b.bottom > r.top - 4;
+        };
+        if (!overlaps(node) && !overlaps(map) && !overlaps(search) &&
+            std::none_of(metrics.begin(), metrics.end(), overlaps))
+            return r;
+    }
+    return above;
+}
 
 // Keep the readout under its node unless the visible map covers it.
 // Prefer above the node name, then beside the map on a short canvas.
@@ -56,7 +89,7 @@ inline Rect SearchBox(Rect canvas, Rect map, float height) {
     float right = canvas.right - 10.0f;
     float left = std::max(canvas.left + 10.0f, right - 250.0f);
     // Leave room for a result row when the user starts a search.
-    float top = std::clamp(canvas.bottom - 3.0f * height, canvas.top, canvas.top + 80.0f);
+    float top = std::clamp(canvas.bottom - 3.0f * height, canvas.top, canvas.top + 10.0f);
     if (top + height > canvas.bottom) return {};
     if (map.right > map.left && left < map.right + gap && right > map.left - gap &&
         top < map.bottom + gap && top + height > map.top - gap) {

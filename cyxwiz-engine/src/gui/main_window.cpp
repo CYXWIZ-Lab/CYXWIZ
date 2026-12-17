@@ -751,13 +751,27 @@ MainWindow::MainWindow()
     }
     // A node clicked on the canvas is kept in the Info panel too.
     if (node_editor_ && node_info_panel_) {
-        node_editor_->SetNodeSelectedCallback([this](const gui::MLNode* node) {
+        node_editor_->SetNodeSelectedCallback([this](const gui::MLNode* node, studio_cards::PanelAction action) {
             if (!node)
                 node_info_panel_->CanvasNodeRemoved();
             else if (node->type == gui::NodeType::PluginCustom && !node->extension_type_id.empty())
                 node_info_panel_->ShowCanvasExtension(node->extension_type_id);
             else
                 node_info_panel_->ShowCanvasNode(node->type, node->id);
+
+            if (!node) return;
+            using studio_cards::PanelAction;
+            if (action == PanelAction::Properties && properties_) {
+                *properties_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Properties");
+            } else if (action == PanelAction::Info) {
+                node_info_panel_->Show();
+                ::gui::BringToFront(node_info_panel_->GetName());
+            } else if (action == PanelAction::Debugger && studio_debugger_panel_) {
+                studio_debugger_panel_->InspectCanvasNode(
+                    node->id, node->name, HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()));
+                ::gui::BringToFront("###StudioDebuggerPanel");
+            }
         });
         // The Info panel reads the shown node's values each frame (TOFIX249).
         node_info_panel_->SetNodeLookup([this](int id) -> const gui::MLNode* {
@@ -860,6 +874,32 @@ MainWindow::MainWindow()
 
     // Connect Viewport to TrainingPlotPanel for real-time metrics display
     viewport_->SetTrainingPanel(training_plot_panel_.get());
+    viewport_->SetNodeEditor(node_editor_.get());
+    node_editor_->Navigation().Connect([this](StudioPage page) {
+        switch (page) {
+            case StudioPage::Model:
+            case StudioPage::System:
+                *viewport_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Viewport");
+                break;
+            case StudioPage::Data:
+                *data_studio_panel_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Data Studio");
+                break;
+            case StudioPage::Console:
+                *console_->GetVisiblePtr() = true;
+                ::gui::BringToFront("Console");
+                break;
+            case StudioPage::Training:
+                training_plot_panel_->SetVisible(true);
+                ::gui::BringToFront(training_plot_panel_->GetName());
+                break;
+            case StudioPage::Panels:
+                toolbar_->OpenCommandPalette();
+                break;
+            default: break;  // Node targets use the editor's selection callback.
+        }
+    });
 
     // Word-vector runs on the Training Dashboard (TOFIX152): a Word
     // Embeddings node's training from the pipeline (its dialog's Train), and

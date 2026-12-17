@@ -1,5 +1,8 @@
 // The Studio window's words, rules and folding (core/studio_toolbar_presentation).
 #include "../src/core/studio_toolbar_presentation.h"
+#include "../src/core/studio_canvas_layout.h"
+#include "../src/core/studio_model_presentation.h"
+#include "../src/gui/studio_geometry.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -24,7 +27,66 @@ bool Has(const std::string& text, const std::string& part) { return text.find(pa
 }  // namespace
 
 int main() {
+    namespace model = cyxwiz::studio_model;
+    const std::vector<model::Layer> dense{{1,64}, {5,128}, {7,64}, {9,10}};
+    const auto start = model::Project(dense, .53f, .29f);
+    Check(start.offsets == std::vector<std::size_t>{0,64,192,256,266}, "Digits projection preserves layer widths");
+    const auto moved = model::Project(dense, -.8f, 1.35f);
+    Check(start.points.front().x != moved.points.front().x, "Orbit changes the projection");
+    for (std::size_t i = 0; i < moved.points.size(); ++i) {
+        const auto& dot = moved.points[i];
+        Check(dot.layer == start.points[i].layer && std::abs(dot.x) <= moved.extent_x &&
+              std::abs(dot.y) <= moved.extent_y && std::isfinite(dot.depth), "Orbit retains layer and extents");
+    }
+    Check(model::Project({}, 0, 0).points.empty(), "Empty model");
+    Check(model::Project({{2,0}, {3,100000000}}, 0, 0).points.size() == 144, "Bound large layer samples");
     using namespace cyxwiz::studio_toolbar;
+    namespace canvas = cyxwiz::studio_canvas;
+    Check(canvas::AtZoom(.549f) == canvas::Detail::Overview && canvas::AtZoom(.55f) == canvas::Detail::Preview &&
+          canvas::AtZoom(.85f) == canvas::Detail::Full, "Card detail thresholds");
+    const int origins[] = {0, 260, 520, 780, 1040, 1240, 1420, 1620, 1800, 2000, 2200, 2400};
+    for (int step = 8; step <= 200; ++step) {
+        const float z = step / 100.f;
+        std::vector<canvas::Box> boxes;
+        for (int x : origins) boxes.push_back(canvas::Card(x * z, x >= 2000 ? 60 * z : 0.f, z));
+        canvas::FitCards(boxes, z);
+        Check(canvas::CompactActions(boxes, z) == (z < .55f), "Digits switches all controls together");
+        for (const auto& b : boxes) {
+            Check(canvas::FooterHeight(b, z) <= b.height * .45f, "Leave the body draggable");
+        }
+        for (size_t i = 1; i < boxes.size(); ++i) {
+            const auto& a = boxes[i-1];
+            const auto& b = boxes[i];
+            Check(b.Left() - a.Left() - a.width > 3.f, "Digits graph leaves visible port gaps");
+            Check(std::abs(b.cx - (origins[i] + 32) * z) < .001f, "Preserve saved centers");
+        }
+    }
+    const float narrow = canvas::FitZoom(466, 220, 2580, 215);
+    Check(narrow < .25f && narrow * 2580 < 466, "Narrow Fit can show the entire graph");
+    std::vector<canvas::Box> vertical{canvas::Card(0, 150, 1), canvas::Card(0, 0, 1),
+                                    {265, 32, 300, 150, true}};
+    canvas::FitCards(vertical, 1);
+    Check(vertical[0].Top() > vertical[1].Top() + vertical[1].height, "Vertical neighbors");
+    Check(vertical[2].width == 300 && vertical[1].Left() + vertical[1].width < vertical[2].Left(),
+          "Task body and named pin bounds are fixed");
+    std::vector<canvas::Box> tight{canvas::Card(0, 0, 1), canvas::Card(48, 0, 1), canvas::Card(0, 52, 1)};
+    canvas::FitCards(tight, 1);
+    Check(canvas::CompactActions(tight, 1), "Tight cards trigger the shared compact fallback");
+    Check(canvas::FooterHeight({0, 0, 60, 40, true}, .25f) == 22, "Fixed task rows retain their height");
+    const auto corner = gui::studio::PanelOverlay({250,110,1420,610}, {1020,185,1300,510},
+                                                 {1234,515,1415,603}, {{660,185,930,510}},
+                                                 246, 54, {1164,122,1414,150});
+    Check(corner.right <= 1160 && corner.right > 1020, "Keep a 200% tooltip near its card beside Search");
+    const auto tooltip = gui::studio::PanelOverlay({0,0,640,400}, {390,150,510,270}, {}, {},
+                                                  180, 60, {380,0,630,90});
+    Check(tooltip.top > 90 || tooltip.right < 380, "The tooltip leaves the node search field visible");
+    const auto overlay = gui::studio::PanelOverlay({0,0,640,400}, {250,150,350,210}, {200,230,400,360},
+                                                  {{215,30,390,120}}, 180, 78);
+    Check(overlay.left >= 0 && overlay.right <= 640 && overlay.top >= 0 && overlay.bottom <= 400 &&
+          (overlay.right < 200 || overlay.left > 400 || (overlay.top > 120 && overlay.bottom < 230)),
+          "Panel overlay avoids metric above, minimap below and canvas edges");
+    Check(tight[0].Left() + tight[0].width < tight[1].Left() &&
+          tight[0].Top() + tight[0].height < tight[2].Top(), "Tight rows and columns compact further");
     const std::string dot = " \xC2\xB7 ";
 
     // Compile: the live compile's latest result.

@@ -362,6 +362,7 @@ void Properties::Render() {
             // widget IDs, and a text box still active when the selection
             // changes writes its buffer into the newly selected node.
             ImGui::PushID(node.id);
+            if (node_editor_) node_editor_->Navigation().DrawPropertiesLinks(*node_editor_, node.id);
             // SQL steps and subgraphs have their own views; an SQL step keeps
             // the generic sections under its Details (TOFIX146).
             const cyxwiz::NodeMetadata* metadata = view_metadata_ ? &*view_metadata_ : nullptr;

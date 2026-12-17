@@ -945,7 +945,38 @@ void StudioDebuggerPanel::ShowRuntimeProfile() {
     Show();
 }
 
+void StudioDebuggerPanel::SelectGraphNode(int node_id) {
+    canvas_node_title_.clear();
+    selected_graph_node_ = node_id;
+    selected_trace_index_ = -1;
+    if (node_id < 0) return;
+    int best_rank = -1;
+    for (int i = 0; i < static_cast<int>(session_.traces.size()); ++i) {
+        const auto& trace = session_.traces[i];
+        if (trace.node_id != node_id) continue;
+        const int rank = TraceStatusSeverity(trace.status);
+        if (rank > best_rank) {
+            best_rank = rank;
+            selected_trace_index_ = i;
+        }
+    }
+}
+
+void StudioDebuggerPanel::InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash) {
+    RebuildViewModelIfNeeded();
+    // Integer IDs can be reused by another graph. A panel shortcut never runs preflight.
+    SelectGraphNode(has_session_ && session_.graph_hash == graph_hash ? node_id : -1);
+    canvas_node_title_ = name + " #" + std::to_string(node_id);
+    active_section_ = StudioDebuggerSection::Overview;
+    section_selection_pending_ = true;
+    active_lens_ = StudioDebuggerLens::Overview;
+    inspector_pending_ = true;
+    Show();
+}
+
 void StudioDebuggerPanel::ShowNodeExplanation(int node_id) {
+    canvas_node_title_.clear();
+    inspector_pending_ = false;
     active_section_ = StudioDebuggerSection::Overview;
     section_selection_pending_ = true;
     active_lens_ = StudioDebuggerLens::Overview;
@@ -1810,6 +1841,8 @@ void StudioDebuggerPanel::RebuildViewModelIfNeeded() {
     view_graph_links_.clear();
     view_section_tone_.clear();
     selected_graph_node_ = -1;
+    canvas_node_title_.clear();
+    inspector_pending_ = false;
 
     const DebugTraceRecord* snapshot = nullptr;
     for (const auto& trace : session_.traces) {
@@ -1945,21 +1978,7 @@ void StudioDebuggerPanel::RenderGraphTraceView(float height) {
         ImGui::SetCursorScreenPos(min);
         ImGui::PushID(box.id);
         if (ImGui::InvisibleButton("graph_node", ImVec2(kNodeW, kNodeH))) {
-            // Inspect the node's most important trace; the canvas moves only
-            // on "Show on canvas".
-            selected_graph_node_ = box.id;
-            int best = -1;
-            int best_rank = -1;
-            for (int i = 0; i < static_cast<int>(session_.traces.size()); ++i) {
-                const auto& trace = session_.traces[i];
-                if (trace.node_id != box.id) continue;
-                const int rank = TraceStatusSeverity(trace.status);
-                if (rank > best_rank) {
-                    best_rank = rank;
-                    best = i;
-                }
-            }
-            selected_trace_index_ = best;
+            SelectGraphNode(box.id);
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -4093,6 +4112,7 @@ void StudioDebuggerPanel::RenderTraceTimeline() {
             ImGui::TextColored(DebuggerTraceStatusColor(trace.status), ICON_FA_CIRCLE);
             ImGui::SameLine(0.0f, 6.0f);
             if (ImGui::Selectable(label.c_str(), selected)) {
+                canvas_node_title_.clear();
                 selected_trace_index_ = i;
                 selected_graph_node_ = trace.node_id;
             }
@@ -4141,6 +4161,7 @@ void StudioDebuggerPanel::RenderTraceTimeline() {
 
         ImGui::PushStyleColor(ImGuiCol_Text, row_color);
         if (ImGui::Selectable(label.c_str(), selected)) {
+            canvas_node_title_.clear();
             selected_trace_index_ = i;
         }
         ImGui::PopStyleColor();

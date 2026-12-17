@@ -10,6 +10,7 @@ namespace cyxwiz {
 }
 
 namespace gui {
+class NodeEditor;
 
 // Simple struct to cache device info without pulling in device.h
 struct CachedDeviceInfo {
@@ -56,6 +57,7 @@ public:
     ~Viewport();
 
     void Render();
+    void SetNodeEditor(NodeEditor* editor) { editor_ = editor; }
 
     // Set training panel for live metrics display
     void SetTrainingPanel(cyxwiz::TrainingPlotPanel* panel) { training_panel_ = panel; }
@@ -73,6 +75,7 @@ private:
     // Cached device list to avoid querying on every frame
     std::vector<CachedDeviceInfo> cached_devices_;
     bool devices_initialized_ = false;
+    NodeEditor* editor_ = nullptr;
 };
 
 } // namespace gui

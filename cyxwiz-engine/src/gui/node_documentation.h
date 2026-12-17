@@ -53,7 +53,8 @@ private:
     NodeDocumentationManager& operator=(const NodeDocumentationManager&) = delete;
 
     void InitializeDocumentation();
-    void RenderTooltip(const cyxwiz::NodeMetadata* metadata, const NodeDocumentation* doc);
+    void RenderTooltip(const cyxwiz::NodeMetadata* metadata, const NodeDocumentation* doc,
+                       const MLNode* instance = nullptr);
 
     std::map<NodeType, NodeDocumentation> docs_;
 };

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "starter_graphs.h"
+#include "studio_node_buttons.h"
+#include "studio_navigation.h"
 
 #include <vector>
 #include <string>
@@ -302,6 +304,7 @@ public:
 
     NodeEditor();
     ~NodeEditor();
+    StudioNavigation& Navigation() { return navigation_; }
 
     // Cancels background work this editor owns (the data pipeline run) and
     // drops its pending UI delivery. Called on project close and destruction.
@@ -475,7 +478,7 @@ public:
 
     // A node newly selected on the canvas (the Info panel shows it), or
     // nullptr when the node last sent is gone (deleted, undone, another graph).
-    using NodeSelectedCallback = std::function<void(const MLNode*)>;
+    using NodeSelectedCallback = std::function<void(const MLNode*, studio_cards::PanelAction)>;
     void SetNodeSelectedCallback(NodeSelectedCallback callback) { node_selected_callback_ = std::move(callback); }
 
     // The table node `node_id` holds from the canvas runs when it and every step
@@ -1722,6 +1725,10 @@ public:
     bool ChooseRLPolicyForGraph(std::string& error);
 
 private:
+    studio_cards::PanelButtons node_buttons_;
+    friend class StudioNavigation;
+    StudioNavigation navigation_;
+
     // Keeps a loaded policy as the one to play and save, and says so
     void KeepLoadedRLPolicy(std::unique_ptr<cyxwiz::rl::TrainedPolicy> policy, const std::string& path);
 };

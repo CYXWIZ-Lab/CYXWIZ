@@ -1,3 +1,4 @@
+#include "../core/studio_canvas_layout.h"
 #include "node_editor.h"
 #include "../core/studio_toolbar_presentation.h"
 #include "subgraph_presentation.h"
@@ -608,19 +609,21 @@ void NodeEditor::FrameNodes(const std::vector<int>& node_ids) {
     float max_x = -FLT_MAX, max_y = -FLT_MAX;
     for (int node_id : node_ids) {
         auto it = cached_node_positions_.find(node_id);
-        ImVec2 pos = (it != cached_node_positions_.end()) ? it->second : ImVec2(0, 0);
+        if (it == cached_node_positions_.end() || !placed_this_frame_.count(node_id)) continue;
+        ImVec2 pos = it->second;
+        const auto offset = ImNodes::GetNodeDisplayOffset(node_id);
+        pos.x += offset.x;
+        pos.y += offset.y;
         ImVec2 dims = ImNodes::GetNodeDimensions(node_id);
         min_x = std::min(min_x, pos.x);
         min_y = std::min(min_y, pos.y);
         max_x = std::max(max_x, pos.x + dims.x / zoom_);
         max_y = std::max(max_y, pos.y + dims.y / zoom_);
     }
-    // Zoom out until the box fits with a margin (never in past 100%, never
-    // below the wheel's minimum), then center it.
-    constexpr float kMargin = 48.0f;
-    const float fit_x = (canvas_size_.x - 2.0f * kMargin) / std::max(1.0f, max_x - min_x);
-    const float fit_y = (canvas_size_.y - 2.0f * kMargin) / std::max(1.0f, max_y - min_y);
-    zoom_ = std::clamp(std::min({fit_x, fit_y, 1.0f}), cyxwiz::studio_toolbar::kZoomMin, cyxwiz::studio_toolbar::kZoomMax);
+    if (min_x == FLT_MAX) return;
+    // Fit may temporarily go below the ordinary wheel limit. Include the
+    // larger of the overview and detail heights at the transition.
+    zoom_ = cyxwiz::studio_canvas::FitZoom(canvas_size_.x, canvas_size_.y, max_x - min_x, max_y - min_y + 28.f);
     CenterViewOn(ImVec2((min_x + max_x) * 0.5f, (min_y + max_y) * 0.5f));
 }
 
