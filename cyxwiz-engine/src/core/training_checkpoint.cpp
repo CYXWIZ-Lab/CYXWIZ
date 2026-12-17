@@ -1,6 +1,7 @@
 #include "training_checkpoint.h"
 
 #include "checkpoint_payload_io.h"
+#include "graph_run_identity.h"
 #include "loss_node_types.h"
 #include "executable_model.h"
 #include "sha256_digest.h"
@@ -1109,6 +1110,8 @@ std::optional<CheckpointView> OpenCheckpoint(const fs::path& path, std::string& 
     }
     if (const auto* graph = FindPayload(*manifest, CheckpointPayloadKind::GraphSnapshot)) {
         if (!ReadTextPayload(path, *graph, state.identity.graph_json, error)) return std::nullopt;
+        state.identity.graph_fingerprint =
+            SavedGraphFingerprint(state.identity.graph_fingerprint, state.identity.graph_json);
     }
     if (const auto* datasets = FindPayload(*manifest, CheckpointPayloadKind::DatasetManifest)) {
         if (!ReadTextPayload(path, *datasets, state.identity.dataset_manifest_json, error)) return std::nullopt;
@@ -1487,6 +1490,13 @@ std::optional<CheckpointSummary> ReadCheckpointSummary(const fs::path& path, std
         }
         summary.plan = record.plan;
         summary.graph_fingerprint = manifest->graph_fingerprint;
+        // A checkpoint saved before a Data Input's Apply stopped changing
+        // the graph's fingerprint: its own graph's, by today's rule.
+        if (const auto* graph = FindPayload(*manifest, CheckpointPayloadKind::GraphSnapshot)) {
+            std::string graph_json, graph_error;
+            if (ReadTextPayload(path, *graph, graph_json, graph_error))
+                summary.graph_fingerprint = SavedGraphFingerprint(summary.graph_fingerprint, graph_json);
+        }
         summary.best = record.best;
         // The executor's words when it resumes such a checkpoint.
         if (record.model_seed < 0)

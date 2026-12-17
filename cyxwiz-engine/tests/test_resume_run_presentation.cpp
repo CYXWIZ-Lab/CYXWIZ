@@ -3,8 +3,9 @@
 // a run (its newest), with where it continues and whether it is exact; a
 // graph that changed since, or a Data Loader that changed the batch size or
 // does not train past the checkpoint, shows CheckResumePlan's refusal. The
-// graph identity ignores positions, the data a node loaded and the Data
-// Loader's run controls. A resumed run's restored epochs go back onto the
+// graph identity ignores positions, the data a node loaded (and what a Data
+// Input's Apply writes with it) and the Data Loader's run controls; an older
+// checkpoint is matched by its own graph. A resumed run's restored epochs go back onto the
 // Dashboard with validation on the epochs that validated.
 
 #include "computation_truth/test_device_selection.h"
@@ -15,6 +16,7 @@
 #include "../src/core/training_checkpoint.h"
 
 #include <cyxwiz/optimizers/sgd.h>
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <cmath>
@@ -66,7 +68,8 @@ std::vector<gui::NodeLink> Links() {
 // A checkpoint of a run trained on the graph with `fingerprint`: 4 epochs
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
-          const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {}) {
+          const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {},
+          const std::string& graph_json = {}) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -74,6 +77,7 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     cyxwiz::TrainingCheckpointState state;
     state.identity.run_id = folder.parent_path().filename().string();
     state.identity.graph_fingerprint = fingerprint;
+    state.identity.graph_json = graph_json;
     auto& runtime = state.runtime;
     runtime.plan.epochs = 4;
     runtime.plan.batch_size = 8;
@@ -100,6 +104,79 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     std::string error;
     Check(cyxwiz::SaveTrainingCheckpoint(folder, kind, model, optimizer, state, error),
           folder.filename().string() + " saves: " + error);
+}
+
+// A JSON Lines SFT graph as its file holds it: Data Input -> Text Tokenizer
+// -> Data Split -> Data Loader.
+std::vector<gui::MLNode> JsonLinesGraph() {
+    return {Node(1, gui::NodeType::DataInput, "SFT rows (JSON Lines)",
+                 {{"configured", "true"},
+                  {"dataset_name", "scout-sft-v2"},
+                  {"file_category", "tabular"},
+                  {"file_path", "/data/sft/mix_v2.jsonl"},
+                  {"file_type", "json"},
+                  {"json_lines", "true"},
+                  {"json_path", ""},
+                  {"source_type", "file"},
+                  {"archive_member", ""},
+                  {"text_column", "prompt_text"},
+                  {"label_column", ""},
+                  {"sentence_id_column", "document_id"},
+                  {"token_column", "token_ids"}}),
+            Node(3, gui::NodeType::TextTokenizer, "Byte BPE", {{"tokenizer_type", "3"}, {"max_length", "1536"}}),
+            Node(4, gui::NodeType::DataSplit, "Split 90/5/5", {{"seed", "42"}, {"train_ratio", "0.9"}}),
+            Node(5, gui::NodeType::DataLoader, "Causal LM loader",
+                 {{"epochs", "2"}, {"batch_size", "1"}, {"max_sequence_length", "1536"}})};
+}
+
+// The same graph after the Engine opened it and Train loaded its data: what
+// the checkpoint of the run kept (graph.cyxgraph), key for key.
+std::vector<gui::MLNode> JsonLinesGraphAfterLoad() {
+    auto nodes = JsonLinesGraph();
+    auto& input = nodes[0].parameters;
+    for (const auto& [key, value] : std::map<std::string, std::string>{{"audio_filename_col", ""},
+                                                                       {"audio_group_col", ""},
+                                                                       {"audio_label_col", ""},
+                                                                       {"audio_labels_csv", ""},
+                                                                       {"audio_layout", "0"},
+                                                                       {"audit_errors", "0"},
+                                                                       {"audit_warnings", "1"},
+                                                                       {"data_boundary_pin_contract", "dataset.v2"},
+                                                                       {"data_loaded", "true"},
+                                                                       {"dataset_name", "mix_v2"},
+                                                                       {"decimal_point", "."},
+                                                                       {"delimiter", ","},
+                                                                       {"folder_path", ""},
+                                                                       {"force_disk_backed", "false"},
+                                                                       {"has_header", "true"},
+                                                                       {"json_lines", "false"},
+                                                                       {"loaded_cols", "6"},
+                                                                       {"loaded_rows", "6597"},
+                                                                       {"max_rows", "0"},
+                                                                       {"memory_bytes", "5189997"},
+                                                                       {"missing_value_tokens", "na"},
+                                                                       {"quote_char", "\""},
+                                                                       {"selected_columns", "[]"},
+                                                                       {"skip_rows", "0"}})
+        input[key] = value;
+    input.erase("text_column");
+    nodes[2].parameters["data_boundary_pin_contract"] = "dataset.v2";
+    nodes[3].parameters["data_boundary_pin_contract"] = "dataset.v2";
+    return nodes;
+}
+
+// A graph.cyxgraph of `nodes` and `links`, as the Engine writes one.
+std::string GraphJson(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    nlohmann::json document = {{"version", "1.0"}, {"nodes", nlohmann::json::array()}, {"links", nlohmann::json::array()}};
+    for (const auto& node : nodes)
+        document["nodes"].push_back({{"id", node.id}, {"type", static_cast<int>(node.type)}, {"name", node.name},
+                                     {"description", ""}, {"parameters", node.parameters}, {"pos_x", 0.0},
+                                     {"pos_y", 0.0}});
+    for (const auto& link : links)
+        document["links"].push_back({{"id", link.id}, {"from_node", link.from_node}, {"from_pin", link.from_pin},
+                                     {"to_node", link.to_node}, {"to_pin", link.to_pin},
+                                     {"link_type", static_cast<int>(link.type)}});
+    return document.dump(4);
 }
 
 }  // namespace
@@ -144,6 +221,48 @@ int main() {
         std::swap(reversed_links[0], reversed_links[1]);
         Check(cyxwiz::TrainingGraphFingerprint(reordered, reversed_links) == graph_a,
               "the order nodes and links are held in is not the graph");
+        // A JSON Lines graph as opened from its file and after Train loaded
+        // its data: one graph. A real change is still another graph.
+        std::vector<gui::NodeLink> sft_links(3);
+        for (int i = 0; i < 3; ++i) {
+            const int from[] = {1, 3, 4}, to[] = {3, 4, 5};
+            sft_links[i].id = i + 1, sft_links[i].from_node = from[i], sft_links[i].from_pin = 100 + i;
+            sft_links[i].to_node = to[i], sft_links[i].to_pin = 200 + i;
+        }
+        const std::string sft = cyxwiz::TrainingGraphFingerprint(JsonLinesGraph(), sft_links);
+        Check(cyxwiz::TrainingGraphFingerprint(JsonLinesGraphAfterLoad(), sft_links) == sft,
+              "a Data Input's loaded data (registry name, defaults filled in, another kind's text column, "
+              "json_lines on a .jsonl file, the boundary contract) is not the graph");
+        Check(cyxwiz::EarlierTrainingGraphFingerprint(JsonLinesGraphAfterLoad(), sft_links) !=
+                  cyxwiz::EarlierTrainingGraphFingerprint(JsonLinesGraph(), sft_links),
+              "the earlier rule counted them (the checkpoints it made are matched by their own graph)");
+        const auto differs = [&](const char* what, auto change) {
+            auto changed = JsonLinesGraphAfterLoad();
+            change(changed);
+            Check(cyxwiz::TrainingGraphFingerprint(changed, sft_links) != sft, what);
+        };
+        differs("another data file is another graph",
+                [](auto& g) { g[0].parameters["file_path"] = "/data/sft/mix_v3.jsonl"; });
+        differs("another tokenizer setting is another graph",
+                [](auto& g) { g[1].parameters["max_length"] = "1024"; });
+        differs("another token column is another graph",
+                [](auto& g) { g[0].parameters["token_column"] = "ids"; });
+        differs("another sequence length is another graph",
+                [](auto& g) { g[3].parameters["max_sequence_length"] = "2048"; });
+        differs("a label column is another graph", [](auto& g) { g[0].parameters["label_column"] = "split"; });
+        differs("rows skipped in a CSV file are another graph", [](auto& g) {
+            g[0].parameters["file_type"] = "csv";
+            g[0].parameters["file_path"] = "/data/sft/mix_v2.csv";
+            g[0].parameters["skip_rows"] = "2";
+        });
+        differs("json_lines on a .json file is another graph", [](auto& g) {
+            g[0].parameters["file_path"] = "/data/sft/mix_v2.json";
+            g[0].parameters["json_lines"] = "true";
+        });
+        differs("a text column on a text Data Input is another graph", [](auto& g) {
+            g[0].parameters["file_category"] = "text";
+            g[0].parameters["text_column"] = "response_text";
+        });
         const auto identity = cyxwiz::GraphRunIdentity("{}", Graph("3", "4", "8"), links, work.string());
         Check(identity.graph_fingerprint == graph_a && Contains(identity.dataset_manifest_json, "missing.csv") &&
                   Contains(identity.dataset_manifest_json, "\"rows\""),
@@ -220,6 +339,42 @@ int main() {
                   list.rows.front().refusal == "the loss 'L1' has weight 0.2; the checkpoint's run trained with 0.1",
               "a changed weight is named (" + (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) +
                   ")");
+    }
+    // A checkpoint saved before Apply's settings stopped counting: its
+    // manifest holds the earlier fingerprint of the graph after its data
+    // loaded. The graph opened from its file resumes it; another graph does
+    // not, nor a manifest fingerprint that is not its own graph's.
+    {
+        std::vector<gui::NodeLink> sft_links(1);
+        sft_links[0].id = 1, sft_links[0].from_node = 1, sft_links[0].from_pin = 100, sft_links[0].to_node = 5,
+        sft_links[0].to_pin = 200;
+        const auto trained = JsonLinesGraphAfterLoad();
+        const fs::path older = work / "older";
+        Save(older / "train-1" / cyxwiz::TrainingResumeCheckpointName(1, 0), cyxwiz::CheckpointKind::Resume, 0, 0,
+             cyxwiz::EarlierTrainingGraphFingerprint(trained, sft_links), {}, GraphJson(trained, sft_links));
+        auto opened = cyxwiz::ResumeRequestFromGraph(JsonLinesGraph(), sft_links);
+        opened.batch_size = 8;  // the checkpoints' (Save)
+        const auto list = cyxwiz::BuildResumeRunList(older, opened);
+        Check(list.rows.size() == 1 && list.rows.front().can_resume,
+              "an older checkpoint resumes from the unchanged graph file (" +
+                  (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) + ")");
+        std::string error;
+        const auto view = cyxwiz::OpenCheckpoint(older / "train-1" / cyxwiz::TrainingResumeCheckpointName(1, 0), error);
+        Check(view && view->Identity().graph_fingerprint == opened.graph_fingerprint,
+              "the executor's check compares the same fingerprint (" + error + ")");
+        auto other = JsonLinesGraph();
+        other[0].parameters["file_path"] = "/data/sft/mix_v3.jsonl";
+        auto other_request = cyxwiz::ResumeRequestFromGraph(other, sft_links);
+        other_request.batch_size = 8;
+        const auto changed = cyxwiz::BuildResumeRunList(older, other_request);
+        Check(changed.rows.size() == 1 && changed.rows.front().refusal == "the checkpoint belongs to a different graph",
+              "an older checkpoint still refuses another data file");
+        const fs::path forged = work / "forged";
+        Save(forged / "train-1" / cyxwiz::TrainingResumeCheckpointName(1, 0), cyxwiz::CheckpointKind::Resume, 0, 0,
+             cyxwiz::EarlierTrainingGraphFingerprint(other, sft_links), {}, GraphJson(trained, sft_links));
+        const auto mismatched = cyxwiz::BuildResumeRunList(forged, opened);
+        Check(mismatched.rows.size() == 1 && !mismatched.rows.front().can_resume,
+              "a manifest fingerprint that is not its own graph's is compared as recorded");
     }
     // Another batch size; fewer epochs than the checkpoint's.
     {

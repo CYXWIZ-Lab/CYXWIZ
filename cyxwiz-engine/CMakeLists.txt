@@ -777,7 +777,6 @@ set(ENGINE_SOURCES
     src/inference/text_inference_input.cpp
     src/core/language_model_chat.cpp
     src/core/language_model_checkpoints.cpp
-    src/core/graph_run_identity.cpp
     src/core/resume_run_presentation.cpp
     src/core/language_model_loader.cpp
     # DNN inference (Phase 3)
