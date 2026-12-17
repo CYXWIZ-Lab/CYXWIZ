@@ -312,9 +312,11 @@ private:
 
     // Shared compile pass used by both the explicit Compile button and
     // the Train button's pre-flight gate. Populates compile_result_*
-    // members from a fresh GraphCompiler::Compile call.
+    // members from a fresh GraphCompiler::Compile call. When requested, hand
+    // the caller that same configuration only after every launch check passes.
     void BuildCompileResult(const std::vector<MLNode>& nodes,
-                            const std::vector<NodeLink>& links);
+                            const std::vector<NodeLink>& links,
+                            cyxwiz::TrainingConfiguration* accepted = nullptr);
 
     // The compile report (TOFIX129 B3): the findings, placements and
     // configuration of the last compile, and the report built from them when
