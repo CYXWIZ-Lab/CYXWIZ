@@ -20,7 +20,7 @@ Use this when a task is missing a reward the plugin behind it does not have:
 you write the arithmetic as a small Python class, and it becomes a kind you
 pick on the **Rewards** node beside the plugin's own.
 
-> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
 > The Python samples on this page run, in order, as one script
 > (`scripts/docs/check_extension_docs.py` runs them).
 

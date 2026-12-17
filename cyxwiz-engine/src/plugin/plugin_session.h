@@ -25,8 +25,9 @@ void RecordPluginUnloaded(const std::string& plugin_id);
 // Lists the plugin first when it is not listed yet.
 void SetLoadAtStartup(const std::string& plugin_id, const std::string& folder, bool on);
 
-// Loads and initialises the listed plugins that load at startup. A plugin
-// needing a permission decision asks through the usual dialog. Returns the
+// Loads and initialises the listed plugins that load at startup, with the
+// permissions the user already decided; a plugin with an open one asks
+// through the usual dialog. Returns the
 // number loaded.
 size_t LoadStartupPlugins(PluginManager& manager);
 

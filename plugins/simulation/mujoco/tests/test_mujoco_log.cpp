@@ -47,6 +47,7 @@ public:
     std::filesystem::path GetProjectDir() const override { return {}; }
     std::string GetSetting(const std::string&, const std::string& fallback) const override { return fallback; }
     void SetSetting(const std::string&, const std::string&) override {}
+    IProgramService* GetPrograms() override { return nullptr; }
 
     std::vector<std::string> infos, warnings, errors;
 

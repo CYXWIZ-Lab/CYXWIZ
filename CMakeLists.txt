@@ -572,6 +572,8 @@ if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(plugins/examples/data_formats)
     # A plugin with a panel, also built from the installed SDK by scripts/sdk/check_plugin_sdk.sh
     add_subdirectory(plugins/examples/panel_example)
+    # A plugin that brings a program and starts it, built from the SDK the same way
+    add_subdirectory(plugins/examples/program_example)
     # The SDK's template plugin, built here so it always compiles.
     add_subdirectory(plugins/template)
     if(CYXWIZ_BUILD_MUJOCO_PLUGIN)

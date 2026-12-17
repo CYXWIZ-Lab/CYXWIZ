@@ -848,6 +848,7 @@ Attribute for node pins (inputs/outputs)
 - `Optimizer`: Optimizer state.
 - `Dataset`: Dataset handle reference.
 - `Environment`: Environment copies (RL Environment -> PPO)
+- `State`: Fitted values (a scaler's mean and scale) from a node that fits to a copy that applies them.
 - `Task`: A task node's terms (Observations, Rewards ... -> RL Environment)
 
 ## NodePin
