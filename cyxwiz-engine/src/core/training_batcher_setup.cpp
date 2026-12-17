@@ -9,6 +9,7 @@
 #include "classification_decision.h"
 #include "prefetch_batcher.h"
 #include "split_partitioning.h"
+#include "sequence_length_readers.h"
 #include "text_token_metadata.h"
 #include "worker_defaults.h"
 
@@ -238,6 +239,22 @@ void AttachTrainingBatcherPrefetchWrappers(
     ApplyPrefetchWrappers(batchers, config, dataset_kind);
 }
 
+std::vector<std::string> TrainingFeatureColumnNames(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Schema>& schema,
+                                                    const std::string& label_column) {
+    const std::string label = TrainingLabelColumn(config, label_column);
+    const int label_index = schema && !label.empty() ? schema->GetFieldIndex(label) : -1;
+    if (label_index < 0) return {};
+    // The label, then a continuous target's ordered columns (the role transform's target width).
+    std::vector<int> labels;
+    for (const std::string& name : TrainingTargetColumns(config, schema->field(label_index)->name())) {
+        const int index = schema->GetFieldIndex(name);
+        if (index >= 0) labels.push_back(index);
+    }
+    // The builders' partition column is the run's own (kSplitPartitionColumn) or none.
+    return NumericBatchFeatureColumnNames(schema, labels, kSplitPartitionColumn, config.excluded_feature_columns);
+}
+
 TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     const TrainingConfiguration& config,
     const std::shared_ptr<arrow::Schema>& schema,
@@ -249,18 +266,26 @@ TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     // No label named: every numeric column is an input. A label the table
     // lacks is not counted as an input in its place: the caller refuses the
     // run (`label_column_missing`).
-    const int label_index = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
+    const std::string label = TrainingLabelColumn(config, label_column);
+    const int label_index = schema && !label.empty() ? schema->GetFieldIndex(label) : -1;
     TrainingInputSizeResolution resolution;
-    resolution.input_size = CountNumericBatchFeatureColumns(schema, label_index, {}, config.excluded_feature_columns);
+    resolution.input_size = label_index >= 0
+        ? TrainingFeatureColumnNames(config, schema, label_column).size()
+        : NumericBatchFeatureColumnNames(schema, {}, {}, config.excluded_feature_columns).size();
     resolution.has_separate_label_column = label_index >= 0;
-    resolution.label_column_missing = !label_column.empty() && label_index < 0;
+    resolution.label_column_missing = !label.empty() && label_index < 0;
     return resolution;
 }
 
 bool IsBalancedClassWeightRequest(const TrainingConfiguration& config) {
-    if (config.loss_type != gui::NodeType::CrossEntropyLoss) return false;
-    const auto it = config.loss_params.find("class_weight");
-    return it != config.loss_params.end() && LowerAscii(TrimAscii(it->second)) == "balanced";
+    // Any loss of the run (TOFIX251 251.15): the label policy's balanced
+    // weights serve every Cross Entropy that asks for them.
+    for (const CompiledLoss& loss : RunLosses(config)) {
+        if (loss.type != gui::NodeType::CrossEntropyLoss) continue;
+        const auto it = loss.params.find("class_weight");
+        if (it != loss.params.end() && LowerAscii(TrimAscii(it->second)) == "balanced") return true;
+    }
+    return false;
 }
 
 size_t RunClassOutputs(const TrainingConfiguration& config) {
@@ -432,6 +457,22 @@ std::shared_ptr<const LabelPolicy> SequenceLabelPolicy(const TrainingConfigurati
     return policy;
 }
 
+bool SequenceBatchesPadToLongest(const TrainingConfiguration& config, std::string* why_not) {
+    const auto padded = WalkLayerInputs(config, true, [&](size_t i, bool reaching) {
+        return reaching && KeepsSequenceAxis(config, i);
+    });
+    for (size_t i = 0; i < config.layers.size(); ++i) {
+        if (padded[i] && KeepsSequenceAxis(config, i)) continue;
+        if (why_not) {
+            const auto& layer = config.layers[i];
+            *why_not = "layer " + std::to_string(i) + (layer.name.empty() ? std::string() : " '" + layer.name + "'") +
+                       (padded[i] ? " reads the padded steps" : " is not on the padded steps' path");
+        }
+        return false;
+    }
+    return true;
+}
+
 TrainingBatcherSet BuildArrowTrainingBatchers(
     const TrainingConfiguration& config,
     std::shared_ptr<ArrowDataset> dataset,
@@ -455,10 +496,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
                  config.dataloader_seed);
 
     const bool continuous_target = UsesContinuousTargetMetrics(config);
-    const std::string effective_label =
-        !config.target.primary_column.empty()
-            ? config.target.primary_column
-            : (config.is_time_series ? "y" : label_column);
+    const std::string effective_label = TrainingLabelColumn(config, label_column);
 
     // Every batcher reads its rows by their partition. A table the pipeline
     // run marked (TOFIX178 S0-g2) keeps its partition: the steps learned from
@@ -572,10 +610,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
     const std::string partition_col = config.is_time_series
         ? kSplitPartitionColumn : "";
     const bool continuous_target = UsesContinuousTargetMetrics(config);
-    const std::string effective_label =
-        !config.target.primary_column.empty()
-            ? config.target.primary_column
-            : (config.is_time_series ? "y" : label_column);
+    const std::string effective_label = TrainingLabelColumn(config, label_column);
     // The row split below decides each batcher's rows (a time series: its
     // partition column); the batchers' own ratio slices are not used.
     constexpr float kNoRatioSlices = 0.0f;

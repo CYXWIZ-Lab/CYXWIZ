@@ -154,8 +154,10 @@ int main() {
               "widgets and filters: " + summary[0].second);
     }
 
-    // Widget kinds: KPI, Table and every plot kind.
-    Check(WidgetKinds().size() == 3 + plot::Kinds().size(), "every plot kind is a widget kind (plus KPI, Table, Missing values)");
+    // Widget kinds: KPI, Table and every plot kind but the decision boundary
+    // (it draws a fitted model, not the board's table).
+    Check(WidgetKinds().size() == 3 + plot::Kinds().size() - 1, "every table plot kind is a widget kind (plus KPI, Table, Missing values)");
+    Check(!FindWidgetKind("plot.decision_boundary"), "no decision boundary widget");
     const WidgetKind* h = FindWidgetKind("plot.histogram");
     Check(h && h->type == WidgetType::Plot && h->plot_kind == plot::Kind::Histogram && h->x_need == FieldNeed::Number, "histogram kind");
     Check(FindWidgetKind("plot.bar")->x_need == FieldNeed::Category && FindWidgetKind("plot.map_regions") &&

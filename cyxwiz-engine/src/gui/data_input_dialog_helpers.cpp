@@ -438,11 +438,13 @@ void DataInputDialog::BrowseFolder() {
 }
 
 std::string DataInputDialog::CurrentSourcePath() const {
-    const bool uses_folder = data_input::UsesFolderPath(file_category_, text_layout_);
+    // Paired speech is audio read from a table file, not a folder.
+    const bool uses_folder = data_input::UsesFolderPath(file_category_, text_layout_) && !paired_speech_;
     return uses_folder ? std::string(folder_path_) : std::string(file_path_);
 }
 
 std::string DataInputDialog::CurrentSourceLabel() const {
+    if (paired_speech_) return "Paired speech file";
     return data_input::CurrentSourceLabel(file_category_, text_layout_);
 }
 

@@ -180,18 +180,34 @@ std::string TrainedGraphChange(const TrainingConfiguration& trained, const Train
             return "the ignore_index is now " + std::to_string(is) + "; the model trained with " + std::to_string(was);
         return {};
     }
-    if (trained.loss_type != now.loss_type)
-        return "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
-    if (trained.loss_params != now.loss_params) {
-        for (const auto& [key, value] : trained.loss_params) {
-            const auto it = now.loss_params.find(key);
-            if (it == now.loss_params.end() || it->second != value)
-                return "the loss's '" + key + "' is now '" + (it == now.loss_params.end() ? std::string() : it->second) +
+    // Every loss of the graph (TOFIX251 251.15), in the losses' order; one
+    // loss is named "the loss" as before.
+    const std::vector<CompiledLoss> trained_losses = RunLosses(trained);
+    const std::vector<CompiledLoss> now_losses = RunLosses(now);
+    const auto losses_words = [](size_t n) { return std::to_string(n) + (n == 1 ? " loss" : " losses"); };
+    if (trained_losses.size() != now_losses.size())
+        return "the graph now trains " + losses_words(now_losses.size()) + "; the model trained with " +
+               losses_words(trained_losses.size());
+    for (size_t i = 0; i < now_losses.size(); ++i) {
+        const CompiledLoss& was = trained_losses[i];
+        const CompiledLoss& is = now_losses[i];
+        // "the loss's 'key'" with one loss; "the loss 'L1''s" would not read.
+        const std::string loss = now_losses.size() > 1 ? "the loss '" + is.label + "': its" : std::string("the loss's");
+        if (was.type != is.type)
+            return now_losses.size() > 1
+                       ? "the loss '" + is.label + "' is now a different loss; the model trained with '" + was.label +
+                             "'"
+                       : "the loss is now " + now.GetLossName() + "; the model trained with " + trained.GetLossName();
+        if (was.params == is.params) continue;
+        for (const auto& [key, value] : was.params) {
+            const auto it = is.params.find(key);
+            if (it == is.params.end() || it->second != value)
+                return loss + " '" + key + "' is now '" + (it == is.params.end() ? std::string() : it->second) +
                        "'; the model trained with '" + value + "'";
         }
-        for (const auto& [key, value] : now.loss_params)
-            if (!trained.loss_params.count(key))
-                return "the loss's '" + key + "' is now '" + value + "'; the model trained without it";
+        for (const auto& [key, value] : is.params)
+            if (!was.params.count(key))
+                return loss + " '" + key + "' is now '" + value + "'; the model trained without it";
     }
     if (trained.output_size != now.output_size)
         return "the model's output width is now " + std::to_string(now.output_size) + "; the model trained with " +

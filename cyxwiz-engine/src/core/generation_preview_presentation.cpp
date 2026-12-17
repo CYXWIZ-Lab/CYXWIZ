@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 #include <fstream>
 #include <map>
@@ -62,6 +63,23 @@ std::string WithThousands(long long value) {
 
 int PointOrder(const std::string& point) { return point == "baseline" ? 0 : 1; }
 
+std::string ReportStem(const std::string& point, int epoch, long long step) {
+    if (point == "baseline" || point == "try" || point == "chat") return point;
+    if (point == "step") return "step_" + std::to_string(step);
+    return "epoch_" + std::to_string(epoch);
+}
+
+int PassNumber(const GenerationPreviewReport& report) {
+    const auto stem = report.file.stem().u8string();
+    const std::string name(stem.begin(), stem.end());
+    const auto prefix = ReportStem(report.point, report.epoch, report.step) + "_";
+    if (name.compare(0, prefix.size(), prefix) != 0) return 1;
+    int pass = 0;
+    const auto* end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data() + prefix.size(), end, pass);
+    return parsed.ec == std::errc{} && parsed.ptr == end && pass >= 2 ? pass : 1;
+}
+
 }  // namespace
 
 std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::filesystem::path& path,
@@ -98,6 +116,7 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         report.epoch = document.value("epoch", 0);
         report.total_epochs = document.value("total_epochs", 0);
         report.step = document.value("step", 0LL);
+        report.pass_number = PassNumber(report);
         report.weights = document.value("weights", "current");
         report.mode = document.value("mode", "continuation");
         report.chat_template = document.value("template", "");
@@ -156,13 +175,33 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
 std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::filesystem::path& directory,
                                                                   std::vector<std::string>* skipped) {
     std::vector<GenerationPreviewReport> reports;
-    std::error_code ec;
-    if (!std::filesystem::is_directory(directory, ec)) return reports;
-    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code status_error;
-        if (it->path().extension() != ".json" || !it->is_regular_file(status_error)) continue;
+    ReloadGenerationPreviewReports({}, GenerationPreviewFolderStamp(directory), reports, skipped);
+    return reports;
+}
+
+void ReloadGenerationPreviewReports(const GenerationPreviewFiles& previous, const GenerationPreviewFiles& current,
+                                    std::vector<GenerationPreviewReport>& reports, std::vector<std::string>* skipped) {
+    // Drop removed and superseded samples before parsing their replacements.
+    // Keep the existing sample storage for unchanged reports.
+    const auto find_file = [](const GenerationPreviewFiles& files, const auto& path) {
+        return std::lower_bound(files.begin(), files.end(), path,
+                                [](const auto& entry, const auto& key) { return entry.first < key; });
+    };
+    std::vector<bool> retained(current.size());
+    reports.erase(std::remove_if(reports.begin(), reports.end(), [&](const auto& report) {
+        const auto& path = report.file.native();
+        const auto before = find_file(previous, path);
+        const auto now = find_file(current, path);
+        if (before == previous.end() || now == current.end() || now->first != path || *before != *now) return true;
+        retained[static_cast<size_t>(now - current.begin())] = true;
+        return false;
+    }), reports.end());
+    reports.reserve(current.size());
+    for (size_t i = 0; i < current.size(); ++i) {
+        if (retained[i]) continue;
+        const std::filesystem::path path(current[i].first);
         std::string error;
-        if (auto report = LoadGenerationPreviewReport(it->path(), error)) {
+        if (auto report = LoadGenerationPreviewReport(path, error)) {
             reports.push_back(std::move(*report));
         } else if (skipped) {
             skipped->push_back(error);
@@ -177,7 +216,6 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
         const auto left = key(a), right = key(b);
         return left == right ? a.file.native() < b.file.native() : left < right;
     });
-    return reports;
 }
 
 std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesystem::path& checkpoints_root) {
@@ -208,28 +246,20 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
     return runs;
 }
 
-std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
+GenerationPreviewFiles GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    // The total size and newest time can stay unchanged when an older pass
-    // is replaced or renamed. Directory iteration order is unspecified.
-    std::vector<std::string> entries;
+    GenerationPreviewFiles files;
     for (fs::directory_iterator f(folder, ec), stop; !ec && f != stop; f.increment(ec)) {
         std::error_code inner;
         if (f->path().extension() != ".json" || !f->is_regular_file(inner)) continue;
-        const auto name = f->path().filename().u8string();
-        const auto time = f->last_write_time(inner).time_since_epoch().count();
+        const auto time = f->last_write_time(inner);
+        if (inner) continue;
         const auto bytes = f->file_size(inner);
-        entries.push_back(std::string(name.begin(), name.end()) + ":" +
-                          std::to_string(time) + ":" + std::to_string(bytes));
+        if (!inner) files.emplace_back(f->path().native(), std::make_pair(time, bytes));
     }
-    std::sort(entries.begin(), entries.end());
-    std::string stamp;
-    for (const auto& entry : entries) {
-        stamp += entry;
-        stamp.push_back('\0');
-    }
-    return stamp;
+    std::sort(files.begin(), files.end());
+    return files;
 }
 
 bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& reports,
@@ -266,11 +296,7 @@ bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& 
 
 std::filesystem::path GenerationPreviewReportPath(const std::filesystem::path& directory, const std::string& point,
                                                   int epoch, long long step) {
-    std::string stem = point == "baseline" ? "baseline"
-                       : point == "try"    ? "try"
-                       : point == "chat"   ? "chat"
-                       : point == "step"   ? "step_" + std::to_string(step)
-                                           : "epoch_" + std::to_string(epoch);
+    const auto stem = ReportStem(point, epoch, step);
     auto path = directory / (stem + ".json");
     std::error_code ec;
     for (int n = 2; std::filesystem::exists(path, ec); ++n) path = directory / (stem + "_" + std::to_string(n) + ".json");
@@ -339,7 +365,7 @@ GenerationPreviewSummary SummarizeGenerationPreview(const GenerationPreviewRepor
     return summary;
 }
 
-std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
+static std::string PointDescription(const GenerationPreviewReport& report) {
     if (report.point == "baseline") return "Before training";
     if (report.point == "try") return "Try: epoch " + std::to_string(report.epoch) + " " + report.weights + " weights";
     if (report.point == "chat")
@@ -350,6 +376,12 @@ std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
     if (report.total_epochs > 0)
         return "Epoch " + std::to_string(report.epoch) + " of " + std::to_string(report.total_epochs);
     return "Epoch " + std::to_string(report.epoch);
+}
+
+std::string GenerationPreviewPointLabel(const GenerationPreviewReport& report) {
+    auto label = PointDescription(report);
+    if (report.pass_number > 1) label += " · pass " + std::to_string(report.pass_number);
+    return label;
 }
 
 std::string GenerationPreviewStopLabel(const GenerationPreviewSample& sample, int max_new_tokens) {

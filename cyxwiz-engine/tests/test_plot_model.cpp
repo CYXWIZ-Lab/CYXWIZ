@@ -26,10 +26,12 @@ int main() {
     for (const auto& k : Kinds()) {
         Check(ids.insert(k.id).second, std::string("unique id ") + k.id);
         Check(FindKind(k.id) && FindKind(k.id)->kind == k.kind, std::string("find by id ") + k.id);
-        // A surface's columns depend on its source (X, Y, Z or grid columns): MissingEncoding.
-        Check(k.required != 0 || k.kind == Kind::Surface, std::string("kind needs at least one column: ") + k.id);
+        // A surface's columns depend on its source (X, Y, Z or grid columns):
+        // MissingEncoding. A decision boundary reads a model, not columns.
+        Check(k.required != 0 || k.kind == Kind::Surface || k.kind == Kind::DecisionBoundary,
+              std::string("kind needs at least one column: ") + k.id);
     }
-    Check(Kinds().size() == 41, "41 kinds (P1 13 + P2b groups 1 to 5 + P4 groups 1 and 2)");
+    Check(Kinds().size() == 42, "42 kinds (P1 13 + P2b groups 1 to 5 + P4 groups 1 and 2 + decision boundary)");
     {
         PlotSpec g;
         g.kind = Kind::Network;
@@ -244,7 +246,169 @@ int main() {
               "scatter summary: " + rows[1].second);
         Check(SpecSummary(PlotSpec{})[1].second == "no columns chosen yet", "a new plot says so");
     }
-    std::cout << "plot model: 38 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
+    {
+        // A Plot on images (TOFIX137): its settings round trip; 0 keeps the
+        // user's default; an old spec without them reads as the defaults.
+        PlotSpec im;
+        im.image_file_list = true;
+        im.image_samples = 12;
+        im.image_size = 140;
+        im.image_per_page = 48;
+        im.image_tile = 120;
+        im.image_class = 1;
+        im.image_order = PlotSpec::ImageOrder::Random;
+        im.image_page = 3;
+        PlotSpec ib;
+        Check(SpecFromJson(SpecToJson(im), ib) && ib.image_file_list && ib.image_samples == 12 && ib.image_size == 140 &&
+                  ib.image_per_page == 48 && ib.image_tile == 120 && ib.image_class == 1 &&
+                  ib.image_order == PlotSpec::ImageOrder::Random && ib.image_page == 3,
+              "image settings round trip");
+        PlotSpec old;
+        Check(SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"x\":\"label\"}", old) && !old.image_file_list &&
+                  old.image_samples == 0 && old.image_size == 0 && old.image_class == -1 &&
+                  old.image_order == PlotSpec::ImageOrder::Default && old.image_page == 0,
+              "a spec from before reads the image defaults");
+        Check(SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"images\":{\"samples\":500,\"size\":4,\"tile\":0,\"class\":-7}}", old) &&
+                  old.image_samples == kImageSamplesMax && old.image_size == kImageSizeMin && old.image_tile == 0 && old.image_class == -1,
+              "image numbers are clamped; 0 stays the default");
+        Check(!SpecFromJson("{\"version\":1,\"kind\":\"bar\",\"images\":{\"order\":\"shuffled\"}}", old), "unknown image order refused");
+        Check(std::string(Info(Kind::Image).label) == "Image (pixel columns)", "the pixel-column kind says what it reads");
+    }
+    // A Plot node on images in Properties (TOFIX137): the image kind and its
+    // settings, not the table spec's.
+    {
+        ImageDefaults defaults;
+        defaults.samples = 12;
+        defaults.random = true;
+        PlotSpec spec;  // nothing set: the defaults
+        const auto row = [](const std::vector<std::pair<std::string, std::string>>& rows, const std::string& key) {
+            for (const auto& [k, v] : rows)
+                if (k == key) return v;
+            return std::string("<none>");
+        };
+        auto pairs = ImageSpecSummary(spec, false, defaults, {"cat", "dog"});
+        Check(row(pairs, "Type") == "Before and after (images)", "before and after named");
+        Check(row(pairs, "Images") == "12 samples (default)" && row(pairs, "Size") == "112 px (default)", "defaults said");
+        Check(row(pairs, "Which") == "Random (seeded) (default)" && row(pairs, "Class") == "All", "order and class");
+        Check(row(pairs, "Data") == "<none>", "no table columns for pictures");
+        spec.image_per_page = 48;
+        spec.image_tile = 300;  // over the range
+        spec.image_order = PlotSpec::ImageOrder::FileOrder;
+        spec.image_class = 1;
+        auto gallery = ImageSpecSummary(spec, true, defaults, {"cat", "dog"});
+        Check(row(gallery, "Type") == "Gallery (images)" && row(gallery, "Images") == "48 a page", "gallery page");
+        Check(row(gallery, "Size") == "256 px" && row(gallery, "Which") == "In file order" && row(gallery, "Class") == "dog",
+              "gallery size clamped, order, class by name");
+        spec.image_class = 5;
+        Check(row(ImageSpecSummary(spec, true, defaults), "Class") == "class 5", "an unknown class by number");
+        spec.image_file_list = true;
+        spec.kind = Kind::Bar;
+        spec.x_column = "label";
+        auto list = ImageSpecSummary(spec, true, defaults);
+        Check(row(list, "Shows") == "the images' file list as a table" && row(list, "Type").rfind("Bar", 0) == 0,
+              "File list: the table summary");
+        const ImageSettings resolved = ResolveImageSettings(PlotSpec{}, defaults);
+        Check(resolved.samples == 12 && resolved.size == 112 && resolved.per_page == 24 && resolved.tile == 96 && resolved.random,
+              "resolved defaults");
+    }
+    // Decision boundary (TOFIX134 slice S1): its settings round trip, 0 /
+    // "default" take the user's defaults, and they read in words.
+    {
+        PlotSpec b;
+        b.kind = Kind::DecisionBoundary;
+        Check(MissingEncoding(b).empty(), "a decision boundary needs no columns");
+        BoundaryDefaults defaults;
+        defaults.grid = 120;
+        defaults.probability = false;
+        defaults.test_rows = false;
+        defaults.pca_map = true;
+        defaults.held_row = true;
+        defaults.only_wrong = true;
+        BoundarySettings bs = ResolveBoundarySettings(b, defaults);
+        Check(bs.grid == 120 && bs.shading == BoundaryShading::Class && bs.rows == BoundaryRowsOnTop::Training &&
+                  bs.view == BoundaryView::PcaMap && bs.held == BoundaryHeld::Row && bs.only_wrong,
+              "the user's defaults");
+        b.boundary_view = 1;
+        b.boundary_held = 1;
+        b.boundary_only_wrong = 1;
+        bs = ResolveBoundarySettings(b, defaults);
+        Check(bs.view == BoundaryView::Slice && bs.held == BoundaryHeld::Median && !bs.only_wrong,
+              "the node's own view, held values and rows over the defaults");
+        b.x_column = "age";
+        b.y_columns = {"spend"};
+        b.boundary_view = 2;
+        b.boundary_shading = 2;
+        b.boundary_grid = 250;
+        b.boundary_rows = 1;
+        b.boundary_held = 2;
+        b.boundary_held_row = 12;
+        b.boundary_held_values = {{"visits", 3.5}};
+        b.boundary_only_wrong = 2;
+        PlotSpec read_back;
+        Check(SpecFromJson(SpecToJson(b), read_back) && SpecToJson(read_back) == SpecToJson(b), "decision boundary JSON round trip");
+        Check(read_back.boundary_view == 2 && read_back.boundary_shading == 2 && read_back.boundary_grid == 250 &&
+                  read_back.boundary_rows == 1 && read_back.boundary_held == 2 && read_back.boundary_held_row == 12 &&
+                  read_back.boundary_held_values.size() == 1 && read_back.boundary_held_values[0].second == 3.5 &&
+                  read_back.boundary_only_wrong == 2,
+              "decision boundary settings read back");
+        bs = ResolveBoundarySettings(read_back, defaults);
+        Check(bs.grid == 250 && bs.shading == BoundaryShading::Probability && bs.rows == BoundaryRowsOnTop::Test && bs.x_feature == "age" &&
+                  bs.y_feature == "spend" && bs.held_row == 12,
+              "the spec's own settings over the defaults");
+        PlotSpec odd;
+        Check(!SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"view":"sideways"}})", odd), "an unknown view is refused");
+        // A value of another type (a spec saved before the choice had a
+        // default) is refused, never thrown.
+        std::string refusal;
+        bool parsed = true;
+        try {
+            parsed = SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"only_wrong":false}})", odd, &refusal);
+        } catch (const std::exception& e) {
+            refusal = std::string("threw: ") + e.what();
+        }
+        Check(!parsed && refusal == "unknown decision boundary rows on top", "a value that is not a choice is refused: " + refusal);
+        refusal.clear();
+        try {
+            parsed = SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":"x"}})", odd, &refusal);
+        } catch (const std::exception& e) {
+            refusal = std::string("threw: ") + e.what();
+        }
+        Check(!parsed && refusal == "a setting in the plot spec has a value of the wrong type",
+              "a number of the wrong type is refused: " + refusal);
+        Check(SpecFromJson(R"({"version":1,"kind":"decision_boundary","boundary":{"grid":9999}})", odd) && odd.boundary_grid == kBoundaryGridMax,
+              "grid kept in range");
+        b.boundary_view = 1;
+        const auto rows = SpecSummary(b);
+        const auto find = [&rows](const std::string& key) {
+            for (const auto& [k, v] : rows)
+                if (k == key) return v;
+            return std::string();
+        };
+        Check(find("Type") == "Decision boundary (Model results)" && find("Features") == "age and spend" &&
+                  find("Others held at") == "training row 12, with typed values" && find("Grid") == "250 a side" &&
+                  find("Rows on top") == "Test rows, only the wrong ones" && find("Shading") == "Probability",
+              "decision boundary settings in words");
+        // Left to the defaults: the value in use, marked.
+        PlotSpec fresh;
+        fresh.kind = Kind::DecisionBoundary;
+        auto fresh_rows = SpecSummary(fresh);
+        const auto value_of = [](const std::vector<std::pair<std::string, std::string>>& r, const std::string& key) {
+            for (const auto& [k, v] : r)
+                if (k == key) return v;
+            return std::string();
+        };
+        Check(value_of(fresh_rows, "Shading") == "Probability (default)" && value_of(fresh_rows, "Grid") == "200 a side (default)" &&
+                  value_of(fresh_rows, "Rows on top") == "Test rows (default)" && value_of(fresh_rows, "View") == "Slice (default)" &&
+                  value_of(fresh_rows, "Others held at") == "their training median (default)",
+              "decision boundary defaults in words: " + value_of(fresh_rows, "Shading") + " / " + value_of(fresh_rows, "Grid"));
+        defaults.pca_map = false;
+        fresh_rows = SpecSummary(fresh, defaults);
+        Check(value_of(fresh_rows, "Shading") == "Class (default)" && value_of(fresh_rows, "Grid") == "120 a side (default)" &&
+                  value_of(fresh_rows, "Rows on top") == "Training sample (default), only the wrong ones (default)" &&
+                  value_of(fresh_rows, "Others held at") == "training row 1 (default)",
+              "the user's defaults in words");
+    }
+    std::cout << "plot model: 42 kinds, colour scales, settings in words, spec JSON round trip and refusals, rows and colour mode, missing columns, labels, "
                  "stats. OK\n";
     return 0;
 }

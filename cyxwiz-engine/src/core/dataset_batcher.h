@@ -62,6 +62,22 @@ struct BatchInspectionMetadata {
 };
 
 /**
+ * A named part of a batch from a source with several (TOFIX251 251.12, D7):
+ * a paired speech set's "text", "speaker", "durations" and "audio". Its rows
+ * are the batch's rows, in order; which field a graph reads as a model input
+ * and which as a target is the graph's (its pins), not the batcher's.
+ */
+struct BatchField {
+    std::string name;
+    // Batch-first ([B, ...]), padded at the end to the batch's longest row.
+    Tensor values;
+    // Int32 [B]: each row's real steps along axis 1. Empty: not padded.
+    Tensor lengths;
+
+    bool HasLengths() const { return !lengths.Shape().empty(); }
+};
+
+/**
  * A batch of data ready for training: rows (tabular, image, audio, sparse)
  * or token sequences (token tagging, causal LM). One type for every kind
  * (TOFIX242 2.5a, owner Q4): what a step does with it is the run's step
@@ -97,6 +113,11 @@ struct Batch {
     // so a wrapper that queues batches (PrefetchBatcher) passes it on as it was
     // when the batch was made.
     bool last = false;
+    // A source with several named parts (paired speech) puts each here, with
+    // its own lengths, and leaves data, labels and lengths empty. Empty for
+    // every other batch, whose one input stays `data`.
+    std::vector<BatchField> fields;
+
     // Preference pairs (DPO): the rejected half of every row, the same shapes
     // and padding as data, labels and lengths. Empty when the batch holds no
     // pairs; a batch never mixes paired and unpaired rows.
@@ -106,11 +127,66 @@ struct Batch {
 
     bool IsValid() const { return size > 0; }
     bool HasPair() const { return !paired_data.Shape().empty(); }
+    bool HasFields() const { return !fields.empty(); }
+    // The field named `name`, or null.
+    const BatchField* FindField(const std::string& name) const {
+        for (const auto& field : fields)
+            if (field.name == name) return &field;
+        return nullptr;
+    }
     bool HasLengths() const { return !lengths.Shape().empty(); }
     bool HasSparseFeatures() const {
         return sparse_features.has_value();
     }
 };
+
+// The tensor holds values: a shape with no 0 in it. A default Tensor has no
+// shape, and NumElements() counts 1 for it (an empty product), so a
+// NumElements() == 0 test takes it for data (TOFIX251 251.13).
+inline bool TensorHasValues(const Tensor& tensor) {
+    return !tensor.Shape().empty() && tensor.NumElements() > 0;
+}
+
+// "[4, 412, 40]"
+inline std::string TensorShapeText(const std::vector<size_t>& shape) {
+    std::string text = "[";
+    for (size_t i = 0; i < shape.size(); ++i) text += (i ? ", " : "") + std::to_string(shape[i]);
+    return text + "]";
+}
+
+// "Float32 [4, 412, 40]"
+inline std::string TensorText(const Tensor& tensor) {
+    const char* type = "Float32";
+    switch (tensor.GetDataType()) {
+        case DataType::Float32: type = "Float32"; break;
+        case DataType::Float64: type = "Float64"; break;
+        case DataType::Int32: type = "Int32"; break;
+        case DataType::Int64: type = "Int64"; break;
+        case DataType::UInt8: type = "UInt8"; break;
+    }
+    return std::string(type) + " " + TensorShapeText(tensor.Shape());
+}
+
+// What a batch holds, for a message about it (TOFIX251 251.13, the named
+// error): each named part in the batch's order, "text Int64 [4, 37],
+// speaker Int64 [4], audio Float32 [4, 412, 40]"; a batch of one input
+// "data Float32 [32, 98, 40], labels Int64 [32]" (no labels: none named).
+inline std::string BatchShapesText(const Batch& batch) {
+    std::string text;
+    const auto add = [&text](const std::string& name, const std::string& what) {
+        text += (text.empty() ? "" : ", ") + name + " " + what;
+    };
+    if (batch.HasFields()) {
+        for (const BatchField& field : batch.fields) add(field.name, TensorText(field.values));
+        return text;
+    }
+    if (batch.HasSparseFeatures())
+        add("data", "sparse " + TensorShapeText({batch.sparse_features->rows, batch.sparse_features->columns}));
+    else
+        add("data", TensorText(batch.data));
+    if (!batch.labels.Shape().empty()) add("labels", TensorText(batch.labels));
+    return text;
+}
 
 /**
  * IBatcher - Abstract interface shared by every training batcher.
@@ -144,6 +220,13 @@ inline const char* BatcherPhaseName(BatcherPhase phase) {
     return phase == BatcherPhase::Val ? "Validation" : phase == BatcherPhase::Test ? "Test" : "Train";
 }
 
+// The Train part's per-channel moments (IBatcher::MeasureTrainChannels).
+struct TrainChannelMoments {
+    std::vector<double> mean, std_dev;
+    size_t items = 0;  // the Train items measured
+    size_t total = 0;  // the items of every part
+};
+
 class IBatcher {
 public:
     virtual ~IBatcher() = default;
@@ -167,8 +250,9 @@ public:
     // run resumed inside an epoch continues where its checkpoint was taken,
     // TOFIX242 2.6e). By default they are read and discarded, so every draw
     // they make (augmentation, balancing, metric picks) is consumed as in the
-    // uninterrupted epoch; a batcher whose batches draw nothing moves its
-    // cursor instead.
+    // uninterrupted epoch; a batcher whose batches draw nothing, or draw only
+    // what is keyed by the epoch and the row (audio's windows and
+    // augmentation), moves its cursor instead.
     virtual void SkipBatches(size_t batches) {
         for (size_t i = 0; i < batches && !IsEpochComplete(); ++i) {
             if (!GetNextBatch().IsValid()) break;
@@ -239,6 +323,18 @@ public:
     virtual std::string SourceSampleName(size_t /*index*/) const { return {}; }
     // The classes in label order, when the batcher knows them.
     virtual std::vector<std::string> ClassNames() const { return {}; }
+
+    // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
+    // The numbers (as GetSourceSamples takes them) of the Train part's items,
+    // before any class-balanced resampling; nullopt when this batcher serves
+    // no Train part or cannot tell.
+    virtual std::optional<std::vector<size_t>> TrainSourceItems() const { return std::nullopt; }
+    // Per-channel mean and std of the Train part as Normalize receives it,
+    // when this batcher measures them itself (images, from their prepared
+    // pixels); nullopt: measure from TrainSourceItems.
+    virtual std::optional<TrainChannelMoments> MeasureTrainChannels() const { return std::nullopt; }
+    // What its items are called, plural: "rows", "images", "clips".
+    virtual std::string SourceItemWord() const { return "rows"; }
 };
 
 // `count` items spread evenly over `total` items from `index` (Top images,
@@ -327,6 +423,10 @@ public:
         std::shared_ptr<const LabelPolicy> label_policy = nullptr
     );
 
+    // The feature columns read, in order: the trained model's inputs by name
+    // (their count is the input width).
+    std::vector<std::string> FeatureColumnNames() const;
+
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
@@ -346,6 +446,7 @@ public:
     size_t SourceSampleCount() const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
     // The role transform: the target form (a continuous target's ordered
     // columns, <label>, <label>_1 ..., taken out of the features), the
@@ -415,6 +516,7 @@ private:
     std::vector<int> feature_cols_;
     int label_col_idx_ = -1;
     std::vector<int> label_col_indices_;
+    std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeColumns)
     size_t num_features_ = 0;
 
     // Preprocessing
@@ -444,6 +546,9 @@ private:
 
     void ShuffleIndices();
     void InitializeColumns();
+    // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
+    // labels, the partition column and the excluded columns out.
+    void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
                         float* out) const;

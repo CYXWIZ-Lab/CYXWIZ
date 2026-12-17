@@ -44,6 +44,11 @@ std::string ImageStepsKey(const PreparedImageSpec& spec, const image::ImageAugme
 // same draws on every platform (std::hash differs between libraries).
 uint32_t PreviewSeedOf(const std::string& path);
 
+// A graph with no Resize (TOFIX137, owner decision 2026-12-09): an image is
+// shown at its own size, its longest side at most `longest` px (never made
+// larger), aspect kept. Zero size when the image's size is not known.
+PreparedImageSpec OwnSizePreviewSpec(int width, int height, int longest = 256);
+
 ImagePipelinePreview PreviewImagePipeline(const std::string& path, const PreparedImageSpec& spec,
                                           const image::ImageAugmentation& augmentation,
                                           const std::vector<CvImageStep>& cv_steps, int draws, uint32_t seed);

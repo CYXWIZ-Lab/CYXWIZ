@@ -45,6 +45,7 @@ struct GraphNode {
     double seconds = 0.0;
     std::string outcome, error, output_dataset, finished_at;
     std::string written_path;  // the file an output node wrote (Publish)
+    std::string fitted_state;  // the fitted values a fitting node saved or applied
 };
 
 struct Dataset {
@@ -53,6 +54,9 @@ struct Dataset {
     size_t rows = 0, columns = 0;
     bool tabular = true;
     bool images = false;       // an image dataset: rows are images
+    // What a row is in a set that is not a table: "clips" (an audio folder),
+    // "recordings with text" (paired speech); empty: a table or images.
+    std::string unit;
 };
 
 struct Input {

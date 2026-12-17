@@ -316,6 +316,30 @@
       "pos_x": 4400.0,
       "pos_y": 300.0,
       "category": 15
+    },
+    {
+      "id": 22,
+      "type": 348,
+      "name": "Plot: the images",
+      "description": "",
+      "parameters": {
+        "plot_spec": ""
+      },
+      "pos_x": 0.0,
+      "pos_y": 520.0,
+      "category": 5
+    },
+    {
+      "id": 23,
+      "type": 348,
+      "name": "Plot: before and after Image Edges",
+      "description": "",
+      "parameters": {
+        "plot_spec": ""
+      },
+      "pos_x": 880.0,
+      "pos_y": 520.0,
+      "category": 5
     }
   ],
   "links": [
@@ -527,6 +551,26 @@
       "to_node": 19,
       "to_pin": 0,
       "to_pin_index": 1,
+      "link_type": 0
+    },
+    {
+      "id": 22,
+      "from_node": 1,
+      "from_pin": 0,
+      "from_pin_index": 0,
+      "to_node": 22,
+      "to_pin": 0,
+      "to_pin_index": 0,
+      "link_type": 0
+    },
+    {
+      "id": 23,
+      "from_node": 5,
+      "from_pin": 0,
+      "from_pin_index": 0,
+      "to_node": 23,
+      "to_pin": 0,
+      "to_pin_index": 0,
       "link_type": 0
     }
   ],

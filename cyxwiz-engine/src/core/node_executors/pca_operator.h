@@ -38,7 +38,7 @@ namespace cyxwiz {
  *   center        (default true)         — subtract per-feature mean.
  *   scale         (default false)        — divide by per-feature std (unit
  *                                          variance).
- *   operation_mode / state_path / save_state / state_overwrite — the fitted
+ *   operation_mode / state_path — the fitted
  *                 values (means, deviations, components), as the scalers.
  *
  * Fitted on the Train rows when the run marks them (the means, the
@@ -50,7 +50,7 @@ public:
     std::string GetName() const override { return "PCA"; }
     PipelineBand GetBand() const override { return PipelineBand::DataPrep; }
     // The output is kept unless the step saves its fitted values (a hit would not write them).
-    bool IsCacheable() const override { return options_.IsTransformOnly() || !options_.save_state; }
+    bool IsCacheable() const override { return !options_.SavesState(); }
     bool CollectCacheDependencies(std::vector<PipelineOperatorCacheDependency>& dependencies, std::string&) const override {
         if (options_.IsTransformOnly()) dependencies.push_back({"fitted_state", options_.state_path});
         return true;

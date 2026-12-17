@@ -7,6 +7,7 @@
 #include "extension_node_metadata.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
+#include "graph_node_factory.h"
 #include "loss_node_types.h"
 #include "node_metadata_registry.h"
 #include "pipeline_runtime_capabilities.h"
@@ -14,6 +15,7 @@
 #include "rl/engine_terms.h"
 #include "rl_graph_compile.h"
 #include "sequence_conv_section.h"
+#include "sequence_length_readers.h"
 #include "spatial_layer_shapes.h"
 
 #include <spdlog/spdlog.h>
@@ -160,9 +162,13 @@ std::string RecurrentLastStepLine(const MLNode& node, bool packed) {
 
 // A recurrent layer that reads the rows' lengths: the padded rows packed
 // around it (each row runs its own steps; 0 past its length after).
-std::string PackedRecurrentLines(const std::string& call) {
-    return "        x = nn.utils.rnn.pack_padded_sequence(x, lengths, batch_first=True, enforce_sorted=False)\n" +
-           call + "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=steps)\n";
+// `lengths` and `steps` name the input's lengths and its steps (a named
+// input's own, TOFIX251 251.13).
+std::string PackedRecurrentLines(const std::string& call, const std::string& lengths = "lengths",
+                                 const std::string& steps = "steps") {
+    return "        x = nn.utils.rnn.pack_padded_sequence(x, " + lengths +
+           ", batch_first=True, enforce_sorted=False)\n" + call +
+           "        x, _ = nn.utils.rnn.pad_packed_sequence(x, batch_first=True, total_length=" + steps + ")\n";
 }
 
 // A simple RNN's activation as the frameworks spell it ('tanh' or 'relu');
@@ -178,14 +184,17 @@ struct PyTorchCriterion {
 // per_token: the model ends in a per-token head (TimeDistributed), its output
 // [batch, seq, classes] against [batch, seq] targets; the loss is over every
 // token, so both are flattened (torch's class axis is the last one then).
-PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token) {
+// masked: a padded target (TOFIX251 251.14), so a regression criterion gives
+// a value per element (reduction='none') and masked_loss reduces it.
+PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool masked) {
     PyTorchCriterion out;
     const std::string token_arguments = "output.flatten(0, -2), target.flatten()";
     if (!node) {
         out.setup = "    criterion = nn.CrossEntropyLoss()  # no loss node in the graph\n";
         return out;
     }
-    const std::string reduction = "reduction='" + GetParamOrDefault(*node, "reduction", "mean") + "'";
+    const std::string reduction =
+        "reduction='" + (masked ? std::string("none") : GetParamOrDefault(*node, "reduction", "mean")) + "'";
     // Regression losses compare like shapes: a [batch, 1] output with a
     // [batch] target would broadcast to [batch, batch].
     const std::string regression = "output, target.view_as(output)";
@@ -257,8 +266,13 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token) {
 
 // The Preference Loss has no export: a template that always compiles a
 // cross-entropy says so, so the example does not train another loss unseen.
-std::string PreferenceLossNote(const MLNode* node, const std::string& indent) {
-    if (!node || node->type != NodeType::PreferencePairLoss) return {};
+// The graph's losses (GraphCodeExporter::ExportLosses): a Preference Loss
+// among them is named.
+std::string PreferenceLossNote(const std::vector<const MLNode*>& losses, const std::string& indent) {
+    const auto found = std::find_if(losses.begin(), losses.end(),
+                                    [](const MLNode* n) { return n && n->type == NodeType::PreferencePairLoss; });
+    if (found == losses.end()) return {};
+    const MLNode* node = *found;
     return indent + "# " + EffectiveNodeName(*node) +
            ": preference tuning (DPO) is not exported; the cross-entropy below is a placeholder, "
            "not the graph's loss\n";
@@ -391,7 +405,12 @@ private:
     std::string GeneratePyTorchCode(const std::vector<int>& sorted_ids);
     // PyTorch export of the optimizer node's training recipe (tofix112).
     const MLNode* FindExportOptimizerNode() const;
-    const MLNode* FindExportLossNode() const;
+    // The graph's built-in losses in node id order, the order Compile
+    // trains them in (TOFIX251 251.15); one for most graphs.
+    std::vector<const MLNode*> ExportLosses() const;
+    // The one loss's Weight as the code writes it ("0.5"), empty at 1: a graph
+    // with one loss trains weight x loss.
+    std::string OneLossWeight() const;
     const MLNode* FindExportSchedulerNode() const;
     std::string PyTorchOptimizerSetup() const;
     std::string PyTorchPenaltyLines() const;
@@ -432,12 +451,19 @@ private:
         size_t entry_nodes = 0;                          // model nodes no model node feeds
     };
     ModelGraph ReadModelGraph(const std::vector<int>& sorted_ids) const;
+    // The example loop of a graph with several losses (TOFIX251 251.15).
+    std::string PyTorchSeveralLossesLoop(const std::vector<const MLNode*>& losses,
+                                         const std::vector<ModelSource>& predictions, const std::string& batch) const;
     // The first model node, in forward order, where the model stops being one
     // straight chain: a merge, a Split, or a node two model nodes read. Null
     // for a chain. TensorFlow and Keras write chains only (A17).
     const MLNode* FirstBranchNode(const ModelGraph& graph) const;
-    // What the loss reads as the prediction (else what the Output reads)
-    ModelSource PredictionSource(const ModelGraph& graph) const;
+    // What `reader` (a loss; null: the first loss, else the Output) reads as
+    // the prediction
+    ModelSource PredictionSource(const ModelGraph& graph, const MLNode* reader = nullptr) const;
+    // The named part a loss's Targets read (its pin's name), else "target":
+    // the variable the example loop unpacks for it.
+    std::string ExportTargetOf(const MLNode& loss) const;
     // True when `split` cuts image data: a feature map, or one flattened on
     // the way (the Engine holds both height, width, channel; torch channels
     // first, so the parts would differ)
@@ -454,7 +480,8 @@ private:
     // units, recurrent hidden size - doubled when bidirectional - or the
     // attention / transformer width). Empty when the data sets it (unknown
     // until the data is loaded).
-    std::string InferredInputWidth(const MLNode& node) const;
+    // The width given to the node's input `input` (its first by default).
+    std::string InferredInputWidth(const MLNode& node, size_t input = 0, size_t depth = 0) const;
     // A recurrent layer's input_size: the graph's width, else the node's own
     // setting, else 512.
     std::string RecurrentInputSize(const MLNode& node) const;
@@ -494,6 +521,28 @@ private:
     // graph compiler leaves it out of the trained model, so every export
     // leaves it out too and both train one model. -1: none.
     int left_out_node_id_ = -1;
+
+    // A graph on a Data Loader's named pins (a paired speech set, TOFIX251
+    // 251.13, 251.13b): that Data Loader, and the parts the model reads in pin
+    // order (CodeExportOptions::named_inputs, else from one compile here).
+    const MLNode* named_source_ = nullptr;
+    std::vector<ExportNamedInput> named_inputs_;
+    // The padded parts losses read by each row's length (TOFIX251 251.14,
+    // 251.15; CodeExportOptions::padded_targets); empty for none.
+    std::vector<std::string> padded_targets_;
+    // The part a model node's input reads straight from the Data Loader's
+    // pin, or null.
+    const ExportNamedInput* NamedInputAt(const ModelSource& source) const {
+        if (!named_source_ || source.node != named_source_->id || source.pin >= named_source_->outputs.size())
+            return nullptr;
+        for (const auto& input : named_inputs_)
+            if (input.pin_id == named_source_->outputs[source.pin].id) return &input;
+        return nullptr;
+    }
+    // Why `framework` does not write this graph: on named pins (PyTorch,
+    // given the parts the model reads), or with several losses (TOFIX251
+    // 251.15: PyTorch); empty when it does.
+    std::optional<std::string> FindExportRefusal(CodeFramework framework) const;
 };
 
 }  // namespace
@@ -546,15 +595,39 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     // The model the Engine trains: without the activation the loss applies
     // itself (loss_prediction_form.h), which the compiler decides; a caller
     // that compiled the graph already passes it.
-    if (options_.output_activation_left_out_node_id) {
-        left_out_node_id_ = *options_.output_activation_left_out_node_id;
-    } else {
-        left_out_node_id_ = GraphCompiler{}
-                                .Compile(nodes_, links_, /*allow_unloaded_data=*/true,
-                                         GraphCompiler::Purpose::ModelImport)
-                                .output_activation_left_out_node_id;
-    }
+    // At most one compile for what the caller did not give.
+    std::optional<TrainingConfiguration> compile;
+    const auto compiled = [&]() -> const TrainingConfiguration& {
+        if (!compile)
+            compile = GraphCompiler{}.Compile(nodes_, links_, /*allow_unloaded_data=*/true,
+                                              GraphCompiler::Purpose::ModelImport);
+        return *compile;
+    };
+    left_out_node_id_ = options_.output_activation_left_out_node_id ? *options_.output_activation_left_out_node_id
+                                                                     : compiled().output_activation_left_out_node_id;
     sorted_ids.erase(std::remove(sorted_ids.begin(), sorted_ids.end(), left_out_node_id_), sorted_ids.end());
+    // A paired speech set gives its parts on its Data Loader's named pins
+    // (TOFIX251 251.13, 251.13b; the first such Data Loader in run order):
+    // PyTorch takes each part the model reads as an argument, from the
+    // caller's compile or from one here.
+    named_source_ = nullptr;
+    named_inputs_.clear();
+    padded_targets_.clear();
+    for (const int id : sorted_ids)
+        if (const MLNode* node = FindNodeById(id); node && ::gui::IsPairedSpeechDataLoader(*node)) {
+            named_source_ = node;
+            break;
+        }
+    if (named_source_ && framework == CodeFramework::PyTorch) {
+        named_inputs_ = options_.named_inputs;
+        padded_targets_ = options_.padded_targets;
+        if (named_inputs_.empty()) {
+            CodeExportOptions found;
+            AddSequenceLengthsToExport(compiled(), found);
+            named_inputs_ = std::move(found.named_inputs);
+            padded_targets_ = std::move(found.padded_targets);
+        }
+    }
     modules_.clear();
     ReadSequenceSection();
     switch (framework) {
@@ -565,6 +638,29 @@ GraphCodeExport GraphCodeExporter::Export(CodeFramework framework) {
     }
     if (framework == CodeFramework::PyTorch) out.modules = modules_;
     return out;
+}
+
+std::optional<std::string> GraphCodeExporter::FindExportRefusal(CodeFramework framework) const {
+    if (named_source_) {
+        std::string pins;
+        for (const char* pin : ::gui::kPairedSpeechFieldPins) pins += (pins.empty() ? "" : ", ") + std::string(pin);
+        if (framework != CodeFramework::PyTorch)
+            return EffectiveNodeName(*named_source_) + ": code export writes a graph on a Data Loader's named pins (" +
+                   pins + ") for PyTorch only yet; export PyTorch or train it in Studio";
+        if (named_inputs_.empty())
+            return EffectiveNodeName(*named_source_) + ": code export finds no named pin (" + pins +
+                   ") that the model reads; wire a part to a model layer, and compile the graph to see why";
+    }
+    // Several losses (an extension loss trains alone: Compile refuses it
+    // beside another): PyTorch writes each loss and their weighted sum.
+    const std::vector<const MLNode*> losses = ExportLosses();
+    if (losses.size() > 1 && framework != CodeFramework::PyTorch) {
+        std::string listed;
+        for (const MLNode* loss : losses) listed += (listed.empty() ? "'" : ", '") + EffectiveNodeName(*loss) + "'";
+        return "code export writes a graph with several losses (" + std::to_string(losses.size()) + ": " + listed +
+               ") for PyTorch only; export PyTorch or train it in Studio";
+    }
+    return std::nullopt;
 }
 
 // An RL graph: Environment, Policy Head, Value Head, PPO (TOFIX195 S4.3)
@@ -891,6 +987,12 @@ GraphCodeExporter::FindUnsupportedSequentialLayerError(
             return EffectiveNodeName(*node) +
                    ": code export does not write Squeeze-Excitation yet; train it in Studio";
         }
+        // TOFIX251 251.16: the PyTorch helper waits for the export to pack the
+        // frames' made lengths for the layers after it (design section 26).
+        if (node->type == NodeType::LengthRegulator) {
+            return EffectiveNodeName(*node) +
+                   ": code export does not support the Length Regulator yet; train it in Studio";
+        }
         if (node->type == NodeType::LinearAttention) {
             return EffectiveNodeName(*node) +
                    ": code export does not support Linear Attention yet (frameworks have no built-in layer for it); "
@@ -1010,8 +1112,12 @@ const MLNode* GraphCodeExporter::FirstBranchNode(const ModelGraph& graph) const 
     return nullptr;
 }
 
-GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGraph& graph) const {
-    const MLNode* reader = FindExportLossNode();
+GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGraph& graph,
+                                                                   const MLNode* reader) const {
+    if (!reader) {
+        const std::vector<const MLNode*> losses = ExportLosses();
+        if (!losses.empty()) reader = losses.front();
+    }
     if (!reader)
         for (const auto& node : nodes_)
             if (node.type == NodeType::Output) reader = &node;
@@ -1024,6 +1130,15 @@ GraphCodeExporter::ModelSource GraphCodeExporter::PredictionSource(const ModelGr
         for (size_t pin = 0; pin < from->outputs.size(); ++pin)
             if (from->outputs[pin].id == link->from_pin) source.pin = pin;
     return graph.position.count(source.node) ? source : ModelSource{};
+}
+
+std::string GraphCodeExporter::ExportTargetOf(const MLNode& loss) const {
+    if (!named_source_ || loss.inputs.size() < 2) return "target";
+    const NodeLink* link = FeedingLink(loss.id, loss.inputs[1].id);
+    if (!link || link->from_node != named_source_->id) return "target";
+    for (const auto& pin : named_source_->outputs)
+        if (pin.id == link->from_pin) return pin.name;
+    return "target";
 }
 
 const NodeLink* GraphCodeExporter::FeedingLink(int node_id, int to_pin) const {
@@ -1085,6 +1200,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         return BlockedCodegenConfiguration("PyTorch", *error);
     }
     if (!sequence_section_refusal_.empty()) return BlockedCodegenConfiguration("PyTorch", sequence_section_refusal_);
+    if (const auto error = FindExportRefusal(CodeFramework::PyTorch))
+        return BlockedCodegenConfiguration("PyTorch", *error);
 
     std::string code;
 
@@ -1097,6 +1214,20 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "import torch.optim as optim\n";
     code += "import math\n";
     code += "import numpy as np\n\n";
+
+    // A padded target (TOFIX251 251.14): the loss over each row's real steps,
+    // as the Engine trains it.
+    if (!padded_targets_.empty()) {
+        code += "def masked_loss(criterion, output, target, lengths, reduction='mean'):\n";
+        code += "    \"\"\"criterion with reduction='none'; only each row's first lengths[b] steps count.\"\"\"\n";
+        code += "    steps = torch.arange(target.shape[1], device=target.device)\n";
+        code += "    mask = (steps[None, :] < lengths.to(target.device)[:, None]).to(output.dtype)\n";
+        code += "    mask = mask.view(mask.shape + (1,) * (output.dim() - 2))\n";
+        code += "    per_element = criterion(output, target.view_as(output).to(output.dtype)) * mask\n";
+        code += "    if reduction == 'sum':\n";
+        code += "        return per_element.sum()\n";
+        code += "    return per_element.sum() / (mask.sum() * output[0, 0].numel())\n\n";
+    }
 
     code += "class PositionalEncoding(nn.Module):\n";
     code += "    def __init__(self, d_model, max_len=5000):\n";
@@ -1367,7 +1498,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     std::map<int, int> fusion_embedding_layer;  // Embedding node id -> layer index
     for (const auto& candidate : nodes_) {
-        if (fusion_input_embedding(candidate, 0) && fusion_input_embedding(candidate, 1)) {
+        // Embeddings of two named parts joined are two inputs, not the fusion.
+        if (!named_source_ && fusion_input_embedding(candidate, 0) && fusion_input_embedding(candidate, 1)) {
             fusion_embedding_layer[fusion_input_embedding(candidate, 0)->id] = -1;
             fusion_embedding_layer[fusion_input_embedding(candidate, 1)->id] = -1;
         }
@@ -1382,8 +1514,29 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     // inputs keep the chain form.
     // A Split (A19) writes its two outputs as v<id>_0 and v<id>_1, and each
     // reader reads the output its link comes from.
+    // A graph on a Data Loader's named pins (TOFIX251 251.13, 251.13b) takes
+    // the branch form: each part is a forward argument, and the node a pin
+    // feeds (or the data step after it, the audio's feature node) reads that
+    // argument. The Data Loader, its Data Input and the data steps between
+    // them (a Data Split: the run's rows and batches) are not the forward's.
+    const bool named = named_source_ != nullptr;
     ModelGraph graph = ReadModelGraph(sorted_ids);
-    const bool follow_branches = fusion_embedding_layer.empty() && graph.entry_nodes <= 1;
+    const bool follow_branches = named || (fusion_embedding_layer.empty() && graph.entry_nodes <= 1);
+    std::set<int> off_forward;
+    if (named) {
+        off_forward.insert(named_source_->id);
+        if (const MLNode* source = ::gui::DataInputUpstreamOf(*named_source_, nodes_, links_))
+            off_forward.insert(source->id);
+        for (const int id : graph.order) {
+            bool fed = false, off = true;
+            for (const ModelSource& source : graph.inputs[id]) {
+                if (!source.node) continue;
+                fed = true;
+                off = off && off_forward.count(source.node) && !NamedInputAt(source);
+            }
+            if (fed && off) off_forward.insert(id);
+        }
+    }
     if (!follow_branches) {
         for (const int id : graph.order)
             if (const MLNode* n = FindNodeById(id); n->type == NodeType::Split) {
@@ -1399,14 +1552,42 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
     std::set<int> saved;  // nodes whose output is kept as v<id>
     if (follow_branches) {
+        // The forward's own order: a node off it (an unread feature node) is
+        // not written, so it does not part a node from the next one.
+        std::map<int, size_t> forward_position;
+        for (const int id : graph.order)
+            if (!off_forward.count(id)) forward_position.emplace(id, forward_position.size());
         for (const auto& [from, readers] : graph.readers) {
-            if (is_split(from)) continue;  // read through v<id>_<pin>
+            if (is_split(from) || off_forward.count(from)) continue;  // read through v<id>_<pin>, or not the forward's
             bool keep = readers.size() > 1;
             for (const int reader : readers) {
                 if (IsMergeNode(FindNodeById(reader)->type)) keep = true;
-                if (graph.position[reader] != graph.position[from] + 1) keep = true;
+                const auto at = forward_position.find(reader);
+                if (at == forward_position.end() || at->second != forward_position.at(from) + 1) keep = true;
             }
             if (keep) saved.insert(from);
+        }
+    }
+    // Several losses (TOFIX251 251.15): each loss's prediction is kept and the
+    // forward returns them all, in the losses' order.
+    const std::vector<const MLNode*> losses = ExportLosses();
+    std::vector<ModelSource> predictions;
+    if (losses.size() > 1) {
+        if (!follow_branches) {
+            modules_.clear();
+            return BlockedCodegenConfiguration(
+                "PyTorch", "code export writes a graph with several losses only with one input and no word + POS "
+                           "fusion; train it in Studio");
+        }
+        for (const MLNode* loss : losses) {
+            const ModelSource source = PredictionSource(graph, loss);
+            if (!source.node) {
+                modules_.clear();
+                return BlockedCodegenConfiguration(
+                    "PyTorch", EffectiveNodeName(*loss) + ": code export finds no model layer on its Predictions");
+            }
+            predictions.push_back(source);
+            if (!is_split(source.node) && !NamedInputAt(source)) saved.insert(source.node);
         }
     }
     const auto var = [](int id) { return "v" + std::to_string(id); };
@@ -1414,6 +1595,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     int pending_save = 0;  // a node to keep as v<id> before the next line
     // What a reader of `source` reads: a Split's output, a kept output, or x
     const auto read = [&](const ModelSource& source) -> std::string {
+        if (const ExportNamedInput* input = NamedInputAt(source)) return input->name;
         if (is_split(source.node)) return var(source.node) + "_" + std::to_string(source.pin);
         return saved.count(source.node) ? var(source.node) : std::string("x");
     };
@@ -1423,15 +1605,89 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     };
 
     // Forward pass
-    const bool lengths_argument = options_.lengths_argument && !options_.token_pad_id &&
+    const bool lengths_argument = !named && options_.lengths_argument && !options_.token_pad_id &&
                                   !options_.packed_layer_nodes.empty();
-    code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
+    // A named part's lengths come as an argument beside it unless they are
+    // counted from its pad id (the text's).
+    const auto lengths_given = [](const ExportNamedInput& input) {
+        return !input.pad_id && !input.packed_layer_nodes.empty();
+    };
+    // The named parts as the forward takes them: each in pin order, then the
+    // lengths given beside them.
+    std::string arguments;
+    if (named) {
+        for (const auto& input : named_inputs_) arguments += (arguments.empty() ? "" : ", ") + input.name;
+        for (const auto& input : named_inputs_)
+            if (lengths_given(input)) arguments += ", " + input.name + "_lengths";
+        std::string signature = "    def forward(self";
+        for (const auto& input : named_inputs_) signature += ", " + input.name;
+        for (const auto& input : named_inputs_)
+            if (lengths_given(input)) signature += ", " + input.name + "_lengths=None";
+        code += signature + "):\n";
+        code += "        # One argument per part of the Data Input, in pin order, as the Engine's batches give them "
+                "(a part after a feature node: its features)\n";
+    } else {
+        code += lengths_argument ? "    def forward(self, x, lengths=None):\n" : "    def forward(self, x):\n";
+    }
+    // The named part whose lengths layer `id` reads, or null.
+    const auto lengths_input = [&](int id) -> const ExportNamedInput* {
+        for (const auto& input : named_inputs_)
+            if (std::find(input.packed_layer_nodes.begin(), input.packed_layer_nodes.end(), id) !=
+                input.packed_layer_nodes.end())
+                return &input;
+        return nullptr;
+    };
     // Rows padded at the end whose recurrent layers read each row's length
     const auto packed = [&](int id) {
+        if (named) return lengths_input(id) != nullptr;
         return (options_.token_pad_id || lengths_argument) &&
                std::find(options_.packed_layer_nodes.begin(), options_.packed_layer_nodes.end(), id) !=
                    options_.packed_layer_nodes.end();
     };
+    // What layer `id` reads its rows' lengths, the key padding and the steps
+    // from: its named part's own, or the one input's.
+    const auto lengths_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + "_lengths" : std::string("lengths");
+    };
+    const auto key_padding_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + "_key_padding" : std::string("key_padding");
+    };
+    const auto steps_of = [&](int id) {
+        const ExportNamedInput* input = lengths_input(id);
+        return input ? input->name + ".size(1)" : std::string("steps");
+    };
+    const auto reads_with_attention = [this](const std::vector<int>& ids) {
+        bool attention = false;
+        for (const int id : ids)
+            if (const MLNode* n = FindNodeById(id))
+                attention = attention || n->type == NodeType::MultiHeadAttention ||
+                            n->type == NodeType::TransformerEncoder;
+        return attention;
+    };
+    // Each named part's lengths, and its key padding for the attention that
+    // reads them: counted from the text's pad id as a token graph counts
+    // them, or given beside the part (None: every step is real).
+    for (const auto& input : named_inputs_) {
+        if (input.packed_layer_nodes.empty()) continue;
+        const std::string& part = input.name;
+        if (input.pad_id) {
+            const std::string pad = std::to_string(*input.pad_id);
+            code += "        # Each " + part + " row's real tokens: padded at the end with " + pad +
+                    " (the Engine reads the same lengths)\n";
+            code += "        " + part + "_lengths = (" + part + " != " + pad + ").sum(dim=1).clamp(min=1).cpu()\n";
+        } else {
+            code += "        # Each " + part + " row's own steps: padded at the end to the batch's longest, and the "
+                    "batch carries each row's length (the Engine reads the same lengths); None: every step is real\n";
+            code += "        " + part + "_lengths = torch.full((" + part + ".size(0),), " + part +
+                    ".size(1), dtype=torch.long) if " + part + "_lengths is None else " + part + "_lengths.cpu()\n";
+        }
+        if (reads_with_attention(input.packed_layer_nodes))
+            code += "        " + part + "_key_padding = torch.arange(" + part + ".size(1), device=" + part +
+                    ".device)[None, :] >= " + part + "_lengths.to(" + part +
+                    ".device)[:, None]  # True: a pad key, no attention\n";
+    }
     if (lengths_argument) {
         code += "        # Each row's own steps: the rows are padded at the end to the batch's longest, and the batch "
                 "carries each row's length (the Engine reads the same lengths); None: every step is real\n";
@@ -1439,7 +1695,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         code += "        lengths = torch.full((x.size(0),), steps, dtype=torch.long) if lengths is None else "
                 "lengths.cpu()\n";
     }
-    if (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty())) {
+    if (!named && (lengths_argument || (options_.token_pad_id && !options_.packed_layer_nodes.empty()))) {
         if (!lengths_argument) {
             const std::string pad = std::to_string(*options_.token_pad_id);
             code += "        # Each row's real tokens: the rows are padded at the end with " + pad +
@@ -1448,12 +1704,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                     ").sum(dim=1).clamp(min=1).cpu()\n";
             code += "        steps = x.size(1)\n";
         }
-        bool attention = false;
-        for (const int id : options_.packed_layer_nodes)
-            if (const MLNode* n = FindNodeById(id))
-                attention = attention || n->type == NodeType::MultiHeadAttention ||
-                            n->type == NodeType::TransformerEncoder;
-        if (attention)
+        if (reads_with_attention(options_.packed_layer_nodes))
             code += "        key_padding = torch.arange(steps, device=x.device)[None, :] >= "
                     "lengths.to(x.device)[:, None]  # True: a pad key, no attention\n";
     }
@@ -1464,6 +1715,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         if (!node) continue;
 
         if (follow_branches && graph.position.count(node->id)) {
+            if (off_forward.count(node->id)) continue;
             if (pending_save) {
                 code += "        " + var(pending_save) + " = x\n";
                 pending_save = 0;
@@ -1488,7 +1740,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 continue;
             }
             const ModelSource from = first_source(*node);
-            if (from.node && (is_split(from.node) || (from.node != current && saved.count(from.node))))
+            if (from.node && (NamedInputAt(from) || is_split(from.node) ||
+                              (from.node != current && saved.count(from.node))))
                 code += "        x = " + read(from) + "\n";
             if (node->type == NodeType::Split) {
                 // Output 1 = the first split_size entries along dim, Output 2 =
@@ -1557,7 +1810,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                         ", -1)  # the rows are channel-major: [batch, channels, steps]\n";
             else
                 code += "        x = x.transpose(1, 2)  # [batch, channels, steps], as torch's Conv1d reads them\n";
-            if (packed(node->id)) code += "        conv_lengths = lengths  # each row's own steps\n";
+            if (packed(node->id)) code += "        conv_lengths = " + lengths_of(node->id) + "  # each row's own steps\n";
         }
         if (IsSequenceSectionWindow(node->type)) {
             code += SequenceWindowLines(*node, "self.layer" + std::to_string(layer_idx++) + "(x)", packed(node->id));
@@ -1625,6 +1878,19 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 break;
             }
 
+            // The node's dim counts a sample's axes, as the compiler reads it;
+            // torch counts the batch first.
+            case NodeType::Unsqueeze: {
+                try {
+                    const int dim = spatial::ParseIntParam(node->parameters, "dim", 0);
+                    code += "        x = x.unsqueeze(" + std::to_string(dim >= 0 ? dim + 1 : dim) +
+                            ")  # the node's dim " + std::to_string(dim) + ", counted after the batch\n";
+                } catch (const std::exception& error) {
+                    if (unwritten_layer.empty()) unwritten_layer = EffectiveNodeName(*node) + ": " + error.what();
+                }
+                break;
+            }
+
             case NodeType::Output:
             case NodeType::SequenceTagOutput:
                 code += "        # Output layer\n";
@@ -1633,7 +1899,8 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             // ===== Transformer Layers =====
             case NodeType::TransformerEncoder:
                 code += "        x = self.layer" + std::to_string(layer_idx++) +
-                        (packed(node->id) ? "(x, src_key_padding_mask=key_padding)\n" : "(x)\n");
+                        (packed(node->id) ? "(x, src_key_padding_mask=" + key_padding_of(node->id) + ")\n"
+                                          : std::string("(x)\n"));
                 break;
 
             case NodeType::CyxTransformerDecoder:
@@ -1652,7 +1919,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 const std::string call = std::string(node->type == NodeType::LSTM ? "        x, (h_n, c_n) = "
                                                                                    : "        x, h_n = ") +
                                          "self.layer" + std::to_string(layer_idx++) + "(x)\n";
-                code += packed(node->id) ? PackedRecurrentLines(call) : call;
+                code += packed(node->id) ? PackedRecurrentLines(call, lengths_of(node->id), steps_of(node->id)) : call;
                 code += RecurrentLastStepLine(*node, packed(node->id));
                 break;
             }
@@ -1674,9 +1941,9 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
             // ===== Attention =====
             case NodeType::MultiHeadAttention:
                 code += "        x, _ = self.layer" + std::to_string(layer_idx++) +
-                        (packed(node->id) ? "(x, x, x, key_padding_mask=key_padding)  # self-attention, pad keys "
-                                            "hidden\n"
-                                          : "(x, x, x)  # self-attention\n");
+                        (packed(node->id) ? "(x, x, x, key_padding_mask=" + key_padding_of(node->id) +
+                                                ")  # self-attention, pad keys hidden\n"
+                                          : std::string("(x, x, x)  # self-attention\n"));
                 break;
 
             // ===== Signal / Control Nodes =====
@@ -1754,7 +2021,7 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
                 if (!NodeTypeToPythonLayer(*node).empty()) {
                     code += "        x = self.layer" + std::to_string(layer_idx++) + "(x)\n";
                 } else if (LayoutRead(*node) == InputLayout::Sequence) {  // [batch, length, features]: over time
-                    code += SequencePoolLines(*node, packed(node->id));
+                    code += SequencePoolLines(*node, packed(node->id), lengths_of(node->id));
                 } else if (GivesMeanAndStd(node->type, node->parameters) && ReadsFeatureMap(*node)) {
                     if (unwritten_layer.empty())
                         unwritten_layer = EffectiveNodeName(*node) +
@@ -1790,13 +2057,23 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
         modules_.clear();  // no module of this graph is written
         return BlockedCodegenConfiguration("PyTorch", unwritten_layer);
     }
-    if (follow_branches) {
-        const ModelSource prediction = PredictionSource(graph);
-        if (prediction.node &&
-            (is_split(prediction.node) || (prediction.node != current && saved.count(prediction.node))))
-            code += "        x = " + read(prediction) + "\n";
+    if (!predictions.empty()) {
+        // The last one computed is still x (its v<id> is written before a
+        // next line only).
+        std::string returned;
+        for (const ModelSource& source : predictions)
+            returned += (returned.empty() ? "" : ", ") +
+                        (source.node == current && !is_split(source.node) ? std::string("x") : read(source));
+        code += "        return " + returned + "  # one prediction per loss, in the losses' order\n\n";
+    } else {
+        if (follow_branches) {
+            const ModelSource prediction = PredictionSource(graph);
+            if (prediction.node &&
+                (is_split(prediction.node) || (prediction.node != current && saved.count(prediction.node))))
+                code += "        x = " + read(prediction) + "\n";
+        }
+        code += "        return x\n\n";
     }
-    code += "        return x\n\n";
 
     // Training code
     code += "# Training setup\n";
@@ -1807,7 +2084,13 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
 
     const bool per_token = std::any_of(nodes_.begin(), nodes_.end(),
                                        [](const MLNode& n) { return n.type == NodeType::TimeDistributed; });
-    const PyTorchCriterion criterion = PyTorchCriterionFor(FindExportLossNode(), per_token);
+    if (!predictions.empty()) return code + PyTorchSeveralLossesLoop(losses, predictions, named ? arguments : "data");
+    const MLNode* loss_node = losses.empty() ? nullptr : losses.front();
+    // A padded target into a loss that reads each row's length (TOFIX251
+    // 251.14): the criterion gives a value per element, and masked_loss
+    // averages (or sums) each row's real steps.
+    const bool masked = !padded_targets_.empty() && loss_node && LossReadsTargetLengths(loss_node->type);
+    const PyTorchCriterion criterion = PyTorchCriterionFor(loss_node, per_token, masked);
     code += "    # Loss (from the graph's loss node) and optimizer (from its optimizer node)\n";
     code += criterion.setup;
     code += PyTorchOptimizerSetup();
@@ -1815,10 +2098,22 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     code += "    # TODO: Add your training data here\n";
     code += "    # Example training loop:\n";
     code += "    # for epoch in range(num_epochs):\n";
-    code += "    #     for batch_idx, (data, target) in enumerate(train_loader):\n";
+    // Each batch: the forward's arguments (data, or the named parts in pin
+    // order and the lengths given beside them), then the target.
+    // A padded target comes after the inputs, named after its part, with
+    // its lengths.
+    const std::string batch = named ? arguments : std::string("data");
+    const std::string target = masked ? padded_targets_.front() : std::string("target");
+    const std::string unpacked = batch + ", " + target + (masked ? ", " + target + "_lengths" : std::string());
+    code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
     code += "    #         optimizer.zero_grad()\n";
-    code += "    #         output = model(data)\n";
-    code += "    #         loss = criterion(" + criterion.arguments + ")\n";
+    code += "    #         output = model(" + batch + ")\n";
+    if (masked && LossTargetsLog1p(loss_node->parameters))
+        code += "    #         " + target + " = torch.log1p(" + target + ".float())  # Targets: log(1 + target)\n";
+    const std::string weight = OneLossWeight().empty() ? std::string() : OneLossWeight() + " * ";
+    code += masked ? "    #         loss = " + weight + "masked_loss(criterion, output, " + target + ", " + target +
+                         "_lengths, '" + GetParamOrDefault(*loss_node, "reduction", "mean") + "')\n"
+                   : "    #         loss = " + weight + "criterion(" + criterion.arguments + ")\n";
     code += PyTorchPenaltyLines();
     code += "    #         loss.backward()\n";
     code += PyTorchStepLines();
@@ -1826,11 +2121,129 @@ std::string GraphCodeExporter::GeneratePyTorchCode(const std::vector<int>& sorte
     return code;
 }
 
-// The graph's loss node (the first one), or nullptr.
-const MLNode* GraphCodeExporter::FindExportLossNode() const {
+std::vector<const MLNode*> GraphCodeExporter::ExportLosses() const {
+    std::vector<const MLNode*> losses;
     for (const auto& node : nodes_)
-        if (IsBuiltInLossNodeType(node.type)) return &node;
-    return nullptr;
+        if (IsBuiltInLossNodeType(node.type)) losses.push_back(&node);
+    std::stable_sort(losses.begin(), losses.end(), [](const MLNode* a, const MLNode* b) { return a->id < b->id; });
+    return losses;
+}
+
+std::string GraphCodeExporter::OneLossWeight() const {
+    const std::vector<const MLNode*> losses = ExportLosses();
+    if (losses.size() != 1) return {};
+    const float weight = LossWeightOf(losses.front()->parameters).value_or(1.0f);
+    return weight == 1.0f ? std::string() : PyNumber(weight);
+}
+
+// `text` with every `word` (not part of a longer name) replaced by `by`.
+std::string ReplaceWord(const std::string& text, const std::string& word, const std::string& by) {
+    const auto name_char = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    std::string out;
+    size_t at = 0;
+    for (size_t found = text.find(word); found != std::string::npos; found = text.find(word, found + word.size())) {
+        const bool starts = found == 0 || !name_char(text[found - 1]);
+        const bool ends = found + word.size() == text.size() || !name_char(text[found + word.size()]);
+        if (!starts || !ends) continue;
+        out += text.substr(at, found - at) + by;
+        at = found + word.size();
+    }
+    return out + text.substr(at);
+}
+
+// The example loop of a graph with several losses (TOFIX251 251.15): a
+// criterion per loss, the forward's predictions in the losses' order, and the
+// loss as the sum of each loss times its weight, the weights written so a
+// reader sees them (1 included). Each loss and prediction is named after its
+// target (its named part) when every loss reads its own part, else head1,
+// head2, ... in the losses' order.
+std::string GraphCodeExporter::PyTorchSeveralLossesLoop(const std::vector<const MLNode*>& losses,
+                                                        const std::vector<ModelSource>& predictions,
+                                                        const std::string& batch) const {
+    struct Head {
+        const MLNode* loss = nullptr;
+        std::string target;  // the loop's variable
+        std::string name;
+        bool masked = false;
+        bool logged = false;  // reads log(1 + target)
+        std::string read;     // the variable its term reads: the target, or its log
+    };
+    std::vector<Head> heads;
+    std::set<std::string> targets;
+    for (const MLNode* loss : losses) {
+        Head head{loss, ExportTargetOf(*loss)};
+        head.masked = LossReadsTargetLengths(loss->type) &&
+                      std::find(padded_targets_.begin(), padded_targets_.end(), head.target) != padded_targets_.end();
+        targets.insert(head.target);
+        heads.push_back(std::move(head));
+    }
+    const bool own_parts = targets.size() == heads.size() && !targets.count("target");
+    for (size_t i = 0; i < heads.size(); ++i)
+        heads[i].name = own_parts ? heads[i].target : "head" + std::to_string(i + 1);
+    // A loss on log(1 + target) reads the target replaced by its log, or its
+    // own <target>_log when another loss reads that target as it is.
+    for (Head& head : heads) head.logged = head.masked && LossTargetsLog1p(head.loss->parameters);
+    for (Head& head : heads) {
+        const bool shared = head.logged && std::any_of(heads.begin(), heads.end(), [&](const Head& other) {
+                                return other.target == head.target && !other.logged;
+                            });
+        head.read = shared ? head.target + "_log" : head.target;
+    }
+
+    std::string code = "    # Losses (from the graph's loss nodes, in their order) and optimizer (from its optimizer node)\n";
+    std::vector<std::string> terms;
+    for (size_t i = 0; i < heads.size(); ++i) {
+        const Head& head = heads[i];
+        const MLNode* output = FindNodeById(predictions[i].node);
+        const bool per_token = output && output->type == NodeType::TimeDistributed;
+        const PyTorchCriterion criterion = PyTorchCriterionFor(head.loss, per_token, head.masked);
+        const std::string criterion_name = "criterion_" + head.name;
+        // A loss's own smoothing variable (BCE writes one) is named apart;
+        // Cross Entropy's label_smoothing= keyword stays as torch spells it.
+        const bool own_smoothing = criterion.setup.find("    label_smoothing = ") != std::string::npos;
+        const std::string smoothing_name = own_smoothing ? "label_smoothing_" + head.name : "label_smoothing";
+        code += ReplaceWord(ReplaceWord(criterion.setup, "criterion", criterion_name), "label_smoothing", smoothing_name);
+        const std::string prediction = head.name + "_pred";
+        const std::string weight = PyNumber(LossWeightOf(head.loss->parameters).value_or(1.0f));
+        terms.push_back(weight + " * " +
+                        (head.masked ? "masked_loss(" + criterion_name + ", " + prediction + ", " + head.read + ", " +
+                                           head.target + "_lengths, '" +
+                                           GetParamOrDefault(*head.loss, "reduction", "mean") + "')"
+                                     : criterion_name + "(" +
+                                           ReplaceWord(ReplaceWord(ReplaceWord(criterion.arguments, "output", prediction),
+                                                                   "target", head.read),
+                                                       "label_smoothing", smoothing_name) +
+                                           ")"));
+    }
+    code += PyTorchOptimizerSetup();
+
+    // Each batch: the forward's arguments, then each target once in the
+    // losses' order, a padded one with its lengths.
+    std::string unpacked = batch;
+    std::set<std::string> unpacked_targets;
+    for (const Head& head : heads)
+        if (unpacked_targets.insert(head.target).second)
+            unpacked += ", " + head.target + (head.masked ? ", " + head.target + "_lengths" : std::string());
+    std::string outputs;
+    for (const Head& head : heads) outputs += (outputs.empty() ? "" : ", ") + head.name + "_pred";
+    code += "    # TODO: Add your training data here\n";
+    code += "    # Example training loop:\n";
+    code += "    # for epoch in range(num_epochs):\n";
+    code += "    #     for batch_idx, (" + unpacked + ") in enumerate(train_loader):\n";
+    code += "    #         optimizer.zero_grad()\n";
+    code += "    #         " + outputs + " = model(" + batch + ")\n";
+    std::set<std::string> logged;
+    for (const Head& head : heads)
+        if (head.logged && logged.insert(head.read).second)
+            code += "    #         " + head.read + " = torch.log1p(" + head.target +
+                    ".float())  # Targets: log(1 + target)\n";
+    std::string sum;
+    for (const auto& term : terms) sum += (sum.empty() ? "" : " + ") + term;
+    code += "    #         loss = " + sum + "\n";
+    code += PyTorchPenaltyLines();
+    code += "    #         loss.backward()\n";
+    code += PyTorchStepLines();
+    return code;
 }
 
 const MLNode* GraphCodeExporter::FindExportOptimizerNode() const {
@@ -2043,6 +2456,9 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     if (IsRLGraph(sorted_ids)) {
         return "# RL graphs generate Stable-Baselines3 (PyTorch) code.\n\n" + GenerateRLCode(sorted_ids);
     }
+    if (const auto error = FindExportRefusal(CodeFramework::TensorFlow)) {
+        return BlockedCodegenConfiguration("TensorFlow", *error);
+    }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("TensorFlow", *error);
     }
@@ -2175,12 +2591,14 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    model.summary()\n\n";
 
     code += "    # Compile model\n";
-    code += PreferenceLossNote(FindExportLossNode(), "    ");
+    code += PreferenceLossNote(ExportLosses(), "    ");
     code += "    model.compile(\n";
     code += "        optimizer='adam',\n";
     // The model ends in raw scores, as the Engine trains it: a last Softmax
     // before the cross-entropy is left out, the loss applies it (TOFIX242 2.7b).
     code += "        loss=tf.keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
+    if (const std::string weight = OneLossWeight(); !weight.empty())
+        code += "        loss_weights=[" + weight + "],  # the loss node's Weight\n";
     code += "        metrics=['accuracy']\n";
     code += "    )\n\n";
 
@@ -2195,6 +2613,9 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     // An RL graph: Stable-Baselines3 (PyTorch) is the code
     if (IsRLGraph(sorted_ids)) {
         return "# RL graphs generate Stable-Baselines3 (PyTorch) code.\n\n" + GenerateRLCode(sorted_ids);
+    }
+    if (const auto error = FindExportRefusal(CodeFramework::Keras)) {
+        return BlockedCodegenConfiguration("Keras", *error);
     }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("Keras", *error);
@@ -2276,10 +2697,12 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "model.summary()\n\n";
 
     code += "# Compile model\n";
-    code += PreferenceLossNote(FindExportLossNode(), "");
+    code += PreferenceLossNote(ExportLosses(), "");
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
     code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
+    if (const std::string weight = OneLossWeight(); !weight.empty())
+        code += "    loss_weights=[" + weight + "],  # the loss node's Weight\n";
     code += "    metrics=['accuracy']\n";
     code += ")\n\n";
 
@@ -2299,6 +2722,9 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     // Check if this is an RL graph
     if (IsRLGraph(sorted_ids)) {
         return GenerateRLCode(sorted_ids);
+    }
+    if (const auto error = FindExportRefusal(CodeFramework::PyCyxWiz)) {
+        return BlockedCodegenConfiguration("PyCyxWiz", *error);
     }
     if (const auto error = FindUnsupportedSequentialLayerError(sorted_ids)) {
         return BlockedCodegenConfiguration("PyCyxWiz", *error);
@@ -2736,12 +3162,13 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";
     code += "        optimizer = cx.Adam(learning_rate=learning_rate)\n";
-    code += PreferenceLossNote(FindExportLossNode(), "        ");
+    code += PreferenceLossNote(ExportLosses(), "        ");
     code += "        loss_fn = cx.CrossEntropyLoss()\n\n";
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";
     code += "            predictions = self.forward(x_train)\n";
-    code += "            loss = loss_fn(predictions, y_train)\n\n";
+    const std::string weight = OneLossWeight();
+    code += "            loss = " + (weight.empty() ? std::string() : weight + " * ") + "loss_fn(predictions, y_train)\n\n";
     code += "            # Backward pass\n";
     code += "            loss.backward()\n";
     code += "            optimizer.step()\n";
@@ -2824,13 +3251,15 @@ bool GraphCodeExporter::ReadsFeatureMap(const MLNode& node) const {
     return LayoutRead(node) == InputLayout::FeatureMap;
 }
 
-std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
+std::string GraphCodeExporter::InferredInputWidth(const MLNode& node, size_t input, size_t depth) const {
+    if (depth > nodes_.size()) return {};
     const MLNode* at = &node;
     for (size_t guard = 0; guard < nodes_.size(); ++guard) {
-        if (at->inputs.empty()) return {};
+        const size_t pin = at == &node ? input : 0;
+        if (at->inputs.size() <= pin) return {};
         const MLNode* source = nullptr;
         for (const auto& link : links_)
-            if (link.to_node == at->id && link.to_pin == at->inputs.front().id) source = FindNodeById(link.from_node);
+            if (link.to_node == at->id && link.to_pin == at->inputs[pin].id) source = FindNodeById(link.from_node);
         if (!source) return {};
         const auto param = [source](std::initializer_list<const char*> keys) {
             return GetParamOrAliases(*source, keys, "");
@@ -2893,8 +3322,18 @@ std::string GraphCodeExporter::InferredInputWidth(const MLNode& node) const {
                 if (!ReadAudioFeatureNode(*source, feature).empty()) return {};
                 return std::to_string(AudioFeatureBins(feature));
             }
+            case NodeType::Add: {
+                // Inputs of one rank broadcast where one of them is 1, as in
+                // PyTorch: a width of 1 (a gate per step) meets the other's.
+                const std::string first = InferredInputWidth(*source, 0, depth + 1);
+                if (first != "1") return first;
+                for (size_t other = 1; other < source->inputs.size(); ++other) {
+                    const std::string given = InferredInputWidth(*source, other, depth + 1);
+                    if (!given.empty() && given != "1") return given;
+                }
+                return first;
+            }
             case NodeType::BatchNorm:
-            case NodeType::Add:
             case NodeType::Normalize:          // scales each value: the width it is given
             case NodeType::AudioAugmentation:  // gain, noise and masks keep the shape
                 break;

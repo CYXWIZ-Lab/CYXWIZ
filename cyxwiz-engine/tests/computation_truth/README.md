@@ -129,6 +129,32 @@ writes), so the export is tested too:
   rows (RMSprop, momentum, clipping) and a bidirectional LSTM classifier on
   token ids after an embedding (Adam, clipping; torch gets the ids as integers). Image rows are height, width, channel for
   the Engine; the generator gives torch the same rows channels first.
+- `speech_named_inputs`, a model on a paired speech Data Loader's named pins
+  with a padded target: text -> Embedding -> Transformer Encoder (its pad
+  keys hidden), the speaker's Embedding added to every token (Unsqueeze), a
+  per-token head, MSE on the durations with Targets log(1 + target), the mean
+  over each row's real tokens (Adam, clipping). The audio pin goes to a Mel
+  Spectrogram whose output stays unlinked: the model does not read it, and
+  the export leaves it out. Its export takes
+  `forward(self, text, speaker)` and its loop `masked_loss`. The generator
+  also holds the export against a model of torch's own modules and the
+  masked mean written in Python (1e-5), and records the first step; the test
+  feeds the Engine the fixture's parts as the speech batcher's batches,
+  checks that first step (the output, the loss and every gradient, before
+  clipping and the optimizer) within 1e-5, then the five steps as above. The
+  running loss weighs each batch by its real tokens on both sides.
+- `speech_two_heads`, two losses on one encoder (TOFIX251 251.15): text ->
+  Embedding -> Transformer Encoder, a per-token head with MSE on the
+  durations (Targets log(1 + target), the mean over each row's real tokens,
+  weight 0.1), and the mean over each row's real tokens -> Dense 3 with Cross
+  Entropy on the speaker (weight 1). Its export's forward returns both
+  predictions and its loop sums each loss times its weight. The generator
+  holds the export against a model of torch's own modules (both outputs,
+  every gradient and the weighted loss, 1e-5) and records the first step;
+  the test checks the Engine's first step (both outputs, each loss and every
+  gradient after the weighted backward) within 1e-5, then the five steps.
+  The running loss is each loss's mean over the epoch so far (over its own
+  real elements) times its weight, summed, on both sides.
 
 After changing a zoo model or the export:
 
@@ -137,6 +163,10 @@ build/bin/Release/test_oracle_train --write-exports <repo>/cyxwiz-engine/tests/c
 py -3.12 cyxwiz-engine/tests/computation_truth/reference/generate_train_trajectory_fixtures.py
 py -3.12 scripts/checks/check_oracle_fixtures.py . --update train_trajectory_pytorch.json
 ```
+
+The generator rewrites every model's record, and torch's results move in the
+last bits with the number of threads it runs on. Keep the records of the
+models you did not change as they were committed, and say so in the commit.
 
 ## Level 3: a file through the Engine's data path against Python
 
@@ -188,6 +218,50 @@ row's values and label are compared with Python reading the same files:
   Train rows, l2 rows), the CSR batches compared as dense rows; then a
   linear model (`sparse_linear.py`) trained 2 epochs on those batches against
   PyTorch running its export on the dense rows in the same order.
+
+Rows kept together (`test_grouped_split`, host only, ctest `oracle_grouped_split`):
+the grouped split (`split_partitioning.h`, `AssignGroupedSplitPartitions`, and
+`SplitSamples` given each sample's group) against its Python port in
+`reference/generate_grouped_split_fixtures.py` (pure Python; it reuses the
+split port's `counts_per_class`), `fixtures/grouped_split_reference.json`: each
+row's part in nine cases (four speakers in the spoken digits' row order,
+shuffled and not; drawn groups of uneven sizes; rows alone; one large group;
+fewer groups than parts; a part not asked for; ratios not adding up to 1).
+
+A paired speech source (`test_paired_speech_source`, ctest
+`oracle_paired_speech_source_<device>`): recordings with their transcripts in
+one pipe file, against `reference/generate_speech_parity_fixtures.py`
+(`fixtures/data_parity_speech.json`; it writes the file and its WAVs under
+`fixtures/data_parity/speech/`; run it with the venv of "Audio DSP against
+torchaudio"): the rows as Python's csv module reads them (a quoted text with
+quotes and spaces, letters outside ASCII), the split with each speaker's rows
+in one part (the grouped split port above), the character vocabulary of the
+Train texts (a Counter, by count then character, after the four special
+tokens), every row's ids and the characters each part lacks, the speaker map,
+and the Mel set prepared through `PrepareAudioSet` (Features, Whole: each
+recording's own frames) against torchaudio's `MelSpectrogram` and
+`AmplitudeToDB` (top_db 80), within 1e-4 of the largest value.
+
+Then its batches (`SpeechBatcher`, `TestBatchesAgainstPython`): the same
+file read with its durations column and Normalize per bin, each batch a set
+of named fields (text, speaker, durations, audio; `Batch::fields` in
+`dataset_batcher.h`). The generator ports the batcher: the durations fitted
+to each recording's frames (within 2 frames: the difference on the last
+character, what it cannot give taken from the ones before it; the file has
+rows 1 frame short, 2 over, and 1 over with a last character of 0), the
+per-bin mean and std of the Train rows' real frames in float64, and every
+batch of Train epochs 1 and 2 (`TrainingEpochSeed(11, epoch)` into the
+ported shuffle), Validation and Test: its rows, `last`, the text ids padded
+with 0 and their lengths, the speaker ids (-1 for a speaker without Train
+rows), the fitted durations padded with 0 and each row's own frames. Ids,
+lengths, rows and `last` are compared exactly; the statistics within the Mel
+tolerance; the scaled Mel in feature units (x = z * std + mean), within
+(2 + |z|) times it, since the Engine's Mel, mean and std are each within it
+of Python's; the padding after each row's frames exactly 0. Twice: batches
+of 4 (Train ends in a batch of 2), and with drop-last on Train (that batch
+left out, the batch count one less, the batch before it the last).
+`test_oracle_data` replays the same batcher (a run resumed at each epoch and
+inside epoch 2 serves the straight run's rows and every field's values).
 
 The copy budget (tabular): the same training run with nothing reading the
 model, and the trace's device-to-host reads per training batch: at most three

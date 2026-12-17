@@ -132,6 +132,10 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/learning_rate_range_test.cpp
     ${_cyxwiz_engine_src}/core/training_health.cpp
     ${_cyxwiz_engine_src}/core/model_decision.cpp
+    ${_cyxwiz_engine_src}/core/normalize_from_training.cpp
+    ${_cyxwiz_engine_src}/core/model_input_normalization.cpp
+    ${_cyxwiz_engine_src}/core/model_row_prediction.cpp
+    ${_cyxwiz_engine_src}/core/feature_importance_inputs.cpp
     ${_cyxwiz_engine_src}/core/regression_target_transform.cpp
     ${_cyxwiz_engine_src}/core/preprocessing_state.cpp
     ${_cyxwiz_engine_src}/core/training_batcher_setup.cpp
@@ -180,12 +184,16 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/graph_compiler_dataset_hooks.cpp
     ${_cyxwiz_engine_src}/core/audio_augmentation.cpp
     ${_cyxwiz_engine_src}/core/audio_clip_policy.cpp
+    ${_cyxwiz_engine_src}/core/paired_speech_text.cpp
     ${_cyxwiz_engine_src}/core/audio_shortest_clip.cpp
     ${_cyxwiz_engine_src}/core/audio_features.cpp
     ${_cyxwiz_engine_src}/core/audio_preparation.cpp
     ${_cyxwiz_engine_src}/core/fitted_step.cpp
     ${_cyxwiz_engine_src}/core/graph_node_factory.cpp
+    ${_cyxwiz_engine_src}/core/fitted_state_link.cpp
+    ${_cyxwiz_engine_src}/core/fitted_state_presentation.cpp
     ${_cyxwiz_engine_src}/core/graph_document.cpp
+    ${_cyxwiz_engine_src}/core/graph_fingerprint.cpp
     ${_cyxwiz_engine_src}/core/extension_node_document.cpp
     ${_cyxwiz_engine_src}/core/graph_training_prep.cpp
     ${_cyxwiz_engine_src}/core/graph_training_job.cpp
@@ -205,6 +213,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/machine_capability.cpp
     ${_cyxwiz_engine_src}/core/graph_job_memory_probe.cpp
     ${_cyxwiz_engine_src}/core/training_checkpoint.cpp
+    ${_cyxwiz_engine_src}/core/graph_run_identity.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_manifest.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_payload_io.cpp
 )

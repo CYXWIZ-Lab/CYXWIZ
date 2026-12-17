@@ -825,6 +825,14 @@ Node types for ML model building.
 
 - `MaxPool1D`: torch MaxPool1d inside a Conv1D section
 - `AvgPool1D`: torch AvgPool1d inside a Conv1D section
+
+**Appended preference loss**
+
+- `PreferencePairLoss`: DPO on chosen/rejected token windows against a frozen reference model.
+
+**Appended speech layer**
+
+- `LengthRegulator`: token vectors repeated by their durations in frames (FastSpeech)
 - `Unknown`: Special sentinel value.
 
 ## PinType
@@ -840,6 +848,7 @@ Attribute for node pins (inputs/outputs)
 - `Optimizer`: Optimizer state.
 - `Dataset`: Dataset handle reference.
 - `Environment`: Environment copies (RL Environment -> PPO)
+- `State`: Fitted values (a scaler's mean and scale) from a node that fits to a copy that applies them.
 - `Task`: A task node's terms (Observations, Rewards ... -> RL Environment)
 
 ## NodePin

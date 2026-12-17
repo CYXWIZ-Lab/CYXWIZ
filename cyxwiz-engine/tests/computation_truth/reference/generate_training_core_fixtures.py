@@ -102,6 +102,93 @@ def regression_loss_matrix() -> list[dict[str, Any]]:
     return cases
 
 
+def masked_regression_loss_matrix() -> list[dict[str, Any]]:
+    """TOFIX251 251.14: a padded target's regression loss as PyTorch's masked mean.
+
+    Targets [batch, steps] (F 1) or [batch, steps, 3] (F 3); row b's first
+    lengths[b] steps are real, the rest padding (targets 0 there, as the
+    batcher writes them; predictions anything). The loss is
+    (l(p, t, reduction='none') * m).sum() / (m.sum() * F) for mean,
+    (... * m).sum() for sum and l(...) * m for none; the gradient of each.
+    """
+    definitions = [
+        # name, loss, reduction, beta / delta, features (1: [B, T]), lengths
+        ("mse_mean_f1", "mse", "mean", 0.0, 1, [3, 1, 4]),
+        ("mse_sum_f3", "mse", "sum", 0.0, 3, [2, 4, 1]),
+        ("mse_none_f3", "mse", "none", 0.0, 3, [4, 2, 3]),
+        ("mse_mean_f3", "mse", "mean", 0.0, 3, [1, 4, 2]),
+        ("l1_mean_f3", "l1", "mean", 0.0, 3, [1, 3, 4]),
+        ("l1_sum_f1", "l1", "sum", 0.0, 1, [4, 2, 2]),
+        ("l1_none_f1", "l1", "none", 0.0, 1, [2, 4, 1]),
+        ("smooth_l1_beta_zero_mean_f3", "smooth_l1", "mean", 0.0, 3, [3, 4, 1]),
+        ("smooth_l1_beta_half_mean_f1", "smooth_l1", "mean", 0.5, 1, [4, 1, 3]),
+        ("smooth_l1_beta_half_sum_f3", "smooth_l1", "sum", 0.5, 3, [2, 3, 4]),
+        ("huber_delta_one_mean_f3", "huber", "mean", 1.0, 3, [4, 3, 2]),
+        ("huber_delta_two_mean_f1", "huber", "mean", 2.0, 1, [1, 2, 4]),
+        ("huber_delta_two_none_f3", "huber", "none", 2.0, 3, [3, 1, 4]),
+        # every row full: the unmasked loss
+        ("mse_mean_f3_all_full", "mse", "mean", 0.0, 3, [4, 4, 4]),
+        ("huber_delta_one_mean_f1_all_full", "huber", "mean", 1.0, 1, [4, 4, 4]),
+    ]
+    batch, steps = 3, 4
+    values = torch.Generator().manual_seed(25114)
+    cases: list[dict[str, Any]] = []
+    for name, loss_type, reduction, parameter, features, lengths in definitions:
+        shape = [batch, steps] if features == 1 else [batch, steps, features]
+        prediction_values = torch.randn(shape, generator=values) * 2.0
+        target_values = torch.randn(shape, generator=values)
+        length_tensor = torch.tensor(lengths, dtype=torch.int32)
+        mask = (torch.arange(steps)[None, :] < length_tensor[:, None]).to(torch.float32)
+        element_mask = mask.view(mask.shape + (1,) * (len(shape) - 2))
+        target_values = target_values * element_mask
+        predictions = prediction_values.clone().requires_grad_(True)
+        targets = target_values.clone()
+        if loss_type == "mse":
+            per_element = functional.mse_loss(predictions, targets, reduction="none")
+        elif loss_type == "l1":
+            per_element = functional.l1_loss(predictions, targets, reduction="none")
+        elif loss_type == "smooth_l1":
+            per_element = functional.smooth_l1_loss(predictions, targets, reduction="none", beta=parameter)
+        else:
+            per_element = functional.huber_loss(predictions, targets, reduction="none", delta=parameter)
+        masked = per_element * element_mask
+        count = mask.sum() * features
+        if reduction == "mean":
+            loss = masked.sum() / count
+        elif reduction == "sum":
+            loss = masked.sum()
+        else:
+            loss = masked
+        (loss.sum() if reduction == "none" else loss).backward()
+        if min(lengths) == steps:
+            unmasked = {"mse": functional.mse_loss, "l1": functional.l1_loss}.get(loss_type)
+            if loss_type == "huber":
+                plain = functional.huber_loss(predictions, targets, reduction=reduction, delta=parameter)
+            elif loss_type == "smooth_l1":
+                plain = functional.smooth_l1_loss(predictions, targets, reduction=reduction, beta=parameter)
+            else:
+                plain = unmasked(predictions, targets, reduction=reduction)
+            assert torch.allclose(plain, loss, rtol=1e-6, atol=1e-7), name
+        cases.append({
+            "name": name,
+            "loss_type": loss_type,
+            "dtype": "float32",
+            "reduction": reduction,
+            "parameter": parameter,
+            "features": features,
+            "tolerance": {"atol": 1.0e-6, "rtol": 1.0e-6},
+            "predictions": tensor_fixture(predictions),
+            "targets": tensor_fixture(targets),
+            "lengths": lengths,
+            "expected": {
+                "loss": tensor_fixture(loss.reshape(1) if loss.ndim == 0 else loss),
+                "real_elements": float(count),
+                "prediction_gradient": tensor_fixture(predictions.grad),
+            },
+        })
+    return cases
+
+
 def probability_loss_matrix() -> list[dict[str, Any]]:
     definitions = [
         {
@@ -3855,6 +3942,8 @@ def generate_fixture() -> dict[str, Any]:
             "cross_entropy_index_mean_f32": cross_entropy_case(),
             "cross_entropy_matrix_f32": cross_entropy_matrix(),
             "regression_loss_matrix_f32": regression_loss_matrix(),
+            "masked_regression_loss_matrix_f32":
+                masked_regression_loss_matrix(),
             "probability_loss_matrix_f32": probability_loss_matrix(),
             "overlap_loss_matrix_f32": overlap_loss_matrix(),
             "metric_learning_loss_matrix_f32": (

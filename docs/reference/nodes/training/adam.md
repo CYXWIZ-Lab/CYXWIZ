@@ -27,7 +27,7 @@ Adaptive moment estimation optimizer.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Loss** | Loss | Yes | 1 | Scalar training loss used for backpropagation |
+| **Loss** | Loss | Yes | 0 to any number | The training loss used for backpropagation. Link every loss of the graph: it trains on their sum, each times its weight (one backward pass, one optimizer step) |
 
 ## Outputs
 

@@ -132,7 +132,9 @@ void CheckReloadAndTargets() {
     auto legacy_batch=legacy.batcher->GetNextBatch(); REQUIRE(legacy_batch.size==2);
     const auto* legacy_targets=static_cast<const Tensor&>(legacy_batch.labels).Data<int64_t>();
     REQUIRE(legacy_targets[0]==std::distance(legacy.id_to_label.begin(),beta));
-    REQUIRE(legacy_targets[3]==std::distance(legacy.id_to_label.begin(),gamma));
+    // The second row's first target, one batch length on (its longest row's)
+    const size_t legacy_steps=legacy_batch.labels.Shape().at(1);
+    REQUIRE(legacy_targets[legacy_steps]==std::distance(legacy.id_to_label.begin(),gamma));
     std::filesystem::remove(path);
 }
 
@@ -316,10 +318,12 @@ static std::vector<std::vector<int64_t>> AllRows(IBatcher& batcher) {
         auto batch = batcher.GetNextBatch();
         if (batch.size == 0) break;
         REQUIRE(batch.last == batcher.IsEpochComplete());  // only the pass's final batch (TOFIX242 2.1c)
+        // Each row's real tokens: a batch is as long as its own longest row
         const auto* ids = static_cast<const Tensor&>(batch.data).Data<int64_t>();
+        const auto* lengths = static_cast<const Tensor&>(batch.lengths).Data<int32_t>();
         const size_t length = batch.data.Shape().at(1);
         for (size_t r = 0; r < batch.size; ++r)
-            rows.emplace_back(ids + r * length, ids + (r + 1) * length);
+            rows.emplace_back(ids + r * length, ids + r * length + lengths[r]);
     }
     return rows;
 }
@@ -381,6 +385,71 @@ void CheckWindowsOnDisk() {
     REQUIRE(streamed.tokenizer_vocabulary_artifact == memory.tokenizer_vocabulary_artifact);
     const auto memory_rows = AllRows(*memory.batcher);
     REQUIRE(AllRows(*streamed.batcher) == memory_rows);  // in order without shuffle
+    REQUIRE(AllRows(*streamed.batcher) == memory_rows);  // preflight samples consumed only once
+    for (int group = 0; group < 4; ++group) {
+        REQUIRE(file->GetRowGroupFirstRow(group) == group);
+        REQUIRE(file->GetRowGroupSize(group) == 1);
+    }
+    REQUIRE(file->GetRowGroupFirstRow(-1) == 0);
+    REQUIRE(file->GetRowGroupFirstRow(4) == 0);
+
+    // One training batch spans three single-row groups. Only the epoch tail is dropped.
+    auto drop = cfg;
+    drop.drop_last = true;
+    auto dropped = BuildSequenceBatcherFromWindowSources(train, drop, 3);
+    REQUIRE(dropped.success());
+    REQUIRE(dropped.batcher->GetNumBatches() == 1);
+    auto first_three = memory_rows;
+    first_three.resize(3);
+    REQUIRE(AllRows(*dropped.batcher) == first_three);
+    dropped.batcher->Reset();
+    const auto full = dropped.batcher->GetNextBatch();
+    REQUIRE(full.size == 3);
+    REQUIRE(full.last);
+    REQUIRE(dropped.batcher->IsEpochComplete());
+    REQUIRE(dropped.batcher->GetNextBatch().size == 0);
+    auto none = BuildSequenceBatcherFromWindowSources(train, drop, 5);
+    REQUIRE(none.success());
+    REQUIRE(none.batcher->GetNumBatches() == 0);
+    REQUIRE(none.batcher->IsEpochComplete());
+    REQUIRE(none.batcher->GetNextBatch().size == 0);
+    // An uneven group leaves one row to carry into the next full batch.
+    const auto uneven_path = path.parent_path() / "cyxwiz_windows_uneven.parquet";
+    {
+        auto out = arrow::io::FileOutputStream::Open(uneven_path.string()).ValueOrDie();
+        auto props = parquet::ArrowWriterProperties::Builder().store_schema()->build();
+        REQUIRE(parquet::arrow::WriteTable(*all, arrow::default_memory_pool(), out, 3,
+                                           parquet::default_writer_properties(), props).ok());
+        REQUIRE(out->Close().ok());
+        SequenceWindowSource uneven;
+        uneven.file = ParquetBackedDataset::Open(uneven_path.string(), "windows_uneven");
+        REQUIRE(uneven.file != nullptr);
+        REQUIRE(uneven.file->GetRowGroupSize(0) == 3);
+        REQUIRE(uneven.file->GetRowGroupFirstRow(1) == 3);
+        REQUIRE(uneven.file->GetRowGroupSize(1) == 1);
+        REQUIRE(uneven.file->RowGroupForRow(-1) == -1);
+        REQUIRE(uneven.file->RowGroupForRow(0) == 0);
+        REQUIRE(uneven.file->RowGroupForRow(2) == 0);
+        REQUIRE(uneven.file->RowGroupForRow(3) == 1);
+        REQUIRE(uneven.file->RowGroupForRow(4) == -1);
+        auto carried = BuildSequenceBatcherFromWindowSources(uneven, drop, 2);
+        REQUIRE(carried.success());
+        REQUIRE(carried.batcher->GetNumBatches() == 2);
+        REQUIRE(AllRows(*carried.batcher) == memory_rows);
+        CheckRowsNamed(*carried.batcher, all);
+    }
+    std::filesystem::remove(uneven_path);
+    drop.shuffle = true;
+    auto mixed = BuildSequenceBatcherFromWindowSources(train, drop, 3);
+    REQUIRE(mixed.success());
+    REQUIRE(mixed.batcher->BeginEpoch(17));
+    const auto mixed_ids = mixed.batcher->GetNextBatch().row_ids;
+    REQUIRE(mixed_ids.size() == 3);
+    REQUIRE(mixed.batcher->IsEpochComplete());
+    REQUIRE(mixed.batcher->BeginEpoch(17));
+    REQUIRE(mixed.batcher->GetNextBatch().row_ids == mixed_ids);
+
+
     cfg.shuffle = true;
     auto shuffled = BuildSequenceBatcherFromWindowSources(train, cfg, 2);
     REQUIRE(shuffled.success());
@@ -400,10 +469,20 @@ void CheckWindowsOnDisk() {
     // Validation from a table in memory beside a training set on disk.
     cfg = Config(); cfg.has_data_split = true; cfg.train_ratio = 0.9f; cfg.val_ratio = 0.1f; cfg.test_ratio = 0.0f;
     SequenceWindowSource dev; dev.table = all->Slice(3, 1);
+    cfg.shuffle = true;
+    cfg.drop_last = true;
     auto with_dev = BuildSequenceBatcherFromWindowSources(train, cfg, 2, dev);
     INFO(with_dev.error_message); REQUIRE(with_dev.success());
     REQUIRE(with_dev.batcher->HasPhase(BatcherPhase::Val)); REQUIRE_FALSE(with_dev.batcher->HasPhase(BatcherPhase::Test));
-    with_dev.batcher->SetPhase(BatcherPhase::Val); REQUIRE(AllRows(*with_dev.batcher).size() == 1);
+    REQUIRE(with_dev.batcher->GetNextBatch().size == 2);
+    with_dev.batcher->SetPhase(BatcherPhase::Val);
+    REQUIRE(with_dev.batcher->GetNumSamples() == 1);
+    REQUIRE(with_dev.batcher->GetNumBatches() == 1);
+    const auto validation = with_dev.batcher->GetNextBatch();
+    REQUIRE(validation.size == 1);
+    REQUIRE(validation.last);
+    REQUIRE(validation.row_ids.at(0) == 0);
+    REQUIRE(AllRows(*with_dev.batcher).size() == 1);
     CheckRowsNamed(*with_dev.batcher, dev.table);
     // A ratio split of a file is refused (also a test share left to cut from
     // Train beside a supplied validation set); a role with other metadata too.
@@ -462,13 +541,14 @@ void CheckSupervisedWindows() {
     auto built=BuildSequenceBatcherFromArrowDataset(loaded,cfg,2);
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
-    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,8});
+    // Padded to the longer window (5 ids), not the context
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
     const auto* target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,103,104,3,-100,-100,-100,-100, 3,-100,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,103,104,3,-100, 3,-100,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* word=static_cast<const Tensor&>(batch.data).Data<int64_t>();
-    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[8]==124);
-    REQUIRE(word[5]==built.word_pad_id);
+    REQUIRE(word[0]==101); REQUIRE(word[4]==3); REQUIRE(word[5]==124);
+    REQUIRE(word[7]==built.word_pad_id);
 
     // Reader: column without metadata, metadata without column, and a wrong count all fail.
     auto no_key=table->schema()->metadata()->Copy(); REQUIRE(no_key->Delete("cyxwiz.token_windows.supervision").ok());
@@ -570,19 +650,21 @@ void CheckPreferenceWindows() {
     INFO(built.error_message); REQUIRE(built.success());
     auto batch=built.batcher->GetNextBatch(); REQUIRE(batch.size==2);
     REQUIRE(batch.HasPair());
-    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,8});
-    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,8});
+    // Both halves padded to the pair batch's longest window (5 ids)
+    REQUIRE(batch.data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_data.Shape()==std::vector<size_t>{2,5});
+    REQUIRE(batch.paired_labels.Shape()==std::vector<size_t>{2,5});
     const auto* word=static_cast<const Tensor&>(batch.paired_data).Data<int64_t>();
     REQUIRE(word[0]==101); REQUIRE(word[2]==124); REQUIRE(word[3]==3); REQUIRE(word[4]==built.word_pad_id);
-    REQUIRE(word[8]==103); REQUIRE(word[10]==3);
+    REQUIRE(word[5]==103); REQUIRE(word[7]==3);
     const auto* target=static_cast<const Tensor&>(batch.paired_labels).Data<int64_t>();
-    const int64_t expected_targets[]={-100,124,3,-100,-100,-100,-100,-100, 104,3,-100,-100,-100,-100,-100,-100};
-    for(int i=0;i<16;++i) REQUIRE(target[i]==expected_targets[i]);
+    const int64_t expected_targets[]={-100,124,3,-100,-100, 104,3,-100,-100,-100};
+    for(int i=0;i<10;++i) REQUIRE(target[i]==expected_targets[i]);
     const auto* lengths=static_cast<const Tensor&>(batch.paired_lengths).Data<int32_t>();
     REQUIRE(lengths[0]==4); REQUIRE(lengths[1]==3);
     // The chosen half is unchanged.
     const auto* chosen_target=static_cast<const Tensor&>(batch.labels).Data<int64_t>();
-    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[8]==3);
+    REQUIRE(chosen_target[1]==103); REQUIRE(chosen_target[5]==3);
 
     // Reader: the rejected columns and the metadata must agree.
     auto no_rejected=table->RemoveColumn(table->schema()->GetFieldIndex("rejected_token_ids")).ValueOrDie();

@@ -120,14 +120,15 @@ the canvas undoes it.
 PCA, Truncated SVD and Whitening learn from the Train rows when a Data
 Split marks them, as scikit-learn's `fit(X_train).transform(X)`. Without a
 Split they learn from every row. They keep what they learned as fitted
-state, like the scalers. In **Properties > Fitted preprocessing state**:
+state, like the scalers:
 
-- **Mode**: *fit_transform* or *transform_only*.
-- **Save fitted state** writes a `.cyxstate.json` artifact after the step
-  builds its output table. A missing label or a conflicting output column
-  name leaves the previous artifact unchanged, even with overwrite enabled.
-- **State artifact path**: the artifact *transform_only* maps new rows
-  with.
+- **Mode** *Fit + Transform*: fit, save the state in the project at each
+  run, and hand it on through the **State** output.
+- **Mode** *Transform Only*: map new rows with a fitted state, from a linked
+  **State** input or, unlinked, from a `.cyxstate.json` **State file**.
+  **Properties > Fitted state** says where the values come from.
+- The state is saved only after the step builds its output table: a
+  missing label or a conflicting output column name saves nothing.
 
 Each of the three reads the feature columns (empty: every number column
 but the label). The output is Float32 columns alone, with the label as `y`

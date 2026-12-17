@@ -195,12 +195,15 @@ private:
 
     // Training from node graph
     void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // Trains the canvas graph and shows the Training Dashboard (an RL graph has its own).
+    void TrainCanvasGraph();
 
     // Testing from node graph
     void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
     void StartTestingWithConfig(const std::vector<MLNode>& nodes,
         const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
+    uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -211,6 +214,9 @@ private:
         std::string what;  // "Cross-validation", for the log
         ::gui::GraphTrainingDispatch dispatch;
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
+        // The graph launched is the canvas's (its recipes count in the model
+        // fingerprint); false: an architecture search's graph.
+        bool editor_graph = true;
     };
     std::optional<MarkedLaunch> marked_launch_;
     // Train's launch ends here and does not come back: the picked resume
@@ -306,9 +312,11 @@ private:
 
     // Shared compile pass used by both the explicit Compile button and
     // the Train button's pre-flight gate. Populates compile_result_*
-    // members from a fresh GraphCompiler::Compile call.
+    // members from a fresh GraphCompiler::Compile call. When requested, hand
+    // the caller that same configuration only after every launch check passes.
     void BuildCompileResult(const std::vector<MLNode>& nodes,
-                            const std::vector<NodeLink>& links);
+                            const std::vector<NodeLink>& links,
+                            cyxwiz::TrainingConfiguration* accepted = nullptr);
 
     // The compile report (TOFIX129 B3): the findings, placements and
     // configuration of the last compile, and the report built from them when
@@ -415,7 +423,7 @@ private:
     void PollDataInputLoads();
 
     // The last Local Debug run (TOFIX178 UI-1): passed or failed, when, why,
-    // and the HashGraphStructure of the graph it ran on. The canvas bar shows
+    // and the ModelGraphHash of the graph it ran on. The canvas bar shows
     // it; StartTrainingFromGraph warns when it is not a pass on the graph as
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;

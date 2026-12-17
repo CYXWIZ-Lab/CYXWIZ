@@ -28,6 +28,21 @@ struct Point {
     double y = 0.0;
 };
 
+// What a loss averages over (the Data Loader's lengths of its target): every
+// row's values, or a padded target's real audio frames or text tokens only.
+enum class LossScope { EveryRow, RealFrames, RealTokens };
+
+// One loss of a graph with several (TOFIX251 251.15): its own values (not
+// times its weight), as the run's are kept.
+struct LossFacts {
+    std::string label;  // the loss node's name and its target part
+    float weight = 1.0f;
+    LossScope scope = LossScope::EveryRow;
+    std::optional<Point> latest_point;  // the latest batch window
+    Series train_epochs;                // one whole-epoch value per epoch
+    Series val;                         // one value per validated epoch
+};
+
 // What the panel knows about the run.
 struct RunFacts {
     bool training = false;
@@ -53,6 +68,10 @@ struct RunFacts {
     double avg_epoch_seconds = 0.0;
     std::optional<double> epoch_end_seconds;  // measured time of an epoch's end (validation, previews, checkpoint)
     double total_seconds = 0.0;
+    // A graph with several losses: each loss, in the losses' order (the
+    // loss values above are then their total); empty with one loss, whose
+    // Dashboard is as before.
+    std::vector<LossFacts> losses;
 };
 
 enum class Tone { Good, Bad, Error, Plain, Faint };
@@ -63,6 +82,7 @@ struct Card {
     std::string id;      // a stable ImGui id
     std::string label;   // "Loss · epoch 10"
     int series = -1;     // which curve's colour: 0 train loss, 1 val loss, 2 train acc, 3 val acc, -1 time
+    int colour = -1;     // >= 0: a theme series colour for the dot instead (one loss of several)
     std::string value;   // "0.2223"
     std::string tooltip;
     std::string change;  // "0.0376 since epoch 9" (the caret is drawn by the panel)
@@ -235,6 +255,39 @@ struct CsvColumn {
     Series values;
 };
 std::string MetricsCsv(const std::vector<CsvColumn>& columns);
+
+// The loss chart of a graph with several losses (TOFIX251 251.15, design
+// section 20 and ruling Q14): the total and each loss, training solid and
+// validation dashed, each group in its own theme colour. With one loss it
+// is the chart as before: training and validation loss.
+constexpr int kTotalLossColour = 4;  // the training-loss colour (coral)
+// The theme series colour of loss `index` (1, 3, 2, 5, 0, then again).
+int LossColour(size_t index);
+// "over real frames only", "over real tokens only", "over every row".
+std::string LossScopeWords(LossScope scope);
+// The total from the labels and weights: "1 x mel + 0.1 x durations", with a
+// times sign for the x.
+std::string LossFormula(const std::vector<LossFacts>& losses);
+
+struct LossLine {
+    int loss = -1;            // -1: the total (or the one loss); else the loss's index
+    bool validation = false;  // else training (the batch windows and the epoch ends)
+    std::string name;         // the legend's
+    std::string statistic;    // the Statistics row's
+    std::string csv;          // the metrics CSV column's
+    int colour = 0;           // theme series colour
+    bool dashed = false;
+    bool markers = false;
+};
+// `labels`: each loss's, in the losses' order; fewer than two: one loss.
+std::vector<LossLine> LossLines(const std::vector<std::string>& labels);
+// The chips that show or hide a line group: "Total", then each loss's
+// label; none with one loss.
+std::vector<std::string> LossChips(const std::vector<std::string>& labels);
+// The loss card's line under its title.
+std::string LossChartSubtitle(bool several, bool log_axis);
+// A label as a CSV column's word: letters and digits, the rest "_".
+std::string FileSafe(const std::string& label);
 
 // "23,000"
 std::string Thousands(double value);

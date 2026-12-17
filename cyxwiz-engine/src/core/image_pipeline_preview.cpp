@@ -109,6 +109,16 @@ uint32_t PreviewSeedOf(const std::string& path) {
     return hash;
 }
 
+PreparedImageSpec OwnSizePreviewSpec(int width, int height, int longest) {
+    PreparedImageSpec spec;
+    if (width <= 0 || height <= 0 || longest <= 0) return spec;
+    const double scale = std::min(1.0, static_cast<double>(longest) / std::max(width, height));
+    spec.width = std::max(1, static_cast<int>(std::lround(width * scale)));
+    spec.height = std::max(1, static_cast<int>(std::lround(height * scale)));
+    spec.mode = ResizeMode::Exact;
+    return spec;
+}
+
 std::string ImageStepsKey(const PreparedImageSpec& spec, const image::ImageAugmentation& augmentation,
                           const std::vector<CvImageStep>& cv_steps) {
     std::string key = std::to_string(spec.width) + "x" + std::to_string(spec.height) + ModeName(spec.mode);

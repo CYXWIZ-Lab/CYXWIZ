@@ -306,6 +306,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             policy_->SetTraining(false);
             value_->SetTraining(false);
             // ---- Collect n_steps from every copy
+            if (learning_) learning_->store(false, std::memory_order_relaxed);
             for (size_t t = 0; t < steps; ++t) {
                 if (paused_) {
                     const auto pause_start = std::chrono::steady_clock::now();
@@ -378,6 +379,7 @@ bool PpoTrainer::Train(const std::function<void(const PpoUpdateMetrics&)>& on_up
             if (stop_) break;
 
             // ---- Advantages and returns
+            if (learning_) learning_->store(true, std::memory_order_relaxed);
             const auto last_values = Host(forward(*value_, value_fused_, Rows(obs, n, obs_size), false));
             Tensor advantages, returns;
             ComputeGae(Rows(reward_buf, steps, n), Rows(value_buf, steps, n), Rows(done_buf, steps, n),

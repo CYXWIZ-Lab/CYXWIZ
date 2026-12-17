@@ -10,6 +10,7 @@
 
 #include "icons.h"
 #include "separate_windows.h"
+#include "training_flow_canvas.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
@@ -111,6 +112,7 @@ void NodeEditor::UpdateUnsavedState() {
     // the last save or load. A load settles for a few frames first.
     if (fingerprint_baseline_frames_ > 0) {
         if (--fingerprint_baseline_frames_ == 0) {
+            KeepNamedStateFiles();
             const auto fingerprint = GraphFingerprint();
             saved_fingerprint_ = fingerprint.value_or(0);
             unsaved_ = !fingerprint.has_value();
@@ -137,6 +139,8 @@ void NodeEditor::UpdateUnsavedState() {
     if (now - fingerprint_checked_at_ < 0.5) return;
     fingerprint_checked_at_ = now;
     unsaved_check_due_ = false;
+    // An edit may have typed or picked a State file.
+    KeepNamedStateFiles();
     // A graph that cannot be captured counts as unsaved; Save reports why.
     const auto fingerprint = GraphFingerprint();
     unsaved_ = !fingerprint.has_value() || *fingerprint != saved_fingerprint_;
@@ -416,6 +420,7 @@ void NodeEditor::ShowToolbar() {
 
     // The run group at its widest, so the bar does not refold as a run's line grows.
     const auto metrics = training_active ? training_mgr.GetLiveMetrics() : cyxwiz::TrainingRunLive{};
+    training_flow_->TakeModelRun(training_active, training_paused, metrics);  // the canvas reads the same copy
     const bool waiting_gpu = training_active && !metrics.waiting_for_gpu.empty();
     const char* pause_label = ICON_FA_PAUSE " Pause##run_pause";
     const char* resume_label = ICON_FA_PLAY " Resume##run_resume";

@@ -349,6 +349,18 @@ DebugTraceRecord DebugLossMetricExplainer::BuildTrace(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<DebugTraceRecord>& traces,
     const LabelPolicy* labels) const {
+    // A graph with several losses (TOFIX251 251.15): Local Debug steps none,
+    // and one loss's row would leave the others out.
+    if (const std::string refusal = OneLossFeatureRefusal(config, "The loss explanation"); !refusal.empty()) {
+        DebugTraceRecord refused = DebugNodeTraceContract::Make(
+            run_id, config.loss_node_id, config.GetLossName(), NodeTypeName(config.loss_type),
+            "LossMetricExplanation", DebugTraceRole::Loss, {}, {}, "loss_metric_metadata",
+            "canonical_debug_evidence", "unsupported");
+        refused.payload["loss_metric_explanation_schema"] = kSchema;
+        refused.payload["trace_producer"] = "DebugLossMetricExplainer";
+        DebugNodeTraceContract::AddError(refused, refusal, errors::Runtime::UnsupportedNode);
+        return refused;
+    }
     const ResolvedLossConfiguration resolved =
         ResolveLossConfiguration(config, labels);
     const auto selected_it = std::find_if(

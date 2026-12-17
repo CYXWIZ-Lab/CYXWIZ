@@ -167,8 +167,10 @@ public:
     std::shared_ptr<arrow::Schema> GetSchema() const { return schema_; }
 
     // Row group metadata used by the batcher for shuffling.
-    int GetNumRowGroups() const { return static_cast<int>(row_group_sizes_.size()); }
+    int GetNumRowGroups() const { return static_cast<int>(row_group_ends_.size()); }
     int64_t GetRowGroupSize(int row_group_idx) const;
+    int64_t GetRowGroupFirstRow(int row_group_idx) const;
+    int RowGroupForRow(int64_t row) const;  // -1 for a row outside the file
 
     // Approximate memory usage - returns the file size on disk. Actual RAM
     // depends on which pages the OS has cached at any given moment, which
@@ -208,9 +210,8 @@ private:
     size_t file_size_ = 0;
     uint64_t uncompressed_bytes_ = 0;
 
-    // Row count per row group, pre-computed in Open() so the batcher can
-    // partition work without re-reading metadata every epoch.
-    std::vector<int64_t> row_group_sizes_;
+    // Exclusive row ends give both the size and the starting row in constant time.
+    std::vector<int64_t> row_group_ends_;
     std::vector<std::pair<std::string, int64_t>> null_counts_;  // per leaf column, -1 = unknown
     std::vector<std::pair<std::string, std::vector<uint8_t>>> one_value_groups_;  // per leaf column, per group
 };

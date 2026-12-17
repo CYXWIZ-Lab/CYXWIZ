@@ -18,6 +18,7 @@ std::string DatasetSizeText(const DatasetEntry& entry) {
     std::string unit = "rows";
     if (entry.modality == DatasetModality::Image) unit = "files";
     else if (entry.modality == DatasetModality::Audio) unit = "clips";
+    else if (entry.modality == DatasetModality::PairedSpeech) unit = "recordings with text";
     else if (entry.modality == DatasetModality::Text && !entry.Has(kBackingArrow)) unit = "texts";
     std::string s = Thousands(entry.rows) + " " + unit;
     if (entry.columns) s += " \xC2\xB7 " + Thousands(entry.columns) + " cols";

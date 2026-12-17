@@ -78,6 +78,7 @@ public:
     std::function<void()> keep;                 // "Keep as node..." (Results' dialog)
     std::function<std::string()> keep_blocker;  // why the latest test cannot be kept ("" when it can)
     std::function<void(int)> explain_sample;    // opens a test sample in the Model window's Explain
+    std::function<void()> open_decision_boundary;  // "Decision boundary": the Model window's tab
     // The model's kept threshold / calibration (TOFIX129 D11): what it is now
     // (nullopt without a trained model), and keep a part of it ("" when kept,
     // else why not; neither part: forget it).

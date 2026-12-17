@@ -180,6 +180,28 @@ size_t ResolveSequenceLength(const std::vector<SequenceSample>& samples,
 }
 
 namespace {
+// Pads each batch to its longest row when the model allows it, and tells why
+// not otherwise; once per build.
+void ApplyBatchPadding(const TrainingConfiguration& config, SequenceBatcherConfig& batcher) {
+    std::string why_not;
+    batcher.pad_to_longest_row = SequenceBatchesPadToLongest(config, &why_not);
+    // A long context gives hundreds of lengths: round them to 64 (a short
+    // one has few lengths anyway).
+    batcher.pad_step_multiple = 64;
+    batcher.pad_step_above = 256;
+    if (!batcher.pad_to_longest_row)
+        spdlog::info("SequenceBatcher: batches padded to the full length: {}", why_not);
+}
+
+// The padding saved, measured on the batcher's training order.
+void LogBatchPadding(const SequenceBatcher& batcher) {
+    if (!batcher.PadsToLongestRow() || batcher.SequenceLength() == 0) return;
+    spdlog::info("SequenceBatcher: batches padded to their longest row{} (context {}; mean batch length {:.1f} over "
+                 "one training pass in its current order)",
+                 batcher.SequenceLength() > 256 ? ", rounded up to a multiple of 64" : "", batcher.SequenceLength(),
+                 batcher.MeanBatchSteps());
+}
+
 // Why a supplied role's token windows cannot join Train's (another
 // tokenizer, context or supervision), or empty.
 std::string WindowMetadataDifference(const std::shared_ptr<const arrow::KeyValueMetadata>& train,
@@ -293,13 +315,17 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     batcher.target_ignore_index = result.labels->ignore_index;
     batcher.seed = static_cast<uint32_t>(std::max(0, config.dataloader_seed));
     batcher.word_pad_id = vocabulary.PadIndex();
+    ApplyBatchPadding(config, batcher);
+    if (batcher.pad_to_longest_row)
+        spdlog::info("SequenceBatcher: batches padded to their longest row (context {})", context);
 
     result.id_to_label = vocabulary.GetWords();
     result.sequence_length = static_cast<size_t>(context);
     result.token_vocabulary_size = vocabulary.Size();
     result.word_pad_id = vocabulary.PadIndex();
     auto streamed = std::make_unique<ParquetSequenceBatcher>(
-        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher);
+        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher,
+        vocabulary.Size(), std::move(first_samples));
     result.sample_count = streamed->GetNumSamples();
     result.batcher = std::move(streamed);
     return result;
@@ -516,6 +542,7 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             config.sequence_batch.create_causal_lm_targets;
         // Word + POS fusion reads both ids side by side (the batcher packs them)
         builder_config.batcher.pack_pos_ids = UsesSequenceFeatureFusion(config);
+        ApplyBatchPadding(config, builder_config.batcher);
         // The run's one ignore_index (TOFIX242 2.4f): the loss's when it sets
         // one, so a builder's -1 beside the loss's -100 pads with -100.
         const int ignore_index = RunIgnoreIndex(config);
@@ -592,7 +619,9 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
             result.token_vocabulary_size=encoded_vocabulary.Size();
             result.word_pad_id=encoded_vocabulary.PadIndex();
             result.labels=SequenceLabelPolicy(config,result.id_to_label.size());
-            result.batcher=std::make_unique<SequenceBatcher>(std::move(encoded_samples),builder_config.batcher);
+            auto windows = std::make_unique<SequenceBatcher>(std::move(encoded_samples), builder_config.batcher);
+            LogBatchPadding(*windows);
+            result.batcher = std::move(windows);
             return result;
         }
         auto build = BuildNERSequenceData(rows, builder_config);
@@ -607,8 +636,9 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromArrowDataset(
         result.word_pad_id = build.batcher_config.word_pad_id;
         result.pos_pad_id = build.batcher_config.pos_pad_id;
         result.labels = SequenceLabelPolicy(config, result.id_to_label.size());
-        result.batcher = std::make_unique<SequenceBatcher>(
-            std::move(build.samples), build.batcher_config);
+        auto sequences = std::make_unique<SequenceBatcher>(std::move(build.samples), build.batcher_config);
+        LogBatchPadding(*sequences);
+        result.batcher = std::move(sequences);
     } catch (const std::exception& ex) {
         result.error_message = ex.what();
     }

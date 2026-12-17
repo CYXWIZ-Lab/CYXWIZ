@@ -123,6 +123,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_TI_ROTATE;
+            case NodeType::LengthRegulator:  // token vectors repeated by their frames
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -576,6 +577,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_RI_REFRESH;
+            case NodeType::LengthRegulator:  // token vectors repeated by their frames
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -956,6 +958,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_LU_REPEAT;
+            case NodeType::LengthRegulator:  // token vectors repeated by their frames
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1287,6 +1290,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_IO_REFRESH;
+            case NodeType::LengthRegulator:  // token vectors repeated by their frames
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1618,6 +1622,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::GRU:
             case NodeType::TimeDistributed:
                 return ICON_PH_REPEAT;
+            case NodeType::LengthRegulator:  // token vectors repeated by their frames
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1908,6 +1913,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::GRU:
         case NodeType::TimeDistributed:
             return ICON_FA_ROTATE;
+        case NodeType::LengthRegulator:  // token vectors repeated by their frames
         case NodeType::Embedding:
             return ICON_FA_FONT;
 

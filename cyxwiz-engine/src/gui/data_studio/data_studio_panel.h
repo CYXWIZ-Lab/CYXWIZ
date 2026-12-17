@@ -89,6 +89,9 @@ public:
     // Opens an Explore tab on a dataset, at a column when given (Data >
     // Explore, Profile's missing counts).
     void ShowExplore(const std::string& dataset_name, ExploreTab tab, const std::string& column = {});
+    // Opens Prepare on a dataset (a Plot node's "Open in Data Studio" on an
+    // image step: the graph's image steps there).
+    void ShowPrepare(const std::string& dataset_name);
     // Explore > Groups / Projection on a method, for the data in use (Tools > Clustering and Projection).
     void ShowGroups(groups::Method method);
     void ShowProjection(groups::ProjectionMethod method);

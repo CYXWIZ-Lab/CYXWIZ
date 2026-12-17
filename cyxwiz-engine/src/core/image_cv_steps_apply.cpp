@@ -35,6 +35,7 @@ ImageEnhancer::EdgeDetectorType ToEdge(CvEdgeMethod m) {
         case CvEdgeMethod::Scharr: return ImageEnhancer::EdgeDetectorType::Scharr;
         case CvEdgeMethod::LoG: return ImageEnhancer::EdgeDetectorType::LoG;
         case CvEdgeMethod::DoG: return ImageEnhancer::EdgeDetectorType::DoG;
+        case CvEdgeMethod::Custom: return ImageEnhancer::EdgeDetectorType::Custom;
     }
     return ImageEnhancer::EdgeDetectorType::Canny;
 }
@@ -103,10 +104,18 @@ bool ApplyCvImageStep(const CvImageStep& s, const image::ImageShape& input, cons
         case CvImageStepKind::Sharpen:
             ok = ImageEnhancer::ApplySharpen(x, w, h, c, s.amount, s.radius, s.threshold);
             break;
-        case CvImageStepKind::Edges:
+        case CvImageStepKind::Edges: {
+            ImageEnhancer::EdgeKernel custom;
+            if (s.edge_method == CvEdgeMethod::Custom) {
+                FilterKernel k;
+                std::string why;
+                if (!ResolveEdgeKernel(s, k, &why)) return fail(why);
+                custom = {std::move(k.values), k.rows, k.cols, s.edge_custom_pair};
+            }
             ok = ImageEnhancer::ApplyEdgeDetection(x, w, h, c, ToEdge(s.edge_method), s.threshold1, s.threshold2,
                                                    s.edge_kernel, ToDirection(s.edge_direction),
-                                                   s.edge_sigma, s.edge_sigma2);
+                                                   s.edge_sigma, s.edge_sigma2,
+                                                   s.edge_method == CvEdgeMethod::Custom ? &custom : nullptr);
             if (ok && c > 1) {  // the class repeats the edge map in each channel: keep one
                 for (size_t i = 0, n = static_cast<size_t>(w) * h; i < n; ++i) x[i] = x[i * c];
                 x.resize(static_cast<size_t>(w) * h);
@@ -121,6 +130,7 @@ bool ApplyCvImageStep(const CvImageStep& s, const image::ImageShape& input, cons
                 x = std::move(joined);
             }
             break;
+        }
         case CvImageStepKind::Smooth: {
             BlurConfig config;
             config.enabled = true;

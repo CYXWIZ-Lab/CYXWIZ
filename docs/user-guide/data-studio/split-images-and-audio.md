@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: data-studio
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - quality-analyzer.md
   - validate.md
@@ -106,6 +106,30 @@ wired into the Data Split's Validation or Test input is that part whole,
 with the same features. Training refuses it, saying why, when its classes
 differ from the training dataset's (names and order) or its features have
 another shape: load it with the same sample rate and length.
+
+### Keep a speaker in one part
+
+A labels CSV with a **Group column** on the Data Input (a speaker, a
+recording session) splits by group instead: every recording of a value
+lands in the same part, so the test part holds only voices the model never
+heard. The rule, the same on every machine:
+
+1. Each part's number of recordings is worked out from the ratios, as for a
+   split that is not stratified.
+2. The values are taken in an order drawn from the **Seed** (with **Shuffle**
+   off, in the order of their first row). Reordering the CSV's rows moves no
+   recording.
+3. Each value goes, with all its recordings, to the part furthest below its
+   number; ties go to Train, then Validation, then Test.
+4. A part with a ratio above 0 that got no value takes the smallest value of
+   the part that has the most (when it has two or more).
+
+The split is then not by class, whatever **Stratified** says; the compile
+says so. Whole groups cannot be cut finer, so with few of them the parts'
+shares can differ from the ratios: four speakers at 0.8 / 0.1 / 0.1 give
+50 / 25 / 25 %, and the compile warns when a part is more than 5 points off.
+Fewer values than parts with a ratio above 0 is refused, naming the column.
+How to set it up: [Train on audio](../training/audio.md#keep-each-speaker-in-one-part).
 
 ## Related
 

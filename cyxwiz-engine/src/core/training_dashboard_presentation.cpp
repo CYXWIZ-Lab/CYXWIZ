@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 
 namespace cyxwiz::training_dashboard {
 
@@ -168,9 +169,101 @@ std::string PerEpoch(double seconds) {
     return FormatTrainingDuration(seconds);
 }
 
+int LossColour(size_t index) {
+    static constexpr int kColours[] = {1, 3, 2, 5, 0};
+    return kColours[index % 5];
+}
+
+std::string LossScopeWords(LossScope scope) {
+    switch (scope) {
+        case LossScope::RealFrames: return "over real frames only";
+        case LossScope::RealTokens: return "over real tokens only";
+        case LossScope::EveryRow: break;
+    }
+    return "over every row";
+}
+
+std::string LossFormula(const std::vector<LossFacts>& losses) {
+    std::string formula;
+    for (const LossFacts& loss : losses)
+        formula += (formula.empty() ? "" : " + ") + Format("%g", loss.weight) + " \xC3\x97 " + loss.label;
+    return formula;
+}
+
+std::vector<LossLine> LossLines(const std::vector<std::string>& labels) {
+    if (labels.size() < 2)
+        return {{-1, false, "Training Loss", "Train loss", "TrainLoss", kTotalLossColour, false, false},
+                {-1, true, "Validation Loss", "Val loss", "ValLoss", 1, false, true}};
+    std::vector<LossLine> lines = {{-1, false, "Total, training", "Total train", "TrainLoss", kTotalLossColour, false, false},
+                                   {-1, true, "Total, validation", "Total val", "ValLoss", kTotalLossColour, true, true}};
+    std::set<std::string> words;
+    for (size_t i = 0; i < labels.size(); ++i) {
+        const int loss = static_cast<int>(i);
+        // Two labels may give one word ("Head 1", "head-1"): the CSV's
+        // columns stay apart.
+        std::string word = FileSafe(labels[i]);
+        for (int n = 2; !words.insert(word).second; ++n) word = FileSafe(labels[i]) + "_" + std::to_string(n);
+        lines.push_back({loss, false, labels[i] + ", training", labels[i] + " train", word + "_train_loss",
+                         LossColour(i), false, false});
+        lines.push_back({loss, true, labels[i] + ", validation", labels[i] + " val", word + "_val_loss",
+                         LossColour(i), true, true});
+    }
+    return lines;
+}
+
+std::vector<std::string> LossChips(const std::vector<std::string>& labels) {
+    if (labels.size() < 2) return {};
+    std::vector<std::string> chips = {"Total"};
+    chips.insert(chips.end(), labels.begin(), labels.end());
+    return chips;
+}
+
+std::string LossChartSubtitle(bool several, bool log_axis) {
+    const std::string subtitle = several ? "training and validation, each loss and the total" : "training and validation";
+    return log_axis ? subtitle + ", log axis" : subtitle;
+}
+
+std::string FileSafe(const std::string& label) {
+    std::string out;
+    for (const char ch : label) {
+        const bool word = std::isalnum(static_cast<unsigned char>(ch)) != 0;
+        if (word) out += static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        else if (!out.empty() && out.back() != '_') out += '_';
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out.empty() ? "loss" : out;
+}
+
 std::vector<Card> BuildCards(const RunFacts& facts) {
     std::vector<Card> cards;
-    TrainingCard(cards, facts, facts.train_loss_epochs, facts.latest_loss_point, "##kpi_loss", "Loss", 0, true, false);
+    const bool several = facts.losses.size() > 1;
+    TrainingCard(cards, facts, facts.train_loss_epochs, facts.latest_loss_point, "##kpi_loss",
+                 several ? "Total loss" : "Loss", 0, true, false);
+    // Several losses (TOFIX251 251.15): the total names its sum, its best
+    // goes to the hover; then a card per loss, its own value.
+    if (several && !cards.empty() && cards.back().id == "##kpi_loss") {
+        Card& total = cards.back();
+        if (!total.line2.empty()) total.tooltip += "\n" + total.line2;
+        total.line2 = LossFormula(facts.losses);
+        total.line2_tone = Tone::Faint;
+    }
+    for (size_t i = 0; several && i < facts.losses.size(); ++i) {
+        const LossFacts& loss = facts.losses[i];
+        const size_t before = cards.size();
+        TrainingCard(cards, facts, loss.train_epochs, loss.latest_point, "##kpi_loss_part", loss.label.c_str(), -1,
+                     true, false);
+        if (cards.size() == before) continue;
+        Card& card = cards.back();
+        card.id = "##kpi_loss_part_" + std::to_string(i);
+        card.colour = LossColour(i);
+        card.tooltip = loss.label + ": its own loss, " + LossScopeWords(loss.scope) + "; it counts " +
+                       Format("%g", loss.weight) + " \xC3\x97 in the total.\n" + card.tooltip;
+        if (!loss.val.Empty())
+            card.tooltip += "\nValidation after epoch " + EpochText(loss.val.x[loss.val.Size() - 1]) + ": " +
+                            Format("%.6f", loss.val.y[loss.val.Size() - 1]);
+        card.line2 = LossScopeWords(loss.scope);
+        card.line2_tone = Tone::Faint;
+    }
     TrainingCard(cards, facts, facts.train_accuracy_epochs, facts.latest_accuracy_point, "##kpi_acc", "Accuracy", 2,
                  false, true);
 
@@ -178,7 +271,7 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
         const Series& v = facts.val_loss;
         Card card;
         card.id = "##kpi_val_loss";
-        card.label = "Validation loss";
+        card.label = several ? "Total validation loss" : "Validation loss";
         card.series = 1;
         const double epoch = v.x[v.Size() - 1];
         card.value = Format("%.4f", v.y[v.Size() - 1]);

@@ -225,6 +225,12 @@ the node it concerns:
 the steps with **Stop**, and the **RL Training Dashboard** opens. Local
 Debug does not apply to an RL graph (it runs one supervised batch).
 
+On the canvas, lights run from the Environment through the networks to the
+learner, then the gradients come back in amber; SAC, TD3 and DQN show them
+only from their first gradient step. The links carry the copies and
+observation size, the actions and the values, and the learner shows the mean
+return. See [The canvas while a graph trains](../user-guide/graph-editor/canvas-while-training.md).
+
 A PPO run whose gradient becomes NaN or infinite (a learning rate too high,
 or NaN or infinite rewards or observations) ends there, as a supervised run
 ends on a NaN loss: the log and the dashboard say *The gradient became

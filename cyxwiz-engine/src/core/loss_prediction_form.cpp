@@ -110,6 +110,7 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::Embedding:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
@@ -123,12 +124,12 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
     }
 }
 
-LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan) {
+LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan, const CompiledLossHead& head) {
     LastPredictionOp out;
-    if (!plan.available || plan.loss_node_id < 0 || plan.prediction_pin_id < 0) return out;
+    if (!plan.available || head.loss_node_id < 0 || head.prediction_pin_id < 0) return out;
     const CompiledGraphNode* node = nullptr;
     for (const auto& edge : plan.edges) {
-        if (edge.to_node_id == plan.loss_node_id && edge.to_pin_id == plan.prediction_pin_id) {
+        if (edge.to_node_id == head.loss_node_id && edge.to_pin_id == head.prediction_pin_id) {
             node = FindPlanNode(plan, edge.from_node_id);
             break;
         }

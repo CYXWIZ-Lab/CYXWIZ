@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-10
 related:
   - canvas.md
   - find-and-add-nodes.md
@@ -63,6 +63,7 @@ for.
 | **Optimizer** | An optimizer. |
 | **Dataset** | A dataset. |
 | **Environment** | Simulation environment copies, for reinforcement learning. |
+| **State** | The values a step fitted on its rows (a scaler's mean and scale), from a step in *Fit + Transform* to a copy in *Transform Only*. |
 
 ## Which pins connect
 
@@ -72,11 +73,21 @@ for.
   is allowed.
 - A normal input takes **one** link. The **Input 3+** pin of merge nodes
   such as Concatenate and Add takes any number.
+- A **State** pin takes only a State from a step of the same kind: a
+  Standard Scaler's State goes to a Standard Scaler in *Transform Only*. A
+  Tensor pin does not stand in for it. See
+  [Fit on the training rows, apply to the test rows](fit-on-training-apply-to-test.md).
 - A node cannot link to itself, and the same link cannot be made twice.
 - A link cannot cross the border of an expanded subgraph. Collapse it first.
 
 The canvas does not check for loops when you link. **Compile** reports
 them.
+
+The canvas lets you link **Labels** into a Tensor input, but **Compile**
+accepts Labels only on their way to a loss's targets or a metric, through
+data and preprocessing steps such as One Hot Encode. Labels wired into a
+layer, an activation or a merge of the model are refused, naming that node:
+a model that reads its labels learns to copy them.
 
 ### Pin colours
 
@@ -118,7 +129,13 @@ Hover a link next to a node that will not compile to read
 
 ## When a link is refused
 
-When a link breaks a rule above, it snaps back. The canvas shows no
+A link that breaks a **State** rule snaps back, and the canvas says why
+while you drag over the pin ("**Cannot link**") and for a few seconds after
+you let go, for example: "State takes the fitted values of a Standard
+Scaler, not rows. Link the State output of the Standard Scaler that fits on
+the training rows."
+
+When a link breaks another rule, it snaps back. The canvas shows no
 message. The reason is written only to the log:
 
 1. Open the **Console** and its **Logs** tab.

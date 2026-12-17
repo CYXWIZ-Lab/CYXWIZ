@@ -506,8 +506,7 @@ bool BuildSequential(
 
         // A branched graph (TOFIX140 A2): a layer reads the width of the pin
         // that feeds it, not the output of the layer before it in sort order.
-        if ((!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) &&
-            !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
+        if (config.RunsOnGraphRuntime() && !layer_cfg.input_shape.empty() && layer_cfg.input_shape.size() <= 2) {
             current_input_size = layer_cfg.input_shape.back();
         }
 
@@ -686,6 +685,7 @@ bool BuildSequential(
                         nt == gui::NodeType::MultiHeadAttention ||
                         nt == gui::NodeType::CrossAttention ||
                         nt == gui::NodeType::LinearAttention ||
+                        nt == gui::NodeType::LengthRegulator ||
                         nt == gui::NodeType::TransformerEncoder ||
                         gui::IsDecoderBlockNode(nt) ||
                         nt == gui::NodeType::TimeDistributed) {
@@ -925,6 +925,25 @@ bool BuildSequential(
                 CYXWIZ_BUILDER_INFO("  [{}] CrossAttention(embed_dim={}, heads={}, dropout={})", i, embed_dim,
                                     heads, dropout);
                 current_input_size = embed_dim;
+                break;
+            }
+
+            case gui::NodeType::LengthRegulator: {
+                // Token vectors repeated by their frames (TOFIX251 251.16); the
+                // graph runtime feeds its three inputs
+                // (LengthRegulatorModule::ForwardInputs). No weights; the width
+                // stays the Encodings'.
+                const auto param = [&](const char* key, const char* fallback) {
+                    const auto it = layer_cfg.parameters.find(key);
+                    return it == layer_cfg.parameters.end() || it->second.empty() ? std::string(fallback) : it->second;
+                };
+                const auto form = param("predicted_form", "log1p") == "frames"
+                                      ? LengthRegulatorModule::PredictedForm::Frames
+                                      : LengthRegulatorModule::PredictedForm::Log1p;
+                const float scale = std::stof(param("duration_scale", "1.0"));
+                model.Add<LengthRegulatorModule>(form, scale);
+                CYXWIZ_BUILDER_INFO("  [{}] LengthRegulator(predicted={}, duration_scale={})", i,
+                                    param("predicted_form", "log1p"), scale);
                 break;
             }
 
@@ -2514,7 +2533,7 @@ QuietModelBuildScope::~QuietModelBuildScope() {
 }
 
 BuiltExecutableModel BuildExecutableFromConfig(const TrainingConfiguration& config, const LabelPolicy* labels) {
-    if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
+    if (config.RunsOnGraphRuntime()) {
         return BuildGraphExecutableFromConfig(config, labels);
     }
 
@@ -2564,9 +2583,11 @@ BuiltExecutableModel BuildGraphExecutableFromConfig(const TrainingConfiguration&
 
     const bool has_graph_ops = !config.graph_op_node_ids.empty();
 
-    // Multi-input layers (Cross Attention) run in the graph runtime even when
-    // the graph has no merge / split ops.
-    if (!has_graph_ops && config.multi_input_layer_node_ids.empty()) {
+    // Multi-input layers (Cross Attention), a source with named parts and
+    // several losses run in the graph runtime even when the graph has no
+    // merge / split ops.
+    if (!has_graph_ops && config.multi_input_layer_node_ids.empty() && !config.HasFields() &&
+        config.losses.size() <= 1) {
         std::string reason;
         if (!GraphExecutableModel::CanRunLinearPlan(config.graph_plan,
                                                    layer_node_ids,

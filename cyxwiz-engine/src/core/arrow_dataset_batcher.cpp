@@ -10,6 +10,7 @@
 #include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
+#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include "node_executors/text_column_utils.h"
 
@@ -312,31 +313,26 @@ void ArrowDatasetBatcher::InitializeColumns() {
         }
     }
 
-    // Second pass: collect feature columns (all numeric except labels)
-    for (int i = 0; i < schema->num_fields(); ++i) {
-        if (std::find(label_col_indices_.begin(), label_col_indices_.end(), i) !=
-            label_col_indices_.end()) continue;
-
-        auto field = schema->field(i);
-        // Skip internal metadata columns (double-underscore prefix) and
-        // the partition column specifically. Phase 4's TimeSeriesSplit
-        // emits a `__partition__` int8 column which the constructor
-        // already uses to build indices_; it must not leak into the
-        // feature tensor or Dense layers crash on the dimension mismatch.
-        const std::string& fname = field->name();
-        if (fname.rfind("__", 0) == 0 ||
-            (!partition_column_.empty() && fname == partition_column_)) {
-            continue;
-        }
-
-        if (IsNumericBatchFeatureType(field->type())) {
-            feature_cols_.push_back(i);
-        }
-    }
-
-    num_features_ = feature_cols_.size();
+    // Second pass: the feature columns. Phase 4's TimeSeriesSplit emits a
+    // `__partition__` int8 column which must not leak into the feature tensor.
+    SelectFeatureColumns();
     spdlog::info("ArrowDatasetBatcher: {} feature columns, label_col={}",
                  num_features_, label_col_idx_);
+}
+
+void ArrowDatasetBatcher::SelectFeatureColumns() {
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_, excluded_columns_);
+    num_features_ = feature_cols_.size();
+    DropResidentFeatures();  // the feature columns changed
+}
+
+std::vector<std::string> ArrowDatasetBatcher::FeatureColumnNames() const {
+    std::vector<std::string> names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    if (!schema) return names;
+    for (const int i : feature_cols_) names.push_back(schema->field(i)->name());
+    return names;
 }
 
 void ArrowDatasetBatcher::ExcludeColumns(const std::vector<std::string>& names) {
@@ -346,14 +342,13 @@ void ArrowDatasetBatcher::ExcludeColumns(const std::vector<std::string>& names) 
     for (const std::string& name : names) {
         const int index = schema->GetFieldIndex(name);
         if (index < 0) continue;
-        const auto at = std::find(feature_cols_.begin(), feature_cols_.end(), index);
-        if (at == feature_cols_.end()) continue;  // not a feature (the label, text, already out)
-        feature_cols_.erase(at);
+        if (std::find(feature_cols_.begin(), feature_cols_.end(), index) == feature_cols_.end())
+            continue;  // not a feature (the label, text, already out)
+        excluded_columns_.push_back(name);
         removed.push_back(name);
     }
     if (removed.empty()) return;
-    num_features_ = feature_cols_.size();
-    DropResidentFeatures();  // the feature columns changed
+    SelectFeatureColumns();
     std::string list;
     for (const auto& name : removed) list += (list.empty() ? "" : ", ") + name;
     spdlog::info("ArrowDatasetBatcher: {} column(s) kept out of the features by their roles ({}); {} feature columns",
@@ -384,16 +379,7 @@ void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
         label_col_indices_.push_back(index);
     }
 
-    feature_cols_.erase(
-        std::remove_if(feature_cols_.begin(), feature_cols_.end(),
-            [&](int index) {
-                return std::find(label_col_indices_.begin(),
-                                 label_col_indices_.end(), index) !=
-                       label_col_indices_.end();
-            }),
-        feature_cols_.end());
-    num_features_ = feature_cols_.size();
-    DropResidentFeatures();  // the feature columns changed
+    SelectFeatureColumns();
     spdlog::info(
         "ArrowDatasetBatcher: configured {} ordered regression targets and {} features",
         label_col_indices_.size(), num_features_);
@@ -426,7 +412,7 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.normalize) {
         normalize_ = true;
         norm_mean_ = transform.norm_mean;
-        norm_std_ = transform.norm_std;
+        norm_std_ = NormalizeDivisor(transform.norm_std);
     }
     // The resident rows are prepared with the role's normalisation and lengths.
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
@@ -491,6 +477,11 @@ std::optional<BatcherPhase> ArrowDatasetBatcher::SourceSamplePart(size_t index) 
     return std::find(base_indices_.begin(), base_indices_.end(), static_cast<int64_t>(index)) != base_indices_.end()
                ? std::optional<BatcherPhase>(split_phase_)
                : std::nullopt;
+}
+
+std::optional<std::vector<size_t>> ArrowDatasetBatcher::TrainSourceItems() const {
+    if (split_phase_ != BatcherPhase::Train || !dataset_) return std::nullopt;
+    return std::vector<size_t>(base_indices_.begin(), base_indices_.end());
 }
 
 void ArrowDatasetBatcher::RefuseMissingValues(const std::shared_ptr<arrow::Table>& table) const {
@@ -782,7 +773,7 @@ void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& ta
 }
 
 void ArrowDatasetBatcher::NormalizeInPlace(std::vector<float>& values) const {
-    if (!normalize_ || norm_std_ == 0.0f) return;
+    if (!normalize_) return;
     for (float& val : values) val = (val - norm_mean_) / norm_std_;
 }
 

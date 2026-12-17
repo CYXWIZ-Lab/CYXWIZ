@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <array>
 #include <memory>
-#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -51,9 +50,7 @@ struct SequenceWindowSource {
     // The unit's first row in its file or table
     int64_t UnitFirstRow(int unit) const {
         if (!file) return static_cast<int64_t>(unit) * kTableUnitRows;
-        int64_t first = 0;
-        for (int group = 0; group < unit; ++group) first += file->GetRowGroupSize(group);
-        return first;
+        return file->GetRowGroupFirstRow(unit);
     }
     std::shared_ptr<arrow::Table> ReadUnit(int unit) const {
         if (file) return file->ReadRowGroup(unit);
@@ -65,82 +62,84 @@ class ParquetSequenceBatcher : public IBatcher {
 public:
     // phases: Train, Validation, Test (Validation / Test may be empty).
     ParquetSequenceBatcher(std::array<SequenceWindowSource, 3> phases, std::string token_column, int context,
-                           SequenceBatcherConfig config)
+                           SequenceBatcherConfig config, size_t vocabulary_size, std::vector<SequenceSample> first_train)
         : phases_(std::move(phases)), token_column_(std::move(token_column)), context_(context),
-          config_(std::move(config)), rng_(config_.seed) {
+          config_(std::move(config)), vocabulary_size_(vocabulary_size), rng_(config_.seed),
+          first_train_(std::move(first_train)) {
         config_.batch_size = std::max<size_t>(1, config_.batch_size);
         Reset();
     }
 
     Batch GetNextBatch() override {
-        while (!inner_ || inner_->IsEpochComplete()) {
-            if (next_unit_ >= order_.size()) return {};
-            LoadWindow();
-        }
-        // The inner batcher's last is its unit's: the pass ends with the last unit
+        if (IsEpochComplete()) return {};
+        if (!inner_ || inner_->IsEpochComplete()) LoadWindow();
         Batch batch = inner_->GetNextBatch();
-        batch.last = batch.last && next_unit_ >= order_.size();
+        batch.last = --batches_left_ == 0;
         return batch;
     }
 
-    void Reset() override {
-        const auto& source = Source();
-        order_.resize(static_cast<size_t>(source.Units()));
-        for (size_t i = 0; i < order_.size(); ++i) order_[i] = static_cast<int>(i);
-        if (pending_seed_) {
-            rng_.seed(static_cast<std::mt19937::result_type>(*pending_seed_));
-            pending_seed_.reset();
-        }
-        const bool shuffled = phase_ == BatcherPhase::Train && config_.shuffle;
-        if (shuffled) cyxwiz::portable::Shuffle(order_.begin(), order_.end(), rng_);
-        window_units_ = shuffled ? ShuffleWindowParts(DataBudgetBytes(), UnitBytes(), order_.size()) : 1;
-        next_unit_ = 0;
-        inner_.reset();
-    }
+    void Reset() override { PrepareOrder(true); }
 
     bool BeginEpoch(uint64_t seed) override {
-        pending_seed_ = seed;
+        rng_.seed(static_cast<std::mt19937::result_type>(seed));
         Reset();
         return true;
     }
 
-    bool IsEpochComplete() const override {
-        return next_unit_ >= order_.size() && (!inner_ || inner_->IsEpochComplete());
-    }
-
-    // The epoch's batches: each window of its unit order batched on its own
-    size_t GetNumBatches() const override {
-        const auto& source = Source();
-        size_t batches = 0;
-        for (size_t first = 0; first < order_.size(); first += window_units_) {
-            size_t rows = 0;
-            for (size_t i = first; i < std::min(order_.size(), first + window_units_); ++i)
-                rows += static_cast<size_t>(std::max<int64_t>(0, source.UnitRows(order_[i])));
-            batches += (rows + config_.batch_size - 1) / config_.batch_size;
-        }
-        return batches;
-    }
+    bool IsEpochComplete() const override { return batches_left_ == 0; }
+    size_t GetNumBatches() const override { return batches_; }
 
     size_t GetNumSamples() const override {
         const auto& source = Source();
-        size_t rows = 0;
-        for (int unit = 0; unit < source.Units(); ++unit)
-            rows += static_cast<size_t>(std::max<int64_t>(0, source.UnitRows(unit)));
-        return rows;
+        if (source.file) return static_cast<size_t>(source.file->GetNumRows());
+        return source.table ? static_cast<size_t>(source.table->num_rows()) : 0;
     }
 
-    void SetPhase(BatcherPhase phase) override { phase_ = phase; }
+    void SetPhase(BatcherPhase phase) override {
+        if (phase_ == phase) return;
+        phase_ = phase;
+        // Do not reuse a partial batch from another role or advance the epoch RNG.
+        PrepareOrder(false);
+    }
 
     bool HasPhase(BatcherPhase phase) const override {
         return phase == BatcherPhase::Train || !phases_[Index(phase)].Empty();
     }
 
-    // As SequenceBatcher: the targets are the run's policy's, ids are never
-    // flattened or normalised.
     void SetRoleTransform(const RoleTransform& /*transform*/) override {}
     void SetFlatten(bool /*flatten*/) override {}
 
 private:
+    bool DropLast() const { return phase_ == BatcherPhase::Train && config_.drop_last; }
+
+    void PrepareOrder(bool restart) {
+        const auto& source = Source();
+        order_.resize(static_cast<size_t>(source.Units()));
+        for (size_t i = 0; i < order_.size(); ++i) order_[i] = static_cast<int>(i);
+        const bool shuffled = phase_ == BatcherPhase::Train && config_.shuffle;
+        if (shuffled && restart) cyxwiz::portable::Shuffle(order_.begin(), order_.end(), rng_);
+        window_units_ = shuffled ? ShuffleWindowParts(DataBudgetBytes(), UnitBytes(), order_.size()) : 1;
+        next_unit_ = 0;
+        inner_.reset();
+        carry_.clear();
+        batches_ = CountBatches();
+        batches_left_ = batches_;
+        if (!batches_ && phase_ == BatcherPhase::Train) std::vector<SequenceSample>().swap(first_train_);
+    }
+
+    size_t CountBatches() const {
+        if (DropLast()) return GetNumSamples() / config_.batch_size;
+        const auto& source = Source();
+        size_t batches = 0;
+        for (size_t first = 0; first < order_.size(); first += window_units_) {
+            size_t rows = 0;
+            for (size_t i = first; i < std::min(order_.size(), first + window_units_); ++i)
+                rows += static_cast<size_t>(source.UnitRows(order_[i]));
+            if (rows) batches += 1 + (rows - 1) / config_.batch_size;
+        }
+        return batches;
+    }
+
     static size_t Index(BatcherPhase phase) {
         return phase == BatcherPhase::Val ? 1 : phase == BatcherPhase::Test ? 2 : 0;
     }
@@ -159,25 +158,43 @@ private:
 
     // The next window of the unit order, its windows in one batcher
     void LoadWindow() {
-        std::vector<SequenceSample> samples;
-        const size_t end = std::min(order_.size(), next_unit_ + window_units_);
-        for (; next_unit_ < end; ++next_unit_) {
-            const int unit = order_[next_unit_];
-            const auto table = Source().ReadUnit(unit);
-            if (!table) throw std::runtime_error("Token windows: could not read row group " + std::to_string(unit));
-            const int column = table->schema()->GetFieldIndex(token_column_);
-            Vocabulary vocabulary;
-            int context = 0;
-            std::string error;
-            std::vector<SequenceSample> unit_samples;
-            if (column < 0 ||
-                !ReadTokenWindowSamples(table, column, context_, unit_samples, vocabulary, context, error,
-                                        Source().UnitFirstRow(unit)))
-                throw std::runtime_error(error.empty() ? "Token windows: no token column '" + token_column_ + "'"
-                                                       : error);
-            samples.insert(samples.end(), std::make_move_iterator(unit_samples.begin()),
-                           std::make_move_iterator(unit_samples.end()));
+        // Release the completed window before decoding another. Drop Last
+        // applies to the training epoch, never to individual file groups.
+        inner_.reset();
+        if (!first_train_.empty()) {
+            // Shuffle can move group zero outside the first window. Avoid holding
+            // that extra group in memory while decoding the selected window.
+            const auto end = order_.begin() + std::min(order_.size(), window_units_);
+            if (phase_ != BatcherPhase::Train || std::find(order_.begin(), end, 0) == end)
+                std::vector<SequenceSample>().swap(first_train_);
         }
+        auto samples = std::move(carry_);
+        carry_.clear();
+        do {
+            const size_t end = std::min(order_.size(), next_unit_ + window_units_);
+            for (; next_unit_ < end; ++next_unit_) {
+                const int unit = order_[next_unit_];
+                if (phase_ == BatcherPhase::Train && unit == 0 && !first_train_.empty()) {
+                    if (samples.empty()) samples.swap(first_train_);
+                    else {
+                        samples.insert(samples.end(), std::make_move_iterator(first_train_.begin()),
+                                       std::make_move_iterator(first_train_.end()));
+                        std::vector<SequenceSample>().swap(first_train_);
+                    }
+                    continue;
+                }
+                const auto table = Source().ReadUnit(unit);
+                if (!table) throw std::runtime_error("Token windows: could not read row group " + std::to_string(unit));
+                const int column = table->schema()->GetFieldIndex(token_column_);
+                std::string error;
+                if (column < 0 ||
+                    !AppendTokenWindowRows(table, column, context_, vocabulary_size_, config_.word_pad_id,
+                                           samples, error, Source().UnitFirstRow(unit)))
+                    throw std::runtime_error(error.empty() ? "Token windows: no token column '" + token_column_ + "'"
+                                                           : error);
+            }
+        } while (DropLast() && samples.size() < config_.batch_size && next_unit_ < order_.size());
+
         SequenceBatcherConfig unit_config = config_;
         unit_config.train_indices.clear();
         unit_config.val_indices.clear();
@@ -185,6 +202,18 @@ private:
         unit_config.drop_last = false;
         unit_config.shuffle = phase_ == BatcherPhase::Train && config_.shuffle;
         unit_config.seed = static_cast<uint32_t>(rng_());
+        if (DropLast() && samples.size() % config_.batch_size != 0) {
+            // Choose the tail after mixing so the same last rows are not always discarded.
+            if (unit_config.shuffle) {
+                std::mt19937 mix(unit_config.seed);
+                cyxwiz::portable::Shuffle(samples.begin(), samples.end(), mix);
+                unit_config.shuffle = false;
+            }
+            const size_t full = samples.size() - samples.size() % config_.batch_size;
+            if (next_unit_ < order_.size() && batches_left_ > full / config_.batch_size)
+                carry_.assign(std::make_move_iterator(samples.begin() + full), std::make_move_iterator(samples.end()));
+            samples.resize(full);
+        }
         inner_ = std::make_unique<SequenceBatcher>(std::move(samples), unit_config);
     }
 
@@ -192,8 +221,12 @@ private:
     std::string token_column_;
     int context_ = 0;
     SequenceBatcherConfig config_;
+    size_t vocabulary_size_;
     std::mt19937 rng_;
-    std::optional<uint64_t> pending_seed_;
+    std::vector<SequenceSample> first_train_;
+    std::vector<SequenceSample> carry_;
+    size_t batches_ = 0;
+    size_t batches_left_ = 0;
     BatcherPhase phase_ = BatcherPhase::Train;
     std::vector<int> order_;
     size_t next_unit_ = 0;

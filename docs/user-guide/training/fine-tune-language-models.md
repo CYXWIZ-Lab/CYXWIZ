@@ -113,6 +113,17 @@ is context. The output carries a `__target_mask` column and the metadata
 - A vocabulary file is required: supervised windows never fit a new
   vocabulary.
 - An empty response is an error.
+
+Each batch is as long as its longest window, not Max length: a batch of short
+examples is built, run forward and backward at its own length. When most
+examples are far shorter than Max length, an epoch takes a fraction of the
+time it would at full length, and the loss is the same, since a causal model
+never reads a later position and the padded targets are not counted. A
+preference pair's chosen and rejected windows share the longer one's length.
+A model with a layer that reads the padded steps (a Flatten, a Dense over the
+steps, a Cross Attention) keeps every batch at Max length; the run log says
+which (`SequenceBatcher: batches padded to ...`). See [padded token
+rows](../../concepts/padded-token-rows.md#batch-length).
 - Use the same supervision mode for training, validation and test data.
 - If you set **Rejected column**, the Tokenizer saves preference pairs with
   `cyxwiz.token_windows.supervision = preference_pairs`. Keep exactly one
@@ -120,6 +131,11 @@ is context. The output carries a `__target_mask` column and the metadata
   `__rejected_valid_targets`. The loader refuses any of these columns in
   plain or response-only windows. To train on the chosen answers alone,
   clear **Rejected column** and rebuild the windows.
+- When streaming Parquet windows with **Drop Last** enabled, training
+  combines rows across groups to fill each batch. Only an incomplete batch
+  at the end of the epoch is dropped. For example, four one-row groups
+  with a batch size of three give one training batch. Validation and test
+  keep every row.
 - If the loader cannot read the first Parquet row group, check that the
   file is accessible and that the export finished before starting training.
 
@@ -265,8 +281,8 @@ length, so a longer context needs no special step:
 
 A model with a learned position table fails at Start from with *Checkpoint
 shape mismatch for parameter '<name>'*: it cannot change context this way.
-A longer context costs memory (a 768 window holds three times the tokens of
-a 256 window), so lower the micro-batch and raise gradient accumulation to
+A longer context costs memory for the batches that hold long examples (a 768
+window holds three times the tokens of a 256 window), so lower the micro-batch and raise gradient accumulation to
 keep the effective batch.
 
 ## Related

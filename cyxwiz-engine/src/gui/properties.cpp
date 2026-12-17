@@ -19,12 +19,18 @@
 #include "../core/data_registry.h"
 #include "../core/extension_node_metadata.h"
 #include "../core/file_dialogs.h"
+#include "../core/fitted_state_link.h"
+#include "../core/fitted_state_presentation.h"
 #include "../core/live_graph_compile.h"
+#include "../core/normalize_from_training.h"
 #include "../core/normalize_statistics.h"
+#include "../core/training_manager.h"
 #include "../core/parquet_backed_dataset.h"
 #include "../core/rl_graph_compile.h"
 #include "../core/dashboard/dashboard_model.h"
 #include "../core/plot/plot_model.h"
+#include "plot/plot_image_source.h"
+#include "plot/plot_window.h"
 #include "../core/transformer_configuration_policy.h"
 #include "icons.h"
 #include "ui_buttons.h"
@@ -121,9 +127,10 @@ properties_truth::DatasetTruthFact BuildDatasetTruthFact(const MLNode& node) {
 
     if (const auto audio = registry.CopyAudioDatasetEntry(fact.dataset_name)) {
         fact.found = true;
-        fact.backing_store = "AudioDataset";
+        fact.backing_store = audio->paired ? "PairedSpeech" : "AudioDataset";
         fact.rows = audio->num_samples;
-        fact.has_labels = audio->labeled_subdirs || !audio->label_col.empty();
+        // Paired speech gives text per recording, no classes.
+        fact.has_labels = !audio->paired && (audio->labeled_subdirs || !audio->label_col.empty());
         fact.has_label_column_metadata = !audio->label_col.empty();
         fact.label_column = audio->label_col;
         fact.has_class_count = true;
@@ -633,7 +640,7 @@ void Properties::RenderSettings(MLNode& node) {
     const bool any_loose = std::any_of(view_.loose_truths.begin(), view_.loose_truths.end(),
                                        [this](const cyxwiz::properties_view::Truth* tr) { return !shown_truth_keys_.count(tr->canonical_key); });
     if (view_.data || any_loose) RenderLooseTruths(node);
-    if (!view_.settings_note.empty()) Wrapped(t.text_dim, view_.settings_note);
+    if (!view_.settings_note.empty()) Wrapped(view_.settings_note_warns ? t.warning : t.text_dim, view_.settings_note);
 
     if (!view_.truths.empty()) {
         const bool open = settings_details_open_.count(node.id) > 0;
@@ -707,9 +714,12 @@ void Properties::RenderInsideLayer() {
 }
 
 // "What it does" (mockup M1): what an audio feature node or Normalize
-// computes, gives, where and in which runs, and what it is checked against.
+// computes, gives, where and in which runs, and what it is checked against;
+// a paired speech Data Loader's named pins, one row each (mockup M2).
 void Properties::RenderWhatItDoes(MLNode& node) {
-    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr);
+    const auto rows = cyxwiz::audio_input_view::WhatItDoes(node, live_compile_ ? live_compile_->Config() : nullptr,
+                                                           node_editor_ ? &node_editor_->GetNodes() : nullptr,
+                                                           node_editor_ ? &node_editor_->GetLinks() : nullptr);
     if (rows.empty()) return;
     if (!Section("What it does", section_what_open_)) return;
     std::vector<cyxwiz::ui::KeyValue> facts;
@@ -757,10 +767,16 @@ void Properties::RenderNormalizeStatistics(MLNode& node, std::string& value, boo
 }
 
 void Properties::RenderMetadataRows(MLNode& node, const View& view) {
+    bool fitted_shown = false;
     for (const auto& group : view.groups) {
         if (group.name.empty()) {
             properties_rows::Rows rows("##flat");
             if (rows.ok) for (const auto& row : group.rows) RenderMetadataRow(node, row);
+            continue;
+        }
+        if (group.name == "Fitted state" && cyxwiz::IsFitCapableNode(node.type)) {
+            RenderFittedState(node, &group);
+            fitted_shown = true;
             continue;
         }
         if (!ImGui::TreeNodeEx(group.name.c_str(), group.advanced ? 0 : ImGuiTreeNodeFlags_DefaultOpen)) continue;
@@ -770,6 +786,69 @@ void Properties::RenderMetadataRows(MLNode& node, const View& view) {
         }
         ImGui::TreePop();
     }
+    // In Fit + Transform the state file row is hidden: the section stands alone.
+    if (!fitted_shown && cyxwiz::IsFitCapableNode(node.type)) RenderFittedState(node, nullptr);
+}
+
+void Properties::RenderFittedState(MLNode& node, const cyxwiz::properties_view::SettingGroup* group) {
+    namespace fv = cyxwiz::fitted_state_view;
+    if (!node_editor_) return;
+    constexpr size_t kStateSummariesKept = 64;
+    const auto summary_of = [this](const std::string& path) -> std::optional<fv::StateSummary> {
+        const double now = ImGui::GetTime();
+        if (const auto cached = state_summaries_.find(path); cached != state_summaries_.end()) {
+            // Not there yet (a run still writing it, a path being typed): again a second later.
+            if (cached->second.summary || now - cached->second.read_at < 1.0) return cached->second.summary;
+            state_summaries_.erase(cached);
+        }
+        if (state_summaries_.size() >= kStateSummariesKept) state_summaries_.clear();
+        return state_summaries_.emplace(path, StateSummaryRead{fv::ReadStateSummary(path), now}).first->second.summary;
+    };
+    fv::Inputs in;
+    in.node = &node;
+    in.nodes = &node_editor_->GetNodes();
+    in.links = &node_editor_->GetLinks();
+    // The values the latest run saved or applied, whichever run it was (Execute
+    // Pipeline, a Plot's run, the steps training runs).
+    in.last_state = [nodes = in.nodes, &summary_of](int id) -> std::optional<fv::StateSummary> {
+        const auto n = std::find_if(nodes->begin(), nodes->end(), [id](const MLNode& m) { return m.id == id; });
+        if (n == nodes->end()) return std::nullopt;
+        const std::string path = cyxwiz::LatestFittedState(id, n->type);
+        if (path.empty()) return std::nullopt;
+        return summary_of(path);
+    };
+    in.state_file = summary_of;
+    const fv::View view = fv::Build(in);
+    if (!view.applies) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    if (!ImGui::TreeNodeEx("Fitted state", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    {
+        properties_rows::Rows rows("##fitted_state");
+        if (rows.ok) {
+            int link_id = 0;
+            for (const auto& row : view.rows) {
+                properties_rows::Label(row.label.c_str());
+                if (row.link_node < 0) {
+                    properties_rows::Value(row.text, t.text);
+                } else {
+                    // "From: Standard Scaler (State link)": the name opens that node.
+                    ImGui::PushID(++link_id);
+                    if (cyxwiz::ui::InlineLink(row.link_text.c_str())) node_editor_->FocusNode(row.link_node, true);
+                    cyxwiz::ui::Tooltip("Show this node on the canvas");
+                    ImGui::PopID();
+                    if (!row.after.empty()) {
+                        ImGui::SameLine(0.0f, 0.0f);
+                        ImGui::TextColored(t.text_dim, "%s", row.after.c_str());
+                    }
+                }
+            }
+            if (view.show_state_file && group)
+                for (const auto& row : group->rows) RenderMetadataRow(node, row);
+            if (!view.note.empty()) properties_rows::Note(view.note.c_str());
+        }
+    }
+    if (!view.not_ready.empty()) cyxwiz::ui::NoticeLine(view.not_ready, t.warning);
+    ImGui::TreePop();
 }
 
 size_t Properties::NormalizeChannels(const MLNode& node) const {
@@ -834,6 +913,8 @@ void Properties::RenderChannelRows(MLNode& node, const cyxwiz::properties_view::
     const auto source = node.parameters.find("statistics_source");
     if (!imagenet && !is_mean && source != node.parameters.end() && !source->second.empty()) {
         properties_rows::Note(("From Data Studio: " + source->second).c_str());
+        properties_rows::Note("Typed numbers stay fixed. If the split or the steps before Normalize change, measure "
+                              "again, or choose From the training rows.");
         const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
         if (open_profile_ && config && !config->dataset_name.empty() &&
             cyxwiz::ui::LinkButton("Measure again in Data Studio"))
@@ -847,6 +928,12 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     if (param.type == "channels") {
         ImGui::PushID(param.name.c_str());
         RenderChannelRows(node, row);
+        ImGui::PopID();
+        return;
+    }
+    if (param.type == "kernel") {
+        ImGui::PushID(param.name.c_str());
+        RenderKernelRows(node, row);
         ImGui::PopID();
         return;
     }
@@ -1030,10 +1117,19 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
         const char* browse_label = ICON_FA_FOLDER_OPEN "##browse";
         const float browse = cyxwiz::ui::ButtonWidth(browse_label, cyxwiz::ui::ButtonSize::Small);
         ImGui::SetNextItemWidth(std::max(40.0f, editor_width - browse - t.space_sm));
-        if (ImGui::InputText("##value", buf, sizeof(buf))) {
+        // A State file typed or picked is kept from now on (fitted_state_link.h),
+        // whichever run comes next.
+        const auto keep_named = [&param](const std::string& path) {
+            if (param.name != "state_path") return;
+            gui::MLNode named;
+            named.parameters["state_path"] = path;
+            cyxwiz::KeepNamedFittedStateFiles({named});
+        };
+        if (ImGui::InputTextWithHint("##value", param.name == "state_path" ? "No state file" : "", buf, sizeof(buf))) {
             value = buf;
             changed = true;
         }
+        if (ImGui::IsItemDeactivatedAfterEdit()) keep_named(value);
         if (!value.empty()) cyxwiz::ui::Tooltip(value.c_str());
         ImGui::SameLine(0.0f, t.space_sm);
         const bool browse_clicked = cyxwiz::ui::SecondaryButton(browse_label);
@@ -1042,10 +1138,6 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             std::optional<std::string> picked;
             if (folder) {
                 picked = cyxwiz::FileDialogs::SelectFolder("Select Folder", value.empty() ? nullptr : value.c_str());
-            } else if (properties_rules::ShouldUseSaveFileDialog(node, param)) {
-                picked = cyxwiz::FileDialogs::SaveFile("Save Fitted State",
-                                                       {{"CyxWiz Fitted State", "cyxstate.json"}, {"JSON", "json"}},
-                                                       value.empty() ? nullptr : value.c_str(), "fitted_state.cyxstate.json");
             } else {
                 picked = cyxwiz::FileDialogs::OpenFile(
                     param.name == "state_path" ? "Load Fitted State" : "Select File",
@@ -1057,6 +1149,7 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
             if (picked) {
                 value = *picked;
                 changed = true;
+                keep_named(value);
             }
         }
     } else {
@@ -1116,6 +1209,29 @@ void Properties::RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::
     properties_rows::Status(param.name.c_str());
     if (!row.validation_error.empty()) properties_rows::Note(row.validation_error.c_str());
     ImGui::PopID();
+    // Normalize from the training rows: under Per, what the last run measured.
+    if (node.type == NodeType::Normalize && param.name == "per") RenderNormalizeRun(node);
+}
+
+// Normalize from the training rows (TOFIX253 Part B): the values the trained
+// model keeps, or the card before the first run.
+void Properties::RenderNormalizeRun(const MLNode& node) {
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    properties_rows::Note(cyxwiz::kNormalizeFromTrainingNote);
+    const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
+    const bool images = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Image;
+    const auto last = cyxwiz::TrainingManager::Instance().GetActiveModelPreprocessing();
+    const auto view = cyxwiz::BuildNormalizeRunView(last ? &*last : nullptr, node.id, images);
+    if (!view.measured) {
+        properties_rows::Note(view.card.c_str());
+        return;
+    }
+    properties_rows::Section("USED BY THE LAST RUN");
+    for (const auto& row : view.rows) {
+        properties_rows::Label(row[0].c_str());
+        properties_rows::Value("mean " + row[1] + " \xC2\xB7 std " + row[2], t.text);
+    }
+    properties_rows::Note(view.footer.c_str());
 }
 
 void Properties::RenderLooseTruths(MLNode& node) {
@@ -1182,9 +1298,21 @@ void Properties::RenderViewSettings(MLNode& node) {
     const std::string json = it != node.parameters.end() ? it->second : std::string();
     std::vector<std::pair<std::string, std::string>> rows;
     std::string problem;
+    bool image_plot = false;
     if (plot) {
         cyxwiz::plot::PlotSpec spec;
-        if (json.empty() || cyxwiz::plot::SpecFromJson(json, spec, &problem)) rows = cyxwiz::plot::SpecSummary(spec);
+        if (json.empty() || cyxwiz::plot::SpecFromJson(json, spec, &problem)) {
+            // On images (TOFIX137): the image kind and its settings.
+            const auto images = node_editor_ ? node_editor_->PlotImageInfoOf(node.id) : NodeEditor::PlotImageInfo{};
+            if (images.images) {
+                const auto* entry = cyxwiz::DataRegistry::Instance().GetImageDatasetEntry(images.dataset);
+                rows = cyxwiz::plot::ImageSpecSummary(spec, images.gallery, cyxwiz::plot::UserImageDefaults(),
+                                                      entry ? entry->ShownClassNames() : std::vector<std::string>());
+                image_plot = true;
+            } else {
+                rows = cyxwiz::plot::SpecSummary(spec, cyxwiz::plot::UserBoundaryDefaults());
+            }
+        }
     } else {
         cyxwiz::dashboard::DashboardSpec spec;
         if (json.empty() || cyxwiz::dashboard::DashboardFromJson(json, spec, &problem)) rows = cyxwiz::dashboard::DashboardSummary(spec);
@@ -1193,7 +1321,7 @@ void Properties::RenderViewSettings(MLNode& node) {
     if (!problem.empty()) {
         ImGui::TextColored(t.warning, "The saved settings could not be read: %s", problem.c_str());
         ImGui::TextColored(t.text_dim, "Opening the %s starts from the defaults.", plot ? "Plot window" : "Dashboard");
-    } else if (json.empty() && plot) {
+    } else if (json.empty() && plot && !image_plot) {
         ImGui::TextColored(t.text_dim, "Not set up yet: open the Plot window to pick the plot type and columns.");
     }
     if (!rows.empty() && ImGui::BeginTable("##view_settings", 2, ImGuiTableFlags_SizingStretchProp)) {

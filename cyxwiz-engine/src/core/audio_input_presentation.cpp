@@ -3,14 +3,22 @@
 #include "audio_clip_policy.h"
 #include "audio_features.h"
 #include "audio_formats.h"
+#include "datasets/class_order.h"
+#include "graph_node_factory.h"
+#include "normalize_from_training.h"
+#include "paired_speech_text.h"
+#include "path_text.h"
 #include "prepared_audio_set.h"
+#include "sample_split.h"
 #include "sequence_length_readers.h"
 #include "sequence_pool_layers.h"
 #include "../gui/node_editor.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <numeric>
 #include <set>
 
@@ -267,7 +275,8 @@ ClipView MakeClipView(AudioClipMode mode, double cap_seconds, int sample_rate, c
 }
 
 FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes, const std::vector<::gui::NodeLink>& links,
-                                        int input_id, AudioPreprocessingConfig& feature) {
+                                        int input_id, AudioPreprocessingConfig& feature, int* node_id) {
+    if (node_id) *node_id = -1;
     std::set<int> seen{input_id};
     std::vector<int> frontier{input_id};
     for (size_t i = 0; i < frontier.size(); ++i) {
@@ -277,13 +286,24 @@ FeatureAfterInput FindFeatureAfterInput(const std::vector<::gui::MLNode>& nodes,
                 std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == link.to_node; });
             if (next == nodes.end()) continue;
             if (next->type == ::gui::NodeType::Spectrogram || next->type == ::gui::NodeType::MelSpectrogram ||
-                next->type == ::gui::NodeType::MFCC)
+                next->type == ::gui::NodeType::MFCC) {
+                if (node_id) *node_id = next->id;
                 return ReadAudioFeatureNode(*next, feature).empty() ? FeatureAfterInput::Feature
                                                                     : FeatureAfterInput::Invalid;
+            }
             frontier.push_back(next->id);
         }
     }
     return FeatureAfterInput::None;
+}
+
+std::string FeatureNodeKey(const std::vector<::gui::MLNode>& nodes, FeatureAfterInput found, int node_id) {
+    std::string key = std::to_string(static_cast<int>(found)) + '|' + std::to_string(node_id);
+    const auto node = std::find_if(nodes.begin(), nodes.end(), [&](const ::gui::MLNode& n) { return n.id == node_id; });
+    if (node == nodes.end()) return key;
+    key += '|' + std::to_string(static_cast<int>(node->type));
+    for (const auto& [name, value] : node->parameters) key += '\n' + name + '=' + value;
+    return key;
 }
 
 std::string FeatureFacts(const AudioPreprocessingConfig& feature) {
@@ -308,6 +328,8 @@ const std::vector<StatisticsChoice>& StatisticsChoices() {
         {"same", "Same for every channel", "one mean and std typed here"},
         {"per_channel", "Per channel", "image channels"},
         {"imagenet", "ImageNet", "pretrained image models"},
+        {"training", "From the training rows",
+         "tables and images: measured on the Train part at each run's start (not for audio)"},
     };
     return choices;
 }
@@ -317,6 +339,7 @@ std::string ScalingFacts(const std::string& statistics) {
     if (statistics == "per_clip") return "per clip, each by its own frames";
     if (statistics == "per_channel") return "per image channel (not for audio features)";
     if (statistics == "imagenet") return "ImageNet (not for audio features)";
+    if (statistics == "training") return "from the training rows, measured at each run's start (not for audio)";
     return "one mean and std typed on the node";
 }
 
@@ -356,14 +379,27 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
     if (statistics == "per_channel") return "For images: one mean and std per channel. Not for audio features.";
     if (statistics == "imagenet")
         return "For images: mean (0.485, 0.456, 0.406), std (0.229, 0.224, 0.225). Not for audio features.";
+    if (statistics == "training")
+        return std::string("Measured at the start of every run on the Train part only, and kept with the model and "
+                           "its checkpoints: Run Test, a warm start and a resume use those values, never measured "
+                           "again. Per, below, picks one value or one pair per image channel and shows what the last "
+                           "run measured.\n") +
+               kNormalizeTrainingNotForAudio;
     return "The mean and std typed here, the same for every value.";
 }
 
 namespace {
 
 // A row's real steps in words: a clip's own frames (features), a clip's own
-// samples (the raw waveform: no feature node), a row's real tokens.
-std::string OwnSteps(const TrainingConfiguration& compiled) {
+// samples (the raw waveform: no feature node), a row's real tokens. A
+// source with named parts (TOFIX251 251.13): the part whose lengths reach
+// layer `index`, by its pin's name.
+std::string OwnSteps(const TrainingConfiguration& compiled, size_t index) {
+    if (compiled.HasFields()) {
+        const auto input = LayersSequenceLengthsInput(compiled);
+        if (index < input.size() && input[index] && *input[index] < compiled.fields.size())
+            return "each row up to its " + compiled.fields[*input[index]].name + " length";
+    }
     if (compiled.preprocessing_domain != PreprocessingDomain::Audio) return "each row's real tokens";
     return compiled.audio_preprocessing.has_feature_node ? "each clip's own frames" : "each clip's own samples";
 }
@@ -417,7 +453,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (steps && LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled) +
+        lengths = "Read: each row is pooled over its own steps (" + OwnSteps(*compiled, index) +
                   "), and the padding is never read; its gradient is 0.";
     } else if (steps && RunHasSequenceLengths(*compiled)) {
         const auto stop = SequencePoolLengthsStop(*compiled, index);
@@ -429,7 +465,7 @@ std::vector<Row> GlobalPoolRows(const ::gui::MLNode& node, const TrainingConfigu
                             "padding).");
     } else if (conv && LayersReadingSequenceLengths(*compiled)[index]) {
         lengths = "Read: each row is pooled over its own steps after the section's convolutions and pools (" +
-                  OwnSteps(*compiled) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
+                  OwnSteps(*compiled, index) + " through floor((L + 2p - d(k - 1) - 1) / s) + 1), and the padding is never read; its gradient "
                   "is 0.";
     } else if (conv) {
         lengths = NoLengths(*compiled, "Not needed: every row has the same steps.");
@@ -482,7 +518,7 @@ std::vector<Row> SequenceWindowRows(const ::gui::MLNode& node, const TrainingCon
     if (!known) {
         lengths = "Known when the graph compiles.";
     } else if (LayersReadingSequenceLengths(*compiled)[index]) {
-        lengths = std::string("Read: each row reads its own steps only (") + OwnSteps(*compiled) +
+        lengths = std::string("Read: each row reads its own steps only (") + OwnSteps(*compiled, index) +
                   "; the padding is read as " + (max ? "-inf" : "0") + ", as the row alone is padded), its own " +
                   "output steps are " + steps_rule + " of its length, the ones after them are 0, and no gradient " +
                   "reaches the padding.";
@@ -519,7 +555,7 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
                                                       "] per sample: the same shape as its input."
                                                 : std::string("The same shape as its input, [L, C] per sample.")});
     rows.push_back({"Sequence lengths",
-                    lengths ? "Read: " + OwnSteps(*compiled) + " after the windows before it; the steps after them "
+                    lengths ? "Read: " + OwnSteps(*compiled, index) + " after the windows before it; the steps after them "
                                   "stay 0 and get no gradient, and the running estimates count the real steps only "
                                   "(the variance times R / (R - 1))."
                             : NoLengths(*compiled, "Not needed: every row has the same steps.")});
@@ -533,8 +569,14 @@ std::vector<Row> SequenceBatchNormRows(const ::gui::MLNode& node, const Training
 
 }  // namespace
 
-std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled) {
+std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                            const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
     std::vector<Row> rows;
+    if (::gui::IsPairedSpeechDataLoader(node)) return PairedPinRows(node, compiled, nodes, links);
+    if (::gui::IsPairedSpeechDataInput(node)) {
+        if (nodes && links) rows.push_back(PairedPartsRow(node, *nodes, *links));
+        return rows;
+    }
     if (node.type == ::gui::NodeType::GlobalAvgPool || node.type == ::gui::NodeType::GlobalMaxPool)
         return GlobalPoolRows(node, compiled);
     if (node.type == ::gui::NodeType::BatchNorm) return SequenceBatchNormRows(node, compiled);
@@ -554,8 +596,15 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                                          "delta-deltas each by their own mean and std)"
             : statistics == "per_channel" ? "Each pixel becomes (x - mean[c]) / std[c] for its channel c"
             : statistics == "imagenet"    ? "Each pixel becomes (x - mean[c]) / std[c] with torchvision's ImageNet values"
+            : statistics == "training"    ? "Each value becomes (x - mean) / std with the mean and std measured at "
+                                            "the start of every run on the Train part only (one pair, or one per "
+                                            "image channel), kept with the model"
                                           : "Each value becomes (x - mean) / std with the mean and std typed here";
         const bool audio_graph = compiled && compiled->preprocessing_domain == PreprocessingDomain::Audio;
+        if (audio_graph && statistics == "training") {
+            rows.push_back({"Computes", std::string("Nothing: Compile refuses it. ") + kNormalizeTrainingNotForAudio});
+            return rows;
+        }
         const bool waveform = audio_graph && !compiled->audio_preprocessing.has_feature_node;
         if (waveform && statistics == "per_clip")
             computes = "Each sample becomes (x - mean) / std, with each clip's own mean and std over its real samples "
@@ -671,6 +720,713 @@ std::vector<Row> WhatItDoes(const ::gui::MLNode& node, const TrainingConfigurati
                              ? std::string()
                              : "; the deltas torchaudio compute_deltas on each clip's own frames")});
     return rows;
+}
+
+// --- Paired speech ------------------------------------------------------
+
+namespace {
+
+const char* const kCategory = "paired_speech";
+
+std::string ParamOr(const Parameters& params, const char* key, const std::string& fallback) {
+    const auto it = params.find(key);
+    return it == params.end() ? fallback : it->second;
+}
+
+// A cell for a picker or a table: one line, cut to `most` characters (bytes
+// of a UTF-8 lead kept whole).
+std::string Short(const std::string& cell, size_t most) {
+    std::string line = cell;
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    if (line.size() <= most) return line;
+    size_t cut = most;
+    while (cut > 0 && (static_cast<unsigned char>(line[cut]) & 0xC0) == 0x80) --cut;
+    return line.substr(0, cut) + "...";
+}
+
+std::string Tenths(double seconds) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.1f", seconds);
+    return text;
+}
+
+std::string Quoted(const std::string& text) { return "'" + text + "'"; }
+
+std::string Join(const std::vector<std::string>& parts, const char* between) {
+    std::string text;
+    for (const auto& part : parts) text += (text.empty() ? "" : between) + part;
+    return text;
+}
+
+const char* RoleLabel(PairedSpeechRole role) {
+    switch (role) {
+        case PairedSpeechRole::Audio: return "Audio";
+        case PairedSpeechRole::Text: return "Text";
+        case PairedSpeechRole::Speaker: return "Speaker";
+        case PairedSpeechRole::Durations: return "Durations column";
+        case PairedSpeechRole::Group: return "Group";
+    }
+    return "";
+}
+
+const std::string& Picked(const PairedSpeechSettings& s, PairedSpeechRole role) {
+    switch (role) {
+        case PairedSpeechRole::Audio: return s.audio_column;
+        case PairedSpeechRole::Text: return s.text_column;
+        case PairedSpeechRole::Speaker: return s.speaker_column;
+        case PairedSpeechRole::Durations: return s.durations_column;
+        case PairedSpeechRole::Group: break;
+    }
+    return s.group_column;
+}
+
+// The usable rows' texts as the fit reads them.
+std::vector<std::string> UsableTexts(const AudioManifest& manifest, bool lowercase) {
+    std::vector<std::string> texts;
+    for (const auto& row : manifest.rows)
+        if (row.Usable()) texts.push_back(NormalizeSpeechText(row.text, lowercase));
+    return texts;
+}
+
+// The characters of `texts` (one code point each).
+std::set<std::string> CharactersOf(const std::vector<std::string>& texts) {
+    std::set<std::string> characters;
+    for (const auto& text : texts) {
+        for (size_t i = 0; i < text.size();) {
+            size_t n = 1;
+            while (i + n < text.size() && (static_cast<unsigned char>(text[i + n]) & 0xC0) == 0x80) ++n;
+            characters.insert(text.substr(i, n));
+            i += n;
+        }
+    }
+    return characters;
+}
+
+}  // namespace
+
+bool IsPairedSpeech(const Parameters& params) { return ParamOr(params, "file_category", "") == kCategory; }
+
+PairedSpeechSettings ReadPairedSpeechSettings(const Parameters& params) {
+    PairedSpeechSettings s;
+    s.audio_column = ParamOr(params, "audio_filename_col", "");
+    s.text_column = ParamOr(params, "audio_text_col", "");
+    s.speaker_column = ParamOr(params, "audio_speaker_col", "");
+    s.group_column = ParamOr(params, "audio_group_col", "");
+    s.durations_column = ParamOr(params, "audio_durations_col", "");
+    ReadAudioDurationsMode(ParamOr(params, "audio_durations", "align"), s.durations);
+    s.lowercase = ParamOr(params, "audio_lowercase", "true") != "false";
+    const std::string delimiter = ParamOr(params, "delimiter", "");
+    s.delimiter = delimiter == "\\t" ? '\t' : delimiter.empty() ? '\0' : delimiter[0];
+    s.has_header = ParamOr(params, "has_header", "true") != "false";
+    const auto quote = params.find("quote_char");
+    if (quote != params.end()) s.quote = quote->second.empty() ? '\0' : quote->second[0];
+    return s;
+}
+
+void WritePairedSpeechSettings(const PairedSpeechSettings& s, Parameters& params) {
+    params["file_category"] = kCategory;
+    params["audio_filename_col"] = s.audio_column;
+    params["audio_text_col"] = s.text_column;
+    params["audio_speaker_col"] = s.speaker_column;
+    params["audio_group_col"] = s.group_column;
+    params["audio_durations"] = AudioDurationsModeWord(s.durations);
+    params["audio_durations_col"] = s.durations_column;
+    params["audio_lowercase"] = s.lowercase ? "true" : "false";
+    params["delimiter"] = s.delimiter == '\0' ? std::string() : std::string(1, s.delimiter);
+    params["has_header"] = s.has_header ? "true" : "false";
+    params["quote_char"] = s.quote == '\0' ? std::string() : std::string(1, s.quote);
+    // Read whole: a sentence is never cut to a length.
+    params["audio_clip_mode"] = AudioClipModeWord(AudioClipMode::Whole);
+}
+
+const std::vector<std::string>& PairedSpeechOnlyKeys() {
+    static const std::vector<std::string> keys = {"audio_text_col", "audio_speaker_col", "audio_durations",
+                                                  "audio_durations_col", "audio_lowercase"};
+    return keys;
+}
+
+int PairedDelimiterIndex(char delimiter) {
+    switch (delimiter) {
+        case ',': return 1;
+        case '\t': return 2;
+        case ';': return 3;
+        case '|': return 4;
+        default: return 0;
+    }
+}
+
+char PairedDelimiterAt(int index) {
+    static const char kDelimiters[] = {'\0', ',', '\t', ';', '|'};
+    return index >= 0 && index < 5 ? kDelimiters[index] : '\0';
+}
+
+std::vector<PairedColumnRow> PairedColumnRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings) {
+    std::vector<PairedColumnRow> rows;
+    const bool header = settings.has_header;
+    const auto first_cell = [&](size_t column) -> std::string {
+        if (head.rows.empty() || column >= head.rows.front().size()) return {};
+        return head.rows.front()[column];
+    };
+    for (const PairedSpeechRole role : {PairedSpeechRole::Audio, PairedSpeechRole::Text, PairedSpeechRole::Speaker,
+                                        PairedSpeechRole::Group, PairedSpeechRole::Durations}) {
+        PairedColumnRow row;
+        row.role = role;
+        row.label = RoleLabel(role);
+        const bool by_name = role != PairedSpeechRole::Group;
+        row.choices.push_back({"", by_name ? "Find by name" : "None"});
+        for (size_t c = 0; c < head.columns.size(); ++c) {
+            const std::string cell = first_cell(c);
+            row.choices.push_back({head.columns[c], header || cell.empty() ? head.columns[c]
+                                                                            : head.columns[c] + kDot + Short(cell, 32)});
+        }
+        const std::string& picked = Picked(settings, role);
+        const int found = FindPairedSpeechColumn(head.columns, role, picked);
+        const auto first_row = [&](int column) {
+            const std::string cell = first_cell(static_cast<size_t>(column));
+            return header || cell.empty() ? std::string() : "first row: " + Quoted(Short(cell, 48));
+        };
+        if (!picked.empty()) {
+            row.shown = picked;
+            if (head.error.empty() && found < 0) {
+                row.note = Quoted(picked) + " is not a column of this file.";
+                row.tone = Tone::Error;
+            } else if (found >= 0) {
+                row.note = first_row(found);
+            }
+        } else if (found >= 0) {
+            row.shown = head.columns[static_cast<size_t>(found)] + " (by its name)";
+            const bool named = !PairedSpeechColumnNames(role).empty() &&
+                               std::any_of(PairedSpeechColumnNames(role).begin(), PairedSpeechColumnNames(role).end(),
+                                           [&](const std::string& n) {
+                                               std::string lower = head.columns[static_cast<size_t>(found)];
+                                               std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
+                                                   return static_cast<char>(std::tolower(c));
+                                               });
+                                               return lower == n;
+                                           });
+            if (!named) row.shown = head.columns[static_cast<size_t>(found)] + " (the first column)";
+            row.note = first_row(found);
+            row.tone = Tone::Ok;
+        } else {
+            row.shown = by_name ? "Find by name" : "None";
+            if (!head.error.empty()) {
+                // The file's own error says why.
+            } else if (role == PairedSpeechRole::Text) {
+                row.note = header ? "No column is named text, transcript, transcription, normalized_text or sentence: "
+                                    "pick the column of the transcripts."
+                                  : "Without a header, pick the column of the transcripts.";
+                row.tone = Tone::Warning;
+            } else if (role == PairedSpeechRole::Durations) {
+                row.note = "No column is named durations: pick the column of the durations, or let the Engine align.";
+                row.tone = Tone::Warning;
+            } else if (role == PairedSpeechRole::Speaker) {
+                row.note = "None: every recording is read as one voice.";
+            } else if (role == PairedSpeechRole::Group) {
+                row.note = "Optional: rows of one group stay in one part of the split.";
+            }
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
+}
+
+size_t PairedLjSpeechColumns(const PairedSpeechHead& head, const PairedSpeechSettings& settings) {
+    if (!head.error.empty() || (settings.delimiter == '|' && !settings.has_header)) return 0;
+    // Its first line split at every pipe (its quotes are text): an id without
+    // spaces, then the text (and the normalized text), no header naming them.
+    // Its commas can outnumber its pipes, so the line's own delimiter is not asked.
+    std::vector<std::string> cells(1);
+    for (const char c : head.first_line) {
+        if (c == '|') cells.emplace_back();
+        else cells.back() += c;
+    }
+    if (cells.size() < 2 || cells.size() > 3) return 0;
+    if (cells.front().empty() || cells.front().find_first_of(" \t") != std::string::npos) return 0;
+    if (FindPairedSpeechColumn(cells, PairedSpeechRole::Text, {}) >= 0) return 0;
+    return cells.size();
+}
+
+std::string PairedLjSpeechHint(const PairedSpeechHead& head, const PairedSpeechSettings& settings) {
+    const size_t columns = PairedLjSpeechColumns(head, settings);
+    if (columns == 0) return {};
+    return "This looks like LJSpeech's metadata.csv: cells split by |, no header line, quotes as ordinary text, and the "
+           "text in column " + std::to_string(columns) + ". Use these settings to read it so.";
+}
+
+PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t columns) {
+    settings.delimiter = '|';
+    settings.has_header = false;
+    settings.quote = '\0';
+    settings.audio_column = "column 1";
+    settings.text_column = "column " + std::to_string(columns < 2 ? 2 : columns);
+    settings.speaker_column.clear();
+    return settings;
+}
+
+std::string PairedDurationsText(const PairedSpeechSettings& settings) {
+    if (settings.durations == AudioDurationsMode::Align)
+        return "Each character's Mel frames are to be found by alignment while training; nothing is read from the "
+               "file. " + std::string(kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in "
+               "this mode.";
+    const std::string column = settings.durations_column.empty() ? "durations" : settings.durations_column;
+    return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
+           "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
+           ".";
+}
+
+PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
+    PairedOutputPinsView view;
+    const bool align = settings.durations == AudioDurationsMode::Align;
+    // The pins' order is the node's (gui::kPairedSpeechFieldPins); the words are M2's card.
+    for (const char* name : ::gui::kPairedSpeechFieldPins) {
+        PairedPin pin;
+        pin.name = name;
+        pin.lengths = pin.name != kSpeechSpeakerField;
+        if (pin.name == kSpeechTextField) {
+            pin.contract = "Int64 [batch, tokens] + lengths";
+        } else if (pin.name == kSpeechSpeakerField) {
+            pin.contract = "Int64 [batch]";
+        } else if (pin.name == kSpeechAudioField) {
+            pin.contract = "Float32 [batch, frames, bins] + lengths, from the Mel node after it";
+        } else {
+            pin.contract = std::string("Int32 [batch, tokens]") + kDot +
+                           (align ? "from the aligner while training" : "from the column");
+            if (align) {
+                pin.tone = PinLabelTone::Disabled;
+                pin.hover_note = "Align: from the aligner while training; Compile refuses it wired until the aligner "
+                                 "exists.";
+            } else {
+                pin.hover_note = "From the column " +
+                                 Quoted(settings.durations_column.empty() ? "durations" : settings.durations_column) +
+                                 ".";
+            }
+        }
+        pin.line = pin.name + kDot + pin.contract;
+        view.pins.push_back(std::move(pin));
+    }
+    if (loaders && !loaders->empty()) {
+        std::string names;
+        for (size_t i = 0; i < loaders->size(); ++i)
+            names += (i == 0 ? "" : i + 1 == loaders->size() ? " and " : ", ") + Quoted((*loaders)[i]);
+        view.where = "On the right edge of " + names +
+                     (loaders->size() == 1 ? ", the Data Loader" : ", the Data Loaders") + " this set reaches, in this order.";
+    } else {
+        view.where = "On the right edge of the Data Loader this set reaches (through a Data Split, or linked "
+                     "straight), in this order.";
+        if (loaders) view.where += " None is linked yet.";
+    }
+    return view;
+}
+
+Row PairedPartsRow(const ::gui::MLNode& data_input, const std::vector<::gui::MLNode>& nodes,
+                   const std::vector<::gui::NodeLink>& links) {
+    const auto named = [](const ::gui::MLNode* node) {
+        return Quoted(node->name) + " (#" + std::to_string(node->id) + ")";
+    };
+    std::vector<std::string> giving, plain;
+    for (const ::gui::MLNode* loader : ::gui::DataLoadersOf(data_input, nodes, links))
+        (::gui::IsPairedSpeechDataLoader(*loader) ? giving : plain).push_back(named(loader));
+    const auto joined = [](const std::vector<std::string>& names) {
+        std::string text;
+        for (size_t i = 0; i < names.size(); ++i)
+            text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return text;
+    };
+    std::string value;
+    if (!giving.empty()) value = "text, speaker, audio and durations leave by " + joined(giving);
+    for (const auto& name : plain)
+        value += (value.empty() ? "" : "; ") + name + " gives Data and Labels: unwire them, and it gives the four parts";
+    if (value.empty())
+        value = "text, speaker, audio and durations leave by the Data Loader it reaches: none is linked yet; link a "
+                "Data Split, then a Data Loader";
+    return {"Parts", value};
+}
+
+std::vector<CanvasPinLabel> CanvasPinLabels(const ::gui::MLNode& node, const std::vector<::gui::MLNode>& nodes,
+                                            const std::vector<::gui::NodeLink>& links) {
+    std::vector<CanvasPinLabel> labels;
+    if (!::gui::IsPairedSpeechDataLoader(node)) return labels;
+    // The durations' tone and note are the source's setting: none upstream,
+    // plain, and the hover says where the setting is.
+    const ::gui::MLNode* source = ::gui::PairedSpeechSourceOf(node, nodes, links);
+    const PairedOutputPinsView view =
+        PairedOutputPins(ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{}));
+    for (const auto& output : node.outputs) {
+        CanvasPinLabel label;
+        label.text = output.name;
+        for (const PairedPin& pin : view.pins) {
+            if (pin.name != output.name) continue;
+            label.tone = source ? pin.tone : PinLabelTone::Text;
+            label.hover_note = source || pin.name != kSpeechDurationsField
+                                   ? pin.hover_note
+                                   : "Where the durations come from is the paired speech Data Input's setting; none "
+                                     "reaches this Data Loader";
+        }
+        labels.push_back(std::move(label));
+    }
+    return labels;
+}
+
+std::vector<Row> PairedPinRows(const ::gui::MLNode& node, const TrainingConfiguration* compiled,
+                               const std::vector<::gui::MLNode>* nodes, const std::vector<::gui::NodeLink>* links) {
+    std::vector<Row> rows;
+    // What the compiled graph says holds for the node that carries its parts only.
+    const bool known = compiled && compiled->HasFields() && compiled->field_node_id == node.id;
+    const auto reaching = known ? FieldsReachingLayers(*compiled) : std::vector<std::vector<size_t>>{};
+    const auto named = [&](int id) {
+        if (nodes)
+            for (const auto& n : *nodes)
+                if (n.id == id) return n.name + " (#" + std::to_string(id) + ")";
+        return "#" + std::to_string(id);
+    };
+    const auto joined = [](const std::vector<std::string>& names) {
+        std::string text;
+        for (size_t i = 0; i < names.size(); ++i)
+            text += (i == 0 ? "" : i + 1 == names.size() ? " and " : ", ") + names[i];
+        return text;
+    };
+    // The contracts follow the settings of the paired speech Data Input
+    // upstream; without the canvas, or with none upstream, the defaults.
+    const ::gui::MLNode* source = nodes && links ? ::gui::PairedSpeechSourceOf(node, *nodes, *links) : nullptr;
+    const PairedSpeechSettings settings =
+        ReadPairedSpeechSettings(source ? source->parameters : std::map<std::string, std::string>{});
+    for (const PairedPin& pin : PairedOutputPins(settings).pins) {
+        std::string value = pin.contract;
+        int pin_id = -1;
+        for (const auto& output : node.outputs)
+            if (output.name == pin.name) pin_id = output.id;
+        // What the pin is wired to, from the canvas (not said without it).
+        std::vector<std::string> wired_to;
+        if (links)
+            for (const auto& link : *links)
+                if (pin_id >= 0 && link.from_pin == pin_id) wired_to.push_back(named(link.to_node));
+        if (links) value += kDot + (wired_to.empty() ? std::string("not wired") : "wired to " + joined(wired_to));
+        const bool may_be_read = !links || !wired_to.empty();
+
+        const CompiledFieldPin* field = nullptr;
+        size_t index = 0;
+        if (known)
+            for (size_t f = 0; f < compiled->fields.size(); ++f)
+                if (compiled->fields[f].name == pin.name) {
+                    field = &compiled->fields[f];
+                    index = f;
+                }
+        if (!field) {
+            if (pin.lengths && may_be_read) value += kDot + std::string("its lengths: known when the graph compiles");
+        } else if (field->role == FieldRole::Target) {
+            value += kDot + std::string("feeds the loss's targets");
+        } else if (field->role == FieldRole::Unwired) {
+            if (!wired_to.empty()) value += kDot + std::string("not read by the model");
+        } else if (pin.lengths) {
+            // Each layer the pin's padded rows reach and that masks by them.
+            std::vector<std::string> readers;
+            for (size_t i = 0; i < reaching.size(); ++i)
+                if (std::find(reaching[i].begin(), reaching[i].end(), index) != reaching[i].end() &&
+                    ReadsSequenceLengths(*compiled, i))
+                    readers.push_back(compiled->layers[i].name + " (#" + std::to_string(compiled->layers[i].node_id) +
+                                      ")");
+            value += kDot + (readers.empty() ? "its lengths read by no layer: the padding after each row's " +
+                                                   std::string(pin.name == kSpeechAudioField ? "frames" : "text") +
+                                                   " is read as values"
+                                             : "its lengths read by " + joined(readers));
+        }
+        rows.push_back({pin.name, value});
+    }
+    return rows;
+}
+
+PairedLoadedSet PairedSettingsOf(const DataRegistry::AudioDatasetEntry& entry) {
+    PairedLoadedSet loaded;
+    loaded.file = PathText(entry.csv_path);
+    loaded.sample_rate = entry.target_sr;
+    auto& s = loaded.settings;
+    s.audio_column = entry.filename_col;
+    s.text_column = entry.text_col;
+    s.speaker_column = entry.speaker_col;
+    s.group_column = entry.group_col;
+    s.durations_column = entry.durations_col;
+    s.durations = entry.durations_mode;
+    s.lowercase = entry.lowercase;
+    s.delimiter = entry.delimiter;
+    s.has_header = entry.has_header;
+    s.quote = entry.quote;
+    return loaded;
+}
+
+std::string PairedReadAgainText(const PairedLoadedSet& loaded, const PairedLoadedSet& now) {
+    const auto& a = loaded.settings;
+    const auto& b = now.settings;
+    const bool same_file =
+        PathFromText(loaded.file).lexically_normal() == PathFromText(now.file).lexically_normal();
+    const bool same_durations =
+        a.durations == b.durations && (a.durations != AudioDurationsMode::Column || a.durations_column == b.durations_column);
+    const bool same = same_file && loaded.sample_rate == now.sample_rate && a.audio_column == b.audio_column &&
+                      a.text_column == b.text_column && a.speaker_column == b.speaker_column &&
+                      a.group_column == b.group_column && same_durations && a.lowercase == b.lowercase &&
+                      a.delimiter == b.delimiter && a.has_header == b.has_header && a.quote == b.quote;
+    return same ? std::string() : std::string(kPairedReadAgain);
+}
+
+PairedChecks MakePairedChecks(const AudioManifest& manifest, const PairedSpeechSettings& settings) {
+    PairedChecks checks;
+    using P = PairedSpeechProblem;
+    std::map<P, size_t> count;
+    std::map<P, std::string> example;
+    size_t usable = 0;
+    for (const auto& row : manifest.rows) {
+        const P problem = PairedSpeechProblemOf(row.unusable);
+        if (problem == P::None) {
+            ++usable;
+            continue;
+        }
+        if (count[problem]++ == 0) example[problem] = row.path + ": " + row.WhyLeftOut();
+    }
+    checks.headline = "Checked: " + std::to_string(usable) + " of " + std::to_string(manifest.rows.size()) +
+                      (manifest.rows.size() == 1 ? " row usable" : " rows usable");
+    const auto add = [&](const char* label, P problem) {
+        const size_t n = count.count(problem) ? count.at(problem) : 0;
+        checks.rows.push_back({label, std::to_string(n), n > 0 ? example.at(problem) : std::string(),
+                               n > 0 ? Tone::Warning : Tone::Ok});
+    };
+    checks.rows.push_back({"Rows", std::to_string(manifest.rows.size()), "", Tone::Plain});
+    checks.rows.push_back({"Usable", std::to_string(usable), "", usable > 0 ? Tone::Ok : Tone::Error});
+    add("Missing or unreadable audio", P::Audio);
+    add("Empty text", P::EmptyText);
+    add("Rows that cannot be read", P::Unreadable);
+    if (!settings.speaker_column.empty() || count.count(P::NoSpeaker)) add("No speaker", P::NoSpeaker);
+    if (!settings.group_column.empty()) add("No group", P::NoGroup);
+    if (settings.durations == AudioDurationsMode::Column) add("Durations", P::Durations);
+    else checks.rows.push_back({"Durations", "aligned in the Engine; none read", "", Tone::Plain});
+    if (count.count(P::ListedAgain)) add("Listed again", P::ListedAgain);
+    checks.note = "A row that fails a check is left out, and the run says how many. Audit names the first five with "
+                  "their line numbers; the Console's Debug messages name every one.";
+    return checks;
+}
+
+std::string PairedFactsText(const AudioManifest& manifest, int sample_rate) {
+    size_t usable = 0;
+    double seconds = 0.0;
+    std::set<std::string> speakers;
+    for (const auto& row : manifest.rows) {
+        if (!row.Usable()) continue;
+        ++usable;
+        seconds += row.Seconds();
+        if (!row.speaker.empty()) speakers.insert(row.speaker);
+    }
+    std::string text = Count(usable, "utterance", "utterances");
+    if (!speakers.empty()) text += kDot + Count(speakers.size(), "speaker", "speakers");
+    text += kDot + Tenths(seconds) + " s of audio";
+    if (sample_rate > 0) text += kDot + std::to_string(sample_rate) + " Hz mono";
+    return text;
+}
+
+std::string PairedVocabularyText(const AudioManifest& manifest, bool lowercase) {
+    const std::vector<std::string> texts = UsableTexts(manifest, lowercase);
+    if (texts.empty()) return "No usable text";
+    size_t shortest = static_cast<size_t>(-1), longest = 0;
+    for (const auto& text : texts) {
+        const size_t n = SpeechCharacterCount(text);
+        shortest = (std::min)(shortest, n);
+        longest = (std::max)(longest, n);
+    }
+    return Count(CharactersOf(texts).size(), "character", "characters") + ", plus padding, unknown, start and end" +
+           kDot + "texts of " + std::to_string(shortest) + " to " + std::to_string(longest) + " characters" + kDot +
+           "fitted on the Train rows when training starts";
+}
+
+std::string PairedCharactersText(const AudioManifest& manifest, bool lowercase) {
+    const std::vector<size_t> usable = manifest.UsableRows();
+    if (usable.empty()) return {};
+    // The fit's own order (by count, then by bytes), over every usable row.
+    const CharacterVocabulary vocabulary = CharacterVocabularyOf(FitCharacterVocabulary(manifest, usable, lowercase, "Data Input"));
+    std::vector<std::string> shown;
+    for (size_t i = 4; i < vocabulary.tokens.size(); ++i)
+        shown.push_back(vocabulary.tokens[i] == " " ? "space" : vocabulary.tokens[i]);
+    return "By count: " + Join(shown, " ");
+}
+
+std::vector<SpeakerChip> PairedSpeakers(const AudioManifest& manifest) {
+    std::map<std::string, std::pair<size_t, double>> of;
+    for (const auto& row : manifest.rows) {
+        if (!row.Usable() || row.speaker.empty()) continue;
+        auto& [rows, seconds] = of[row.speaker];
+        ++rows;
+        seconds += row.Seconds();
+    }
+    std::vector<std::string> names;
+    for (const auto& [name, unused] : of) names.push_back(name);
+    SortClassNames(names);
+    std::vector<SpeakerChip> chips;
+    for (const auto& name : names) {
+        const auto& [rows, seconds] = of.at(name);
+        chips.push_back({name, std::to_string(rows) + kDot + Tenths(seconds) + " s"});
+    }
+    return chips;
+}
+
+std::string PairedSpeakersNote(size_t speakers) {
+    if (speakers == 0) return "No speaker column: every recording is read as one voice.";
+    // No count: how many of them Train holds is the split's (the parts say it).
+    return "When training starts, each speaker of the Train rows gets an id, from 0 in this order; a speaker only in "
+           "Validation or Test has none.";
+}
+
+std::string PairedPartsText(const AudioManifest& manifest, const SampleSplitSettings& split, bool lowercase) {
+    const std::vector<size_t> usable = manifest.UsableRows();
+    if (usable.empty()) return {};
+    const SampleSplitParts parts = SplitSamples(usable, manifest.Labels(), split, manifest.Groups());
+    const auto speakers_of = [&](const std::vector<size_t>& rows) {
+        std::set<std::string> names;
+        for (const size_t r : rows)
+            if (!manifest.rows[r].speaker.empty()) names.insert(manifest.rows[r].speaker);
+        return names;
+    };
+    const auto characters_of = [&](const std::vector<size_t>& rows) {
+        std::vector<std::string> texts;
+        for (const size_t r : rows) texts.push_back(NormalizeSpeechText(manifest.rows[r].text, lowercase));
+        return CharactersOf(texts);
+    };
+    const auto train_speakers = speakers_of(parts.train);
+    const auto train_characters = characters_of(parts.train);
+    std::vector<std::string> counts, unseen;
+    bool unknown_characters = false;
+    const std::pair<const char*, const std::vector<size_t>*> named[] = {
+        {"Train", &parts.train}, {"Validation", &parts.val}, {"Test", &parts.test}};
+    for (const auto& [name, rows] : named) {
+        const auto speakers = speakers_of(*rows);
+        std::string part = std::string(name) + " " + Count(rows->size(), "row", "rows");
+        if (!speakers.empty()) part += ", " + Count(speakers.size(), "speaker", "speakers");
+        counts.push_back(part);
+        if (rows == &parts.train) continue;
+        size_t new_speakers = 0, new_characters = 0;
+        for (const auto& speaker : speakers) new_speakers += train_speakers.count(speaker) ? 0 : 1;
+        for (const auto& character : characters_of(*rows)) new_characters += train_characters.count(character) ? 0 : 1;
+        std::vector<std::string> what;
+        if (new_speakers > 0) what.push_back(Count(new_speakers, "speaker", "speakers"));
+        if (new_characters > 0) what.push_back(Count(new_characters, "character", "characters"));
+        unknown_characters = unknown_characters || new_characters > 0;
+        if (!what.empty()) unseen.push_back(std::string(name) + " has " + Join(what, " and ") + " the Train rows do not have");
+    }
+    std::string text = Join(counts, kDot);
+    if (!unseen.empty()) text += "\n" + Join(unseen, "; ") + ".";
+    if (unknown_characters) text += " A character the Train rows do not have is read as unknown.";
+    return text;
+}
+
+MelTargets PairedMelTargets(FeatureAfterInput found, const AudioPreprocessingConfig& feature, const AudioManifest* manifest,
+                            int sample_rate) {
+    MelTargets mel;
+    if (found == FeatureAfterInput::None) {
+        mel.warning = "No Mel Spectrogram after this input: a speech model's targets are the Mel frames of each recording.";
+        return mel;
+    }
+    if (found == FeatureAfterInput::Invalid) {
+        mel.warning = "The feature node after this input has settings that are not valid: open it.";
+        return mel;
+    }
+    // "Made by the Mel Spectrogram node · 40 mel bins, n_fft 256, hop 64, dB"
+    std::string facts_text = FeatureFacts(feature);
+    facts_text.replace(facts_text.find(kDot), 0, " node");
+    mel.made_by = "Made by the " + facts_text;
+    if (feature.feature_type != AudioFeatureType::MelSpectrogram)
+        mel.warning = std::string("The feature node after this input is ") + NodeName(feature.feature_type) +
+                      "; a speech model's targets are Mel frames.";
+    SetFacts facts;
+    facts.sample_rate = sample_rate;
+    if (manifest)
+        for (const auto& row : manifest->rows)
+            if (row.Usable()) facts.seconds.push_back(row.Seconds());
+    mel.frames = MakeClipView(AudioClipMode::Whole, 0.0, sample_rate, manifest ? &facts : nullptr, &feature).frame_text;
+    return mel;
+}
+
+FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettings& settings, const AudioManifest* manifest,
+                          size_t count) {
+    FirstRows view;
+    if (manifest) {
+        const bool speakers = std::any_of(manifest->rows.begin(), manifest->rows.end(),
+                                          [](const AudioManifestRow& r) { return !r.speaker.empty(); });
+        view.columns = {"file", "text"};
+        if (speakers) view.columns.push_back("speaker");
+        view.columns.push_back("length");
+        for (size_t i = 0; i < manifest->rows.size() && view.rows.size() < count; ++i) {
+            const auto& row = manifest->rows[i];
+            std::vector<std::string> cells = {row.path, row.text};
+            if (speakers) cells.push_back(row.speaker);
+            cells.push_back(row.Usable() ? Seconds(row.Seconds()) + " s" : "left out: " + row.WhyLeftOut());
+            view.rows.push_back(std::move(cells));
+        }
+        return view;
+    }
+    std::vector<int> columns;
+    for (const PairedSpeechRole role : {PairedSpeechRole::Audio, PairedSpeechRole::Text, PairedSpeechRole::Speaker}) {
+        const int c = FindPairedSpeechColumn(head.columns, role, Picked(settings, role));
+        if (c < 0) continue;
+        columns.push_back(c);
+        view.columns.push_back(role == PairedSpeechRole::Audio ? "file" : role == PairedSpeechRole::Text ? "text" : "speaker");
+    }
+    for (const auto& cells : head.rows) {
+        if (view.rows.size() >= count) break;
+        std::vector<std::string> row;
+        for (const int c : columns) row.push_back(static_cast<size_t>(c) < cells.size() ? cells[static_cast<size_t>(c)] : "");
+        view.rows.push_back(std::move(row));
+    }
+    return view;
+}
+
+const char* PairedHover(PairedField field) {
+    switch (field) {
+        case PairedField::Use:
+            return "Paired speech: each row is a recording and the text spoken in it, with its speaker when the file "
+                   "has one.";
+        case PairedField::Delimiter:
+            return "What separates the cells; From the file takes the most common of comma, semicolon, tab and pipe on "
+                   "the first line.";
+        case PairedField::Header:
+            return "Off when the first line is already a row (LJSpeech's metadata.csv): the columns are then column 1, "
+                   "column 2, ...";
+        case PairedField::Quote:
+            return "On: a cell in double quotes may hold the delimiter, and two quotes are one; off (LJSpeech): quotes "
+                   "are ordinary text.";
+        case PairedField::Audio:
+            return "The recording's path relative to this file's folder, with or without its extension; a bare name is "
+                   "found anywhere below the folder when one file has it.";
+        case PairedField::Text:
+            return "What is said in the recording; a row without text is left out.";
+        case PairedField::Speaker:
+            return "Who speaks; optional, and a row with an empty speaker cell is left out.";
+        case PairedField::Group:
+            return "Rows with the same value stay in one part of the split; pick the speaker column to test on voices "
+                   "never heard in training.";
+        case PairedField::Durations:
+            return "How many Mel frames each character lasts: found by alignment, or read from a column of whole "
+                   "numbers, one per character.";
+        case PairedField::Tokenizer:
+            return "Each character of the text is one token.";
+        case PairedField::LowerCase:
+            return "Read every text in lower case, so 'A' and 'a' are one token.";
+        case PairedField::Vocabulary:
+            return "The characters the usable texts hold; the vocabulary is fitted on the Train rows when training "
+                   "starts, and a character only in Validation or Test is read as unknown.";
+        case PairedField::MelTargets:
+            return "A speech model learns to give each recording's Mel frames; the Mel Spectrogram node after this input "
+                   "makes them.";
+        case PairedField::Checks:
+            return "Apply reads every row and opens every recording; a row that fails a check is left out and listed "
+                   "under Audit with its line.";
+        case PairedField::Speakers:
+            return "The speakers of the usable rows, each with its rows and seconds of audio.";
+        case PairedField::OutputPins:
+            return "The parts this set gives on the pins of its Data Loader, each with its type and shape: wire each "
+                   "into the model or to the loss's Targets; Dataset goes to the Data Split, or straight to the Data "
+                   "Loader.";
+        case PairedField::Parts:
+            return "The rows each part of the linked Data Split gets, by its rule and seed; a group column keeps each "
+                   "group in one part.";
+        case PairedField::FirstRows:
+            return "The first rows as they are read; after Apply, each recording's length or why it is left out.";
+    }
+    return "";
 }
 
 }  // namespace cyxwiz::audio_input_view

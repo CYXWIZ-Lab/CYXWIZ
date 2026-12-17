@@ -1,7 +1,9 @@
 #include "oracle/oracle_test.h"
+#include "role_transform_test_util.h"
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/split_partitioning.h"
 #include "../src/core/classification_decision.h"
+#include "../src/core/label_column_resolver.h"
 #include "../src/core/data_budget.h"
 #include "../src/core/graph_compiler_dataset_hooks.h"
 #include "../src/core/graph_training_prep.h"
@@ -752,9 +754,38 @@ void TestParquetRowSplit(const std::filesystem::path& work_dir) {
     Check(std::count(seen.begin(), seen.end(), -1) == 0, "every row is served once");
     Check(class1_held_out == 60, "validation and test hold 60 rows of class 1");
 
+    const auto items = batchers.parquet_train->TrainSourceItems();
+    Check(items && items->size() == 800 && std::is_sorted(items->begin(), items->end()),
+          "train items stay in file order");
+    for (const size_t row : *items) Check(split->bucket.at(row) == 0, "train items use the train bucket");
+
+    // Mixed groups exercise the permutation and the in-place regression transform.
+    cyxwiz::ParquetArrowBatcher mixed(dataset, "label", 127, true, 1.0f, true);
+    auto transform = cyxwiz::test::FloatTargets(1);
+    transform.target_offsets = {1.0f};
+    transform.target_scales = {2.0f};
+    mixed.SetRoleTransform(transform);
+    mixed.BeginEpoch(123);
+    size_t served = 0;
+    while (!mixed.IsEpochComplete()) {
+        const auto batch = mixed.GetNextBatch();
+        Check(batch.size > 0 && batch.size == batch.row_ids.size(), "every mixed row has an id");
+        const auto* features = batch.data.Data<float>();
+        const auto* targets = batch.labels.Data<float>();
+        for (size_t i = 0; i < batch.size; ++i) {
+            const auto row = batch.row_ids[i];
+            Check(features[i * 2] == static_cast<float>(row) && features[i * 2 + 1] == static_cast<float>(row % 7),
+                  "mixed features match the original row");
+            Check(targets[i] == (row < 700 ? -0.5f : 0.0f), "mixed labels stay attached and scale once");
+        }
+        served += batch.size;
+    }
+    Check(served == kRows, "all mixed rows served including the partial batch");
+
     // Rows by number (TOFIX178 6.0b, Local Debug's picked sample): each file
     // row as the batchers read it, from its own row group, with its part.
-    const std::vector<size_t> picks{5, 565, 650, 705, 990};
+    // Repeat and reverse rows within a group, cross groups and revisit the first one.
+    const std::vector<size_t> picks{5, 3, 5, 565, 650, 705, 990, 0};
     const auto picked = batchers.parquet_val->GetSourceSamples(picks);
     Check(picked && picked->size == picks.size() && picked->data.Shape()[0] == picks.size(),
           "rows on disk are picked by number");
@@ -2120,6 +2151,55 @@ void TestAnalysisClassTargets() {
           "a number the trained run does not know has no class (NaN)");
 }
 
+// The model's inputs by name are what the batchers feed: every label of a
+// continuous target (y, y_1), the partition column and the role-excluded
+// columns stay out, by the one selection (label_column_resolver.h).
+void TestFeatureNamesMatchBatchers(const std::filesystem::path& work_dir) {
+    const std::vector<float> x1 = {0, 1, 2, 3, 4, 5, 6, 7}, x2 = {7, 6, 5, 4, 3, 2, 1, 0};
+    const std::vector<float> y = {0.5f, 1, 1.5f, 2, 2.5f, 3, 3.5f, 4}, y1 = {1, 2, 3, 4, 5, 6, 7, 8};
+    auto schema = arrow::schema({arrow::field("x1", arrow::float32()), arrow::field("y", arrow::float32()),
+                                 arrow::field("fold", arrow::int8()), arrow::field("x2", arrow::float32()),
+                                 arrow::field("y_1", arrow::float32()), arrow::field("id", arrow::int32())});
+    auto table = arrow::Table::Make(schema, {FinishFloatArray(x1), FinishFloatArray(y),
+                                             FinishInt8Array({0, 0, 0, 0, 0, 0, 0, 0}), FinishFloatArray(x2),
+                                             FinishFloatArray(y1), FinishIntArray({10, 11, 12, 13, 14, 15, 16, 17})});
+    auto dataset = std::make_shared<cyxwiz::ArrowDataset>(table, "feature_names_targets");
+    const std::vector<std::string> features = {"x1", "x2"};
+
+    // A batcher with a named partition column, two targets and a role.
+    cyxwiz::ArrowDatasetBatcher direct(dataset, "y", 4, false, 1.0f, true, "fold", 0);
+    direct.SetRoleTransform(cyxwiz::test::Excluding(cyxwiz::test::FloatTargets(2), {"id"}));
+    Check(direct.FeatureColumnNames() == features &&
+              cyxwiz::NumericBatchFeatureColumnNames(schema, {1, 4}, "fold", {"id"}) == features,
+          "a named partition column, y, y_1 and the id stay out of the Arrow batcher and of the selection");
+    const auto parquet_path = work_dir / "cyxwiz_feature_names_targets.parquet";
+    WriteParquetWithRowGroupSize(*dataset, parquet_path.string(), 4);
+    {
+        auto disk = cyxwiz::ParquetBackedDataset::Open(parquet_path.string(), "feature_names_targets_disk");
+        cyxwiz::ParquetArrowBatcher on_disk(disk, "y", 4, false, 1.0f, true, "fold", 0);
+        on_disk.SetRoleTransform(cyxwiz::test::Excluding(cyxwiz::test::FloatTargets(2), {"id"}));
+        Check(on_disk.FeatureColumnNames() == features, "the Parquet batcher reads x1, x2 too");
+
+        // The training batchers of a two-target regressor, and the names the
+        // model's inputs are given (Feature Importance, the decision boundary).
+        auto config = MakeConfig();
+        config.loss_type = gui::NodeType::MSELoss;
+        config.output_size = 2;
+        config.excluded_feature_columns = {"id"};
+        const auto names = cyxwiz::TrainingFeatureColumnNames(config, schema, "y");
+        Check(names == std::vector<std::string>({"x1", "fold", "x2"}),
+              "the model's inputs: y and y_1 are its targets, the id is kept out");
+        auto memory = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "y", 4);
+        Check(memory.arrow_train->FeatureColumnNames() == names && memory.arrow_test->FeatureColumnNames() == names,
+              "the Arrow training batchers read the same columns");
+        auto parquet = cyxwiz::BuildParquetTrainingBatchers(config, disk, "y", 4);
+        Check(parquet.parquet_train->FeatureColumnNames() == names, "the Parquet training batchers read the same columns");
+        Check(cyxwiz::ResolveTabularTrainingInputSize(config, schema, "y").input_size == names.size(),
+              "the input width is their count");
+    }
+    std::filesystem::remove(parquet_path);
+}
+
 int main(int argc, char** argv) {
     if (!cyxwiz::test::BeginOracleTest("test_training_batcher_setup")) return 1;
     namespace fs = std::filesystem;
@@ -3248,6 +3328,7 @@ int main(int argc, char** argv) {
     TestSplitShuffleIsItsOwnSetting(fs::temp_directory_path());
     TestRuntimeLabelIsNeverGuessed();
     TestParquetClassBalancing(fs::temp_directory_path());
+    TestFeatureNamesMatchBatchers(fs::temp_directory_path());
     TestParquetShuffleWindow(fs::temp_directory_path());
     std::error_code ignored_error;  // the file stays when it is still mapped
     fs::remove(fs::temp_directory_path() / "cyxwiz_parquet_sorted_by_class.parquet", ignored_error);

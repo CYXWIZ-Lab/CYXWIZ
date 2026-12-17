@@ -47,9 +47,9 @@
    "generator_sha256": "7e869e58b2c20127b91fe0d7ef0d4fe6aeb954bb897921d6addd9a4d14840421"
   },
   "branch_graph_pytorch.json": {
-   "fixture_sha256": "738244e7bab6ad5e7950473b49b2ddccc4bef1688b7d65444d842b1e68273afc",
+   "fixture_sha256": "86dd033f23f0705fc5891d451dcab42901ef0186fdb90b552a7100d78d1ef7ad",
    "generator": "reference/generate_branch_graph_fixtures.py",
-   "generator_sha256": "fed875b7e5cbef5c6af676f817b4451ca67132c72a4de08c8e6f371e8f55ddd6"
+   "generator_sha256": "a9b42c477e50664a9e9d62e9af50d013b88778a9338094035a1f893e8e40f143"
   },
   "class_weight_balanced_pytorch.json": {
    "fixture_sha256": "61e4a3eaaa797491cb9d194dd5f0660486cf52efe78c4b1bfacf735f6089dc95",
@@ -121,6 +121,12 @@
    "generator_sha256": "254e571284a2f28cb91cec3e1a80c527c286c9ca93db04dc1266e005917cf862",
    "note": "also writes the sparse input files under data_parity/; batch level, test_oracle_data"
   },
+  "data_parity_speech.json": {
+   "fixture_sha256": "64824f18e33f227a86955dfd40a042d0140e06286adb72d67e10ed7ad874cb2e",
+   "generator": "reference/generate_speech_parity_fixtures.py",
+   "generator_sha256": "e54c3a94ded2252667941ee25d7770c451e3060084a33ca66e9def874ae463fa",
+   "note": "also writes the paired speech file and its WAVs under data_parity/speech/ (run with torchaudio); imports grouped_split from generate_grouped_split_fixtures.py, training_epoch_seed from generate_data_parity_fixtures.py and the epoch shuffle from portable_random.py; test_paired_speech_source (rows, text, Mel set, batches) and test_oracle_data (the speech replay)"
+  },
   "data_parity_tabular_pytorch.json": {
    "fixture_sha256": "4e00c0516b9ff8caf965c1b92fcddbed7b5d34461bc30a2a0eb2eec42865f836",
    "generator": "reference/generate_data_parity_fixtures.py",
@@ -168,6 +174,12 @@
    "generator": "reference/generate_gradient_clipping_fixtures.py",
    "generator_sha256": "ba09927e8ec5e8596df51d404e2e38ab1ea70e5207c6cc7eded63804a1147246"
   },
+  "grouped_split_reference.json": {
+   "fixture_sha256": "9c92a4af9d01068a48641498fa830c40e54c994daff163860014675cea1961ee",
+   "generator": "reference/generate_grouped_split_fixtures.py",
+   "generator_sha256": "a1e41f0e3bb4a621eef5502b9d686382f88bcc7010dec14ef80de5b1efadd2fe",
+   "note": "the split with rows kept together (AssignGroupedSplitPartitions), pure Python (imports counts_per_class from generate_data_parity_fixtures.py); test_grouped_split"
+  },
   "image_quality_opencv.json": {
    "fixture_sha256": "fff4675fdb9ca86de02eb69d8df6a585bc6e28beb559eb006df4f75555c30e63",
    "generator": "reference/generate_image_quality_fixtures.py",
@@ -182,6 +194,11 @@
    "fixture_sha256": "6ad6b8a40af2bd5abe05414bcb5f44852ae5376cfe91d811390189fd212da01d",
    "generator": "reference/generate_learning_rate_range_fixtures.py",
    "generator_sha256": "6bdb07fe363223b46413b876c00d11cada81a511a0a53e8132f722d2e9f7c5b9"
+  },
+  "length_regulator_pytorch.json": {
+   "fixture_sha256": "70c783b8fecf5b744b69a04406479b4cd0f4c19381f3af5fc3cd2832abcf9157",
+   "generator": "reference/generate_length_regulator_fixtures.py",
+   "generator_sha256": "e161ae91a8d8f506eac6822e5d8d29ca40d7615c0eff240130db193d9c8d48b8"
   },
   "linear_algebra_pytorch.json": {
    "fixture_sha256": "646ad2d93e6a02008da36b647eb6ed47676a7676977d7b223286873b6f38a2de",
@@ -426,15 +443,15 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "train_trajectory_pytorch.json": {
-   "fixture_sha256": "fa5eb1744b3df90b236d114e89754b618b4986d864a9964b3a918ae0a2f70a2a",
+   "fixture_sha256": "4e7b1ce3e24017a5b598e4c728d9e85550a80153caa3defe36ee2c2112f1a512",
    "generator": "reference/generate_train_trajectory_fixtures.py",
-   "generator_sha256": "4dce97c15cfec2d31af8cf7b135fcb4396edbdef3c7199335cce5f36f05b6a1e",
+   "generator_sha256": "df547bf3968a56d62e63d37eb975d518caaa96628f4be06a925607d68a3b4284",
    "note": "made from the committed exports in train_trajectory/ (test_oracle_train --write-exports); the test checks a fresh export equals them and the fixture's export_sha256"
   },
   "training_core_pytorch.json": {
-   "fixture_sha256": "5b5574b5a53cb9084eee149d4d2e7b08313979a699b7337745e2f24d5eb4bacb",
+   "fixture_sha256": "003c9861a1c55af239e3f426ad1852713205a790ddce54a8a2ca5b1312137333",
    "generator": "reference/generate_training_core_fixtures.py",
-   "generator_sha256": "9e8a9d917123e5a67abcc67f2800ef7302fa3ef6a45dcfb6a536a3fcf048d46a"
+   "generator_sha256": "d2624fea78b7bfb928a98183f08fb21c92b289ee8e754bba54071d65f18a91fa"
   },
   "training_health_pytorch.json": {
    "fixture_sha256": "690a3474c1a1626b79464c12b05511a746f3638f27564877e98d24754ddef78a",

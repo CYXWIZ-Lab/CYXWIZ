@@ -242,6 +242,21 @@ DebugResult DebugExecutor::Run() {
     try {
         // ---- Stage: BuildModel --------------------------------------------
         result.reached = DebugStage::BuildModel;
+        // A graph on named pins has no one input to step (its sample and a
+        // synthetic one are both one tensor).
+        if (config_.HasFields()) {
+            result.failure_summary = kLocalDebugOneInput;
+            result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
+                                     errors::Training::ModelBuildFailed});
+            return result;
+        }
+        // A graph with several losses (TOFIX251 251.15) steps in training.
+        if (std::string refusal = OneLossFeatureRefusal(config_, "Local Debug"); !refusal.empty()) {
+            result.failure_summary = std::move(refusal);
+            result.issues.push_back({IssueLevel::Error, -1, "", result.failure_summary,
+                                     errors::Training::ModelBuildFailed});
+            return result;
+        }
         spdlog::info("DebugExecutor: building model from config ({} layers)",
                      config_.layers.size());
         // The model training runs: a graph with branches (skips into Add,
@@ -413,7 +428,9 @@ DebugResult DebugExecutor::Run() {
         loss_sum.AddLoss(loss_tensor, loss_weight.device, loss_weight.host);
         const MetricAccumulator::Totals loss_read =
             loss_sum.Read("DebugExecutor::ReadLoss", "DebugExecutor::ReadLossCounts");
-        result.loss_value = static_cast<float>(loss_read.Loss(loss_->GetReduction()));
+        // Times the loss node's Weight, as a training run reports and steps it.
+        const float loss_node_weight = RunLosses(config_).front().weight;
+        result.loss_value = loss_node_weight * static_cast<float>(loss_read.Loss(loss_->GetReduction()));
         result.loss_finite = loss_read.finite && std::isfinite(result.loss_value);
         if (!result.loss_finite) {
             result.failure_summary = "Loss is not finite";
@@ -436,7 +453,7 @@ DebugResult DebugExecutor::Run() {
         // ---- Stage: Backward ----------------------------------------------
         result.reached = DebugStage::Backward;
         auto bstart = std::chrono::steady_clock::now();
-        BackwardStep(*model_, *loss_, current, step);
+        BackwardStep(*model_, *loss_, current, step, loss_node_weight);
         auto bend = std::chrono::steady_clock::now();
         result.backward_total_ms =
             std::chrono::duration<float, std::milli>(bend - bstart).count();

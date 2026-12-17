@@ -30,6 +30,19 @@ struct ArrayFireHostSyncEvent;
 struct NeuralDispatchEvent;
 struct ExecutionDeviceContext;
 
+// The canvas needs just the most recent node in the active run. Own the
+// displayed text so a writer can evict the event immediately after the read.
+struct TrainingNodeProgress {
+    int node_id;
+    std::string task_name;
+    std::string stage;
+    std::string message;
+    float task_progress;
+    uint64_t processed_items;
+    uint64_t total_items;
+    uint64_t estimated_memory_bytes;
+};
+
 struct TrainingTraceEvent {
     std::string timestamp;
     std::string run_id;
@@ -371,6 +384,8 @@ public:
 
     void Configure(const TrainingTraceSettings& settings);
     TrainingTraceSettings GetSettings() const;
+    bool IsRunning() const;
+    std::optional<TrainingNodeProgress> LatestNodeProgress() const;
     TrainingTraceSummary Snapshot() const;
     // Returns when the trace file holds every snapshot handed to the writer
     // thread so far (a routine write still being made included).

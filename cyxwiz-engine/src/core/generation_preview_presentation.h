@@ -2,9 +2,11 @@
 
 #include "training_generation_preview_settings.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz {
@@ -60,6 +62,7 @@ struct GenerationPreviewReport {
     std::optional<double> validation_loss;  // Of the epoch, when the run had validation.
     std::vector<GenerationPreviewSample> samples;
     std::filesystem::path file;
+    int pass_number = 1;  // The writer's retry suffix, independent of the other files still present.
 };
 
 constexpr int kGenerationPreviewReportSchema = 2;
@@ -84,7 +87,14 @@ struct GenerationPreviewRun {
 std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesystem::path& checkpoints_root);
 
 // Changes when a report is added or rewritten (for a live view to reload).
-std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder);
+// Sorted by native path spelling. Avoid decomposing paths for each comparison.
+using GenerationPreviewFiles = std::vector<std::pair<std::filesystem::path::string_type,
+                                                     std::pair<std::filesystem::file_time_type, std::uintmax_t>>>;
+GenerationPreviewFiles GenerationPreviewFolderStamp(const std::filesystem::path& folder);
+
+// Reuse successfully parsed reports with unchanged file metadata. Retry skipped files.
+void ReloadGenerationPreviewReports(const GenerationPreviewFiles& previous, const GenerationPreviewFiles& current,
+                                    std::vector<GenerationPreviewReport>& reports, std::vector<std::string>* skipped);
 
 // Every sample of `reports` as one JSON object per line (point, epoch, step,
 // prompt, output, stop reason, check). Returns false with `error` set.

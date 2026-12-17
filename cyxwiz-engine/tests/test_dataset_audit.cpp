@@ -43,13 +43,12 @@ bool HasIssue(const DatasetAuditResult& result,
     return false;
 }
 
-bool FormattedIssuesContain(const DatasetAuditResult& result,
+bool IssuesContain(const DatasetAuditResult& result,
                             const std::string& text) {
-    const auto lines = FormatAuditIssueLines(result);
-    for (const auto& line : lines) {
-        if (line.find(text) != std::string::npos) {
-            return true;
-        }
+    for (const auto& issue : result.issues) {
+        if (issue.message.find(text) != std::string::npos) return true;
+        for (const auto& example : issue.examples)
+            if (example.find(text) != std::string::npos) return true;
     }
     return false;
 }
@@ -300,8 +299,8 @@ void TestImageSampleAudit() {
     assert(HasIssue(result, DatasetAuditSeverity::Warning, "bad_image_samples") ||
            HasIssue(result, DatasetAuditSeverity::Warning, "high_bad_image_sample_ratio"));
     assert(HasIssue(result, DatasetAuditSeverity::Error, "high_bad_image_class_ratio"));
-    assert(FormattedIssuesContain(result, "cat/bad.png") ||
-           FormattedIssuesContain(result, "cat\\bad.png"));
+    assert(IssuesContain(result, "cat/bad.png") ||
+           IssuesContain(result, "cat\\bad.png"));
 
     fs::remove_all(root, ec);
 }
@@ -323,13 +322,13 @@ void TestAudioAudit() {
     LoadAudioManifest(entry);
     auto result = DatasetAudit::AuditAudio("audio", entry);
     assert(HasIssue(result, DatasetAuditSeverity::Warning, "unusable_audio_files"));
-    assert(FormattedIssuesContain(result, "1 of 4 recordings cannot be used"));
-    assert(FormattedIssuesContain(result, "drone/broken.wav (the file cannot be opened as audio"));
+    assert(IssuesContain(result, "1 of 4 recordings cannot be used"));
+    assert(IssuesContain(result, "drone/broken.wav (the file cannot be opened as audio"));
     // Silence is data: named, and not a reason to refuse the class.
     assert(HasIssue(result, DatasetAuditSeverity::Warning, "silent_audio_files"));
-    assert(FormattedIssuesContain(result, "2 of 4 recordings are silent (1 all zeros, 1 below -60 dBFS RMS)"));
-    assert(FormattedIssuesContain(result, "drone/silent.wav"));
-    assert(FormattedIssuesContain(result, "Class 'nothing' has no recordings."));
+    assert(IssuesContain(result, "2 of 4 recordings are silent (1 all zeros, 1 below -60 dBFS RMS)"));
+    assert(IssuesContain(result, "drone/silent.wav"));
+    assert(IssuesContain(result, "Class 'nothing' has no recordings."));
     assert(!result.HasErrors());
 
     // A class the model could never learn is refused.
@@ -337,7 +336,7 @@ void TestAudioAudit() {
     LoadAudioManifest(entry);
     result = DatasetAudit::AuditAudio("audio", entry);
     assert(HasIssue(result, DatasetAuditSeverity::Error, "audio_class_without_recordings"));
-    assert(FormattedIssuesContain(result, "Class 'noise' has no recording that can be used (1 listed)."));
+    assert(IssuesContain(result, "Class 'noise' has no recording that can be used (1 listed)."));
 
     fs::remove_all(root, ec);
 }
@@ -388,7 +387,7 @@ void TestTextCsvSampleAudit() {
                     "single_character_text_samples"));
     assert(HasIssue(result, DatasetAuditSeverity::Warning,
                     "text_encoding_replacement_markers"));
-    assert(FormattedIssuesContain(result, "row 3"));
+    assert(IssuesContain(result, "row 3"));
 
     fs::remove(path, ec);
 }
@@ -419,8 +418,8 @@ void TestTextFolderSampleAudit() {
 
     auto result = DatasetAudit::AuditText("folder_reviews", entry);
     assert(HasIssue(result, DatasetAuditSeverity::Warning, "empty_text_samples"));
-    assert(FormattedIssuesContain(result, "positive/empty.txt") ||
-           FormattedIssuesContain(result, "positive\\empty.txt"));
+    assert(IssuesContain(result, "positive/empty.txt") ||
+           IssuesContain(result, "positive\\empty.txt"));
 
     fs::remove_all(root, ec);
 }
@@ -448,7 +447,7 @@ void TestTextJsonSampleAudit() {
     auto result = DatasetAudit::AuditText("json_reviews", entry);
     assert(!result.HasErrors());
     assert(HasIssue(result, DatasetAuditSeverity::Warning, "empty_text_samples"));
-    assert(FormattedIssuesContain(result, "item 2"));
+    assert(IssuesContain(result, "item 2"));
 
     fs::remove(path, ec);
 }

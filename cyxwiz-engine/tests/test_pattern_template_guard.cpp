@@ -657,6 +657,46 @@ void CheckPatternReadFromFile() {
           "a saved graph is not read as a pattern: " + error);
 }
 
+// The example with two losses (TOFIX251 251.15): it opens from its file as
+// File > Open reads it, both losses link to the optimizer's one Loss input,
+// which takes any number of links, and the auxiliary loss takes its weight.
+void CheckAuxiliaryLossExample() {
+    auto& library = gui::patterns::PatternLibrary::Instance();
+    const auto file =
+        FindRepoRoot() / "examples" / "cyxgraph" / "branching" / "blobs_auxiliary_loss_classifier.cyxgraph";
+    gui::patterns::Pattern pattern;
+    std::string error;
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    int factory_node_id = 1, next_pin_id = 1, next_node_id = 1, next_link_id = 1;
+    const auto create = [&](gui::NodeType type, const std::string& name) {
+        return gui::CreateGraphNode(type, name, factory_node_id, next_pin_id);
+    };
+    Check(library.ReadPatternFile(file.string(), pattern, &error) &&
+              library.InstantiatePatternWithCreator(pattern, {}, nodes, links, next_node_id, next_link_id,
+                                                    ImVec2(0, 0), create, &error),
+          "the example with two losses opens from its file: " + error);
+    const auto named = [&](const std::string& name) -> const gui::MLNode* {
+        const auto it = std::find_if(nodes.begin(), nodes.end(), [&](const gui::MLNode& n) { return n.name == name; });
+        return it == nodes.end() ? nullptr : &*it;
+    };
+    const gui::MLNode* main_loss = named("Main loss");
+    const gui::MLNode* aux_loss = named("Auxiliary loss");
+    const gui::MLNode* adam = named("Adam");
+    Check(main_loss && aux_loss && adam && main_loss->id < aux_loss->id &&
+              main_loss->type == gui::NodeType::CrossEntropyLoss && aux_loss->type == gui::NodeType::CrossEntropyLoss,
+          "the example has the main loss first, then the auxiliary loss");
+    if (!main_loss || !aux_loss || !adam) return;
+    Check(aux_loss->parameters.at("loss_weight") == "0.3" && main_loss->parameters.at("loss_weight") == "1",
+          "the auxiliary loss counts 0.3 in the total");
+    Check(!adam->inputs.empty() && adam->inputs.front().max_connections == gui::PIN_UNLIMITED &&
+              std::count_if(links.begin(), links.end(),
+                            [&](const gui::NodeLink& l) {
+                                return l.to_node == adam->id && l.to_pin == adam->inputs.front().id;
+                            }) == 2,
+          "both losses link to the optimizer's Loss input");
+}
+
 int main() {
     const auto training_graph = [](std::initializer_list<gui::NodeType> types) {
         std::vector<gui::MLNode> nodes;
@@ -892,6 +932,7 @@ int main() {
     CheckDataBoundaryVersionGuard();
     CheckSaveSelectionRoundTrip();
     CheckPatternReadFromFile();
+    CheckAuxiliaryLossExample();
 
     std::cout << "Pattern template guard passed\n";
     return 0;

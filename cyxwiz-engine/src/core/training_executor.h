@@ -38,6 +38,14 @@ inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
 }
 
+// The Data Split a run with `config` records in its checkpoints (Run Test
+// splits again from it): with a group column, not by class.
+CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config);
+
+// Which pass a run is in: training batches, or scoring the validation or
+// test part (the canvas shows the data going forward only).
+enum class TrainingRunPass { Train, Validation, Test };
+
 // A training run's state as it goes (TOFIX242 2.2d, TRN-17): counters,
 // current values and the outcome. Small: the loop reads it per batch and the
 // GUI per frame (GetLiveMetrics), without the series.
@@ -69,6 +77,14 @@ struct TrainingRunLive {
     float report_accuracy = 0.0f;
     float train_mae = 0.0f;
     float train_rmse = 0.0f;
+
+    // A graph with several losses (TOFIX251 251.15): each loss's own value
+    // (not times its weight), in the losses' order; empty with one loss. The
+    // epoch's training so far, the latest Dashboard point (its window) and
+    // the latest validation.
+    std::vector<float> train_loss_parts;
+    std::vector<float> report_loss_parts;
+    std::vector<float> val_loss_parts;
 
     // Validation metrics
     float val_loss = 0.0f;
@@ -138,6 +154,7 @@ struct TrainingRunLive {
     bool is_training = false;
     bool is_paused = false;
     bool is_complete = false;
+    TrainingRunPass pass = TrainingRunPass::Train;
     std::string status_message;
     std::string waiting_for_gpu;  // why, while the run waits for another run's GPU (else empty)
     // The run's compute path record in one line, once the run has ended
@@ -187,6 +204,9 @@ struct TrainingRunSeries {
     // Post-step learning rates, one entry per scheduler advance. The initial
     // rate is reported separately by learning_rate before the first advance.
     std::vector<double> learning_rate_history;
+    // A graph with several losses: each loss's histories, in the losses'
+    // order (a resumed run's earlier epochs included); empty with one.
+    std::vector<LossPartHistory> loss_histories;
 };
 
 // A run's whole record: what a finished run reports, and what a checkpoint
@@ -202,6 +222,9 @@ struct ObjectiveEvaluationMetrics {
     float entity_f1 = 0.0f;   // token tagging
     size_t token_count = 0;   // a sequence pass's scored tokens
     size_t batches = 0;
+    // A graph with several losses: each loss's own value, in the losses'
+    // order (`loss` is their total); empty with one.
+    std::vector<float> losses;
     PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
 };
 
@@ -209,6 +232,7 @@ struct ObjectiveEvaluationMetrics {
 // batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
 struct TrainingStepInput;
 class TrainingPassBatches;
+class RunObjective;
 
 /**
  * Callback types for training progress
@@ -522,6 +546,8 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    // Every loss of the graph with its weight (TOFIX251 251.15); loss_ is its first.
+    std::unique_ptr<RunObjective> objective_;
     // Preference Loss (DPO): the frozen reference model (eval mode, never
     // stepped or checkpointed) and the loss's beta. Null for every other loss.
     std::unique_ptr<IExecutableModel> preference_reference_;
@@ -618,19 +644,14 @@ private:
     bool RunValidation(TrainingPassBatches& batches);
     bool NoValidation();
     Tensor StepForward(const TrainingStepInput& step);
-    void StepBackward(const Tensor& predictions, const TrainingStepInput& step);
+    // Every loss's gradient times its weight, one backward (RunObjective).
+    void StepBackward(const std::vector<Tensor>& predictions, const TrainingStepInput& step);
     // The first training batch's values in the log (a debug aid, not under
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
 
     // A row batch through the model (training_pass.h's ForwardRows).
     Tensor ForwardBatch(const Batch& batch);
-
-    /**
-     * Compute loss between predictions and targets
-     */
-    Tensor ComputeLossTensor(const Tensor& predictions, const Tensor& targets);
-
 
     /**
      * Accumulate current model gradients and step optimizer at the configured

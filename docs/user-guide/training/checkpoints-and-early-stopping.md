@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-12-16
+last_reviewed: 2026-12-17
 related:
   - train-and-watch.md
   - start-from-pretrained-weights.md
@@ -162,16 +162,43 @@ continued run then writes its own checkpoints and ends on its own best.
   continue it"). Moving nodes, and Epochs raised under a constant rate or a
   scheduler node, do not stop a resume; more epochs are noted in the line
   under the table.
+- What counts as a different graph: a node added or removed, a link, a
+  node's name, or a setting that changes what the run reads or computes (a
+  layer, a loss, a tokenizer setting, a Data Input's file, its columns, a CSV
+  file's header or rows to skip). What a Data Input's **Apply** writes when
+  its data loads does not: the name the loaded data gets, the rows and
+  columns it found, settings filled in at their defaults, settings of
+  another kind of data (a text column on a table), a CSV setting on a JSON
+  Lines or Parquet file, and **JSON Lines** on a `.jsonl` file (it is read as
+  JSON Lines either way). So a graph opened from its unchanged file resumes
+  a run of it, whether or not its data is loaded yet. A checkpoint saved
+  before this rule is matched by the graph it keeps (`graph.cyxgraph`), so
+  it resumes from the unchanged file too.
 - The data files, the Data Split's parts, the optimizer and the loss are
   checked when the run starts. A difference ends the run before it trains,
   and the Training Dashboard says "Not resumed:" with the reason (see
   [what a resumed run needs](../../concepts/seeds-and-reproducibility.md#what-a-resumed-run-needs)).
+  A changed setting is named first ("the learning rate is 0.02; the
+  checkpoint's run trained with 0.05"); "the checkpoint belongs to a
+  different graph" is the reason only when no named setting changed.
 - A folder of images or recordings is checked by the files the run read
   from it. A checkpoint saved before the Engine recorded them cannot
   continue a run that reads a folder: start the run again, or, for images,
   warm start from the checkpoint to keep its weights.
 - A resumed run does not use the Data Loader's **Start from**: the checkpoint
   holds the weights.
+- A run whose target is padded (a paired speech set's durations or audio,
+  see [Padded targets](losses-and-optimizers.md#padded-targets)) keeps in
+  the checkpoint how many real values the epoch had counted: the resumed
+  epoch's loss, MAE and RMSE are the uninterrupted run's.
+- A graph with [several losses](losses-and-optimizers.md#several-losses)
+  keeps every loss's sums in the checkpoint, so a run resumed inside an
+  epoch ends with the uninterrupted run's total, and each loss's figures
+  per epoch, which the Training Dashboard draws again beside the total's.
+  Its resume names a changed
+  loss ("the loss 'L1' has weight 0.2; the checkpoint's run trained with
+  0.1") or a changed count of losses ("this graph has 2 losses; the
+  checkpoint's run trained with 1").
 - **Details** shows the checkpoint, its folder, the device it trained on,
   the planned epochs and the run's best so far.
 

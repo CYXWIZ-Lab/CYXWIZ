@@ -28,6 +28,7 @@ struct LayerCaptureOptions {
     bool activations = true;  // each layer's input and output
     bool parameters = true;   // weights and kept state
     bool gradients = true;    // the parameters' gradients after backward
+    float loss_weight = 1.0f; // the loss node's Weight, which the step's gradients take
     size_t byte_budget = size_t{256} << 20;
     // The model takes rank-4 tensors batch first [N, H, W, C]: its first
     // layer is not spatial (a Flatten-first image MLP; UsesSpatialSequentialInput

@@ -2,6 +2,7 @@
 
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
+#include "debug_executor.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
 #include "sparse_feature_dataset.h"
@@ -46,7 +47,9 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
         sample.unavailable = "this data's batcher cannot reach an item by number yet";
         return sample;
     }
-    if (batch->data.NumElements() == 0) {
+    // No values (a default data tensor counts one element, so its count
+    // alone took it for a sample).
+    if (!TensorHasValues(batch->data)) {
         sample.unavailable = "this data's batches carry sparse (CSR) features, which Local Debug does not feed yet";
         return sample;
     }
@@ -149,6 +152,13 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
 
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
+    // The compiled graph reads named pins (a paired speech set's parts,
+    // TOFIX251 251.13). Where only the dataset is seen (below), a paired set
+    // keeps its own refusal.
+    if (config.HasFields()) {
+        sample.unavailable = kLocalDebugOneInput;
+        return sample;
+    }
     try {
         auto& registry = DataRegistry::Instance();
         if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
@@ -164,6 +174,10 @@ DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequ
             return taken;
         }
         if (const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name)) {
+            if (std::string refusal = AudioPairedSpeechRefusal(config.dataset_name, *entry); !refusal.empty()) {
+                sample.unavailable = std::move(refusal);
+                return sample;
+            }
             // The batcher training makes, one clip per batch; the model's
             // input follows its features (or the raw waveform), as it does for Train.
             std::shared_ptr<const LabelPolicy> labels;

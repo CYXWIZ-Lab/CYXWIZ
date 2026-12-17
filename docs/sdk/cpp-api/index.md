@@ -122,11 +122,11 @@ Only public declarations are listed. Plugin interface headers are included as `#
 | [`cyxwiz/layers/recurrent.h`](cyxwiz/layers/recurrent.md) | Declares `LSTMLayer`, `RNNLayer`, `GRULayer`. |
 | [`cyxwiz/layers/transformer.h`](cyxwiz/layers/transformer.md) | Declares `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` and more. |
 | [`cyxwiz/layers/upsampling.h`](cyxwiz/layers/upsampling.md) | Declares `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode`. |
-| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`. |
+| [`cyxwiz/losses/classification.h`](cyxwiz/losses/classification.md) | Declares `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb`, `SequenceTargetLogProbSums`, `ScaledTokenLogProbGradient`. |
 | [`cyxwiz/losses/loss_base.h`](cyxwiz/losses/loss_base.md) | Declares `Loss`, `LossType`, `Reduction`, `CreateLoss`. |
 | [`cyxwiz/losses/metric_learning.h`](cyxwiz/losses/metric_learning.md) | Declares `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType`. |
 | [`cyxwiz/losses/probability.h`](cyxwiz/losses/probability.md) | Declares `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss`. |
-| [`cyxwiz/losses/regression.h`](cyxwiz/losses/regression.md) | Declares `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss`. |
+| [`cyxwiz/losses/regression.h`](cyxwiz/losses/regression.md) | Declares `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss`. |
 | [`cyxwiz/optimizers/adam.h`](cyxwiz/optimizers/adam.md) | Declares `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer`. |
 | [`cyxwiz/optimizers/adaptive.h`](cyxwiz/optimizers/adaptive.md) | Declares `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer`. |
 | [`cyxwiz/optimizers/gradient_clipping.h`](cyxwiz/optimizers/gradient_clipping.md) | Declares `ClipGradientsByGlobalNorm`, `ClipGradientsByGlobalNormOnDevice`. |

@@ -4,6 +4,7 @@
 #include "audio_manifest.h"
 #include "image_formats.h"
 #include "image_utils.h"
+#include "paired_speech_text.h"
 #include "parquet_backed_dataset.h"
 #include "path_text.h"
 
@@ -18,6 +19,7 @@
 #include <limits>
 #include <memory>
 #include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -526,7 +528,7 @@ void AuditAudioManifest(DatasetAuditResult& result, const AudioManifest& manifes
         if (row.label >= 0) ++listed[static_cast<size_t>(row.label)];
         if (!row.Usable()) {
             ++unusable;
-            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.unusable + ")");
+            if (unusable_examples.size() < kMaxIssueExamples) unusable_examples.push_back(row.path + " (" + row.WhyLeftOut() + ")");
             continue;
         }
         if (row.label >= 0) ++usable[static_cast<size_t>(row.label)];
@@ -545,6 +547,25 @@ void AuditAudioManifest(DatasetAuditResult& result, const AudioManifest& manifes
                        std::to_string(silent) + " all zeros, " + std::to_string(near_silent) +
                        " below -60 dBFS RMS). They are used as they are.",
                    std::move(quiet_examples));
+    if (manifest.paired) {
+        // Recordings with their transcripts: no classes; what the usable rows hold.
+        std::set<std::string> speakers;
+        size_t rows = 0, characters = 0, longest = 0;
+        for (const auto& row : manifest.rows) {
+            if (!row.Usable()) continue;
+            ++rows;
+            const size_t count = SpeechCharacterCount(row.text);
+            characters += count;
+            longest = std::max(longest, count);
+            if (!row.speaker.empty()) speakers.insert(row.speaker);
+        }
+        result.Add(DatasetAuditSeverity::Info, "paired_speech_rows",
+                   std::to_string(rows) + " recordings with their text, " + std::to_string(characters) +
+                       " characters (the longest text " + std::to_string(longest) + "), " +
+                       (speakers.empty() ? std::string("no speaker column")
+                                         : std::to_string(speakers.size()) + " speaker(s)") +
+                       ".");
+    }
     for (size_t c = 0; c < manifest.class_names.size(); ++c) {
         if (usable[c] > 0) continue;
         result.Add(listed[c] > 0 ? DatasetAuditSeverity::Error : DatasetAuditSeverity::Warning,
@@ -1272,7 +1293,7 @@ DatasetAuditResult DatasetAudit::AuditAudio(
     result.domain = "audio";
     result.sample_count = static_cast<int64_t>(entry.num_samples);
     result.class_count = static_cast<int64_t>(entry.num_classes);
-    AuditBasicCounts(result, true, true);
+    AuditBasicCounts(result, !entry.paired, true);  // paired speech has text, not classes
     AuditClassNameList(result, entry.num_classes, entry.class_names);
     if (entry.folder_path.empty()) {
         result.Add(DatasetAuditSeverity::Error,
@@ -1343,24 +1364,6 @@ std::string FormatAuditSummary(const DatasetAuditResult& result) {
     }
     summary += ".";
     return summary;
-}
-
-std::vector<std::string> FormatAuditIssueLines(const DatasetAuditResult& result) {
-    std::vector<std::string> lines;
-    lines.reserve(result.issues.size());
-    for (const auto& issue : result.issues) {
-        std::string line = std::string(ToString(issue.severity)) + " [" +
-            issue.code + "]: " + issue.message;
-        if (!issue.examples.empty()) {
-            line += " Examples: ";
-            for (size_t i = 0; i < issue.examples.size(); ++i) {
-                if (i > 0) line += ", ";
-                line += issue.examples[i];
-            }
-        }
-        lines.push_back(std::move(line));
-    }
-    return lines;
 }
 
 }  // namespace cyxwiz

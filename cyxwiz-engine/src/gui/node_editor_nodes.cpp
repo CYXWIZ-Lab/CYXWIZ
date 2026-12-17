@@ -4,6 +4,7 @@
 #include "properties.h"
 #include "../core/node_metadata_registry.h"
 #include "../core/extension_node_registry.h"
+#include "../core/fitted_state_link.h"
 #include "../core/data_registry.h"
 #include "../core/pipeline_executor.h"
 #include "plot/plot_node_lane.h"
@@ -250,6 +251,7 @@ void NodeEditor::ResetGraphContents() {
     // And everything the runs registered: the next graph's node ids start at
     // 1 again, so an old run's copy would read as the new node's.
     ReleaseAllRunData();
+    cyxwiz::ForgetLatestFittedStates();  // the fitted values those runs saved, too
     subgraphs_.clear();
     nodes_.clear();
     links_.clear();

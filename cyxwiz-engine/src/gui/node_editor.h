@@ -41,6 +41,7 @@ class PolicyPlaybackPanel;
 class PipelineExecutor;
 class PipelineExecutionTracker;
 struct TaskInfo;
+struct TrainingNodeProgress;
 namespace guided { struct CheckNode; }
 }
 
@@ -66,6 +67,7 @@ class PlotWindow;
 
 namespace gui {
 class Properties;
+class TrainingFlowCanvas;
 
 // Icon pack selection for node icons
 enum class IconPack {
@@ -313,6 +315,16 @@ public:
 
     // Set properties panel for node selection display
     void SetPropertiesPanel(Properties* properties) { properties_panel_ = properties; }
+    // Pins that follow parameters (a SQL step's table inputs, a Data Loader's
+    // paired speech parts) brought in line, every frame and when a dialog
+    // applies; a link on a removed pin is removed, and each one is named in
+    // the log and returned ("Removed the link ..."). `category_changed`: the
+    // Data Input whose category the Data Input dialog just changed; the Data
+    // Loaders it reaches take their parts even when wired.
+    std::vector<std::string> SyncParameterDrivenPins(int category_changed = -1);
+    // One Undo step for a dialog's Apply that changes node `node_id`'s pins:
+    // the graph as it is, with that node's parameters as they were before.
+    void SaveUndoStateWithParameters(int node_id, const std::map<std::string, std::string>& parameters);
     // Data Studio's image recipe edits a step's settings with Properties' editor.
     Properties* GetPropertiesPanel() const { return properties_panel_; }
     // The background compile of this graph (TOFIX123): link tooltips show
@@ -343,11 +355,24 @@ public:
     const std::vector<MLNode>& GetNodes() const { return nodes_; }
     // Configure a node as a double-click does (Properties "Open Dialog...").
     void OpenNodeConfiguration(int node_id) { ConfigureNode(node_id); }
+    // A Plot node on images (TOFIX137), for Properties: whether it shows
+    // pictures, a gallery (else before and after), and the images' dataset.
+    struct PlotImageInfo {
+        bool images = false;
+        bool gallery = false;
+        std::string dataset;  // "" while not loaded
+    };
+    PlotImageInfo PlotImageInfoOf(int node_id) const;
     // The Edit menu while the canvas has the focus: what the canvas's own keys do.
     enum class EditCommand { Undo, Redo, Cut, Copy, Paste, Delete, SelectAll, Find };
     void RunEditCommand(EditCommand command);
     // "Edit roles in Data Studio" in a Dashboard window (MainWindow opens the Profile tab).
     void SetOpenDataStudioProfileCallback(std::function<void(const std::string&)> cb) { open_data_studio_profile_ = std::move(cb); }
+    // A Plot node's images (TOFIX137): Data Studio on the images, Prepare
+    // (true: the image steps) or Explore > Images.
+    void SetOpenDataStudioImagesCallback(std::function<void(const std::string&, bool)> cb) {
+        open_data_studio_images_ = std::move(cb);
+    }
     // Shows a pattern in the Pattern Browser (the link after Save selection as pattern).
     void SetOpenPatternCallback(std::function<void(const std::string&)> cb) { open_pattern_ = std::move(cb); }
     // Add to Dashboard from Data Studio (TOFIX134 P3.11): the Dashboard nodes and
@@ -429,6 +454,8 @@ public:
     // Training callback - set by MainWindow to trigger training from node graph
     using TrainCallback = std::function<void(const std::vector<MLNode>&, const std::vector<NodeLink>&)>;
     void SetTrainCallback(TrainCallback callback) { train_callback_ = callback; }
+    // Run Test on the active model (a Plot of a network offers it).
+    void SetRunTestCallback(TrainCallback callback) { run_test_callback_ = std::move(callback); }
 
     // Compile callback - set by MainWindow to dry-run the graph compilation (no training)
     using CompileCallback = std::function<void()>;
@@ -766,6 +793,35 @@ public:
     // Select a node in the canvas and frame it into view; `raise` brings
     // CyxWiz Studio forward (false: framed when it next shows).
     void FocusNode(int node_id, bool raise = true);
+    // The model fingerprint of `nodes` / `links` with their Preparation
+    // Recipes lowered to their steps (subgraph_document.h
+    // EditorModelFingerprint): what training keeps with a model and what a
+    // checkpoint load, Run Test, the Plot node and the Model window compare it
+    // with. `editor_graph`: the graph is this editor's (or a copy of it), whose
+    // recipes are this editor's; false for a graph that is not (an
+    // architecture search's), fingerprinted without them, never lowered
+    // against the canvas's recipes.
+    std::string ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                 bool editor_graph) const;
+    // Model window > Decision boundary's "Put it on the canvas as a Plot
+    // node" (TOFIX134 S3): a Plot drawing `spec_json`, reading the canvas
+    // graph's output layer beside what already reads it (undoable), selected
+    // with CyxWiz Studio brought forward; a Plot already reading that layer
+    // is selected instead. Refused when the canvas graph is not the one the
+    // model (`model_fingerprint`) was trained on. `message` says what was
+    // done or why not; false when nothing was done.
+    bool AddDecisionBoundaryPlot(const std::string& spec_json, const std::string& model_fingerprint, std::string& message);
+    // The graph the Plot and Dashboard nodes read (TOFIX148), and the Model
+    // window's Decision boundary: Preparation Recipes lowered to their steps,
+    // as the Data Pipeline runs them, so a plot can read a recipe's result.
+    // `fresh` rebuilds it now (a user action); otherwise at most twice a
+    // second (polling).
+    struct PlotLaneGraph {
+        std::vector<MLNode> nodes;
+        std::vector<NodeLink> links;
+        double built_at = -1.0;
+    };
+    const PlotLaneGraph& PlotGraph(bool fresh = true);
     // Select these nodes and frame them all into view (Data Studio's Show on
     // canvas); applied in the canvas's next frame, like FocusNode.
     void ShowNodes(std::vector<int> node_ids);
@@ -909,6 +965,10 @@ private:
     void DrawGraphMenu();
     void DrawClearConfirm();
     void UpdateUnsavedState();
+    // Every State file the graph names, recipes' steps included, is kept
+    // from deletion (KeepNamedFittedStateFiles): a run of part of the graph
+    // does not see the node that names it.
+    void KeepNamedStateFiles() const;
     nlohmann::json GraphDocumentJson();
     // Fingerprint of a saved-graph document (same text settings for save and check).
     static size_t FingerprintOf(const nlohmann::json& document);
@@ -926,8 +986,8 @@ private:
     bool unsaved_ = false;
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
-    void RenderNodes();
-    void RenderHoveredNodeTooltip(int hovered_node_id);
+    void RenderNodes(const cyxwiz::TrainingNodeProgress* active);
+    void RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what
@@ -1020,6 +1080,17 @@ private:
     std::vector<NodeLink> GetLinksFromPin(int pin_id) const;
     const NodePin* FindPinById(int pin_id) const;
     bool ValidateLink(int from_pin, int to_pin, std::string& error) const;
+    // The words when a link from output `from_pin` to input `to_pin` breaks
+    // the State rules (fitted values reach only the State input of the same
+    // kind of node, TOFIX253); "" when it keeps them.
+    std::string StateLinkRefusalFor(int from_pin, int to_pin) const;
+    // While a link is dragged: the refusal over a pin it cannot reach. After
+    // a refused drop: the words on the canvas for a few seconds.
+    void TrackLinkDrag();
+    void RenderLinkRefusalNotice();
+    int link_drag_pin_ = -1;            // the pin a link drag started at
+    std::string link_refusal_text_;
+    double link_refusal_until_ = 0.0;   // ImGui time the notice goes away
 
     // Pin lookup optimization
     void RebuildPinLookup();
@@ -1168,10 +1239,6 @@ private:
     bool IsSubgraphNode(int node_id) const;
     SubgraphData* GetSubgraphData(int node_id);
     bool IsPreparationRecipeNode(int node_id) const;
-    // SQL step input pins follow its alias list (one named pin per input).
-    // Returns the ids of removed pins so their links can be dropped.
-    std::vector<int> SyncSqlStepInputPins(MLNode& node);
-    void SyncParameterDrivenPins();
     // Marks a subgraph as a Preparation Recipe after validating the recipe
     // contract, or turns it back into a visual group. Returns false and shows
     // the reason when the subgraph does not qualify.
@@ -1255,6 +1322,7 @@ private:
 
     // Training callback
     TrainCallback train_callback_;
+    TrainCallback run_test_callback_;
 
     // Compile callback (dry-run GraphCompiler::Compile and show result popup)
     CompileCallback compile_callback_;
@@ -1293,6 +1361,14 @@ private:
     // press moved nodes (a node, a selection, a frame with its nodes).
     std::optional<GraphSnapshot> press_snapshot_;
     uint64_t press_snapshot_generation_ = 0;
+    // The last frame the canvas was drawn: after a gap a press begun before
+    // it is over (its release was not seen).
+    int canvas_drawn_frame_ = -1;
+    // A left press on the canvas has ended: a node move it made is one undo step.
+    void FinishCanvasPress();
+    // The canvas was hidden during a press: every drag it began ends where
+    // it is, as on a release, and a move it made stays one undo step.
+    void EndPressCanvasMissed();
     struct PendingSubgraphRequest {
         int subgraph_id = -1;
         SubgraphRequest request = SubgraphRequest::Expand;
@@ -1350,12 +1426,15 @@ private:
     };
     DeferredFocus deferred_focus_;
 
-    // Training animation state
+    // A training run: the canvas shows it (training_flow_canvas)
     std::atomic<bool> is_training_{false};
     std::function<bool()> graph_preparation_busy_callback_;
     std::function<bool()> training_data_loading_callback_;
 
-    float training_animation_time_ = 0.0f;
+    std::unique_ptr<TrainingFlowCanvas> training_flow_;
+    // The run and the graph onto the canvas, once a frame before it draws
+    // (defined in training_flow_canvas.cpp)
+    void UpdateTrainingFlow();
 
     // Zoom state
     float zoom_ = 1.0f;
@@ -1570,26 +1649,20 @@ private:
     std::shared_ptr<cyxwiz::plot::PlotNodeLane> plot_lane_;
     std::map<int, std::shared_ptr<cyxwiz::plot::PlotWindow>> plot_windows_;
     std::map<int, uint64_t> plot_window_data_versions_;
+    // The Plot window that stepped aside for a node's dialog it opened; it
+    // comes back when the dialog closes (-1: none).
+    int plot_waiting_for_dialog_ = -1;
     void OpenPlotNode(int node_id);
     void RenderPlotNodes();
     void DrawPlotNodeStatus(const MLNode& node);
     void DrawPlotNodeHeader(int node_id);
     void PlotNodeInput(int plot_id, int source_id);
-    // The graph the Plot and Dashboard nodes read (TOFIX148): Preparation
-    // Recipes lowered to their steps, as the Data Pipeline runs them, so a
-    // plot can read a recipe's result. `fresh` rebuilds it now (a user
-    // action); otherwise at most twice a second (the lane's polling).
-    struct PlotLaneGraph {
-        std::vector<MLNode> nodes;
-        std::vector<NodeLink> links;
-        double built_at = -1.0;
-    };
-    PlotLaneGraph plot_lane_graph_;
-    const PlotLaneGraph& PlotGraph(bool fresh = true);
+    PlotLaneGraph plot_lane_graph_;  // PlotGraph
     // Dashboard nodes (TOFIX134 P3): the same lane, one Dashboard window each.
     std::map<int, std::shared_ptr<cyxwiz::dashboard::DashboardWindow>> dashboard_windows_;
     std::map<int, uint64_t> dashboard_data_versions_;
     std::function<void(const std::string&)> open_data_studio_profile_;
+    std::function<void(const std::string&, bool)> open_data_studio_images_;
     std::function<void(const std::string&)> open_pattern_;
     struct SavePatternState {
         bool open_request = false;

@@ -118,6 +118,7 @@ int main() {
     cat.columns.push_back(Numbers("prob", {0.1, 0.9, 0.4, 0.2, 0.7}));
     cat.columns.push_back(Text("country", {"France", "Spain", "Peru", "Chile", "Japan"}));
     for (const auto& k : Kinds()) {
+        if (k.kind == Kind::DecisionBoundary) continue;  // runs a model, not a table: checked below
         PlotSpec s;
         s.kind = k.kind;
         const bool categories = k.kind == Kind::Bar || k.kind == Kind::Pie || k.kind == Kind::ErrorBars || k.kind == Kind::Heatmap;
@@ -171,6 +172,44 @@ int main() {
         ParsesAsXml(doc, k.id);
     }
     Check(HexColour(1.0f, 0.5f, 0.0f) == "#ff8000", "hex colour");
+
+    // Decision boundary: the CSV lists the rows on top, the SVG draws the
+    // cells, the line where the decision changes and a ring per wrong row.
+    {
+        auto map = std::make_shared<BoundaryMap>();
+        map->classes = {"low", "high"};
+        map->grid = kBoundaryGridMin;
+        map->x_min = 0;
+        map->x_max = 5;
+        map->y_min = 0;
+        map->y_max = 6;
+        map->x_label = "x1";
+        map->y_label = "x2";
+        const size_t cells = static_cast<size_t>(map->grid) * static_cast<size_t>(map->grid);
+        map->cell_class.assign(cells, 0);
+        for (size_t i = 0; i < cells; ++i) map->cell_class[i] = (i % static_cast<size_t>(map->grid)) >= 25 ? 1 : 0;
+        map->cell_confidence.assign(cells, 0.9f);
+        map->cell_shade.assign(cells, static_cast<uint8_t>(kBoundaryShadeLevels - 1));
+        map->edges = {2.5, 0, 2.5, 6};
+        map->points = {{1, 1, 0, 0, 1}, {4, 2, 0, 1, 2}};
+        map->test_rows = true;
+        Prepared bp;
+        bp.spec.kind = Kind::DecisionBoundary;
+        bp.boundary = map;
+        const std::string bcsv = ToCsv(bp);
+        Check(bcsv == "test_row,x1,x2,true_class,predicted_class,wrong\n1,1,1,low,low,false\n2,4,2,low,high,true\n",
+              "decision boundary CSV: " + bcsv);
+        SvgStyle style;
+        style.error = "#ff0000";
+        const std::string bsvg = ToSvg(bp, AxisRange{0, 5, 0, 6, false}, style);
+        Check(bsvg.find("<rect") != std::string::npos && bsvg.find("<line") != std::string::npos, "decision boundary SVG: cells and line");
+        Check(bsvg.find("stroke=\"#ff0000\"") != std::string::npos, "decision boundary SVG: the wrong row ringed in the error colour");
+        // Two runs per grid row (class 0, then class 1), not one rect per cell.
+        size_t rects = 0;
+        for (size_t at = bsvg.find("<rect"); at != std::string::npos; at = bsvg.find("<rect", at + 1)) ++rects;
+        Check(rects < 3u * static_cast<size_t>(map->grid) + 10u, "decision boundary SVG: cells joined into runs");
+        ParsesAsXml(bsvg, "decision_boundary");
+    }
 
     // 3D: the surface CSV lists the filled cells at their centres, bottom row first.
     {

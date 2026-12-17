@@ -47,18 +47,23 @@ present, as scikit-learn does. A zero scale (a constant column or zero
 spread) divides by 1.
 
 **Fitting.** The scalers, Quantile and Power learn values from their input (a
-mean, a range, quantiles, a λ). **Fit here** fits on the rows that reach the
-step each run; **Save the fitted values** writes them to a `.cyxstate.json`
-file, and **Use saved values** reads one, so validation, test and new data
-get the training data's values. A fitting step that reads a validation, test
-or inference Data Input without saved values is refused: it would learn from
-data it should not see. Log Transform fits nothing. See
+mean, a range, quantiles, a λ). In **Mode** *Fit + Transform* (Data Studio:
+**Fit here**) the step fits on the rows that reach it, saves the values in
+the project at each run, and hands them on through its **State** output. A
+copy of the step in *Transform Only* (**Use saved values**) applies them: link
+the State output to its **State** input, or pick a `.cyxstate.json` file
+saved by another project or an earlier run in **State file**. A linked State
+wins and the file field hides; with neither, the step is not ready. So
+validation, test and new data get the training data's values. A fitting step
+that reads a validation, test or inference Data Input without fitted values
+is refused: it would learn from data it should not see. Log Transform fits
+nothing. See
 [Steps that learn from the training rows](../../../concepts/steps-learn-from-train-rows.md).
 
 **Refusals** say why: Box-Cox on a value of 0 or less (use Yeo-Johnson),
 plain log on a value of 0 or less (turn on log(1 + x)) or log(1 + x) on -1
 or less, a Min-Max range that does not rise, saved values fitted with other
-settings or columns.
+settings or columns, a State from another kind of step.
 
 ### The step in Prepare
 

@@ -50,6 +50,32 @@ struct View {
 
 View Build(const Input& in);
 
+// The view a cut reads (TOFIX137): Build, and for a graph with no Resize its
+// steps as if it had one (each picture then comes at the image's own size),
+// without the Resize row. Not known when the graph has no image steps.
+View StepsView(const Input& in);
+
+// What a preview of one sample needs to show one node's work (TOFIX137): the
+// graph's steps cut after the node, for PreviewImagePipeline, and which of
+// that preview's pictures enter and leave the node. A picture number is 0
+// for the decoded image (at the Resize size) and k for fixed[k - 1].
+// Data Studio's Prepare (a picture per row) and the Plot node (before and
+// after) both read it.
+struct StepCut {
+    bool found = false;        // the node is a row of the view
+    size_t row = 0;            // its row in view.rows
+    Group group = Group::Once;
+    bool per_batch = false;    // drawn per batch: its pictures are the preview's draws
+    bool mix = false;          // the batch mix
+    image::ImageAugmentation augmentation;  // the device ops through the node (the batch mix only for the mix)
+    std::vector<CvImageStep> cv_steps;      // the OpenCV steps through it
+    // Done once (and Resize): the picture entering the node and the one it
+    // makes. Per batch: both are the last picture done once; the draws follow.
+    size_t picture_before = 0;
+    size_t picture_after = 0;
+};
+StepCut CutAt(const View& view, const TrainingConfiguration& config, int node_id);
+
 // True when the row's node may be dragged to another place: an image step
 // with a node, not Resize, Normalize or the batch mix (training runs those
 // where they are).

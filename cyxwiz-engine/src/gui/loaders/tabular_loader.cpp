@@ -11,6 +11,7 @@
 #include "../../core/dataset_audit.h"
 #include "../../core/graph_compiler.h"  // PreprocessingDomain
 #include "../../core/parquet_backed_dataset.h"
+#include "../../core/path_text.h"
 #include "../../core/project_manager.h"
 
 #include <spdlog/spdlog.h>
@@ -161,7 +162,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             state->audit_errors = audit.ErrorCount();
                             state->audit_warnings = audit.WarningCount();
                             state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                            state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                            state->audit_issues = std::move(audit.issues);
                         } else {
                             state->success = false;
                             state->message = "Load completed but dataset missing from registry";
@@ -181,14 +182,17 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                             state->audit_errors = audit.ErrorCount();
                             state->audit_warnings = audit.WarningCount();
                             state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                            state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                            state->audit_issues = std::move(audit.issues);
                         } else {
                             state->success = false;
                             state->message = "Disk-backed load completed but dataset missing";
                         }
                     } else {
                         state->success = false;
-                        state->message = external
+                        std::error_code exists_error;
+                        state->message = !fs::exists(cyxwiz::PathFromText(path), exists_error)
+                            ? "The file is not there: " + path
+                            : external
                             ? (load_status.empty() ? "Failed to load the file" : load_status)
                             : parquet
                             ? "Failed to load Parquet. Check that the file is a Parquet file "
@@ -256,7 +260,7 @@ uint64_t TabularLoader::LaunchAsyncLoad(const ApplyContext& ctx,
                         state->audit_errors = audit.ErrorCount();
                         state->audit_warnings = audit.WarningCount();
                         state->audit_message = cyxwiz::FormatAuditSummary(audit);
-                        state->audit_issue_lines = cyxwiz::FormatAuditIssueLines(audit);
+                        state->audit_issues = std::move(audit.issues);
                     } else {
                         state->success = false;
                         if (state->message.empty()) {

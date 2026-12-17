@@ -57,7 +57,7 @@ The rail groups the pages under four headings.
 | ENGINE | **Shortcuts** | The read-only list of keyboard shortcuts by window, with **Search actions or keys**; the same list is in [Keyboard shortcuts](../reference/shortcuts.md) |
 | ENGINE | **Storage** | Caches of prepared data with their sizes, **Show in Explorer** and **Clear...** |
 | ENGINE | **Servers** | The CyxWiz server address, what the Engine connects to and its status, deployment address and P2P port, the signed-in account |
-| STUDIO | **Studio** | Auto Save at start, the canvas minimap, requiring a passing Local Debug run before Train |
+| STUDIO | **Studio** | Auto Save at start, the canvas minimap, the canvas during a training run (animation, values on the wires), requiring a passing Local Debug run before Train |
 | STUDIO | **Script Editor** | Tab size, whitespace, syntax colours, minimap, word wrap, auto indent, and how new files are saved |
 | STUDIO | **Python** | The Python interpreter, virtual environments for new projects, startup imports and scripts, the Python console |
 | STUDIO | **Nodes panel** | Grid or list view, and the **Recent** list |
@@ -162,7 +162,7 @@ Some views have choices you can change while you work, such as a chart's
 scale or a panel's view mode. Where the Engine keeps a saved default for
 such a choice, it is on the matching Preferences page: for example the
 Training Dashboard chart options (**Auto scale**, **Follow the latest
-epoch**, **Log loss axis**, **Smooth**) on **Training**, and the Nodes panel's
+epoch**, **Log loss axis**, **Smooth**, **Show each loss**) on **Training**, and the Nodes panel's
 **Grid** or **List** view on **Nodes panel**. A choice that has no entry in
 Preferences has no saved default.
 

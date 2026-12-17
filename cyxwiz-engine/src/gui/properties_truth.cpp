@@ -7,6 +7,10 @@
 #include "../core/transformer_configuration_policy.h"
 #include "../core/sequence_fusion_presentation.h"
 #include "../core/frozen_layers.h"
+#include "../core/loss_node_types.h"
+#include "../core/audio_input_presentation.h"
+#include "../core/paired_speech_text.h"
+#include "../core/graph_node_factory.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1171,6 +1175,19 @@ bool IsLossNode(NodeType type) {
 }
 
 void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
+    // The loss's weight in the total the graph trains on (TOFIX251 251.15).
+    auto weight = ResolveFloatProperty(node, "Weight", cyxwiz::kLossWeightParameter, "1", TruthOwner::Runtime, true,
+                                       false);
+    if (!cyxwiz::LossWeightOf(node.parameters)) {
+        weight.statuses.clear();
+        AddStatus(weight, TruthStatus::Unsupported);
+        weight.message = "Weight must be a number above 0 (it multiplies this loss in the total).";
+    } else {
+        weight.message = "The graph trains on the sum of its losses, each times its weight: one backward pass, one "
+                         "optimizer step. Each loss and the total are kept per epoch; a resume refuses a changed "
+                         "weight.";
+    }
+    report.properties.push_back(std::move(weight));
     // One mean over the pairs: the Preference Loss has no reduction.
     if (node.type == NodeType::PreferencePairLoss) {
         auto beta = ResolveFloatProperty(
@@ -1207,6 +1224,22 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
         reduction.message = "Loss reduction must be one of mean, sum, none.";
     }
     report.properties.push_back(std::move(reduction));
+
+    // What a regression loss compares with (TOFIX251 251.14, ruling Q4).
+    if (cyxwiz::LossReadsTargetLengths(node.type)) {
+        auto targets = ResolveStringProperty(node, "Targets", cyxwiz::kLossTargetsParameter, "as_is",
+                                             TruthOwner::Runtime, true, false, false);
+        if (targets.effective_value == cyxwiz::kLossTargetsLog1p) {
+            targets.message =
+                "log(1 + target), taken on the device as each batch is read: for a paired speech set's durations "
+                "only, and Compile refuses any other target. MAE and RMSE are then in log units.";
+        } else if (targets.effective_value != "as_is") {
+            targets.statuses.clear();
+            AddStatus(targets, TruthStatus::Unsupported);
+            targets.message = "Targets must be as_is (as they are) or log1p (log(1 + target)).";
+        }
+        report.properties.push_back(std::move(targets));
+    }
 
     if (node.type == NodeType::CrossEntropyLoss) {
         auto label_smoothing = ResolveFloatProperty(
@@ -2721,7 +2754,9 @@ void AddRawParameters(NodeTruthReport& report, const MLNode& node, const NodeTru
                    !HasNonEmptyParameter(node, "dataset_name")) {
             raw.maps_to = "dataset_name";
             AddStatus(raw, TruthStatus::AliasUsed);
-        } else if (context.declared_parameters && context.declared_parameters->count(key) > 0) {
+        } else if ((context.declared_parameters && context.declared_parameters->count(key) > 0) ||
+                   IsPinContractParameter(node, key)) {
+            // A parameter the node's pins are built from is current too.
             raw.maps_to = key;
             AddStatus(raw, TruthStatus::OK);
         } else {
@@ -2941,6 +2976,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::ExportJSON,
         NodeType::TreeModelPredictor,
         NodeType::WordEmbeddings,
+        NodeType::LengthRegulator,
     };
     return node_types;
 }
@@ -3011,11 +3047,188 @@ static void AddSequenceDataInputTruth(NodeTruthReport& report, const MLNode& nod
     report.properties.push_back(std::move(lengths));
 }
 
+// A Length Regulator's pins (TOFIX251 251.16, design tofix251_s16 section 7):
+// which pin feeds Training, Evaluate and Run Test, which feeds Speak, and how
+// many frames it makes. Read from the canvas's links.
+static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node, const NodeTruthContext& context) {
+    const auto find_node = [&](int id) -> const MLNode* {
+        if (!context.nodes) return nullptr;
+        for (const auto& n : *context.nodes)
+            if (n.id == id) return &n;
+        return nullptr;
+    };
+    const auto link_into = [&](size_t input) -> const NodeLink* {
+        if (!context.links || node.inputs.size() <= input) return nullptr;
+        for (const auto& link : *context.links)
+            if (link.to_node == node.id && link.to_pin == node.inputs[input].id) return &link;
+        return nullptr;
+    };
+    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
+                         TruthStatus status) {
+        PropertyTruth truth;
+        truth.label = label;
+        truth.canonical_key = key;
+        truth.source_key = key;
+        truth.effective_value = std::move(value);
+        truth.owner = TruthOwner::Compiler;
+        truth.message = std::move(message);
+        AddStatus(truth, status);
+        report.properties.push_back(std::move(truth));
+    };
+    const std::string name = "Length Regulator '" + node.name + "'";
+
+    if (const NodeLink* durations = link_into(1)) {
+        const MLNode* source = find_node(durations->from_node);
+        const std::string from = source ? source->name : std::string("its source");
+        // The design's words name a Monotonic Alignment source too (251.16a);
+        // until it exists, the Data Loader's pin is the one source.
+        const bool loader = source && source->type == NodeType::DataLoader;
+        add("Durations", "pin.durations", from,
+            "Training, Evaluate and Run Test: from '" + from + "'" +
+                (loader ? std::string(" (the Data Loader's durations pin).") : std::string(".")),
+            TruthStatus::OK);
+    } else {
+        add("Durations", "pin.durations", "Not wired",
+            name + " has nothing on its Durations pin: wire the Data Loader's durations pin (durations From a "
+                   "column), or a Monotonic Alignment node's Durations output.",
+            TruthStatus::Missing);
+    }
+
+    const auto form = node.parameters.find("predicted_form");
+    const bool frames_form = form != node.parameters.end() && form->second == "frames";
+    if (const NodeLink* predicted = link_into(2)) {
+        const MLNode* head = find_node(predicted->from_node);
+        const std::string from = head ? head->name : std::string("its source");
+        add("Predicted durations", "pin.predicted_durations", from,
+            "Speak: from '" + from + "'; frames per character = " +
+                (frames_form ? std::string("max(1, round(p x duration scale))")
+                             : std::string("max(1, round((e^p - 1) x duration scale))")) +
+                ", 0 after the text.",
+            TruthStatus::OK);
+    } else {
+        add("Predicted durations", "pin.predicted_durations", "Not wired", "Not wired: Speak cannot run this model.",
+            TruthStatus::Missing);
+    }
+
+    // The part the losses after it read as their targets: the Data Loader pin
+    // upstream of the first loss its output reaches.
+    std::string part;
+    if (context.nodes && context.links) {
+        std::vector<int> queue = {node.id};
+        std::set<int> seen;
+        const MLNode* loss = nullptr;
+        while (!queue.empty() && !loss) {
+            const int at = queue.back();
+            queue.pop_back();
+            if (!seen.insert(at).second) continue;
+            for (const auto& link : *context.links) {
+                if (link.from_node != at) continue;
+                const MLNode* next = find_node(link.to_node);
+                if (next && cyxwiz::IsBuiltInLossNodeType(next->type)) {
+                    loss = next;
+                    break;
+                }
+                queue.push_back(link.to_node);
+            }
+        }
+        if (loss && loss->inputs.size() > 1) {
+            int pin = loss->inputs[1].id;
+            int at = loss->id;
+            std::set<int> walked;
+            for (bool found = true; found && part.empty() && walked.insert(at).second;) {
+                found = false;
+                for (const auto& link : *context.links) {
+                    if (link.to_node != at || link.to_pin != pin) continue;
+                    const MLNode* from = find_node(link.from_node);
+                    if (from && from->type == NodeType::DataLoader) {
+                        for (const auto& out : from->outputs)
+                            if (out.id == link.from_pin) part = out.name;
+                    } else if (from && !from->inputs.empty()) {
+                        at = from->id;
+                        pin = from->inputs.front().id;
+                        found = true;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    add("Frames", "pin.frames", part.empty() ? std::string("Not found") : part,
+        part.empty() ? name + " makes frames that no loss compares with the recordings: lead its output, through "
+                              "the layers after it, into a loss whose Targets come from the Data Loader's audio pin."
+                     : "As many as the recordings in the batch ('" + part +
+                           "' pin); each row's own frames are the sum of its durations, and the layers after it "
+                           "mask the rest.",
+        part.empty() ? TruthStatus::Missing : TruthStatus::OK);
+}
+
+// A paired speech Data Input (a table file of recordings with their text): its
+// columns, durations and case, set in the Data Input dialog; no label column
+// and no classes. In Align mode the durations say, in Compile's words, that
+// this build has no aligner, when the durations pin of a Data Loader it
+// reaches is wired (Compile refuses it); unwired, they say what the pin will
+// give.
+static void AddPairedSpeechDataInputTruth(NodeTruthReport& report, const MLNode& node,
+                                          const DatasetTruthFact* fact, const NodeTruthContext& context) {
+    namespace view = cyxwiz::audio_input_view;
+    const view::PairedSpeechSettings settings = view::ReadPairedSpeechSettings(node.parameters);
+    const auto add = [&](const char* label, const char* key, std::string value, std::string message,
+                         TruthStatus status = TruthStatus::OK) {
+        PropertyTruth truth;
+        truth.label = label;
+        truth.canonical_key = key;
+        truth.source_key = key;
+        truth.effective_value = std::move(value);
+        truth.owner = TruthOwner::Loader;
+        truth.requires_dialog = true;
+        truth.message = std::move(message);
+        AddStatus(truth, status);
+        report.properties.push_back(std::move(truth));
+    };
+    add("Category", "file_category", "Paired speech", "Recordings with their text; set in the Data Input dialog.");
+    // Not loaded: the Data row says so, and no count is known.
+    if (fact && fact->found)
+        add("Recordings", "dataset_rows", std::to_string(fact->rows), "Usable recordings with their text.");
+    const auto column = [&](const char* label, const char* key, const std::string& picked, const char* empty) {
+        add(label, key, picked.empty() ? empty : picked, {}, picked.empty() ? TruthStatus::Defaulted : TruthStatus::OK);
+    };
+    column("Audio column", "audio_filename_col", settings.audio_column, "found by its name");
+    column("Text column", "audio_text_col", settings.text_column, "found by its name");
+    column("Speaker column", "audio_speaker_col", settings.speaker_column, "found by its name, or none");
+    column("Group column", "audio_group_col", settings.group_column, "none");
+    // Until the aligner exists only a wired durations pin is refused.
+    // The parts leave by the Data Loaders it reaches (TOFIX251 251.13b).
+    bool durations_wired = false;
+    if (context.nodes && context.links)
+        for (const MLNode* loader : DataLoadersOf(node, *context.nodes, *context.links))
+            for (const auto& pin : loader->outputs) {
+                if (pin.name != cyxwiz::kSpeechDurationsField) continue;
+                durations_wired = durations_wired ||
+                                  std::any_of(context.links->begin(), context.links->end(),
+                                              [&pin](const NodeLink& link) { return link.from_pin == pin.id; });
+            }
+    if (settings.durations == cyxwiz::AudioDurationsMode::Align && durations_wired)
+        add("Durations", "audio_durations", "align in the Engine",
+            std::string(cyxwiz::kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in this mode.",
+            TruthStatus::Unsupported);
+    else if (settings.durations == cyxwiz::AudioDurationsMode::Align)
+        add("Durations", "audio_durations", "align in the Engine",
+            "The durations pin gives each character's Mel frames from the aligner while training. It is not wired; "
+            "wired, Compile refuses it until the aligner exists.");
+    else
+        add("Durations", "audio_durations",
+            "from the column '" + (settings.durations_column.empty() ? std::string("durations") : settings.durations_column) + "'",
+            {});
+    add("Lower case", "audio_lowercase", settings.lowercase ? "true" : "false", "Texts are read in lower case.");
+}
+
 NodeTruthReport ResolveNodeTruth(const MLNode& node,
                                  const NodeTruthContext& context) {
     NodeTruthReport report;
 
-    if (node.type == NodeType::DataInput &&
+    if (node.type == NodeType::DataInput && cyxwiz::audio_input_view::IsPairedSpeech(node.parameters)) {
+        AddPairedSpeechDataInputTruth(report, node, FindDatasetFact(node, context), context);
+    } else if (node.type == NodeType::DataInput &&
         cyxwiz::ReadSequenceTaggingContract(node).is_sequence) {
         const DatasetTruthFact* fact = FindDatasetFact(node, context);
         if (fact) report.properties.push_back(BuildDatasetClassesTruth(*fact));
@@ -3158,6 +3371,8 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
                 BuildBackendPlacementTruth(*placement_fact));
         }
     }
+
+    if (node.type == NodeType::LengthRegulator) AddLengthRegulatorTruth(report, node, context);
 
     if (node.type == NodeType::MultiHeadAttention ||
         node.type == NodeType::TransformerEncoder ||

@@ -143,6 +143,14 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 max_rows_ = 0;
             }
         }
+        // A JSON file's reading as saved: Apply writes these back, so without
+        // them it set json_lines to false and cleared json_path on every load.
+        if (const auto lines = node_->parameters.find("json_lines"); lines != node_->parameters.end())
+            json_lines_ = lines->second == "true";
+        if (const auto json_path = node_->parameters.find("json_path"); json_path != node_->parameters.end()) {
+            std::strncpy(json_path_, json_path->second.c_str(), sizeof(json_path_) - 1);
+            json_path_[sizeof(json_path_) - 1] = '\0';
+        }
         if (node_->parameters.count("folder_path")) {
             const std::string resolved =
                 cyxwiz::ResolveProjectDataPath(node_->parameters["folder_path"], project_root);
@@ -218,6 +226,14 @@ DataInputDialog::DataInputDialog(MLNode* node)
             file_category_ = data_input::FileCategoryFromParam(
                 node_->parameters["file_category"],
                 file_category_);
+        }
+        // Paired speech: its settings as saved (the audio loader reads it).
+        // Train loads a reopened project through this dialog unseen, so the
+        // same read restores what Apply then loads.
+        paired_speech_ = cyxwiz::audio_input_view::IsPairedSpeech(node_->parameters);
+        if (paired_speech_) {
+            paired_ = cyxwiz::audio_input_view::ReadPairedSpeechSettings(node_->parameters);
+            file_category_ = FileCategory::Audio;
         }
         // A Text file (TOFIX248): its cut settings; it is always text.
         if (IsTextFileSource()) {
@@ -349,6 +365,12 @@ DataInputDialog::DataInputDialog(MLNode* node)
                     sizeof(audio_label_col_) - 1);
             audio_label_col_[sizeof(audio_label_col_) - 1] = '\0';
         }
+        if (node_->parameters.count("audio_group_col")) {
+            strncpy(audio_group_col_,
+                    node_->parameters["audio_group_col"].c_str(),
+                    sizeof(audio_group_col_) - 1);
+            audio_group_col_[sizeof(audio_group_col_) - 1] = '\0';
+        }
 
         // Restore data load state by probing the registry directly. The
         // registry is the source of truth — the parameters["data_loaded"]
@@ -436,7 +458,8 @@ void DataInputDialog::RenderContent() {
     RenderDataStrip();
     ImGui::Spacing();
 
-    if (ImGui::BeginTabBar("DataInputTabs", ImGuiTabBarFlags_None)) {
+    // The theme gives every tab the window's colour: the overline is what marks the one shown.
+    if (ImGui::BeginTabBar("DataInputTabs", ImGuiTabBarFlags_DrawSelectedOverline)) {
         if (ImGui::BeginTabItem("Source")) {
             RenderFileSource();
             ImGui::EndTabItem();

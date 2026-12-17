@@ -1,7 +1,9 @@
 #include "properties_presentation.h"
 
+#include "graph_node_factory.h"
 #include "../gui/node_editor.h"
 #include "../gui/properties_parameter_rules.h"
+#include "fitted_state_link.h"
 
 #include <algorithm>
 #include <cctype>
@@ -114,6 +116,9 @@ Truth TruthFrom(const gui::properties_truth::PropertyTruth& property) {
 // std when it feeds SAC, whose log std comes from the state, or TD3, which has
 // none (TOFIX216)
 bool MootInGraph(const Inputs& in, const gui::MLNode& node, const ParameterDefinition& param) {
+    // A linked State wins over a state file (TOFIX253): the file hides.
+    if (param.name == "state_path" && in.links && IsFitCapableNode(node.type))
+        return StateInputLinked(node, *in.links);
     if (node.type != gui::NodeType::PolicyHead || param.name != "log_std_init" || !in.nodes || !in.links) return false;
     return std::any_of(in.links->begin(), in.links->end(), [&](const gui::NodeLink& l) {
         return l.from_node == node.id && std::any_of(in.nodes->begin(), in.nodes->end(), [&](const gui::MLNode& n) {
@@ -275,7 +280,7 @@ View Build(const Inputs& in) {
             row.label = ShortLabel(row.full_label, group_name);
             const auto it = node.parameters.find(param.name);
             row.stored = it != node.parameters.end() && !it->second.empty();
-            row.value = row.stored ? it->second : param.default_value;
+            row.value = row.stored ? it->second : !param.absent_value.empty() ? param.absent_value : param.default_value;
             row.required = param.required;
             row.differs_from_default = !param.default_value.empty() && row.value != param.default_value;
             std::string error;
@@ -357,6 +362,16 @@ View Build(const Inputs& in) {
         v.settings_note = v.loose_truths.empty() && !v.data
                               ? "This node is set up in its dialog."
                               : "Everything else about this node is set in its dialog.";
+    }
+    // A Data Loader that gives a paired speech set's parts, with that set
+    // upstream: the batch leaves by its pins (TOFIX251 251.13, 251.13b);
+    // pins that do not fit the source: Compile's words for it.
+    if (node.type == gui::NodeType::DataLoader && in.nodes && in.links) {
+        if (std::string mismatch = gui::DataLoaderPartsMismatch(node, *in.nodes, *in.links); !mismatch.empty()) {
+            v.settings_note = std::move(mismatch);
+            v.settings_note_warns = true;
+        } else if (gui::IsPairedSpeechDataLoader(node) && gui::PairedSpeechSourceOf(node, *in.nodes, *in.links))
+            v.settings_note = kPairedSpeechLoaderNote;
     }
 
     // Cards

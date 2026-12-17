@@ -1,9 +1,13 @@
 // DataInputDialog Apply and async load result handling.
 
 #include "node_config_dialog.h"
+#include "node_editor.h"
 #include "loaders/data_loader.h"
+#include "../core/data_input_presentation.h"
+#include "../core/graph_node_factory.h"
 #include "../core/data_registry.h"
 #include "../core/image_index_service.h"
+#include "../core/path_text.h"
 #include "../core/project_data_path.h"
 #include "../core/project_manager.h"
 
@@ -23,6 +27,20 @@ namespace fs = std::filesystem;
 namespace gui {
 void DataInputDialog::Apply() {
     if (!node_) return;
+    // Into or out of paired speech the pins of the Data Loaders it reaches
+    // change (the parts, or Data and Labels; wired or not): one Undo step
+    // puts back the parameters, pins and links as they were, and each link
+    // removed is named under the strip and in the log.
+    removed_links_.clear();
+    const bool was_paired = IsPairedSpeechDataInput(*node_);
+    const auto parameters_before = node_->parameters;
+    ApplyToNode();
+    if (!node_ || !node_editor_ || IsPairedSpeechDataInput(*node_) == was_paired) return;
+    node_editor_->SaveUndoStateWithParameters(node_->id, parameters_before);
+    removed_links_ = node_editor_->SyncParameterDrivenPins(node_->id);
+}
+
+void DataInputDialog::ApplyToNode() {
     // A CyxCloud file: the choice is saved on the node; nothing is read here
     // (a node trains from the cloud; the sample read comes with 4b.2).
     if (CloudSourceChosen()) {
@@ -41,11 +59,25 @@ void DataInputDialog::Apply() {
         class_names_changed_ = false;
     }
 
-    // Apply also acts as confirmation. Reuse a valid registration when no
-    // setting changed instead of parsing the same source again.
+    // The file may have another size, and a paired file another header, than
+    // when the dialog last read them (an Apply of unchanged data included: a
+    // file put back after a failed Apply).
+    if (file_path_[0] != '\0') {
+        std::error_code ec;
+        const auto size = fs::file_size(
+            cyxwiz::PathFromText(cyxwiz::ResolveProjectDataPath(
+                file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot())),
+            ec);
+        if (!ec) file_size_ = size;
+        paired_head_for_ = kFactsNotWorkedOut;
+    }
+
+    // Apply also acts as confirmation. Reuse a valid registration when neither
+    // a setting nor the files changed instead of parsing the same source again.
     if (!has_changes_ && !is_loading_async_) {
         const auto existing = node_->parameters.find("dataset_name");
-        if (existing != node_->parameters.end() && !existing->second.empty()) {
+        if (existing != node_->parameters.end() && !existing->second.empty() &&
+            !cyxwiz::DataRegistry::Instance().DatasetSourceChanged(existing->second)) {
             auto* existing_loader =
                 cyxwiz::loaders::GetByRegisteredDataset(existing->second);
             cyxwiz::loaders::RestoreState restored;
@@ -140,6 +172,7 @@ void DataInputDialog::Apply() {
     node_->parameters["audio_labels_csv"] = audio_labels_csv_;
     node_->parameters["audio_filename_col"] = audio_filename_col_;
     node_->parameters["audio_label_col"] = audio_label_col_;
+    node_->parameters["audio_group_col"] = audio_group_col_;
 
     // Source-specific parameters
     {
@@ -221,6 +254,15 @@ void DataInputDialog::Apply() {
         }
         node_->parameters["label_column"] = effective_label_column;
         ApplySequenceSettings();
+        // Paired speech writes its own columns, durations, case and reading
+        // (after the table's delimiter, header and quote, which it replaces);
+        // used another way, the node drops them.
+        if (paired_speech_) {
+            cyxwiz::audio_input_view::WritePairedSpeechSettings(paired_, node_->parameters);
+            node_->parameters["label_column"].clear();
+        } else {
+            for (const auto& key : cyxwiz::audio_input_view::PairedSpeechOnlyKeys()) node_->parameters.erase(key);
+        }
 
         // Description under the node: the source it names, not a status
         // ("Reading helix.csv" read like a load still running).
@@ -367,7 +409,7 @@ void DataInputDialog::Apply() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Reading ") +
-            fs::path(text_source_path).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(text_source_path).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -517,7 +559,7 @@ void DataInputDialog::Apply() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Loading ") +
-            fs::path(file_path_).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(file_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -527,10 +569,12 @@ void DataInputDialog::Apply() {
         apply_in_progress_ = false;
         has_changes_ = false;
         return;
-    } else if (strlen(folder_path_) > 0 &&
+    } else if ((strlen(folder_path_) > 0 || (paired_speech_ && strlen(file_path_) > 0)) &&
                file_category_ == FileCategory::Audio) {
         // Apply validates the manifest. Training prepares or reopens a
         // cached set of features or recordings before the first batch.
+        // Paired speech: the table file of recordings with their text, read
+        // and checked on the worker as a folder is.
         if (is_loading_async_) {
             spdlog::warn("DataInputDialog: Audio Apply ignored - load already in progress");
             apply_in_progress_ = false;
@@ -564,10 +608,31 @@ void DataInputDialog::Apply() {
             audio_labels_csv_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
         ctx.audio_filename_col     = audio_filename_col_;
         ctx.audio_label_col        = audio_label_col_;
+        ctx.audio_group_col        = audio_group_col_;
         ctx.audio_labeled_subdirs  = (audio_layout_ == AudioLayout::ClassSubdirs);
         ctx.audio_target_sr        = sample_rate_;
         ctx.audio_max_duration     = duration_sec_;
         ctx.audio_clip_mode        = clip_mode_;
+        if (paired_speech_) {
+            // '\0' lets the file choose its delimiter, as the listing does.
+            ctx.source_path          = cyxwiz::ResolveProjectDataPath(
+                file_path_, cyxwiz::ProjectManager::Instance().GetProjectRoot());
+            ctx.audio_paired         = true;
+            ctx.audio_labeled_subdirs = false;
+            ctx.audio_labels_csv.clear();
+            ctx.audio_label_col.clear();
+            ctx.audio_filename_col   = paired_.audio_column;
+            ctx.audio_text_col       = paired_.text_column;
+            ctx.audio_speaker_col    = paired_.speaker_column;
+            ctx.audio_group_col      = paired_.group_column;
+            ctx.audio_durations_col  = paired_.durations_column;
+            ctx.audio_durations_mode = paired_.durations;
+            ctx.audio_lowercase      = paired_.lowercase;
+            ctx.delimiter            = paired_.delimiter;
+            ctx.has_header           = paired_.has_header;
+            ctx.quote_char           = paired_.quote;
+            ctx.audio_clip_mode      = cyxwiz::AudioClipMode::Whole;
+        }
 
         std::string err;
         if (!loader->ValidateApplyContext(ctx, err)) {
@@ -589,8 +654,8 @@ void DataInputDialog::Apply() {
         node_->parameters["dataset_name"] = loaded_dataset_name_;
         node_->parameters["data_loaded"]  = "false";
 
-        apply_status_message_ = std::string("Scanning ") +
-            fs::path(folder_path_).filename().string() + "...";
+        apply_status_message_ = std::string(paired_speech_ ? "Checking " : "Scanning ") +
+            cyxwiz::PathText(cyxwiz::PathFromText(paired_speech_ ? file_path_ : folder_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -667,7 +732,7 @@ void DataInputDialog::Apply() {
         node_->parameters["data_loaded"]  = "false";
 
         apply_status_message_ = std::string("Scanning ") +
-            fs::path(folder_path_).filename().string() + "...";
+            cyxwiz::PathText(cyxwiz::PathFromText(folder_path_).filename()) + "...";
 
         loading_task_id_ = loader->LaunchAsyncLoad(ctx, state);
 
@@ -697,6 +762,9 @@ void DataInputDialog::PollAsyncLoadResult() {
     async_load_state_.reset();
     is_loading_async_ = false;
     loading_task_id_ = 0;
+    // Loaded, failed or stopped: what the paired view shows is read again (a
+    // second Apply can finish before a frame shows the node unloaded).
+    ForgetPairedView();
 
     if (!node_) return;
 
@@ -781,7 +849,7 @@ void DataInputDialog::PollAsyncLoadResult() {
             apply_status_message_ += " " + state->audit_message;
             node_->parameters["audit_errors"] = std::to_string(state->audit_errors);
             node_->parameters["audit_warnings"] = std::to_string(state->audit_warnings);
-            audit_issue_lines_ = state->audit_issue_lines;
+            audit_issues_ = state->audit_issues;
             if (state->audit_errors > 0) {
                 if (loader) {
                     loader->Unregister(state->dataset_name);
@@ -804,14 +872,13 @@ void DataInputDialog::PollAsyncLoadResult() {
                 apply_status_message_ =
                     "Apply refused by dataset audit. " + state->audit_message;
                 if (restored_previous) {
-                    apply_status_message_ +=
-                        " Previous loaded dataset remains active.";
+                    apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
                 }
             }
         } else {
             node_->parameters.erase("audit_errors");
             node_->parameters.erase("audit_warnings");
-            audit_issue_lines_.clear();
+            audit_issues_.clear();
         }
 
         // A renamed replacement owns the node only after it has loaded and
@@ -849,8 +916,7 @@ void DataInputDialog::PollAsyncLoadResult() {
         // Failed replacements leave the prior registration intact. Restore
         // the node's runtime state so it remains usable.
         if (restore_previous_node_state()) {
-            apply_status_message_ +=
-                " Previous loaded dataset remains active.";
+            apply_status_message_ = cyxwiz::data_input_view::WithKeptSet(std::move(apply_status_message_));
         } else {
             // Nothing stays loaded: the strip and Memory tab say so.
             data_load_state_ = DataLoadState::NotLoaded;

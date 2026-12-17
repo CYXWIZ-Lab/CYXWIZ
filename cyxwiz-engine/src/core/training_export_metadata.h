@@ -2,6 +2,7 @@
 
 #include "graph_compiler.h"
 #include "model_format.h"
+#include "normalize_from_training.h"
 #include "sequence_length_readers.h"
 #include <algorithm>
 #include <limits>
@@ -20,7 +21,7 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     config.beta1 = source.beta1; config.beta2 = source.beta2; config.epsilon = source.epsilon;
     config.batch_size = source.batch_size;
     config.epochs = source.epochs;
-    config.loss_function = source.GetLossName();
+    config.loss_function = RunLossName(source);
     config.dataset_name = source.dataset_name;
     if (source.output_size > static_cast<size_t>((std::numeric_limits<int>::max)()))
         throw std::invalid_argument("Export output width exceeds metadata range");
@@ -57,6 +58,15 @@ inline ExportOptions TrainingExportMetadata(const TrainingConfiguration& source)
     // The threshold / calibration kept with the model (TOFIX129 D11); the
     // local inference server applies it.
     if (!source.decision.Empty()) options.custom_metadata["decision"] = ModelDecisionToJson(source.decision);
+    // Normalize's values measured on the Train part (TOFIX253 Part B), kept
+    // with the model's other settings. Nothing reads them back from a
+    // .cyxmodel yet: the Engine loads a model for Run Test from its
+    // checkpoint (whose fitted steps keep them too, TrainingManager restores
+    // them) and
+    // Open Model File opens only the graph; serving a .cyxmodel with them is
+    // TOFIX188's (the local inference server reads only `decision` today).
+    if (const std::string normalization = NormalizationJson(source.preprocessing); !normalization.empty())
+        options.custom_metadata["normalization"] = normalization;
     return options;
 }
 } // namespace cyxwiz

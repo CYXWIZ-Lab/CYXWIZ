@@ -48,10 +48,29 @@ A 1-D window that a convolution or a pool slides along the steps: its kernel, st
 
 `class cyxwiz::SequenceLengthReader`
 
-A module that reads the batch's lengths (the built-in recurrent layers' modules): the model gives them before every forward; null clears them (the batch is not padded). Found with dynamic_cast, so Module itself and plugin modules keep their interface.
+A module that reads the batch's lengths (the built-in recurrent layers' modules): the model gives them before every forward; null clears them (the batch is not padded). Found with dynamic_cast, so Module itself and plugin modules keep their interface. A loss that reads them (the regression losses, RegressionLoss) keeps a padded target's lengths for its next forwards and backwards, until the next call.
 
 - `virtual ~SequenceLengthReader() = default`
 - `virtual void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) = 0`
+
+## SequenceLengthsBySlotReader
+
+`class cyxwiz::SequenceLengthsBySlotReader`
+
+A module whose inputs carry the lengths of different sequences (the Length Regulator: its tokens', and the frames' it expands them to): the model gives slot `slot`'s lengths before each forward, each slot from its own padded input; null: that sequence is not padded this forward. Like SequenceLengthReader they serve the next forward only. Found with dynamic_cast; a module is either this or a SequenceLengthReader.
+
+- `virtual ~SequenceLengthsBySlotReader() = default`
+- `virtual size_t SequenceLengthSlots() const = 0`
+- `virtual void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) = 0`: Throws std::out_of_range for a slot at or past SequenceLengthSlots().
+
+## SequenceLengthsMaker
+
+`class cyxwiz::SequenceLengthsMaker`
+
+A module that makes its output's lengths in its forward, on the device (the Length Regulator: each row's frames are the sum of its durations). The model hands them to the modules after it that read lengths, before they run: its output starts a sequence of its own. Null before the first forward.
+
+- `virtual ~SequenceLengthsMaker() = default`
+- `virtual std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const = 0`
 
 ## Functions
 

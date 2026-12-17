@@ -7,11 +7,12 @@ audience: user
 status: stable
 since: 1.0.7
 owner: graph-editor
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - connect-nodes.md
   - compile-and-run.md
   - ../../concepts/model-formats.md
+  - ../training/speech-data.md
 redirect_from:
   - ../../usage/branched_graphs.md
 ---
@@ -62,6 +63,20 @@ any layer) to each branch. Every branch receives the whole tensor, and the
 gradients that come back from the branches are summed. Split is only needed
 to give the branches different parts of a tensor.
 
+## Merge inputs of different sizes
+
+**Add**, **Multiply** and **Average** take inputs of one shape, or of one
+rank where every axis that differs is 1 in one of them. The size-1 axis is
+repeated to meet the other, as PyTorch broadcasts: a speaker's `[1, 64]`
+added to a text's `[T, 64]` adds the speaker to every token, and a `[T, 1]`
+gate multiplies every feature of its step. The merge gives the larger size on
+each axis. In training, the gradient of the size-1 input is summed over the
+axis it was repeated on. Use **Unsqueeze** to give an input the size-1 axis it
+lacks (`[64]` to `[1, 64]`): inputs of different ranks are refused.
+
+A merge passes on each row's length from the inputs that have every step: an
+input with one step where the merge has more (the speaker above) gives none.
+
 ## Combine two inputs in order
 
 Besides the merges, two nodes combine branches in a way that needs their
@@ -79,6 +94,35 @@ Dense.
 
 Inputs are taken by pin, never by the order the links were drawn: linking
 Input 2 before Input 1 changes nothing.
+
+## Several inputs
+
+A model has several inputs when one Data Input gives its rows in named
+parts, each on its own pin of the Data Loader after it. Today that is a
+paired speech Data Input: its Data Loader's **text**, **speaker**,
+**audio** and **durations** pins (see
+[Load recordings with their text](../training/speech-data.md)). Wire each part you use
+into its own branch, and join the branches as any others:
+
+- **Concatenate** after each branch has one vector per row (a Global Avg
+  Pool on the text's tokens and one on the audio's frames).
+- **Add** to put a speaker's `[1, 64]` vector on every token of a
+  `[T, 64]` text (the size-1 axis is broadcast).
+- **Cross Attention** to read one part from another (the audio frames
+  attending over the text).
+
+The text and the audio carry each row's length, and each part's lengths
+reach only the layers its own pin feeds: an LSTM, attention, Transformer
+Encoder or Global Avg / Max Pool on the text reads each row up to its text
+length, one on the audio frames up to its frames. A layer that reads lengths
+and that both padded parts reach is refused at Compile (*a layer masks by
+one*): join them with Cross Attention, or after a pool. The speaker has no
+length, and a speaker broadcast over every token passes none on.
+
+Inputs from two Data Inputs are refused: rows of two files are not joined.
+The PyTorch export writes one `forward` argument per part, in pin order
+(`forward(self, text, speaker)`); see
+[Export the graph's code](../training/speech-data.md#export-the-graphs-code).
 
 ## Try the example
 
@@ -123,7 +167,8 @@ The compiler reports each problem on the node, with the shapes involved:
 
 - Split needs its input connected. **Split size** must be at least 1 and
   less than the split dimension, so both outputs keep entries.
-- **Add**, **Multiply** and **Average** need inputs of one shape.
+- **Add**, **Multiply** and **Average** need inputs of one shape, or of one
+  rank whose differing axes are 1 in one input; the error names both shapes.
   **Concatenate** inputs must agree on every dimension except `dim`.
 - **Tensor Batch MatMul** needs two matrices per sample, with A's columns
   equal to B's rows.
@@ -161,8 +206,27 @@ splits a shared Dense layer's 16 outputs into 6 and 10 for two heads, then
 concatenates them before the classifier: 356 parameters, the same in the
 Engine and in its PyTorch export.
 
+## Heads with a loss each
+
+Two heads need not be merged: each can end in a loss of its own, both
+linked to the optimizer, which trains on their weighted sum (see
+[Several losses](../training/losses-and-optimizers.md#several-losses)).
+`examples/cyxgraph/branching/blobs_auxiliary_loss_classifier.cyxgraph`
+adds an auxiliary head straight from the shared layer, with its own Cross
+Entropy at **Weight** 0.3, beside the main head. The PyTorch export writes
+both losses; TensorFlow, Keras and PyCyxWiz refuse a graph with several
+losses by name.
+
+## Changes
+
+- Changed in 1.0.8: **Add**, **Multiply** and **Average** broadcast a size-1
+  axis.
+- Added in 1.0.8: several inputs from one Data Input's named parts (paired
+  speech).
+
 ## Related
 
 - [Connect nodes](connect-nodes.md)
 - [Compile and run](compile-and-run.md)
 - [Model formats](../../concepts/model-formats.md)
+- [Load recordings with their text](../training/speech-data.md)

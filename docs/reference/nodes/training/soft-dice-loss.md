@@ -41,6 +41,7 @@ Soft Dice loss for probability masks and same-shaped Float32 targets.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | Reduction. |
 | smooth | `smooth` | Number | `1.0` |   | The run | Smoothing constant. |
 

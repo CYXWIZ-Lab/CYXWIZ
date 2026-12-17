@@ -108,6 +108,39 @@ void MetricAccumulator::AddRegression(const Tensor& predictions, const Tensor& t
     regression_values_ += rows * width;
 }
 
+void MetricAccumulator::AddMaskedRegression(const Tensor& predictions, const Tensor& targets,
+                                            const SequenceLengths& lengths) {
+    const auto& shape = predictions.Shape();
+    if (shape.size() < 2 || shape.size() > 4 || shape[0] != lengths.Batch() || shape[1] != lengths.MaxLength() ||
+        targets.NumElements() != predictions.NumElements()) {
+        throw std::invalid_argument("MetricAccumulator: a masked regression batch needs [batch, steps, ...] "
+                                    "predictions of the lengths' " + std::to_string(lengths.Batch()) + " rows and " +
+                                    std::to_string(lengths.MaxLength()) + " steps, and targets of as many values (" +
+                                    std::to_string(predictions.NumElements()) + " and " +
+                                    std::to_string(targets.NumElements()) + ")");
+    }
+    try {
+        const af::array p = predictions.GetSemanticArray().as(ComputeType());
+        const af::array t =
+            (targets.Shape() == shape ? targets.GetSemanticArray() : targets.Reshape(shape).GetSemanticArray())
+                .as(ComputeType());
+        const af::array valid = lengths.Valid().GetSemanticArray();
+        const af::array mask =
+            af::tile(valid, 1, 1, static_cast<unsigned>(p.dims(2)), static_cast<unsigned>(p.dims(3))).as(ComputeType());
+        const af::array error = (p - t) * mask;
+        const af::array zero = af::constant(0.0, 1, ComputeType());
+        AddSums(af::join(0, zero, zero, af::sum(af::flat(af::abs(error))), af::sum(af::flat(error * error))));
+        const long long values_per_step = static_cast<long long>(p.dims(2) * p.dims(3));
+        const af::array count = af::count(af::flat(valid) > 0.5f).as(s64) * values_per_step;
+        af::array next = has_regression_count_ ? regression_count_ + count : count;
+        next.eval();
+        regression_count_ = next;
+        has_regression_count_ = true;
+    } catch (const af::exception& e) {
+        throw std::runtime_error(DeviceError("MetricAccumulator::AddMaskedRegression", e));
+    }
+}
+
 void MetricAccumulator::Restore(const Totals& totals) {
     // The saved sums seed the device's (TOFIX242 2.6e): the batches after
     // them add in the order the uninterrupted pass added them, so its sums
@@ -170,6 +203,14 @@ MetricAccumulator::Totals MetricAccumulator::Read(std::string_view sums_operatio
             if (counts[3] != 0) throw std::runtime_error("the model's outputs hold NaN or infinite values");
             out.correct += static_cast<uint64_t>(counts[0]);
             out.total += static_cast<uint64_t>(counts[1]);
+        }
+        if (has_regression_count_) {
+            int64_t count = 0;
+            af::array data = regression_count_;
+            data.eval();
+            MaterializeArrayFireToHost(data, &count, ArrayFireHostSyncCategory::MetricScalarReadback,
+                                       std::string(counts_operation), "arrayfire_column_major");
+            out.regression_values += static_cast<uint64_t>(count);
         }
     } catch (const af::exception& e) {
         throw std::runtime_error(DeviceError("MetricAccumulator::Read", e));

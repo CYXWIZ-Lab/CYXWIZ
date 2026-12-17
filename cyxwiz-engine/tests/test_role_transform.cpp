@@ -786,31 +786,34 @@ void TestSuppliedRoleGetsTargetTransform(const fs::path& work) {
     state.features.push_back(feature);
     const auto state_path = work / "y_scaler.cyxstate.json";
     std::string error;
-    Check(cyxwiz::SaveFittedPreprocessingState(state_path.string(), state, true, error), "the scaler state saves");
+    Check(cyxwiz::SaveFittedPreprocessingState(state_path.string(), state, error), "the scaler state saves");
     const auto folder = work / "state-folder";
     fs::create_directory(folder);
-    Check(!cyxwiz::SaveFittedPreprocessingState(folder.string(), state, true, error) && fs::is_directory(folder),
-          "overwrite cannot replace a directory with a state file");
+    Check(!cyxwiz::SaveFittedPreprocessingState(folder.string(), state, error) && fs::is_directory(folder),
+          "a directory is never replaced by a state file");
     auto invalid = state;
     invalid.operator_name = std::string(1, static_cast<char>(0xff));
-    Check(!cyxwiz::SaveFittedPreprocessingState(state_path.string(), invalid, true, error) && !error.empty(),
-          "unserializable state reports a failure without replacing the previous file");
-    Check(!cyxwiz::SaveFittedPreprocessingState(state_path.string(), state, false, error),
-          "an existing state requires explicit overwrite");
+    const auto invalid_path = work / "invalid.cyxstate.json";
+    Check(!cyxwiz::SaveFittedPreprocessingState(invalid_path.string(), invalid, error) && !error.empty() &&
+              !fs::exists(invalid_path),
+          "unserializable state reports a failure and publishes nothing");
+    Check(!cyxwiz::SaveFittedPreprocessingState(state_path.string(), state, error),
+          "an existing state is never replaced");
     for (const auto& file : fs::directory_iterator(work))
         Check(file.path().filename().string().find("y_scaler.cyxstate.json.tmp") != 0 &&
+                  file.path().filename().string().find("invalid.cyxstate.json.tmp") != 0 &&
                   file.path().filename().string().find("state-folder.tmp") != 0,
               "a failed state save discards its temporary output");
     const std::string first_save = (work / "concurrent.cyxstate.json").string();
     bool saved[2]{};
     const auto write = [&](int index) {
         std::string why;
-        saved[index] = cyxwiz::SaveFittedPreprocessingState(first_save, state, false, why);
+        saved[index] = cyxwiz::SaveFittedPreprocessingState(first_save, state, why);
     };
     std::thread other(write, 0);
     write(1);
     other.join();
-    Check(saved[0] != saved[1], "only one worker can publish a new state when overwrite is off");
+    Check(saved[0] != saved[1], "only one worker can publish a new state");
     cyxwiz::FittedPreprocessingState reloaded;
     error.clear();
     Check(cyxwiz::LoadFittedPreprocessingState(first_save, "StandardScaler", reloaded, error) &&

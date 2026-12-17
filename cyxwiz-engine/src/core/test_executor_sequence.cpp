@@ -65,7 +65,8 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     // The run's evaluation (training_pass.h, TOFIX242 2.3e): the loss weighted
     // by each batch's counted tokens and the next-token counts summed on the
     // device, read on the report cadence and at the end.
-    PassMetrics metrics(config_, role.id_to_label, true);
+    ObjectivePass pass(*objective_, role.id_to_label, true);
+    PassMetrics& metrics = pass.First();
     if (labels_->mode != LabelMode::CausalLM)
         throw std::runtime_error("Sequence test batch is missing generated integer targets.");
     TrainingPassBatches batches(windows, *labels_);
@@ -77,9 +78,9 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
     bool read_last = false;
     float accuracy = 0.0f;
     const auto read_sums = [&]() {
-        metrics.Read("TestExecutor::ReadSequenceLoss", "TestExecutor::ReadSequenceAccuracy");
+        pass.Read("TestExecutor::ReadSequenceLoss", "TestExecutor::ReadSequenceAccuracy");
         accuracy = metrics.Accuracy();
-        const float loss = metrics.Loss(loss_->GetReduction());
+        const float loss = pass.Total();  // times the node's Weight, as in training
         const uint64_t valid = metrics.Total(), correct = metrics.Correct();
         if (reference) margin_totals = pair_margins.Read("TestExecutor::ReadPreferenceMargins");
         UpdateMetrics([&](TestingMetrics& m) {
@@ -103,7 +104,7 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
             metrics.Add(step, pairs.chosen_logits, true);
             pair_margins.Add(pairs.margins);
         } else {
-            EvaluateStep(*model_, *loss_, config_, step, metrics);
+            EvaluateStep(*model_, config_, step, pass);
         }
         windows_seen += static_cast<int64_t>(step.size);
         ++batches_seen;

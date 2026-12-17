@@ -17,6 +17,8 @@ related:
 
 Creates runtime batchers from resolved dataset partitions.
 
+Gives Data and Labels. Under a paired speech Data Input it gives the set's parts instead, on four pins each labelled inside the node: text (Int64 [batch, tokens] + lengths), speaker (Int64 [batch]), audio (Float32 [batch, frames, bins] + lengths, from the Mel node after it) and durations (Int32 [batch, tokens]). The text, audio and durations carry each row's length, read only by the layers their own pin feeds; a layer two padded pins reach is refused (a layer masks by one). While none of its pins is wired the node follows the Data Input upstream; the pins stay when a link upstream is removed, and Compile names a Data Loader whose pins do not fit its source (Properties says the same). Properties has a row per part pin: its type and shape, what it is wired to, and the layers that read its lengths.
+
 | | |
 | --- | --- |
 | Category | [Data Pipeline](../categories/data-pipeline.md) |
@@ -34,8 +36,8 @@ Creates runtime batchers from resolved dataset partitions.
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Data** | Tensor | Yes | 1 | Batched training features |
-| **Labels** | Labels | No | 1 | Batched training labels |
+| **Data** | Tensor | Yes | 1 | Batched training features (not for paired speech: its parts have their own pins) |
+| **Labels** | Labels | No | 1 | Batched training labels, for a loss's targets or a metric (Compile refuses them wired into the model; not for paired speech) |
 
 ## Settings
 
@@ -92,13 +94,14 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 ## Usage
 
 ```text
-Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels.
+Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels; under a paired speech Data Input, the set's text, speaker, audio and durations pins instead.
 ```
 
 ## Tips
 
 - Training shuffle/balancing applies to Train only.
 - Validation and Test are resolved from the partition manifest, not separate canvas branches.
+- The pins follow the Data Input upstream while none is wired; Compile names a Data Loader whose pins do not fit its source.
 
 ## Examples
 

@@ -41,6 +41,9 @@ FileCategory FileCategoryFromParam(const std::string& value, FileCategory fallba
     if (value == "tabular") return FileCategory::Tabular;
     if (value == "image") return FileCategory::Image;
     if (value == "audio") return FileCategory::Audio;
+    // A table file of recordings with their text: the audio loader reads it
+    // (the dialog keeps it apart by its paired speech settings).
+    if (value == "paired_speech") return FileCategory::Audio;
     if (value == "text") return FileCategory::Text;
     if (value == "timeseries") return FileCategory::TimeSeries;
     return fallback;
@@ -224,9 +227,9 @@ const char* BackendSummary(int loaded_backend) {
     switch (loaded_backend) {
         case 1: return "Arrow in-memory";
         case 2: return "Parquet disk-backed";
-        case 3: return "Image folder lazy loader";
-        case 4: return "Audio folder lazy loader";
-        case 5: return "Text lazy loader";
+        case 3: return "Image files, decoded once when training starts";
+        case 4: return "Recordings, prepared once when training starts";
+        case 5: return "Text table in memory";
         default: return "Not loaded";
     }
 }

@@ -19,8 +19,7 @@ bool TryParseIntStrict(const std::string& text, int& value);
 NumericRange ParseNumericRange(const std::string& validation);
 bool ShouldHideGenericParameter(const MLNode& node,
                                 const cyxwiz::ParameterDefinition& param);
-bool ShouldUseSaveFileDialog(const MLNode& node,
-                             const cyxwiz::ParameterDefinition& param);
+
 // Open-dialog filters ({name, "ext1,ext2"}) for a file parameter: its
 // validation patterns ("*.csv;*.parquet") as "Supported files", then All Files.
 std::vector<std::pair<std::string, std::string>> FileParameterFilters(

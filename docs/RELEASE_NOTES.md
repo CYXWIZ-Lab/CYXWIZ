@@ -688,6 +688,23 @@ private Data Studio tickets (`tofix*/track*`).
 
 ### Added
 
+- **A Plot node shows what a node does to images.** On an image-folder Data
+  Input it is a gallery: the images a page at a time with their class, a
+  class filter with counts, file order or random, and the page and picture
+  size. On an image step (Resize, Image Edges, a flip) it shows a few
+  samples, each the picture entering the step beside what it makes; an
+  output of more than three channels shows each channel, a per-batch step
+  four draws. Click a picture for full size. **File list (table)** still
+  gives the table and its plots. Change a step (a threshold, a size) and
+  the open window reads the pictures again by itself; the defaults are in
+  Preferences > Studio.
+- **Image Edges takes your own kernel.** Pick **Custom kernel** as the
+  method, set the size (up to 31 x 31) and type the numbers in a grid, or
+  start from Sobel, Prewitt, Scharr, Laplacian or Roberts and change them.
+  The kernel finds the x changes and, turned, the y changes (joined by
+  Direction, as Sobel's are), or runs on its own like a Laplacian. The sum
+  under the grid says whether it is an edge kernel. Image Edges' Properties
+  now show only the settings the chosen method reads.
 - **Thrown objects in training and the Stress test.** A MuJoCo task's
   Environment node gains **Throw every**, **Object** (Ball, Box, Capsule,
   Cylinder or Any) and Size, Mass and Speed ranges under Robustness

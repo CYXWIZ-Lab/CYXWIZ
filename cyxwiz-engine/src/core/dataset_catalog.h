@@ -47,6 +47,7 @@ struct DatasetCatalogItem {
     size_t classes = 0;     // image / audio / text classes
     std::string source_path;
     uint64_t identity = 0;  // changes when the entry is replaced (object address or content hash)
+    bool paired_speech = false;  // an audio entry of recordings with their text (modality PairedSpeech)
 };
 
 struct DatasetEntry {

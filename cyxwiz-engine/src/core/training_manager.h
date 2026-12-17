@@ -30,7 +30,14 @@ struct ActiveModelInfo {
     std::optional<TrainingConfiguration> evaluation_config;
     ActiveModelOrigin origin = ActiveModelOrigin::None;
     std::string checkpoint_path;
+    // The graph the model belongs to (ModelGraphFingerprint, graph_fingerprint.h):
+    // the open graph's at a checkpoint load, the trained graph's at the end
+    // of training; "" when not known.
     std::string graph_fingerprint;
+    // Grows each time a model becomes active (a training run ends, a
+    // checkpoint loads): a plot or a test result made for another model is
+    // out of date. 0: no model.
+    uint64_t serial = 0;
     // The prepared dataset actually consumed by training. This can differ
     // from the raw DataInput registry name when graph preprocessing was
     // materialized (windowing, partitioning, scaling, encoding, ...).
@@ -224,6 +231,9 @@ public:
 
     ActiveModelSnapshot GetActiveModelSnapshot() const;
     ActiveModelInfo GetActiveModelInfo() const;
+    // The active model's preprocessing (the Normalize values it trained
+    // with), without copying its whole configuration; nullopt with no model.
+    std::optional<GraphPreprocessingConfig> GetActiveModelPreprocessing() const;
 
     // The last learning rate range test (a run with
     // config.learning_rate_range): its points and why it stopped. A range
@@ -343,6 +353,7 @@ private:
     std::shared_ptr<const TrainingMetrics> last_metrics_ = std::make_shared<TrainingMetrics>();
     RangeTestOutcome last_range_test_;  // guarded by mutex_
     std::shared_ptr<const ActiveModelInfo> active_model_info_ = std::make_shared<ActiveModelInfo>();
+    std::atomic<uint64_t> model_serial_{0};  // the last ActiveModelInfo::serial given
 };
 
 } // namespace cyxwiz

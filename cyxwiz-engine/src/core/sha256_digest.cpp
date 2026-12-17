@@ -1,5 +1,7 @@
 #include "sha256_digest.h"
 
+#include "path_text.h"
+
 #include <openssl/evp.h>
 
 #include <array>
@@ -91,9 +93,29 @@ std::string FileStamp(const std::filesystem::path& path, uint64_t* bytes) {
     if (ec) return {};
     if (bytes) *bytes = size;
     const auto absolute = std::filesystem::absolute(path, ec);
-    return (ec ? path : absolute).lexically_normal().string() + "|" + std::to_string(size) + "|" +
+    return PathText((ec ? path : absolute).lexically_normal()) + "|" + std::to_string(size) + "|" +
            // long long: libc++'s file clock counts in __int128.
            std::to_string(static_cast<long long>(time.time_since_epoch().count()));
+}
+
+std::string FolderStamp(const std::filesystem::path& folder) {
+    std::error_code ec;
+    const auto written = std::filesystem::last_write_time(folder, ec);
+    if (ec) return {};
+    std::string stamp = std::to_string(static_cast<long long>(written.time_since_epoch().count()));
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+        if (!entry.is_directory(ec)) continue;
+        const auto time = std::filesystem::last_write_time(entry.path(), ec);
+        stamp += '|' + PathText(entry.path().filename()) + ':' +
+                 std::to_string(static_cast<long long>(time.time_since_epoch().count()));
+    }
+    return stamp;
+}
+
+std::string SourceStamp(const std::string& path) {
+    const auto source = PathFromText(path);
+    std::error_code ec;
+    return std::filesystem::is_directory(source, ec) ? FolderStamp(source) : FileStamp(source);
 }
 
 std::string KnownFileDigest(const std::string& stamp, const std::filesystem::path& store_dir) {

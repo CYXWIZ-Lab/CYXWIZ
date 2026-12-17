@@ -258,7 +258,7 @@ inline DenseChainPlan PlanDenseChains(const TrainingConfiguration& config, const
     const FusedWorkLimit limit = FusedWorkLimitFor(target, FusedWorkConsumer::SupervisedChains);
 
     // A branched graph runs on the graph runtime, layer by layer
-    if (!config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty()) {
+    if (config.RunsOnGraphRuntime()) {
         for (size_t i = 0; i < config.layers.size(); ++i) {
             if (config.layers[i].type != gui::NodeType::Dense) continue;
             DenseChain c;

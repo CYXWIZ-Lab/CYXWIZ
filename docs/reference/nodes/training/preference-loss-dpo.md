@@ -41,6 +41,7 @@ Preference tuning (DPO) for language models: trains on token-window pairs from t
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
 | beta | `beta` | Number | `0.1` |   | The run | How strongly the policy may move from the reference model: the loss is -log sigmoid(beta \* margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens. |
 | reference_checkpoint | `reference_checkpoint` | Text | (empty) |   | The run | Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from. |
 | ignore_index | `ignore_index` | Integer | `-100` |   | The run | Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index. |

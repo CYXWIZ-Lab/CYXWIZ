@@ -394,6 +394,24 @@ private:
     void RenderSequenceColumns();
     void RenderSequenceSummary();
     void ApplySequenceSettings();
+    // Paired speech: a table file of recordings with their text, the fifth
+    // use (data_input_dialog_paired_speech.cpp, mockup M2). The audio loader
+    // reads it; the words are audio_input_presentation's.
+    void RenderPairedSpeech();
+    void RenderPairedSpeechPreview();
+    // The file's start as the pickers read it, again only when the file or
+    // its delimiter, header or quote change.
+    const cyxwiz::PairedSpeechHead& PairedHead();
+    // The loaded set's recordings (a copy, with its manifest) and, beside
+    // them, what they were read with (paired_loaded_); null: none.
+    std::shared_ptr<const cyxwiz::AudioManifest> PairedManifest();
+    // A load's result is taken (loaded, failed or stopped): the file's start,
+    // the loaded set and its words are read again on the next frame.
+    void ForgetPairedView();
+    // The loaded set's words (checks, facts, vocabulary, speakers, parts, Mel
+    // frames, rows), read with what it was read with; null: no paired set loaded.
+    struct PairedViewCache;
+    const PairedViewCache* PairedLoadedView();
     // "Preprocessing (done by nodes)": the nodes after this input that do
     // its preprocessing (text: tokenizer / vectorizers / Word Embeddings;
     // images: Resize, Normalize; audio: Spectrogram / Mel / MFCC), with Open
@@ -475,9 +493,17 @@ private:
     // name may have loaded another folder, CSV or rate.
     static constexpr const char* kFactsNotWorkedOut = "\x01";  // never a dataset name
     std::string audio_facts_for_ = kFactsNotWorkedOut;  // worked out on the first frame
-    void ForgetLoadedSetFacts() { audio_facts_for_ = kFactsNotWorkedOut; }
+    void ForgetLoadedSetFacts() {
+        audio_facts_for_ = kFactsNotWorkedOut;
+        audio_clip_view_for_ = kFactsNotWorkedOut;
+    }
     std::optional<cyxwiz::audio_input_view::SetFacts> audio_facts_;
     std::vector<cyxwiz::audio_input_view::FormatChip> audio_format_chips_;
+    // The clip card for the loaded clips' lengths, worked out again only when
+    // the set, the mode, the length, the rate or the feature node change (it
+    // counts every clip: not at the screen's rate).
+    std::string audio_clip_view_for_ = kFactsNotWorkedOut;
+    cyxwiz::audio_input_view::ClipView audio_clip_view_;
 
     // STATE: Text options (Phase 3). Populated by RenderTextColumns
     // and consumed by the text branch of Apply(). The dialog's text
@@ -502,6 +528,7 @@ private:
     char audio_labels_csv_[512] = {};
     char audio_filename_col_[64] = {};   // empty = auto-detect
     char audio_label_col_[64] = {};      // empty = auto-detect
+    char audio_group_col_[64] = {};      // empty = none (never guessed)
 
     // STATE: Column selection
     bool select_all_columns_ = true;
@@ -509,6 +536,19 @@ private:
     std::vector<bool> selected_columns_;
     int label_column_idx_ = -1;  // Index of label/target column (-1 = none selected)
     bool sequence_tagging_ = false;  // "Sequence (token tagging)" category chosen
+    // Paired speech chosen (file_category_ is then Audio: the audio loader
+    // reads it), its settings, the file's start and the loaded set's rows.
+    bool paired_speech_ = false;
+    cyxwiz::audio_input_view::PairedSpeechSettings paired_;
+    cyxwiz::PairedSpeechHead paired_head_;
+    std::string paired_head_for_ = kFactsNotWorkedOut;
+    std::shared_ptr<const cyxwiz::AudioManifest> paired_manifest_;
+    std::optional<cyxwiz::audio_input_view::PairedLoadedSet> paired_loaded_;
+    std::string paired_manifest_for_ = kFactsNotWorkedOut;
+    // The loaded set's words, worked out again only when the set (held, so
+    // never mistaken for another at the same address), the split or the
+    // feature node changes (a set can hold hundreds of thousands of rows).
+    std::shared_ptr<PairedViewCache> paired_view_;
     bool sequence_loaded_ = false;   // the node carried the sequence contract
     std::string sequence_token_column_;
     std::string sequence_pos_column_;
@@ -601,6 +641,11 @@ private:
     bool apply_in_progress_ = false;
     bool apply_success_ = false;
     std::string apply_status_message_;
+    // The links the last Apply removed with the node's paired speech pins,
+    // one line each, shown under the strip.
+    std::vector<std::string> removed_links_;
+    // Apply's work on the node and its load; Apply wraps it with the pins.
+    void ApplyToNode();
     std::chrono::steady_clock::time_point apply_started_at_{};
     float last_load_elapsed_ms_ = -1.0f;
     int64_t loaded_rows_ = 0;
@@ -613,7 +658,7 @@ private:
     // sitting in RAM when it isn't.
     bool loaded_memory_is_estimate_ = false;
     std::string loaded_dataset_name_;
-    std::vector<std::string> audit_issue_lines_;
+    std::vector<cyxwiz::DatasetAuditIssue> audit_issues_;
 
     // STATE: Data profiling: Data Studio's profile view of the loaded dataset
     // (TOFIX148 D2), roles read-only here.

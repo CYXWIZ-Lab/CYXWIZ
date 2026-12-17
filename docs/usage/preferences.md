@@ -68,6 +68,20 @@ every start uses.
   up a Save dialog by itself).
 - **Show the canvas minimap** (on by default): View > Minimaps > Studio
   Minimap (M) still shows or hides it for the session.
+- **Plot node decision boundary**: what a new Decision boundary plot draws.
+  **Grid points a side** (200 by default, 50 to 300), **Shading** (**Class**
+  or **Probability**, the default), **Rows on top** (**Test rows**, the
+  default, or **Training sample**) with **Only the wrong rows** (off by
+  default), **View** with three or more features (**Slice**, the default,
+  or **PCA map**) and **Others held at** (**Median**, the default, or **A
+  row**: the first training row). Each node's Plot window can change its
+  own; see [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
+- **Animate the canvas while training** (on by default): lights run along the
+  training path, the data forward and the gradients back. Off, the path's
+  links take the running colour and hold still. See
+  [The canvas while a graph trains](../user-guide/graph-editor/canvas-while-training.md).
+- **Show values on the wires** (on by default): while a graph trains, the
+  batch shapes, the loss and the accuracy or mean return on the canvas.
 - **Require a passing Local Debug run before Train** (off by default): off,
   Train warns when the graph has no passing Local Debug (F6) run or changed
   since; on, Train refuses to start until it has one.
@@ -151,7 +165,10 @@ compute devices and their **GPU provider** line are described in
 - **Training Dashboard**: how its charts start each time the Engine starts:
   **Auto scale**, **Follow the latest epoch** (with the epochs shown, 3 to
   50), **Log loss axis**, **Smooth** (with the points in the moving average,
-  2 to 50). The dashboard's View options change them for the session.
+  2 to 50), and **Show each loss**: for a graph with several losses, whether
+  the loss chart starts with each loss's lines beside the total (off: the
+  total only). The dashboard's View options and chips change them for the
+  session.
 
 ## Servers
 

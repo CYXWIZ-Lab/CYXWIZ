@@ -25,6 +25,7 @@ enum class DatasetModality {
     Audio,
     Text,
     TimeSeries,
+    PairedSpeech,  // recordings with their text (TOFIX251 251.11): audio entries, not classes
 };
 
 enum class PartitionOrigin {
@@ -94,6 +95,9 @@ struct SplitPolicy {
     bool shuffle = true;
     bool stratified = false;
     PartitionSplitMethod method = PartitionSplitMethod::Random;
+    // The column whose rows stay in one part (an audio labels CSV's group
+    // column, TOFIX251 251.11; SetSplitGroupColumn). Empty: none.
+    std::string group_column;
 };
 
 struct PartitionManifest {
@@ -113,6 +117,7 @@ struct PartitionManifest {
     int seed = 42;
     bool shuffle = true;
     bool stratified = false;
+    std::string group_column;  // SplitPolicy::group_column
     PartitionCompatibility dev_compatibility = PartitionCompatibility::Unknown;
     PartitionCompatibility test_compatibility = PartitionCompatibility::Unknown;
     PartitionLeakageStatus dev_leakage = PartitionLeakageStatus::NotChecked;
@@ -214,10 +219,28 @@ inline std::string BuildPartitionManifestFingerprint(
     out << "split_seed=" << manifest.seed << '\n';
     out << "shuffle=" << (manifest.shuffle ? "true" : "false") << '\n';
     out << "stratified=" << (manifest.stratified ? "true" : "false") << '\n';
+    // Only when set: every split without one keeps its fingerprint.
+    if (!manifest.group_column.empty()) out << "group_column=" << manifest.group_column << '\n';
     out << "train_rows=" << manifest.train_rows << '\n';
     out << "dev_rows=" << manifest.dev_rows << '\n';
     out << "test_rows=" << manifest.test_rows << '\n';
     return StablePartitionFingerprint(out.str());
+}
+
+// The split keeps the rows of `column` together (sample_split.h): it is then
+// not by class, whatever the Data Split's Stratified says. Nothing changes
+// where no row is split (every role supplied) or without a column.
+inline void SetSplitGroupColumn(ResolvedDatasetPartitions& partitions, const std::string& column) {
+    auto& policy = partitions.policy;
+    if (column.empty() || policy.method == PartitionSplitMethod::None ||
+        policy.method == PartitionSplitMethod::TimeOrdered)
+        return;
+    policy.group_column = column;
+    policy.stratified = false;
+    policy.method = PartitionSplitMethod::Random;
+    partitions.manifest.group_column = column;
+    partitions.manifest.stratified = false;
+    partitions.manifest.split_method = PartitionSplitMethod::Random;
 }
 
 inline void FinalizePartitionManifest(

@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - train-and-watch.md
   - checkpoints-and-early-stopping.md
@@ -68,6 +68,9 @@ Set up how the model learns:
   classes and targets for each loss.
 - [Train on unbalanced classes](class-imbalance.md): class weights and
   balanced batches.
+- [Normalize from the training rows](normalize-from-the-training-rows.md):
+  a mean and std measured on the training part at each run, kept with the
+  model.
 - [Learning-rate schedulers](../../reference/nodes/categories/training.md#learning-rate-schedulers),
   [Gradient clipping](../../reference/nodes/categories/training.md#gradient-clipping) and
   [Regularization nodes](../../reference/nodes/categories/regularization.md).
@@ -86,6 +89,9 @@ Search and special kinds of training:
 
 - [Hyperparameter search](hyperparameter-search.md)
 - [Neural architecture search](neural-architecture-search.md)
+- [Load recordings with their text](speech-data.md): a table of recordings
+  and the text spoken in each (paired speech), checked row by row, and
+  trained and tested through its Data Loader's named pins.
 - [Train on audio](audio.md): recordings in class folders or with a labels
   CSV.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.

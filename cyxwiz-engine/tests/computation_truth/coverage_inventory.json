@@ -2,9 +2,9 @@
  "schema_version": 2,
  "generated_by": "scripts/checks/check_oracle_coverage.py --write (from the headers and cyxwiz-engine/tests/computation_truth/oracle_coverage.json)",
  "counts": {
-  "covered": 71,
+  "covered": 72,
   "gap": 27,
-  "partial": 69
+  "partial": 71
  },
  "components": [
   {
@@ -1357,7 +1357,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1365,7 +1365,11 @@
      "cases": [
       "cases/regression_loss_matrix_f32/huber_delta_half_none",
       "cases/regression_loss_matrix_f32/huber_delta_one_mean",
-      "cases/regression_loss_matrix_f32/huber_delta_two_sum"
+      "cases/regression_loss_matrix_f32/huber_delta_two_sum",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_none_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f1_all_full"
      ]
     }
    ],
@@ -1472,7 +1476,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1480,7 +1484,10 @@
      "cases": [
       "cases/regression_loss_matrix_f32/l1_none",
       "cases/regression_loss_matrix_f32/l1_mean",
-      "cases/regression_loss_matrix_f32/l1_sum"
+      "cases/regression_loss_matrix_f32/l1_sum",
+      "cases/masked_regression_loss_matrix_f32/l1_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_sum_f1",
+      "cases/masked_regression_loss_matrix_f32/l1_none_f1"
      ]
     }
    ],
@@ -1636,6 +1643,34 @@
    "gap": "no oracle test found: only the out-of-ctest Python driver (reference/verify_transformer_stacks.py) touches learned positions"
   },
   {
+   "component": "LengthRegulatorModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_length_regulator",
+     "fixture": "length_regulator_pytorch.json",
+     "cases": [
+      "cases/padded",
+      "cases/rows_below_frames",
+      "cases/one_token",
+      "cases/one_token_every_frame",
+      "cases/cut_row",
+      "cases/wide",
+      "cases/speak",
+      "speak_cases/log1p",
+      "speak_cases/log1p_scaled",
+      "speak_cases/log1p_slow",
+      "speak_cases/frames",
+      "speak_cases/frames_fast"
+     ]
+    }
+   ],
+   "gap": "level 1 only here; inside a graph and a training trajectory with the graph runtime's commits"
+  },
+  {
    "component": "LinearAttentionModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
@@ -1762,7 +1797,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them",
+   "checks": "forward and gradient vs PyTorch (3 reductions); also a 3-epoch Dense+MSE+SGD trajectory through TrainingExecutor; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); images and audio with a labels CSV serve its numbers (ages 7 / 21 / 35) as float targets, nn.MSELoss on them; masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -1770,7 +1805,12 @@
      "cases": [
       "cases/regression_loss_matrix_f32/mse_none",
       "cases/regression_loss_matrix_f32/mse_mean",
-      "cases/regression_loss_matrix_f32/mse_sum"
+      "cases/regression_loss_matrix_f32/mse_sum",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/mse_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3_all_full"
      ]
     },
     {
@@ -2429,6 +2469,37 @@
    "gap": ""
   },
   {
+   "component": "RegressionLoss",
+   "kind": "loss",
+   "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
+   "status": "covered",
+   "checks": "the four regression losses masked by a padded target's lengths vs PyTorch's masked mean (l(p, t, 'none') * m).sum() / (m.sum() * F): forward, gradient and the real-element count, mean/sum/none, F 1 and 3, beta 0 and 0.5, delta 1 and 2; other pad values change nothing, pad gradient exactly 0; every row full equals the unmasked loss; lengths kept until the next call, null clears them; no real element gives 0 and a count of 0; the refusals by name; no host read; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_tfidf_loss",
+     "fixture": "training_core_pytorch.json",
+     "cases": [
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/mse_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/l1_sum_f1",
+      "cases/masked_regression_loss_matrix_f32/l1_none_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_zero_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_sum_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_two_none_f3",
+      "cases/masked_regression_loss_matrix_f32/mse_mean_f3_all_full",
+      "cases/masked_regression_loss_matrix_f32/huber_delta_one_mean_f1_all_full"
+     ]
+    }
+   ],
+   "gap": ""
+  },
+  {
    "component": "ReshapeModule",
    "kind": "module",
    "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
@@ -2724,7 +2795,7 @@
    "kind": "loss",
    "header": "cyxwiz-backend/include/cyxwiz/losses/regression.h",
    "status": "covered",
-   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested)",
+   "checks": "forward and gradient vs PyTorch, none/mean/sum reductions; ArrayFire CPU, then every CUDA/OpenCL route (or the one requested); masked by a padded target's lengths (RegressionLoss) vs PyTorch's masked mean",
    "evidence": [
     {
      "test": "test_computation_truth_tfidf_loss",
@@ -2732,7 +2803,10 @@
      "cases": [
       "cases/regression_loss_matrix_f32/smooth_l1_beta_zero_none",
       "cases/regression_loss_matrix_f32/smooth_l1_beta_half_mean",
-      "cases/regression_loss_matrix_f32/smooth_l1_beta_two_sum"
+      "cases/regression_loss_matrix_f32/smooth_l1_beta_two_sum",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_zero_mean_f3",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_mean_f1",
+      "cases/masked_regression_loss_matrix_f32/smooth_l1_beta_half_sum_f3"
      ]
     }
    ],
@@ -2811,6 +2885,33 @@
     }
    ],
    "gap": "batch level only; TF-IDF without stop words"
+  },
+  {
+   "component": "SpeechBatcher",
+   "kind": "batcher",
+   "header": "cyxwiz-engine/src/core/speech_batcher.h",
+   "status": "partial",
+   "checks": "level 3 batch level: on Python's pipe file of 12 recordings (4 speakers, a durations column with rows 1 frame short, 2 over and 1 over with a last character of 0) every batch of Train epochs 1-2 (the order from the epoch's seed), Validation and Test vs Python, field by field: rows, last, text ids padded with 0 and their lengths, speaker ids (-1 for a speaker without Train rows), the durations fitted to each row's frames padded with 0, each row's own frames and the Mel (torchaudio's) scaled per bin by the Train rows' real frames' statistics (float64), 0 after them; batches of 4 and with drop-last (the short Train batch left out, the batch count one less); a run resumed at each epoch and inside epoch 2 serves the straight run's rows and every field's values (test_oracle_data replay); unit: every field against what its rows give on their own (test_speech_batcher)",
+   "evidence": [
+    {
+     "test": "test_paired_speech_source",
+     "fixture": "data_parity_speech.json",
+     "cases": [
+      "batching/cases/plain",
+      "batching/cases/drop_last",
+      "per_bin",
+      "fitted_durations"
+     ]
+    },
+    {
+     "test": "test_oracle_data",
+     "fixture": "data_parity_speech.json",
+     "cases": [
+      "batching/batch_size"
+     ]
+    }
+   ],
+   "gap": "the durations in Align mode (no durations field) and Normalize Same are checked against the Engine only (test_speech_batcher)"
   },
   {
    "component": "SquaredReLUActivation",

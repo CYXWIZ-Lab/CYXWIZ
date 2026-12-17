@@ -8,8 +8,11 @@ namespace cyxwiz {
 
 nlohmann::json FittedStepsToJson(const std::vector<FittedStep>& steps) {
     nlohmann::json out = nlohmann::json::array();
-    for (const auto& step : steps)
-        out.push_back({{"kind", step.kind}, {"node", step.node}, {"fitted_on", step.fitted_on}, {"state", step.state}});
+    for (const auto& step : steps) {
+        nlohmann::json item = {{"kind", step.kind}, {"node", step.node}, {"fitted_on", step.fitted_on}, {"state", step.state}};
+        if (!step.text.empty()) item["text"] = step.text;
+        out.push_back(std::move(item));
+    }
     return out;
 }
 
@@ -21,6 +24,7 @@ std::vector<FittedStep> FittedStepsFromJson(const nlohmann::json& j) {
         step.node = item.at("node").get<std::string>();
         step.fitted_on = item.at("fitted_on").get<size_t>();
         step.state = item.at("state").get<std::map<std::string, std::vector<double>>>();
+        if (item.contains("text")) step.text = item.at("text").get<std::map<std::string, std::vector<std::string>>>();
         steps.push_back(std::move(step));
     }
     return steps;

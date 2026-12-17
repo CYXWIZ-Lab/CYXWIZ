@@ -2,6 +2,8 @@
 
 #include "image_cv_steps.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 
@@ -143,7 +145,10 @@ View Build(const Input& in) {
         Row norm;
         norm.node_id = pre.norm_node_id;
         norm.name = Name(in, pre.norm_node_id, "Normalize");
-        if (!pre.norm_channel_mean.empty()) {
+        if (pre.NormalizeMeasuresAtRunStart()) {
+            norm.what = std::string("measured on the training images when the run starts") +
+                        (pre.norm_per_channel ? " (each channel)" : "");
+        } else if (!pre.norm_channel_mean.empty()) {
             std::string means, stds;
             for (size_t k = 0; k < pre.norm_channel_mean.size(); ++k) {
                 means += (k ? " / " : "") + Number(pre.norm_channel_mean[k]);
@@ -171,6 +176,55 @@ View Build(const Input& in) {
                  std::to_string(v.per_batch) + " per batch";
     v.known = true;
     return v;
+}
+
+View StepsView(const Input& in) {
+    if (!in.config || in.config->image_preprocessing.resize_mode != ResizeMode::None) return Build(in);
+    // No Resize: the steps as if there were one. The sizes are not used, and
+    // the Resize row is left out.
+    TrainingConfiguration sized = *in.config;
+    sized.image_preprocessing.resize_mode = ResizeMode::Exact;
+    sized.image_preprocessing.target_width = 256;
+    sized.image_preprocessing.target_height = 256;
+    Input with = in;
+    with.config = &sized;
+    with.resize_node_id = -1;
+    View v = Build(with);
+    std::erase_if(v.rows, [](const Row& row) { return row.group == Group::Resize; });
+    return v;
+}
+
+StepCut CutAt(const View& view, const TrainingConfiguration& config, int node_id) {
+    StepCut cut;
+    if (node_id < 0) return cut;
+    // The pictures done once so far: one per OpenCV step and one per device
+    // op (a preset's ops share a row); the per-batch steps make draws.
+    size_t pictures = 0, ops_seen = 0, cv_seen = 0;
+    for (size_t i = 0; i < view.rows.size(); ++i) {
+        const Row& row = view.rows[i];
+        const size_t before = pictures;
+        if (row.group == Group::Once) {
+            pictures += row.opencv ? 1 : row.ops_through - std::min(ops_seen, row.ops_through);
+            if (!row.opencv) ops_seen = row.ops_through;
+        }
+        if (row.opencv) ++cv_seen;
+        if (row.node_id != node_id) continue;
+        cut.found = true;
+        cut.row = i;
+        cut.group = row.group;
+        cut.per_batch = row.group == Group::PerBatch;
+        cut.mix = row.mix;
+        cut.augmentation = config.image_augmentation;
+        cut.augmentation.ops.resize(std::min(cut.augmentation.ops.size(), row.ops_through));
+        if (!row.mix) cut.augmentation.mix = image::BatchMix::None;
+        cut.cv_steps.assign(config.image_cv_steps.begin(),
+                            config.image_cv_steps.begin() +
+                                static_cast<std::ptrdiff_t>(std::min(cv_seen, config.image_cv_steps.size())));
+        cut.picture_before = row.group == Group::Once ? before : pictures;
+        cut.picture_after = pictures;
+        return cut;
+    }
+    return cut;
 }
 
 bool CanMove(const Row& row) {

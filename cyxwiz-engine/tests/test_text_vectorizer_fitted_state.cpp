@@ -57,9 +57,7 @@ std::map<std::string, std::string> TFIDFParameters(
         {"stop_words", "none"},
         {"output_format", "dense"},
         {"operation_mode", "fit_transform"},
-        {"save_state", "true"},
         {"state_path", state_path.string()},
-        {"state_overwrite", "false"},
     };
 }
 
@@ -75,9 +73,7 @@ std::map<std::string, std::string> CountParameters(
         {"binary", "false"},
         {"output_format", "dense"},
         {"operation_mode", "fit_transform"},
-        {"save_state", "true"},
         {"state_path", state_path.string()},
-        {"state_overwrite", "false"},
     };
 }
 
@@ -121,7 +117,6 @@ void CheckTFIDFState(const std::shared_ptr<arrow::Table>& training,
 
     auto transform_params = fit_params;
     transform_params["operation_mode"] = "transform_only";
-    transform_params["save_state"] = "false";
     cyxwiz::TFIDFVectorizerOperator transform;
     error.clear();
     Check(transform.Configure(transform_params, error), error);
@@ -198,7 +193,6 @@ void CheckCountState(const std::shared_ptr<arrow::Table>& training,
 
     auto transform_params = fit_params;
     transform_params["operation_mode"] = "transform_only";
-    transform_params["save_state"] = "false";
     cyxwiz::CountVectorizerOperator transform;
     error.clear();
     Check(transform.Configure(transform_params, error), error);
@@ -238,7 +232,7 @@ void CheckCountState(const std::shared_ptr<arrow::Table>& training,
     cyxwiz::CountVectorizerOperator missing_path;
     error.clear();
     Check(!missing_path.Configure(transform_params, error) &&
-              error.find("Transform Only requires 'state_path'") !=
+              error.find("Transform Only needs fitted values") !=
                   std::string::npos,
           "Transform Only should fail configuration without an artifact");
 }

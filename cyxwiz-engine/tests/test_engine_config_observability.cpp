@@ -150,8 +150,16 @@ int main() {
     start.console_commands_kept = 2000;
     config.SetPythonStart(start);
     cyxwiz::core::StudioConfig studio;
+    Check(studio.animate_training && studio.wire_values, "the canvas animates a run and shows its values by default");
     studio.auto_save_at_start = true;
     studio.minimap = false;
+    studio.plot_image_samples = 12;  // a Plot node's image defaults
+    studio.plot_image_size = 160;
+    studio.plot_gallery_per_page = 48;
+    studio.plot_gallery_tile = 128;
+    studio.plot_image_random = true;
+    studio.animate_training = false;
+    studio.wire_values = false;
     config.SetStudio(studio);
     cyxwiz::core::TrainingDashboardConfig view;
     view.follow_current_epoch = true;
@@ -163,6 +171,7 @@ int main() {
           "dashboard windows stay in range");
     view.epoch_window = 12;
     view.smooth_window = 9;
+    view.show_each_loss = false;  // a graph with several losses: the total only at the start
     config.SetTrainingDashboard(view);
     Check(config.Save(path), "the B9 settings should persist");
     config.SetEditor({});

@@ -143,6 +143,119 @@ void CheckUnknownShape() {
               card.output_memory);
 }
 
+// A loss on a named part of a paired speech set (TOFIX251 251.14): what it
+// averages over and what it compares with; a table run's loss shows neither.
+void CheckPaddedTargetLossCard() {
+    gui::MLNode speech;
+    speech.id = 1;
+    speech.name = "Speech";
+    speech.type = gui::NodeType::DataInput;
+    gui::MLNode loss;
+    loss.id = 4;
+    loss.name = "Durations loss";
+    loss.type = gui::NodeType::MSELoss;
+    loss.parameters = {{"reduction", "mean"}, {"targets", "log1p"}};
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.data_source_node_id = 1;
+    config.loss_node_id = 4;
+    cyxwiz::CompiledFieldPin durations;
+    durations.name = "durations";
+    durations.role = cyxwiz::FieldRole::Target;
+    durations.lengths_padded = true;
+    config.fields = {durations};
+    cyxwiz::CompiledNodeInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    inputs.type_label = "MSE Loss";
+    const auto detail = [](const cyxwiz::CompiledNodeCard& card, const std::string& key) {
+        for (const auto& [name, value] : card.details)
+            if (name == key) return value;
+        return std::string("(none)");
+    };
+    const auto card = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    Check(detail(card, "Reduction") == "mean over real tokens (the text lengths)",
+          "the durations loss averages over real tokens: " + detail(card, "Reduction"));
+    Check(detail(card, "Target") == "'durations' of 'Speech', as log(1 + target)",
+          "it compares with log(1 + durations): " + detail(card, "Target"));
+
+    config.fields.front().name = "audio";
+    loss.parameters = {{"reduction", "sum"}};
+    const auto audio = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    Check(detail(audio, "Reduction") == "sum over real frames (the audio lengths)" &&
+              detail(audio, "Target") == "'audio' of 'Speech'",
+          "the audio loss sums over real frames: " + detail(audio, "Reduction") + ", " + detail(audio, "Target"));
+
+    config.fields.front().name = "speaker";
+    config.fields.front().lengths_padded = false;
+    loss.type = gui::NodeType::CrossEntropyLoss;
+    loss.parameters = {};
+    const auto speaker = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    Check(detail(speaker, "Reduction") == "mean over every row", "the speaker loss averages over every row: " +
+                                                                    detail(speaker, "Reduction"));
+
+    config.fields.clear();
+    const auto table = cyxwiz::BuildCompiledNodeCard({speech, loss}, {}, 4, inputs);
+    Check(table.details.empty(), "a table run's loss card has no Reduction or Target row");
+
+    // Several losses (TOFIX251 251.15): each card names its weight and the
+    // head whose output it reads.
+    gui::MLNode head;
+    head.id = 3;
+    head.name = "Duration head";
+    head.type = gui::NodeType::Dense;
+    cyxwiz::CompiledLayer head_layer;
+    head_layer.node_id = 3;
+    head_layer.output_shape = {7, 1};
+    config.layers = {head_layer};
+    cyxwiz::CompiledLoss first;
+    first.node_id = 4;
+    first.weight = 0.1f;
+    first.prediction_pin_id = 41;
+    cyxwiz::CompiledLoss second;
+    second.node_id = 5;
+    config.losses = {first, second};
+    gui::NodeLink into_loss{};
+    into_loss.from_node = 3;
+    into_loss.to_node = 4;
+    into_loss.to_pin = 41;
+    const auto several = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    Check(detail(several, "Weight") == "0.1 (the total is each loss times its weight)",
+          "with several losses the card names the weight: " + detail(several, "Weight"));
+    Check(detail(several, "Prediction") == "'Duration head', [7, 1] a sample",
+          "and the head it reads: " + detail(several, "Prediction"));
+    // One loss at another weight: the weight row only.
+    config.losses = {first};
+    const auto weighted = cyxwiz::BuildCompiledNodeCard({speech, head, loss}, {into_loss}, 4, inputs);
+    Check(detail(weighted, "Weight") == "0.1 (the run trains and reports weight x loss)" &&
+              detail(weighted, "Prediction") == "(none)",
+          "one loss at weight 0.1: " + detail(weighted, "Weight"));
+}
+
+// A paired speech feature node the model does not read (TOFIX251 251.14):
+// its card says it gives the frames, not that it is off the training path.
+void CheckUnreadFeatureNodeCard() {
+    gui::MLNode mel;
+    mel.id = 7;
+    mel.name = "Mel";
+    mel.type = gui::NodeType::MelSpectrogram;
+    gui::MLNode other = mel;
+    other.id = 8;
+    other.name = "Other";
+    cyxwiz::TrainingConfiguration config;
+    config.is_valid = true;
+    config.audio_preprocessing.has_feature_node = true;
+    config.audio_preprocessing.feature_node_id = 7;
+    cyxwiz::CompiledNodeInputs inputs;
+    inputs.state = cyxwiz::LiveCompileState::Compiled;
+    inputs.config = &config;
+    const auto card = cyxwiz::BuildCompiledNodeCard({mel, other}, {}, 7, inputs);
+    Check(card.role == "Gives each recording's frames, which durations are counted in; the model does not read them",
+          "the unread feature node's card says what it gives: " + card.role);
+    const auto off = cyxwiz::BuildCompiledNodeCard({mel, other}, {}, 8, inputs);
+    Check(off.role == "Not on the training path", "another node off the path keeps its words: " + off.role);
+}
+
 void CheckNer() {
     const auto ner = CompileAndCount(RepoRoot() / "examples" / "cyxgraph" / "NER" / "ner_bilstm_sequence_tagger.cyxgraph");
     Check(ner.config.is_valid, "NER compiles offline");
@@ -393,6 +506,8 @@ int main() {
     CheckRlGraph();
     CheckFormatting();
     CheckUnknownShape();
+    CheckPaddedTargetLossCard();
+    CheckUnreadFeatureNodeCard();
     CheckNer();
     CheckBerean();
     CheckDataOnlyGraph();

@@ -237,6 +237,13 @@ typedef void (*ImNodesMiniMapNodeHoveringCallback)(int, void*);
 typedef void* ImNodesMiniMapNodeHoveringCallbackUserData;
 #endif
 
+// CyxWiz local change (not in upstream imnodes): called by EndNodeEditor right
+// after it draws each link, with the link's id, the four points of its curve
+// in screen space and the canvas draw list on the links' channel (under the
+// nodes). The Engine draws its training animation along the links with it.
+typedef void (*ImNodesLinkDrawCallback)(
+    int link_id, const ImVec2* curve, ImDrawList* draw_list, void* user_data);
+
 namespace IMNODES_NAMESPACE
 {
 // Call this function if you are compiling imnodes in to a dll, separate from ImGui. Calling this
@@ -256,6 +263,8 @@ void                  EditorContextResetPanning(const ImVec2& pos);
 void                  EditorContextSetZoom(float zoom);
 float                 EditorContextGetZoom();
 void                  EditorContextMoveToNode(const int node_id);
+// CyxWiz local change: the current editor's link callback (NULL: none).
+void EditorContextSetLinkDrawCallback(ImNodesLinkDrawCallback callback, void* user_data);
 
 ImNodesIO& GetIO();
 

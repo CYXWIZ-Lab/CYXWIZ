@@ -3,11 +3,16 @@
 #include "../src/core/metric_accumulator.h"
 
 #include <cyxwiz/device.h>
+#include <cyxwiz/losses/regression.h>
+#include <cyxwiz/sequence_lengths.h>
+
+#include "algorithms/arrayfire_backend_utils.h"
 
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -32,6 +37,20 @@ cyxwiz::Tensor Values(const std::vector<float>& values, std::vector<size_t> shap
 af::array Counts(std::vector<float> values) {
     return af::array(static_cast<dim_t>(values.size()), values.data());
 }
+
+std::shared_ptr<const cyxwiz::SequenceLengths> Lengths(std::vector<int32_t> lengths, size_t steps) {
+    return std::make_shared<const cyxwiz::SequenceLengths>(
+        cyxwiz::Tensor({lengths.size()}, lengths.data(), cyxwiz::DataType::Int32), steps);
+}
+
+float MaskedLoss(cyxwiz::RegressionLoss& loss, const cyxwiz::Tensor& predictions, const cyxwiz::Tensor& targets,
+                 std::shared_ptr<const cyxwiz::SequenceLengths> lengths) {
+    loss.SetSequenceLengths(std::move(lengths));
+    return loss.Forward(predictions, targets).ReadData<float>()[0];
+}
+
+int g_host_reads = 0;
+void CountHostRead(const cyxwiz::ArrayFireHostSyncEvent&) { ++g_host_reads; }
 
 }  // namespace
 
@@ -131,6 +150,62 @@ int main() {
         Check(totals.regression_values == 6 && Near(totals.Mae(), 42.0 / 6.0) &&
                   Near(totals.Rmse(), std::sqrt(604.0 / 6.0)),
               "a shorter last batch reuses both target scales");
+    }
+    // A padded target (TOFIX251 251.14): only each row's real steps count.
+    // MAE and RMSE are the masked L1 and the root of the masked MSE over the
+    // same values; the count of real values is exact (added on the device as
+    // an s64); nothing is read per batch; a restored pass continues the count.
+    {
+        // [2, 3, 2]: row 0 has 1 real step, row 1 has 3 (8 real values).
+        const auto p1 = Values({1, 2, 9, 9, 9, 9, 0, 1, 2, 3, 4, 5}, {2, 3, 2});
+        const auto t1 = Values({0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1}, {2, 3, 2});
+        // [3, 2] with one value a step, against a [3, 2] target: rows of 2, 1, 2 steps (5 values).
+        const auto p2 = Values({0.5f, -1, 7, 2, 2, 3}, {3, 2, 1});
+        const auto t2 = Values({0, 0, 0, 1, 1, 1}, {3, 2});
+        cyxwiz::MetricAccumulator sums;
+        g_host_reads = 0;
+        {
+            const cyxwiz::ScopedArrayFireHostSyncObserver observer(&CountHostRead);
+            sums.AddMaskedRegression(p1, t1, *Lengths({1, 3}, 3));
+            sums.AddMaskedRegression(p2, t2, *Lengths({2, 1, 2}, 2));
+        }
+        Check(g_host_reads == 0, "a masked regression batch reads nothing back (" + std::to_string(g_host_reads) + ")");
+        const auto totals = sums.Read("test", "test");
+        // p1: row 0's first step (1, 2) against 0; row 1's three steps against 1.
+        const double abs1 = 1 + 2 + 1 + 0 + 1 + 2 + 3 + 4, sq1 = 1 + 4 + 1 + 0 + 1 + 4 + 9 + 16;
+        // p2 rows: (0.5, -1) against (0, 0); the first step 7 against 0; (2, 3) against (1, 1).
+        const double abs2 = 0.5 + 1 + 7 + 1 + 2, sq2 = 0.25 + 1 + 49 + 1 + 4;
+        Check(totals.regression_values == 13, "the real values are counted exactly (" +
+                                                  std::to_string(totals.regression_values) + ")");
+        Check(Near(totals.Mae(), (abs1 + abs2) / 13.0) && Near(totals.Rmse(), std::sqrt((sq1 + sq2) / 13.0)),
+              "MAE and RMSE over the real values only (" + std::to_string(totals.Mae()) + ", " +
+                  std::to_string(totals.Rmse()) + ")");
+
+        cyxwiz::L1Loss l1(cyxwiz::Reduction::Mean);
+        cyxwiz::MSELoss mse(cyxwiz::Reduction::Mean);
+        cyxwiz::MetricAccumulator one;
+        one.AddMaskedRegression(p1, t1, *Lengths({1, 3}, 3));
+        const auto first = one.Read("test", "test");
+        Check(Near(first.Mae(), MaskedLoss(l1, p1, t1, Lengths({1, 3}, 3))) &&
+                  Near(first.Rmse(), std::sqrt(MaskedLoss(mse, p1, t1, Lengths({1, 3}, 3)))),
+              "MAE is the masked L1 Loss and RMSE the root of the masked MSE Loss");
+
+        cyxwiz::MetricAccumulator resumed;
+        resumed.Restore(first);
+        resumed.AddMaskedRegression(p2, t2, *Lengths({2, 1, 2}, 2));
+        const auto continued = resumed.Read("test", "test");
+        Check(continued.regression_values == totals.regression_values &&
+                  continued.absolute_error_sum == totals.absolute_error_sum &&
+                  continued.squared_error_sum == totals.squared_error_sum,
+              "a restored pass continues the masked sums and count bit for bit");
+
+        bool refused = false;
+        try {
+            sums.AddMaskedRegression(p1, t1, *Lengths({1, 3, 2}, 3));
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        Check(refused, "lengths of another batch are refused");
     }
     // A pass resumed from saved totals continues them
     {

@@ -739,21 +739,28 @@ inline ExecutionPlacementPlan BuildExecutionPlacementPlan(
                 " runs its extension's own code. Where it computes depends "
                 "on the tensor operations that code uses."));
     } else {
-        const bool supported_loss = IsSupportedTrainingLoss(config.loss_type);
-        AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
-            loss_node_id,
-            "loss",
-            "Loss." + TrainingLossPlacementName(config),
-            context,
-            supported_loss ? ExecutionPlacementStatus::ArrayFire : BackendPlacementStatus::Unsupported,
-            supported_loss ? "loss_arrayfire" : "loss_unsupported",
-            supported_loss ? backend : "unavailable",
-            supported_loss
-                ? "Loss computation is assigned to the selected ArrayFire backend."
-                : "TrainingExecutor has no configured loss implementation for "
-                  "this node type."));
-        if (supported_loss) {
-            StampComputePath(plan.entries.back(), GpuOperationFamily::Loss, requested_platform, "arrayfire");
+        // Every loss of the graph (TOFIX251 251.15); an extension loss trains alone.
+        const std::vector<CompiledLoss> losses = RunLosses(config);
+        for (size_t i = 0; i < losses.size(); ++i) {
+            const gui::NodeType type = losses[i].type;
+            const bool supported_loss = IsSupportedTrainingLoss(type);
+            AppendExecutionPlacement(plan, MakeExecutionPlacementEntry(
+                i == 0 ? loss_node_id : losses[i].node_id,
+                "loss",
+                "Loss." + (i == 0 ? TrainingLossPlacementName(config)
+                                  : supported_loss ? TrainingConfiguration::LossNameOf(type)
+                                                   : "Unsupported(" + std::to_string(static_cast<int>(type)) + ")"),
+                context,
+                supported_loss ? ExecutionPlacementStatus::ArrayFire : BackendPlacementStatus::Unsupported,
+                supported_loss ? "loss_arrayfire" : "loss_unsupported",
+                supported_loss ? backend : "unavailable",
+                supported_loss
+                    ? "Loss computation is assigned to the selected ArrayFire backend."
+                    : "TrainingExecutor has no configured loss implementation for "
+                      "this node type."));
+            if (supported_loss) {
+                StampComputePath(plan.entries.back(), GpuOperationFamily::Loss, requested_platform, "arrayfire");
+            }
         }
     }
 
