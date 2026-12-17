@@ -141,8 +141,8 @@ and what happens without it.
 **Start Programs** is for a plugin that brings a program of its own, such as
 an editor with its own window, or starts the program of another add-on that
 lets it. The request names each program and says whether it closes with the
-Engine or stays open. A plugin with no program to start yet says so: an
-add-on you install later can bring one for it. The Engine starts only programs that a plugin lists, and
+Engine or stays open. A plugin with no program to start yet says so: another
+add-on can offer one for it, once that add-on runs. The Engine starts only programs that a plugin lists, and
 the log has a line when it starts one and when it sees that it ended. If
 you deny it, the rest of the plugin still works. Unlike the other answers, a
 change to this one counts at once.

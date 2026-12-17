@@ -225,7 +225,7 @@ std::vector<PluginPermissionFacts> PermissionFactsOf(const plugin::LoadedPlugin&
         f.description = PermissionStore::PermissionDescription(perm);
         f.help = PermissionStore::PermissionHelp(perm);
         if (perm == plugin::PluginPermission::SystemCommands) {
-            if (const std::string starts = ::gui::ProgramsToStart(p); !starts.empty()) f.help += "\n\n" + starts;
+            f.help += "\n\n" + ::gui::ProgramsToStart(p);
         }
         f.needs_answer = PermissionStore::IsDangerousPermission(perm);
         const auto decision = store.GetDecision(p.manifest.id, version, perm);

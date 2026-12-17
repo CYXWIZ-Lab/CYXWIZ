@@ -26,6 +26,7 @@
 #include <map>
 #include <memory>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -961,9 +962,7 @@ void CheckEnvironmentQuantities() {
           "a selection after the first reset is refused: " + error);
 }
 
-}  // namespace
-
-// The user's answers last: saved, then read again when the Engine starts.
+// The user's answers outlive the Engine: saved, then read again when it starts.
 void CheckPermissionAnswersAreKept() {
     using cyxwiz::plugin::PluginPermission;
     using cyxwiz::plugin::security::PermissionDecision;
@@ -978,9 +977,20 @@ void CheckPermissionAnswersAreKept() {
             "a start of the Engine reads the saved permission answers");
     Check(store.GetDecision("org.kept", "1.1.0", PluginPermission::SystemCommands) == PermissionDecision::Undecided,
             "another version asks again");
+
+    // A broken entry costs only its own answers
+    {
+        std::ofstream file(cyxwiz::UserFile(cyxwiz::UserConfigDir(), "plugin_permissions.json"), std::ios::trunc);
+        file << R"({"org.broken:1.0.0": {"not a number": "allowed"}, "org.kept:1.0.0": {"4": "allowed"}})";
+    }
+    store.Load();
+    Check(store.GetDecision("org.kept", "1.0.0", PluginPermission::SystemCommands) == PermissionDecision::Allowed,
+          "the answers beside a broken entry are kept");
     store.ClearPlugin("org.kept");
     store.Save();
 }
+
+}  // namespace
 
 int main() {
     // Plugin library copies, permissions and the startup list go to a test

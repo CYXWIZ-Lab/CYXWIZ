@@ -26,21 +26,27 @@ void PermissionStore::Load() {
     auto path = GetStorePath();
     if (!std::filesystem::exists(path)) return;
 
+    // A broken entry is skipped with a warning and the others are kept: they
+    // are what the next Save writes back.
     try {
         std::ifstream f(path);
         nlohmann::json j;
         f >> j;
 
         for (auto& [key, record_json] : j.items()) {
-            PermissionRecord rec;
-            for (auto& [perm_str, decision_str] : record_json.items()) {
-                uint32_t perm_flag = std::stoul(perm_str);
-                PermissionDecision decision = PermissionDecision::Undecided;
-                if (decision_str == "allowed") decision = PermissionDecision::Allowed;
-                else if (decision_str == "denied") decision = PermissionDecision::Denied;
-                rec.decisions[perm_flag] = decision;
+            try {
+                PermissionRecord rec;
+                for (auto& [perm_str, decision_str] : record_json.items()) {
+                    uint32_t perm_flag = std::stoul(perm_str);
+                    PermissionDecision decision = PermissionDecision::Undecided;
+                    if (decision_str == "allowed") decision = PermissionDecision::Allowed;
+                    else if (decision_str == "denied") decision = PermissionDecision::Denied;
+                    rec.decisions[perm_flag] = decision;
+                }
+                records_[key] = std::move(rec);
+            } catch (const std::exception& e) {
+                spdlog::warn("PermissionStore: Skipped the answers for {} in {}: {}", key, path.string(), e.what());
             }
-            records_[key] = std::move(rec);
         }
         spdlog::info("PermissionStore: Loaded {} plugin permission records", records_.size());
     } catch (const std::exception& e) {

@@ -245,8 +245,8 @@ int main() {
         perms[0].help = "What it lets through";
         Equal(cyxwiz::PluginPermissionRows(perms)[0].help, "What it lets through", "the hover text reaches the row");
         Equal(cyxwiz::PluginProgramsSentence({}),
-              "It has none to start now; an add-on you install later can bring one for it.",
-              "no programs yet: says an add-on can bring one");
+              "It has none to start now; another add-on can offer one for it when that add-on runs.",
+              "no programs yet: says another add-on can offer one");
         Equal(cyxwiz::PluginProgramsSentence({{"Scan Viewer", true}}),
               "It brings Scan Viewer, which stays open when the Engine closes.", "an application");
         Equal(cyxwiz::PluginProgramsSentence({{"A", false}, {"B", false}, {"Scan Viewer", true}}),

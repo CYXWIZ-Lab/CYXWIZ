@@ -301,7 +301,7 @@ std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& progra
                             : (count == 1 ? "closes with the Engine." : "close with the Engine."));
     }
     // Asked for with nothing to start yet: say so, so the question is not a puzzle
-    if (text.empty()) text = "It has none to start now; an add-on you install later can bring one for it.";
+    if (text.empty()) text = "It has none to start now; another add-on can offer one for it when that add-on runs.";
     return text;
 }
 
