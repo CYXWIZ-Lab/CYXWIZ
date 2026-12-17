@@ -62,8 +62,8 @@ int main(int argc, char** argv) {
             cyxwiz::test::InstallQualifiedRouteSnapshot(devices);
             cyxwiz::ClearPendingExecutionDeviceSelection();
             cyxwiz::SetPendingExecutionDeviceSelection(cyxwiz::DeviceType::CPU, found->device_id);
-            cyxwiz::ClearNextRunExecutionPolicy();
-            cyxwiz::SetNextRunExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
+            cyxwiz::ClearSessionExecutionPolicy();
+            cyxwiz::SetSessionExecutionPolicy(cyxwiz::ExecutionPolicy::Strict);
         };
     } else {
         // As the daemon does at start-up: this machine's route evidence and preference.
