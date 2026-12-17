@@ -922,6 +922,8 @@ void AssetBrowserPanel::RenderStatusBar() {
     int selected_count = static_cast<int>(selected_items_.size());
     auto& pm = ProjectManager::Instance();
 
+    const float available = ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
     if (pm.HasActiveProject()) {
         if (selected_count > 0) {
             ImGui::Text("%d selected | %zu items | %s", selected_count, total_items, pm.GetProjectName().c_str());
@@ -938,6 +940,15 @@ void AssetBrowserPanel::RenderStatusBar() {
             ? ui::CurrentTokens().error
             : ui::CurrentTokens().success;
         ImGui::TextColored(color, "| %s", asset_action_message_.c_str());
+    }
+    ImGui::EndGroup();
+    if (ImGui::GetItemRectSize().x > available && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(pm.HasActiveProject() ? pm.GetProjectName().c_str() : "No project");
+        if (asset_action_status_ != AssetActionStatus::None && !asset_action_message_.empty()) {
+            ImGui::TextUnformatted(asset_action_message_.c_str());
+        }
+        ImGui::EndTooltip();
     }
 }
 
@@ -1592,7 +1603,9 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
     }
 
     if (!preview_dataset_name_.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.success, ICON_FA_CIRCLE_CHECK " Loaded as '%s'", preview_dataset_name_.c_str());
+        ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
 
@@ -1629,7 +1642,9 @@ void AssetBrowserPanel::RenderPreviewTable() {
     const auto total = file_peek_.columns.size();
     auto page = assets::PreviewColumns(total, preview_column_start_);
     if (page.count < total) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextDisabled("Columns %zu-%zu of %zu", page.first + 1, page.first + page.count, total);
+        ImGui::PopTextWrapPos();
         if (page.first && ui::LinkButton("Previous columns"))
             preview_column_start_ -= assets::kWidePageSize;
         if (page.first + page.count < total && ui::LinkButton("Next columns"))

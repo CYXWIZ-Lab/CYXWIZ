@@ -74,6 +74,9 @@ rows. Reload the dataset to pick up edits on disk. For tables with more than
 511 columns, use **Next columns** and **Previous columns** to step through
 128 columns at a time.
 
+In a narrow pane, the loaded dataset name wraps to fit. If the status line
+is cut off, hover over it to see the project name and any action message.
+
 Under a file's preview, buttons take it further:
 
 - a dataset a Data Input has loaded: **Open in Data Studio** and **Create
