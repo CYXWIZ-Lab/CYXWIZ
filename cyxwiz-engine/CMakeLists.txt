@@ -253,6 +253,7 @@ set(ENGINE_SOURCES
     src/core/session_query_service.cpp
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
+    src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
     src/core/dataset_contract.cpp
@@ -6981,6 +6982,12 @@ set_target_properties(test_test_predictions_table PROPERTIES
 add_test(NAME test_predictions_table COMMAND test_test_predictions_table)
 
 # ===== Test: Asset Browser light preview (TOFIX140) =====
+add_executable(test_asset_tree tests/test_asset_tree.cpp src/core/asset_tree.cpp)
+target_include_directories(test_asset_tree PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_asset_tree PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME asset_tree COMMAND test_asset_tree)
+
 add_executable(test_asset_preview
     tests/test_asset_preview.cpp
 )

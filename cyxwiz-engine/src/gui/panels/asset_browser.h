@@ -6,6 +6,7 @@
 #include "../panel.h"
 #include "../../core/data_registry.h"
 #include "../../core/asset_preview.h"
+#include "../../core/asset_tree.h"
 #include <imgui.h>
 #include "../../core/data_preview_service.h"
 #include "../../core/async_task_manager.h"
@@ -16,7 +17,6 @@
 #include <functional>
 #include <optional>
 #include <set>
-#include <atomic>
 
 namespace cyxwiz {
 
@@ -26,41 +26,9 @@ namespace cyxwiz {
  */
 class AssetBrowserPanel : public Panel {
 public:
-    // Asset types for icon display
-    enum class AssetType {
-        Script,         // .py, .cyx
-        Model,          // .h5, .onnx, .pt, .safetensors, .bin
-        Dataset,        // .csv, .json, .parquet, .h5, .arrow, .txt
-        Checkpoint,     // .ckpt, .pt, .checkpoint
-        Export,         // .onnx, .gguf, .lora
-        Plugin,         // .dll, .so, .dylib
-        Graph,          // .cyxgraph - Node editor graphs
-        Folder,         // Directory
-        Unknown         // Unrecognized file
-    };
-
-    // Sort options
-    enum class SortMode {
-        Name,           // Alphabetical by name
-        Date,           // By modified date (newest first)
-        Size,           // By file size (largest first)
-        Type            // By file type
-    };
-
-    // Asset item in tree
-    struct AssetItem {
-        std::string name;               // Display name
-        std::string relative_path;      // Path relative to project root
-        std::string absolute_path;      // Full filesystem path
-        AssetType type;
-        bool is_directory;
-        bool is_expanded = false;
-        std::vector<std::unique_ptr<AssetItem>> children;
-
-        // File metadata
-        std::uintmax_t file_size = 0;   // Size in bytes
-        std::string modified_time;       // Last modified timestamp
-    };
+    using AssetType = assets::AssetType;
+    using SortMode = assets::SortMode;
+    using AssetItem = assets::AssetItem;
 
     // Callback types
     using AssetCallback = std::function<void(const AssetItem&)>;
@@ -126,13 +94,6 @@ private:
     void RenderRenameDialog();
     void RenderDeleteConfirmDialog();
 
-    // Asset operations
-    void BuildDirectoryTree();
-    AssetType DetermineAssetType(const std::string& path);
-
-    // Helper to count total items
-    int CountItems() const;
-
     // Helper to format file size
     std::string FormatFileSize(std::uintmax_t size) const;
 
@@ -143,14 +104,12 @@ private:
 
     // Sorting helpers
     void SortAssets();
-    void SortChildren(AssetItem* parent);
 
     // Selection helpers
     bool IsSelected(AssetItem* item) const;
     void SelectItem(AssetItem* item, bool ctrl_held, bool shift_held);
     void ClearSelection();
     void SelectRange(AssetItem* from, AssetItem* to);
-    void GetFlatItemList(AssetItem* root, std::vector<AssetItem*>& out_list);
 
     // Context menu actions
     void CreateNewFolder();
@@ -166,13 +125,10 @@ private:
 
     // Search/Filter
     void FilterAssets(const std::string& query);
-    bool MatchesSearch(const AssetItem& item, const std::string& query) const;
-    bool HasMatchingChildren(const AssetItem& item, const std::string& query) const;
-
     // State
     std::string project_root_;
     char search_buffer_[256];
-    std::string current_search_query_;  // Cached lowercase search query
+    std::string current_search_query_;
 
     // Asset tree
     std::unique_ptr<AssetItem> directory_root_;
@@ -235,7 +191,7 @@ private:
     // seconds; a rescan runs only when the fingerprint changes.
     void PollForExternalChanges();
     std::future<std::uint64_t> change_probe_;
-    std::string change_probe_root_;
+    std::weak_ptr<assets::ProjectTree> change_probe_owner_;
     std::uint64_t last_disk_signature_ = 0;
     bool have_disk_signature_ = false;
     std::chrono::steady_clock::time_point next_change_probe_{};
@@ -243,12 +199,11 @@ private:
     // Force tree state update (for expand/collapse all)
     bool force_tree_state_ = false;
 
-    // Async directory scanning state
-    std::atomic<bool> is_scanning_directory_{false};
+    // Only the current request owns its completion. The worker never needs
+    // the panel, and task history holds only weak references to its tree.
+    std::shared_ptr<assets::ProjectTree> scan_;
     uint64_t scanning_task_id_ = 0;
-    std::unique_ptr<AssetItem> pending_directory_root_;  // Built in background thread
-    std::mutex pending_tree_mutex_;  // Protects pending_directory_root_
-    std::atomic<bool> scan_completed_{false};  // Signal that scan is done
+    std::size_t file_count_ = 0;
 
     // Quick Preview popup state
     bool show_quick_preview_ = false;

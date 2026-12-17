@@ -19,7 +19,18 @@ redirect_from:
 The **Asset Browser** (left dock) shows the open project's folders and
 files as a tree. The **Search...** field above the tree filters it by name,
 ignoring case, and opens every folder that holds a match. Click a file to
-preview it in the pane under the tree.
+preview it in the pane under the tree. Clear the search to restore the folders
+you had open. During a search, **Ctrl+A** selects names that match. A folder
+shown only because a file inside it matches stays out of the selection.
+**Shift-click** also skips those folders between the two items you click.
+
+While the tree is visible, the browser checks for changes about every two
+seconds. During project Python setup it waits for setup to finish before
+checking inside the project's `python` folder. It continues to check the
+rest of the project. Changes inside the root `cache` folder and writes to
+`.tmp` files do not trigger a refresh on their own. Use **Refresh** or
+**F5** to read the tree immediately. Directory links appear as folders
+without expanding the linked tree.
 
 ## Toolbar
 
@@ -135,7 +146,7 @@ While the Asset Browser has focus:
 | Del | Delete the selection (asks first) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste |
 | Ctrl+N | New script |
-| Ctrl+A | Select everything |
+| Ctrl+A | Select all visible items, or all matching names during a search |
 | F5 | Refresh |
 | Esc | Clear the selection |
 
