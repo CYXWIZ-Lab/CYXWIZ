@@ -12,6 +12,7 @@
 #include "../../core/appearance_options.h"
 #include "../dock_style.h"
 #include "../icons.h"
+#include "../interface_icons.h"
 #include "../theme.h"
 #include "../ui_platform.h"
 #include "../ui_tokens.h"
@@ -29,6 +30,7 @@
 
 #include <GLFW/glfw3.h>
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -301,6 +303,37 @@ menu::MenuInputs ToolbarPanel::BuildMenuInputs() const {
 // ---------------------------------------------------------------------------
 // Drawing
 
+ui::NavigationIcon ui::MenuIcon(const std::string& id, const std::string& argument) {
+    if (id == "view.panel") {
+        for (const auto& panel : ::gui::GetDockStyle().GetPanels()) {
+            if (panel.name == argument)
+                return {panel.icon.c_str(), InterfaceIconColor(appearance::PanelTone(panel.group))};
+        }
+    }
+    return {ToolbarPanel::IconForAction(id), InterfaceIconColor(appearance::ActionTone(id))};
+}
+
+// Reserve the native menu icon column. Draw the glyph over the selected
+// background on the parent list, even when BeginMenu enters a child popup.
+template <typename Submit>
+static bool WithMenuIcon(const menu::MenuItem& item, Submit submit) {
+    auto icon = ui::MenuIcon(item.id, item.argument);
+    if (!*icon.glyph) return submit();
+    auto* window = ImGui::GetCurrentWindow();
+    auto& columns = window->DC.MenuColumns;
+    const float width = ImGui::CalcTextSize(icon.glyph).x;
+    columns.DeclColumns(width, 0.0f, 0.0f, 0.0f);
+    ImVec2 at = ImGui::GetCursorScreenPos();
+    at.x += columns.OffsetIcon;
+    at.y += window->DC.CurrLineTextBaseOffset;
+    if (!item.enabled) icon.color.w *= ImGui::GetStyle().DisabledAlpha;
+    const ImU32 ink = ImGui::GetColorU32(icon.color);
+    const bool result = submit();
+    if (columns.OffsetLabel >= width)
+        window->DrawList->AddText(at, ink, icon.glyph);
+    return result;
+}
+
 void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
     using Kind = menu::MenuItem::Kind;
     const auto help = [this](const menu::MenuItem& item) {
@@ -342,8 +375,7 @@ void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
                 ImGui::TextDisabled("%s", item.label.c_str());
                 break;
             case Kind::Submenu: {
-                const std::string label = std::string(IconForAction(item.id)) + (IconForAction(item.id)[0] ? " " : "") + item.label;
-                const bool open = ImGui::BeginMenu(label.c_str(), item.enabled);
+                const bool open = WithMenuIcon(item, [&] { return ImGui::BeginMenu(item.label.c_str(), item.enabled); });
                 if (!open) help(item);
                 if (open) {
                     RenderMenuItems(item.children);
@@ -352,19 +384,15 @@ void ToolbarPanel::RenderMenuItems(const std::vector<menu::MenuItem>& items) {
                 break;
             }
             case Kind::Action: {
-                const char* icon = IconForAction(item.id);
-                if (item.id == "view.panel") {
-                    for (const auto& panel : gui::GetDockStyle().GetPanels()) {
-                        if (panel.name == item.argument) { icon = panel.icon.c_str(); break; }
-                    }
-                }
-                std::string label = std::string(icon) + (*icon ? " " : "") + item.label;
+                std::string label = item.label;
                 if (item.planned) label += "  (planned)";
                 ImGui::PushID(item.argument.empty() ? item.id.c_str() : (item.id + "#" + item.argument).c_str());
                 // The right column holds the chord, or a note such as "2 nodes".
                 const std::string& right = item.shortcut.empty() ? item.detail : item.shortcut;
-                const bool clicked = ImGui::MenuItem(label.c_str(), right.empty() ? nullptr : right.c_str(),
-                                                     item.checked, item.enabled);
+                const bool clicked = WithMenuIcon(item, [&] {
+                    return ImGui::MenuItem(label.c_str(), right.empty() ? nullptr : right.c_str(),
+                                           item.checked, item.enabled);
+                });
                 help(item);
                 ImGui::PopID();
                 if (clicked) Dispatch(item.id, item.argument);
@@ -480,19 +508,28 @@ void ToolbarPanel::RenderMenuBar() {
     };
 
     const float baseline = text_y(ImGui::GetTextLineHeight());
+    // Keep measuring each full label for FitNavigation. Only the leading
+    // glyph changes color, including when the chip collapses to an icon.
+    const auto chip_label = [&](float left, const char* icon, appearance::IconTone tone,
+                                const char* full_label, const ImVec4& text_color) {
+        draw->AddText(ImVec2(left, baseline), ImGui::GetColorU32(ui::InterfaceIconColor(tone)), icon);
+        if (full_label)
+            draw->AddText(ImVec2(left + ImGui::CalcTextSize(icon).x, baseline),
+                          ImGui::GetColorU32(text_color), full_label + std::strlen(icon));
+    };
     {
         ImVec2 min, max;
         if (chip_button("##command_search", nullptr, search_w, min, max)) Dispatch("view.command_palette", "");
-        draw->AddText(ImVec2(min.x + pad, baseline), ImGui::GetColorU32(t.text_dim),
-                      fit.search_label ? search_label.c_str() : ICON_FA_MAGNIFYING_GLASS);
+        chip_label(min.x + pad, ICON_FA_MAGNIFYING_GLASS, appearance::IconTone::Accent,
+                   fit.search_label ? search_label.c_str() : nullptr, t.text_dim);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip))
             ImGui::SetTooltip("%s", search_label.c_str());
     }
     if (layout) {
         ImVec2 min, max;
         if (chip_button("##layout", "##layout_menu", layout_w, min, max)) ImGui::OpenPopup("##layout_menu");
-        draw->AddText(ImVec2(min.x + pad, baseline), ImGui::GetColorU32(t.text),
-                      fit.compact_chips ? ICON_FA_TABLE_COLUMNS : layout_label);
+        chip_label(min.x + pad, ICON_FA_TABLE_COLUMNS, appearance::IconTone::Accent,
+                   fit.compact_chips ? nullptr : layout_label, t.text);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##layout_menu"))
             ImGui::SetTooltip("%s", layout->hint.c_str());
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
@@ -507,8 +544,8 @@ void ToolbarPanel::RenderMenuBar() {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip) && !ImGui::IsPopupOpen("##project_menu"))
             ImGui::SetTooltip("Project actions for %s\n%s", project.c_str(), pm.GetProjectFilePath().c_str());
         const float ty = text_y(ImGui::GetTextLineHeight());
-        draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text_dim),
-                      fit.compact_chips ? ICON_FA_FOLDER : project_label.c_str());
+        chip_label(min.x + pad, ICON_FA_FOLDER, appearance::IconTone::Gold,
+                   fit.compact_chips ? nullptr : project_label.c_str(), t.text_dim);
         if (!fit.compact_chips)
             draw->AddText(ImVec2(max.x - pad - chevron_w, ty), ImGui::GetColorU32(t.text_faint), chevron);
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
@@ -525,7 +562,7 @@ void ToolbarPanel::RenderMenuBar() {
         const float ty = text_y(ImGui::GetTextLineHeight());
         if (fit.compact_chips) {
             if (is_logged_in_) avatar_circle(ImVec2(min.x + slot * 0.5f, bar_top + bar_h * 0.5f), avatar);
-            else draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text), ICON_FA_USER);
+            else chip_label(min.x + pad, ICON_FA_USER, appearance::IconTone::Accent, nullptr, t.text);
         } else if (is_logged_in_) {
             float cx = min.x + pad;
             avatar_circle(ImVec2(cx + avatar * 0.5f, bar_top + bar_h * 0.5f), avatar);
@@ -535,7 +572,7 @@ void ToolbarPanel::RenderMenuBar() {
             if (!chip.plan.empty()) cx += badge(ImVec2(cx, ty), chip.plan) + gap;
             draw->AddText(ImVec2(cx, ty), ImGui::GetColorU32(t.text_faint), chevron);
         } else {
-            draw->AddText(ImVec2(min.x + pad, ty), ImGui::GetColorU32(t.text), sign_in.c_str());
+            chip_label(min.x + pad, ICON_FA_USER, appearance::IconTone::Accent, sign_in.c_str(), t.text);
         }
         ImGui::SetNextWindowPos(ImVec2(max.x, max.y), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
         if (ImGui::BeginPopup("##account_menu")) {

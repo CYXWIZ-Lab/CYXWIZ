@@ -1,4 +1,5 @@
 #include "appearance_settings.h"
+#include "interface_icons.h"
 #include "../core/menu_presentation.h"
 #include "dock_style.h"
 #include "separate_windows.h"
@@ -445,9 +446,11 @@ bool DockStyle::RenderSidebarToggles(float bottom_inset) {
                     ? std::string(1, static_cast<char>(std::toupper(static_cast<unsigned char>(panel.name[0]))))
                     : panel.icon;
                 const ImVec2 text_size = ImGui::CalcTextSize(label.c_str());
+                auto ink = cyxwiz::ui::InterfaceIconColor(cyxwiz::appearance::PanelTone(panel.group));
+                ink.w *= alpha * ((is_visible || is_action || hovered) ? 1.0f : 0.70f);
                 draw_list->AddText(ImVec2(icon_min.x + (icon_size - text_size.x) * 0.5f,
                                            icon_min.y + (icon_size - text_size.y) * 0.5f),
-                                   themed((is_visible || is_action || hovered) ? ImGuiCol_Text : ImGuiCol_TextDisabled),
+                                   ImGui::GetColorU32(ink),
                                    label.c_str());
 
                 if (clicked) {

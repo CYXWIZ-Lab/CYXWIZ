@@ -26,7 +26,7 @@ struct RestorablePage {
 constexpr RestorablePage kRestorable[] = {
     {"General", nullptr},
     {"Appearance", "CyxWiz Dark, 15 px interface text, 16 px code text, sidebar on the right, Font Awesome node "
-                   "icons."},
+                   "icons and Colorful interface icons."},
     {"Studio", nullptr},
     {"Script Editor", nullptr},
     {"Python", "The interpreter is kept; Packages to install is emptied."},

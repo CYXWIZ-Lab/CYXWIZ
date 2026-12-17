@@ -393,6 +393,8 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             loaded.sidebar_left = look.value("sidebar_left", loaded.sidebar_left);
             loaded.custom_theme_file = look.value("custom_theme_file", std::string());
             loaded.node_icon_pack = look.value("node_icon_pack", loaded.node_icon_pack);
+            if (auto mode = look.find("interface_icon_color"); mode != look.end() && mode->is_number_integer())
+                loaded.interface_icon_color = appearance::NormalizeIconMode(mode->get<int>());
             appearance_ = loaded;
         }
 
@@ -752,7 +754,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
             {"code_font_scale", appearance_.code_font_scale},
             {"sidebar_left", appearance_.sidebar_left},
             {"custom_theme_file", appearance_.custom_theme_file},
-            {"node_icon_pack", appearance_.node_icon_pack}
+            {"node_icon_pack", appearance_.node_icon_pack},
+            {"interface_icon_color", appearance_.interface_icon_color}
         };
         config["utilities"] = {
             {"tab", utilities_.tab},

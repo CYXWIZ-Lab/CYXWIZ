@@ -2,6 +2,7 @@
 #pragma once
 
 #include "user_folders.h"  // ExecutableDirectory()
+#include "appearance_options.h"
 
 #include <string>
 #include <mutex>
@@ -28,6 +29,7 @@ struct AppearanceConfig {
     bool sidebar_left = false;     // tool sidebar on the left
     std::string custom_theme_file; // saved Theme Editor theme applied over the preset
     int node_icon_pack = 0;        // the canvas's node icons: gui::IconPack index (0 = Font Awesome)
+    int interface_icon_color = appearance::kDefaultIconMode;
 
     bool operator==(const AppearanceConfig&) const = default;
 };

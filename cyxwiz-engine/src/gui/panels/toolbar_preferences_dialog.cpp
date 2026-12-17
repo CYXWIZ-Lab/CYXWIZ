@@ -86,7 +86,8 @@ struct PreferencePage {
 };
 constexpr PreferencePage kPreferencePages[] = {
     {"General", ICON_FA_GEAR, "ENGINE", "start startup reopen last project recent closing ask exit logs debug windows data budget memory"},
-    {"Appearance", ICON_FA_PALETTE, "ENGINE", "theme colours colors font text size code sidebar node icons scale"},
+    {"Appearance", ICON_FA_PALETTE, "ENGINE", "theme colours colors font text size code sidebar node icons scale "
+                                              "interface icon color white colorful follow theme menu palette"},
     {"Shortcuts", ICON_FA_KEYBOARD, "ENGINE", "keyboard keys bindings hotkeys"},
     {"Storage", ICON_FA_HARD_DRIVE, "ENGINE", "cache caches disk space clear folders"},
     {"Servers", ICON_FA_SERVER, "ENGINE", "server address central gateway sign in account deployment node p2p port"},
