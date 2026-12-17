@@ -48,7 +48,7 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 |---|---|---|
 | `cyxwiz/activation.h` |  | `Activation`, `ReLUActivation`, `LeakyReLUActivation`, `ELUActivation`, `GELUActivation`, `SwishActivation`, `SigmoidActivation`, `TanhActivation`, `SoftmaxActivation`, `MishActivation`, `HardswishActivation`, `HardsigmoidActivation`, `ReLU6Activation`, `SquaredReLUActivation`, `GELUExactActivation`, `SELUActivation`, `PReLUActivation`, `ActivationType` |
 | `cyxwiz/api_export.h` | This header includes the CMake-generated export header and provides the CYXWIZ_API macro for backward compatibility |  |
-| `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, band-limited resampling, and the training augmentations (gain, noise at an SNR, masks). torchaudio is the oracle:... Needs ArrayFire headers. | `AudioFeatureSpec`, `MaskSpan`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale` |
+| `cyxwiz/audio_dsp.h` | Audio features on the ArrayFire device, batched over clips: the short-time Fourier transform, power or magnitude spectrograms, the mel filterbank, log and decibel scaling, MFCCs, delta features, band-limited resampling, and the training augmentations (gain, noise at an SNR, masks). torchaudio is... Needs ArrayFire headers. | `AudioFeatureSpec`, `ResampleWindow`, `MaskSpan`, `WindowType`, `PadMode`, `MelScale`, `MelNorm`, `FeatureScale` |
 | `cyxwiz/audio_processing.h` |  | `AudioData`, `AudioFileFacts`, `SpectrogramConfig`, `MelConfig`, `MFCCConfig`, `AudioFeatures`, `AudioProcessing` |
 | `cyxwiz/backend_fallback_reason.h` |  | `BackendFallbackReason` |
 | `cyxwiz/calculus.h` | Integrals, derivatives and curvature of a typed formula. The formula is a cyxwiz::Expression; its points are evaluated on the selected ArrayFire device, many at a time (float64 where the device has it). | `QuadratureOptions`, `QuadratureResult`, `DifferentiationResult`, `StepErrorCurve`, `CurvatureResult`, `RangeCurvature`, `Calculus`, `QuadratureRule`, `DifferenceRule` |
@@ -116,16 +116,16 @@ Every header the plugin SDK installs under `<sdk>/include`, with the summary at 
 | `cyxwiz/layers/layer_base.h` |  | `Layer` |
 | `cyxwiz/layers/linear.h` |  | `LinearLayer` |
 | `cyxwiz/layers/linear_sparse_csr.h` |  | `LinearSparseCsrBatchView` |
-| `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer` |
-| `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer`, `SequencePoolStatistic`, `SequenceTimeAxis` |
+| `cyxwiz/layers/normalization.h` |  | `BatchNorm2DLayer`, `LayerNormLayer`, `RMSNormLayer`, `InstanceNorm2DLayer`, `GroupNormLayer`, `SequenceBatchNormLayer` |
+| `cyxwiz/layers/pooling.h` |  | `MaxPool2DLayer`, `AvgPool2DLayer`, `MaxPool1DLayer`, `AvgPool1DLayer`, `GlobalAvgPool2DLayer`, `GlobalMaxPool2DLayer`, `AdaptiveAvgPool2DLayer`, `SequencePoolLayer`, `SequencePoolStatistic`, `SequenceTimeAxis` |
 | `cyxwiz/layers/recurrent.h` |  | `LSTMLayer`, `RNNLayer`, `GRULayer` |
 | `cyxwiz/layers/transformer.h` |  | `TransformerEncoderLayer`, `TransformerBlockOptions`, `TransformerDecoderLayer`, `TransformerNormType`, `TransformerPositionEncoding`, `TransformerBlockLayout`, `TransformerFeedForwardType`, `TransformerStepSignal` |
 | `cyxwiz/layers/upsampling.h` |  | `Upsample2DLayer`, `PixelShuffleLayer`, `UpsampleMode` |
-| `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss` |
+| `cyxwiz/losses/classification.h` |  | `CrossEntropyLoss`, `NLLLoss`, `FocalLoss`, `SequenceTargetLogProb` |
 | `cyxwiz/losses/loss_base.h` |  | `Loss`, `LossType`, `Reduction` |
 | `cyxwiz/losses/metric_learning.h` |  | `CosineEmbeddingLoss`, `TripletLossGradients`, `TripletLoss`, `ContrastiveLoss`, `DistanceType` |
 | `cyxwiz/losses/probability.h` |  | `BCELoss`, `BCEWithLogitsLoss`, `KLDivLoss`, `SoftDiceLoss`, `TverskyLoss`, `JaccardLoss` |
-| `cyxwiz/losses/regression.h` |  | `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
+| `cyxwiz/losses/regression.h` |  | `RegressionLoss`, `MSELoss`, `L1Loss`, `SmoothL1Loss`, `HuberLoss` |
 | `cyxwiz/optimizers/adam.h` |  | `AdamOptimizer`, `Group`, `AdamWOptimizer`, `NAdamOptimizer` |
 | `cyxwiz/optimizers/adaptive.h` |  | `RMSpropOptimizer`, `AdaGradOptimizer`, `AdadeltaOptimizer` |
 | `cyxwiz/optimizers/gradient_clipping.h` |  |  |
