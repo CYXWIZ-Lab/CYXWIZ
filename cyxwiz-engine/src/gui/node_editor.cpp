@@ -529,7 +529,11 @@ void NodeEditor::Render() {
         // Render frames (visual organization boxes) before nodes
         RenderFrames();
 
-        RenderNodes();
+        // Use one coherent read for the badge and tooltip in this frame.
+        const auto progress = is_training_ ? cyxwiz::TrainingTraceCollector::Instance().LatestNodeProgress()
+                                           : std::nullopt;
+        const auto* active_node = progress ? &*progress : nullptr;
+        RenderNodes(active_node);
         const auto frame_actions = detail::DrawExpandedSubgraphFrames(
             nodes_, subgraphs_, zoom_, GetGraphReplacementBlockReason(), frame_selected_subgraph_id_);
 
@@ -648,7 +652,7 @@ void NodeEditor::Render() {
 
         // A pin tooltip is more specific than its parent node tooltip.
         if (is_node_hovered && !is_pin_hovered) {
-            RenderHoveredNodeTooltip(hovered_node_id);
+            RenderHoveredNodeTooltip(hovered_node_id, active_node);
         }
 
         // Use the same configuration path as the node context menu. Complex
@@ -1769,29 +1773,11 @@ void NodeEditor::RebuildPinLookup() {
     }
 }
 
-void NodeEditor::RenderNodes() {
+void NodeEditor::RenderNodes(const cyxwiz::TrainingNodeProgress* active) {
     const ui::Tokens& t = ui::CurrentTokens();
     // Update execution pulse animation
     execution_pulse_time_ += ImGui::GetIO().DeltaTime;
 
-    int active_trace_node_id = -1;
-    std::string active_trace_stage;
-    float active_trace_progress = 0.0f;
-    if (is_training_) {
-        const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
-        for (auto it = trace.recent_events.rbegin();
-             it != trace.recent_events.rend();
-             ++it) {
-            if (it->node_id >= 0) {
-                active_trace_node_id = it->node_id;
-                active_trace_stage = it->task_stage.empty()
-                    ? it->stage
-                    : it->task_stage;
-                active_trace_progress = it->task_progress;
-                break;
-            }
-        }
-    }
 
     // Expanded wrappers are represented by frames, not separate canvas nodes.
     for (const auto& node : nodes_) {
@@ -2771,10 +2757,11 @@ void NodeEditor::RenderNodes() {
             float below_node = node_pos.y + node_dims.y;  // where the status dot starts
             // The node the run works in now: its stage under the node (the
             // canvas shows the rest of the run on the wires).
-            if (is_training_ && node.id == active_trace_node_id) {
+            if (active && node.id == active->node_id) {
+                const float active_trace_progress = active->task_progress;
                 std::string badge = "training";
-                if (!active_trace_stage.empty()) {
-                    badge = active_trace_stage;
+                if (!active->stage.empty()) {
+                    badge = active->stage;
                     if (active_trace_progress > 0.0f) {
                         badge += " ";
                         badge += std::to_string(static_cast<int>(
@@ -2999,7 +2986,7 @@ void NodeEditor::RenderNodes() {
     }
 }
 
-void NodeEditor::RenderHoveredNodeTooltip(int hovered_node_id) {
+void NodeEditor::RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active) {
     const ui::Tokens& t = ui::CurrentTokens();
     const auto node_it = std::find_if(
         nodes_.begin(), nodes_.end(),
@@ -3041,46 +3028,37 @@ void NodeEditor::RenderHoveredNodeTooltip(int hovered_node_id) {
         ImGui::EndTooltip();
     }
 
-    if (is_training_) {
-        const auto trace = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
-        const auto active_it = std::find_if(
-            trace.recent_events.rbegin(), trace.recent_events.rend(),
-            [](const auto& event) { return event.node_id >= 0; });
-        if (active_it != trace.recent_events.rend() &&
-            active_it->node_id == hovered_node_id) {
-            ImGui::BeginTooltip();
-            ImGui::TextColored(t.accent_text,
-                               "Active training node");
-            if (!active_it->task_name.empty()) {
-                ImGui::Text("Task: %s", active_it->task_name.c_str());
-            }
-            const std::string& stage = active_it->task_stage.empty()
-                ? active_it->stage
-                : active_it->task_stage;
-            if (!stage.empty()) {
-                ImGui::Text("Stage: %s", stage.c_str());
-            }
-            if (!active_it->message.empty()) {
-                ImGui::TextWrapped("%s", active_it->message.c_str());
-            }
-            if (active_it->task_progress > 0.0f) {
-                ImGui::ProgressBar(active_it->task_progress,
-                                   ImVec2(220.0f, 0.0f));
-            }
-            if (active_it->total_items > 0) {
-                ImGui::Text(
-                    "Items: %llu / %llu",
-                    static_cast<unsigned long long>(active_it->processed_items),
-                    static_cast<unsigned long long>(active_it->total_items));
-            }
-            if (active_it->estimated_memory_bytes > 0) {
-                const double mib =
-                    static_cast<double>(active_it->estimated_memory_bytes) /
-                    (1024.0 * 1024.0);
-                ImGui::Text("Estimated memory: %.1f MiB", mib);
-            }
-            ImGui::EndTooltip();
+    if (active && active->node_id == hovered_node_id) {
+        ImGui::BeginTooltip();
+        ImGui::TextColored(t.accent_text,
+                           "Active training node");
+        if (!active->task_name.empty()) {
+            ImGui::Text("Task: %s", active->task_name.c_str());
         }
+        const auto& stage = active->stage;
+        if (!stage.empty()) {
+            ImGui::Text("Stage: %s", stage.c_str());
+        }
+        if (!active->message.empty()) {
+            ImGui::TextWrapped("%s", active->message.c_str());
+        }
+        if (active->task_progress > 0.0f) {
+            ImGui::ProgressBar(active->task_progress,
+                               ImVec2(220.0f, 0.0f));
+        }
+        if (active->total_items > 0) {
+            ImGui::Text(
+                "Items: %llu / %llu",
+                static_cast<unsigned long long>(active->processed_items),
+                static_cast<unsigned long long>(active->total_items));
+        }
+        if (active->estimated_memory_bytes > 0) {
+            const double mib =
+                static_cast<double>(active->estimated_memory_bytes) /
+                (1024.0 * 1024.0);
+            ImGui::Text("Estimated memory: %.1f MiB", mib);
+        }
+        ImGui::EndTooltip();
     }
 
     NodeDocumentationManager::Instance().RenderTooltip(node);
