@@ -1900,7 +1900,6 @@ void TrainingExecutor::Train(
             round_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - round_start_).count();
             break;
         }
-        if (ShouldStop()) break;
         // A stop after the epoch's last batch, before or during its
         // validation (TOFIX242 2.6e, K6): with a checkpoint asked for, the
         // trained epoch is kept at its end (every batch), and the resumed run
