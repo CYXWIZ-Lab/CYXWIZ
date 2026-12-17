@@ -1300,7 +1300,7 @@ void NodeEditor::RenderMinimap() {
         }
 
         // Draw stats header bar at top
-        const float header_height = 16.0f;
+        const float header_height = std::max(16.0f, ImGui::GetTextLineHeight() + 2.0f);
         bg_draw_list->AddRectFilled(
             win_pos,
             ImVec2(win_pos.x + win_size.x, win_pos.y + header_height),
@@ -1319,9 +1319,13 @@ void NodeEditor::RenderMinimap() {
         } else {
             snprintf(stats_text, sizeof(stats_text), "%zu nodes | %zu links", nodes_.size(), links_.size());
         }
-        ImVec2 text_size = ImGui::CalcTextSize(stats_text);
+        const float title_width = win_size.x - ImGui::CalcTextSize(ICON_FA_XMARK).x - 16.0f;
+        const float font_size = ImGui::GetFontSize() *
+            std::min(1.0f, title_width / ImGui::CalcTextSize(stats_text).x);
+        const ImVec2 text_size = ImGui::GetFont()->CalcTextSizeA(font_size, FLT_MAX, 0.0f, stats_text);
         bg_draw_list->AddText(
-            ImVec2(win_pos.x + (win_size.x - text_size.x) * 0.5f,
+            ImGui::GetFont(), font_size,
+            ImVec2(win_pos.x + 4.0f + std::max(0.0f, (title_width - text_size.x) * 0.5f),
                    win_pos.y + (header_height - text_size.y) * 0.5f),
             ImGui::GetColorU32(t.text_dim),
             stats_text

@@ -123,6 +123,10 @@ int main() {
         y = 90;
         gui::studio::AvoidMinimap(x, y, 160, 24, 10, canvas, {810, 10, 990, 150});
         Check(x + 80 < 810 && y == 90, "readout fits beside a top-right minimap");
+        x = 365;
+        y = 80;
+        gui::studio::AvoidMinimap(x, y, 250, 32, 62, {0, 0, 500, 222}, {310, 72, 490, 212});
+        Check(x == 365 && y >= 0 && y + 32 < 72, "large-text search leaves the minimap close button accessible");
         const std::vector<float> widths = {46, 52, 63, 47};
         for (int w = 150; w <= 1000; ++w) {
             const auto fit = FitNavigation(static_cast<float>(w), widths, 50, 320, 100, 114);

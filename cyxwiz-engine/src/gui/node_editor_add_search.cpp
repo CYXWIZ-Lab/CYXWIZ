@@ -9,6 +9,7 @@
 #include "../core/extension_node_registry.h"
 #include "../core/extension_node_presentation.h"
 #include "separate_windows.h"
+#include "studio_geometry.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -340,16 +341,22 @@ void NodeEditor::ShowNodeAddSearch() {
     ImVec2 canvas_size(content_max.x - content_min.x, content_max.y - content_min.y);
 
     // Position search box in top-right corner of the canvas content area
-    // Add offset to position below the toolbar rows (approx 70px for two rows of buttons)
-    float search_height = 28.0f;
-    float margin = 10.0f;
-    float toolbar_offset = 70.0f;  // Offset to position below the toolbars
+    const float search_height = std::max(28.0f, ImGui::GetTextLineHeight() + 12.0f);
+    constexpr float margin = 10.0f;
     // The box is a window of its own: in a narrow Studio a fixed 250 px drew
     // it over the panel beside. It fits the canvas, or is left out.
     float search_width = std::min(250.0f, canvas_size.x - 2.0f * margin);
     if (search_width < 140.0f) return;
 
-    ImVec2 search_pos(canvas_pos.x + canvas_size.x - search_width - margin, canvas_pos.y + toolbar_offset + margin);
+    ImVec2 search_pos(canvas_pos.x + canvas_size.x - search_width - margin, canvas_pos.y + 70.0f + margin);
+    // Preserve the map's close target when larger text leaves a short canvas.
+    if (show_minimap_) {
+        float center = search_pos.x + search_width * 0.5f;
+        studio::AvoidMinimap(center, search_pos.y, search_width, search_height, minimap_screen_min_.y - margin,
+                             {canvas_origin_.x, canvas_origin_.y, canvas_origin_.x + canvas_size_.x, canvas_origin_.y + canvas_size_.y},
+                             {minimap_screen_min_.x, minimap_screen_min_.y, minimap_screen_max_.x, minimap_screen_max_.y});
+        search_pos.x = center - search_width * 0.5f;
+    }
 
     // An overlay on the canvas, drawn over ImNodes and with the Studio window
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 5.0f);
