@@ -32,6 +32,7 @@
 namespace cyxwiz {
 
 class ArrowDataset;
+struct LabelPolicy;
 
 // Part of a data file: `rows` rows from `row_offset` (0 rows: to the end).
 struct RowRange {
@@ -143,6 +144,10 @@ private:
     std::vector<std::string> sequence_labels_;  // the windows' vocabulary
     TrainingConfiguration round_config_;  // the job's, with every row a training row, in order
     std::string label_column_;
+    // The classes as the first part numbered them (class numbers kept as
+    // they are), read through by every round: a part holding fewer classes
+    // must not number them its own way. Null: no class label is read.
+    std::shared_ptr<const LabelPolicy> labels_;
     std::string dataset_name_;
     int batch_size_ = 1;
     ModelStateLayout layout_;

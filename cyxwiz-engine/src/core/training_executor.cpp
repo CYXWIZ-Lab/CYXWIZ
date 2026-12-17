@@ -317,6 +317,17 @@ RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::strin
     return run;
 }
 
+RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column,
+                               std::shared_ptr<const LabelPolicy> labels) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column), labels = std::move(labels)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildArrowTrainingBatchers(config, dataset, label_column, batch_size, &labels));
+    };
+    run.split_table = true;
+    return run;
+}
+
 RunBatchers RunBatchers::Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
     RunBatchers run;
     run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](

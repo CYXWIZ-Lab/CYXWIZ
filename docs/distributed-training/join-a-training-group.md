@@ -85,7 +85,13 @@ The node refuses these when it builds the model, with the reason:
 - A token column that holds text, or a token-tagging graph. A language model
   trains in a group on token windows (the Tokenize step's output), which
   carry their vocabulary with them.
-- Labels stored as text. Store class numbers.
+- Labels stored as text, or numbers that are not the model's class numbers
+  (1 to 4 for four classes, -1 and +1 for a binary loss): each part of the
+  data would number them its own way. Store class numbers counted from 0.
+  A part whose rows hold a class number past the model's is refused when its
+  round starts.
+- Cross Entropy with `class_weight=balanced`: every node would weigh the
+  classes by its own rows. Give manual weights, or none.
 - A learning-rate schedule that waits for the validation loss
   (ReduceLROnPlateau). Schedules by epoch or by step are fine.
 - Normalize measured on the training rows: every node would measure its own

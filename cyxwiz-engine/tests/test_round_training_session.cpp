@@ -89,6 +89,32 @@ bool WriteBatches(const fs::path& path, const json& batches, int repeat = 1) {
            (*out)->Close().ok();
 }
 
+// `labels.size()` rows of 8 float features and the class, the features a
+// fixed pattern of the row number.
+bool WriteLabelled(const fs::path& path, const std::vector<int>& labels) {
+    std::vector<std::vector<float>> features(8);
+    std::vector<int64_t> classes(labels.begin(), labels.end());
+    for (size_t row = 0; row < labels.size(); ++row) {
+        for (size_t column = 0; column < 8; ++column) {
+            features[column].push_back(std::sin(0.37f * static_cast<float>(row + 1) * static_cast<float>(column + 1)));
+        }
+    }
+    std::vector<std::shared_ptr<arrow::Array>> arrays(9);
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    for (int column = 0; column < 8; ++column) {
+        arrow::FloatBuilder builder;
+        if (!builder.AppendValues(features[column]).ok() || !builder.Finish(&arrays[column]).ok()) return false;
+        fields.push_back(arrow::field("x" + std::to_string(column), arrow::float32()));
+    }
+    arrow::Int64Builder builder;
+    if (!builder.AppendValues(classes).ok() || !builder.Finish(&arrays[8]).ok()) return false;
+    fields.push_back(arrow::field("class", arrow::int64()));
+    auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+    auto out = arrow::io::FileOutputStream::Open(path.string());
+    return out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 1024).ok() &&
+           (*out)->Close().ok();
+}
+
 // Data Input -> Split -> Loader -> Dense 144 -> ReLU -> Dense 4 -> cross entropy -> Adam -> Output.
 std::string Graph(int hidden, const nlohmann::json& optimizer_extra = nlohmann::json::object(), bool step_schedule = false,
                   bool batch_norm = false) {
@@ -450,6 +476,79 @@ int main() {
                   failure.kind == cyxwiz::TrainingFailureKind::DataError,
               "a lease past the end of its file is refused");
         Check(!session->TrainRound({6, 0, 0}, theta, all, cyxwiz::RoundBudget{}, {}, outcome, failure), "a round with no budget is refused");
+    }
+
+    std::cout << "every part reads the labels alike\n";
+    {
+        // 32 rows of every class; the same 32 rows' features with classes 2 and 3 only.
+        std::vector<int> every(32), upper(32), shifted(32), past(32);
+        for (int row = 0; row < 32; ++row) {
+            every[row] = row % 4;
+            upper[row] = 2 + row % 2;
+            shifted[row] = 1 + row % 4;  // 1..4: not the class numbers of 4 outputs
+            past[row] = 3 + row % 2;     // 3 and 4: 4 is past the model's classes
+        }
+        const fs::path every_file = work / "labels_every.parquet";
+        const fs::path upper_file = work / "labels_upper.parquet";
+        const fs::path shifted_file = work / "labels_shifted.parquet";
+        const fs::path past_file = work / "labels_past.parquet";
+        Check(WriteLabelled(every_file, every) && WriteLabelled(upper_file, upper) && WriteLabelled(shifted_file, shifted) &&
+                  WriteLabelled(past_file, past),
+              "four labelled files are written");
+
+        cyxwiz::RoundFailure failure;
+        SelectArrayFireCpu();
+        auto on_every = cyxwiz::RoundTrainingSession::Open(Request(graph, every_file), {}, failure);
+        Check(on_every != nullptr, "a session on every class opens " + failure.text);
+        SelectArrayFireCpu();
+        auto on_upper = cyxwiz::RoundTrainingSession::Open(Request(graph, upper_file), {}, failure);
+        Check(on_upper != nullptr, "a session on classes 2 and 3 only opens " + failure.text);
+        Check(on_every->InitialState() == on_upper->InitialState(), "both build the same starting model");
+
+        // The same rows, whichever classes the session's first part held:
+        // class 2 stays class 2, so the updates are the same.
+        const std::vector<float> theta = Exchanged(on_every->Layout(), on_every->InitialState());
+        cyxwiz::RoundData lease;
+        lease.leases.push_back({upper_file, 0, 16});
+        cyxwiz::RoundBudget two_steps;
+        two_steps.max_steps = 2;
+        cyxwiz::RoundOutcome from_every, from_upper;
+        SelectArrayFireCpu();
+        Check(on_every->TrainRound({1, 0, 0}, theta, lease, two_steps, {}, from_every, failure),
+              "a lease of classes 2 and 3 trains on the session of every class " + failure.text);
+        SelectArrayFireCpu();
+        Check(on_upper->TrainRound({1, 0, 0}, theta, lease, two_steps, {}, from_upper, failure),
+              "it trains on the session of classes 2 and 3 " + failure.text);
+        Check(from_every.delta == from_upper.delta, "both give the same update: the classes are numbered alike");
+
+        // A lease holding a class number past the model's would be numbered
+        // from its own rows: refused.
+        cyxwiz::RoundData beyond;
+        beyond.leases.push_back({past_file, 0, 16});
+        SelectArrayFireCpu();
+        const bool beyond_trained = on_every->TrainRound({2, 0, 0}, theta, beyond, two_steps, {}, from_every, failure);
+        Check(!beyond_trained && failure.kind == cyxwiz::TrainingFailureKind::DataError &&
+                  failure.text.find("class numbers") != std::string::npos,
+              "a lease with a class past the model's is refused: " + failure.text);
+
+        // Labels that are not class numbers (1 to 4) are refused at the start.
+        SelectArrayFireCpu();
+        const bool shifted_opens = cyxwiz::RoundTrainingSession::Open(Request(graph, shifted_file), {}, failure) != nullptr;
+        Check(!shifted_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
+                  failure.text.find("class numbers") != std::string::npos,
+              "labels 1 to 4 are refused: " + failure.text);
+
+        // Balanced class weights would follow each worker's own rows.
+        json balanced = json::parse(graph);
+        for (auto& node : balanced["nodes"]) {
+            if (node.value("type", -1) == static_cast<int>(gui::NodeType::CrossEntropyLoss))
+                node["parameters"]["class_weight"] = "balanced";
+        }
+        SelectArrayFireCpu();
+        const bool balanced_opens = cyxwiz::RoundTrainingSession::Open(Request(balanced.dump(), every_file), {}, failure) != nullptr;
+        Check(!balanced_opens && failure.kind == cyxwiz::TrainingFailureKind::Refused &&
+                  failure.text.find("balanced") != std::string::npos,
+              "balanced class weights are refused: " + failure.text);
     }
 
     std::cout << "the learning rate follows the group\n";

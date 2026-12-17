@@ -35,6 +35,31 @@ bool HoldsTextLabels(const std::shared_ptr<arrow::Table>& table, const std::stri
     return column && IsTextLabelType(*column->type());
 }
 
+// The label policy of `table`'s rows, refused when a group could not share
+// it: classes numbered from the rows present (labels that are not the
+// model's class numbers) would differ from part to part.
+std::shared_ptr<const LabelPolicy> GroupLabelPolicy(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Table>& table,
+                                                    const std::string& label_column, std::string& refusal) {
+    const std::string column = TrainingLabelColumn(config, label_column);
+    std::shared_ptr<const LabelPolicy> policy;
+    try {
+        policy = TableLabelPolicy(config, table, column);
+    } catch (const std::exception& e) {
+        refusal = e.what();
+        return nullptr;
+    }
+    if (policy && !policy->classes.empty()) {
+        refusal = "the labels in '" + column + "' are not the model's class numbers (" + policy->classes.front() +
+                  (policy->classes.size() > 1 ? ", " + policy->classes[1] : std::string()) +
+                  (policy->classes.size() > 2 ? ", ..." : "") +
+                  "), so each part of a group's data would number them its own way. Store the labels as class "
+                  "numbers counted from 0 (0 and 1 for a binary loss)";
+        return nullptr;
+    }
+    return policy;
+}
+
 RoundFailure Failure(TrainingFailureKind kind, std::string text) {
     spdlog::error("Round training session: {}", text);
     return RoundFailure{kind, std::move(text)};
@@ -58,6 +83,10 @@ std::string RefusalFor(const TrainingConfiguration& config) {
     if (config.HasFields()) return "a graph that reads several named inputs trains on one node, not in a group";
     if (config.loss_type == gui::NodeType::PreferencePairLoss) {
         return "the preference step (chosen and rejected answers) trains on one node, not in a group";
+    }
+    if (IsBalancedClassWeightRequest(config)) {
+        return "class_weight=balanced cannot run in a group: every worker would weigh the classes by its own rows. "
+               "Give the loss manual class weights, or none";
     }
     if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
         return "Normalize measured on the training rows cannot run in a group: every worker would measure its own "
@@ -151,7 +180,19 @@ std::unique_ptr<RoundTrainingSession> RoundTrainingSession::Open(const GraphTrai
     config.scheduler.reset();
     config.lr_schedule = "none";
 
+    // Every round reads the labels through the first part's policy.
+    std::shared_ptr<const LabelPolicy> labels;
+    if (!sequence) {
+        std::string refusal;
+        labels = GroupLabelPolicy(config, sample->second->GetArrowTable(), label_column, refusal);
+        if (!refusal.empty()) {
+            failure = Failure(TrainingFailureKind::Refused, refusal);
+            return nullptr;
+        }
+    }
+
     std::unique_ptr<RoundTrainingSession> session(new RoundTrainingSession());
+    session->labels_ = std::move(labels);
     session->schedule_ = schedule;
     session->base_learning_rate_ = config.learning_rate;
     session->sequence_ = sequence;
@@ -206,8 +247,9 @@ bool RoundTrainingSession::RunRound(const TrainingExecutor::RoundRun& run, const
         }
         result = executor_->TrainRound(run, batch_size_, RunBatchers::Sequence(std::move(built.batcher), sequence_labels_));
     } else {
-        // Split on the training thread with every row a training row, in order.
-        result = executor_->TrainRound(run, batch_size_, RunBatchers::Table(dataset, label_column_));
+        // Split on the training thread with every row a training row, in
+        // order, the labels read through the group's one policy.
+        result = executor_->TrainRound(run, batch_size_, RunBatchers::Table(dataset, label_column_, labels_));
     }
     return true;
 }
@@ -345,6 +387,16 @@ bool RoundTrainingSession::TrainRound(const RoundPosition& position, std::span<c
     std::vector<uint64_t> lease_rows;
     const auto dataset = LoadLeases(data, lease_rows, failure);
     if (!dataset) return false;
+    if (!sequence_) {
+        // Labels the group's policy cannot read (a binary loss's -1 / +1 in a
+        // part, a class number past the model's) are refused with the reason.
+        std::string refusal;
+        GroupLabelPolicy(round_config_, dataset->GetArrowTable(), label_column_, refusal);
+        if (!refusal.empty()) {
+            failure = Failure(TrainingFailureKind::DataError, "the leased rows: " + refusal);
+            return false;
+        }
+    }
 
     std::vector<float> local;
     std::string read_error;

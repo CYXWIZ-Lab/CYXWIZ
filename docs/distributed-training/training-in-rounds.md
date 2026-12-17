@@ -57,6 +57,11 @@ round runs no validation and saves no checkpoint.
 - **Randomness.** Each node mixes its number in the group into the graph's
   model seed, so the members do not draw the same dropout masks, while one
   node's rounds stay reproducible.
+- **Classes.** Labels must already be the model's class numbers, counted
+  from 0. Every round reads them as the node's first part did, so a part
+  holding only some classes numbers them like every other part. What a
+  group's graph must be is in
+  [Join a training group](join-a-training-group.md#what-a-group-jobs-graph-must-be).
 - **Statistics.** BatchNorm's running mean and variance are part of the
   exchanged state, as weights are; values of frozen layers are sent once, as
   part of the starting model, and not with every change.

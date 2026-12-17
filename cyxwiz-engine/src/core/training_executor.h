@@ -301,6 +301,11 @@ struct RunBatchers {
     // BuildParquetTrainingBatchers) with its label column.
     static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
     static RunBatchers Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
+    // A table whose label policy was decided before (a group's rounds, whose
+    // parts must all number the classes alike): every label cell is read
+    // through `labels` and checked against it; null reads no class label.
+    static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column,
+                             std::shared_ptr<const LabelPolicy> labels);
     // Token / tag windows and their labels.
     static RunBatchers Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels);
 };
