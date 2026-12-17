@@ -551,6 +551,7 @@ TrainingExecutor::RoundRunResult TrainingExecutor::TrainRound(const RoundRun& ro
     const bool sequences = batchers.sequences != nullptr;
     std::string refusal;
     if (train_started_.load() && !rounds_) refusal = "this executor has already trained a run";
+    else if (resume_enabled_ || !resume_from_.empty()) refusal = "a group's rounds save and resume no checkpoint";
     else if (rounds_ && sequences != rounds_on_sequences_)
         refusal = sequences ? "this executor trains rounds on rows, not token windows"
                             : "this executor trains rounds on token windows, not rows";
@@ -1517,13 +1518,15 @@ void TrainingExecutor::Train(
         if (const auto summary = ReadCheckpointSummary(from, summary_error)) checkpoint_run_id = summary->run_id;
     } else if (!run_folder_override_.empty()) {
         run_folder_ = run_folder_override_;
+    } else if (round_run_) {
+        // A group session's round saves no checkpoint (the group's
+        // coordinator keeps the state): it has no run folder, and needs no
+        // user folder on a node that runs as a service.
+        run_folder_.clear();
     } else {
-        // The rounds of a group session share one folder: a round saves no
-        // checkpoint (the group's coordinator keeps the state), and a folder
-        // per round would pile up on every node.
         run_folder_ = (config_.checkpoint_dir.empty() ? RequireNoProjectRunDir("checkpoints")
                                                       : std::filesystem::path(config_.checkpoint_dir)) /
-                      (round_run_ ? std::string("group-rounds") : checkpoint_run_id);
+                      checkpoint_run_id;
     }
     resume_identity_.run_id = checkpoint_run_id;
     if (roles.folder_fingerprints && !resume_identity_.dataset_manifest_json.empty() &&

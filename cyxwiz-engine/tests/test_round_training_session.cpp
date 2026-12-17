@@ -7,8 +7,8 @@
 #include "../src/core/execution_device_preferences.h"
 #include "../src/core/round_training_session.h"
 #include "../src/core/round_update_codec.h"
-#include "../src/core/graph_node_factory.h"
 #include "../src/core/user_folders.h"
+#include "../src/core/graph_node_factory.h"
 #include "causal_lm_token_window_fixture.h"
 #include "route_qualification_test_fixture.h"
 
@@ -262,11 +262,13 @@ int main() {
     const int hidden = round.at("layers").at(0).at("out").get<int>();
     const std::string graph = Graph(hidden);
 
-    const auto test_started = fs::file_time_type::clock::now();
     const fs::path work = fs::temp_directory_path() / "cyxwiz_round_training_session_test";
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work);
+    // A profile of the test's own: what a run would make in the user's
+    // folders is made, and looked for, here.
+    const cyxwiz::ScopedUserFoldersOverrideForTesting profile(work / "profile");
 
     std::cout << "one round against PyTorch\n";
     std::string layout_hash;
@@ -678,21 +680,11 @@ int main() {
         Check(three.outcome.delta != one.outcome.delta, "other rows give another update");
     }
 
-    // Rounds share one checkpoint folder (group-rounds, under the folder of
-    // runs with no project open): they do not leave a run folder each.
-    {
-        size_t round_folders = 0;
-        const fs::path base = cyxwiz::NoProjectRunDir("checkpoints");
-        if (!base.empty() && fs::exists(base, ec)) {
-            for (const auto& entry : fs::directory_iterator(base, ec)) {
-                if (entry.is_directory() && entry.path().filename().string().rfind("train-", 0) == 0 &&
-                    fs::last_write_time(entry.path(), ec) > test_started) {
-                    ++round_folders;
-                }
-            }
-        }
-        Check(round_folders == 0, "rounds made no checkpoint folder of their own (" + std::to_string(round_folders) + ")");
-    }
+    // A round saves no checkpoint and has no run folder: nothing was made
+    // in the folder of runs with no project open.
+    const fs::path checkpoints = cyxwiz::NoProjectRunDir("checkpoints");
+    Check(!checkpoints.empty() && checkpoints.string().find("profile") != std::string::npos && !fs::exists(checkpoints, ec),
+          "the rounds made no checkpoint folder");
 
     fs::remove_all(work, ec);
     std::cout << "round training session: all checks passed\n";
