@@ -132,6 +132,7 @@ struct View {
     std::vector<Truth> truths;               // every truth of the node
     std::vector<const Truth*> loose_truths;  // truths no metadata row matched (listed read-only)
     std::string settings_note;               // under the rows; "" when none
+    bool settings_note_warns = false;        // the note says what Compile refuses (the warning colour)
     std::optional<DataFact> data;
 
     LayerInside inside;                      // inside.applies when the node has steps inside
@@ -160,6 +161,12 @@ struct Inputs {
 };
 
 View Build(const Inputs& inputs);
+
+// The settings note of a Data Loader that gives the parts of the paired
+// speech Data Input upstream (TOFIX251 251.13b: the batch leaves by its pins).
+inline constexpr const char* kPairedSpeechLoaderNote =
+    "A paired speech set leaves this Data Loader by its text, speaker, audio and durations pins; the batch size, "
+    "epochs, shuffle and drop-last are set here.";
 
 // Nothing selected: the graph in one line.
 struct EmptyView {

@@ -87,13 +87,15 @@ const char* PinTypeToText(gui::PinType type) {
         case gui::PinType::Optimizer:  return "Optimizer";
         case gui::PinType::Dataset:    return "Dataset";
         case gui::PinType::Environment: return "Environment";
+        case gui::PinType::State:      return "State";  // built-in fitting nodes only; extensions cannot declare it
         case gui::PinType::Task:       return "Task";
     }
     return "Tensor";
 }
 
 bool PinTypeFromText(const std::string& text, gui::PinType& type) {
-    // Not Task: task terms pass only between the Engine's task nodes and the Environment node
+    // Not State or Task: fitted values pass only between built-in fitting nodes, task terms only between the
+    // Engine's task nodes and the Environment node
     const gui::PinType all[] = {gui::PinType::Tensor, gui::PinType::Labels, gui::PinType::Parameters,
                                 gui::PinType::Loss, gui::PinType::Optimizer, gui::PinType::Dataset,
                                 gui::PinType::Environment};

@@ -1,0 +1,46 @@
+{
+  "batch_size": 8,
+  "model": "speech_named_inputs",
+  "modules": [
+    {
+      "module": "layer0",
+      "node": "Text embedding"
+    },
+    {
+      "module": "layer1",
+      "node": "Speaker embedding"
+    },
+    {
+      "module": "layer2",
+      "node": "Text encoder"
+    },
+    {
+      "module": "layer3",
+      "node": "Duration head"
+    }
+  ],
+  "parts": [
+    {
+      "ids": 12,
+      "kind": "tokens",
+      "name": "text",
+      "steps": 7
+    },
+    {
+      "ids": 3,
+      "kind": "ids",
+      "name": "speaker"
+    }
+  ],
+  "rows": 40,
+  "summary": "a paired speech Data Loader's named pins: text (pad 0, lengths 1-7) -> Embedding 12 x 8, transformer encoder (d 8, 2 heads, ff 16; the text's pad keys hidden); speaker -> Embedding 3 x 8 -> Unsqueeze, added to every token; a per-token head (1 unit); MSE on the padded durations (1-5, log(1 + target)), the mean over the real tokens; Adam clip",
+  "target": {
+    "kind": "durations",
+    "log1p": true,
+    "name": "durations",
+    "of": "text",
+    "reduction": "mean",
+    "top": 5
+  },
+  "task": "regression"
+}

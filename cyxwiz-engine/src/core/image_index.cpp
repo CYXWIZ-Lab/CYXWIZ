@@ -19,6 +19,11 @@ namespace cyxwiz {
 
 namespace {
 
+std::shared_ptr<arrow::Array> Chunk(const std::shared_ptr<arrow::Table>& t, const char* name) {
+    const auto column = t->GetColumnByName(name);
+    return column && column->num_chunks() > 0 ? column->chunk(0) : nullptr;
+}
+
 uint32_t Be16(const unsigned char* p) { return (uint32_t(p[0]) << 8) | p[1]; }
 uint32_t Be32(const unsigned char* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
 uint32_t Le16(const unsigned char* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8); }
@@ -317,6 +322,50 @@ std::shared_ptr<arrow::Table> AddImageQualityColumns(const std::shared_ptr<arrow
     add("verdict", arrow::utf8(), verdict_a);
     add("duplicate_of", arrow::utf8(), dup_a);
     return table;
+}
+
+std::vector<image_gallery::Row> ImageGalleryRows(const std::shared_ptr<arrow::Table>& index) {
+    std::vector<image_gallery::Row> rows;
+    if (!index) return rows;
+    const auto combined = index->CombineChunks().ValueOrDie();
+    const auto path = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "path"));
+    const auto file = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "file"));
+    const auto label = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "label"));
+    const auto width = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "width"));
+    const auto height = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "height"));
+    const auto channels = std::static_pointer_cast<arrow::Int32Array>(Chunk(combined, "channels"));
+    const auto bytes = std::static_pointer_cast<arrow::Int64Array>(Chunk(combined, "bytes"));
+    const auto readable = std::static_pointer_cast<arrow::BooleanArray>(Chunk(combined, "readable"));
+    if (!path || !file || !label || !width || !height || !channels || !bytes || !readable) return rows;
+    // Quality columns, when measured.
+    const auto blur = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "blur"));
+    const auto brightness = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "brightness"));
+    const auto contrast = std::static_pointer_cast<arrow::FloatArray>(Chunk(combined, "contrast"));
+    const auto verdict = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "verdict"));
+    const auto duplicate_of = std::static_pointer_cast<arrow::StringArray>(Chunk(combined, "duplicate_of"));
+    const bool quality = blur && brightness && contrast && verdict && duplicate_of;
+    rows.reserve(static_cast<size_t>(path->length()));
+    for (int64_t i = 0; i < path->length(); ++i) {
+        image_gallery::Row row;
+        row.path = path->GetString(i);
+        row.file = file->GetString(i);
+        row.label = label->IsNull(i) ? -1 : label->Value(i);
+        row.width = width->IsNull(i) ? -1 : width->Value(i);
+        row.height = height->IsNull(i) ? -1 : height->Value(i);
+        row.channels = channels->IsNull(i) ? -1 : channels->Value(i);
+        row.bytes = bytes->Value(i);
+        row.readable = readable->Value(i);
+        if (quality && !verdict->IsNull(i)) {
+            row.measured = true;
+            row.blur = blur->Value(i);
+            row.brightness = brightness->Value(i);
+            row.contrast = contrast->Value(i);
+            row.verdict = verdict->GetString(i);
+            if (!duplicate_of->IsNull(i)) row.duplicate_of = duplicate_of->GetString(i);
+        }
+        rows.push_back(std::move(row));
+    }
+    return rows;
 }
 
 }  // namespace cyxwiz

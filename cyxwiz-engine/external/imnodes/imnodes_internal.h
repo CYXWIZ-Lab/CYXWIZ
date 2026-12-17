@@ -283,6 +283,10 @@ struct ImNodesEditorContext
     ImRect MiniMapContentScreenSpace;
     float  MiniMapScaling;
 
+    // CyxWiz local change: called after each link is drawn (EditorContextSetLinkDrawCallback)
+    ImNodesLinkDrawCallback LinkDrawCallback = NULL;
+    void*                   LinkDrawCallbackUserData = NULL;
+
     ImNodesEditorContext()
         : Nodes(), Pins(), Links(), Panning(0.f, 0.f), SelectedNodeIndices(), SelectedLinkIndices(),
           SelectedNodeOffsets(), PrimaryNodeOffset(0.f, 0.f), ClickInteraction(),

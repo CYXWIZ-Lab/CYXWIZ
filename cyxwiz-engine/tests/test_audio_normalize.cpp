@@ -16,6 +16,7 @@
 #include "../src/core/audio_preparation.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_run_identity.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
@@ -370,6 +371,41 @@ void TestRunKeepsStatistics(const Entry& entry, const fs::path& root) {
           "a warm start naming the run folder takes its best checkpoint's statistics " +
               folder_warm.metrics.terminal_reason);
 
+    // Publish a valid newer best after fitting, then change the original
+    // archive without changing its size. Resolving the folder a second time
+    // would silently switch weights. Trusting the old hash would miss the edit.
+    if (best_checkpoint) {
+        struct SwitchingBatcher final : cyxwiz::AudioDatasetBatcher {
+            using AudioDatasetBatcher::AudioDatasetBatcher;
+            fs::path original;
+            std::vector<cyxwiz::FittedStep> PrepareFittedSteps(const std::vector<cyxwiz::FittedStep>& given,
+                                                              bool may_fit, const std::function<bool()>& stopped) override {
+                auto steps = AudioDatasetBatcher::PrepareFittedSteps(given, may_fit, stopped);
+                fs::copy(original, original.parent_path() / "best-9999", fs::copy_options::recursive);
+                std::fstream weights(original / "model/parameters.bin", std::ios::binary | std::ios::in | std::ios::out);
+                const int first = weights.get();
+                weights.seekp(0);
+                weights.put(static_cast<char>(first ^ 1));
+                return steps;
+            }
+        };
+        cyxwiz::test::PinTrainingDevice();
+        auto switching_batcher = std::make_shared<SwitchingBatcher>(entry, MelSettings(), 4, kSplit, true, 5);
+        switching_batcher->original = *best_checkpoint;
+        auto transform = cyxwiz::test::ClassIndexTargets();
+        transform.normalize = true;
+        transform.statistics = "per_bin";
+        switching_batcher->SetRoleTransform(transform);
+        cyxwiz::RoleBatchers roles;
+        roles.train = switching_batcher;
+        cyxwiz::TrainingExecutor run(folder_warm_config, cyxwiz::RunBatchers::Roles(std::move(roles)));
+        run.Train(1, 4);
+        const auto metrics = run.GetMetrics();
+        Check(metrics.terminal_status == "failed" && Has(metrics.terminal_reason, "warm_start_failed: ") &&
+                  Has(metrics.terminal_reason, "SHA-256 mismatch") && Has(metrics.terminal_reason, "parameters.bin"),
+              "warm start checks the original weights even after a newer best appears: " + metrics.terminal_reason);
+    }
+
     const auto other = Train(entry, Config("per_clip"), root, [&](cyxwiz::TrainingExecutor& run) {
         run.SetResumeFrom(*checkpoint);
         run.EnableResumeCheckpoints(cyxwiz::RunIdentity{}, 100);
@@ -424,6 +460,15 @@ void TestRecordAndRefusals() {
                                                   T::MelSpectrogram, "per_channel"));
     Check(!audio_channel.is_valid && Has(issues(audio_channel), "Use Per clip or Same for every channel (or Per bin after a feature node)"),
           "Per channel on audio is refused, naming what fits: " + issues(audio_channel));
+    // From the training rows is refused on audio once: where the node is read,
+    // not again by the check of what a run can measure.
+    const auto audio_training = Compile(AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {},
+                                                   T::MelSpectrogram, "training"));
+    const std::string training_errors = issues(audio_training);
+    const size_t first = training_errors.find(cyxwiz::kNormalizeTrainingNotForAudio);
+    Check(!audio_training.is_valid && first != std::string::npos &&
+              training_errors.find(cyxwiz::kNormalizeTrainingNotForAudio, first + 1) == std::string::npos,
+          "From the training rows on audio is refused once: " + training_errors);
     Graph before = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "");
     int loader = 0, features = 0;
     for (const auto& node : before.nodes) {

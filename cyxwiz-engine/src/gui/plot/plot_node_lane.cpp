@@ -3,11 +3,20 @@
 #include "../../core/arrow_dataset.h"
 #include "../../core/async_task_manager.h"
 #include "../../core/data_registry.h"
+#include "../../core/fitted_state_link.h"
+#include "../../core/graph_fingerprint.h"
+#include "../../core/test_manager.h"
+#include "../../core/test_predictions_table.h"
+#include "../../core/training_manager.h"
+#include "../../core/plot/neural_boundary_source.h"
 #include "../../core/parquet_backed_dataset.h"
 #include "../../core/pipeline_execution_task.h"
 #include "../../core/pipeline_executor.h"
 #include "../../core/training_input_preparation.h"
 #include "../graph_training_launcher.h"
+#include "../variables_view.h"
+#include "../../core/node_executors/tree_model_artifact.h"
+#include "../../core/plot/boundary_fitted_steps.h"
 #include "../../core/plot/plot_tree_model.h"
 #include "../../core/project_manager.h"
 
@@ -16,9 +25,7 @@
 #include <imgui.h>
 #include <spdlog/spdlog.h>
 
-#include <chrono>
 #include <cmath>
-#include <ctime>
 #include <fstream>
 #include <sstream>
 
@@ -26,12 +33,75 @@ namespace cyxwiz::plot {
 
 namespace {
 
-// The table a plot reads (TOFIX154): a table in memory, or about this many
-// rows from row groups spread over a table kept on disk, or an image
-// folder's list of images (its index: file, class, size; built in the
-// background after it loads, null until then); `rows` is the dataset's own
-// count.
+// The steps that fit on the trainer's rows (TOFIX253 1.6): their saved
+// values, and whether the grid can read real units through them.
+void AddStepsBeforeModel(
+    BoundarySource& boundary, const NodeResultPlan& plan, const PipelineExecutor& executor,
+    const std::function<std::shared_ptr<arrow::Table>(int, int, std::string*, int64_t*)>& result_of) {
+    if (plan.model_steps.empty()) return;
+    const auto facts = executor.GetNodeRunFacts();
+    std::vector<BoundaryStep> steps;
+    std::string reason;
+    bool saved = true;
+    for (const auto& s : plan.model_steps) {
+        BoundaryStep step{s.type, s.name, s.parameters, {}};
+        if (const auto f = facts.find(s.id); f != facts.end()) step.state_path = f->second.fitted_state;
+        saved = saved && !step.state_path.empty();
+        if (reason.empty() && !StepKeepsRealUnits(s.type)) reason = s.name + " cannot be undone exactly";
+        steps.push_back(std::move(step));
+    }
+    if (reason.empty() && !plan.model_steps_adjacent)
+        reason = "Another step sits between " + steps.back().name + " and the model";
+    if (reason.empty() && !saved) reason = "This run kept no fitted values of " + steps.front().name;
+    const bool one_scaler = steps.size() == 1 && steps.front().type != gui::NodeType::FillMissingValues;
+    boundary.before_model = BoundaryStepsWords(steps);
+    boundary.steps_word = one_scaler ? "the scaler" : "the steps";
+    if (!reason.empty()) {
+        boundary.scaled_reason = reason;
+        return;
+    }
+    boundary.fit_raw_rows = result_of(plan.model_raw_id, plan.model_raw_pin, nullptr, &boundary.fit_raw_rows_total);
+    if (!boundary.fit_raw_rows) {
+        boundary.scaled_reason = "The rows before " + steps.front().name + " were not kept";
+        return;
+    }
+    // The test rows in real units: only when the predictor reads them through
+    // Transform Only copies of the same steps (else they may be other rows,
+    // or rows already scaled).
+    if (plan.test_id >= 0) {
+        if (plan.test_raw_id >= 0)
+            boundary.test_raw_rows =
+                result_of(plan.test_raw_id, plan.test_raw_pin, nullptr, &boundary.test_raw_rows_total);
+        if (!boundary.test_raw_rows) {
+            boundary.fit_raw_rows.reset();
+            boundary.scaled_reason = plan.test_raw_id < 0
+                                         ? plan.test_name + " does not read its rows through Transform Only copies of " +
+                                               boundary.steps_word
+                                         : "The test rows before " + boundary.steps_word + " were not kept";
+            return;
+        }
+    }
+    boundary.real_units = true;
+    // The steps' values files stay while the plot can read them again (a
+    // later run of the graph replaces them, fitted_state_link.h); the run's
+    // executor held them from its end until here.
+    std::vector<std::shared_ptr<void>> held;
+    for (const auto& step : steps) held.push_back(HoldFittedStateFile(step.state_path));
+    boundary.to_model = [steps, held](const std::vector<std::string>& features, const arrow::Table& raw_rows,
+                                      std::string& error) -> BoundarySource::ToModel {
+        auto runner = std::make_shared<BoundaryStepRunner>();
+        if (!runner->Prepare(steps, features, raw_rows, error)) return {};
+        return [runner](const BoundaryMatrix& rows, BoundaryMatrix& out, std::string& apply_error) {
+            return runner->Apply(rows, out, apply_error);
+        };
+    };
+}
+
+// About this many rows of a table kept on disk are read (PlotTable).
 constexpr int64_t kPlotRowsFromDisk = 500000;
+
+}  // namespace
+
 std::shared_ptr<arrow::Table> PlotTable(const std::string& name, int64_t& rows) {
     auto& registry = DataRegistry::Instance();
     if (registry.IsImageDataset(name)) {
@@ -53,18 +123,29 @@ std::shared_ptr<arrow::Table> PlotTable(const std::string& name, int64_t& rows) 
     return nullptr;
 }
 
-std::string ClockNow() {
-    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &now);
-#else
-    localtime_r(&now, &tm);
-#endif
-    char buf[8];
-    std::strftime(buf, sizeof(buf), "%H:%M", &tm);
-    return buf;
+NetworkBoundaryInputs ActiveNetworkInputs(const NetworkOutput& output, const std::string& model_node,
+                                          const std::string& graph_fingerprint, BoundaryPlace place) {
+    const auto active = TrainingManager::Instance().GetActiveModelSnapshot();
+    NetworkBoundaryInputs in;
+    in.model = active.model;
+    in.trained = active.info->evaluation_config;
+    in.model_device = active.info->model_device;
+    in.serial = active.info->serial;
+    in.model_fingerprint = active.info->graph_fingerprint;
+    in.graph_fingerprint = graph_fingerprint;
+    in.dataset = active.info->effective_dataset_name;
+    in.label = active.info->effective_label_column;
+    if (const auto predictions = DataRegistry::Instance().GetArrowDataset(kTestPredictionsDataset))
+        in.test_predictions = predictions->GetArrowTable();
+    in.output = output;
+    in.model_node = model_node;
+    in.place = place;
+    in.training_active = []() { return TrainingManager::Instance().IsTrainingActive(); };
+    in.testing_active = []() { return TestManager::Instance().IsTestingActive(); };
+    return in;
 }
+
+namespace {
 
 // A loaded Data Input's table, as PlotTable reads it: in memory or kept on
 // disk (a large file loads disk-backed; it read as "not read yet" and the
@@ -156,8 +237,21 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
     e.plan = PlanNodeResult(plot_id, nodes, links, Loaded);
     Status& s = e.status;
     s.feeder_name = e.plan.feeder_name;
+    s.feeder_id = e.plan.feeder_id;
+    s.images = e.plan.state == NodeResultPlan::State::Images;
+    s.images_gallery = s.images && e.plan.images_gallery;
+    s.image_input_id = s.images ? e.plan.image_input_id : -1;
+    s.image_input_name = s.images ? e.plan.image_input_name : std::string();
     s.needs_run = e.plan.state == NodeResultPlan::State::Run;
     s.run_node_count = e.plan.run_node_count;
+    s.model = e.plan.model || e.plan.state == NodeResultPlan::State::TrainedModel;
+    s.alternative_is_output = e.plan.alternative_is_output;
+    if (e.plan.state != NodeResultPlan::State::TrainedModel) {
+        s.network = Status::Network::None;
+        s.network_changed = s.network_tested = false;
+        e.drawn_serial = 0;
+        e.drawn_test = nullptr;
+    }
     if (s.state == Status::State::Running) return;  // finishes first
     // Nothing to show: the rows it read go (a deleted or unwired input's
     // table stayed held here).
@@ -186,6 +280,23 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
             // Cheap: read again whenever the Data Input changed.
             if (!s.table || e.result_fingerprint != e.plan.fingerprint) ReadLoaded(e);
             break;
+        case NodeResultPlan::State::Images:
+            // The pictures are read by the Plot window; the lane holds the
+            // images' list (File list) while they are loaded.
+            if (!e.plan.images_loaded) {
+                s.state = Status::State::Unavailable;
+                drop_table();
+                s.reason = e.plan.reason;
+                s.alternative_id = -1;
+                s.alternative_name.clear();
+            } else if (!s.table || e.result_fingerprint != e.plan.fingerprint) {
+                ReadLoaded(e);
+            }
+            break;
+        case NodeResultPlan::State::TrainedModel:
+            PlanNetwork(e, nodes, links);
+            if (s.state == Status::State::Unavailable) drop_table();
+            break;
         case NodeResultPlan::State::Run:
             if (!s.table && !s.sparse) {
                 if (s.state != Status::State::Failed) s.state = Status::State::Idle;
@@ -194,6 +305,60 @@ void PlotNodeLane::Plan(int plot_id, Entry& e, const std::vector<gui::MLNode>& n
             }
             break;
     }
+}
+
+void PlotNodeLane::PlanNetwork(Entry& e, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    Status& s = e.status;
+    s.alternative_id = -1;
+    s.alternative_name.clear();
+    NetworkOutput output;
+    output.image_data = e.plan.image_data;
+    output.prepared_by = e.plan.trained_prepared_by;
+    const NetworkBoundaryInputs inputs =
+        ActiveNetworkInputs(output, e.plan.feeder_name, ModelGraphFingerprint(nodes, links), BoundaryPlace::PlotNode);
+    NetworkBoundary network = MakeNetworkBoundary(inputs);
+    if (!network.trained) {
+        s.network = Status::Network::NotTrained;
+        s.network_changed = s.network_tested = false;
+        s.state = Status::State::Unavailable;
+        s.reason = network.reason;
+        s.boundary.reset();
+        e.drawn_serial = 0;
+        e.drawn_test = nullptr;
+        return;
+    }
+    s.network_changed = network.changed;
+    s.network_tested = network.tested;
+    // The same model and test: the drawn source stays (its rows are kept).
+    if (s.table && s.boundary && e.drawn_serial == network.serial && e.drawn_test == network.test) {
+        s.network = Status::Network::Ready;
+        s.state = Status::State::Ready;
+        return;
+    }
+    // The rows it was trained on: the table the plot also shows.
+    int64_t rows = 0;
+    auto table = PlotTable(inputs.dataset, rows);
+    if (!table) {
+        s.network = Status::Network::Ready;
+        s.state = Status::State::Unavailable;
+        s.reason = "The rows the model was trained on (" + inputs.dataset +
+                   ") are not loaded: open its Data Input and Apply, then Refresh.";
+        s.boundary.reset();
+        e.drawn_serial = 0;
+        return;
+    }
+    s.boundary = std::move(network.boundary);
+    s.table = table;
+    s.source_rows = rows;
+    s.dataset_name = inputs.dataset;
+    s.read_at = ClockNow();
+    ++s.data_version;
+    s.network = Status::Network::Ready;
+    s.state = Status::State::Ready;
+    s.error.clear();
+    e.drawn_serial = network.serial;
+    e.drawn_test = network.test;
+    e.result_fingerprint = e.plan.fingerprint;
 }
 
 void PlotNodeLane::ReadLoaded(Entry& e) {
@@ -207,6 +372,7 @@ void PlotNodeLane::ReadLoaded(Entry& e) {
     s.table = table;
     s.source_rows = rows;
     s.dataset_name = e.plan.dataset_name;
+    s.boundary.reset();
     s.read_at = ClockNow();
     ++s.data_version;
     s.state = Status::State::Ready;
@@ -221,6 +387,8 @@ void PlotNodeLane::Start(int plot_id, Entry& e, const std::shared_ptr<const void
     executor->SetExportRoot(pm.GetExportsPath());
     executor->SetIngestionCacheRoot(pm.GetIngestionCachePath());
     executor->SetProjectRoot(pm.GetProjectRoot());
+    // Finish takes the plot's own holds on the UI thread, after the run.
+    executor->HoldFittedStatesAfterRun(true);
     const std::string name = "Plot data: " + (e.plan.feeder_name.empty() ? std::string("node") : e.plan.feeder_name);
     auto submission = SubmitPipelineExecutionTask(name, e.plan.pipeline_json, executor, owner);
     e.task_id = submission.task_id;
@@ -304,6 +472,7 @@ void PlotNodeLane::Finish(Entry& e) {
             // Sparse features: no table; a Dashboard reads the matrix by name.
             if (e.sparse_result && !e.sparse_result->empty()) {
                 s.table.reset();
+                s.boundary.reset();
                 s.sparse = true;
                 s.dataset_name = *e.sparse_result;
                 s.read_at = ClockNow();
@@ -315,20 +484,72 @@ void PlotNodeLane::Finish(Entry& e) {
                 s.error = e.plan.feeder_name + " gave no sparse features.";
             }
         } else if (e.plan.model) {
-            // A trainer's Model pin: its fitted model, as the nodes of its trees.
+            // A trainer's Model pin: a tree model as the nodes of its trees (a
+            // Tree plot), a classic model as the rows it was fitted on; either
+            // way the model and its rows for a decision boundary (TOFIX134 S1).
             const auto& models = e.executor->ModelArtifacts();
             auto it = models.find(e.plan.feeder_id);
-            std::string error = e.plan.feeder_name + " gave no model to plot.";
-            auto table = it != models.end() ? TreeModelTable(it->second, &error) : nullptr;
-            const std::string name = "ds_plot_model_" + std::to_string(e.plan.feeder_id);
-            if (table && DataRegistry::Instance().RegisterArrowTable(table, name)) {
-                if (e.model_table != name) {
-                    const std::string previous = e.model_table;
-                    e.model_table = name;
-                    ReleaseModelTable(previous, -1);  // another feeder's model, no longer shown here
+            const std::string path = it != models.end() ? it->second : std::string();
+            // A node's table: its first output's (NodeResults), or a later
+            // output's (NodePinResults: a split's Test rows).
+            const auto& results = e.executor->NodeResults();
+            const auto& pin_results = e.executor->NodePinResults();
+            const auto result_of = [&results, &pin_results](int node_id, int pin, std::string* name,
+                                                            int64_t* rows) -> std::shared_ptr<arrow::Table> {
+                std::string result;
+                if (pin >= 1) {
+                    const auto r = pin_results.find({node_id, pin});
+                    if (r == pin_results.end()) return nullptr;
+                    result = r->second;
+                } else {
+                    const auto r = results.find(node_id);
+                    if (r == results.end()) return nullptr;
+                    result = r->second;
                 }
+                int64_t count = 0;
+                auto table = PlotTable(result, count);
+                if (name) *name = result;
+                if (rows) *rows = count;
+                return table;
+            };
+            std::string error = e.plan.feeder_name + " gave no model to plot.";
+            std::shared_ptr<arrow::Table> table;
+            std::string name;
+            int64_t rows = 0;
+            if (!path.empty() && !ReadTreeModelArtifactType(path).empty()) {
+                table = TreeModelTable(path, &error);
+                name = "ds_plot_model_" + std::to_string(e.plan.feeder_id);
+                if (table && DataRegistry::Instance().RegisterArrowTable(table, name)) {
+                    if (e.model_table != name) {
+                        const std::string previous = e.model_table;
+                        e.model_table = name;
+                        ReleaseModelTable(previous, -1);  // another feeder's model, no longer shown here
+                    }
+                    rows = table->num_rows();
+                } else {
+                    table.reset();
+                }
+            } else if (!path.empty()) {
+                table = result_of(e.plan.feeder_id, 0, &name, &rows);
+                if (!table) error = e.plan.feeder_name + " gave no rows to plot.";
+            }
+            if (table) {
+                auto boundary = std::make_shared<BoundarySource>();
+                boundary->model_path = path;
+                boundary->model_node = e.plan.feeder_name;
+                boundary->target_column = e.plan.model_target;
+                boundary->fit_rows = result_of(e.plan.feeder_id, 0, nullptr, &boundary->fit_rows_total);
+                if (e.plan.test_id >= 0) {
+                    boundary->test_rows =
+                        result_of(e.plan.test_id, 0, &boundary->test_dataset, &boundary->test_rows_total);
+                    boundary->test_node = e.plan.test_name;
+                    boundary->test_prediction_column = e.plan.test_prediction;
+                }
+                boundary->image_data = e.plan.image_data;
+                AddStepsBeforeModel(*boundary, e.plan, *e.executor, result_of);
+                s.boundary = std::move(boundary);
                 s.table = table;
-                s.source_rows = table->num_rows();
+                s.source_rows = rows;
                 s.dataset_name = name;
                 s.read_at = ClockNow();
                 ++s.data_version;
@@ -354,6 +575,7 @@ void PlotNodeLane::Finish(Entry& e) {
             int64_t rows = 0;
             auto table = result_name.empty() ? nullptr : PlotTable(result_name, rows);
             if (table) {
+                s.boundary.reset();
                 s.table = table;
                 s.source_rows = rows;
                 s.dataset_name = result_name;
@@ -408,9 +630,14 @@ void PlotNodeLane::Refresh(int plot_id, const std::vector<gui::MLNode>& nodes, c
                            const std::shared_ptr<const void>& owner) {
     Entry& e = entries_[plot_id];
     if (e.task_id != 0) return;  // running already
+    if (e.plan.state == NodeResultPlan::State::TrainedModel) e.drawn_serial = 0;  // draw again
     Plan(plot_id, e, nodes, links);
-    if (e.plan.state == NodeResultPlan::State::Loaded) ReadLoaded(e);
+    if (e.plan.state == NodeResultPlan::State::Loaded ||
+        (e.plan.state == NodeResultPlan::State::Images && e.plan.images_loaded))
+        ReadLoaded(e);
     else if (e.plan.state == NodeResultPlan::State::Run) {
+        // Its run covers part of the graph: the rest's State files stay.
+        KeepNamedFittedStateFiles(nodes);
         if (e.plan.sparse) StartSparse(plot_id, e, nodes, links, owner);
         else Start(plot_id, e, owner);
     }

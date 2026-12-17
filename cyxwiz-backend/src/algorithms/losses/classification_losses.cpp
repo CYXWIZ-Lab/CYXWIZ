@@ -753,4 +753,75 @@ Tensor FocalLoss::Backward(const Tensor& predictions, const Tensor& targets) {
     }
 }
 
+
+// ---- Per-sequence log-probabilities (the preference step) ----
+
+namespace {
+
+void ValidateSequenceLogProbInputs(const Tensor& logits, const Tensor& targets, const char* name) {
+    if (logits.GetDataType() != DataType::Float32) {
+        throw std::runtime_error(std::string(name) + ": logits must be Float32");
+    }
+    if (logits.Shape().size() != 3) {
+        throw std::runtime_error(std::string(name) + ": logits must be [batch, seq, classes]");
+    }
+    if (targets.Shape().size() != 2 || targets.Shape()[0] != logits.Shape()[0] ||
+        targets.Shape()[1] != logits.Shape()[1]) {
+        throw std::runtime_error(std::string(name) + ": targets must be [batch, seq] matching the logits");
+    }
+}
+
+}  // namespace
+
+SequenceTargetLogProb SequenceTargetLogProbSums(const Tensor& logits, const Tensor& targets,
+                                                int ignore_index) {
+    ValidateSequenceLogProbInputs(logits, targets, "SequenceTargetLogProbSums");
+    const dim_t batch = static_cast<dim_t>(logits.Shape()[0]);
+    const dim_t sequence = static_cast<dim_t>(logits.Shape()[1]);
+    const af::array logit_array = TensorToAf(logits);
+    const af::array target_ids = TensorToAf(targets);
+    const ClassIndexCrossEntropy prepared =
+        PrepareClassIndexCrossEntropy(logit_array, target_ids, 3, ignore_index);
+    // Flat position p is b + batch * t (column-major over [batch, seq]).
+    const af::array target_logit = af::lookup(af::flat(logit_array), prepared.linear_target);
+    const af::array per_position = (target_logit - af::flat(prepared.log_sum_exp)) * prepared.valid;
+    af::array sums = af::sum(af::moddims(per_position, batch, sequence), 1);
+    af::array counts = af::sum(af::moddims(prepared.valid, batch, sequence), 1);
+    sums.eval();
+    counts.eval();
+    SequenceTargetLogProb out;
+    out.sums = Tensor::FromSemanticArray(sums, {static_cast<size_t>(batch)});
+    out.counts = Tensor::FromSemanticArray(counts, {static_cast<size_t>(batch)});
+    return out;
+}
+
+Tensor ScaledTokenLogProbGradient(const Tensor& logits, const Tensor& targets,
+                                  const Tensor& sequence_scale, int ignore_index) {
+    ValidateSequenceLogProbInputs(logits, targets, "ScaledTokenLogProbGradient");
+    const dim_t batch = static_cast<dim_t>(logits.Shape()[0]);
+    const dim_t sequence = static_cast<dim_t>(logits.Shape()[1]);
+    if (sequence_scale.GetDataType() != DataType::Float32 || sequence_scale.NumElements() != static_cast<size_t>(batch)) {
+        throw std::runtime_error("ScaledTokenLogProbGradient: sequence_scale must be [batch] Float32");
+    }
+    const af::array logit_array = TensorToAf(logits);
+    const af::array target_ids = TensorToAf(targets);
+    const ClassIndexCrossEntropy prepared =
+        PrepareClassIndexCrossEntropy(logit_array, target_ids, 3, ignore_index);
+    af::dim4 tile_dims(1, 1, 1, 1);
+    tile_dims[prepared.class_axis] = static_cast<dim_t>(prepared.classes);
+    af::dim4 position_dims = logit_array.dims();
+    position_dims[prepared.class_axis] = 1;
+    // scale[b] on every counted position of sequence b, in the flat order b + batch * t.
+    const af::array scale = af::flat(TensorToAf(sequence_scale)).as(f32);
+    const af::array position_scale =
+        af::moddims(prepared.valid * af::flat(af::tile(scale, 1, static_cast<unsigned>(sequence))), position_dims);
+    af::array gradient = -af::exp(logit_array - af::tile(prepared.log_sum_exp, tile_dims)) *
+                         af::tile(position_scale, tile_dims);
+    af::array flat_gradient = af::flat(gradient);
+    flat_gradient(prepared.linear_target) = flat_gradient(prepared.linear_target) + af::flat(position_scale);
+    af::array result = af::moddims(flat_gradient, logit_array.dims());
+    result.eval();
+    return Tensor::FromSemanticArray(result, logits.Shape());
+}
+
 } // namespace cyxwiz

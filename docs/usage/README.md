@@ -83,6 +83,7 @@ To write your own nodes in Python or C++, see
 | [Neural Architecture Search](../user-guide/training/neural-architecture-search.md) | Score the model, change its layers, search, train the best versions, put one on the canvas |
 | [Analysis demo graph](../tutorials/analysis-demo-graph.md) | Analysis nodes working together on one dataset |
 | [Plotting](../user-guide/evaluation/plotting.md) | Plots, the Plot node and Python plotting |
+| [Decision boundary walk-through](decision_boundary.md) | The example graph step by step: where a classifier's decision changes, the wrong test rows, a five-feature slice and the PCA map |
 | [Dashboard node](../reference/nodes/categories/visualization.md) | A summary and grid of the data at a point in the graph |
 
 ## Models and layers
@@ -110,6 +111,7 @@ To write your own nodes in Python or C++, see
 | [Train a model and watch it](../user-guide/training/train-and-watch.md) | Train, pause, resume and stop; what the Training Dashboard shows while it runs |
 | [Checkpoints and early stopping](../user-guide/training/checkpoints-and-early-stopping.md) | Where checkpoints go, best and last, early stopping, resume |
 | [Losses and optimizers](../user-guide/training/losses-and-optimizers.md) | The loss and optimizer nodes, Optimizer Settings, class imbalance |
+| [Normalize from the training rows](../user-guide/training/normalize-from-the-training-rows.md) | Normalize's mean and std measured on the training part at the start of every run, kept with the model; Run Test reuses them |
 | [Evaluation](../user-guide/evaluation/index.md) | Every testing, results and explanation page |
 | [The Training Dashboard](../main-window/training-dashboard.md) | The run's state, where it ran and on what data, how it ended, the active model and held-out test, Run details, the cards |
 | [Testing a trained model](../user-guide/evaluation/test-a-trained-model.md) | Running a test on the test split; Results > Test: errors, threshold, calibration, a decision kept with the model |

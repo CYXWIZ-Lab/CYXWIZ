@@ -32,6 +32,7 @@ struct StripInput {
     int64_t cols = 0;
     int64_t classes = -1;      // -1 = not known
     int64_t left_out = 0;      // recordings that cannot be used (the Audit tab names them)
+    bool paired_speech = false; // an audio set of recordings with their text: no classes
     Backend backend = Backend::None;
     std::string time_column;   // a time series loaded in the order of this column
     uint64_t bytes = 0;
@@ -46,6 +47,9 @@ struct StripInput {
     // file's name there, `cloud_dataset` the dataset's; file_size its size.
     bool cloud = false;
     std::string cloud_dataset;
+    // The links the last Apply removed with the node's pins (a category
+    // change out of paired speech), one named line each.
+    std::vector<std::string> removed_links;
 };
 
 // A number and its word ("52,681" "samples"), drawn as one fact.
@@ -61,9 +65,14 @@ struct Strip {
     std::string detail;        // "as sentiment_mental_health (text)", the error, ...
     std::vector<Fact> facts;
     std::string note;          // what to do next, or how it is held
+    bool note_warns = false;   // the note says the last Apply failed
+    std::vector<std::string> removed_links;  // as given, after the note, in every state
 };
 
 Strip BuildStrip(const StripInput& in);
+
+// A failed Apply's reason when the set loaded before it stays in use.
+std::string WithKeptSet(std::string failure);
 
 std::string FormatCount(int64_t value);     // 52681 -> "52,681"
 std::string FormatSize(uint64_t bytes);     // 31457280 -> "30.0 MB"

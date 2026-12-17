@@ -1240,6 +1240,80 @@ private:
 };
 
 /**
+ * @brief The Length Regulator (FastSpeech): each token's vector repeated by
+ * its duration in frames.
+ *
+ * Three inputs, in pin order: Encodings float [batch, tokens, D]; Durations,
+ * whole frames per token, int32 or int64 [batch, tokens] (0 on padded
+ * tokens); Predicted durations, float [batch, tokens] or [batch, tokens, 1].
+ * Returns Frames [batch, frames, D]: each row its tokens in order, token t
+ * repeated durations[b, t] times, then zero frames to the batch's frame
+ * count. The Durations input is read when it has a value this forward (an
+ * empty tensor: none); otherwise the frames per token come from Predicted by
+ * SpeakDurations. Predicted is never read while Durations has a value.
+ *
+ * Computed on the device as one alignment matrix A [batch, frames, tokens],
+ * A[b, j, t] = 1 when cumsum(d)[b, t] - d[b, t] <= j < cumsum(d)[b, t], and
+ * one batched matmul A x Encodings. BackwardInputs returns
+ * {A^T x dFrames, empty, empty}: whole frame counts have no gradient.
+ *
+ * Lengths (SequenceLengthsBySlotReader, one forward each): slot
+ * kTokenLengthsSlot, the tokens' (only SpeakDurations reads them: padded
+ * tokens get 0 frames); slot kFrameLengthsSlot, the frames' the output must
+ * match, whose MaxLength() is the batch's frame count (training: the
+ * recordings' padded length, no value read back). Without them the frame
+ * count is the longest row's sum, read back once (Speak). A row whose sum
+ * passes the frame count is cut there. MadeSequenceLengths() is each row's
+ * frames, min(sum of its durations, frame count), made on the device.
+ */
+class CYXWIZ_API LengthRegulatorModule : public Module,
+                                         public SequenceLengthsBySlotReader,
+                                         public SequenceLengthsMaker {
+public:
+    // What the Predicted durations input carries: log(1 + frames) (the
+    // duration loss's log1p targets) or frames as they are.
+    enum class PredictedForm { Log1p, Frames };
+    static constexpr size_t kTokenLengthsSlot = 0;
+    static constexpr size_t kFrameLengthsSlot = 1;
+
+    // duration_scale (Speak only) in [0.25, 4]; throws std::invalid_argument
+    // outside it.
+    explicit LengthRegulatorModule(PredictedForm predicted_form = PredictedForm::Log1p, float duration_scale = 1.0f);
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    size_t InputCount() const override { return 3; }
+    Tensor ForwardInputs(const std::vector<Tensor>& inputs) override;
+    std::vector<Tensor> BackwardInputs(const Tensor& grad_output) override;
+    std::string GetName() const override;
+
+    size_t SequenceLengthSlots() const override { return 2; }
+    void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
+    std::shared_ptr<const SequenceLengths> MadeSequenceLengths() const override { return made_lengths_; }
+
+    // The frames per token Speak reads from a duration head's prediction
+    // `predicted` [batch, tokens] (or [batch, tokens, 1]): on a real token
+    // max(1, round(scale x (e^p - 1))) for Log1p, max(1, round(scale x p))
+    // for Frames, rounding halves away from zero; 0 on a padded token
+    // (`token_lengths`; null: every token is real). Int32 [batch, tokens],
+    // computed on the device.
+    static Tensor SpeakDurations(const Tensor& predicted, const SequenceLengths* token_lengths,
+                                 PredictedForm predicted_form, float duration_scale);
+
+private:
+    PredictedForm predicted_form_;
+    float duration_scale_;
+    std::shared_ptr<const SequenceLengths> token_lengths_;  // for the next forward only
+    std::shared_ptr<const SequenceLengths> frame_lengths_;  // for the next forward only
+    std::shared_ptr<const SequenceLengths> made_lengths_;
+    // The last forward's durations (int32 [batch, tokens]) and frame count:
+    // the backward rebuilds A from them rather than keeping it.
+    Tensor durations_;
+    size_t frames_ = 0;
+    std::vector<size_t> encodings_shape_;
+};
+
+/**
  * @brief Linear (kernel) self-attention (Katharopoulos et al. 2020, TOFIX140 Group C).
  *
  * Input and output [batch, seq_len, embed_dim]. Per head, with learned

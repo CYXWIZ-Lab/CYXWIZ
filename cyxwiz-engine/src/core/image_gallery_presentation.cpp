@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <climits>
 #include <iterator>
+#include <random>
 
 namespace cyxwiz::image_gallery {
 
@@ -128,6 +129,12 @@ View Build(const Input& in) {
             const int x = in.rows[a].label, y = in.rows[b].label;
             return (x < 0 ? INT_MAX : x) < (y < 0 ? INT_MAX : y);  // no label last
         });
+    else if (in.sort == Sort::Random) {
+        // Fisher-Yates on the engine's raw draws (std::shuffle's use of
+        // them differs between standard libraries).
+        std::mt19937 rng(in.seed);
+        for (size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[rng() % i]);
+    }
     else if (in.sort == Sort::LargestFile)
         std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return in.rows[a].bytes > in.rows[b].bytes; });
     else if (in.sort == Sort::Blurriest)

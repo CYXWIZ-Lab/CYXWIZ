@@ -14,6 +14,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../model_images.h"
+#include "../plot/plot_window.h"
 
 #include <cyxwiz/device.h>
 #include <stb_image_write.h>
@@ -29,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -132,7 +134,10 @@ void ModelPanel::Refresh() {
 }
 
 void ModelPanel::Render() {
-    if (!visible_) return;
+    if (!visible_) {
+        boundary_plot_.reset();  // a drawing in flight stops; the destructor waits for it
+        return;
+    }
     // 1180 x 760, or 90 % of a smaller screen, centred (it covered the menu
     // bar on a 1280 x 720 window).
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -158,8 +163,12 @@ void ModelPanel::Render() {
     }
 
     if (ImGui::BeginTabBar("##model_tabs")) {
-        const auto flags = [this](const char* id) {
-            return open_tab_ == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        // The tab asked for, taken now: one asked while a tab draws below
+        // (Open the Projector tab, a Projector point opened in Explain) stays
+        // in open_tab_ and is selected on the next frame.
+        const std::string open = std::exchange(open_tab_, std::string());
+        const auto flags = [&open](const char* id) {
+            return open == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         };
         if (ImGui::BeginTabItem("Summary", nullptr, flags("summary"))) {
             RenderSummary();
@@ -181,7 +190,10 @@ void ModelPanel::Render() {
             RenderProjector();
             ImGui::EndTabItem();
         }
-        open_tab_.clear();
+        if (ImGui::BeginTabItem("Decision boundary", nullptr, flags("decision_boundary"))) {
+            RenderDecisionBoundary();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
     ImGui::End();
@@ -773,9 +785,8 @@ void ModelPanel::StartExplain(const std::vector<ExplainRowChoice>& all) {
     const std::string key = std::to_string(found->sample) + "/" + std::to_string(target) + "/" + std::to_string(ig_steps_);
     if (key == explain_asked_) return;
     auto& training = TrainingManager::Instance();
-    const std::shared_ptr<IExecutableModel> model = training.GetActiveModel();
-    const ActiveModelInfo info = training.GetActiveModelInfo();
-    if (!model || !info.evaluation_config) return;
+    const auto active = training.GetActiveModelSnapshot();
+    if (!active.model || !active.info->evaluation_config) return;
     std::string busy;
     auto use = ActiveModelUse::TryClaim("Explain", training.IsTrainingActive(),
                                         TestManager::Instance().IsTestingActive(), &busy);
@@ -794,11 +805,10 @@ void ModelPanel::StartExplain(const std::vector<ExplainRowChoice>& all) {
     auto job = std::make_shared<ExplainJob>();
     job->use = std::move(use);
     explain_job_ = job;
-    const TrainingConfiguration config = *info.evaluation_config;
-    const auto device = info.model_device;
     AsyncTaskManager::Instance().RunAsync(
         "Explain row " + std::to_string(found->row),
-        [job, model, config, request, device](LambdaTask&) {
+        [job, active, request](LambdaTask&) {
+            const auto& device = active.info->model_device;
             ExplainOutcome outcome;
             try {
                 if (device) {
@@ -806,7 +816,8 @@ void ModelPanel::StartExplain(const std::vector<ExplainRowChoice>& all) {
                     if (!activation.success)
                         outcome.error = "Could not switch to the device that holds the model: " + activation.message;
                 }
-                if (outcome.error.empty()) outcome = cyxwiz::ExplainSample(*model, config, request);
+                if (outcome.error.empty())
+                    outcome = cyxwiz::ExplainSample(*active.model, *active.info->evaluation_config, request);
             } catch (const std::exception& error) {
                 outcome = ExplainOutcome{};
                 outcome.error = std::string("Explain failed: ") + error.what();
@@ -897,7 +908,8 @@ void ModelPanel::RenderExplainResult(const std::vector<std::string>& class_names
 
 HealthView ModelPanel::CurrentHealth() const {
     auto& training = TrainingManager::Instance();
-    const TrainingHealth* health = &training.GetLastMetrics().health;
+    const auto active = training.GetActiveModelSnapshot();
+    const TrainingHealth* health = &active.metrics->health;
     if (training.IsTrainingActive()) {
         // The run's epochs so far: this run's new ones read in
         const uint64_t task = training.GetCurrentTaskId();
@@ -912,9 +924,9 @@ HealthView ModelPanel::CurrentHealth() const {
     }
     std::vector<std::string> names;
     const LiveGraphCompile* live = node_editor_ ? node_editor_->GetLiveCompile() : nullptr;
-    const ActiveModelInfo info = training.GetActiveModelInfo();
+    const auto& info = active.info;
     const TrainingConfiguration* config =
-        info.evaluation_config ? &*info.evaluation_config : (live ? live->Config() : nullptr);
+        info->evaluation_config ? &*info->evaluation_config : (live ? live->Config() : nullptr);
     if (config)
         for (const auto& layer : config->layers) names.push_back(layer.name);
     return BuildHealthView(*health, names);
@@ -1074,8 +1086,8 @@ void ModelPanel::RenderProjector() {
         projector_layer_ = layers.size() >= 2 ? layers[layers.size() - 2].layer : layers.back().layer;
     }
     std::vector<std::string> names;
-    if (const auto info = TrainingManager::Instance().GetActiveModelInfo(); info.evaluation_config)
-        for (const auto& layer : info.evaluation_config->layers) names.push_back(layer.name);
+    if (const auto info = TrainingManager::Instance().GetActiveModelSnapshot().info; info->evaluation_config)
+        for (const auto& layer : info->evaluation_config->layers) names.push_back(layer.name);
     const auto layer_name = [&](size_t index) {
         return index < names.size() && !names[index].empty() ? names[index] : "layer " + std::to_string(index);
     };

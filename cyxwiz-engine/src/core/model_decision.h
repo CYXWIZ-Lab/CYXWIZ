@@ -31,6 +31,7 @@ struct ModelDecision {
     std::vector<double> isotonic_x, isotonic_y;
 
     bool Empty() const { return !has_threshold && calibration == Calibration::None; }
+    bool operator==(const ModelDecision&) const = default;
 };
 
 // Calibrates one row's class probabilities in place and returns the

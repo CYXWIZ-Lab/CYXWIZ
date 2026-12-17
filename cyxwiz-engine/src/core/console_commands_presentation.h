@@ -71,15 +71,56 @@ std::optional<JsonPayload> FindJsonPayload(const std::string& message);
 // "Matched 167 · showing 5 · scanned 167 · retained 167 · evicted 0".
 std::optional<std::string> PrettySummary(std::string_view text);
 
-// Status shown on a command block's header line.
+// Status shown on a command block's header line: an outcome word, then the
+// row count and the time the command took when it has them.
 struct BlockStatus {
-    std::string text;  // "5 rows", "error", "Running · 12 s", "cancelled", ""
+    std::string text;  // "done · 9 rows · 12 ms", "error", "unknown command",
+                       // "running · 12 s", "cancelled"
     enum class Kind { Ok, Error, Running, Cancelled } kind = Kind::Ok;
 };
-BlockStatus BuildBlockStatus(bool running, bool success, bool cancelled,
-                             double running_seconds, size_t event_rows);
+// `seconds` is how long the command took (a negative value: not measured);
+// while running, how long it has been running.
+BlockStatus BuildBlockStatus(bool running, bool success, bool cancelled, double seconds,
+                             size_t event_rows, bool unknown_command = false);
 
 // "0.8 s", "12 s", "2 min 05 s".
 std::string FormatElapsed(double seconds);
+// "<1 ms", "12 ms", then FormatElapsed from one second.
+std::string FormatDuration(double seconds);
+
+// ---- Errors -----------------------------------------------------------------
+
+// What to say for a command the service does not know: the word it did not
+// know, the closest form (by the words they share, then by spelling), and
+// the help command that lists that form's family ("help show"; "help" when
+// nothing is close).
+struct UnknownCommandHint {
+    std::string missing;
+    std::string suggestion;        // "show logs last <n>"; "" when nothing is close
+    std::string suggestion_insert; // the form's insert text, for the prompt
+    std::string help_command;      // "help show" or "help"
+};
+UnknownCommandHint HintForUnknownCommand(const std::vector<CommandForm>& forms,
+                                         std::string_view input);
+// True for the first output line the service writes for an unknown command.
+bool IsUnknownCommandLine(std::string_view line);
+
+// ---- Event tables -----------------------------------------------------------
+
+// Which optional columns a table of event rows needs: present when any row
+// has a value (a source other than the Engine's own logger).
+struct EventTableColumns {
+    bool source = false;
+    bool code = false;
+    bool run = false;
+};
+EventTableColumns ColumnsForEvents(const std::vector<const RuntimeLogEvent*>& events);
+
+// The one run the rows name (every row that has a run has this one), else "".
+std::string SharedRunId(const std::vector<const RuntimeLogEvent*>& events);
+
+// `filter` narrowed to one run: run = "id", joined with "and" when the
+// filter has text.
+std::string FilterWithRun(std::string_view filter, std::string_view run_id);
 
 }  // namespace cyxwiz::commands

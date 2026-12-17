@@ -38,6 +38,14 @@ inline bool UsesRegressionMetrics(const TrainingConfiguration& config) {
     return UsesContinuousTargetMetrics(config);
 }
 
+// The Data Split a run with `config` records in its checkpoints (Run Test
+// splits again from it): with a group column, not by class.
+CheckpointDataSplit RecordedDataSplit(const TrainingConfiguration& config);
+
+// Which pass a run is in: training batches, or scoring the validation or
+// test part (the canvas shows the data going forward only).
+enum class TrainingRunPass { Train, Validation, Test };
+
 // A training run's state as it goes (TOFIX242 2.2d, TRN-17): counters,
 // current values and the outcome. Small: the loop reads it per batch and the
 // GUI per frame (GetLiveMetrics), without the series.
@@ -69,6 +77,14 @@ struct TrainingRunLive {
     float report_accuracy = 0.0f;
     float train_mae = 0.0f;
     float train_rmse = 0.0f;
+
+    // A graph with several losses (TOFIX251 251.15): each loss's own value
+    // (not times its weight), in the losses' order; empty with one loss. The
+    // epoch's training so far, the latest Dashboard point (its window) and
+    // the latest validation.
+    std::vector<float> train_loss_parts;
+    std::vector<float> report_loss_parts;
+    std::vector<float> val_loss_parts;
 
     // Validation metrics
     float val_loss = 0.0f;
@@ -117,6 +133,17 @@ struct TrainingRunLive {
     size_t train_token_count = 0;
     size_t val_token_count = 0;
     size_t test_token_count = 0;
+    // Preference Loss (DPO): the pass's mean margin (how much more the model
+    // prefers the chosen answer than the reference does, summed over the
+    // answer's tokens) and reward accuracy (the share of pairs with a margin
+    // above 0). Set only when the run trains with that loss.
+    bool preference_metrics = false;
+    float train_margin = 0.0f;
+    float val_margin = 0.0f;
+    float test_margin = 0.0f;
+    float train_reward_accuracy = 0.0f;
+    float val_reward_accuracy = 0.0f;
+    float test_reward_accuracy = 0.0f;
 
     // Timing
     float epoch_time_seconds = 0.0f;   // the epoch's training and validation
@@ -127,6 +154,7 @@ struct TrainingRunLive {
     bool is_training = false;
     bool is_paused = false;
     bool is_complete = false;
+    TrainingRunPass pass = TrainingRunPass::Train;
     std::string status_message;
     std::string waiting_for_gpu;  // why, while the run waits for another run's GPU (else empty)
     // The run's compute path record in one line, once the run has ended
@@ -167,9 +195,18 @@ struct TrainingRunSeries {
     std::vector<float> val_accuracy_history;
     std::vector<float> val_mae_history;
     std::vector<float> val_rmse_history;
+    // Preference Loss (DPO): one entry an epoch (validation: an epoch that
+    // validated); empty for any other loss.
+    std::vector<float> margin_history;
+    std::vector<float> reward_accuracy_history;
+    std::vector<float> val_margin_history;
+    std::vector<float> val_reward_accuracy_history;
     // Post-step learning rates, one entry per scheduler advance. The initial
     // rate is reported separately by learning_rate before the first advance.
     std::vector<double> learning_rate_history;
+    // A graph with several losses: each loss's histories, in the losses'
+    // order (a resumed run's earlier epochs included); empty with one.
+    std::vector<LossPartHistory> loss_histories;
 };
 
 // A run's whole record: what a finished run reports, and what a checkpoint
@@ -185,12 +222,17 @@ struct ObjectiveEvaluationMetrics {
     float entity_f1 = 0.0f;   // token tagging
     size_t token_count = 0;   // a sequence pass's scored tokens
     size_t batches = 0;
+    // A graph with several losses: each loss's own value, in the losses'
+    // order (`loss` is their total); empty with one.
+    std::vector<float> losses;
+    PreferenceMarginTotals margins;  // a preference (DPO) pass's pairs
 };
 
 // One batch as the training and evaluation loops see it, and one pass's
 // batches from a row or a sequence batcher (TOFIX242 2.2c; training_pass.h).
 struct TrainingStepInput;
 class TrainingPassBatches;
+class RunObjective;
 
 /**
  * Callback types for training progress
@@ -504,6 +546,12 @@ private:
     std::unique_ptr<IExecutableModel> model_;
     std::unique_ptr<Optimizer> optimizer_;
     std::unique_ptr<Loss> loss_;  // Unified loss function (MSE, CrossEntropy, BCE, etc.)
+    // Every loss of the graph with its weight (TOFIX251 251.15); loss_ is its first.
+    std::unique_ptr<RunObjective> objective_;
+    // Preference Loss (DPO): the frozen reference model (eval mode, never
+    // stepped or checkpointed) and the loss's beta. Null for every other loss.
+    std::unique_ptr<IExecutableModel> preference_reference_;
+    float preference_beta_ = 0.1f;
     std::shared_ptr<const LabelPolicy> label_policy_;  // the run's, from its data (GetLabelPolicy)
     std::optional<TrainingSchedulerSpec> scheduler_specification_;
     std::optional<TrainingSchedulerResumeState> scheduler_resume_state_;
@@ -596,7 +644,8 @@ private:
     bool RunValidation(TrainingPassBatches& batches);
     bool NoValidation();
     Tensor StepForward(const TrainingStepInput& step);
-    void StepBackward(const Tensor& predictions, const TrainingStepInput& step);
+    // Every loss's gradient times its weight, one backward (RunObjective).
+    void StepBackward(const std::vector<Tensor>& predictions, const TrainingStepInput& step);
     // The first training batch's values in the log (a debug aid, not under
     // strict execution).
     void LogFirstBatchSample(const Batch& batch, const Tensor& predictions);
@@ -605,17 +654,13 @@ private:
     Tensor ForwardBatch(const Batch& batch);
 
     /**
-     * Compute loss between predictions and targets
-     */
-    Tensor ComputeLossTensor(const Tensor& predictions, const Tensor& targets);
-
-
-    /**
      * Accumulate current model gradients and step optimizer at the configured
      * grad_accum_steps boundary, or when force_step is true for a final partial
      * accumulation window. A window of one batch steps the model's gradients
      * as they are (TOFIX242 2.2b). report: a report batch (its step's trace
-     * event and the health's gradient norms are taken there).
+     * event and the health's gradient norms are taken there). gradients:
+     * the batch's gradients when the step made them itself (the preference
+     * step's two halves summed); null reads the model's.
      */
     bool AccumulateGradientsAndMaybeStep(
         int epoch,
@@ -626,7 +671,8 @@ private:
         float gradient_weight,
         const Tensor* device_gradient_weight,
         bool force_step,
-        bool report
+        bool report,
+        std::map<std::string, Tensor>* gradients = nullptr
     );
     // The accumulated window's gradients divided by its summed weight.
     std::map<std::string, Tensor> AverageGradientWindow() const;

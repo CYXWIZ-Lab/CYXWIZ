@@ -41,6 +41,7 @@ Numerically stable binary cross-entropy loss for logits.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
+| Weight | `loss_weight` | Number | `1` |   | The run | What this loss counts in the total the graph trains on: the sum of its losses, each times its weight, with one backward pass and one optimizer step. A number above 0; at 1 a graph with this loss alone trains as before, at another weight it trains and reports weight x loss. The Training Dashboard shows the total and each loss's own value (not times its weight). A resume refuses a changed weight. |
 | reduction | `reduction` | Choice | `mean` | `mean`, `sum`, `none` | The run | Reduction. |
 | pos_weight | `pos_weight` | Number | `1.0` |   | The run | Positive-class weight. |
 | label_smoothing | `label_smoothing` | Number | `0.0` | `0-0.99` | The run | Trains on target x (1 - e) + e / 2 instead of hard 0 / 1 targets (the two-class form of CrossEntropy label smoothing); 0 turns it off. |

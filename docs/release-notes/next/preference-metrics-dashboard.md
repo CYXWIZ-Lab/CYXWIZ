@@ -1,0 +1,5 @@
+kind: added
+area: training
+page: main-window/training-dashboard.md
+
+A run with the **Preference Loss (DPO)** now reports each epoch's **Margin** (how much more the model prefers the chosen answer than the reference does, summed over the answer's tokens, as a mean over the epoch's pairs) and **Reward accuracy** (the share of pairs where the model prefers the chosen answer), for training and validation. They show in the Training Dashboard's **Sequence Metrics** card (hover a row for what it means) and on its **Metrics** chart, the held-out test line adds the test pairs' figures, and resume checkpoints keep them so a resumed run draws them again. **Run Test** on a preference model now reports the pair loss, the margin and the reward accuracy against the run's reference model (the loss's Reference checkpoint, else the Data Loader's Initialize from checkpoint; with neither it stops with the reason) instead of cross-entropy on the chosen answers. The Smoke Run and the Studio Debugger's Local Debug, which have no reference model, say that they score the chosen window with cross-entropy.

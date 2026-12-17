@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: evaluation
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-11
 related:
   - test-a-trained-model.md
   - threshold-and-calibration.md
@@ -64,6 +64,14 @@ other figures as chips (loss, macro and weighted F1, AUC; RMSE and R² for
 numbers). A table read as a test has no loss or time, so they are not
 shown.
 
+A language model trained with the **Preference Loss (DPO)** shows the pair
+loss as its loss, the number of pairs tested, and two figures under the
+header (hover each for what it means): **Margin**, how much more the model
+prefers the chosen answer than the reference does, summed over the answer's
+tokens (the mean over the pairs), and **Reward accuracy**, the share of pairs
+where the model prefers the chosen answer. See
+[Preference tuning (DPO)](../training/fine-tune-language-models.md#preference-tuning-dpo).
+
 ## Sections
 
 | Section | What it shows |
@@ -110,6 +118,7 @@ The summary reads, for example, "20 of the 1,007 test rows are wrong (98.01
 | **Export CSV...**, **Export JSON...** | Save what is shown: the metrics, every class with its name, the confusion matrix, each prediction with its dataset row, a regression's rows, the tested table's name. JSON adds the curves and the quick-test flag. The save dialog starts in the project's `exports` folder. |
 | **Keep as node...** | Keeps the latest test for later (next section). |
 | **Clear** | Asks first, then forgets the latest test and the one before. Kept tests stay. |
+| **Decision boundary** | Opens the Model window on Decision boundary: the trained network's classes over two of its input columns, this test's rows on top (classifiers; see [The Model window](../../main-window/model-window.md#decision-boundary)). |
 | **Run test again** | Tests the current graph's trained model again. |
 
 ## The test_predictions table

@@ -65,18 +65,18 @@ void ExportDialog::Close() {
 
 void ExportDialog::SetModelData(
     std::shared_ptr<IExecutableModel> model,
-    const Optimizer* optimizer,
-    const TrainingMetrics* metrics,
-    const std::string& graph_json,
+    std::shared_ptr<const Optimizer> optimizer,
+    std::shared_ptr<const TrainingMetrics> metrics,
+    std::string graph_json,
     uint64_t graph_hash,
     const ExportOptions& trained_metadata,
     std::optional<ProcessDeviceSelection> model_device
 ) {
     model_ = std::move(model);
     model_device_ = model_device;
-    optimizer_ = optimizer;
-    metrics_ = metrics;
-    graph_json_ = graph_json;
+    optimizer_ = std::move(optimizer);
+    metrics_ = std::move(metrics);
+    graph_json_ = std::move(graph_json);
     graph_hash_ = graph_hash;
     trained_metadata_ = trained_metadata;
 }
@@ -297,19 +297,11 @@ void ExportDialog::StartExport() {
         export_thread_->join();
     }
 
-    std::shared_ptr<IExecutableModel> model = model_;
-    const Optimizer* optimizer = optimizer_;
-    const TrainingMetrics* metrics = metrics_;
-    const std::string graph_json = graph_json_;
-    const std::string output_path = output_path_;
-    const uint64_t graph_hash = graph_hash_;
-    const ExportOptions options = export_options_;
-    const auto model_device = model_device_;
-
-    // Start export in background thread
+    // Capture the selected run and graph once, before another model can be loaded.
     export_thread_ = std::make_unique<std::thread>(
-        [this, model, optimizer, metrics, graph_json, output_path, graph_hash,
-         options, model_device]() {
+        [this, model = model_, optimizer = optimizer_, metrics = metrics_, graph_json = graph_json_,
+         output_path = std::string(output_path_), graph_hash = graph_hash_, options = export_options_,
+         model_device = model_device_]() mutable {
         ModelExporter exporter;
 
         auto progress_callback = [this](int current, int total, const std::string& status) {
@@ -341,8 +333,8 @@ void ExportDialog::StartExport() {
         if (device_ready) {
             result = exporter.Export(
                 *model,
-                optimizer,
-                metrics,
+                optimizer.get(),
+                metrics.get(),
                 graph_json,
                 output_path,
                 options,
@@ -351,9 +343,9 @@ void ExportDialog::StartExport() {
         }
 
         last_result_ = result;
-        completed_export_options_ = options;
+        completed_export_options_ = std::move(options);
         completed_graph_hash_ = graph_hash;
-        completed_graph_json_ = graph_json;
+        completed_graph_json_ = std::move(graph_json);
         completed_optimizer_available_ = optimizer != nullptr;
         completed_metrics_available_ = metrics != nullptr;
         completion_pending_ = true;

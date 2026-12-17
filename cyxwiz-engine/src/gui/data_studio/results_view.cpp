@@ -29,7 +29,15 @@ ResultsView::ResultsView() {
 
 void ResultsView::RefreshRuns() {
     const double now = ImGui::GetTime();
-    if (runs_time_ >= 0.0 && now - runs_time_ < 5.0) return;
+    const auto& project = ProjectManager::Instance().GetProjectRoot();
+    if (runs_project_ != project) {
+        runs_project_ = project;
+        runs_.clear();
+        run_ = 0;
+        preview_view_.SetFolder({});
+    } else if (runs_time_ >= 0.0 && now - runs_time_ < 5.0) {
+        return;
+    }
     runs_time_ = now;
     const auto current = run_ < static_cast<int>(runs_.size()) ? runs_[static_cast<size_t>(run_)].folder
                                                                : std::filesystem::path();
@@ -51,7 +59,10 @@ void ResultsView::Render() {
                   {"Learning curve", View::LearningCurve},
                   {"Generations", View::Generations}};
     for (size_t i = 0; i < std::size(kViews); ++i) {
-        if (i > 0) ImGui::SameLine();
+        if (i > 0) {
+            ImGui::SameLine();
+            if (ImGui::GetContentRegionAvail().x < ui::FilterChipWidth(kViews[i].label, "")) ImGui::NewLine();
+        }
         if (ui::FilterChip(kViews[i].label, kViews[i].label, "", view_ == kViews[i].view)) Show(kViews[i].view);
     }
     ImGui::Spacing();
@@ -67,6 +78,7 @@ void ResultsView::Render() {
 void ResultsView::RenderPreviews() {
     const ui::Tokens& t = ui::CurrentTokens();
     if (runs_.empty()) {
+        preview_view_.SetFolder({});
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.text_dim, "No training run of this project wrote generation previews. Turn them on in the "
                                        "Data Loader's Generation tab of a language model's graph; each run's samples "
@@ -88,7 +100,7 @@ void ResultsView::RenderPreviews() {
         }
         ImGui::EndCombo();
     }
-    preview_view_.SetFolder(run.folder);
+    preview_view_.SetFolder(runs_[static_cast<size_t>(run_)].folder);
     ImGui::Spacing();
     preview_view_.Render();
 }

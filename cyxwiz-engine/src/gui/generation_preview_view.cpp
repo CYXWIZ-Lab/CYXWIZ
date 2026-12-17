@@ -3,6 +3,7 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "editor_fonts.h"
 
 #include <imgui.h>
 
@@ -55,14 +56,40 @@ ImVec4 StopColour(const GenerationPreviewSample& sample) {
     return t.warning;
 }
 
-// A muted label over its figure, as the dashboard's tiles.
-void Tile(const char* label, const std::string& value) {
+ImVec4 ToneColour(GenerationPreviewVerdictLine::Tone tone) {
     const auto& t = ui::CurrentTokens();
-    ui::BeginCard(label);
-    ImGui::TextColored(t.text_dim, "%s", label);
-    ImGui::TextColored(t.text_bright, "%s", value.c_str());
+    switch (tone) {
+        case GenerationPreviewVerdictLine::Tone::Good: return t.success;
+        case GenerationPreviewVerdictLine::Tone::Caution: return t.warning;
+        case GenerationPreviewVerdictLine::Tone::Bad: return t.error;
+        default: return t.text_dim;
+    }
+}
+
+// A trailing newline in the prompt is shown as "\n" (the fixed-width font
+// has no return mark).
+std::string PromptShown(const std::string& prompt) {
+    if (!prompt.empty() && prompt.back() == '\n') return prompt.substr(0, prompt.size() - 1) + "\\n";
+    return prompt;
+}
+
+// A tile: label, figure with its unit, and what the figure means for this run.
+void Tile(const GenerationPreviewTile& tile) {
+    const auto& t = ui::CurrentTokens();
+    ui::BeginCard(tile.label.c_str());
+    ImGui::TextColored(t.text_dim, "%s", tile.label.c_str());
+    ImGui::TextColored(t.text_bright, "%s", tile.value.c_str());
+    if (!tile.unit.empty()) {
+        ImGui::SameLine(0.0f, 6.0f);
+        ImGui::TextColored(t.text_dim, "%s", tile.unit.c_str());
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_dim, "%s", tile.note.c_str());
+    ImGui::PopTextWrapPos();
     ui::EndCard();
 }
+
+ImFont* MonoFont() { return gui::GetCodeFont(); }
 
 }  // namespace
 
@@ -74,7 +101,8 @@ void GenerationPreviewView::SetFolder(const std::filesystem::path& folder) {
     stamp_.clear();
     shown_ = left_ = right_ = -1;
     prompt_ = 0;
-    open_prompts_.clear();
+    open_timelines_.clear();
+    copied_until_ = 0.0;
     export_note_.clear();
     Refresh(true);
 }
@@ -84,11 +112,29 @@ void GenerationPreviewView::Refresh(bool force) {
     if (!force && now - polled_ < 2.0) return;
     polled_ = now;
     if (folder_.empty()) return;
-    const auto stamp = GenerationPreviewFolderStamp(folder_);
+    auto stamp = GenerationPreviewFolderStamp(folder_);
     if (!force && stamp == stamp_) return;
-    stamp_ = stamp;
+    stamp_ = std::move(stamp);
+    copied_until_ = 0.0;
+    export_note_.clear();
     skipped_.clear();
+    // A previously skipped pass can reappear ahead of the chosen report.
+    // Carry only the explicit file choices across the reload.
+    const auto selected = [&](int index) {
+        return index >= 0 && static_cast<size_t>(index) < reports_.size()
+                   ? reports_[static_cast<size_t>(index)].file : std::filesystem::path{};
+    };
+    const auto shown = selected(shown_), left = selected(left_), right = selected(right_);
+    reports_.clear();
     reports_ = LoadGenerationPreviewReports(folder_, &skipped_);
+    const auto restore = [&](const std::filesystem::path& path) {
+        if (path.empty()) return -1;
+        const auto it = std::find_if(reports_.begin(), reports_.end(), [&](const auto& r) { return r.file == path; });
+        return it == reports_.end() ? -1 : static_cast<int>(it - reports_.begin());
+    };
+    shown_ = restore(shown);
+    left_ = restore(left);
+    right_ = restore(right);
 }
 
 void GenerationPreviewView::Render() {
@@ -103,18 +149,20 @@ void GenerationPreviewView::Render() {
         return;
     }
     shown_ = std::clamp(shown_, -1, static_cast<int>(reports_.size()) - 1);
-    const auto& report = reports_[static_cast<size_t>(shown_ < 0 ? reports_.size() - 1 : shown_)];
 
     const bool wide = ImGui::GetContentRegionAvail().x >= 1000.0f;
-    if (wide && ImGui::BeginTable("##gen_view", 2, ImGuiTableFlags_SizingStretchProp)) {
+    if (wide) {
+        if (!ImGui::BeginTable("##gen_view", 2, ImGuiTableFlags_SizingStretchProp)) return;
         ImGui::TableSetupColumn("main", ImGuiTableColumnFlags_WidthStretch, 1.0f);
         ImGui::TableSetupColumn("rail", ImGuiTableColumnFlags_WidthFixed, 300.0f);
         ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(0);
     }
     RenderToolbar();
+    const size_t shown_index = shown_ < 0 ? reports_.size() - 1 : static_cast<size_t>(shown_);
+    const auto& report = reports_[shown_index];
     if (view_ == 0) {
-        RenderSummary(report);
+        RenderSummary(shown_index);
         RenderLatest(report);
     } else if (view_ == 1) {
         RenderCompare();
@@ -135,6 +183,16 @@ void GenerationPreviewView::RenderToolbar() {
     const auto& t = ui::CurrentTokens();
     const char* views[] = {"Latest", "Compare two points", "One prompt over time"};
     ui::SegmentedControl("##gen_views", views, 3, &view_);
+    const bool copied = ImGui::GetTime() < copied_until_;
+    const char* copy_label = copied ? "Copied" : "Copy as Markdown";
+    // SameLineRight leaves the cursor on the next row if the toolbar is full.
+    ui::SameLineRight(ui::ButtonWidth(copy_label, ui::ButtonSize::Small));
+    if (ui::SecondaryButton(copy_label)) {
+        const size_t index = static_cast<size_t>(shown_ < 0 ? static_cast<int>(reports_.size()) - 1 : shown_);
+        ImGui::SetClipboardText(GenerationPreviewMarkdown(reports_, index).c_str());
+        copied_until_ = ImGui::GetTime() + 2.5;
+    }
+    ui::Tooltip("Copy the shown pass with its settings, prompts, samples and verdicts.");
     if (view_ != 0) return;
     // Latest: which pass to show.
     ImGui::SameLine(0.0f, 16.0f);
@@ -156,24 +214,25 @@ void GenerationPreviewView::RenderToolbar() {
     }
 }
 
-void GenerationPreviewView::RenderSummary(const GenerationPreviewReport& report) {
-    const auto summary = SummarizeGenerationPreview(report);
-    const auto of = [&](int n) { return std::to_string(n) + " of " + std::to_string(summary.samples); };
+void GenerationPreviewView::RenderSummary(size_t index) {
+    const auto& t = ui::CurrentTokens();
+    const auto& report = reports_[index];
     ImGui::Spacing();
-    if (ImGui::BeginTable("##gen_summary", 5, ImGuiTableFlags_SizingStretchSame)) {
-        ImGui::TableNextRow();
-        ImGui::TableSetColumnIndex(0);
-        Tile(GenerationPreviewPointLabel(report).c_str(), std::to_string(summary.samples) + " samples");
-        ImGui::TableSetColumnIndex(1);
-        Tile("Checks passed",
-             summary.checks == 0 ? std::string("no checks set")
-                                 : std::to_string(summary.checks_passed) + " of " + std::to_string(summary.checks));
-        ImGui::TableSetColumnIndex(2);
-        Tile("Stopped by itself", of(summary.stopped_by_itself));
-        ImGui::TableSetColumnIndex(3);
-        Tile("Repeating itself", of(summary.repeating));
-        ImGui::TableSetColumnIndex(4);
-        Tile("Validation loss", report.validation_loss ? FourDecimals(*report.validation_loss) : std::string("not run"));
+    ui::BeginCard("##gen_how_sentence");
+    ImGui::TextColored(t.text_bright, "How these were made");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(GenerationPreviewHowSentence(report).c_str());
+    ImGui::TextColored(t.text_dim, "%s", GenerationPreviewReproduceNote(report).c_str());
+    ImGui::PopTextWrapPos();
+    ui::EndCard();
+    const auto tiles = GenerationPreviewTiles(reports_, index);
+    const int columns = ImGui::GetContentRegionAvail().x >= 760.0f ? 4 : 2;
+    if (ImGui::BeginTable("##gen_summary", columns, ImGuiTableFlags_SizingStretchSame)) {
+        for (size_t i = 0; i < tiles.size(); ++i) {
+            if (i % static_cast<size_t>(columns) == 0) ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(static_cast<int>(i % static_cast<size_t>(columns)));
+            Tile(tiles[i]);
+        }
         ImGui::EndTable();
     }
 }
@@ -183,68 +242,112 @@ void GenerationPreviewView::RenderOutput(const GenerationPreviewSample& sample, 
     const auto& t = ui::CurrentTokens();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_window);
     ImGui::BeginChild("##output", ImVec2(0.0f, height), ImGuiChildFlags_AlwaysUseWindowPadding);
+    if (ImFont* mono = MonoFont()) ImGui::PushFont(mono);
     ImGui::PushTextWrapPos(0.0f);
-    if (sample.text.empty()) ImGui::TextColored(t.text_faint, "(no text)");
-    else ImGui::TextUnformatted(sample.text.c_str());
-    const std::string end = sample.stop_reason == "eos"         ? "[end of sequence]"
-                            : sample.stop_reason == "stop_text" ? "[stopped at \"" + Shown(sample.stop_text) + "\"]"
-                            : sample.stop_reason == "max_tokens"
-                                ? "[cut at " + std::to_string(report.max_new_tokens) + " tokens]"
-                                : "[" + sample.stop_reason + "]";
-    ImGui::TextColored(StopColour(sample), "%s", end.c_str());
+    if (!sample.text.empty()) ImGui::TextUnformatted(sample.text.c_str());
+    ImGui::TextColored(StopColour(sample), "%s", GenerationPreviewEndMark(sample, report.max_new_tokens).c_str());
     ImGui::PopTextWrapPos();
+    if (MonoFont()) ImGui::PopFont();
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
 
+void GenerationPreviewView::RenderPromptBox(const std::string& prompt, float height) {
+    const auto& t = ui::CurrentTokens();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_window);
+    ImGui::BeginChild("##prompt", ImVec2(0.0f, height), ImGuiChildFlags_AlwaysUseWindowPadding);
+    if (ImFont* mono = MonoFont()) ImGui::PushFont(mono);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_dim, "%s", PromptShown(prompt).c_str());
+    ImGui::PopTextWrapPos();
+    if (MonoFont()) ImGui::PopFont();
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+}
+
+void GenerationPreviewView::RenderVerdict(const GenerationPreviewSample& sample, const GenerationPreviewReport& report) {
+    ImGui::PushTextWrapPos(0.0f);
+    for (const auto& line : GenerationPreviewVerdict(sample, report))
+        ImGui::TextColored(ToneColour(line.tone), "%s", line.text.c_str());
+    ImGui::PopTextWrapPos();
+}
+
+// One card per prompt: the prompt verbatim, each sample verbatim with its
+// verdict, and the same prompt at earlier points on request.
 void GenerationPreviewView::RenderLatest(const GenerationPreviewReport& report) {
     const auto& t = ui::CurrentTokens();
+    std::vector<int> prompts;
+    for (const auto& s : report.samples)
+        if (std::find(prompts.begin(), prompts.end(), s.prompt_index) == prompts.end()) prompts.push_back(s.prompt_index);
     const int columns = ImGui::GetContentRegionAvail().x >= 820.0f ? 2 : 1;
+    const float line = ImGui::GetTextLineHeightWithSpacing();
     if (!ImGui::BeginTable("##gen_cards", columns, ImGuiTableFlags_SizingStretchSame)) return;
-    for (size_t i = 0; i < report.samples.size(); ++i) {
-        const auto& sample = report.samples[i];
+    for (size_t i = 0; i < prompts.size(); ++i) {
+        const int prompt_index = prompts[i];
         if (i % static_cast<size_t>(columns) == 0) ImGui::TableNextRow();
         ImGui::TableSetColumnIndex(static_cast<int>(i % static_cast<size_t>(columns)));
-        const std::string id = std::to_string(sample.prompt_index) + "." + std::to_string(sample.sample_index);
-        ImGui::PushID(id.c_str());
-        ui::BeginCard("##sample");
-        std::string number = std::to_string(sample.prompt_index + 1);
-        if (sample.sample_index > 0 || (i + 1 < report.samples.size() &&
-                                        report.samples[i + 1].prompt_index == sample.prompt_index))
-            number += "." + std::to_string(sample.sample_index + 1);
-        const std::string check = GenerationPreviewCheckLabel(sample);
-        const float check_width = check.empty() ? 0.0f : ui::ChipWidth(check.c_str()) + 8.0f;
-        ImGui::TextColored(t.text_faint, "%s", number.c_str());
-        ImGui::SameLine();
-        ImGui::TextColored(t.text_bright, "%s",
-                           FitText(FirstLine(sample.prompt), ImGui::GetContentRegionAvail().x - check_width).c_str());
-        if (!check.empty()) {
-            ui::SameLineRight(check_width - 8.0f);
-            ui::Chip(check.c_str(), sample.check_result == GenerationPreviewCheckResult::Passed ? t.success : t.caution);
-        }
-        RenderOutput(sample, report, ImGui::GetTextLineHeightWithSpacing() * 6.0f);
-        ui::Chip(GenerationPreviewStopLabel(sample, report.max_new_tokens).c_str(), StopColour(sample));
-        if (!sample.repeated_phrase.empty()) {
-            const std::string repeats = "Repeats \"" + sample.repeated_phrase + "\"";
+        ImGui::PushID(prompt_index);
+        ui::BeginCard("##prompt_card");
+        const GenerationPreviewSample* first = nullptr;
+        for (const auto& s : report.samples)
+            if (s.prompt_index == prompt_index) { first = &s; break; }
+        ImGui::TextColored(t.text_bright, "Prompt %d", prompt_index + 1);
+        if (first && first->rendered_prompt != first->prompt) {
             ImGui::SameLine();
-            if (ImGui::GetContentRegionAvail().x < ui::ChipWidth(repeats.c_str())) ImGui::NewLine();
-            ui::Chip(repeats.c_str(), t.warning);
+            ImGui::TextColored(t.text_dim, "%s",
+                               FitText(FirstLine(first->prompt), ImGui::GetContentRegionAvail().x).c_str());
         }
-        const bool open = open_prompts_.count(id) > 0;
-        if (ui::LinkButton(open ? "Hide what the model saw" : "What the model saw")) {
-            if (open) open_prompts_.erase(id);
-            else open_prompts_.insert(id);
+        if (first) {
+            const int lines = static_cast<int>(std::count(first->rendered_prompt.begin(), first->rendered_prompt.end(), '\n')) + 1;
+            RenderPromptBox(first->rendered_prompt, line * static_cast<float>(std::clamp(lines, 1, 4)) + 12.0f);
         }
-        if (open) {
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(t.text_dim, "%s", sample.rendered_prompt.c_str());
-            ImGui::TextColored(t.text_faint, "%d prompt tokens, %d new tokens", sample.prompt_tokens, sample.new_tokens);
-            ImGui::PopTextWrapPos();
+        for (const auto& s : report.samples) {
+            if (s.prompt_index != prompt_index) continue;
+            ImGui::PushID(s.sample_index);
+            ImGui::Spacing();
+            ImGui::TextColored(t.text_faint, "%d", s.sample_index + 1);
+            ImGui::SameLine();
+            ImGui::TextColored(t.text_faint, "%d prompt tokens, %d new", s.prompt_tokens, s.new_tokens);
+            RenderOutput(s, report, line * 6.0f);
+            RenderVerdict(s, report);
+            ImGui::PopID();
+        }
+        if (reports_.size() > 1) {
+            const bool open = open_timelines_.count(prompt_index) > 0;
+            ImGui::Spacing();
+            if (ui::LinkButton(open ? "Hide the same prompt over time" : "Same prompt over time")) {
+                if (open) open_timelines_.erase(prompt_index);
+                else open_timelines_.insert(prompt_index);
+            }
+            if (open) {
+                // Sample 1 at the last points, newest at the right.
+                const size_t count = std::min<size_t>(reports_.size(), 3);
+                if (ImGui::BeginTable("##timeline", static_cast<int>(count), ImGuiTableFlags_SizingStretchSame)) {
+                    ImGui::TableNextRow();
+                    for (size_t c = 0; c < count; ++c) {
+                        const auto& r = reports_[reports_.size() - count + c];
+                        ImGui::TableSetColumnIndex(static_cast<int>(c));
+                        ImGui::PushID(static_cast<int>(c));
+                        ImGui::TextColored(t.text_dim, "%s", GenerationPreviewPointLabel(r).c_str());
+                        const GenerationPreviewSample* at = nullptr;
+                        for (const auto& s : r.samples)
+                            if (s.prompt_index == prompt_index && s.sample_index == 0) { at = &s; break; }
+                        if (at) RenderOutput(*at, r, line * 5.0f);
+                        else ImGui::TextColored(t.text_faint, "not in this pass");
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+            }
         }
         ui::EndCard();
         ImGui::PopID();
     }
     ImGui::EndTable();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(t.text_faint, "[end] marks the end token, [cut at N tokens] the budget, \\n a trailing newline "
+                                     "in the prompt. Samples are shown verbatim, tabs and blank lines included.");
+    ImGui::PopTextWrapPos();
 }
 
 void GenerationPreviewView::RenderCompare() {
@@ -257,20 +360,29 @@ void GenerationPreviewView::RenderCompare() {
     }
     int left = left_ < 0 ? n - 2 : std::min(left_, n - 1);
     int right = right_ < 0 ? n - 1 : std::min(right_, n - 1);
+    const float available = ImGui::GetContentRegionAvail().x;
+    const float separator = ImGui::CalcTextSize("against").x + 2.0f * ImGui::GetStyle().ItemSpacing.x;
+    const float half = (available - separator) * 0.5f;
+    const bool stacked = half < ImGui::GetFontSize() * 8.0f;
     const auto pick = [&](const char* id, int& index, int& stored) {
-        ImGui::SetNextItemWidth(220.0f);
+        ImGui::SetNextItemWidth(stacked ? -1.0f : std::min(220.0f, half));
         if (ImGui::BeginCombo(id, GenerationPreviewPointLabel(reports_[static_cast<size_t>(index)]).c_str())) {
-            for (int i = 0; i < n; ++i)
-                if (ImGui::Selectable(GenerationPreviewPointLabel(reports_[static_cast<size_t>(i)]).c_str(), i == index))
+            for (int i = 0; i < n; ++i) {
+                const auto& pass = reports_[static_cast<size_t>(i)];
+                ImGui::PushID(i);
+                if (ImGui::Selectable(GenerationPreviewPointLabel(pass).c_str(), i == index))
                     stored = index = i;
+                ui::Tooltip(pass.file.filename().string().c_str());
+                ImGui::PopID();
+            }
             ImGui::EndCombo();
         }
     };
     ImGui::Spacing();
     pick("##left", left, left_);
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     ImGui::TextColored(t.text_dim, "against");
-    ImGui::SameLine();
+    if (!stacked) ImGui::SameLine();
     pick("##right", right, right_);
     const auto& a = reports_[static_cast<size_t>(left)];
     const auto& b = reports_[static_cast<size_t>(right)];
@@ -333,7 +445,7 @@ void GenerationPreviewView::RenderHistory() {
     if (!ImGui::BeginTable("##history", 3, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) return;
     ImGui::TableSetupColumn("When", ImGuiTableColumnFlags_WidthFixed, 150.0f);
     ImGui::TableSetupColumn("Output", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 200.0f);
+    ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthFixed, 280.0f);
     ImGui::TableHeadersRow();
     for (size_t r = 0; r < reports_.size(); ++r) {
         const auto& report = reports_[r];
@@ -348,14 +460,7 @@ void GenerationPreviewView::RenderHistory() {
             ImGui::TableSetColumnIndex(1);
             RenderOutput(s, report, ImGui::GetTextLineHeightWithSpacing() * 4.0f);
             ImGui::TableSetColumnIndex(2);
-            const std::string check = GenerationPreviewCheckLabel(s);
-            if (!check.empty())
-                ImGui::TextColored(s.check_result == GenerationPreviewCheckResult::Passed ? t.success : t.caution, "%s",
-                                   check.c_str());
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(t.text_dim, "%s", GenerationPreviewStopLabel(s, report.max_new_tokens).c_str());
-            if (!s.repeated_phrase.empty()) ImGui::TextColored(t.warning, "repeats \"%s\"", s.repeated_phrase.c_str());
-            ImGui::PopTextWrapPos();
+            RenderVerdict(s, report);
             ImGui::PopID();
         }
     }

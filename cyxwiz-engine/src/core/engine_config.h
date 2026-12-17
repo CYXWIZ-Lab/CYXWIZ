@@ -129,6 +129,23 @@ struct StudioDebuggerConfig {
 struct StudioConfig {
     bool auto_save_at_start = false;  // File > Auto Save on when the Engine starts
     bool minimap = true;              // the canvas minimap
+    // A Plot node on images (TOFIX137): what a new Plot window shows until the
+    // node's own settings change it.
+    int plot_image_samples = 8;       // before and after: images shown
+    int plot_image_size = 112;        // before and after: a picture's longest side, px
+    int plot_gallery_per_page = 24;   // gallery: images a page
+    int plot_gallery_tile = 96;       // gallery: a picture's side, px
+    bool plot_image_random = false;   // which images: random (seeded), else in file order
+    // A Plot node's decision boundary (TOFIX134 slice S1): what a new one
+    // draws until the node's own settings change it.
+    int plot_boundary_grid = 200;            // grid points a side (50 to 300)
+    bool plot_boundary_probability = true;   // shading: how sure the model is, else the class
+    bool plot_boundary_test_rows = true;     // rows on top: the test rows, else a training sample
+    bool plot_boundary_pca_map = false;      // view with three or more features: the PCA map, else a slice
+    bool plot_boundary_held_row = false;     // the others held at a training row, else their median
+    bool plot_boundary_only_wrong = false;   // only the wrong rows on top
+    bool animate_training = true;     // lights along the training path while a graph trains
+    bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
     bool operator==(const StudioConfig&) const = default;
 };
 
@@ -145,6 +162,9 @@ struct TrainingDashboardConfig {
     bool log_loss_axis = false;
     bool smooth = false;
     int smooth_window = 5;  // points in the moving average
+    // A graph with several losses (TOFIX251 251.15): each loss's line shown in
+    // the loss chart when a run starts (its chip), else the total only.
+    bool show_each_loss = true;
     bool operator==(const TrainingDashboardConfig&) const = default;
 };
 

@@ -34,6 +34,8 @@
 #include "../src/core/debug_run_paths.h"
 #include "../src/core/executable_model.h"
 #include "../src/core/model_builder.h"
+#include "../src/core/fitted_step.h"
+#include "../src/core/paired_speech_text.h"
 #include "../src/core/sequence_batcher.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/training_checkpoint.h"
@@ -221,6 +223,46 @@ void TestPreparationRoundTrip() {
     Check(split.known && split.train == 0.7f && split.val == 0.2f && split.test == 0.1f && split.stratified &&
               split.seed == 11 && !split.shuffle && split.excluded_files == preparation.data_split.excluded_files,
           "the data split round trips");
+    // The group column the split kept whole: absent from the file without
+    // one (the file every earlier run wrote), and read back when set.
+    Check(split.group_column.empty() &&
+              cyxwiz::PreparationManifestJson(preparation).find("group_column") == std::string::npos,
+          "a split without a group column writes no group_column and reads as none");
+    auto grouped = preparation;
+    grouped.data_split.group_column = "speaker";
+    grouped.data_split.stratified = false;
+    const auto grouped_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(grouped), error);
+    Check(grouped_read && grouped_read->data_split.group_column == "speaker" && !grouped_read->data_split.stratified,
+          "a split's group column round trips");
+
+    // Fitted steps with lists of text (a paired speech source's character
+    // vocabulary and speaker map): read back whole; a step without any writes
+    // no "text" (the file every earlier run wrote), and such a file reads.
+    cyxwiz::FittedStep characters;
+    characters.kind = cyxwiz::kTextCharacters;
+    characters.node = "Speech";
+    characters.fitted_on = 3;
+    characters.state = {{"version", {1.0}}, {"lowercase", {1.0}}};
+    characters.text = {{"tokens", {"[PAD]", "[UNK]", "[BOS]", "[EOS]", "a", "\xC3\xA9", " ", "|"}}};
+    cyxwiz::FittedStep speakers;
+    speakers.kind = cyxwiz::kSpeakerMap;
+    speakers.node = "Speech";
+    speakers.fitted_on = 3;
+    speakers.state = {{"version", {1.0}}};
+    speakers.text = {{"speakers", {"george", "lucas"}}};
+    auto fitted = preparation;
+    fitted.fitted_steps = {characters, speakers};
+    const auto fitted_read = cyxwiz::PreparationManifestFromJson(cyxwiz::PreparationManifestJson(fitted), error);
+    Check(fitted_read && fitted_read->fitted_steps.size() == 2 &&
+              cyxwiz::CharacterVocabularyOf(fitted_read->fitted_steps[0]).tokens == characters.text.at("tokens") &&
+              cyxwiz::SpeakerMapOf(fitted_read->fitted_steps[1]) == speakers.text.at("speakers"),
+          "the character vocabulary and the speaker map round trip " + error);
+    cyxwiz::FittedStep numbers;
+    numbers.kind = "audio_bin_statistics";
+    numbers.state = {{"mean", {0.5}}};
+    const nlohmann::json numbers_json = cyxwiz::FittedStepsToJson({numbers});
+    Check(!numbers_json.at(0).contains("text") && cyxwiz::FittedStepsFromJson(numbers_json).at(0).text.empty(),
+          "a step without text writes no text and reads as none");
 
     // Text classes and a run without a label policy.
     auto texts = std::make_shared<cyxwiz::LabelPolicy>();
@@ -368,6 +410,14 @@ void TestRunCheckpoint(const fs::path& work) {
               summary.can_resume && summary.completed_epoch == 2 && summary.run_id == "checkpoint-v2",
           "the summary: a resume checkpoint of runtime schema 2 after epoch 2");
     const auto& runtime = view->Runtime();
+    // One loss: runtime.json as before, without the several losses' fields.
+    {
+        const json written = json::parse(ReadText(*latest / "runtime.json"));
+        Check(!written.at("plan").contains("losses") && runtime.plan.losses.empty(),
+              "a one-loss runtime.json has no list of losses");
+        Check(!written.at("histories").contains("losses") && runtime.loss_histories.empty(),
+              "a one-loss runtime.json has no histories per loss");
+    }
     Check(runtime.plan.epochs == 2 && runtime.plan.batch_size == 3 && runtime.plan.grad_accum_steps == 1 &&
               !runtime.plan.execution_device.empty(),
           "the plan: 2 epochs of batches of 3 on a named device (" + runtime.plan.execution_device + ")");
@@ -859,6 +909,19 @@ void TestResumePlan(const fs::path& work) {
         refused(changed, 3, "the loss's class_weight is 'balanced'; the checkpoint's run trained with not set",
                 "a changed loss setting");
     }
+    {
+        auto changed = config;
+        changed.loss_params["loss_weight"] = "0.5";
+        refused(changed, 3, "the loss has weight 0.5; the checkpoint's run trained with 1", "a changed loss weight");
+    }
+    // The weight left out and "1" are the same weight.
+    {
+        auto same = config;
+        same.loss_params["loss_weight"] = "1";
+        const auto m = train(same, 3, {}, checkpoint);
+        Check(m.terminal_status == "completed" && m.resume_exact,
+              "a loss weight of 1 continues a run that set none (" + m.terminal_status + ": " + m.terminal_reason + ")");
+    }
     // More epochs at a constant learning rate: it continues, with a note.
     {
         const auto m = train(config, 3, {}, checkpoint);
@@ -962,6 +1025,53 @@ void TestResumePlan(const fs::path& work) {
                                        std::string::npos &&
               same_type.refusal.empty() && same_type.not_exact.empty(),
           "another device type continues, not exactly, saying why (" + moved.not_exact + ")");
+    // The graph's fingerprint holds every node's settings: a changed learning
+    // rate changes it too. The named difference is the refusal, and "a
+    // different graph" only when nothing named differs (Q11 of 251.15).
+    {
+        cyxwiz::RunIdentity saved, now;
+        saved.graph_fingerprint = "graph-a";
+        now.graph_fingerprint = "graph-b";
+        cyxwiz::TrainingRunPlan was, is;
+        was.learning_rate = 0.05;
+        is.learning_rate = 0.02;
+        const auto named = cyxwiz::CheckResumePlan(saved, was, now, is);
+        const auto graph = cyxwiz::CheckResumePlan(saved, was, now, was);
+        Check(named.refusal == "the learning rate is 0.02; the checkpoint's run trained with 0.05" &&
+                  graph.refusal == "the checkpoint belongs to a different graph",
+              "a named difference is refused before the graph's (" + named.refusal + " | " + graph.refusal + ")");
+    }
+    // A graph with several losses (251.15): its losses by node, each named.
+    {
+        cyxwiz::RunIdentity none_saved, none_now;
+        cyxwiz::TrainingRunPlan two;
+        two.losses = {{9, "MSE", "MSELoss", {{"loss_weight", "1"}}, 1.0},
+                      {12, "L1", "L1Loss", {{"loss_weight", "0.1"}, {"reduction", "mean"}}, 0.1}};
+        cyxwiz::TrainingRunPlan one;
+        const auto count = cyxwiz::CheckResumePlan(none_saved, one, none_now, two);
+        const auto fewer = cyxwiz::CheckResumePlan(none_saved, two, none_now, one);
+        auto weighted = two;
+        weighted.losses[1].weight = 0.2;
+        weighted.losses[1].parameters["loss_weight"] = "0.2";
+        const auto weight = cyxwiz::CheckResumePlan(none_saved, two, none_now, weighted);
+        auto summed = two;
+        summed.losses[1].parameters["reduction"] = "sum";
+        const auto setting = cyxwiz::CheckResumePlan(none_saved, two, none_now, summed);
+        auto other = two;
+        other.losses[1].node_id = 13;
+        const auto missing = cyxwiz::CheckResumePlan(none_saved, two, none_now, other);
+        const auto same = cyxwiz::CheckResumePlan(none_saved, two, none_now, two);
+        Check(count.refusal == "this graph has 2 losses; the checkpoint's run trained with 1 loss" &&
+                  fewer.refusal == "this graph has 1 loss; the checkpoint's run trained with 2 losses",
+              "another count of losses is refused, naming both (" + count.refusal + " | " + fewer.refusal + ")");
+        Check(weight.refusal == "the loss 'L1' has weight 0.2; the checkpoint's run trained with 0.1",
+              "a changed weight is named (" + weight.refusal + ")");
+        Check(setting.refusal == "the loss 'L1' has reduction 'sum'; the checkpoint's run trained with 'mean'",
+              "a changed loss setting is named (" + setting.refusal + ")");
+        Check(missing.refusal == "the loss 'L1' is not one of the checkpoint's run's losses",
+              "a loss of another node is named (" + missing.refusal + ")");
+        Check(same.refusal.empty(), "the same losses resume (" + same.refusal + ")");
+    }
     std::cout << "PASS: the resume checks the plan\n";
 }
 

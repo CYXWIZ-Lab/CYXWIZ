@@ -97,6 +97,11 @@ int main() {
     trained.sequence_batch.max_sequence_length=256;
     trained.sequence_batch.tokenizer_config_json=R"({"effective":{"tokenizer_type":3,"lowercase":false,"max_length":256}})";
     trained.sequence_batch.tokenizer_vocabulary_artifact=vocabulary.str();
+    // Normalize's values measured on the Train part travel with the model.
+    trained.preprocessing.has_normalization=true;trained.preprocessing.norm_statistics="training";
+    trained.preprocessing.norm_mean=0.25f;trained.preprocessing.norm_std=0.5f;
+    trained.preprocessing.norm_measured=true;trained.preprocessing.norm_measured_samples=80;
+    trained.preprocessing.norm_measured_total=100;trained.preprocessing.norm_measured_unit="rows";
     auto captured=cyxwiz::TrainingExportMetadata(trained);
     trained.batch_size=99;trained.sequence_batch.tokenizer_vocabulary_artifact.clear();
     captured.include_optimizer_state=false;captured.include_training_history=false;
@@ -116,6 +121,15 @@ int main() {
     Check(saved["training"]["batch_size"]==1,"export must use captured actual batch size");
     Check(saved["data"]["dataset_name"]=="actual_training","export must retain dataset identity");
     Check(saved["training"]["loss_function"]=="CrossEntropy","export must retain loss identity");
+    {
+        const auto& manifest_bytes=assets.at("manifest.json");
+        const auto manifest=nlohmann::json::parse(manifest_bytes.begin(),manifest_bytes.end());
+        Check(manifest["metadata"]["custom"].contains("normalization"),"the model keeps Normalize's measured values");
+        cyxwiz::GraphPreprocessingConfig restored;
+        Check(cyxwiz::RestoreNormalization(manifest["metadata"]["custom"]["normalization"].get<std::string>(),restored)&&
+                  restored.norm_mean==0.25f&&restored.norm_std==0.5f&&restored.norm_measured_samples==80,
+              "Normalize's values read back from the model");
+    }
     captured.text_tokenizer_vocab_path="must_not_be_read.vocab";
     auto conflict=exporter.ExportCyxModel(model,nullptr,nullptr,"{\"nodes\":[]}",(root/"conflict.cyxmodel").string(),captured);
     Check(!conflict.success,"ambiguous tokenizer source must fail");

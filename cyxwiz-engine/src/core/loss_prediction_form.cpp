@@ -110,6 +110,7 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
         case gui::NodeType::Embedding:
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::TransformerDecoder:
@@ -123,12 +124,12 @@ PredictionForm PredictionFormOfNode(gui::NodeType type) {
     }
 }
 
-LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan) {
+LastPredictionOp FindLastPredictionOp(const CompiledGraphPlan& plan, const CompiledLossHead& head) {
     LastPredictionOp out;
-    if (!plan.available || plan.loss_node_id < 0 || plan.prediction_pin_id < 0) return out;
+    if (!plan.available || head.loss_node_id < 0 || head.prediction_pin_id < 0) return out;
     const CompiledGraphNode* node = nullptr;
     for (const auto& edge : plan.edges) {
-        if (edge.to_node_id == plan.loss_node_id && edge.to_pin_id == plan.prediction_pin_id) {
+        if (edge.to_node_id == head.loss_node_id && edge.to_pin_id == head.prediction_pin_id) {
             node = FindPlanNode(plan, edge.from_node_id);
             break;
         }
@@ -156,6 +157,7 @@ std::string LossDisplayName(gui::NodeType loss_type) {
         case gui::NodeType::BCELoss: return "BCE Loss";
         case gui::NodeType::BCEWithLogits: return "BCE with Logits";
         case gui::NodeType::NLLLoss: return "NLL Loss";
+        case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
         case gui::NodeType::MSELoss: return "MSE Loss";
         case gui::NodeType::L1Loss: return "L1 Loss";
         case gui::NodeType::SmoothL1Loss: return "Smooth L1 Loss";
@@ -173,7 +175,8 @@ std::string LossDisplayName(gui::NodeType loss_type) {
 bool LossAppliesLastOp(gui::NodeType loss_type, const LastPredictionOp& last_op) {
     if (last_op.node_id < 0) return false;
     if (last_op.form == PredictionForm::Softmax)
-        return loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss;
+        return loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
+               loss_type == gui::NodeType::PreferencePairLoss;
     if (last_op.form == PredictionForm::Probability) return loss_type == gui::NodeType::BCEWithLogits;
     return false;
 }
@@ -201,8 +204,8 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
 
     const bool checked = loss_type == gui::NodeType::CrossEntropyLoss || loss_type == gui::NodeType::FocalLoss ||
                          loss_type == gui::NodeType::BCELoss || loss_type == gui::NodeType::BCEWithLogits ||
-                         loss_type == gui::NodeType::NLLLoss || IsContinuousLoss(loss_type) ||
-                         IsProbabilityMaskLoss(loss_type);
+                         loss_type == gui::NodeType::NLLLoss || loss_type == gui::NodeType::PreferencePairLoss ||
+                         IsContinuousLoss(loss_type) || IsProbabilityMaskLoss(loss_type);
     if (!checked) {
         out.verdict = LossFormVerdict::NoCheck;
         return out;
@@ -212,6 +215,7 @@ LossFormCheck CheckLossPredictionForm(gui::NodeType loss_type,
     switch (loss_type) {
         case gui::NodeType::CrossEntropyLoss:
         case gui::NodeType::FocalLoss:
+        case gui::NodeType::PreferencePairLoss:
             if (last_op.form == PredictionForm::Probability) {
                 out.verdict = LossFormVerdict::Warning;
                 out.on_last_op = true;

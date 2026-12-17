@@ -1907,6 +1907,31 @@ void TestWeightedLossConfigParams() {
                "JaccardLoss should preserve reduction");
     ExpectNear(jaccard_loss->GetSmooth(), 0.5f, 1e-6f,
                "JaccardLoss should preserve smooth");
+
+    // The Preference Loss: the token cross-entropy loss object for its
+    // per-token terms, one mean, beta and ignore_index resolved.
+    auto preference_cfg = MakeTabularConfig();
+    preference_cfg.loss_type = gui::NodeType::PreferencePairLoss;
+    preference_cfg.loss_params["beta"] = "0.25";
+    preference_cfg.loss_params["ignore_index"] = "-7";
+    const ResolvedLossConfiguration preference_resolved =
+        ResolveLossConfiguration(preference_cfg);
+    ExpectTrue(preference_resolved.reduction == Reduction::Mean,
+               "PreferencePairLoss should resolve a mean");
+    ExpectTrue(preference_resolved.beta.has_value(),
+               "PreferencePairLoss should resolve beta");
+    ExpectNear(*preference_resolved.beta, 0.25f, 1e-6f,
+               "PreferencePairLoss should preserve beta");
+    ExpectTrue(preference_resolved.ignore_index_applicable &&
+                   preference_resolved.ignore_index == -7,
+               "PreferencePairLoss should preserve ignore_index");
+    auto preference_built = BuildSequentialFromConfig(preference_cfg);
+    ExpectTrue(preference_built.ok(), "PreferencePairLoss config should build");
+    auto* preference_loss = dynamic_cast<CrossEntropyLoss*>(preference_built.loss.get());
+    ExpectTrue(preference_loss != nullptr,
+               "PreferencePairLoss config should construct the token CrossEntropyLoss");
+    ExpectTrue(preference_loss && preference_loss->GetReduction() == Reduction::Mean,
+               "PreferencePairLoss's cross-entropy should take the mean");
 }
 
 void TestCrossEntropyTokenShapeIgnoreIndex() {
@@ -2490,6 +2515,18 @@ void TestDebugExecutorInputSample() {
     ExpectTrue(res.success && res.input_description == "row 3 of rows, validation",
                "the given sample runs and is named: " + res.input_description);
     ExpectTrue(res.loss_value != plain.loss_value, "the given sample, not the synthetic one, reached the loss");
+
+    // The loss node's Weight is in the loss shown, as in a training run's.
+    auto weighted_cfg = MakeTabularConfig();
+    weighted_cfg.loss_params["loss_weight"] = "2";
+    for (auto& loss : weighted_cfg.losses) loss.weight = 2.0f;
+    cyxwiz::SeedCurrentArrayFireRandomEngine(11);
+    const auto one = DebugExecutor(cfg).Run();
+    cyxwiz::SeedCurrentArrayFireRandomEngine(11);
+    const auto twice = DebugExecutor(weighted_cfg).Run();
+    ExpectTrue(one.success && twice.success && std::abs(twice.loss_value - 2.0f * one.loss_value) < 1e-4f,
+               "a Weight of 2 doubles the loss shown: " + std::to_string(one.loss_value) + " and " +
+                   std::to_string(twice.loss_value));
 }
 
 // TOFIX178 6.0a: Local Debug runs a branched graph the way training does (its
@@ -4159,6 +4196,28 @@ void TestDebugExecutorUnsupportedLayerStopsBuild() {
     spdlog::info("  OK: a layer with no module stops the build with its name");
 }
 
+// A graph on named pins (a paired speech Data Input's parts, TOFIX251
+// 251.13): Local Debug steps one input, so it refuses the graph in its own
+// words, before building, whether a sample or a synthetic one was given.
+void TestDebugExecutorRefusesNamedParts() {
+    spdlog::info("--- TestDebugExecutorRefusesNamedParts ---");
+    auto cfg = MakeTabularConfig();
+    CompiledFieldPin text;
+    text.name = "text";
+    text.pin_id = 12;
+    text.role = FieldRole::Input;
+    cfg.fields = {text};
+    DebugExecutor exe(cfg);
+    auto res = exe.Run();
+    ExpectTrue(res.failure_summary == kLocalDebugOneInput,
+               "Local Debug refuses a graph on named pins in its words: " + res.failure_summary);
+    ExpectTrue(res.reached == DebugStage::BuildModel && res.model_build_traces.empty(),
+               "the refusal comes before the model is built");
+    ExpectTrue(!res.issues.empty() && res.issues.back().level == IssueLevel::Error,
+               "the refusal is reported as an error");
+    spdlog::info("  OK: Local Debug refuses a graph on named pins");
+}
+
 void TestDebugExecutorGradNormBookkeeping() {
     spdlog::info("--- TestDebugExecutorGradNormBookkeeping ---");
     // The plan listed an "all-zero weights → dead-subgraph Warning"
@@ -4577,6 +4636,7 @@ int main(int argc, char** argv) {
         TestDebugExecutorBinaryHeadBackward();
         TestDebugExecutorFirstShapeMismatch();
         TestDebugExecutorUnsupportedLayerStopsBuild();
+        TestDebugExecutorRefusesNamedParts();
         TestDebugExecutorGradNormBookkeeping();
         TestDebugExecutorTextGraph();
         TestLossMetricExplainerContract();

@@ -1,5 +1,6 @@
 #include "../src/core/node_executors/pipeline_operator_factory.h"
 #include "../src/core/node_metadata_registry.h"
+#include "../src/core/fitted_state_link.h"
 #include "../src/core/data_convert_formats.h"
 #include "../src/core/activation_codegen_contract.h"
 #include "../src/core/pipeline_runtime_capabilities.h"
@@ -289,6 +290,7 @@ bool IsSupportedPropertiesParameterType(const std::string& type) {
         "float",
         "folder",
         "int",
+        "kernel",
         "multiline",
         "password",
         "string",
@@ -790,6 +792,7 @@ void CheckPropertyTruthInventory(cyxwiz::NodeMetadataRegistry& metadata) {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -1058,7 +1061,7 @@ void CheckStandardScalerReferenceContract(
           "StandardScaler should require one table input");
     Check(HasOutputType(meta, "Scaled", gui::PinType::Dataset),
           "StandardScaler should expose one scaled table output");
-    Check(meta->parameters.size() == 10,
+    Check(meta->parameters.size() == 8,
           "StandardScaler metadata should declare every operator parameter");
     Check(ParameterMatches(meta, "columns", "string", "") &&
               ParameterMatches(meta, "label_col", "string", "") &&
@@ -1067,9 +1070,8 @@ void CheckStandardScalerReferenceContract(
               ParameterMatches(meta, "with_std", "bool", "true") &&
               ParameterMatches(meta, "transform_role", "enum", "features") &&
               ParameterMatches(meta, "operation_mode", "enum", "fit_transform") &&
-              ParameterMatches(meta, "save_state", "bool", "false") &&
               ParameterMatches(meta, "state_path", "file", "") &&
-              ParameterMatches(meta, "state_overwrite", "bool", "false"),
+              !HasParameter(meta, "save_state") && !HasParameter(meta, "state_overwrite"),
           "StandardScaler defaults should match its operator contract");
     CheckSupportAxis(meta, "Implementation Owner", "pipeline_operator_factory",
                      true, "StandardScaler");
@@ -1739,6 +1741,28 @@ void CheckBlockedNormalizationFamilyContract(
           "canonical InstanceNorm eps should win when both saved keys exist");
 }
 
+// The Length Regulator (TOFIX251 251.16): three inputs, Predicted durations
+// not required (Speak reads it; training runs without it), one output; its
+// two settings; it compiles and trains.
+void CheckLengthRegulatorContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* regulator = metadata.GetMetadata(gui::NodeType::LengthRegulator);
+    Check(regulator && regulator->status == cyxwiz::NodeImplementationStatus::Implemented &&
+              regulator->badge.empty() && cyxwiz::CanAddNodeToGraph(*regulator),
+          "Length Regulator is implemented and can be added");
+    if (!regulator) return;
+    Check(regulator->category == cyxwiz::NodeCategory::Layers, "Length Regulator is a layer (a model node)");
+    CheckSupportAxis(regulator, "Compile", "supported", true, TypeId(gui::NodeType::LengthRegulator));
+    Check(regulator->inputs.size() == 3 && regulator->inputs[0].name == "Encodings" && regulator->inputs[0].required &&
+              regulator->inputs[1].name == "Durations" && regulator->inputs[1].required &&
+              regulator->inputs[2].name == "Predicted durations" && !regulator->inputs[2].required,
+          "Length Regulator inputs: Encodings, Durations, Predicted durations (not required)");
+    Check(regulator->outputs.size() == 1 && regulator->outputs[0].name == "Frames",
+          "Length Regulator output: Frames");
+    Check(regulator->parameters.size() == 2 && ParameterMatches(regulator, "predicted_form", "enum", "log1p") &&
+              ParameterMatches(regulator, "duration_scale", "float", "1.0"),
+          "Length Regulator settings: predicted_form (log1p), duration_scale (1.0)");
+}
+
 void CheckAttentionFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     // Cross Attention trains (TOFIX140 Group C): Query over Key / Value.
@@ -2246,10 +2270,12 @@ void CheckTextVectorizerSentimentFamilyContract(
                   meta->status == cyxwiz::NodeImplementationStatus::Implemented,
               "text operator should be implemented TextProcessing metadata: " +
                   TypeId(type));
+        // A vectorizer also hands its vocabulary on its State output.
         Check(meta->inputs.size() == 1 &&
                   meta->inputs.front().type == gui::PinType::Dataset &&
-                  meta->outputs.size() == 1 &&
-                  meta->outputs.front().type == gui::PinType::Dataset,
+                  meta->outputs.size() == (cyxwiz::IsFitCapableNode(type) ? 2u : 1u) &&
+                  meta->outputs.front().type == gui::PinType::Dataset &&
+                  (meta->outputs.size() == 1 || meta->outputs[1].type == gui::PinType::State),
               "text operator should expose its one-table runtime contract: " +
                   TypeId(type));
         const auto* text_col = FindParameter(meta, "text_col");
@@ -2302,11 +2328,9 @@ void CheckTextVectorizerSentimentFamilyContract(
                   ParameterMatches(vectorizer, "output_format", "dropdown",
                                    "dense") &&
                   HasEnumValue(vectorizer, "output_format", "sparse") &&
-                  ParameterMatches(vectorizer, "save_state", "bool",
-                                   "false") &&
                   ParameterMatches(vectorizer, "state_path", "file", "") &&
-                  ParameterMatches(vectorizer, "state_overwrite", "bool",
-                                   "false"),
+                  !HasParameter(vectorizer, "save_state") &&
+                  !HasParameter(vectorizer, "state_overwrite"),
               "vectorizer should expose one output, dense/sparse format, one canonical n-gram control, and fitted-state workflow");
 
         auto legacy_op =
@@ -2327,12 +2351,12 @@ void CheckTextVectorizerSentimentFamilyContract(
               "saved vectorizer ngram_min/ngram_max aliases should still configure: " +
                   TypeId(vectorizer->type) + ": " + legacy_error);
     }
-    Check(tfidf->parameters.size() == 14 &&
+    Check(tfidf->parameters.size() == 12 &&
               ParameterMatches(tfidf, "min_df", "int", "1") &&
               ParameterMatches(tfidf, "use_idf", "bool", "true") &&
               ParameterMatches(tfidf, "smooth_idf", "bool", "true"),
           "TFIDF metadata should match its materializer fields");
-    Check(count->parameters.size() == 12 &&
+    Check(count->parameters.size() == 10 &&
               ParameterMatches(count, "binary", "bool", "false"),
           "CountVectorizer metadata should match its materializer fields");
     Check(HasOutputType(sentiment, "Sentiment", gui::PinType::Dataset) &&
@@ -2362,10 +2386,12 @@ void CheckTabularTransformFamilyContract(
                   meta->status == cyxwiz::NodeImplementationStatus::Implemented,
               "tabular transform should have implemented metadata: " +
                   TypeId(type));
+        // Missing Value also hands its fill values on its State output.
         Check(meta->inputs.size() == 1 &&
                   meta->inputs.front().type == gui::PinType::Dataset &&
-                  meta->outputs.size() == 1 &&
-                  meta->outputs.front().type == gui::PinType::Dataset,
+                  meta->outputs.size() == (cyxwiz::IsFitCapableNode(type) ? 2u : 1u) &&
+                  meta->outputs.front().type == gui::PinType::Dataset &&
+                  (meta->outputs.size() == 1 || meta->outputs[1].type == gui::PinType::State),
               "tabular transform should expose one Dataset input/output: " +
                   TypeId(type));
 
@@ -2412,7 +2438,7 @@ void CheckTabularTransformFamilyContract(
               !FindParameter(group, "text_order_by")->required &&
               !HasParameter(group, "group_by"),
           "GroupBy should expose only the parameter names consumed by its executor");
-    Check(fill->parameters.size() == 8 &&
+    Check(fill->parameters.size() == 6 &&
               ParameterMatches(fill, "value", "string", "0") &&
               !HasParameter(fill, "fill_value"),
           "FillMissing should keep one canonical constant-value control");
@@ -2579,15 +2605,14 @@ void CheckPcaContract(cyxwiz::NodeMetadataRegistry& metadata) {
           "PCA should have implemented Analytics metadata");
     Check(pca->inputs.size() == 1 &&
               HasInputType(pca, "Data", gui::PinType::Dataset) &&
-              pca->outputs.size() == 1 &&
+              pca->outputs.size() == 2 &&
               HasOutputType(pca, "Transformed", gui::PinType::Dataset) &&
+              HasOutputType(pca, "State", gui::PinType::State) &&
               !HasOutputType(pca, "Components", gui::PinType::Dataset),
           "PCA should expose only the table its operator materializes");
-    Check(pca->parameters.size() == 10 &&
+    Check(pca->parameters.size() == 8 &&
               ParameterMatches(pca, "operation_mode", "enum", "fit_transform") &&
-              ParameterMatches(pca, "save_state", "bool", "false") &&
               ParameterMatches(pca, "state_path", "file", "") &&
-              ParameterMatches(pca, "state_overwrite", "bool", "false") &&
               ParameterMatches(pca, "keep_columns", "bool", "false") &&
               ParameterMatches(pca, "feature_cols", "string", "") &&
               ParameterMatches(pca, "label_col", "string", "") &&
@@ -3134,9 +3159,9 @@ void CheckStaticCreationAdapter(cyxwiz::NodeMetadataRegistry& metadata) {
 void CheckPreprocessingScalerEncoderFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     const auto* minmax = metadata.GetMetadata(gui::NodeType::MinMaxScaler);
-    // columns, label_col, exclude_columns, min, max + the four fitted-state
-    // parameters (TOFIX129 D2).
-    Check(minmax != nullptr && minmax->parameters.size() == 9,
+    // columns, label_col, exclude_columns, min, max + the Mode and the state
+    // file (TOFIX129 D2, TOFIX253).
+    Check(minmax != nullptr && minmax->parameters.size() == 7,
           "MinMaxScaler should declare every operator parameter");
     Check(ParameterMatches(minmax, "columns", "string", "") &&
               ParameterMatches(minmax, "label_col", "string", "") &&
@@ -3145,7 +3170,7 @@ void CheckPreprocessingScalerEncoderFamilyContract(
           "MinMaxScaler metadata defaults should match its operator");
 
     const auto* robust = metadata.GetMetadata(gui::NodeType::RobustScaler);
-    Check(robust != nullptr && robust->parameters.size() == 11,
+    Check(robust != nullptr && robust->parameters.size() == 9,
           "RobustScaler should declare every operator parameter");
     Check(ParameterMatches(robust, "columns", "string", "") &&
               ParameterMatches(robust, "label_col", "string", "") &&
@@ -3160,9 +3185,8 @@ void CheckPreprocessingScalerEncoderFamilyContract(
         const auto* fitted = metadata.GetMetadata(type);
         Check(fitted != nullptr && ParameterMatches(fitted, "exclude_columns", "string", "") &&
                   ParameterMatches(fitted, "operation_mode", "enum", "fit_transform") &&
-                  ParameterMatches(fitted, "save_state", "bool", "false") &&
                   ParameterMatches(fitted, "state_path", "file", "") &&
-                  ParameterMatches(fitted, "state_overwrite", "bool", "false"),
+                  !HasParameter(fitted, "save_state") && !HasParameter(fitted, "state_overwrite"),
               "every fitted column transform should declare the fitted-state parameters");
     }
     const auto* quantile = metadata.GetMetadata(gui::NodeType::QuantileTransform);
@@ -3467,6 +3491,21 @@ void CheckLossFamilyContract(cyxwiz::NodeMetadataRegistry& metadata) {
               ParameterMatches(cross_entropy, "class_weights", "string", ""),
           "CrossEntropy should expose the compiler and backend-owned options");
 
+    // The Preference Loss: chosen-window logits and targets in, one loss out;
+    // one mean over the pairs, so no reduction.
+    const auto* preference =
+        metadata.GetMetadata(gui::NodeType::PreferencePairLoss);
+    Check(preference != nullptr && preference->IsImplemented() &&
+              cyxwiz::CanAddNodeToGraph(*preference) &&
+              HasInputType(preference, "Logits", gui::PinType::Tensor) &&
+              HasInputType(preference, "Labels", gui::PinType::Labels) &&
+              preference->outputs.size() == 1 &&
+              preference->outputs[0].type == gui::PinType::Loss &&
+              ParameterMatches(preference, "beta", "float", "0.1") &&
+              ParameterMatches(preference, "reference_checkpoint", "string", "") &&
+              ParameterMatches(preference, "ignore_index", "int", "-100"),
+          "Preference Loss should expose beta, the reference checkpoint and ignore_index");
+
     const auto* focal = metadata.GetMetadata(gui::NodeType::FocalLoss);
     Check(HasInputType(focal, "Logits", gui::PinType::Tensor) &&
               HasInputType(focal, "Labels", gui::PinType::Labels) &&
@@ -3641,6 +3680,7 @@ int main() {
     CheckBlockedUpsamplingFamilyContract(metadata);
     CheckBlockedNormalizationFamilyContract(metadata);
     CheckAttentionFamilyContract(metadata);
+    CheckLengthRegulatorContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();
@@ -5237,6 +5277,7 @@ int main() {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5362,6 +5403,7 @@ int main() {
         gui::NodeType::SmoothL1Loss,
         gui::NodeType::HuberLoss,
         gui::NodeType::NLLLoss,
+        gui::NodeType::PreferencePairLoss,
         gui::NodeType::SoftDiceLoss,
         gui::NodeType::TverskyLoss,
         gui::NodeType::JaccardLoss,
@@ -5740,6 +5782,7 @@ int main() {
         {gui::NodeType::SmoothL1Loss, "loss"},
         {gui::NodeType::HuberLoss, "loss"},
         {gui::NodeType::NLLLoss, "loss"},
+        {gui::NodeType::PreferencePairLoss, "loss"},
         {gui::NodeType::SoftDiceLoss, "loss"},
         {gui::NodeType::TverskyLoss, "loss"},
         {gui::NodeType::JaccardLoss, "loss"},
@@ -6028,6 +6071,10 @@ int main() {
           "searching binary should find BCE with Logits metadata");
     Check(SearchContainsType(metadata, "negative log likelihood", gui::NodeType::NLLLoss),
           "searching negative log likelihood should find NLL Loss metadata");
+    Check(SearchContainsType(metadata, "dpo", gui::NodeType::PreferencePairLoss),
+          "searching dpo should find Preference Loss metadata");
+    Check(SearchContainsType(metadata, "preference", gui::NodeType::PreferencePairLoss),
+          "searching preference should find Preference Loss metadata");
     Check(SearchContainsType(metadata, "soft dice", gui::NodeType::SoftDiceLoss),
           "searching soft dice should find Soft Dice Loss metadata");
     Check(SearchContainsType(metadata, "segmentation", gui::NodeType::SoftDiceLoss),
@@ -6419,7 +6466,7 @@ int main() {
         Check(fit && fit->Configure({{"columns", "a"}}, error) && fit->IsCacheable(),
               "a scaler that fits is kept: " + error);
         auto saving = operators.Create(gui::NodeType::StandardScaler);
-        Check(saving->Configure({{"columns", "a"}, {"save_state", "true"}, {"state_path", "s.cyxstate.json"}}, error) &&
+        Check(saving->Configure({{"columns", "a"}, {"state_path", "s.cyxstate.json"}}, error) &&
                   !saving->IsCacheable(),
               "a scaler that saves its fitted values is not kept: " + error);
         auto saved = operators.Create(gui::NodeType::StandardScaler);

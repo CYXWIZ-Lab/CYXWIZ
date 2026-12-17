@@ -128,9 +128,9 @@ NodeGraphContext ResolveNodeGraphContext(
     if (node_id == configuration->data_source_node_id) {
         return {"data_source", "selected"};
     }
-    if (node_id == configuration->loss_node_id) {
-        return {"loss", "selected"};
-    }
+    // Every loss of the graph (TOFIX251 251.15).
+    for (const CompiledLoss& loss : RunLosses(*configuration))
+        if (node_id == loss.node_id) return {"loss", "selected"};
     if (node_id == configuration->optimizer_node_id) {
         return {"optimizer", "selected"};
     }

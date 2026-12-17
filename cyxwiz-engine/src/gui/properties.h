@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "../core/node_metadata.h"
+#include "../core/fitted_state_presentation.h"
 #include "../core/node_presets.h"
 #include "../core/properties_presentation.h"
 #include "node_config_dialog.h"
@@ -35,6 +36,8 @@ public:
     // Its configuration dialog is loading (a Data Input's Apply): the graph
     // must not be replaced under it (TOFIX160 P6).
     bool IsDialogBusy() const { return active_dialog_ && active_dialog_->IsBusy(); }
+    // A node's configuration dialog is open.
+    bool HasOpenDialog() const { return active_dialog_ && active_dialog_->IsOpen(); }
     Properties();
     ~Properties();
 
@@ -103,8 +106,15 @@ private:
     void RenderSettings(MLNode& node);
     // Normalize per channel (TOFIX178 1.4): a typed row per image channel.
     void RenderChannelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
+    // A typed kernel (Image Edges' custom kernel): size, grid of cells, sum
+    // (properties_kernel_grid.cpp).
+    void RenderKernelRows(MLNode& node, const cyxwiz::properties_view::Setting& row);
     size_t NormalizeChannels(const MLNode& node) const;
+    void RenderNormalizeRun(const MLNode& node);
     void RenderMetadataRows(MLNode& node, const View& view);
+    // A node that fits values (TOFIX253): where they come from, what they
+    // were fitted on, who uses them; `group` holds its state file row.
+    void RenderFittedState(MLNode& node, const cyxwiz::properties_view::SettingGroup* group);
     void RenderMetadataRow(MLNode& node, const cyxwiz::properties_view::Setting& row);
     void RenderLooseTruths(MLNode& node);
     void RenderViewSettings(MLNode& node);  // Plot / Dashboard nodes: saved settings in words
@@ -129,6 +139,16 @@ private:
     cyxwiz::properties_view::Key view_key_;
     bool view_valid_ = false;
     uint64_t edit_serial_ = 0;
+    // Kernel settings shown as text, not as a grid: "<node id>:<setting>".
+    std::set<std::string> kernel_as_text_;
+    // What each state file holds, read once per file (a run writes a new
+    // file, never changes one); a file that cannot be read yet is tried
+    // again a second later. Started afresh past kStateSummariesKept.
+    struct StateSummaryRead {
+        std::optional<cyxwiz::fitted_state_view::StateSummary> summary;
+        double read_at = 0.0;  // ImGui time of the read
+    };
+    std::map<std::string, StateSummaryRead> state_summaries_;
     // Dataset facts of the Data Input nodes (registry probes), refreshed
     // at most once a second.
     std::vector<properties_truth::DatasetTruthFact> dataset_facts_;
@@ -144,11 +164,6 @@ private:
     bool section_advanced_open_ = false;
     bool section_inside_open_ = true;
     bool section_what_open_ = true;
-    // The per-bin statistics the model in use keeps for the Normalize shown
-    // (normalize_fitted_node_), read again each second.
-    std::optional<cyxwiz::FittedStep> normalize_fitted_;
-    int normalize_fitted_node_ = -1;
-    double normalize_fitted_at_ = -1.0;
     std::set<int> settings_details_open_;   // node ids with the rows' provenance shown
     std::set<int> fusion_details_open_;     // Concatenate ids with Details shown
     std::set<int> compiled_details_open_;   // node ids with AS COMPILED Details shown

@@ -68,6 +68,12 @@ public:
     size_t SourceSampleCount() const override;
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::string SourceSampleName(size_t index) const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override { return Part(BatcherPhase::Train); }
+    // From the prepared images (Resize and the fixed steps done), as Data
+    // Studio's Channel statistics measure them; nullopt when image steps run
+    // on each batch.
+    std::optional<TrainChannelMoments> MeasureTrainChannels() const override;
+    std::string SourceItemWord() const override { return "images"; }
     // The prepared set's class names, in class order.
     std::vector<std::string> ClassNames() const override;
 

@@ -53,10 +53,13 @@ flowchart LR
 2. **A model trained against its own PyTorch export.** `test_oracle_train`
    trains small zoo models (an MLP with batch norm, a GRU regressor, a
    transformer encoder classifier, a residual block on image rows, a
-   bidirectional LSTM on token ids) for a few steps and compares every step
-   with PyTorch running the Engine's own generated PyTorch code for the same
-   graph. The export is tested too: the test fails when a fresh export
-   differs from the committed one.
+   bidirectional LSTM on token ids, a model on a paired speech set's named
+   pins with a padded durations target) for a few steps and compares every
+   step with PyTorch running the Engine's own generated PyTorch code for the
+   same graph. The export is tested too: the test fails when a fresh export
+   differs from the committed one. For the speech model the first step's
+   output, loss and every gradient are compared as well, before the
+   optimizer moves anything.
 3. **A file through the data path.** `test_oracle_data` sends a tabular file
    through Data Input, a scaler fitted on the training split, the batchers
    and the training executor, and compares every row's split, every scaled
@@ -76,6 +79,7 @@ well.
 | What | Tolerance |
 | --- | --- |
 | Level 2 training steps (losses and every parameter) | atol 2e-5, rtol 2e-4 |
+| Level 2 first step of the speech model (output, loss, every gradient) | atol 1e-5 |
 | Elements no gradient reaches (found by the generator, `noise_mask`) | atol 1e-3 |
 | float64-capable devices, analysis features | to the reference in float64, per test |
 | float32-only devices (for example Intel Iris Xe) | about 5e-5 relative; iterative and chaotic methods (t-SNE) less closely |
@@ -173,7 +177,10 @@ To refresh the level 2 and 3 fixtures after changing a zoo model or the
 code export, write the exports with `test_oracle_train --write-exports
 <fixtures>/train_trajectory` (or `test_oracle_data --write-exports
 <fixtures>/data_parity`), rerun the matching generator, then update the
-manifest. The folder's `README.md` lists every current test and case.
+manifest. The generator rewrites every model, and PyTorch's results move in
+the last bits with its thread count: keep the committed records of the
+models you did not change. The folder's `README.md` lists every current test
+and case.
 
 ## Related
 

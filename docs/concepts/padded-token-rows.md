@@ -43,6 +43,22 @@ The NER Sequence Builder's table gives each sentence's real tokens in its
 `sequence_length` column (at most the maximum length), as training counts
 them.
 
+## Batch length
+
+Token tagging and language-model batches (token windows, preference pairs)
+are padded to the batch's longest row, never past the maximum length or the
+window context: a batch of short rows is built and trained at its own
+length, so rows much shorter than the context train in a fraction of the
+time. The loss and the gradients are those of the full-length batch: the
+padded targets are not counted, and every layer the steps pass keeps each
+row's real steps apart from its padding (the layers listed in [pool the
+tokens](#pool-the-tokens), causal attention included). A preference pair's
+two windows share one length. A model with a layer that reads the padded
+steps (a Flatten, a Dense over the steps, a Cross Attention, a recurrent
+layer without **Return Sequences**) pads every batch to the full length; the
+run log names the layer. A Tokenizer's table read as rows (classification)
+keeps its **Max length**.
+
 ## The Embedding's rows
 
 The Embedding that reads the Tokenizer's ids needs a row for every id: its

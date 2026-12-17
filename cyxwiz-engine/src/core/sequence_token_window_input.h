@@ -18,6 +18,7 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
                                   Vocabulary& vocabulary, int& context,
                                   std::string& error, int64_t first_row = 0) {
     auto fail=[&](const std::string& message) { error="Token windows: "+message; return false; };
+    if(!table) return fail("could not read token-window table or Parquet row group");
     auto metadata=table->schema()->metadata();
     if(!metadata) return fail("missing schema metadata; use Parquet/Arrow with the saved schema");
     auto get=[&](const char* key)->std::string { auto value=metadata->Get(key); return value.ok()?*value:std::string{}; };
@@ -43,9 +44,27 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
     // Supervised windows (TextTokenizer target_text_col) carry a per-target mask;
     // the metadata and the column must agree so a mask is never silently dropped.
     const auto supervision=get("cyxwiz.token_windows.supervision");
-    if(!supervision.empty() && supervision!="response_only") return fail("unsupported supervision '"+supervision+"'");
+    if(!supervision.empty() && supervision!="response_only" && supervision!="preference_pairs")
+        return fail("unsupported supervision '"+supervision+"'");
+    const bool paired=supervision=="preference_pairs";
     const auto mask_col=table->GetColumnByName("__target_mask");
-    if((supervision=="response_only")!=(mask_col!=nullptr)) return fail("supervision metadata and __target_mask column disagree");
+    if((!supervision.empty())!=(mask_col!=nullptr)) return fail("supervision metadata and __target_mask column disagree");
+    // A partial rejected half must not silently become a response-only sample.
+    // Count matches because GetColumnByName treats duplicate names as absent.
+    for(const auto* name: {"rejected_token_ids", "__rejected_target_mask", "__rejected_valid_targets"}) {
+        if(table->schema()->GetAllFieldIndices(name).size()!=(paired ? 1u : 0u))
+            return fail(std::string("supervision metadata requires ") +
+                        (paired ? "exactly one " : "no ") + name + " column");
+    }
+    const auto rejected_col=table->GetColumnByName("rejected_token_ids");
+    const auto rejected_mask_col=table->GetColumnByName("__rejected_target_mask");
+    const auto rejected_valid_col=table->GetColumnByName("__rejected_valid_targets");
+    if(paired && (rejected_col->type()->id()!=arrow::Type::LIST ||
+        std::static_pointer_cast<arrow::ListType>(rejected_col->type())->value_type()->id()!=arrow::Type::INT64 ||
+        rejected_mask_col->type()->id()!=arrow::Type::LIST ||
+        std::static_pointer_cast<arrow::ListType>(rejected_mask_col->type())->value_type()->id()!=arrow::Type::INT8 ||
+        rejected_valid_col->type()->id()!=arrow::Type::INT64))
+        return fail("rejected_token_ids must be list<int64>, __rejected_target_mask list<int8>, __rejected_valid_targets int64");
     if(mask_col && (mask_col->type()->id()!=arrow::Type::LIST ||
         std::static_pointer_cast<arrow::ListType>(mask_col->type())->value_type()->id()!=arrow::Type::INT8))
         return fail("__target_mask must be list<int8>");
@@ -85,6 +104,31 @@ inline bool ReadTokenWindowSamples(const std::shared_ptr<arrow::Table>& table,
             if(ids->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary.Size() || id==vocabulary.PadIndex())
                 return fail("invalid, null or padded token ID in an unpadded window");
             sample.word_ids.push_back(id);
+        }
+        if(paired) {
+            const auto cell=rejected_col->GetScalar(row), mask=rejected_mask_col->GetScalar(row), count=rejected_valid_col->GetScalar(row);
+            if(!cell.ok() || !mask.ok() || !count.ok() || !(*cell)->is_valid || !(*mask)->is_valid || !(*count)->is_valid)
+                return fail("null or unreadable rejected window");
+            const auto other=std::static_pointer_cast<arrow::Int64Array>(std::static_pointer_cast<arrow::ListScalar>(*cell)->value);
+            const auto bits=std::static_pointer_cast<arrow::Int8Array>(std::static_pointer_cast<arrow::ListScalar>(*mask)->value);
+            const int64_t expected=std::static_pointer_cast<arrow::Int64Scalar>(*count)->value;
+            if(other->length()<2 || other->length()>static_cast<int64_t>(context)+1 || bits->length()!=other->length()-1)
+                return fail("invalid rejected window length or mask length");
+            sample.rejected_target_mask.reserve(static_cast<size_t>(bits->length()));
+            sample.rejected_word_ids.reserve(static_cast<size_t>(other->length()));
+            int64_t supervised=0;
+            for(int64_t i=0;i<bits->length();++i) {
+                if(bits->IsNull(i) || (bits->Value(i)!=0 && bits->Value(i)!=1)) return fail("rejected target mask values must be 0 or 1");
+                supervised+=bits->Value(i);
+                sample.rejected_target_mask.push_back(static_cast<uint8_t>(bits->Value(i)));
+            }
+            if(supervised==0 || supervised!=expected) return fail("rejected target count differs from __rejected_valid_targets or is zero");
+            for(int64_t i=0;i<other->length();++i) {
+                const int64_t id=other->Value(i);
+                if(other->IsNull(i) || id<0 || static_cast<uint64_t>(id)>=vocabulary.Size() || id==vocabulary.PadIndex())
+                    return fail("invalid, null or padded token ID in a rejected window");
+                sample.rejected_word_ids.push_back(id);
+            }
         }
         sample.row = first_row + row;
         samples.push_back(std::move(sample));

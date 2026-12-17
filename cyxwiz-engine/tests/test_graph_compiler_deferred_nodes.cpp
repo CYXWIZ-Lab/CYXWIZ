@@ -208,6 +208,85 @@ void CheckEveryRowStepWarned(const gui::MLNode& source, const gui::MLNode& run_s
     Check(warned, "K-Means behind another step before the Data Split is warned (CW-C-0206)");
 }
 
+// The Data Loader's Labels wired into a node of the model: the forward hands
+// every data-step edge that does not end on the loss's targets the batch's
+// features (GraphExecutableModel::Forward), so before this check such a layer
+// compiled and read the features; a model given its labels would copy them.
+// Refused naming the layer; Labels into the loss's targets, through a
+// preprocessing step, or into a metric still compile. Its own function: main's
+// frame is near the stack limit.
+void CheckLabelsStayOutOfModel(const gui::MLNode& source, const gui::MLNode& split, const gui::MLNode& loader,
+                               const gui::MLNode& dense, const gui::MLNode& loss, const gui::MLNode& optimizer) {
+    const auto refused = [](const cyxwiz::TrainingConfiguration& config, int node_id) {
+        for (const auto& issue : config.issues)
+            if (issue.level == cyxwiz::IssueLevel::Error && issue.node_id == node_id &&
+                issue.error_code == std::string(cyxwiz::errors::Compiler::InvalidConnectivity) &&
+                issue.message.find("reads the labels ('Role-Aware Loader' Labels)") != std::string::npos)
+                return true;
+        return false;
+    };
+    const auto any_refused = [](const cyxwiz::TrainingConfiguration& config) {
+        for (const auto& issue : config.issues)
+            if (issue.message.find("reads the labels") != std::string::npos) return true;
+        return false;
+    };
+    auto label_dense = Node(70, gui::NodeType::Dense, "Label Dense", {Pin(7001, gui::PinType::Tensor, "Input", true)},
+                            {Pin(7002, gui::PinType::Tensor, "Output", false)});
+    label_dense.parameters["units"] = "2";
+    auto add = Node(71, gui::NodeType::Add, "Join", {Pin(7101, gui::PinType::Tensor, "Input 1", true),
+                                                     Pin(7102, gui::PinType::Tensor, "Input 2", true)},
+                    {Pin(7103, gui::PinType::Tensor, "Output", false)});
+    auto one_hot = Node(72, gui::NodeType::OneHotEncode, "One Hot", {Pin(7201, gui::PinType::Labels, "Labels", true)},
+                        {Pin(7202, gui::PinType::Tensor, "OneHot", false)});
+    cyxwiz::GraphCompiler compiler;
+    const std::vector<gui::NodeLink> chain = {Link(1, 60, 6001, 62, 6201), Link(2, 62, 6204, 63, 6301),
+                                              Link(3, 63, 6302, 2, 201), Link(8, 14, 1403, 5, 501)};
+
+    // Labels -> Dense, joined with the features' Dense, into the loss.
+    auto links = chain;
+    links.push_back(Link(4, 63, 6303, 70, 7001));
+    links.push_back(Link(5, 2, 202, 71, 7101));
+    links.push_back(Link(6, 70, 7002, 71, 7102));
+    links.push_back(Link(7, 71, 7103, 14, 1401));
+    links.push_back(Link(9, 63, 6303, 14, 1402));
+    auto config = compiler.Compile({source, split, loader, dense, label_dense, add, loss, optimizer}, links, true);
+    Check(!config.is_valid && refused(config, label_dense.id),
+          "the Loader's Labels into a Dense are refused naming it");
+
+    // Labels into the Add itself (a merge of the model).
+    links = chain;
+    links.push_back(Link(5, 2, 202, 71, 7101));
+    links.push_back(Link(6, 63, 6303, 71, 7102));
+    links.push_back(Link(7, 71, 7103, 14, 1401));
+    links.push_back(Link(9, 63, 6303, 14, 1402));
+    config = compiler.Compile({source, split, loader, dense, add, loss, optimizer}, links, true);
+    Check(!config.is_valid && refused(config, add.id), "the Loader's Labels into an Add are refused naming it");
+
+    // Labels through a preprocessing step into a Dense: still the labels.
+    links = chain;
+    links.push_back(Link(4, 63, 6303, 72, 7201));
+    links.push_back(Link(5, 72, 7202, 70, 7001));
+    links.push_back(Link(6, 2, 202, 71, 7101));
+    links.push_back(Link(7, 70, 7002, 71, 7102));
+    links.push_back(Link(10, 71, 7103, 14, 1401));
+    links.push_back(Link(9, 63, 6303, 14, 1402));
+    config = compiler.Compile({source, split, loader, dense, one_hot, label_dense, add, loss, optimizer}, links, true);
+    Check(refused(config, label_dense.id), "Labels through One Hot Encode into a Dense are refused naming the Dense");
+
+    // Labels into the loss's targets, directly and through One Hot Encode: no refusal.
+    links = chain;
+    links.push_back(Link(4, 2, 202, 14, 1401));
+    links.push_back(Link(9, 63, 6303, 14, 1402));
+    config = compiler.Compile({source, split, loader, dense, loss, optimizer}, links, true);
+    Check(!any_refused(config), "Labels into the loss's targets are not refused");
+    links = chain;
+    links.push_back(Link(4, 2, 202, 14, 1401));
+    links.push_back(Link(5, 63, 6303, 72, 7201));
+    links.push_back(Link(9, 72, 7202, 14, 1402));
+    config = compiler.Compile({source, split, loader, dense, one_hot, loss, optimizer}, links, true);
+    Check(!any_refused(config), "Labels through One Hot Encode into the loss's targets are not refused");
+}
+
 // A label the steps make (a SQL / Rename before the Split): not in the
 // source, so it is a warning checked when they run (TOFIX178 S0-e). Its own
 // function: main's frame is near the stack limit.
@@ -876,13 +955,17 @@ int main() {
     const auto& plan = config.graph_plan;
     Check(plan.available, "valid selected training path should produce graph plan");
     Check(plan.data_node_id == 1, "graph plan should record selected data node");
-    Check(plan.loss_node_id == 4, "graph plan should record selected loss node");
+    Check(plan.heads.size() == 1 && plan.heads.front().loss_node_id == 4,
+          "graph plan should record selected loss node");
     Check(plan.optimizer_node_id == 5, "graph plan should record selected optimizer node");
     Check(plan.data_pin_id == 101, "graph plan should record data output pin");
     Check(plan.label_pin_id == 102, "graph plan should record label output pin");
-    Check(plan.prediction_pin_id == 401, "graph plan should record loss prediction pin");
-    Check(plan.label_target_pin_id == 402, "graph plan should record loss target pin");
-    Check(plan.loss_output_pin_id == 403, "graph plan should record loss output pin");
+    Check(!plan.heads.empty() && plan.heads.front().prediction_pin_id == 401,
+          "graph plan should record loss prediction pin");
+    Check(!plan.heads.empty() && plan.heads.front().label_target_pin_id == 402,
+          "graph plan should record loss target pin");
+    Check(!plan.heads.empty() && plan.heads.front().loss_output_pin_id == 403,
+          "graph plan should record loss output pin");
 
     Check(HasPlanNode(plan, 1), "graph plan should include data node");
     Check(HasPlanNode(plan, 2), "graph plan should include dense node");
@@ -2660,12 +2743,15 @@ int main() {
     };
 
     config = compiler.Compile(nodes, links, true);
+    // Several losses train on their weighted sum (TOFIX251 251.15); two on
+    // the same labels give them one width (test_graph_compiler_multi_loss).
     Check(!config.is_valid,
-          "multi-head graph with two dataset-reachable losses should be invalid");
-    Check(HasIssueText(config, "exactly one dataset-reachable loss node"),
-          "multi-loss graph should report single-loss training contract");
-    Check(HasIssueText(config, "loss aggregation"),
-          "multi-loss graph should point to missing aggregation contract");
+          "two losses on the labels at two widths should be invalid");
+    Check(HasIssueText(config, "The prediction of 'Auxiliary Loss' gives 1 values a row, and that of 'Loss' gives 2 "
+                               "for the same labels: give both the labels' width"),
+          "two losses on the labels at two widths should name both");
+    Check(!HasIssueText(config, "exactly one dataset-reachable loss node"),
+          "several losses are no longer refused as such");
 
     auto second_data = Node(23,
                             gui::NodeType::DataInput,
@@ -2690,10 +2776,10 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "multi-input graph with two dataset sources feeding one loss should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "multi-input graph should report single dataset-source training contract");
-    Check(HasIssueText(config, "typed named-batch contract"),
-          "multi-input graph should point to missing named-batch contract");
+    Check(HasIssueText(config, "give several inputs from one Data Input (a paired speech set has one pin per part)"),
+          "multi-input graph should point to one Data Input's several pins");
 
     // A second Data Input into a Linear Projection's Matrix pin is that
     // step's parameters, not training rows (TOFIX129 D9): no second source.
@@ -2712,7 +2798,7 @@ int main() {
         Link(6, 4, 403, 5, 501),
     };
     config = compiler.Compile(nodes, links, true);
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "a Data Input into Linear Projection's Matrix pin is not a second dataset source");
 
     auto role_train = Node(
@@ -2774,7 +2860,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
           "Train plus role-matched external Test should compile");
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "role-matched external Test must not be treated as a second Train source");
     Check(config.dataset_roles.train.dataset_name == "role_train_dataset" &&
               config.dataset_roles.test.dataset_name == "role_test_dataset" &&
@@ -2882,6 +2968,7 @@ int main() {
           "a step on the Test input is refused with its reason");
     CheckEveryRowStepWarned(role_train, run_step,
                             {role_split, role_loader, binary_dense, binary_loss, optimizer});
+    CheckLabelsStayOutOfModel(role_train, role_split, role_loader, binary_dense, binary_loss, optimizer);
 
     auto role_dev = Node(
         64,
@@ -2944,7 +3031,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "Test role wired to the Training Dataset pin should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "misrouted Test role must retain the multi-source safety guard");
 
     links[1] = Link(2, 61, 6101, 62, 6203);
@@ -2952,7 +3039,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(!config.is_valid,
           "Test role with an extra model-input branch should be invalid");
-    Check(HasIssueText(config, "exactly one dataset source"),
+    Check(HasIssueText(config, "Rows of two files are not joined"),
           "every selected-path branch from Test must enter its named split pin");
 
     auto side_data = second_data;
@@ -2980,7 +3067,7 @@ int main() {
     config = compiler.Compile(nodes, links, true);
     Check(config.is_valid,
           "side dataset source outside selected loss path should not block compile");
-    Check(!HasIssueText(config, "exactly one dataset source"),
+    Check(!HasIssueText(config, "Rows of two files are not joined"),
           "side dataset source should not report multi-input training contract");
 
     config = compiler.Compile({data, dense, loss, optimizer},
@@ -3055,8 +3142,14 @@ int main() {
     };
 
     config = compiler.Compile(nodes, links, true);
-    Check(config.is_valid,
-          "supported imbalance parameters should compile");
+    Check(config.is_valid && !HasIssueText(config, "reads the labels"),
+          "supported imbalance parameters should compile (labels through a Split and a Loader stay on their Labels pins)");
+    auto labels_into_dense = links;
+    labels_into_dense[4] = Link(5, 31, 3104, 2, 201);
+    config = compiler.Compile(nodes, labels_into_dense, true);
+    Check(!config.is_valid && HasIssueText(config, "'Dense' reads the labels ('Balanced Loader' Labels)"),
+          "the same Loader's Labels into the Dense are refused");
+    config = compiler.Compile(nodes, links, true);
     Check(config.stratified,
           "compiler should preserve DataSplit.stratified=true in training config");
     Check(HasIssueText(config,

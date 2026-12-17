@@ -19,9 +19,25 @@ generated: true
 
 Backend header of the plugin SDK; [every header](../../index.md).
 
+## RegressionLoss
+
+`class cyxwiz::RegressionLoss : public cyxwiz::Loss, public cyxwiz::SequenceLengthReader`
+
+The base of MSE, L1, Smooth L1 and Huber Loss: a loss that reads the targets' lengths. Given a padded target's SequenceLengths (targets [batch, steps, ...], each row's first lengths[b] steps real), only the real steps count, as PyTorch's masked mean (l(p, t, reduction='none') \* m).sum() / (m.sum() \* F), with m 1 on a real step and F the product of the axes after the steps. The lengths are kept for every Forward and Backward until the next SetSequenceLengths; null clears them, and then the loss reads every element exactly as before.
+
+- Mean: the sum over real elements over their count, sum(m) \* F. That count stays on the device and is GetLastMeanReductionDenominator after a Forward, so a training loop weighs the batch by its real elements.
+- Sum: the sum over real elements. None: each element, 0 on a pad.
+- Backward: 0 on every pad element, so a pad's prediction or target value changes nothing.
+- A batch with no real element gives loss 0, gradient 0 and a count of 0 (no NaN, nothing read back from the device).
+- The predictions must have the targets' shape; steps that differ are refused by name (a masked loss compares step by step), as are targets without a step axis or with more than 4 axes, and lengths for another batch or step count.
+
+- `explicit RegressionLoss(Reduction reduction)`
+- `void SetSequenceLengths(std::shared_ptr<const SequenceLengths> lengths) override`
+- `const Tensor* GetLastMeanReductionDenominator() const override`: The real elements of the last masked Mean Forward (float32 [1], on the device); null after an unmasked Forward or another reduction.
+
 ## MSELoss
 
-`class cyxwiz::MSELoss : public cyxwiz::Loss`
+`class cyxwiz::MSELoss : public cyxwiz::RegressionLoss`
 
 - `explicit MSELoss(Reduction reduction = Reduction::Mean)`
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`
@@ -30,7 +46,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 ## L1Loss
 
-`class cyxwiz::L1Loss : public cyxwiz::Loss`
+`class cyxwiz::L1Loss : public cyxwiz::RegressionLoss`
 
 - `explicit L1Loss(Reduction reduction = Reduction::Mean)`
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`
@@ -39,7 +55,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 ## SmoothL1Loss
 
-`class cyxwiz::SmoothL1Loss : public cyxwiz::Loss`
+`class cyxwiz::SmoothL1Loss : public cyxwiz::RegressionLoss`
 
 - `explicit SmoothL1Loss(float delta = 1.0f, Reduction reduction = Reduction::Mean)`
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`
@@ -49,7 +65,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 
 ## HuberLoss
 
-`class cyxwiz::HuberLoss : public cyxwiz::Loss`
+`class cyxwiz::HuberLoss : public cyxwiz::RegressionLoss`
 
 - `explicit HuberLoss(float delta = 1.0f, Reduction reduction = Reduction::Mean)`
 - `Tensor Forward(const Tensor& predictions, const Tensor& targets) override`

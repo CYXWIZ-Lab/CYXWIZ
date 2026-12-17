@@ -176,6 +176,10 @@ TrainingRecipe ResolveRun(const TrainingConfiguration& config, const RunDatasets
     if (data.media) {
         if (auto media = data.media(config, name)) return std::move(*media);
     }
+    // A graph on a paired speech Data Loader's pins (TOFIX251 251.13) reads the
+    // media recipe's speech batcher; no table is read in its place. (The
+    // Server Node refuses such a set when it plans the job.)
+    if (config.HasFields()) return NotLoaded("the paired speech set", name);
 
     const auto sparse = Find(data.sparse, name);
     const auto memory = Find(data.arrow, name);

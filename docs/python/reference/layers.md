@@ -21,6 +21,18 @@ Part of the [pycyxwiz API reference](index.md), pycyxwiz 0.2.0: each name with t
 
 ## Classes
 
+### `AvgPool1D`
+
+Derives from `Layer`.
+
+| Member | What it does |
+|---|---|
+| `AvgPool1D(self: AvgPool1D, pool_size: int, stride: int = -1, padding: int = 0) -> None` | Create a 1D Average Pooling layer on [L, C, N] (torch AvgPool1d; stride defaults to pool_size) |
+| `backward(self: AvgPool1D, grad_output: Tensor) -> Tensor` | Backward pass: compute gradients |
+| `forward(self: AvgPool1D, input: Tensor) -> Tensor` | Forward pass: apply average pooling |
+| `get_parameters(self: AvgPool1D) -> dict[str, Tensor]` |  |
+| `set_parameters(self: AvgPool1D, params: Mapping[str, Tensor]) -> None` |  |
+
 ### `AvgPool2D`
 
 Derives from `Layer`.
@@ -51,11 +63,12 @@ Derives from `Layer`.
 
 | Member | What it does |
 |---|---|
-| `Conv1D(self: Conv1D, in_channels: int, out_channels: int, kernel_size: int, stride: int = 1, padding: int = 0, dilation: int = 1, use_bias: bool = True) -> None` | Create a 1D Convolutional layer |
+| `Conv1D(self: Conv1D, in_channels: int, out_channels: int, kernel_size: int, stride: int = 1, padding: int = 0, dilation: int = 1, use_bias: bool = True, groups: int = 1) -> None` | Create a 1D Convolutional layer on [L, C, N] (torch Conv1d; groups divides both channel counts) |
 | `backward(self: Conv1D, grad_output: Tensor) -> Tensor` | Backward pass: compute gradients |
 | `dilation` (property) |  |
 | `forward(self: Conv1D, input: Tensor) -> Tensor` | Forward pass: apply 1D convolution |
 | `get_parameters(self: Conv1D) -> dict[str, Tensor]` | Get parameters {'weights': Tensor, 'bias': Tensor} |
+| `groups` (property) |  |
 | `in_channels` (property) |  |
 | `kernel_size` (property) |  |
 | `out_channels` (property) |  |
@@ -253,6 +266,18 @@ Derives from `Layer`.
 | `out_features` (property) | Number of output features |
 | `set_parameters(self: LinearLayer, params: Mapping[str, Tensor]) -> None` | Set parameters from dict |
 
+### `MaxPool1D`
+
+Derives from `Layer`.
+
+| Member | What it does |
+|---|---|
+| `MaxPool1D(self: MaxPool1D, pool_size: int, stride: int = -1, padding: int = 0) -> None` | Create a 1D Max Pooling layer on [L, C, N] (torch MaxPool1d; stride defaults to pool_size) |
+| `backward(self: MaxPool1D, grad_output: Tensor) -> Tensor` | Backward pass: compute gradients |
+| `forward(self: MaxPool1D, input: Tensor) -> Tensor` | Forward pass: apply max pooling |
+| `get_parameters(self: MaxPool1D) -> dict[str, Tensor]` |  |
+| `set_parameters(self: MaxPool1D, params: Mapping[str, Tensor]) -> None` |  |
+
 ### `MaxPool2D`
 
 Derives from `Layer`.
@@ -323,6 +348,18 @@ Derives from `Layer`.
 | `num_layers` (property) |  |
 | `reset_state(self: RNN) -> None` | Reset hidden state |
 | `set_parameters(self: RNN, params: Mapping[str, Tensor]) -> None` | Set RNN parameters |
+
+### `SequenceBatchNorm`
+
+Derives from `Layer`.
+
+| Member | What it does |
+|---|---|
+| `SequenceBatchNorm(self: SequenceBatchNorm, num_features: int, eps: float = 9.999999747378752e-06, momentum: float = 0.10000000149011612) -> None` | Create a Batch Norm on [L, C, N] (torch BatchNorm1d on [N, C, L]) |
+| `backward(self: SequenceBatchNorm, grad_output: Tensor) -> Tensor` | Backward pass: compute gradients |
+| `forward(self: SequenceBatchNorm, input: Tensor) -> Tensor` | Forward pass: normalize batch |
+| `get_parameters(self: SequenceBatchNorm) -> dict[str, Tensor]` | Get parameters {'gamma', 'beta', 'running_mean', 'running_var', 'grad_gamma', 'grad_beta'} |
+| `set_parameters(self: SequenceBatchNorm, params: Mapping[str, Tensor]) -> None` |  |
 
 ### `TransformerDecoderLayer`
 

@@ -178,6 +178,19 @@ LayerCost CountLayerMultiplyAdds(const CompiledLayer& layer) {
                 break;
             case gui::NodeType::CrossAttention:
                 return NotCounted("Depends on the Key length, which the compile does not record.");
+            case gui::NodeType::LengthRegulator: {
+                // One alignment matmul per row (TOFIX251 251.16): frames x
+                // characters x width; the frames are the walk's (each batch
+                // brings its own).
+                if (layer.input_shape.size() != 2 || layer.output_shape.size() != 2)
+                    return NotCounted("its Encodings have no characters yet");
+                const long long frames = static_cast<long long>(layer.output_shape[0]);
+                const long long characters = static_cast<long long>(layer.input_shape[0]);
+                const long long width = static_cast<long long>(layer.input_shape[1]);
+                const long long value = frames * characters * width;
+                return {true, value, Count(frames) + "\xC2\xB7" + Count(characters) + "\xC2\xB7" + Count(width) + " = " +
+                                         Count(value)};
+            }
             case gui::NodeType::PluginCustom:
                 return NotCounted("An extension node: its cost is its own code's.");
             case gui::NodeType::SqueezeExcitation: {

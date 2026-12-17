@@ -585,6 +585,66 @@ void TestCallbacksOutsideMutexAndThrowingCallbacks() {
 
 } // namespace
 
+// Apply reuses a loaded set only while its files are those it was read from.
+void TestSourceChanged() {
+    namespace fs = std::filesystem;
+    RegistryFixture fixture;
+    auto& registry = cyxwiz::DataRegistry::Instance();
+    const auto write = [](const fs::path& path, const std::string& text) {
+        fs::create_directories(path.parent_path());
+        std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+    };
+    // Windows' file clock can give two writes in a row one time.
+    const auto later = [](const fs::path& path) {
+        fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));
+    };
+    Check(!registry.DatasetSourceChanged("never_loaded"), "a set that is not loaded has no source to change");
+
+    const fs::path csv = fixture.TempPath("source_changed.csv");
+    write(csv, "a,b\n1,2\n3,4\n");
+    const auto load = [&] {
+        registry.LoadTabularCSV(csv.string(), "source_table");
+        return registry.GetArrowDataset("source_table")->GetNumRows();
+    };
+    Check(load() == 2 && !registry.DatasetSourceChanged("source_table"), "a table just read from its file");
+    write(csv, "a,b\n1,2\n3,4\n5,6\n");
+    Check(registry.DatasetSourceChanged("source_table"), "a row added to the CSV is a change");
+    const auto old_table = registry.GetArrowDataset("source_table");
+    Check(load() == 3 && !registry.DatasetSourceChanged("source_table"), "reading it again takes the row and settles it");
+    later(csv);
+    Check(registry.DatasetSourceChanged("source_table"), "the same bytes written again count as a change");
+    load();
+    // A failed load gives the earlier table back: it is not what the file holds.
+    registry.RestoreTabularDataset("source_table", old_table, nullptr, csv.string());
+    Check(registry.DatasetSourceChanged("source_table"), "a rolled back table is read again at the next Apply");
+    load();
+    fs::remove(csv);
+    Check(registry.DatasetSourceChanged("source_table"), "a file that is gone is a change (the load then says so)");
+    Check(registry.RegisterArrowTable(MakeTable(5), "source_none") && !registry.DatasetSourceChanged("source_none"),
+          "a table made in memory has no file");
+
+    const fs::path folder = fixture.TempPath("source_changed");
+    write(folder / "cats" / "1.png", "x");
+    write(folder / "dogs" / "1.png", "x");
+    cyxwiz::DataRegistry::ImageDatasetEntry images;
+    images.folder_path = folder.string();
+    registry.RegisterImageDataset("source_images", images);
+    cyxwiz::DataRegistry::TextDatasetEntry text;
+    text.source_path = folder.string();
+    registry.RegisterTextDataset("source_text", text);
+    Check(!registry.DatasetSourceChanged("source_images") && !registry.DatasetSourceChanged("source_text"),
+          "class folders just read");
+    write(folder / "cats" / "2.png", "x");
+    later(folder / "cats");
+    Check(registry.DatasetSourceChanged("source_images") && registry.DatasetSourceChanged("source_text"),
+          "a file added to a class folder is a change");
+    registry.UnregisterImageDataset("source_images");
+    registry.UnregisterTextDataset("source_text");
+    Check(!registry.DatasetSourceChanged("source_images") && !registry.DatasetSourceChanged("source_text"),
+          "an unloaded set keeps nothing");
+    fs::remove_all(folder);
+}
+
 int main() {
     TestAbsentSuccessAndDefaultInvalid();
     TestInvalidInputsRetainPriorState();
@@ -597,6 +657,7 @@ int main() {
     TestPriorParquetReplacement();
     TestNamespaceCollisionsReject();
     TestCallbacksOutsideMutexAndThrowingCallbacks();
+    TestSourceChanged();
     checks += RunStagedPublicationTests();
 
     std::cout << "Tabular publication tests passed: " << checks.load()

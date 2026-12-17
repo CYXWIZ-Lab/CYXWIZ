@@ -79,8 +79,8 @@ The Studio bar also checks the graph as you edit: the chip beside
 1. Press **F5**, or select **Train** on the Studio bar.
 2. The **Training Dashboard** opens at the bottom right. Its state reads
    *Preparing*, then *Training*. On the Studio bar, **Train** becomes
-   **Epoch 1 / 10** with **Pause** and **Stop**, and the links on the
-   canvas pulse.
+   **Epoch 1 / 10** with **Pause** and **Stop**, and lights run along the
+   links on the canvas.
 3. Wait for the state to read *Completed*. On a CPU the ten epochs take a
    few seconds.
 

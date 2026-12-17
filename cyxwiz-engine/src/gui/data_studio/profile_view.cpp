@@ -126,6 +126,10 @@ void ProfileView::Reprofile() {
         error_.clear();
         return;
     }
+    if (entry->modality == DatasetModality::PairedSpeech) {
+        error_ = "This dataset is paired speech (recordings with their text): it has no columns to profile.";
+        return;
+    }
     if (entry->storage != DatasetStorageKind::InMemoryArrow && entry->storage != DatasetStorageKind::DiskBackedParquet) {
         error_ = std::string("This dataset is ") + StorageText(entry->storage) + ": it has no columns to profile.";
         return;

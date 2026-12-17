@@ -112,6 +112,16 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
         v.headline_tone = AccuracyTone(m.test_accuracy);
         v.chips = {{"loss " + Fixed(m.test_loss, 4), Tone::Neutral},
                    {Count(static_cast<long long>(m.total_target_values)) + " target tokens", Tone::Neutral}};
+        // Preference Loss (DPO): the loss is the pair loss; token accuracy reads the chosen answers.
+        if (m.preference_mode) {
+            v.chips.front().text = "pair loss " + Fixed(m.test_loss, 4);
+            v.chips.push_back({Count(static_cast<long long>(m.preference_pairs)) + " pairs", Tone::Neutral});
+            v.tiles = {{Fixed(m.test_margin, 4), "Margin",
+                        "How much more the model prefers the chosen answer than the reference does, summed over "
+                        "the answer's tokens (the mean over the pairs)."},
+                       {Percent(m.test_reward_accuracy), "Reward accuracy",
+                        "Share of pairs where the model prefers the chosen answer."}};
+        }
     } else if (m.regression_mode) {
         v.headline = "MAE " + Fixed(m.test_mae, 4);
         v.headline_tone = Tone::Neutral;
@@ -128,14 +138,27 @@ View BuildView(const TestingMetrics& m, const TestingMetrics* previous) {
             v.note = v.note.empty() ? nn : nn + " " + v.note;
         }
         if (std::isfinite(m.test_loss)) v.chips.push_back({"loss " + Fixed(m.test_loss, 4), Tone::Neutral});
-        v.chips.push_back({"macro F1 " + Fixed(m.macro_f1, 4), Tone::Neutral});
-        v.chips.push_back({"weighted F1 " + Fixed(m.weighted_f1, 4), Tone::Neutral});
-        if (m.roc && m.roc->success) v.chips.push_back({"AUC " + Fixed(m.roc->auc, 4), Tone::Neutral});
-        v.tiles = {{Fixed(m.macro_precision, 4), "macro precision"},
-                   {Fixed(m.macro_recall, 4), "macro recall"},
-                   {Fixed(m.macro_f1, 4), "macro F1"},
-                   {Fixed(m.weighted_f1, 4), "weighted F1"}};
+        // The F1s, AUC and the per-class tiles come from the kept rows.
+        if (m.rows_note.empty()) {
+            v.chips.push_back({"macro F1 " + Fixed(m.macro_f1, 4), Tone::Neutral});
+            v.chips.push_back({"weighted F1 " + Fixed(m.weighted_f1, 4), Tone::Neutral});
+            if (m.roc && m.roc->success) v.chips.push_back({"AUC " + Fixed(m.roc->auc, 4), Tone::Neutral});
+            v.tiles = {{Fixed(m.macro_precision, 4), "macro precision"},
+                       {Fixed(m.macro_recall, 4), "macro recall"},
+                       {Fixed(m.macro_f1, 4), "macro F1"},
+                       {Fixed(m.weighted_f1, 4), "weighted F1"}};
+        }
     }
+    // A graph that reads several inputs keeps no rows (TOFIX251 251.13).
+    if (!m.rows_note.empty()) v.note = v.note.empty() ? m.rows_note : m.rows_note + " " + v.note;
+    // A graph with several losses (TOFIX251 251.15): the loss chip is their
+    // total; each loss with its weight, and what the single figures are.
+    for (const TestLossPart& part : m.loss_parts) {
+        char weight[32] = "";
+        if (part.weight != 1.0f) std::snprintf(weight, sizeof(weight), " x %g", static_cast<double>(part.weight));
+        v.facts.emplace_back("Loss '" + part.label + "'" + weight, Fixed(part.loss, 4));
+    }
+    if (!m.loss_parts_note.empty()) v.note = v.note.empty() ? m.loss_parts_note : m.loss_parts_note + " " + v.note;
     if (m.samples_per_second > 0.0f)
         v.chips.push_back({Count(static_cast<long long>(m.samples_per_second + 0.5f)) + " samples/s", Tone::Neutral});
 

@@ -17,19 +17,19 @@ related:
 
 A chart of the data at this point; double-click to open it and pick the plot type.
 
-Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
+Connect any table: a Data Input, a transform or an evaluation node. Only the nodes above the plot run, in the background; nodes that run only inside training cannot be plotted yet and the node says so. On images it shows pictures: on an image-folder Data Input a gallery (a page at a time, by class), on an image step a few samples before and after it; File list gives the images' list as a table. On a classic classifier's Model output (SVM, KNN, Logistic Regression, Naive Bayes, the tree models) it draws the decision boundary: the model run on a grid over two features, with the test rows of a Classic Model Predictor linked from the same Model output on top and the wrong ones ringed. On a network's output layer (the layer linked into the loss) or its Output node it draws the decision boundary of the trained model (the last one trained, or a loaded checkpoint): each grid point goes through the model's own Normalize, the rows of its last Run Test go on top; before a test, a sample of the training rows. A middle layer, an image model, a regressor or a sequence model is refused with the reason (a Projector shows how a layer places the rows). The Model window's Decision boundary tab (Tools > Evaluation > Decision Boundary) draws the same boundary without a node, and its Put it on the canvas adds this node on the output layer. The plot type, columns and labels are saved in the node; the data is read again, never saved in the graph.
 
 | | |
 | --- | --- |
 | Category | [Visualization](../categories/visualization.md) |
 | Status | Runs |
-| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution |
+| Search words | plot, chart, graph, visualize, histogram, scatter, line, bar, pie, box, violin, heatmap, area, step, stem, error, distribution, image, gallery, before, after, decision, boundary, classifier, network, trained model |
 
 ## Inputs
 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
-| **Data** | Tensor | No | 1 | The table to plot |
+| **Data** | Tensor | No | 1 | The table to plot, a classifier's Model output, or a network's output layer (their decision boundary) |
 
 ## Outputs
 
@@ -39,7 +39,7 @@ None: the node ends a branch of the graph.
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window) |
+| plot_spec | `plot_spec` | Text | (empty) |   | The run | Plot settings (set in the Plot window, or taken from the Model window's Decision boundary when it put the node on the canvas): the type, columns and labels; for a decision boundary (a classifier's Model output or a network's output layer) the view, shading, X and Y features, what the other features are held at, the grid and the rows on top (Run Test's rows for a network) |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 
@@ -52,3 +52,64 @@ The node runs on the device chosen for the run (CPU or a GPU); a node does not f
 | Workflow Lane | visualization | Yes | Category-derived fallback used only when no narrower runtime workflow lane is declared. |
 | Implementation Owner | ui only | Yes | No graph runtime or training backend owner is registered; this node is currently a UI/panel workflow surface. |
 | Support State | partial | Yes | As above |
+
+## Usage
+
+```text
+Double-click to open the Plot window. Only the nodes above the plot run, in the background; training skips the node. On an image step the samples go through the graph's own steps up to the node; a graph edit reads them again while the window is open.
+```
+
+## Tips
+
+- On an image step: 8 samples, each before beside after; Other samples reads the next ones.
+- On the image folder: a gallery with a class filter, file order or random.
+- File list (table) gives the images' list with every table plot.
+- Defaults for images in Preferences > Studio > Plot node pictures.
+
+## A classifier's decision boundary
+
+Linked to a classic classifier's **Model** output (SVM, KNN, Logistic
+Regression, Naive Bayes, Decision Tree, Random Forest, Gradient Boosting),
+the Plot node opens on **Decision boundary** (under **Model results**): the
+fitted model run on a grid over two of its features, the others held at
+their training median or a training row's values, with the test rows of a
+**Classic Model Predictor** linked from the same Model output on top and the
+wrong ones ringed. With three or more features **View > PCA map** places the
+rows by their two widest directions instead (a map of the rows, not a
+boundary). The grid size, shading and rows on top default to **Preferences >
+Studio > Plot node decision boundary**. See
+[Draw a classifier's decision boundary](../../../user-guide/evaluation/decision-boundary.md).
+
+## Images
+
+On an image graph the Plot node shows pictures instead of a table:
+
+- **On the image-folder Data Input: Gallery.** The images a page at a
+  time with their class, a class filter with counts, in file order or
+  random (seeded: the same images each time), the page size and the
+  picture size. Hover a picture for its file and size; click it for the
+  full-size viewer.
+- **On an image step (Resize, Center Crop, Image Edges, Horizontal Flip,
+  the other image steps): Before and after.** A few samples (8 by
+  default), each as the picture entering the step beside what it makes,
+  through the graph's own steps up to that node, with the code Data
+  Studio's Prepare runs. An output that is neither grey nor RGB shows each
+  channel as its own picture; a per-batch step shows four draws, named
+  *Draw 1* to *Draw 4*. A strip
+  names the steps up to the node; the per-batch steps after it are dimmed.
+  **Other samples** reads the next ones; click a pair for full size.
+- **No Resize in the graph:** each image at its own size, its longest side
+  at most 256 px; the header says so.
+- **File list (table)** shows the images' list (path, class, size) as a
+  table with every table plot type; **Before and after** or **Gallery**
+  in the type list goes back. While pictures show, the table types are
+  listed but off.
+
+A graph edit reads the pictures again by itself while the window is open
+(a read still running is stopped and started again); a closed window reads
+when it opens. The header's time is that of the pictures shown. A step that
+fails on one image shows its error on that image; the others still show.
+Nodes that run only inside training (the layers) still cannot be plotted.
+The defaults (images shown, picture size, page size, picture size in the
+gallery, file order or random) are in **Preferences > Studio > Plot node
+pictures**; each node's window keeps its own in `plot_spec`.

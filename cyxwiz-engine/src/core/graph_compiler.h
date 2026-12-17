@@ -10,6 +10,7 @@
 #include "metric_learning_batch.h"
 #include "training_parameter_contract.h"
 #include "learning_rate_range_test.h"
+#include "loss_node_types.h"
 #include "model_decision.h"
 #include "training_scheduler_controller.h"
 #include "training_generation_preview_settings.h"
@@ -17,6 +18,7 @@
 #include "graph_model.h"
 #include "image_cv_steps.h"
 #include "image_split_counts.h"
+#include "sample_split.h"
 #include "token_lengths.h"
 #include "../preprocessing/preprocessing_config.h"
 #include <cyxwiz/audio_dsp.h>
@@ -28,7 +30,10 @@
 #include <memory>
 #include <vector>
 #include <map>
+#include <unordered_map>
+#include <cstdio>
 #include <string>
+#include <string_view>
 #include <optional>
 
 namespace cyxwiz {
@@ -84,6 +89,11 @@ struct CompiledLayer {
     // from the factory registered for this type id.
     std::string extension_type_id;
     std::string extension_version;
+
+    // A Length Regulator (TOFIX251 251.16): the padded part whose frames its
+    // output matches (the losses after it read it as their targets); its
+    // lengths give the frame count. Empty for every other layer.
+    std::string frames_part;
 };
 
 /**
@@ -120,6 +130,20 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // "training" (TOFIX253 Part B): measured at the start of each run on the
+    // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
+    // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
+    // and kept with the trained model. Until measured: 0 / 1.
+    bool norm_per_channel = false;
+    bool norm_measured = false;
+    size_t norm_measured_samples = 0;  // the Train items measured
+    size_t norm_measured_total = 0;    // of the items of every part
+    std::string norm_measured_unit;    // images, rows, clips
+    std::string norm_measured_at;      // "2026-12-10 14:02"
+    // The values are not known yet: they are measured when a run starts.
+    bool NormalizeMeasuresAtRunStart() const {
+        return has_normalization && norm_statistics == "training" && !norm_measured;
+    }
 
     bool has_onehot = false;
     size_t num_classes = 0;
@@ -460,6 +484,33 @@ struct PinMemoryTransferStatus {
     }
 };
 
+// One loss of the graph's objective (TOFIX251 251.15): the graph trains on
+// the sum of each loss times its weight, one forward, one backward through
+// the shared layers, one optimizer step. TrainingConfiguration::losses holds
+// every loss, in node id order, one for a one-loss graph.
+struct CompiledLoss {
+    int node_id = -1;
+    // The node's name, then the named part its targets read ("L1 Loss \xC2\xB7
+    // audio"); " (#id)" added when two losses would read alike.
+    std::string label;
+    gui::NodeType type = gui::NodeType::CrossEntropyLoss;
+    std::map<std::string, std::string> params;
+    float weight = 1.0f;          // kLossWeightParameter; the objective multiplies by it
+    int prediction_pin_id = -1;   // the loss node's Predictions pin
+    // The named part its targets read (a paired speech set's); empty: the
+    // Data Input's labels.
+    std::string target_part;
+    bool target_padded = false;   // that part is padded after each row's steps
+    bool continuous = false;      // numeric targets (MAE, RMSE); else classes (accuracy)
+    size_t output_size = 0;       // the prediction's values per sample (its last axis)
+    // An extension loss (TOFIX125 P7): it trains alone.
+    std::string extension_type_id;
+    std::string extension_version;
+    std::string extension_name;
+
+    bool operator==(const CompiledLoss&) const = default;
+};
+
 /**
  * Complete training configuration extracted from graph
  */
@@ -487,6 +538,15 @@ struct TrainingConfiguration {
     // Layers with several inputs (Cross Attention): the graph runtime runs
     // them, so the model is built as a graph even without graph ops.
     std::vector<int> multi_input_layer_node_ids;
+    // A source with named parts (a paired speech set on its Data Loader's
+    // pins, TOFIX251 251.13, 251.13b): each part's pin, what Compile bound it
+    // to, in pin order; also in graph_plan.field_pins. Empty: the batch is one
+    // input. Such a graph always runs on the graph runtime
+    // (RunsOnGraphRuntime).
+    std::vector<CompiledFieldPin> fields;
+    // The node whose output pins carry those parts (the field node; also
+    // graph_plan.field_node_id); -1 without parts.
+    int field_node_id = -1;
 
     // Passive metric-learning graph contract. Populated when the selected
     // training path contains metric-learning nodes, but remains
@@ -509,6 +569,10 @@ struct TrainingConfiguration {
 
     // Dataset configuration
     std::string dataset_name;           // Name of dataset in DataRegistry
+    // The graph it was compiled from (ModelGraphFingerprint, graph_fingerprint.h;
+    // "" when not known): kept with the trained model, so a later edit of the
+    // model or its data shows the model as out of date.
+    std::string graph_fingerprint;
     int data_source_node_id = -1;       // Selected DataInput node
     ResolvedDatasetPartitions dataset_roles;  // Typed partition resolution
     // Columns the Data Input's column roles keep out of the features (TOFIX129
@@ -637,6 +701,11 @@ struct TrainingConfiguration {
     // historical scalar `y`; wider outputs use `y`, `y_1`, ... in order.
     size_t time_series_target_width = 1;
 
+    // Every loss of the graph, in node id order (TOFIX251 251.15). The fields
+    // below are the first loss's (RunLosses reads a configuration made in
+    // code, which names its one loss there).
+    std::vector<CompiledLoss> losses;
+
     // Loss function
     int loss_node_id = -1;              // Selected loss node
     gui::NodeType loss_type = gui::NodeType::CrossEntropyLoss;
@@ -747,6 +816,22 @@ struct TrainingConfiguration {
     }
     bool HasErrors() const { return CountIssues(IssueLevel::Error) > 0; }
 
+    // The batch has named parts (fields above).
+    bool HasFields() const { return !fields.empty(); }
+    // The named part called `name`; null when the batch has none.
+    const CompiledFieldPin* FieldNamed(const std::string& name) const {
+        for (const auto& field : fields)
+            if (field.name == name) return &field;
+        return nullptr;
+    }
+    // The model is a GraphExecutableModel, not a layer stack: graph
+    // operations, layers with several inputs, a source with named parts, or
+    // several losses (a prediction per loss).
+    bool RunsOnGraphRuntime() const {
+        return !graph_op_node_ids.empty() || !multi_input_layer_node_ids.empty() || HasFields() ||
+               losses.size() > 1;
+    }
+
     BackendPlacementSummary SummarizeBackendPlacements() const {
         BackendPlacementSummary summary;
         summary.total = backend_placements.size();
@@ -781,7 +866,10 @@ struct TrainingConfiguration {
         }
     }
 
-    std::string GetLossName() const {
+    std::string GetLossName() const { return LossNameOf(loss_type, loss_extension_name); }
+    // A loss type's name (an extension loss: its extension's name); every
+    // loss of a graph with several (TOFIX251 251.15) is named by it.
+    static std::string LossNameOf(gui::NodeType loss_type, const std::string& loss_extension_name = {}) {
         switch (loss_type) {
             case gui::NodeType::MSELoss: return "MSE";
             case gui::NodeType::CrossEntropyLoss: return "CrossEntropy";
@@ -798,6 +886,7 @@ struct TrainingConfiguration {
             case gui::NodeType::TripletLoss: return "Triplet";
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
+            case gui::NodeType::PreferencePairLoss: return "PreferencePair";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }
@@ -826,6 +915,66 @@ inline bool UsesContinuousTargetMetrics(
            config.loss_type == gui::NodeType::HuberLoss;
 }
 
+// The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
+// configuration made in code names its one loss in loss_type / loss_params:
+// that one, of the weight its parameters give, its targets the part bound as
+// the target (FieldRole::Target) when the batch has named parts.
+inline std::vector<CompiledLoss> RunLosses(const TrainingConfiguration& config) {
+    if (!config.losses.empty()) return config.losses;
+    CompiledLoss loss;
+    loss.node_id = config.loss_node_id;
+    loss.type = config.loss_type;
+    loss.params = config.loss_params;
+    loss.weight = LossWeightOf(config.loss_params).value_or(1.0f);
+    loss.continuous = UsesContinuousTargetMetrics(config);
+    loss.output_size = config.output_size;
+    loss.extension_type_id = config.loss_extension_type_id;
+    loss.extension_version = config.loss_extension_version;
+    loss.extension_name = config.loss_extension_name;
+    for (const auto& field : config.fields) {
+        if (field.role != FieldRole::Target) continue;
+        loss.target_part = field.name;
+        loss.target_padded = field.lengths_padded;
+        break;
+    }
+    loss.label = config.GetLossName();
+    return {loss};
+}
+
+// The run's loss by name: one loss's name as GetLossName gives it; a graph
+// with several (TOFIX251 251.15) their names joined. Each weight other than 1
+// goes before its loss ("MSE + 0.5 x L1", "0.5 x MSE"). The record a run, a
+// saved model and an export keep.
+inline std::string RunLossName(const TrainingConfiguration& config) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2 && (losses.empty() || losses.front().weight == 1.0f)) return config.GetLossName();
+    std::string name;
+    for (size_t i = 0; i < losses.size(); ++i) {
+        if (i > 0) name += " + ";
+        if (losses[i].weight != 1.0f) {
+            char weight[32];
+            std::snprintf(weight, sizeof(weight), "%g", static_cast<double>(losses[i].weight));
+            name += std::string(weight) + " x ";
+        }
+        name += losses.size() == 1 ? config.GetLossName()
+                                   : TrainingConfiguration::LossNameOf(losses[i].type, losses[i].extension_name);
+    }
+    return name;
+}
+
+// A feature that runs one loss (Local Debug, Smoke Run, the loss explainer,
+// Explain), on a graph with several (TOFIX251 251.15, design section 21):
+// its refusal, which names the feature and the graph's losses; empty when the
+// graph has one loss.
+inline std::string OneLossFeatureRefusal(const TrainingConfiguration& config, std::string_view feature) {
+    const std::vector<CompiledLoss> losses = RunLosses(config);
+    if (losses.size() < 2) return {};
+    std::string names;
+    for (size_t i = 0; i < losses.size(); ++i) names += (i == 0 ? "'" : ", '") + losses[i].label + "'";
+    return std::string(feature) + " runs one loss; this graph has " + std::to_string(losses.size()) + " (" + names +
+           "). It trains and tests in training and Run Test";
+}
+
 // How many target columns a continuous target has (0 for a class target):
 // the label, then <label>_1 ... <label>_{width-1}, as the batchers read them.
 inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
@@ -833,6 +982,14 @@ inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
     return config.target.width > 0 ? config.target.width
                                    : (config.is_time_series ? config.time_series_target_width
                                                             : std::max<size_t>(1, config.output_size));
+}
+
+// The label column the training batchers read: the target's own column, "y"
+// for a time series (TimeSeriesWindow's target), else `label_column` (the
+// Data Input's).
+inline std::string TrainingLabelColumn(const TrainingConfiguration& config, const std::string& label_column) {
+    if (!config.target.primary_column.empty()) return config.target.primary_column;
+    return config.is_time_series ? "y" : label_column;
 }
 
 // The target columns a batcher reads for `label_column`: the label itself,
@@ -863,6 +1020,19 @@ cyxwiz::image::ImageShape DecodedImageShape(const TrainingConfiguration& config)
 // Embedding Output file and the DataLoader's checkpoint folder. Everything that builds the model from the config
 // (Train, the live compile's parameter count) calls it; empty root: no change.
 void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::string& project_root);
+
+// A Data Split node's shares, seed, stratified and shuffle into `config`, as
+// Compile reads them (a value that does not parse keeps the default). The
+// Data Input dialog reads a linked split the same way to show its parts.
+void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
+
+// The Data Split's settings for the training dataset's audio rows: what the
+// audio and speech batchers split by (AudioEpochOrder), and what Compile
+// splits a paired speech set by to check its Train rows (TOFIX251 251.13).
+inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& config) {
+    return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
+            static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
+}
 
 class GraphCompiler {
 public:
@@ -938,6 +1108,11 @@ private:
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;
 
     bool IsTrainableExtensionLayer(const gui::MLNode& node) const;
+    // A node of the model (a layer, activation, pooling, normalisation,
+    // attention, recurrent, shape or merge op, upsampling, regularisation, or
+    // a trainable extension layer), by its registered category: what Labels
+    // may not reach, and what makes a paired speech part a model input.
+    bool IsModelNode(const gui::MLNode& node) const;
 
     // Check if node is an activation function
     bool IsActivation(gui::NodeType type) const;
@@ -991,6 +1166,46 @@ private:
     ) const;
 
     void ValidateLossPredictionsReachModel(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links,
+        TrainingConfiguration& config
+    ) const;
+
+    // A paired speech Data Input's parts (TOFIX251 251.13) on the field
+    // node's pins (`field_node`, the run's Data Loader, config.field_node_id,
+    // 251.13b): each pin bound to a model input, a loss's targets or nothing
+    // (config.fields, in pin order; each loss's target part in
+    // config.losses, 251.15), and what a run cannot read refused by name: a
+    // part the set lacks, durations in Align mode, a loss whose prediction is
+    // made from its own target, a padded target into a loss that reads every
+    // position, a wired Validation or Test Dataset, a wired speaker with
+    // speakers not in Train, an Embedding smaller than the text's vocabulary
+    // or the speaker count. Returns the text, durations and
+    // speaker pins' sample shapes (the audio pin's comes from its feature
+    // node). Nothing for any other source.
+    std::map<int, std::vector<size_t>> CompileFieldBinding(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links,
+        const gui::MLNode* dataset_node,
+        const gui::MLNode* field_node,
+        TrainingConfiguration& config
+    ) const;
+
+    // A Length Regulator in the shape walk (TOFIX251 251.16): its inputs
+    // checked (R1 Durations unwired, R4 Encodings not one vector per
+    // character, R5 Encodings or Durations not from the text's rows, R6
+    // Predicted not one value per character, R7 its form against the loss
+    // that trains the head, W1 Predicted unwired), the part whose frames it
+    // makes found from the losses after it (R2 none, R3 two; `layer`'s
+    // frames_part). Returns its output's sample shape, [frames, D].
+    std::vector<size_t> CompileLengthRegulator(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                               const std::vector<gui::NodeLink>& links,
+                                               const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                               TrainingConfiguration& config, CompiledLayer& layer) const;
+
+    // A Labels pin may reach a loss's targets or a metric, through data and
+    // preprocessing steps; one that reaches a node of the model is refused.
+    void ValidateLabelsStayOutOfModel(
         const std::vector<gui::MLNode>& nodes,
         const std::vector<gui::NodeLink>& links,
         TrainingConfiguration& config

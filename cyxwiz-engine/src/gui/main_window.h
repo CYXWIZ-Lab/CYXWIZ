@@ -71,7 +71,6 @@ class FeatureImportancePanel;
 class HyperparamSearchPanel;
 class NASPanel;
 struct TrialSetup;
-class ServingPanel;
 // Model Evaluation panels (Phase 6B)
 // Linear Algebra panels (Phase 7)
 class LinearAlgebraPanel;
@@ -196,12 +195,15 @@ private:
 
     // Training from node graph
     void StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
+    // Trains the canvas graph and shows the Training Dashboard (an RL graph has its own).
+    void TrainCanvasGraph();
 
     // Testing from node graph
     void StartTestingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
     void StartTestingWithConfig(const std::vector<MLNode>& nodes,
         const std::vector<NodeLink>& links, cyxwiz::TrainingConfiguration config);
     std::shared_ptr<cyxwiz::AsyncTask> test_preparation_task_;
+    uint64_t test_model_serial_ = 0;  // the tested model (ActiveModelInfo::serial), kept with its rows
     std::shared_ptr<int> test_callback_lifetime_ = std::make_shared<int>(0);
     // A launch marked for another runner: Results > Cross-validation / Learning
     // curve (TOFIX129 D4), Hyperparameter Search and Neural Architecture
@@ -212,6 +214,9 @@ private:
         std::string what;  // "Cross-validation", for the log
         ::gui::GraphTrainingDispatch dispatch;
         std::function<void(const std::string&)> not_started;  // it stopped before its dispatch: why
+        // The graph launched is the canvas's (its recipes count in the model
+        // fingerprint); false: an architecture search's graph.
+        bool editor_graph = true;
     };
     std::optional<MarkedLaunch> marked_launch_;
     // Train's launch ends here and does not come back: the picked resume
@@ -416,7 +421,7 @@ private:
     void PollDataInputLoads();
 
     // The last Local Debug run (TOFIX178 UI-1): passed or failed, when, why,
-    // and the HashGraphStructure of the graph it ran on. The canvas bar shows
+    // and the ModelGraphHash of the graph it ran on. The canvas bar shows
     // it; StartTrainingFromGraph warns when it is not a pass on the graph as
     // it is now, or, under EngineConfig::RequireDebugBeforeTrain(), refuses.
     cyxwiz::studio_toolbar::DebugInputs local_debug_;
@@ -499,7 +504,6 @@ private:
     std::unique_ptr<cyxwiz::FeatureImportancePanel> feature_importance_panel_;
     std::unique_ptr<cyxwiz::HyperparamSearchPanel> hyperparam_search_panel_;
     std::unique_ptr<cyxwiz::NASPanel> nas_panel_;
-    std::unique_ptr<cyxwiz::ServingPanel> serving_panel_;
 
     // Clustering panels (Phase 6A)
 

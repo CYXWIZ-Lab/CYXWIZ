@@ -1,4 +1,5 @@
 #include "../core/image_batchers.h"
+#include "../core/normalize_from_training.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
 #include "../core/session_query_service.h"
@@ -90,7 +91,6 @@
 #include "panels/feature_importance_panel.h"
 #include "panels/hyperparam_search_panel.h"
 #include "panels/nas_panel.h"
-#include "panels/serving_panel.h"
 #include "panels/linear_algebra_panel.h"
 #include "panels/optimization_panel.h"
 #include "data_studio/folds_view.h"
@@ -189,81 +189,11 @@
 #include <thread>
 
 #include "../core/file_dialogs.h"
+#include "../core/graph_fingerprint.h"
 
 namespace gui {
 
 namespace {
-
-// FNV-1a 64-bit. Deterministic, dependency-free, and fine for detecting
-// "did the graph change" - this is not a cryptographic use.
-inline void HashFnvMix(uint64_t& h, const std::string& s) {
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 0x100000001b3ULL;
-    }
-}
-inline void HashFnvMix(uint64_t& h, int v) {
-    HashFnvMix(h, std::to_string(v));
-    HashFnvMix(h, std::string(1, '|'));
-}
-
-// Stable fingerprint of the graph's *trainable* structure: node ids, node
-// types, node parameter maps, link endpoints + types. Positions and
-// cosmetic fields are intentionally excluded so dragging a node around
-// the canvas doesn't invalidate the staleness cache. Hash is stable
-// across runs as long as the underlying identity of nodes / links is
-// preserved.
-uint64_t HashGraphStructure(const std::vector<MLNode>& nodes,
-                            const std::vector<NodeLink>& links) {
-    uint64_t h = 0xcbf29ce484222325ULL;  // FNV offset basis
-
-    // Sort-stable copies by id so reordering doesn't change the hash.
-    std::vector<const MLNode*> sorted_nodes;
-    sorted_nodes.reserve(nodes.size());
-    for (const auto& n : nodes) sorted_nodes.push_back(&n);
-    std::sort(sorted_nodes.begin(), sorted_nodes.end(),
-              [](const MLNode* a, const MLNode* b) { return a->id < b->id; });
-
-    for (const MLNode* np : sorted_nodes) {
-        HashFnvMix(h, np->id);
-        HashFnvMix(h, static_cast<int>(np->type));
-        HashFnvMix(h, np->name);
-        // Parameters: iterate in sorted key order (std::map already does).
-        for (const auto& [k, v] : np->parameters) {
-            HashFnvMix(h, k);
-            HashFnvMix(h, v);
-            HashFnvMix(h, std::string(1, ';'));
-        }
-        // Which extension, version and code: swapping one changes the model
-        // (TOFIX125 P6). Built-in nodes hash as before.
-        if (!np->extension_type_id.empty()) {
-            HashFnvMix(h, np->extension_type_id);
-            HashFnvMix(h, np->extension_version);
-            HashFnvMix(h, np->extension_content_hash);
-        }
-        HashFnvMix(h, std::string(1, '#'));
-    }
-
-    std::vector<const NodeLink*> sorted_links;
-    sorted_links.reserve(links.size());
-    for (const auto& l : links) sorted_links.push_back(&l);
-    std::sort(sorted_links.begin(), sorted_links.end(),
-              [](const NodeLink* a, const NodeLink* b) {
-                  if (a->from_node != b->from_node) return a->from_node < b->from_node;
-                  if (a->from_pin  != b->from_pin)  return a->from_pin  < b->from_pin;
-                  if (a->to_node   != b->to_node)   return a->to_node   < b->to_node;
-                  return a->to_pin < b->to_pin;
-              });
-    for (const NodeLink* lp : sorted_links) {
-        HashFnvMix(h, lp->from_node);
-        HashFnvMix(h, lp->from_pin);
-        HashFnvMix(h, lp->to_node);
-        HashFnvMix(h, lp->to_pin);
-        HashFnvMix(h, static_cast<int>(lp->type));
-        HashFnvMix(h, std::string(1, '>'));
-    }
-    return h;
-}
 
 std::string JsonEscape(const std::string& value) {
     std::string escaped;
@@ -298,7 +228,7 @@ std::string BuildAssistantGraphContextJson(NodeEditor& editor) {
     out << "{";
     out << "\"node_count\":" << nodes.size() << ",";
     out << "\"link_count\":" << links.size() << ",";
-    out << "\"graph_hash\":\"" << HashGraphStructure(nodes, links) << "\",";
+    out << "\"graph_hash\":\"" << cyxwiz::ModelGraphHash(nodes, links) << "\",";
     out << "\"selected_node\":";
 
     const auto selected = std::find_if(nodes.begin(), nodes.end(),
@@ -465,7 +395,13 @@ cyxwiz::DebugArtifactObservation ObserveModelArtifact(
                 artifact_path / "tree" / "model.json");
     } else if (probe.format == cyxwiz::ModelFormat::CyxModel &&
                std::filesystem::is_regular_file(artifact_path)) {
+        // A single-file package: the probe read its header, which lists the
+        // graph and tokenizer assets. Without this the export of a language
+        // model was reported as a mismatch for assets it does carry.
         observed.evidence_scope = "cyxw_binary_header";
+        observed.graph_present = probe.has_graph;
+        observed.tokenizer_config_present = probe.has_tokenizer;
+        observed.tokenizer_vocabulary_present = probe.has_vocabulary;
     } else if (probe.format == cyxwiz::ModelFormat::Safetensors) {
         observed.evidence_scope = "safetensors_header";
     } else {
@@ -639,6 +575,15 @@ MainWindow::MainWindow()
     model_panel_->SetStartRangeTest([this](const cyxwiz::LearningRateRangeSettings& settings) {
         return StartLearningRateRangeTest(settings);
     });
+    // Decision boundary's banner (Train, Run Test) and Open the test results.
+    model_panel_->SetBoundaryActions(
+        [this]() { TrainCanvasGraph(); },
+        [this]() {
+            if (node_editor_) StartTestingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+        },
+        [this](const std::string& dataset) {
+            if (data_studio_panel_) data_studio_panel_->ShowProfile(dataset);
+        });
     model_panel_->SetSendToProjection([this](std::shared_ptr<arrow::Table> table, const std::string& name) {
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(std::move(table), name);
         if (data_studio_panel_) data_studio_panel_->ShowExplore(name, cyxwiz::DataStudioPanel::ExploreTab::Projection);
@@ -664,7 +609,6 @@ MainWindow::MainWindow()
                 StartTrialsFromGraph(SearchRunner::Parameters, node_editor_->GetNodes(), node_editor_->GetLinks());
         },
                                                [this]() { return marked_launch_.has_value(); });
-    serving_panel_ = std::make_unique<cyxwiz::ServingPanel>();
 
     // Clustering panels (Phase 6A)
 
@@ -806,6 +750,11 @@ MainWindow::MainWindow()
         });
         node_editor_->SetOpenDataStudioProfileCallback([this](const std::string& dataset) {
             if (data_studio_panel_) data_studio_panel_->ShowProfile(dataset);
+        });
+        node_editor_->SetOpenDataStudioImagesCallback([this](const std::string& dataset, bool prepare) {
+            if (!data_studio_panel_) return;
+            if (prepare) data_studio_panel_->ShowPrepare(dataset);
+            else data_studio_panel_->ShowExplore(dataset, cyxwiz::DataStudioPanel::ExploreTab::Images);
         });
         node_editor_->SetOpenDataStudioQueryCallback([this](const std::string& dataset, const std::string& sql) {
             if (data_studio_panel_) data_studio_panel_->ShowQuery(dataset, sql);
@@ -1236,6 +1185,9 @@ MainWindow::MainWindow()
         }
     });
 
+    node_editor_->SetRunTestCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
+        StartTestingFromGraph(nodes, links);
+    });
     node_editor_->SetTrainCallback([this](const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
         pending_resume_from_.clear();  // Train starts a new run
         this->StartTrainingFromGraph(nodes, links);
@@ -1313,13 +1265,7 @@ MainWindow::MainWindow()
     // Start Training - compiles and runs training from node editor graph
     toolbar_->SetStartTrainingCallback([this]() {
         if (node_editor_) {
-            auto nodes = node_editor_->GetNodes();
-            auto links = node_editor_->GetLinks();
-            pending_resume_from_.clear();  // Start Training starts a new run
-            StartTrainingFromGraph(nodes, links);
-            if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
-                training_plot_panel_->SetVisible(true);
-            }
+            TrainCanvasGraph();
             spdlog::info("Started training from Train menu");
         }
     });
@@ -1461,19 +1407,22 @@ MainWindow::MainWindow()
         test->explain_sample = [this](int sample) {
             if (model_panel_) model_panel_->ExplainSample(sample);
         };
+        test->open_decision_boundary = [this]() {
+            if (model_panel_) model_panel_->Open("decision_boundary");
+        };
         // Results > Test's Keep: merges a threshold or a calibration into the
         // model's kept decision; an empty part with neither forgets it.
         test->kept_decision = []() -> std::optional<cyxwiz::ModelDecision> {
-            const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelInfo();
-            if (!info.evaluation_config) return std::nullopt;
-            return info.evaluation_config->decision;
+            const auto info = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
+            if (!info->evaluation_config) return std::nullopt;
+            return info->evaluation_config->decision;
         };
         test->keep_decision = [](const cyxwiz::ModelDecision& part, bool threshold, bool calibration) -> std::string {
             auto& training = cyxwiz::TrainingManager::Instance();
-            const auto info = training.GetActiveModelInfo();
-            if (!info.evaluation_config) return "There is no trained model in use.";
-            cyxwiz::ModelDecision decision = info.evaluation_config->decision;
-            decision.scores = cyxwiz::DecisionScoresForLoss(info.evaluation_config->loss_type);
+            const auto info = training.GetActiveModelSnapshot().info;
+            if (!info->evaluation_config) return "There is no trained model in use.";
+            cyxwiz::ModelDecision decision = info->evaluation_config->decision;
+            decision.scores = cyxwiz::DecisionScoresForLoss(info->evaluation_config->loss_type);
             if (!threshold && !calibration) decision = cyxwiz::ModelDecision{};
             if (threshold) {
                 // Platt and isotonic calibrate one class's score: a threshold
@@ -1561,7 +1510,7 @@ MainWindow::MainWindow()
             // The run's per-sample results as the "test_predictions" table, so
             // Results and the ROC / PR nodes can read them like any dataset;
             // row_id joins them back to the tested table's columns.
-            const std::shared_ptr<arrow::Table> table = cyxwiz::PredictionsTableFromMetrics(metrics);
+            const std::shared_ptr<arrow::Table> table = cyxwiz::PredictionsTableFromMetrics(metrics, test_model_serial_);
             if (table) {
                 cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, cyxwiz::kTestPredictionsDataset);
                 spdlog::info("Published {} test predictions as '{}'{}", table->num_rows(),
@@ -1615,13 +1564,7 @@ MainWindow::MainWindow()
             probe.format = options.format;
             if (result.success && inspection_supported) {
                 cyxwiz::ModelImporter importer;
-                probe = importer.ProbeFile(result.output_path);
-                if (is_cyxmodel && probe.valid && probe.has_graph) {
-                    const auto graph = importer.ExtractGraph(result.output_path);
-                    if (graph) {
-                        input.artifact_graph_content = *graph;
-                    }
-                }
+                probe = importer.ProbeFile(result.output_path, is_cyxmodel ? &input.artifact_graph_content : nullptr);
             }
             input.observed = ObserveModelArtifact(
                 result.output_path,
@@ -1679,6 +1622,10 @@ MainWindow::MainWindow()
                 input.expected.output_contract = bert_output_it->second;
             }
             RecordArtifactConsistencyTrace(input);
+            // The package just written is what Deploy > Model Serving offers next.
+            if (result.success && is_cyxmodel && deployment_dialog_) {
+                deployment_dialog_->SetModelPath(result.output_path);
+            }
         });
 
     // File > Open Model File...: reads a model file and opens its graph.
@@ -1711,7 +1658,7 @@ MainWindow::MainWindow()
 
             uint64_t graph_hash = 0;
             if (graph_loaded) {
-                graph_hash = HashGraphStructure(
+                graph_hash = cyxwiz::ModelGraphHash(
                     node_editor_->GetNodes(), node_editor_->GetLinks());
             }
             cyxwiz::DebugArtifactConsistencyInput input;
@@ -2032,10 +1979,13 @@ MainWindow::MainWindow()
     toolbar_->SetShowPluginNodesCallback([this](const std::string& plugin_id) {
         if (node_browser_panel_) node_browser_panel_->ShowPluginNodes(plugin_id);
     });
+    // Deploy > Model Serving: the embedded inference server, on this machine,
+    // no account needed. The Server Node tab of the same dialog still asks
+    // for a login before it connects.
     toolbar_->SetOpenServingCallback([this]() {
-        if (serving_panel_) {
-            serving_panel_->Toggle();
-            spdlog::info("Toggled Model Serving panel");
+        if (deployment_dialog_) {
+            deployment_dialog_->OpenEmbedded();
+            spdlog::info("Opened Model Serving (embedded server)");
         }
     });
 
@@ -2586,8 +2536,6 @@ MainWindow::~MainWindow() {
     optimization_panel_.reset();
     spdlog::info("~MainWindow: linear_algebra_panel_");
     linear_algebra_panel_.reset();
-    spdlog::info("~MainWindow: serving_panel_");
-    serving_panel_.reset();
     spdlog::info("~MainWindow: hyperparam_search_panel_");
     hyperparam_search_panel_.reset();
     spdlog::info("~MainWindow: nas_panel_");
@@ -2880,12 +2828,6 @@ void MainWindow::PrepareForShutdown() {
         }
     }
 
-    // Stop inference server if running
-    if (serving_panel_ && serving_panel_->GetServer()) {
-        spdlog::info("MainWindow: Stopping inference server...");
-        serving_panel_->GetServer()->Stop();
-    }
-
     spdlog::info("MainWindow: Shutdown preparation complete");
 }
 
@@ -3021,7 +2963,6 @@ void MainWindow::Render() {
     TimedRender("feature importance", feature_importance_panel_);
     TimedRender("nas", nas_panel_);
     TimedRender("hyperparam search", hyperparam_search_panel_);
-    TimedRender("serving", serving_panel_);
 
     TimedRender("linear algebra", linear_algebra_panel_);
 
@@ -3179,7 +3120,7 @@ void MainWindow::UpdateLocalDebugStatus() {
         now - local_debug_checked_at_ >= 0.5) {
         local_debug_checked_at_ = now;
         local_debug_.graph_changed =
-            HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()) != local_debug_graph_hash_;
+            cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) != local_debug_graph_hash_;
     }
     local_debug_.running = studio_debugger_panel_ && studio_debugger_panel_->IsRunning();
     node_editor_->SetLocalDebugStatus(local_debug_, cyxwiz::core::EngineConfig::Instance().RequireDebugBeforeTrain());
@@ -3787,7 +3728,8 @@ std::string MainWindow::LaunchBlocker(SearchRunner starting) const {
         const std::string dataset_name = config.dataset_name;
         const std::string label_column = config.dataset_roles.train.label_column;
         const auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(dataset_name);
-        if (!dataset)
+        // A paired speech set has no table: the runner refuses it by name.
+        if (!dataset && !config.HasFields())
             throw std::runtime_error("Cross-validation reads the prepared table from memory, and '" + dataset_name +
                                      "' is kept on disk. Raise the data budget (Preferences) or use fewer rows.");
         const std::shared_ptr<cyxwiz::FoldsView> view = launch.view;
@@ -3850,7 +3792,8 @@ void MainWindow::StartTrialsFromGraph(SearchRunner runner, std::vector<MLNode> n
         not_started("Not started: " + why + ".");
         return;
     }
-    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started};
+    marked_launch_ = MarkedLaunch{what, MakeTrialsDispatch(nodes, links, begin, not_started), not_started,
+                                  runner != SearchRunner::Architecture};
     StartTrainingFromGraph(nodes, links);
 }
 
@@ -3914,6 +3857,9 @@ cyxwiz::layer_view::OutputRule OutputRuleFor(const cyxwiz::TrainingConfiguration
     const T last = config.layers.empty() ? T::Dense : config.layers.back().type;
     if (last == T::Softmax) return Rule::Probabilities;
     if (last == T::Sigmoid) return Rule::Probability;
+    // A graph with several losses (TOFIX251 251.15): its last layer need not
+    // be the first loss's head, so the loss does not say what it gives.
+    if (cyxwiz::RunLosses(config).size() > 1) return Rule::Unknown;
     switch (config.loss_type) {
         case T::BCEWithLogits: return Rule::Sigmoid;
         case T::CrossEntropyLoss: return Rule::Softmax;
@@ -3935,6 +3881,15 @@ std::optional<cyxwiz::LayerCaptureOptions> LayerCaptureFor(const cyxwiz::core::S
 }
 
 }  // namespace
+
+void MainWindow::TrainCanvasGraph() {
+    if (!node_editor_) return;
+    pending_resume_from_.clear();  // Train starts a new run
+    StartTrainingFromGraph(node_editor_->GetNodes(), node_editor_->GetLinks());
+    if (training_plot_panel_ && !compile_result_rl_) {  // an RL graph has its own dashboard, started or refused
+        training_plot_panel_->SetVisible(true);
+    }
+}
 
 void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links) {
     // A launch Results > Cross-validation / Learning curve marked: Train's own
@@ -4034,7 +3989,7 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // Under EngineConfig::RequireDebugBeforeTrain() the warning becomes
         // an Error-level issue and training refuses to start.
         using cyxwiz::studio_toolbar::DebugOutcome;
-        const uint64_t current_graph_hash = HashGraphStructure(nodes, links);
+        const uint64_t current_graph_hash = cyxwiz::ModelGraphHash(nodes, links);
         const bool same_as_last_debug =
             local_debug_.outcome == DebugOutcome::Passed &&
             current_graph_hash == local_debug_graph_hash_;
@@ -4068,6 +4023,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // identically and produce the same TrainingConfiguration.
         cyxwiz::GraphCompiler compiler;
         cyxwiz::TrainingConfiguration config = compiler.Compile(nodes, links);
+        // Kept with the trained model: a later edit shows it out of date. The
+        // graph with its recipes lowered, as the Plot node compares it; an
+        // architecture search's graph is not the canvas's (none of its recipes).
+        const bool editor_graph = !marked || marked->editor_graph;
+        config.graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, editor_graph) : std::string();
 
         if (!config.is_valid) {
             // Defensive - should be unreachable because BuildCompileResult
@@ -4592,7 +4552,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     session.node_count = nodes.size();
     session.link_count = links.size();
     if (inputs) session.node_groups = inputs->node_groups;
-    session.graph_hash = HashGraphStructure(nodes, links);
+    session.graph_hash = cyxwiz::ModelGraphHash(nodes, links);
     session.run_id = MakeDebuggerRunId(session.graph_hash);
     const bool run_full = mode == cyxwiz::StudioDebuggerRunMode::FullWorkflow;
     const bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
@@ -5865,8 +5825,9 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
             } else if (const auto* image = reg.GetImageDatasetEntry(dataset)) {
                 facts.backing_label = "image folder, loaded lazily";
                 facts.rows = static_cast<long long>(image->num_images);
-            } else if (reg.IsAudioDataset(dataset)) {
-                facts.backing_label = "audio folder, loaded lazily";
+            } else if (const auto audio = reg.CopyAudioDatasetEntry(dataset)) {
+                facts.backing_label = audio->paired ? "paired speech file, recordings loaded lazily"
+                                                    : "audio folder, loaded lazily";
             } else {
                 facts.backing_label = "loaded";
             }
@@ -5893,7 +5854,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.validation_freq = static_cast<int>(config.validation_freq);
         facts.seed = static_cast<unsigned long long>(config.dataloader_seed);
         facts.grad_accum_steps = static_cast<int>(config.grad_accum_steps);
-        facts.loss = config.GetLossName();
+        facts.loss = cyxwiz::RunLossName(config);
         facts.optimizer = config.GetOptimizerName();
         facts.learning_rate = config.learning_rate;
         facts.normalize = config.preprocessing.has_normalization;
@@ -5902,6 +5863,8 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.norm_channel_mean = config.preprocessing.norm_channel_mean;
         facts.norm_channel_std = config.preprocessing.norm_channel_std;
         facts.norm_imagenet = config.preprocessing.norm_statistics == "imagenet";
+        facts.norm_at_run = config.preprocessing.NormalizeMeasuresAtRunStart();
+        facts.norm_per_channel = config.preprocessing.norm_per_channel;
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
@@ -5960,7 +5923,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
             "for Testing with the graph the checkpoint was trained with open.");
         return;
     }
-    const auto fingerprint = HashGraphStructure(nodes, links);
+    const auto fingerprint = cyxwiz::ModelGraphHash(nodes, links);
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
     test_preparation_task_ = cyxwiz::SubmitGraphCompileTask(nodes, links,
         [this, lifetime, nodes, links, model, fingerprint](bool success,
@@ -5972,7 +5935,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
             if (!node_editor_ || training.IsTrainingActive() ||
                 cyxwiz::TestManager::Instance().IsTestingActive() ||
                 training.GetActiveModel() != model ||
-                HashGraphStructure(node_editor_->GetNodes(), node_editor_->GetLinks()) != fingerprint) {
+                cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) != fingerprint) {
                 ShowOperationError("Cannot run test",
                     "The graph or model changed while the test was being prepared. Run Test again.");
                 return;
@@ -6008,13 +5971,15 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
         return;
     }
 
-    const auto active_model_info = tm.GetActiveModelInfo();
+    // The model and its info together: the serial kept with the test's rows
+    // is the tested model's.
+    const auto snapshot = tm.GetActiveModelSnapshot();
+    const auto& active_model_info = *snapshot.info;
+    test_model_serial_ = active_model_info.serial;  // kept with the test's rows
     if (active_model_info.origin ==
             cyxwiz::ActiveModelOrigin::LoadedCheckpoint &&
         !active_model_info.graph_fingerprint.empty()) {
-        std::ostringstream fingerprint;
-        fingerprint << std::hex << HashGraphStructure(nodes, links);
-        if (fingerprint.str() != active_model_info.graph_fingerprint) {
+        if (!node_editor_ || node_editor_->ModelFingerprint(nodes, links, true) != active_model_info.graph_fingerprint) {
             ShowOperationError("Cannot run test",
                 "The graph changed after the checkpoint was loaded (any edit, including "
                 "a Data Input file, counts). Load the checkpoint again with this graph open, "
@@ -6068,10 +6033,10 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
                      ? "the supplied Test dataset '" + config.dataset_roles.test.dataset_name + "'"
                      : std::string("the rows the run left out"));
 
-    auto model = tm.GetActiveModel();
-    if (!model) {
+    const auto& model = snapshot.model;
+    if (!model || tm.GetActiveModel() != model) {
         spdlog::error(
-            "StartTestingFromGraph: active model became unavailable before testing.");
+            "StartTestingFromGraph: active model changed before testing. Start Run Test again.");
         return;
     }
 
@@ -6106,6 +6071,17 @@ void MainWindow::StartTestingWithConfig(const std::vector<MLNode>& nodes,
     // The threshold / calibration kept with the model (Results > Test).
     config.decision = active_model_info.evaluation_config ? active_model_info.evaluation_config->decision
                                                           : cyxwiz::ModelDecision{};
+    // Normalize from the training rows (TOFIX253 Part B): the values the model
+    // trained with, kept with it; a test (a supplied file too) never measures.
+    if (const std::string refusal = cyxwiz::TakeTrainedNormalization(
+            active_model_info.evaluation_config ? active_model_info.evaluation_config->preprocessing
+                                                : cyxwiz::GraphPreprocessingConfig{},
+            config.preprocessing);
+        !refusal.empty()) {
+        ShowOperationError("Cannot run the test", refusal);
+        return;
+    }
+
     // A model trained in this session, or loaded from a checkpoint v2, is
     // tested with its run (owner Q16, Q17): its classes and class weights,
     // and only on the graph it trained with. A checkpoint of format 1.0 keeps
@@ -6623,9 +6599,7 @@ void MainWindow::LoadCheckpointForTesting() {
         return;
     }
 
-    std::ostringstream fingerprint;
-    fingerprint << std::hex << HashGraphStructure(nodes, links);
-    const std::string graph_fingerprint = fingerprint.str();
+    const std::string graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, true) : std::string();
     const std::string selected_path = *selected;
     const cyxwiz::StepRunRoots step_roots{project.GetProjectRoot(), project.GetArtifactsPath(),
                                           project.GetExportsPath(), project.GetIngestionCachePath()};
@@ -6728,40 +6702,20 @@ void MainWindow::LoadCheckpointForTesting() {
 
 void MainWindow::OpenModelExport(cyxwiz::ModelFormat requested_format) {
     if (export_dialog_) {
-        // Get trained model from TrainingManager
-        auto& tm = cyxwiz::TrainingManager::Instance();
-        if (tm.HasTrainedModel()) {
-            auto model = tm.GetActiveModel();
-            auto* optimizer = tm.GetLastOptimizer();
-            auto& metrics = tm.GetLastMetrics();
-
-            // Get current graph JSON from node editor
-            std::string graph_json;
-            if (node_editor_) {
-                graph_json = node_editor_->GetGraphJson();
-            }
-
-            const auto trained_info = tm.GetActiveModelInfo();
-            const auto nodes = node_editor_
-                ? node_editor_->GetNodes()
-                : std::vector<MLNode>{};
-            const auto links = node_editor_
-                ? node_editor_->GetLinks()
-                : std::vector<NodeLink>{};
+        const auto active = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot();
+        if (active.model) {
+            const auto& trained = *active.info;
             export_dialog_->SetModelData(
-                model,
-                optimizer,
-                &metrics,
-                graph_json,
-                node_editor_
-                    ? HashGraphStructure(nodes, links)
-                    : 0,
-                trained_info.evaluation_config
-                    ? cyxwiz::TrainingExportMetadata(*trained_info.evaluation_config)
+                active.model, active.optimizer, active.metrics,
+                node_editor_ ? node_editor_->GetGraphJson() : std::string{},
+                node_editor_ ? cyxwiz::ModelGraphHash(node_editor_->GetNodes(), node_editor_->GetLinks()) : 0,
+                trained.evaluation_config
+                    ? cyxwiz::TrainingExportMetadata(*trained.evaluation_config)
                     : cyxwiz::ExportOptions{},
-                trained_info.model_device);
+                trained.model_device);
             spdlog::info("Loaded trained model into Export dialog");
         } else {
+            export_dialog_->SetModelData(nullptr, nullptr, nullptr, {}, 0);
             spdlog::warn("No trained model available for export");
         }
 

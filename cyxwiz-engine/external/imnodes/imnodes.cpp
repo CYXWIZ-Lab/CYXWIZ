@@ -1629,6 +1629,14 @@ void DrawLink(ImNodesEditorContext& editor, const int link_idx)
         link_color,
         GImNodes->Style.LinkThickness,
         cubic_bezier.NumSegments);
+
+    // CyxWiz local change: what the Engine draws along the link (EditorContextSetLinkDrawCallback)
+    if (editor.LinkDrawCallback)
+    {
+        const ImVec2 curve[4] = {cubic_bezier.P0, cubic_bezier.P1, cubic_bezier.P2, cubic_bezier.P3};
+        editor.LinkDrawCallback(
+            link.Id, curve, GImNodes->CanvasDrawList, editor.LinkDrawCallbackUserData);
+    }
 }
 
 void BeginPinAttribute(
@@ -2071,6 +2079,13 @@ void EditorContextMoveToNode(const int node_id)
 
     editor.Panning.x = -node.Origin.x * editor.Zoom;
     editor.Panning.y = -node.Origin.y * editor.Zoom;
+}
+
+void EditorContextSetLinkDrawCallback(ImNodesLinkDrawCallback callback, void* user_data)
+{
+    ImNodesEditorContext& editor = EditorContextGet();
+    editor.LinkDrawCallback = callback;
+    editor.LinkDrawCallbackUserData = user_data;
 }
 
 void SetImGuiContext(ImGuiContext* ctx) { ImGui::SetCurrentContext(ctx); }

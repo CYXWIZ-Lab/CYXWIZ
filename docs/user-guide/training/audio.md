@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-12-15
+last_reviewed: 2026-12-17
 related:
   - ../../main-window/data-input-formats.md
   - ../data-studio/split-images-and-audio.md
@@ -18,7 +18,9 @@ redirect_from: []
 
 Use this when you have a folder of recordings, each with a class or a
 number to predict. For a first run on a ready dataset, follow the lesson
-[Classify audio](../../tutorials/audio-classification.md).
+[Classify audio](../../tutorials/audio-classification.md). For recordings
+with the text spoken in them, see [Load recordings with their
+text](speech-data.md).
 
 ## Before you start
 
@@ -233,9 +235,11 @@ after the feature node and choose its **Statistics**:
   the node.
 
 After any of them, the frames after a clip's own stay 0. **Per channel** and
-**ImageNet** are for images and are refused here. Properties shows, under the
-choices, whether the per-bin statistics are fitted yet, and **What it does**
-says what the node computes.
+**ImageNet** are for images and are refused here. **From the training rows**
+is refused too: measuring every value would count each clip's padding. Properties shows, under the
+choices, whether the active model has fitted per-bin statistics for this
+node name. Renaming the node or changing the active model refreshes the
+display immediately. **What it does** says what the node computes.
 
 ## Set the feature node
 
@@ -352,8 +356,9 @@ The Console says once where the augmentation ran ("Train clips augmented on
 
 The columns are found by name (`filename`, `file`, `path`, `id` and the like;
 `label`, `class`, `category`, `target` and the like), or type them in **File
-name column** and **Label column**. The separator is a comma, a semicolon or
-a tab.
+name column** and **Label column**. The separator is a comma, a semicolon, a
+tab or a pipe (`|`), whichever the header line holds most of. An empty cell
+at the start or end of a line is still a cell, and blank lines are skipped.
 
 A row names its file in one of these ways, tried in this order:
 
@@ -367,10 +372,38 @@ wrong recording. A row whose file is not there, or without a name or a
 label, is left out and counted.
 
 A file is one clip however many rows name it, so it cannot land in both
-Train and Test. A later row with the same label is left out and counted
-("listed again on line 9; its first row (line 4) is used"). A later row
-with another label is refused, with up to three examples, since the file
+Train and Test. A later row with the same label (and the same group, with
+a group column) is left out and counted ("listed again on line 9; its first
+row (line 4) is used"). A later row with another label or group is refused,
+naming the cell and both lines, with up to three examples, since the file
 cannot have both: give each file one row.
+
+## Keep each speaker in one part
+
+When the same people speak in every class, a split that mixes their
+recordings tests the model on voices it trained on, and the score says
+little about a new voice. On the spoken digits (four speakers), a small
+model scored 89 % with the voices mixed and 49 % on a voice it never heard.
+To test on new voices:
+
+1. Give the labels CSV a column that names the speaker (or the session, the
+   microphone: anything whose rows must stay together), for example
+   `examples/datasets/spoken_digits/utterances.csv`'s `speaker`.
+2. In the Data Input dialog, under the CSV's columns, type its name in
+   **Group column** and select **OK**.
+3. Compile. The Data Split's messages give the parts' counts, *each value
+   of 'speaker' in one part*, and warn when the parts' shares are more than
+   5 points from the ratios.
+
+The rule is in [Split images and
+audio](../data-studio/split-images-and-audio.md#keep-a-speaker-in-one-part).
+A row with the group cell empty is left out and counted. The column is
+never guessed from the header: left empty, there are no groups. Changing a
+row's group in the CSV after **Apply** stops **Train** and **Run Test**
+until you apply again, as for a label. A run records its group column, and
+**Run Test** refuses a Data Input that now keeps another one (or none),
+since its test part would not be the one the model was kept from.
+Class folders have no group column yet: use a labels CSV.
 
 ## See what was left out
 
@@ -448,6 +481,9 @@ quarter of it; otherwise, and on the CPU, each batch is read from the file
 (on the CPU that is the faster way). The batches are the same either way. **num_workers** on the Data Loader does not change audio runs: the
 preparation decodes on every CPU core.
 
+If you switch projects during a recording scan or preparation, the Engine
+saves results and cleans up old files in the project that started the work.
+
 A file in `cache/audio` that is damaged or cut short is not read: the Console
 says why and the set is prepared again. A set not used for 30 days goes, and
 the oldest sets go when the sets pass 10 GB; the most recently used set always
@@ -461,9 +497,9 @@ their own. To free the space, clear **Prepared audio (this project)** in
 several files have. The message lists them. Write each file's path inside
 the audio folder in the CSV.
 
-**"row(s) give a file another label than its first row"**: two rows of the
-labels CSV name the same file with different labels. The message gives the
-lines. Keep one row for each file.
+**"row(s) give a file another value than its first row"**: two rows of the
+labels CSV name the same file with a different label (or group). The message
+names the cell and gives the lines. Keep one row for each file.
 
 **"the file name column '...' is not in the header"**: the column typed in
 the dialog is not in the CSV. The message lists the columns it has. Clear

@@ -39,11 +39,7 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
                                                          static_cast<uint32_t>(run.dataloader_seed));
     batcher->SetDropLast(run.drop_last);
     batcher->SetImageTransforms(transforms.per_batch);
-    // Left out before the split, as the compile counted: a Quality node's
-    // rejects and the images the index found unreadable.
-    std::vector<std::string> left_out = run.image_excluded_files;
-    left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());
-    batcher->ExcludeFiles(left_out);
+    batcher->ExcludeFiles(LeftOutImages(run));
     // The run's label policy (the Train part's classes) and role transform:
     // the target form, Normalize.
     std::shared_ptr<const LabelPolicy> labels;
@@ -59,6 +55,12 @@ std::unique_ptr<ImageDatasetBatcher> MakeImageBatcher(const DataRegistry::ImageD
 SampleSplitSettings ImageSplitOf(const TrainingConfiguration& run) {
     return {run.train_ratio, run.val_ratio, run.test_ratio, run.stratified, static_cast<uint32_t>(run.split_seed),
             run.dataset_roles.policy.shuffle};
+}
+
+std::vector<std::string> LeftOutImages(const TrainingConfiguration& run) {
+    std::vector<std::string> left_out = run.image_excluded_files;
+    left_out.insert(left_out.end(), run.image_unreadable_files.begin(), run.image_unreadable_files.end());
+    return left_out;
 }
 
 TestRoleBuilder ImageTestRole(DataRegistry::ImageDatasetEntry training_images) {

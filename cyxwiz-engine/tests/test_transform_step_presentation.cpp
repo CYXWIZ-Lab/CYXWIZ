@@ -82,9 +82,9 @@ int main() {
     // A method switch keeps the columns and the fit choice, not another method's saved values.
     const auto carried = CarriedParameters({{"columns", "a,b"}, {"label_col", "y"}, {"exclude_columns", "id"},
                                             {"operation_mode", "transform_only"}, {"state_path", "s.cyxstate.json"},
-                                            {"save_state", "true"}, {"with_mean", "false"}});
+                                            {"with_mean", "false"}});
     Check(carried.at("columns") == "a,b" && carried.at("label_col") == "y" && carried.at("exclude_columns") == "id" &&
-              carried.at("save_state") == "true" && carried.at("operation_mode") == "fit_transform" &&
+              carried.at("operation_mode") == "fit_transform" &&
               !carried.count("state_path") && !carried.count("with_mean"),
           "method switch carries columns and fit choice only");
 

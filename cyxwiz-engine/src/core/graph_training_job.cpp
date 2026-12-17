@@ -457,6 +457,12 @@ bool PlanGraphJobDatasets(const std::string& graph_json, GraphJobDatasetPlan& pl
             return false;
         }
         if (!seen.insert(name).second) continue;
+        // Its recordings are not one file a node can fetch, and no node trains on it yet.
+        if (Parameter(node, "file_category") == "paired_speech") {
+            error = "Data Input '" + node.name + "' reads paired speech (recordings with their text); remote nodes "
+                    "do not train on it yet. Train it on this computer.";
+            return false;
+        }
         if (test_inputs.count(node.id) > 0) {
             plan.kept_private.push_back(name);
             continue;

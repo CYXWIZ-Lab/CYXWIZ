@@ -13,7 +13,11 @@ namespace cyxwiz {
 
 // An image folder: decoded on the training thread at the graph's Resize size.
 TrainingRecipe ImageTrainingRecipe(DataRegistry::ImageDatasetEntry entry);
-// Audio clips: features from the graph's Spectrogram / Mel / MFCC nodes.
+// Audio clips: features from the graph's Spectrogram / Mel / MFCC nodes. A
+// paired speech entry (recordings with their text) trains through its Data
+// Input's named pins: the speech batcher's parts, with the vocabulary and
+// speaker map kept with the model; a graph that reads it as clips is refused
+// by name.
 TrainingRecipe AudioTrainingRecipe(DataRegistry::AudioDatasetEntry entry);
 
 }  // namespace cyxwiz

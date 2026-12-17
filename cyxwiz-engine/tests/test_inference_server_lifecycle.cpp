@@ -7,10 +7,12 @@
 #endif
 
 #include "core/formats/cyxmodel_format.h"
+#include "gui/panels/serving_model_selection.h"
 #include "core/graph_compiler.h"
 #include "core/graph_model.h"
 #include "core/model_builder.h"
 #include "core/model_exporter.h"
+#include "core/model_importer.h"
 #include "core/sequence_length_readers.h"
 #include "core/training_export_metadata.h"
 #include "inference/local_inference_server.h"
@@ -172,6 +174,36 @@ struct ModelFixture {
         std::filesystem::remove(root, error);
     }
 };
+
+void TestServingAssetsSnapshot() {
+    using cyxwiz::formats::CyxModelArchive;
+    ModelFixture tagger(true, false);
+    auto files = CyxModelArchive::Read(tagger.path);
+    const auto& tags = files.at("sequence/tag_vocab.txt");
+    files["tokenizer/model.spm.fb"] = {'a', 0, 'b'};
+    CyxModelArchive::WriteBinary(tagger.path, files);
+
+    cyxwiz::ModelImporter importer;
+    cyxwiz::SequentialModel model;
+    cyxwiz::formats::CyxModelServingAssets assets;
+    const auto loaded = importer.ImportCyxModel(tagger.path.string(), model, {},
+        [&](int step, int, const std::string&) {
+            // Extraction is complete. Loading the model must no longer need the source file.
+            if (step == 1) std::filesystem::remove(tagger.path);
+        }, &assets);
+    Check(loaded.success && !std::filesystem::exists(tagger.path), "import captured package: " + loaded.error_message);
+    Check(assets.metadata.valid && assets.metadata.has_sequence_tag_vocabulary &&
+              !assets.metadata.sequence_batch_first && assets.tag_vocab == std::string(tags.begin(), tags.end()),
+          "the captured tagger retains its own layout and tag vocabulary");
+    Check(assets.tokenizer_model == std::string("a\0b", 3), "capture fallback tokenizer bytes including NUL");
+
+    ModelFixture plain;
+    cyxwiz::SequentialModel replacement;
+    const auto next = importer.ImportCyxModel(plain.path.string(), replacement, {}, nullptr, &assets);
+    Check(next.success && !assets.metadata.has_sequence_tag_vocabulary &&
+              assets.tag_vocab.empty() && assets.tokenizer_model.empty(),
+          "a later model does not inherit deployment assets");
+}
 
 void TestSequenceRequests(bool batch_first) {
     using json = nlohmann::json;
@@ -543,15 +575,57 @@ void TestServingModel(const std::filesystem::path& model) {
 }
 }  // namespace
 
+static void TestServingSelection(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    using namespace std::chrono_literals;
+    const auto a = root / "first" / "exports";
+    const auto b = root / "second" / "exports";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    const auto first = a / "a.cyxmodel";
+    const auto second = b / cyxwiz::PathFromText("b-\xe2\x9c\x93.cyxmodel");
+    std::ofstream(first) << "1";
+    std::ofstream(second) << "22";
+    cyxwiz::ServingModelSelection selection;
+    const auto now = std::chrono::steady_clock::now();
+    selection.Suggest(cyxwiz::PathText(a.parent_path()), true);
+    Check(selection.path == cyxwiz::PathText(first) && selection.Inspect(now).bytes == 1,
+          "the first project suggests its own package");
+    selection.Suggest(cyxwiz::PathText(b.parent_path()));
+    Check(selection.path == cyxwiz::PathText(second) && selection.Inspect(now).bytes == 2,
+          "a project switch refreshes the suggested package and its size immediately");
+    const auto newest = b / "new.cyxmodel";
+    std::ofstream(newest) << "333";
+    fs::last_write_time(second, fs::last_write_time(newest) - 1h);
+    selection.Suggest(cyxwiz::PathText(b.parent_path()), true);
+    Check(selection.path == cyxwiz::PathText(newest), "reopening finds the newest export");
+    selection.Suggest("");
+    Check(selection.path.empty() && !selection.Inspect(now).valid, "closing the project clears a suggestion");
+    selection.Select(cyxwiz::PathText(a));
+    selection.Suggest(cyxwiz::PathText(b.parent_path()), true);
+    Check(selection.path == cyxwiz::PathText(a) && selection.Inspect(now).folder && selection.Inspect(now).files == 1,
+          "an explicit folder selection is retained");
+    std::ofstream(a / "added") << "4";
+    Check(selection.Inspect(now + 100ms).files == 1 && selection.Inspect(now + 2s).files == 2,
+          "a folder is counted at most once per second");
+    selection.path = cyxwiz::PathText(first);
+    selection.Edited();
+    Check(selection.Inspect(now + 2s).bytes == 1, "editing invalidates the cached folder details immediately");
+    selection.Select(std::string(600, 'a'));
+    Check(selection.path.size() == 600, "explicit paths are not silently truncated");
+}
+
 int main() {
     try {
         if (!cyxwiz::test::BeginOracleTest("test_inference_server_lifecycle")) return 1;
         OccupiedPort occupied;
         TestLegacy(occupied.port);
         ModelFixture model;
+        TestServingSelection(model.root);
         TestLocal(occupied.port, model.path);
         TestServingModel(model.path);
         TestLengthsContract();
+        TestServingAssetsSnapshot();
         TestSequenceRequests(true);
         TestSequenceRequests(false);
         std::cout << "Inference server lifecycle: " << checks << " checks passed\n";

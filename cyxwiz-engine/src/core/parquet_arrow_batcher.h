@@ -99,6 +99,9 @@ public:
                         uint32_t seed = 42,
                         std::shared_ptr<const LabelPolicy> label_policy = nullptr);
 
+    // The feature columns read, in order (as ArrowDatasetBatcher's).
+    std::vector<std::string> FeatureColumnNames() const;
+
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
@@ -116,6 +119,8 @@ public:
     size_t SourceSampleCount() const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    // Not with a partition column (its values are not read here).
+    std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
     // The role transform, as ArrowDatasetBatcher takes it: the target form
     // (a continuous target's ordered columns), the excluded columns and
@@ -162,7 +167,11 @@ private:
     mutable bool missing_values_checked_ = false;
     int label_col_idx_ = -1;          // column index of the label column, -1 = none
     std::vector<int> label_col_indices_;  // ordered regression target columns
+    std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeColumns)
     size_t num_features_ = 0;
+    // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
+    // labels, the partition column and the excluded columns out.
+    void SelectFeatureColumns();
 
     // Row group assignment: which row groups this batcher is allowed to read
     std::vector<int> assigned_row_groups_;

@@ -100,6 +100,7 @@ void DataInputDialog::SetSource(const std::string& path) {
         file_size_ = 0;
         RescanFolder();
         sequence_tagging_ = false;
+        paired_speech_ = false;
         switch (folder_scan_.kind) {
             case data_input::FolderKind::Images:
                 file_category_ = FileCategory::Image;
@@ -125,6 +126,8 @@ void DataInputDialog::SetSource(const std::string& path) {
         DetectFileType();
         if (file_category_ == FileCategory::Image || file_category_ == FileCategory::Audio)
             file_category_ = FileCategory::Tabular;
+        // Another table file keeps paired speech, read by the audio loader.
+        if (paired_speech_ && file_category_ == FileCategory::Tabular) file_category_ = FileCategory::Audio;
         if (file_category_ == FileCategory::Text) text_layout_ = TextLayout::SingleFile;
         if (data_input::FileTypeParam(detected_type_) == std::string("zip_text")) format_options_open_ = true;
         if (IsTextFileSource()) {
@@ -162,11 +165,16 @@ void DataInputDialog::RenderFileSource() {
     const float browse_w = cyxwiz::ui::ButtonWidth("Browse file...", cyxwiz::ui::ButtonSize::Small) +
                            cyxwiz::ui::ButtonWidth("Browse folder...", cyxwiz::ui::ButtonSize::Small) +
                            ImGui::GetStyle().ItemSpacing.x * 2.0f;
-    ImGui::SetNextItemWidth((std::max)(200.0f, ImGui::GetContentRegionAvail().x - browse_w));
+    // A narrow dialog gives the path its own line and the buttons the next one.
+    const float field_x = ImGui::GetCursorPosX();
+    const float field_w = ImGui::GetContentRegionAvail().x;
+    const bool one_line = field_w - browse_w >= 200.0f;
+    ImGui::SetNextItemWidth(one_line ? field_w - browse_w : field_w);
     if (ImGui::InputText("##source", source_buf_, sizeof(source_buf_), ImGuiInputTextFlags_EnterReturnsTrue) ||
         ImGui::IsItemDeactivatedAfterEdit())
         SetSource(source_buf_);
-    ImGui::SameLine();
+    if (one_line) ImGui::SameLine();
+    else ImGui::SetCursorPosX(field_x);
     if (cyxwiz::ui::SecondaryButton("Browse file...", true, nullptr, cyxwiz::ui::ButtonSize::Small)) BrowseFile();
     ImGui::SameLine();
     if (cyxwiz::ui::SecondaryButton("Browse folder...", true, nullptr, cyxwiz::ui::ButtonSize::Small))
@@ -189,6 +197,20 @@ void DataInputDialog::RenderFileSource() {
         ImGui::SameLine();
         if (cyxwiz::ui::LinkButton(format_options_open_ ? "Hide format options" : "Format options"))
             format_options_open_ = !format_options_open_;
+    } else if (is_file && paired_speech_) {
+        // Its delimiter, header and quotes are set under Paired speech.
+        ImGui::Text("%s table", GetFileTypeName());
+        const auto& head = PairedHead();
+        std::string facts = file_size_ > 0 ? FormatBytes(file_size_) : std::string();
+        if (!head.columns.empty())
+            facts += (facts.empty() ? "" : " \xC2\xB7 ") + std::to_string(head.columns.size()) + " columns: " +
+                     JoinFirst(head.columns, 6);
+        if (!facts.empty()) {
+            ImGui::SameLine();
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextColored(t.text_dim, "%s", facts.c_str());
+            ImGui::PopTextWrapPos();
+        }
     } else if (is_file) {
         ImGui::Text("%s table", GetFileTypeName());
         std::string facts = file_size_ > 0 ? FormatBytes(file_size_) : std::string();
@@ -226,7 +248,7 @@ void DataInputDialog::RenderFileSource() {
     } else {
         ImGui::TextColored(t.text_faint, "Choose a file (a table) or a folder (images, audio or text).");
     }
-    if (is_file && format_options_open_) RenderFormatOptions();
+    if (is_file && format_options_open_ && !paired_speech_) RenderFormatOptions();
     if (is_file && IsHdf5Source()) {
         SyncHdf5InspectorSource();
         hdf5_inspector_.RenderSettings();
@@ -240,24 +262,35 @@ void DataInputDialog::RenderFileSource() {
         RenderTextCut();
     } else if (is_file) {
         SectionTitle("2. Use the rows as");
-        static const char* kUses[] = {"Table", "Text", "Token tagging", "Time series"};
-        int use = sequence_tagging_ ? 2
+        static const char* kUses[] = {"Table", "Text", "Token tagging", "Time series", "Paired speech"};
+        int use = paired_speech_ ? 4
+                  : sequence_tagging_ ? 2
                   : file_category_ == FileCategory::Text ? 1
                   : file_category_ == FileCategory::TimeSeries ? 3
                                                                : 0;
-        if (cyxwiz::ui::SegmentedControl("##use_rows_as", kUses, 4, &use)) {
+        if (cyxwiz::ui::SegmentedControl("##use_rows_as", kUses, 5, &use)) {
             sequence_tagging_ = use == 2;
+            paired_speech_ = use == 4;
+            // Paired speech is read by the audio loader: recordings with their text.
             file_category_ = use == 1   ? FileCategory::Text
                              : use == 3 ? FileCategory::TimeSeries
+                             : use == 4 ? FileCategory::Audio
                                         : FileCategory::Tabular;
             if (use == 1) text_layout_ = TextLayout::SingleFile;
+            if (!paired_speech_) RefreshColumnList();
             SyncHdf5InspectorSource();
             has_changes_ = true;
         }
-        ImGui::TextColored(t.text_faint, "A table file can be used these four ways; a folder of images, audio or "
+        cyxwiz::ui::Tooltip(paired_speech_ ? cyxwiz::audio_input_view::PairedHover(
+                                                 cyxwiz::audio_input_view::PairedField::Use)
+                                           : nullptr);
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.text_faint, "A table file can be used these five ways; a folder of images, audio or "
                                          "text gives its one use.");
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
-        if (sequence_tagging_) RenderSequenceColumns();
+        if (paired_speech_) RenderPairedSpeech();
+        else if (sequence_tagging_) RenderSequenceColumns();
         else if (file_category_ == FileCategory::Text) RenderTextColumns();
         else RenderLabelColumn();
         if (file_category_ == FileCategory::TimeSeries) RenderTimeColumn();
@@ -274,8 +307,9 @@ void DataInputDialog::RenderFileSource() {
     }
     if (is_file || (is_folder && folder_scan_.kind != data_input::FolderKind::Unknown)) {
         ImGui::Spacing();
+        // Paired speech shows its Mel targets in its own section.
         if (file_category_ == FileCategory::Text || file_category_ == FileCategory::Image ||
-            file_category_ == FileCategory::Audio)
+            (file_category_ == FileCategory::Audio && !paired_speech_))
             RenderPreprocessingNodes();
         RenderDatasetRoleNote();
     }
@@ -623,6 +657,13 @@ void DataInputDialog::RenderAudioLoading() {
         if (ImGui::InputText("##audiolabelcol", audio_label_col_, sizeof(audio_label_col_))) has_changes_ = true;
         ImGui::TextDisabled("Left empty, they are found by name: filename / file / id / call_id and "
                             "label / class / category.");
+        FieldLabel("Group column");
+        ImGui::SetNextItemWidth(180);
+        if (ImGui::InputText("##audiogroupcol", audio_group_col_, sizeof(audio_group_col_))) has_changes_ = true;
+        cyxwiz::ui::Tooltip("Optional: a column such as speaker or session. The Data Split keeps every row of a "
+                            "value in one part, so the model is tested on voices (or sessions) it never trained on; "
+                            "the split is then not by class. A row with this cell empty cannot be used. Left "
+                            "empty: no groups (never guessed from the header).");
     }
 
     // The set as loaded (its clips' lengths, its files' types), worked out
@@ -698,13 +739,22 @@ void DataInputDialog::RenderAudioLoading() {
     // No feature node: the model reads the raw waveform, and the card says so;
     // a feature node whose settings are wrong gives no frame line.
     cyxwiz::AudioPreprocessingConfig feature;
+    int feature_id = -1;
     const audio_view::FeatureAfterInput after =
         node_editor_ && node_ ? audio_view::FindFeatureAfterInput(node_editor_->GetNodes(), node_editor_->GetLinks(),
-                                                                  node_->id, feature)
+                                                                  node_->id, feature, &feature_id)
                               : audio_view::FeatureAfterInput::Invalid;
-    const audio_view::ClipView clip = audio_view::MakeClipView(
-        clip_mode_, duration_sec_, sample_rate_, facts,
-        after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+    const std::string clip_key =
+        audio_facts_for_ + (facts ? "|set|" : "|none|") + std::to_string(static_cast<int>(clip_mode_)) + '|' +
+        std::to_string(duration_sec_) + '|' + std::to_string(sample_rate_) + '|' +
+        (node_editor_ ? audio_view::FeatureNodeKey(node_editor_->GetNodes(), after, feature_id)
+                      : std::to_string(static_cast<int>(after)));
+    if (clip_key != audio_clip_view_for_) {
+        audio_clip_view_for_ = clip_key;
+        audio_clip_view_ = audio_view::MakeClipView(clip_mode_, duration_sec_, sample_rate_, facts,
+                                                    after == audio_view::FeatureAfterInput::Invalid ? nullptr : &feature);
+    }
+    const audio_view::ClipView& clip = audio_clip_view_;
     if (clip.shows_length) {
         ImGui::SetCursorPosX(kLabelWidth);
         ImGui::AlignTextToFramePadding();
@@ -825,7 +875,9 @@ void DataInputDialog::RenderPreprocessingNodes() {
                 if (!image) {
                     facts = cyxwiz::audio_input_view::ScalingFacts(param(*n, "statistics").empty() ? "same"
                                                                                                    : param(*n, "statistics"));
-                } else if (const std::string statistics = param(*n, "statistics"); statistics == "imagenet") {
+                } else if (const std::string statistics = param(*n, "statistics"); statistics == "training") {
+                    facts = "from the training images, measured at each run's start";
+                } else if (statistics == "imagenet") {
                     facts = cyxwiz::ChannelSummary("ImageNet", cyxwiz::ImageNetChannelMean(),
                                                    cyxwiz::ImageNetChannelStd());
                 } else if (std::vector<float> mean, std_dev; statistics == "per_channel" &&

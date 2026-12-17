@@ -78,8 +78,16 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         error = path.filename().string() + " is not valid JSON (" + exception.what() + ")";
         return std::nullopt;
     }
-    if (!document.is_object() || document.value("schema", 0) != kGenerationPreviewReportSchema) {
+    if (!document.is_object() || !document.contains("schema")) {
         error = path.filename().string() + " was written by an older Engine";
+        return std::nullopt;
+    }
+    if (!document.at("schema").is_number_integer() || document.at("schema") != kGenerationPreviewReportSchema) {
+        error = path.filename().string() + " has an unsupported report schema";
+        return std::nullopt;
+    }
+    if (!document.contains("samples") || !document.at("samples").is_array()) {
+        error = path.filename().string() + " has no samples array";
         return std::nullopt;
     }
     try {
@@ -114,7 +122,10 @@ std::optional<GenerationPreviewReport> LoadGenerationPreviewReport(const std::fi
         report.cancelled = document.value("cancelled", false);
         if (document.contains("validation_loss") && document.at("validation_loss").is_number())
             report.validation_loss = document.at("validation_loss").get<double>();
-        for (const auto& item : document.value("samples", nlohmann::json::array())) {
+        // value() would copy every sample including the two token arrays.
+        const auto& samples = document.at("samples");
+        report.samples.reserve(samples.size());
+        for (const auto& item : samples) {
             GenerationPreviewSample sample;
             sample.prompt_index = item.value("prompt_index", 0);
             sample.sample_index = item.value("sample_index", 0);
@@ -148,7 +159,8 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
     std::error_code ec;
     if (!std::filesystem::is_directory(directory, ec)) return reports;
     for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file(ec) || it->path().extension() != ".json") continue;
+        std::error_code status_error;
+        if (it->path().extension() != ".json" || !it->is_regular_file(status_error)) continue;
         std::string error;
         if (auto report = LoadGenerationPreviewReport(it->path(), error)) {
             reports.push_back(std::move(*report));
@@ -157,8 +169,13 @@ std::vector<GenerationPreviewReport> LoadGenerationPreviewReports(const std::fil
         }
     }
     std::sort(reports.begin(), reports.end(), [](const auto& a, const auto& b) {
-        return std::make_tuple(PointOrder(a.point), a.epoch, a.step, a.file.filename().string()) <
-               std::make_tuple(PointOrder(b.point), b.epoch, b.step, b.file.filename().string());
+        // Repeated passes in this directory use the same stem, then _2, _3, ... _10.
+        // Compare length before spelling so the newest retry remains last.
+        const auto key = [](const GenerationPreviewReport& r) {
+            return std::make_tuple(PointOrder(r.point), r.epoch, r.step, r.file.native().size());
+        };
+        const auto left = key(a), right = key(b);
+        return left == right ? a.file.native() < b.file.native() : left < right;
     });
     return reports;
 }
@@ -178,9 +195,12 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
         run.graph = it->path().parent_path().parent_path().filename().string();
         std::error_code inner;
         for (fs::directory_iterator f(it->path(), inner), stop; !inner && f != stop; f.increment(inner)) {
-            if (f->path().extension() != ".json") continue;
+            std::error_code status_error;
+            if (f->path().extension() != ".json" || !f->is_regular_file(status_error)) continue;
+            const auto time = f->last_write_time(status_error);
+            // File times can predate the platform's file clock epoch.
+            if (run.files == 0 || time > run.time) run.time = time;
             ++run.files;
-            run.time = std::max(run.time, f->last_write_time(inner));
         }
         if (run.files > 0) runs.push_back(std::move(run));
     }
@@ -191,18 +211,26 @@ std::vector<GenerationPreviewRun> FindGenerationPreviewRuns(const std::filesyste
 std::string GenerationPreviewFolderStamp(const std::filesystem::path& folder) {
     namespace fs = std::filesystem;
     std::error_code ec;
-    size_t files = 0;
-    fs::file_time_type newest{};
-    uintmax_t bytes = 0;
+    // The total size and newest time can stay unchanged when an older pass
+    // is replaced or renamed. Directory iteration order is unspecified.
+    std::vector<std::string> entries;
     for (fs::directory_iterator f(folder, ec), stop; !ec && f != stop; f.increment(ec)) {
-        if (f->path().extension() != ".json") continue;
         std::error_code inner;
-        ++files;
-        newest = std::max(newest, f->last_write_time(inner));
-        bytes += f->file_size(inner);
+        if (f->path().extension() != ".json" || !f->is_regular_file(inner)) continue;
+        const auto name = f->path().filename().u8string();
+        // libc++'s file clock counts in __int128: as long long for to_string
+        const auto time = static_cast<long long>(f->last_write_time(inner).time_since_epoch().count());
+        const auto bytes = f->file_size(inner);
+        entries.push_back(std::string(name.begin(), name.end()) + ":" +
+                          std::to_string(time) + ":" + std::to_string(bytes));
     }
-    return std::to_string(files) + ":" + std::to_string(bytes) + ":" +
-           std::to_string(static_cast<long long>(newest.time_since_epoch().count()));
+    std::sort(entries.begin(), entries.end());
+    std::string stamp;
+    for (const auto& entry : entries) {
+        stamp += entry;
+        stamp.push_back('\0');
+    }
+    return stamp;
 }
 
 bool ExportGenerationPreviewSamples(const std::vector<GenerationPreviewReport>& reports,
@@ -477,6 +505,298 @@ std::string GenerationPreviewDecodingText(const GenerationPreviewReport& report)
     if (report.presence_penalty > 0.0f) text += ", presence penalty " + number(report.presence_penalty);
     if (report.no_repeat_ngram > 0) text += ", no repeated " + std::to_string(report.no_repeat_ngram) + "-grams";
     return text;
+}
+
+namespace {
+
+std::string Trimmed(float value) {
+    std::ostringstream out;
+    out << std::fixed << std::setprecision(2) << value;
+    std::string text = out.str();
+    while (!text.empty() && text.back() == '0') text.pop_back();
+    if (!text.empty() && text.back() == '.') text.pop_back();
+    return text.empty() ? "0" : text;
+}
+
+std::string Quoted(const std::string& text) { return "\"" + Shown(text) + "\""; }
+
+std::string Lowered(const std::string& text) {
+    std::string out = text;
+    for (auto& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+int PromptCount(const GenerationPreviewReport& report) {
+    int prompts = 0;
+    for (const auto& s : report.samples) prompts = std::max(prompts, s.prompt_index + 1);
+    return prompts;
+}
+
+int SamplesPerPrompt(const GenerationPreviewReport& report) {
+    int per = 0;
+    for (const auto& s : report.samples) per = std::max(per, s.sample_index + 1);
+    return per;
+}
+
+std::string PointPhrase(const GenerationPreviewReport& report) {
+    if (report.point == "baseline") return "Before training, with the untrained weights,";
+    const std::string weights = report.weights == "best" ? "with the best weights so far," : "with the weights at that moment,";
+    if (report.point == "step")
+        return "After step " + WithThousands(report.step) + " (epoch " + std::to_string(report.epoch + 1) + "), " + weights;
+    if (report.point == "try")
+        return "From the checkpoint of epoch " + std::to_string(report.epoch) + " (" + report.weights + " weights),";
+    if (report.point == "chat") return "In the chat view,";
+    if (report.total_epochs > 0)
+        return "After epoch " + std::to_string(report.epoch) + " of " + std::to_string(report.total_epochs) + ", " + weights;
+    return "After epoch " + std::to_string(report.epoch) + ", " + weights;
+}
+
+std::string LowerPointLabel(const GenerationPreviewReport& report) {
+    std::string label = GenerationPreviewPointLabel(report);
+    if (!label.empty()) label[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(label[0])));
+    return label;
+}
+
+}  // namespace
+
+std::string GenerationPreviewHowSentence(const GenerationPreviewReport& report) {
+    std::string s = PointPhrase(report) + " the model wrote up to " + std::to_string(report.max_new_tokens) +
+                    " new tokens for each of " + std::to_string(PromptCount(report)) +
+                    (PromptCount(report) == 1 ? " prompt" : " prompts");
+    if (SamplesPerPrompt(report) > 1) s += ", " + std::to_string(SamplesPerPrompt(report)) + " times each";
+    if (report.decoding == "sampling") {
+        s += ", sampling at temperature " + Trimmed(report.temperature);
+        if (report.top_k > 0) s += " from the " + std::to_string(report.top_k) + " most likely tokens";
+        if (report.top_p < 1.0f) s += std::string(report.top_k > 0 ? " within" : " from") + " the top-p mass " + Trimmed(report.top_p);
+        if (report.min_p > 0.0f) s += ", min-p " + Trimmed(report.min_p);
+        s += " (seed " + std::to_string(report.seed) + ")";
+    } else if (report.decoding == "beam") {
+        s += ", by beam search with " + std::to_string(report.num_beams) + " beams";
+    } else {
+        s += ", taking the most likely token each time (greedy)";
+    }
+    std::vector<std::string> penalties;
+    if (report.repetition_penalty > 1.0f) penalties.push_back("a repetition penalty of " + Trimmed(report.repetition_penalty));
+    if (report.frequency_penalty > 0.0f) penalties.push_back("a frequency penalty of " + Trimmed(report.frequency_penalty));
+    if (report.presence_penalty > 0.0f) penalties.push_back("a presence penalty of " + Trimmed(report.presence_penalty));
+    if (report.no_repeat_ngram > 0) penalties.push_back("no repeated " + std::to_string(report.no_repeat_ngram) + "-grams");
+    if (!penalties.empty()) {
+        s += ", with ";
+        for (size_t i = 0; i < penalties.size(); ++i)
+            s += (i == 0 ? "" : i + 1 == penalties.size() ? " and " : ", ") + penalties[i];
+    }
+    s += ".";
+    s += " It stopped at the end token";
+    if (!report.stop_texts.empty()) {
+        s += " or at ";
+        for (size_t i = 0; i < report.stop_texts.size(); ++i)
+            s += (i == 0 ? "" : i + 1 == report.stop_texts.size() ? " or " : ", ") + Quoted(report.stop_texts[i]);
+    }
+    s += ".";
+    if (report.context > 0) s += " The prompt and the text together fit in " + std::to_string(report.context) + " tokens.";
+    if (report.elapsed_ms > 0) s += " This took " + OneDecimal(report.elapsed_ms / 1000.0) + " s.";
+    return s;
+}
+
+std::string GenerationPreviewReproduceNote(const GenerationPreviewReport& report) {
+    if (report.decoding == "sampling")
+        return "The same seed gives the same text on the served model, so a sample here can be reproduced "
+               "with the generate route.";
+    if (report.decoding == "beam") return "Beam search is deterministic: the served model gives the same text for the same prompt.";
+    return "Greedy decoding is deterministic: the served model gives the same text for the same prompt.";
+}
+
+std::string GenerationPreviewEndMark(const GenerationPreviewSample& sample, int max_new_tokens) {
+    // Square brackets: the fixed-width font has no angle quotation marks.
+    const std::string open = "[";
+    const std::string close = "]";
+    if (sample.stop_reason == "eos") return open + "end" + close;
+    if (sample.stop_reason == "stop_text") return open + "stopped at " + Quoted(sample.stop_text) + close;
+    if (sample.stop_reason == "max_tokens") return open + "cut at " + std::to_string(max_new_tokens) + " tokens" + close;
+    if (sample.stop_reason == "user_cancel") return open + "cancelled" + close;
+    return open + "failed" + close;
+}
+
+int CountPhrase(const std::string& text, const std::string& phrase) {
+    if (phrase.empty()) return 0;
+    const std::string haystack = Lowered(text);
+    const std::string needle = Lowered(phrase);
+    int count = 0;
+    for (size_t at = haystack.find(needle); at != std::string::npos; at = haystack.find(needle, at + needle.size()))
+        ++count;
+    return count;
+}
+
+std::vector<GenerationPreviewVerdictLine> GenerationPreviewVerdict(const GenerationPreviewSample& sample,
+                                                                   const GenerationPreviewReport& report) {
+    using Tone = GenerationPreviewVerdictLine::Tone;
+    std::vector<GenerationPreviewVerdictLine> lines;
+    const std::string after = " after " + std::to_string(sample.new_tokens) + (sample.new_tokens == 1 ? " token" : " tokens");
+    const bool cut = sample.stop_reason == "max_tokens";
+    if (sample.stop_reason == "eos") lines.push_back({Tone::Good, "Stopped by itself" + after});
+    else if (sample.stop_reason == "stop_text") lines.push_back({Tone::Good, "Stopped at " + Quoted(sample.stop_text) + after});
+    else if (cut) lines.push_back({Tone::Caution, "Cut at the " + std::to_string(report.max_new_tokens) + "-token budget"});
+    else if (sample.stop_reason == "user_cancel") lines.push_back({Tone::Muted, "Cancelled" + after});
+    else lines.push_back({Tone::Bad, "Failed"});
+
+    const bool repeats = !sample.repeated_phrase.empty();
+    if (repeats) {
+        const int times = std::max(2, CountPhrase(sample.text, sample.repeated_phrase));
+        lines.push_back({Tone::Caution, "Repeats " + Quoted(sample.repeated_phrase) + " " + std::to_string(times) + " times"});
+    }
+
+    if (sample.check_result != GenerationPreviewCheckResult::NotSet) {
+        const bool passed = sample.check_result == GenerationPreviewCheckResult::Passed;
+        std::string why;
+        switch (sample.check.kind) {
+            case GenerationPreviewCheckKind::Contains:
+                why = passed ? "the sample contains " + Quoted(sample.check.value) : "no " + Quoted(sample.check.value) + " in the sample";
+                break;
+            case GenerationPreviewCheckKind::NotContains:
+                why = passed ? "the sample avoids " + Quoted(sample.check.value) : Quoted(sample.check.value) + " appears in the sample";
+                break;
+            case GenerationPreviewCheckKind::Regex:
+                why = std::string("the pattern ") + sample.check.value + (passed ? " matched" : " did not match");
+                break;
+            case GenerationPreviewCheckKind::EndsWithStop:
+                why = passed ? "it stopped by itself" : "it ran to the budget";
+                break;
+            default:
+                why = passed ? "" : "";
+        }
+        lines.push_back({passed ? Tone::Good : Tone::Bad,
+                         std::string(passed ? "Check passed" : "Check failed") + (why.empty() ? "" : ": " + why)});
+    }
+
+    const bool sampling = report.decoding == "sampling";
+    if (cut && repeats && sampling)
+        lines.push_back({Tone::Muted, "Repeating until the budget under sampling points to the model, not to the decoding."});
+    else if (cut && repeats)
+        lines.push_back({Tone::Muted, "Repeating until the budget under greedy decoding can be a decoding matter: "
+                                      "sampling or a repetition penalty on the served model tells."});
+    else if (cut)
+        lines.push_back({Tone::Muted, "The budget ended it; a larger budget would show whether it stops by itself."});
+    else if (sample.stop_reason == "eos" && sample.text.empty())
+        lines.push_back({Tone::Muted, "The model stopped at once: an empty answer."});
+    return lines;
+}
+
+std::vector<GenerationPreviewTile> GenerationPreviewTiles(const std::vector<GenerationPreviewReport>& reports,
+                                                          size_t index) {
+    std::vector<GenerationPreviewTile> tiles;
+    if (index >= reports.size()) return tiles;
+    const auto& report = reports[index];
+    const auto summary = SummarizeGenerationPreview(report);
+    const GenerationPreviewReport* base = index > 0 && reports[0].point == "baseline" ? &reports[0] : nullptr;
+    const GenerationPreviewReport* previous = index > 0 ? &reports[index - 1] : nullptr;
+    const std::string of = "of " + std::to_string(summary.samples);
+
+    {
+        GenerationPreviewTile tile{"Stopped by themselves", std::to_string(summary.stopped_by_itself), of, ""};
+        if (summary.samples == 0) tile.note = "No samples in this pass.";
+        else if (summary.stopped_by_itself == summary.samples) tile.note = "Every sample ended before the budget.";
+        else if (summary.stopped_by_itself == 0) tile.note = "No sample ended before the budget.";
+        else tile.note = "The other " + std::to_string(summary.samples - summary.stopped_by_itself) + " ran to the budget.";
+        if (base) {
+            const auto b = SummarizeGenerationPreview(*base);
+            tile.note += " The base model: " + std::to_string(b.stopped_by_itself) + " of " + std::to_string(b.samples) + ".";
+        }
+        tiles.push_back(tile);
+    }
+    {
+        GenerationPreviewTile tile{"Checks passed", "", "", ""};
+        if (summary.checks == 0) {
+            tile.value = "none";
+            tile.unit = "set";
+            tile.note = "Set a check per prompt on the Data Loader's Generation tab to score the samples.";
+        } else {
+            tile.value = std::to_string(summary.checks_passed);
+            tile.unit = "of " + std::to_string(summary.checks);
+            std::vector<std::string> kinds;
+            const auto add = [&kinds](const std::string& kind) {
+                if (std::find(kinds.begin(), kinds.end(), kind) == kinds.end()) kinds.push_back(kind);
+            };
+            for (const auto& s : report.samples) {
+                switch (s.check.kind) {
+                    case GenerationPreviewCheckKind::Contains: add("contains its expected text"); break;
+                    case GenerationPreviewCheckKind::NotContains: add("avoids its unwanted text"); break;
+                    case GenerationPreviewCheckKind::Regex: add("matches its pattern"); break;
+                    case GenerationPreviewCheckKind::EndsWithStop: add("stops by itself"); break;
+                    default: break;
+                }
+            }
+            tile.note = "A check passes when the sample ";
+            for (size_t i = 0; i < kinds.size(); ++i)
+                tile.note += (i == 0 ? "" : i + 1 == kinds.size() ? " or " : ", ") + kinds[i];
+            tile.note += ".";
+            if (previous) {
+                const auto p = SummarizeGenerationPreview(*previous);
+                if (p.checks > 0)
+                    tile.note += " " + GenerationPreviewPointLabel(*previous) + ": " + std::to_string(p.checks_passed) +
+                                 " of " + std::to_string(p.checks) + ".";
+            }
+        }
+        tiles.push_back(tile);
+    }
+    {
+        GenerationPreviewTile tile{"Repeating", std::to_string(summary.repeating), of, ""};
+        if (summary.repeating == 0) {
+            tile.note = "No sample repeats a phrase of three words or more.";
+        } else {
+            for (const auto& s : report.samples) {
+                if (s.repeated_phrase.empty()) continue;
+                const int times = std::max(2, CountPhrase(s.text, s.repeated_phrase));
+                tile.note = (summary.repeating == 1 ? "One sample" : "Sample " + std::to_string(s.prompt_index + 1) +
+                                                                        "." + std::to_string(s.sample_index + 1)) +
+                            " repeats " + Quoted(s.repeated_phrase) + " " + std::to_string(times) + " times.";
+                break;
+            }
+            tile.note += report.decoding == "sampling"
+                             ? " Repetition under sampling points to a weak model, not to decoding."
+                             : " Under greedy decoding a repetition penalty may be enough; sampling tells.";
+        }
+        tiles.push_back(tile);
+    }
+    {
+        GenerationPreviewTile tile{"Validation loss", "", "", ""};
+        if (!report.validation_loss) {
+            tile.value = "not run";
+            tile.note = report.point == "baseline" ? "The base model was not validated." : "This pass had no validation.";
+        } else {
+            char buffer[32];
+            std::snprintf(buffer, sizeof(buffer), "%.4f", *report.validation_loss);
+            tile.value = buffer;
+            tile.unit = "per token";
+            tile.note = "Mean loss per token on the validation split at this point.";
+            if (previous && previous->validation_loss) {
+                std::snprintf(buffer, sizeof(buffer), "%.4f", *previous->validation_loss);
+                tile.note += std::string(*report.validation_loss <= *previous->validation_loss ? " Down from " : " Up from ") +
+                             buffer + " " + LowerPointLabel(*previous) + ".";
+            }
+        }
+        tiles.push_back(tile);
+    }
+    return tiles;
+}
+
+std::string GenerationPreviewMarkdown(const std::vector<GenerationPreviewReport>& reports, size_t index) {
+    if (index >= reports.size()) return {};
+    const auto& report = reports[index];
+    std::string md = "# Generation previews \xC2\xB7 " + GenerationPreviewPointLabel(report) + " \xC2\xB7 " + report.run_id + "\n\n";
+    md += GenerationPreviewHowSentence(report) + " " + GenerationPreviewReproduceNote(report) + "\n\n";
+    for (const auto& tile : GenerationPreviewTiles(reports, index))
+        md += "- **" + tile.label + "**: " + tile.value + (tile.unit.empty() ? "" : " " + tile.unit) + ". " + tile.note + "\n";
+    int last_prompt = -1;
+    for (const auto& s : report.samples) {
+        if (s.prompt_index != last_prompt) {
+            last_prompt = s.prompt_index;
+            md += "\n## Prompt " + std::to_string(s.prompt_index + 1) + "\n\n```text\n" + s.rendered_prompt + "\n```\n";
+        }
+        md += "\n### Sample " + std::to_string(s.sample_index + 1) + "\n\n```text\n" + s.text +
+              GenerationPreviewEndMark(s, report.max_new_tokens) + "\n```\n\n";
+        for (const auto& line : GenerationPreviewVerdict(s, report)) md += "- " + line.text + "\n";
+    }
+    return md;
 }
 
 }  // namespace cyxwiz

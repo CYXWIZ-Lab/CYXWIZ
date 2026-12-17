@@ -113,6 +113,7 @@ struct RuntimeLogQueryRequest {
     uint64_t through_sequence = std::numeric_limits<uint64_t>::max();
     size_t limit = 1000;
     bool collect_facets = false;
+    bool keep_newest = false;  // Return the last matches, still in chronological order.
 };
 
 struct RuntimeLogQueryFacets {

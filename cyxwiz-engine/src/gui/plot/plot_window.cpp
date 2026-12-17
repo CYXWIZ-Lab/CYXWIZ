@@ -4,6 +4,7 @@
 #include "../ui_buttons.h"
 #include "../ui_fonts.h"
 #include "../ui_tokens.h"
+#include "plot_images_view.h"
 #include "plot_style.h"
 #include "../../core/display_text.h"
 #include "../../core/plot/plot_arrow_source.h"
@@ -50,7 +51,8 @@ std::string DefaultTitle(const PlotSpec& s) {
 
 }  // namespace
 
-PlotWindow::PlotWindow(std::string id) : id_(std::move(id)), view_(id_ + "_view") {
+PlotWindow::PlotWindow(std::string id)
+    : id_(std::move(id)), view_(id_ + "_view"), images_(std::make_unique<PlotImagesView>()) {
     // 3D: the view the user turned to is saved with the plot (no new data needed).
     view_.on_view_changed = [this](double elevation, double azimuth) {
         spec_.view_elevation = elevation;
@@ -113,6 +115,15 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
             }
         }
     }
+    // A classic model (decision boundary, TOFIX134 slice S1): its boundary
+    // first. A tree model's table opens as its trees (below).
+    if (boundary_ && model_tree_names_.empty() && spec_.kind != Kind::DecisionBoundary && spec_.x_column.empty() &&
+        spec_.y_columns.empty()) {
+        spec_.kind = Kind::DecisionBoundary;
+        spec_.title = DefaultTitle(spec_);
+        std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
+        view_.RequestFit();
+    }
     // First plot of an evaluation table (Confusion Matrix, ROC, PR): its
     // preset (board 5).
     if (spec_.x_column.empty() && spec_.y_columns.empty() && arrow_table_) {
@@ -128,7 +139,7 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
     }
     // First plot: a label column's counts, else a text column's counts, else
     // the first numeric column's histogram.
-    if (spec_.x_column.empty() && spec_.y_columns.empty() && !headers_.empty()) {
+    if (spec_.x_column.empty() && spec_.y_columns.empty() && !headers_.empty() && spec_.kind != Kind::DecisionBoundary) {
         int label = -1, text = -1, number = -1;
         for (size_t i = 0; i < headers_.size(); ++i) {
             std::string lower = headers_[i];
@@ -154,6 +165,7 @@ void PlotWindow::SetArrowTable(const std::string& source_name, std::shared_ptr<a
 
 void PlotWindow::ClearData(const std::string& source_name, const std::string& message) {
     source_name_ = source_name;
+    boundary_.reset();
     table_.reset();
     arrow_table_.reset();
     headers_.clear();
@@ -238,6 +250,10 @@ void PlotWindow::Rebuild() {
         dirty_ = true;
         return;
     }
+    if (spec_.kind == Kind::DecisionBoundary) {
+        RebuildBoundary();
+        return;
+    }
     const std::vector<std::string> needed = ColumnsNeeded(spec_);
     if (arrow_table_ && spec_.kind == Kind::Image) {
         // Image: the label and filter columns in full, then the pixels only
@@ -308,17 +324,34 @@ void PlotWindow::Poll() {
     }
     if (!busy_ || !job_.valid()) return;
     if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-    view_.SetData(job_.get());
+    Prepared done = job_.get();
+    // The model was busy (another job had it, e.g. the Plot node's window and
+    // the Model window's tab drawing at once): asked again in a second.
+    constexpr double kBusyRetrySeconds = 1.0;
+    boundary_retry_at_ = done.busy ? ImGui::GetTime() + kBusyRetrySeconds : -1.0;
+    view_.SetData(std::move(done));
     busy_ = false;
     if (dirty_) Rebuild();
 }
 
-void PlotWindow::Render() {
-    Poll();
+PlotView::Options PlotWindow::ViewOptions() {
     PlotView::Options vo;
     vo.export_name = spec_.title.empty() ? std::string("plot") : spec_.title;
     vo.python_script = [this]() { return PythonScript(); };
+    if (spec_.kind == Kind::DecisionBoundary) {
+        vo.toolbar_left = [this]() { DrawBoundaryViews(); };
+        vo.tool_log = false;  // the axes are the model's features: no log scale
+    }
+    return vo;
+}
+
+void PlotWindow::Render() {
+    Poll();
+    if (confusion_) confusion_->Render();
+    const PlotView::Options vo = ViewOptions();
     view_.DrawOwnWindow(vo);
+    // Pictures are held only while they show.
+    if (!visible || !ShowsImages()) images_->Release();
     if (!visible) return;
     ImGui::SetNextWindowSize(ImVec2(1200, 720), ImGuiCond_FirstUseEver);
     if (first_position.x >= 0.0f) ImGui::SetNextWindowPos(first_position, ImGuiCond_FirstUseEver);
@@ -333,9 +366,32 @@ void PlotWindow::Render() {
         ImGui::End();
         return;
     }
+    DrawBody(vo, true);
+    ImGui::End();
+}
+
+void PlotWindow::RenderEmbedded() {
+    Poll();
+    if (confusion_) confusion_->Render();
+    const PlotView::Options vo = ViewOptions();
+    view_.DrawOwnWindow(vo);
+    if (!ShowsImages()) images_->Release();
+    DrawBody(vo, false);
+}
+
+void PlotWindow::DrawBody(const PlotView::Options& vo, bool kinds_list) {
     const ui::Tokens& t = ui::CurrentTokens();
+    // A boundary that found the model busy draws by itself once it is free.
+    if (boundary_retry_at_ >= 0.0 && !busy_ && ImGui::GetTime() >= boundary_retry_at_) {
+        boundary_retry_at_ = -1.0;
+        if (spec_.kind == Kind::DecisionBoundary && boundary_ && (table_ || arrow_table_)) RebuildBoundary();
+    }
+    const bool images = ShowsImages();
+    bool images_changed = false;
     // Source line (a Plot node draws its own status instead).
-    if (draw_header) {
+    if (images) {
+        images_changed |= images_->DrawHeader(spec_);
+    } else if (draw_header) {
         draw_header();
     } else if (table_) {
         ImGui::PushStyleColor(ImGuiCol_Text, t.success);
@@ -365,19 +421,52 @@ void PlotWindow::Render() {
     }
 
     const float kinds_w = 190.0f, settings_w = 290.0f;
+    // The plot keeps a usable width: where the settings column would leave it
+    // narrower than this (a narrow Model window, a small docked Plot window),
+    // the settings go below the plot, at its width. The window scrolls when
+    // there is no room for both heights; nothing is cut off.
+    constexpr float kMinPlotWidth = 360.0f, kMinStackedPlotHeight = 240.0f, kMinStackedSettingsHeight = 200.0f;
+    const ImVec2 spacing = ImGui::GetStyle().ItemSpacing;
     const float h = ImGui::GetContentRegionAvail().y;
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
-    ImGui::BeginChild("##kinds", ImVec2(kinds_w, h), ImGuiChildFlags_AlwaysUseWindowPadding);
-    DrawKinds();
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::BeginChild("##plot", ImVec2(ImGui::GetContentRegionAvail().x - settings_w - ImGui::GetStyle().ItemSpacing.x, h),
+    if (kinds_list) {
+        ImGui::BeginChild("##kinds", ImVec2(kinds_w, h), ImGuiChildFlags_AlwaysUseWindowPadding);
+        DrawKinds();
+        ImGui::EndChild();
+        ImGui::SameLine();
+    }
+    const float side_w = ImGui::GetContentRegionAvail().x;  // right of the plot-type list
+    const bool stacked = side_w - settings_w - spacing.x < kMinPlotWidth;
+    const float settings_h = stacked ? std::max(kMinStackedSettingsHeight, h * 0.4f) : h;
+    const float plot_h = stacked ? std::max(kMinStackedPlotHeight, h - settings_h - spacing.y) : h;
+    if (stacked) ImGui::BeginGroup();  // beside the plot-type list, the plot over the settings
+    ImGui::BeginChild("##plot", ImVec2(stacked ? side_w : side_w - settings_w - spacing.x, plot_h),
                       ImGuiChildFlags_AlwaysUseWindowPadding);
     ImGui::PopStyleColor();
-    {
-        ui::FontScope heading(ui::Font::Medium);
-        ImGui::TextUnformatted(core::DisplayText(spec_.title).c_str());
+    if (images) {
+        images_changed |= images_->DrawCentre(spec_);
+    } else {
+        if (spec_.kind == Kind::DecisionBoundary) {
+            DrawBoundaryHeading();
+        } else {
+            ui::FontScope heading(ui::Font::Medium);
+            ImGui::TextUnformatted(core::DisplayText(spec_.title).c_str());
+        }
+        DrawTableArea(vo);
     }
+    ImGui::EndChild();
+    if (!stacked) ImGui::SameLine();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
+    ImGui::BeginChild("##settings", ImVec2(stacked ? side_w : 0.0f, settings_h), ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::PopStyleColor();
+    if (images) images_changed |= images_->DrawSettings(spec_);
+    else DrawSettings();
+    ImGui::EndChild();
+    if (stacked) ImGui::EndGroup();
+    if (images_changed && on_spec_changed) on_spec_changed(spec_);
+}
+
+void PlotWindow::DrawTableArea(const PlotView::Options& vo) {
     if (!table_ && !arrow_table_) {
         // No data: the reason where the plot would be.
         const ImVec2 avail = ImGui::GetContentRegionAvail();
@@ -388,60 +477,66 @@ void PlotWindow::Render() {
     } else {
         view_.Draw(ImVec2(0, 0), vo);
     }
-    ImGui::EndChild();
-    ImGui::SameLine();
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.plot_bg);
-    ImGui::BeginChild("##settings", ImVec2(0, h), ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::PopStyleColor();
-    DrawSettings();
-    ImGui::EndChild();
-    ImGui::End();
 }
 
 void PlotWindow::DrawKinds() {
     const ui::Tokens& t = ui::CurrentTokens();
     ImGui::TextColored(t.text_dim, "PLOT TYPE");
+    if (has_images_) DrawImageKinds();
     Group group = Group::Basic;
     bool first = true;
     for (const auto& k : Kinds()) {
+        if (has_images_ && k.group == Group::Images) continue;  // in the images group above
         if (first || k.group != group) {
             ImGui::Spacing();
             ImGui::TextColored(t.text_dim, "%s", GroupLabel(k.group));
             group = k.group;
             first = false;
         }
-        const bool selected = spec_.kind == k.kind;
-        if (ImGui::Selectable(k.label, selected)) {
-            if (!selected) {
-                const bool was_numeric = NumericX(spec_.kind);
-                const bool auto_title = spec_.title == DefaultTitle(spec_);
-                spec_.kind = k.kind;
-                // Keep what still fits; Box/Violin read values from Y.
-                if ((k.kind == Kind::Box || k.kind == Kind::Violin || k.kind == Kind::Kde || k.kind == Kind::Matrix ||
-                     k.kind == Kind::PairPlot || k.kind == Kind::Parallel || k.kind == Kind::Image) &&
-                    spec_.y_columns.empty() && !spec_.x_column.empty())
-                    spec_.y_columns = {spec_.x_column};
-                if ((k.required & kEncX) && spec_.x_column.empty() && !spec_.y_columns.empty())
-                    spec_.x_column = spec_.y_columns.front();
-                if (k.kind == Kind::Histogram && spec_.x_column.empty() && !spec_.y_columns.empty())
-                    spec_.x_column = spec_.y_columns.front();
-                if (NumericX(k.kind) && !was_numeric) {
-                    const int c = ColumnIndex(spec_.x_column);
-                    if (c >= 0 && !numeric_[static_cast<size_t>(c)]) spec_.x_column.clear();
-                }
-                if (!k.multi_y && spec_.y_columns.size() > 1) spec_.y_columns.resize(1);
-                if (auto_title) {
-                    spec_.title = DefaultTitle(spec_);
-                    std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
-                }
-                view_.RequestFit();
-                Rebuild();
-            }
-        }
+        const bool selected = spec_.kind == k.kind && !ShowsImages();
+        const bool enabled = !ShowsImages();  // a table kind needs a table
+        ImGui::BeginDisabled(!enabled);
+        const bool clicked = ImGui::Selectable(k.label, selected);
+        ImGui::EndDisabled();
+        if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ui::Tooltip("Needs a table: this node gives images. Use File list for the table.");
+        if (clicked && !selected) ChooseKind(k);
     }
     ImGui::Spacing();
     ImGui::TextColored(t.text_faint, "More kinds: P2b");
     ImGui::TextColored(t.text_faint, "3D: P4");
+}
+
+void PlotWindow::ChooseKind(const KindInfo& k) {
+    const bool was_numeric = NumericX(spec_.kind);
+    const bool auto_title = spec_.title == DefaultTitle(spec_);
+    // A decision boundary's X and Y are the model's features (empty: its
+    // first two), not the columns another plot used.
+    if (k.kind == Kind::DecisionBoundary || spec_.kind == Kind::DecisionBoundary) {
+        spec_.x_column.clear();
+        spec_.y_columns.clear();
+    }
+    spec_.kind = k.kind;
+    // Keep what still fits; Box/Violin read values from Y.
+    if ((k.kind == Kind::Box || k.kind == Kind::Violin || k.kind == Kind::Kde || k.kind == Kind::Matrix ||
+         k.kind == Kind::PairPlot || k.kind == Kind::Parallel || k.kind == Kind::Image) &&
+        spec_.y_columns.empty() && !spec_.x_column.empty())
+        spec_.y_columns = {spec_.x_column};
+    if ((k.required & kEncX) && spec_.x_column.empty() && !spec_.y_columns.empty())
+        spec_.x_column = spec_.y_columns.front();
+    if (k.kind == Kind::Histogram && spec_.x_column.empty() && !spec_.y_columns.empty())
+        spec_.x_column = spec_.y_columns.front();
+    if (NumericX(k.kind) && !was_numeric) {
+        const int c = ColumnIndex(spec_.x_column);
+        if (c >= 0 && !numeric_[static_cast<size_t>(c)]) spec_.x_column.clear();
+    }
+    if (!k.multi_y && spec_.y_columns.size() > 1) spec_.y_columns.resize(1);
+    if (auto_title) {
+        spec_.title = DefaultTitle(spec_);
+        std::snprintf(title_buf_, sizeof(title_buf_), "%s", spec_.title.c_str());
+    }
+    view_.RequestFit();
+    Rebuild();
 }
 
 bool PlotWindow::DrawRows(float w) {
@@ -705,6 +800,11 @@ void PlotWindow::DrawSettings() {
     // An automatic title follows the columns until the user edits it.
     const bool auto_title = spec_.title == DefaultTitle(spec_);
     const float w = ImGui::GetContentRegionAvail().x;
+    // A decision boundary has its own settings (the model's, not columns).
+    if (spec_.kind == Kind::DecisionBoundary) {
+        if (DrawBoundarySettings(w)) Rebuild();
+        return;
+    }
 
     changed |= DrawRows(w);
     // Axis names set by a preset follow their column: a new column drops them.
@@ -1317,6 +1417,7 @@ void PlotWindow::DrawSettings() {
 }
 
 std::string PlotWindow::PythonScript() const {
+    if (spec_.kind == Kind::DecisionBoundary) return BoundaryScript();
     if (!view_.HasData() || !view_.Data().problem.empty() || view_.Data().series.empty()) return "";
     const Prepared& p = view_.Data();
     const Series& s = p.series.front();

@@ -146,13 +146,22 @@ the graph together with your scripts, layout and project settings.
 Groups, frames, notes and node names keep a big graph readable. See
 [Organise a graph with groups, frames, notes and names](groups-frames-and-names.md).
 
+## While a graph trains
+
+Lights run along the training path, the gradients come back in amber, and
+the links carry the run's batch shapes and loss. See
+[The canvas while a graph trains](canvas-while-training.md).
+
 ## Changes
 
 - Changed in 1.0.8: the empty canvas shows **Start a graph** with its three
   buttons.
+- Changed in 1.0.8: while a graph trains, lights run along its training
+  path instead of every link pulsing.
 
 ## Related
 
 - [Find and add nodes](find-and-add-nodes.md)
 - [Connect nodes](connect-nodes.md)
+- [The canvas while a graph trains](canvas-while-training.md)
 - [Keyboard shortcuts](../../reference/shortcuts.md)

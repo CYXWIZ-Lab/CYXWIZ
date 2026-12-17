@@ -111,15 +111,18 @@ bool RuntimeLogStore::Append(RuntimeLogEvent event) noexcept {
             return false;
         }
 
+        auto row = std::make_shared<RuntimeLogEvent>(std::move(event));
+        std::shared_ptr<const RuntimeLogEvent> retired;
         std::lock_guard<std::mutex> lock(mutex_);
-        event.sequence = next_sequence_++;
-
+        row->sequence = next_sequence_++;
+        if (row->level == RuntimeLogLevel::Error || row->level == RuntimeLogLevel::Critical)
+            ++problem_count_;
+        const size_t index = (head_ + size_) % capacity_;
+        retired = std::move(slots_[index]);  // destroy evicted strings outside the lock
+        slots_[index] = std::move(row);
         if (size_ < capacity_) {
-            const size_t index = (head_ + size_) % capacity_;
-            slots_[index] = std::move(event);
             ++size_;
         } else {
-            slots_[head_] = std::move(event);
             head_ = (head_ + 1) % capacity_;
             ++evicted_count_;
         }
@@ -130,25 +133,32 @@ bool RuntimeLogStore::Append(RuntimeLogEvent event) noexcept {
     }
 }
 
-RuntimeLogSnapshot RuntimeLogStore::Snapshot(
-    const RuntimeLogSnapshotRequest& request) const {
-    RuntimeLogSnapshot snapshot;
+RuntimeLogStore::Window RuntimeLogStore::Capture(const RuntimeLogSnapshotRequest& request) const {
+    Window window;
     std::lock_guard<std::mutex> lock(mutex_);
-    snapshot.stats = GetStatsLocked();
-    snapshot.events.reserve(std::min(request.limit, size_));
+    window.stats = GetStatsLocked();
+    if (size_ == 0 || request.after_sequence >= window.stats.newest_sequence) return window;
+    // Accepted events have consecutive sequence numbers, even after eviction.
+    const auto first = std::max(window.stats.oldest_sequence, request.after_sequence + 1);
+    const auto last = std::min(window.stats.newest_sequence, request.through_sequence);
+    if (last < first) return window;
+    const size_t available = static_cast<size_t>(last - first + 1);
+    const size_t count = std::min(available, request.limit);
+    window.truncated = count < available;
+    window.rows.reserve(count);
+    const size_t start = static_cast<size_t>(first - window.stats.oldest_sequence);
+    for (size_t i = 0; i < count; ++i)
+        window.rows.push_back(slots_[(head_ + start + i) % capacity_]);
+    return window;
+}
 
-    for (size_t offset = 0; offset < size_; ++offset) {
-        const auto& event = slots_[(head_ + offset) % capacity_];
-        if (event.sequence <= request.after_sequence ||
-            event.sequence > request.through_sequence) {
-            continue;
-        }
-        if (snapshot.events.size() == request.limit) {
-            snapshot.truncated = true;
-            break;
-        }
-        snapshot.events.push_back(event);
-    }
+RuntimeLogSnapshot RuntimeLogStore::Snapshot(const RuntimeLogSnapshotRequest& request) const {
+    const auto window = Capture(request);
+    RuntimeLogSnapshot snapshot;
+    snapshot.stats = window.stats;
+    snapshot.truncated = window.truncated;
+    snapshot.events.reserve(window.rows.size());
+    for (const auto& row : window.rows) snapshot.events.push_back(*row);
     return snapshot;
 }
 
@@ -224,11 +234,12 @@ RuntimeLogStoreStats RuntimeLogStore::GetStatsLocked() const {
     stats.capacity = capacity_;
     stats.size = size_;
     if (size_ > 0) {
-        stats.oldest_sequence = slots_[head_].sequence;
+        stats.oldest_sequence = slots_[head_]->sequence;
         stats.newest_sequence =
-            slots_[(head_ + size_ - 1) % capacity_].sequence;
+            slots_[(head_ + size_ - 1) % capacity_]->sequence;
     }
     stats.evicted_count = evicted_count_;
+    stats.problem_count = problem_count_;
     stats.dropped_count = dropped_count_.load(std::memory_order_relaxed);
     stats.rejected_count = rejected_count_.load(std::memory_order_relaxed);
     stats.suppressed_count = suppressed_count_.load(std::memory_order_relaxed);

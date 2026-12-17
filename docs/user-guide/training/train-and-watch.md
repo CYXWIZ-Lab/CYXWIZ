@@ -48,9 +48,12 @@ computer and follow the run. Every control named here is described in the
 3. The Training Dashboard opens. Its state reads *Preparing*, then
    *Training*. If another run holds the GPU, it reads *Waiting for the GPU*
    and starts when that run ends.
-4. On the canvas, the links pulse while the run trains, and Train's place
-   on the Studio bar shows the run: **Epoch 3 / 10** with **Pause** and
-   **Stop**.
+4. On the canvas, lights run along the training path: the data forward,
+   then the gradients back in amber where layers learn, with the batch
+   shapes and the loss on the links (see
+   [The canvas while a graph trains](../graph-editor/canvas-while-training.md)).
+   Train's place on the Studio bar shows the run: **Epoch 3 / 10** with
+   **Pause** and **Stop**.
 
 **Train** is greyed out, with the reason on hover, while it cannot start:
 another run or a loading Data Input keeps the graph busy, the graph is not
@@ -150,4 +153,5 @@ header says so. See [What runs where on a GPU](../../concepts/gpu-providers.md).
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
 - [Losses and optimizers](losses-and-optimizers.md)
 - [Compile and run a graph](../graph-editor/compile-and-run.md)
+- [The canvas while a graph trains](../graph-editor/canvas-while-training.md)
 - [The Studio Debugger](studio-debugger.md)

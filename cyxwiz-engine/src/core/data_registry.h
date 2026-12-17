@@ -332,6 +332,15 @@ public:
     bool IsParquetBackedDataset(const std::string& name) const;
     std::optional<std::string> FindTabularDatasetBySourcePath(const std::string& path) const;
     std::optional<std::string> GetTabularSourcePath(const std::string& name) const;
+    // True when the files of a loaded set are not those it was read from (an
+    // edited CSV, a file added to a class folder), so the Data Input's Apply
+    // reads them again although no setting changed. Recordings: the check a
+    // run makes (AudioManifestChange). Tables, text and images: their size and
+    // write time, or the folders' write times, against those at the load (a
+    // picture rewritten in place is not seen). A source that is gone counts as
+    // changed. False for a set with no file, and for one published from HDF5,
+    // whose file the dialog checks itself.
+    bool DatasetSourceChanged(const std::string& name) const;
     void RegisterParquetBacked(const std::string& name,
                                std::shared_ptr<class ParquetBackedDataset> dataset);
 
@@ -409,6 +418,27 @@ public:
         std::filesystem::path csv_path;
         std::string filename_col;
         std::string label_col;
+        // The CSV's group column (a speaker, a recording session): the rows
+        // with one value stay in one part of the split (sample_split.h). Empty:
+        // none (never guessed from the header). A row with an empty cell
+        // cannot be used (TOFIX251 251.11).
+        std::string group_col;
+
+        // Paired speech (TOFIX251 251.11): csv_path is a CSV / TSV / pipe
+        // file of recordings with their transcripts (filename_col: the audio
+        // column), folder_path its folder, which the rows' paths are relative
+        // to. Read whole (clip_mode Whole); no classes. Empty column names
+        // are found by name (text / transcript ..., speaker / speaker_id /
+        // voice); a text column is required.
+        bool paired = false;
+        std::string text_col;
+        std::string speaker_col;
+        std::string durations_col;           // read in mode Column
+        AudioDurationsMode durations_mode = AudioDurationsMode::Align;
+        bool lowercase = true;               // the transcripts' case is lowered at the fit
+        char delimiter = '\0';               // '\0': the header line's most common of , ; tab |
+        bool has_header = true;              // false: columns are "column 1", "column 2", ...
+        char quote = '"';                    // '\0': quotes are ordinary text
 
         int target_sr = 16000;           // resample to this rate (mono)
         float max_duration = 5.0f;       // seconds: the length cap of Head, Centre and Random
@@ -742,6 +772,10 @@ private:
     // without invoking legacy file-path preview/loading code.
     std::map<std::string, std::string> tabular_source_paths_by_name_;
     std::map<std::string, std::string> tabular_dataset_by_source_path_;
+    // What the files of each table, text and image set were when it was loaded
+    // (DatasetSourceChanged). Empty text: a rolled back set, whose file is
+    // another by now or could not be read.
+    std::map<std::string, std::string> source_stamps_;
 
     // Image dataset entries (Phase 1) — lightweight metadata, not loaded
     // datasets. The actual pixel-loading dataset is constructed at

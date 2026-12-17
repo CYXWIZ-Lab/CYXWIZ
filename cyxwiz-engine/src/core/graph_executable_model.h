@@ -37,8 +37,19 @@ public:
                                  const std::vector<int>& layer_node_ids,
                                  std::string* reason = nullptr);
 
+    // One input on the data node's pins; refused for a source with named
+    // parts (plan field_pins), whose batch goes through ForwardFields.
     Tensor Forward(const Tensor& input) override;
+    // Each part bound as an input (plan field_pins) on its own pin, found in
+    // the batch by name; a part the batch lacks is refused by name. A model
+    // that reads lengths needs them given first (ForwardStep does).
+    Tensor ForwardFields(const Batch& batch) override;
     Tensor Backward(const Tensor& grad_output) override;
+    // Every loss's prediction from one forward, one backward for them all
+    // (TOFIX251 251.15): a reverse walk that sums each node's consumers.
+    size_t HeadCount() const override { return plan_.heads.size(); }
+    Tensor Prediction(size_t head) const override;
+    Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) override;
     void SetTraining(bool training) override;
 
     std::map<std::string, Tensor> GetParameters() override;
@@ -57,6 +68,8 @@ public:
     const Tensor* FindCachedTensor(int node_id, int pin_id) const;
 
 private:
+    // The forward over the plan, once the input pins hold their tensors.
+    Tensor RunPlan();
     bool IsLayerNode(int node_id, size_t* module_index = nullptr) const;
     bool IsGraphOpNode(int node_id) const;
     // One forward's tensors by the pin they leave. A pin holds a tensor it

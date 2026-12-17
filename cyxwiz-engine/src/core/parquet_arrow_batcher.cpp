@@ -6,6 +6,7 @@
 #include "label_vocabulary.h"
 #include "class_label_range.h"
 #include "missing_values.h"
+#include "normalize_divisor.h"
 #include "feature_column_gather.h"
 #include "class_balance.h"
 #include "split_partitioning.h"
@@ -104,9 +105,7 @@ void ParquetArrowBatcher::InitializeColumns() {
         return;
     }
 
-    const int num_cols = schema->num_fields();
     feature_cols_.clear();
-    feature_cols_.reserve(num_cols);
     label_col_idx_ = -1;
     label_col_indices_.clear();
 
@@ -131,20 +130,21 @@ void ParquetArrowBatcher::InitializeColumns() {
         }
     }
 
-    for (int i = 0; i < num_cols; ++i) {
-        if (std::find(label_col_indices_.begin(), label_col_indices_.end(), i) !=
-            label_col_indices_.end()) continue;
-        const auto& field = schema->field(i);
-        const auto& field_name = field->name();
-        if (field_name.rfind("__", 0) == 0 ||
-            (!partition_column_.empty() && field_name == partition_column_)) {
-            continue;
-        }
-        if (IsNumericBatchFeatureType(field->type())) {
-            feature_cols_.push_back(i);
-        }
-    }
+    SelectFeatureColumns();
+}
+
+void ParquetArrowBatcher::SelectFeatureColumns() {
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    feature_cols_ = NumericBatchFeatureColumns(schema, label_col_indices_, partition_column_, excluded_columns_);
     num_features_ = feature_cols_.size();
+}
+
+std::vector<std::string> ParquetArrowBatcher::FeatureColumnNames() const {
+    std::vector<std::string> names;
+    const auto schema = dataset_ ? dataset_->GetSchema() : nullptr;
+    if (!schema) return names;
+    for (const int i : feature_cols_) names.push_back(schema->field(i)->name());
+    return names;
 }
 
 void ParquetArrowBatcher::ExcludeColumns(const std::vector<std::string>& names) {
@@ -154,13 +154,12 @@ void ParquetArrowBatcher::ExcludeColumns(const std::vector<std::string>& names) 
     for (const std::string& name : names) {
         const int index = schema->GetFieldIndex(name);
         if (index < 0) continue;
-        const auto at = std::find(feature_cols_.begin(), feature_cols_.end(), index);
-        if (at == feature_cols_.end()) continue;
-        feature_cols_.erase(at);
+        if (std::find(feature_cols_.begin(), feature_cols_.end(), index) == feature_cols_.end()) continue;
+        excluded_columns_.push_back(name);
         removed.push_back(name);
     }
     if (removed.empty()) return;
-    num_features_ = feature_cols_.size();
+    SelectFeatureColumns();
     std::string list;
     for (const auto& name : removed) list += (list.empty() ? "" : ", ") + name;
     spdlog::info("ParquetArrowBatcher: {} column(s) kept out of the features by their roles ({}); {} feature columns",
@@ -191,15 +190,7 @@ void ParquetArrowBatcher::SetTargetColumns(size_t width) {
         label_col_indices_.push_back(index);
     }
 
-    feature_cols_.erase(
-        std::remove_if(feature_cols_.begin(), feature_cols_.end(),
-            [&](int index) {
-                return std::find(label_col_indices_.begin(),
-                                 label_col_indices_.end(), index) !=
-                       label_col_indices_.end();
-            }),
-        feature_cols_.end());
-    num_features_ = feature_cols_.size();
+    SelectFeatureColumns();
     spdlog::info(
         "ParquetArrowBatcher: configured {} ordered regression targets and {} features",
         label_col_indices_.size(), num_features_);
@@ -814,7 +805,7 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (transform.normalize) {
         normalize_ = true;
         norm_mean_ = transform.norm_mean;
-        norm_std_ = (transform.norm_std != 0.0f) ? transform.norm_std : 1.0f;
+        norm_std_ = NormalizeDivisor(transform.norm_std);
     }
 }
 
@@ -1091,7 +1082,7 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
                                       const std::vector<float>& batch_labels_float) const {
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
     // Apply normalization in place if enabled
-    if (normalize_ && norm_std_ != 0.0f) {
+    if (normalize_) {
         const size_t n = rows_filled * num_features_;
         for (size_t i = 0; i < n; ++i) {
             batch_data[i] = (batch_data[i] - norm_mean_) / norm_std_;
@@ -1193,6 +1184,25 @@ std::optional<BatcherPhase> ParquetArrowBatcher::SourceSamplePart(size_t index) 
         if (index >= row_split_->bucket.size() || row_split_->bucket[index] != phase) return std::nullopt;
     }
     return split_phase_;
+}
+
+std::optional<std::vector<size_t>> ParquetArrowBatcher::TrainSourceItems() const {
+    // The rows of the row groups assigned here, and of the Train bucket with a row split.
+    if (!dataset_ || split_phase_ != BatcherPhase::Train || !partition_column_.empty()) return std::nullopt;
+    std::vector<size_t> items;
+    int64_t first = 0;
+    for (int group = 0; group < dataset_->GetNumRowGroups(); ++group) {
+        const int64_t rows = dataset_->GetRowGroupSize(group);
+        if (std::find(assigned_row_groups_.begin(), assigned_row_groups_.end(), group) != assigned_row_groups_.end()) {
+            for (int64_t row = first; row < first + rows; ++row) {
+                const auto index = static_cast<size_t>(row);
+                if (row_split_ && (index >= row_split_->bucket.size() || row_split_->bucket[index] != 0)) continue;
+                items.push_back(index);
+            }
+        }
+        first += rows;
+    }
+    return items;
 }
 
 

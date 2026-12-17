@@ -150,6 +150,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
     switch (type) {
         // Core Layers
         case NodeType::Dense:
+        case NodeType::LengthRegulator:
             return "Core Layers";
 
         // Convolutional
@@ -269,6 +270,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::SmoothL1Loss:
         case NodeType::HuberLoss:
         case NodeType::NLLLoss:
+        case NodeType::PreferencePairLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -837,6 +839,31 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Attention"
     };
 
+    docs_[NodeType::LengthRegulator] = {
+        "Length Regulator",
+        "Repeats each character's vector by its duration in frames (FastSpeech).",
+        "Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by "
+        "its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read "
+        "Durations (the Data Loader's durations pin, durations From a column), so the frames match the "
+        "recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration "
+        "scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it "
+        "(a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the "
+        "gradient reaches the Encodings only.",
+        {
+            {"predicted_form", "What Predicted durations carry: log1p = log(1 + frames), frames = as they are; "
+                               "must match the targets of the loss that trains the duration head"},
+            {"duration_scale", "Speak only: multiplies each character's frames before rounding (0.25 to 4)"}
+        },
+        {
+            "Lead its output through the layers after it into a loss on the Data Loader's audio pin: that loss "
+            "decides the frames",
+            "Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the "
+            "durations with targets log1p, so the model can speak",
+            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins)"
+        },
+        "Core Layers"
+    };
+
     docs_[NodeType::LinearAttention] = {
         "Linear Attention",
         "Self-attention whose cost grows linearly with sequence length.",
@@ -1274,12 +1301,14 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Add] = {
         "Add",
         "Element-wise addition of multiple tensors. "
-        "All tensors must have the same shape (or broadcastable).",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them: "
+        "that axis is repeated to meet the other, as PyTorch broadcasts.",
         "Standard for residual/skip connections (ResNet).",
         {},
         {
             "Use for ResNet-style skip connections",
-            "Doesn't increase channel count"
+            "Doesn't increase channel count",
+            "Add a speaker's [1, D] to every token of a [T, D] text: Unsqueeze gives [D] its size-1 axis"
         },
         "Merge Operations"
     };
@@ -1288,7 +1317,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Multiply",
         "Element-wise multiplication of tensors. "
         "Used for attention weights and gating mechanisms.",
-        "All inputs must be broadcastable.",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them "
+        "(a [T, 1] gate scales every feature of its step), as PyTorch broadcasts.",
         {},
         {
             "Common in attention mechanisms",
@@ -1301,7 +1331,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Average",
         "Element-wise average of multiple tensors. "
         "Smoother than Add, useful for ensemble-like behavior.",
-        "All inputs must have same shape.",
+        "Inputs have one shape, or one rank where each axis that differs is 1 in one of them, "
+        "as PyTorch broadcasts.",
         {},
         {
             "Use for model ensembling",
@@ -1444,6 +1475,28 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Needs Softmax then Tensor Log right before it; anything else is refused",
             "CrossEntropyLoss is usually more convenient"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::PreferencePairLoss] = {
+        "Preference Loss (DPO)",
+        "Preference tuning (DPO) for language models. Trains on token-window pairs from the Tokenizer's "
+        "Rejected column: the chosen answer is scored against the rejected one, each relative to a frozen "
+        "reference model.",
+        "Computes -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - "
+        "(log p_policy(rejected) - log p_reference(rejected)), each log p summed over the answer's tokens.",
+        {
+            {"beta", "How strongly the policy may move from the reference model (0.1 is usual)"},
+            {"reference_checkpoint", "Checkpoint folder of the frozen reference model (the SFT model). Empty: "
+                                     "the Data Loader's Initialize from checkpoint"},
+            {"ignore_index", "Target id the loss skips (-100, as PyTorch). Padded targets and prompt positions "
+                             "hold it, so only the answer's tokens count"}
+        },
+        {
+            "Use after supervised fine-tuning, on prompts with a chosen and a rejected answer",
+            "Takes raw token scores [N,T,C], as Cross Entropy does",
+            "Start the run from the SFT checkpoint: by default it is also the reference model"
         },
         "Loss Functions"
     };
@@ -1809,7 +1862,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Data Loader",
         "Creates runtime batchers from the resolved Dataset partitions. "
         "Train updates weights; Validation/Test batchers are owned by runtime evaluation.",
-        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels.",
+        "Consumes one Partitions Dataset contract and emits model-facing batched Data/Labels; under a paired "
+        "speech Data Input, the set's text, speaker, audio and durations pins instead.",
         {
             {"batch_size", "Samples per batch"},
             {"shuffle", "Randomize training order each epoch (a table on disk mixes several row groups)"},
@@ -1817,7 +1871,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
         },
         {
             "Training shuffle/balancing applies to Train only",
-            "Validation and Test are resolved from the partition manifest, not separate canvas branches"
+            "Validation and Test are resolved from the partition manifest, not separate canvas branches",
+            "The pins follow the Data Input upstream while none is wired; Compile names a Data Loader whose pins "
+            "do not fit its source"
         },
         "Data Pipeline"
     };
@@ -1852,17 +1908,22 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Normalize] = {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
-        "Statistics: same for every channel (one mean and std: tables, audio, images), per bin (audio features: one "
+        "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
+        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
         "batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding "
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
-            {"statistics", "same, per_bin, per_clip, per_channel or imagenet"},
+            {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
+            {"per", "From the training rows: one value, or one pair for each image channel"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
+            "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
+            "rows",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once "
             "did without a node",
             "ImageNet statistics for models pretrained on ImageNet",
@@ -2143,12 +2204,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::ImageEdges] = {
         "Image Edges",
-        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG or DoG. The output has one channel.",
+        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG, DoG or your own kernel. The output "
+        "has one channel.",
         "Done once when the images are prepared (OpenCV, CPU), in canvas order before the first random step. "
         "Runs in training, validation and test.",
         {
-            {"method", "canny, sobel, laplacian, scharr, log or dog"},
-            {"direction", "Sobel and Scharr: magnitude, x, y or angle"},
+            {"method", "canny, sobel, laplacian, scharr, log, dog or custom"},
+            {"custom_kernel", "Custom: the kernel, typed in a grid (rows split by ';' when stored)"},
+            {"custom_use", "Custom: pair (x, and the kernel transposed for y) or single"},
+            {"direction", "Sobel, Scharr and a custom pair: magnitude, x, y or angle"},
             {"threshold1", "Canny: weak edge threshold (0 to 255 scale)"},
             {"threshold2", "Canny: strong edge threshold"},
             {"kernel_size", "Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31"},
@@ -2325,6 +2389,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Changing a check re-judges the saved measurements at once",
         },
         "Data Pipeline"
+    };
+
+    docs_[NodeType::Plot] = {
+        "Plot",
+        "A chart of the data at this point, or on images the pictures: a gallery on an image-folder Data "
+        "Input, a few samples before and after on an image step.",
+        "Double-click to open the Plot window. Only the nodes above the plot run, in the background; "
+        "training skips the node. On an image step the samples go through the graph's own steps up to "
+        "the node; a graph edit reads them again while the window is open.",
+        {
+            {"plot_spec", "The plot type, columns, labels and the image settings (set in the Plot window)"}
+        },
+        {
+            "On an image step: 8 samples, each before beside after; Other samples reads the next ones",
+            "On the image folder: a gallery with a class filter, file order or random",
+            "File list (table) gives the images' list with every table plot",
+            "Defaults for images in Preferences > Studio > Plot node pictures",
+        },
+        "Visualization"
     };
 
     docs_[NodeType::OneHotEncode] = {

@@ -691,18 +691,19 @@ RuntimeLogQueryResult RuntimeLogQueryService::Query(
     RuntimeLogSnapshotRequest snapshot_request;
     snapshot_request.after_sequence = request.after_sequence;
     snapshot_request.through_sequence = request.through_sequence;
-    snapshot_request.limit = store_.GetStats().capacity;
-    const auto snapshot = store_.Snapshot(snapshot_request);
+    snapshot_request.limit = std::numeric_limits<size_t>::max();
+    const auto snapshot = store_.Capture(snapshot_request);
 
     RuntimeLogQueryResult result;
     result.store_stats = snapshot.stats;
-    result.scanned_count = snapshot.events.size();
+    result.scanned_count = snapshot.rows.size();
     result.high_water_sequence =
         request.through_sequence == std::numeric_limits<uint64_t>::max()
             ? snapshot.stats.newest_sequence
             : std::min(request.through_sequence,
                        snapshot.stats.newest_sequence);
-    result.events.reserve(std::min(request.limit, snapshot.events.size()));
+    std::vector<const RuntimeLogEvent*> matches;
+    matches.reserve(snapshot.rows.size());
 
     std::set<std::string> categories;
     std::set<std::string> sources;
@@ -712,7 +713,8 @@ RuntimeLogQueryResult RuntimeLogQueryService::Query(
     std::set<int> device_ids;
     std::set<std::string> backends;
 
-    for (const auto& event : snapshot.events) {
+    for (const auto& row : snapshot.rows) {
+        const auto& event = *row;
         if (request.collect_facets) {
             const auto level_index = static_cast<size_t>(event.level);
             if (level_index < result.facets.level_counts.size()) {
@@ -732,13 +734,14 @@ RuntimeLogQueryResult RuntimeLogQueryService::Query(
         if (request.filter && !request.filter->Matches(event)) {
             continue;
         }
-        ++result.matched_count;
-        if (result.events.size() < request.limit) {
-            result.events.push_back(event);
-        }
+        matches.push_back(&event);
     }
-    result.truncated = snapshot.truncated ||
-                       result.matched_count > result.events.size();
+    result.matched_count = matches.size();
+    const size_t count = std::min(request.limit, matches.size());
+    const size_t first = request.keep_newest ? matches.size() - count : 0;
+    result.events.reserve(count);
+    for (size_t i = 0; i < count; ++i) result.events.push_back(*matches[first + i]);
+    result.truncated = count < matches.size();
     if (request.collect_facets) {
         result.facets.categories.assign(categories.begin(), categories.end());
         result.facets.sources.assign(sources.begin(), sources.end());

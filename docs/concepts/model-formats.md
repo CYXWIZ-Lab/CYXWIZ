@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/training/checkpoints-and-early-stopping.md
   - ../user-guide/training/start-from-pretrained-weights.md
@@ -63,6 +63,11 @@ includes it, and is rebuilt as that graph, with the same outputs. Opening a pack
 graph onto the canvas, not its weights: train the graph, or load one of its
 checkpoints for testing. How to export and open a package is in
 [Exporting a model](../user-guide/deployment/export-a-model.md).
+
+For an older package folder without a graph, the model importer can rebuild
+a Dense stack with ReLU between layers. It pairs each weight and bias by
+layer number, including when two layers have the same shape. Keep the
+graph in a new package so the importer can rebuild the original model.
 
 The optimizer's state is not saved in a package. A package holds up to
 2 GB of content in up to 100,000 files; larger models do not fit.
@@ -134,10 +139,10 @@ and Keras compile the model and leave `fit` commented out.
 
 | Framework | The model | Branches and merges | Loss and optimizer |
 | --- | --- | --- | --- |
-| PyTorch | An `nn.Module` class and its `forward` | Yes: an output read by several layers is kept, and **Add**, **Multiply**, **Average** and **Concatenate** combine their inputs. **Split** is written as `torch.split`, each output going to the layer it is linked to. A graph with several input nodes, or a word and a part-of-speech **Embedding** joined by a **Concatenate**, is written as a chain, and a **Split** in it is refused, as is a Split of image data | The graph's loss node and optimizer node, with their settings |
-| PyCyxWiz | A class whose `forward` names every node's output | Yes, **Split** included | Adam and cross-entropy in the example loop |
-| TensorFlow | A `tf.keras.Model` subclass | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy |
-| Keras | A `keras.Sequential` list | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy |
+| PyTorch | An `nn.Module` class and its `forward` | Yes: an output read by several layers is kept, and **Add**, **Multiply**, **Average** and **Concatenate** combine their inputs. **Split** is written as `torch.split`, each output going to the layer it is linked to. **Unsqueeze** is written as `unsqueeze`, one axis later than the node's `dim` of 0 or more: the node counts a sample's axes, torch counts the batch first. A graph with several input nodes, or a word and a part-of-speech **Embedding** joined by a **Concatenate**, is written as a chain, and a **Split** in it is refused, as is a Split of image data | The graph's loss nodes and optimizer node, with their settings; with several losses, a criterion each and a loss of each times its **Weight**, summed; one loss of another weight than 1 times its weight |
+| PyCyxWiz | A class whose `forward` names every node's output | Yes, **Split** included | Adam and cross-entropy in the example loop, times the loss's **Weight** when it is not 1; a graph with several losses is refused |
+| TensorFlow | A `tf.keras.Model` subclass | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy, with `loss_weights` when the loss's **Weight** is not 1; a graph with several losses is refused |
+| Keras | A `keras.Sequential` list | No: one straight chain. A branched graph is refused, naming the node where it branches | Adam and sparse categorical cross-entropy, with `loss_weights` when the loss's **Weight** is not 1; a graph with several losses is refused |
 
 Every framework refuses a graph that holds **Cross Attention**,
 **Squeeze-Excitation**, **Linear Attention**, **Conv3D**, an image

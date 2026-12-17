@@ -213,8 +213,9 @@ void CheckOperators() {
         TruncatedSVDOperator on_dense, on_sparse;
         const auto from_dense = Run(on_dense, {{"feature_cols", "tfidf_0,tfidf_1,tfidf_2,tfidf_3"}, {"n_components", "2"}}, out);
         const fs::path sparse_state = file.string() + ".cyxstate.json";
-        Check(on_sparse.Configure({{"n_components", "2"}, {"save_state", "true"}, {"state_path", sparse_state.string()},
-                                   {"state_overwrite", "true"}}, error), "sparse Truncated SVD configure: " + error);
+        fs::remove(sparse_state);  // a run saves its values at a new path
+        Check(on_sparse.Configure({{"n_components", "2"}, {"state_path", sparse_state.string()}}, error),
+              "sparse Truncated SVD configure: " + error);
         const auto from_sparse = on_sparse.ApplySparseInput(**sparse);
         Check(from_sparse.ok(), "Truncated SVD on sparse TF-IDF: " + from_sparse.status().ToString());
         Expect(Column(*from_sparse, "svd_0"), Column(from_dense, "svd_0"), "Truncated SVD: sparse = dense, component 1");
@@ -613,7 +614,7 @@ void CheckPCA() {
     const fs::path state = fs::temp_directory_path() / "cyxwiz_fit_on_train_pca.cyxstate.json";
     fs::remove(state);
     PCAOperator fit;
-    Run(fit, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"save_state", "true"}, {"state_path", state.string()}}, Table());
+    Run(fit, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"state_path", state.string()}}, Table());
     PCAOperator reuse;
     const auto again = Run(reuse, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"operation_mode", "transform_only"},
                                    {"state_path", state.string()}},
@@ -727,7 +728,7 @@ void CheckLinearSteps() {
     const fs::path state = fs::temp_directory_path() / "cyxwiz_fit_on_train_svd.cyxstate.json";
     fs::remove(state);
     TruncatedSVDOperator fit;
-    Run(fit, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"save_state", "true"}, {"state_path", state.string()}}, Table());
+    Run(fit, {{"feature_cols", "a,y"}, {"n_components", "1"}, {"state_path", state.string()}}, Table());
     // A failed output must neither report completion nor replace the good
     // one-component map. Reload it below to verify it still projects.
     TruncatedSVDOperator bad_label;
@@ -736,14 +737,14 @@ void CheckLinearSteps() {
         if (event.stage == "Complete") completed = true;
     });
     Check(bad_label.Configure({{"feature_cols", "a,y"}, {"n_components", "2"}, {"label_col", "absent"},
-                               {"save_state", "true"}, {"state_path", state.string()}, {"state_overwrite", "true"}}, error),
+                               {"state_path", state.string()}}, error),
           "configure SVD with a missing output label");
     const auto absent = bad_label.Apply(Table());
     Check(!absent.ok() && absent.status().message().find("label column 'absent'") != std::string::npos && !completed,
           "SVD reports a missing label before declaring success");
     WhiteningOperator collision;
     Check(collision.Configure({{"feature_cols", "a,y"}, {"method", "zca"}, {"keep_columns", "true"},
-                               {"save_state", "true"}, {"state_path", state.string()}, {"state_overwrite", "true"}}, error),
+                               {"state_path", state.string()}}, error),
           "configure ZCA with a conflicting output name");
     const auto conflict = collision.Apply(z);
     Check(!conflict.ok() && conflict.status().message().find("already has a column 'a_white'") != std::string::npos,
@@ -766,7 +767,7 @@ void CheckLinearSteps() {
     const fs::path comma_state = fs::temp_directory_path() / "cyxwiz_fit_on_train_zca_comma.cyxstate.json";
     fs::remove(comma_state);
     WhiteningOperator comma_fit;
-    const auto cz = Run(comma_fit, {{"feature_cols", "\"a, x\",y"}, {"method", "zca"}, {"save_state", "true"}, {"state_path", comma_state.string()}},
+    const auto cz = Run(comma_fit, {{"feature_cols", "\"a, x\",y"}, {"method", "zca"}, {"state_path", comma_state.string()}},
                         rename(Table()));
     Expect(Column(cz, "a, x_white"), {-1.2189321934, -0.281099197, 1.143805273, 5.8692802058, 3.6567965803, 0.3562261175}, "ZCA on a name with a comma");
     WhiteningOperator comma_reuse;

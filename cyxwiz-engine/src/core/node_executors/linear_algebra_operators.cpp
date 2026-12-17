@@ -97,9 +97,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> FittedLinearOperator::Apply(const s
     // An absent output label or a colliding column can still fail here.
     // Keep the previous fitted state until the output table is ready.
     ARROW_ASSIGN_OR_RAISE(auto output, LinearMapTable(input, map, rows, mapped, keep_columns_, label_col_, name));
-    if (!options_.IsTransformOnly() && options_.save_state) {
-        if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, name, fit_rows, input->schema(), Settings()),
-                                          options_.state_overwrite, error))
+    if (options_.SavesState()) {
+        if (!SaveFittedPreprocessingState(options_.state_path, LinearMapState(map, name, fit_rows, input->schema(), Settings()), error))
             return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
     }
     spdlog::info("{}: {} rows x {} features -> {} columns ({} on {} Train rows)", name, rows.rows.size(), features.size(),
@@ -245,10 +244,10 @@ arrow::Result<std::shared_ptr<arrow::Table>> TruncatedSVDOperator::ApplySparseIn
         arrays.push_back(std::make_shared<arrow::ChunkedArray>(a));
     }
     auto output = arrow::Table::Make(arrow::schema(fields), arrays, n);
-    if (!options_.IsTransformOnly() && options_.save_state) {
+    if (options_.SavesState()) {
         std::string error;
         FittedPreprocessingState state = LinearMapState(map, name, fit_rows, nullptr, Settings());
-        if (!SaveFittedPreprocessingState(options_.state_path, state, options_.state_overwrite, error))
+        if (!SaveFittedPreprocessingState(options_.state_path, state, error))
             return arrow::Status::IOError(name + ": failed to save the fitted values: " + error);
     }
     spdlog::info("{}: {} rows x {} sparse features -> {} components (fitted on {} Train rows)", name, n, features.size(),

@@ -30,6 +30,7 @@
 #include "audio_features.h"
 #include "global_pool_statistics.h"
 #include "graph_compiler.h"
+#include "paired_speech_text.h"
 #include "sequence_conv_section.h"
 #include "spatial_layer_shapes.h"
 
@@ -96,6 +97,11 @@ inline SequenceStepRule SequenceStepRuleOf(gui::NodeType type, const std::map<st
             const bool steps = sequence_pool_detail::BoolParameter(parameters, "return_sequences");
             return {steps, steps, steps};
         }
+        // Gives frames, not the characters it reads: the token lengths stop
+        // there (after it they no longer say which frames are real), and the
+        // frames it makes carry lengths of their own (it makes them).
+        case gui::NodeType::LengthRegulator:
+            return {true, false, false};
         case gui::NodeType::Concatenate: {
             // The word + POS fusion joins the two embeddings per token
             const bool fusion = sequence_pool_detail::BoolParameter(parameters, "sequence_feature_fusion");
@@ -179,11 +185,19 @@ inline bool GraphOperationKeepsSequenceAxis(const CompiledGraphNode& node) {
 // i passes on. A linear stack walks config.layers; a graph with branches
 // walks its plan's edges (a graph operation passes on what reaches it through
 // any input when it keeps the time axis, the data path passes on what reaches
-// it). A graph with branches and no plan: nothing reaches any layer.
+// it). A merge that broadcasts takes its steps from the inputs that have them
+// all: an input of 1 step where the merge has more (a speaker's [1, D] added
+// to every token) passes nothing on. A graph with branches and no plan:
+// nothing reaches any layer.
+// `start_pin` -1: the model's one input, `at_input` at every node without
+// inputs. A pin of a source with named parts (TrainingConfiguration::fields,
+// TOFIX251 251.13, always a graph): `at_input` only on the edges leaving that
+// pin; the source node itself and its other pins carry nothing.
 template <class After>
-std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after) {
+std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_input, After after,
+                                  int start_pin = -1) {
     std::vector<bool> reaching(config.layers.size(), false);
-    if (config.graph_op_node_ids.empty() && config.multi_input_layer_node_ids.empty()) {
+    if (!config.RunsOnGraphRuntime()) {
         bool carried = at_input;
         for (size_t i = 0; i < config.layers.size(); ++i) {
             reaching[i] = carried;
@@ -199,12 +213,40 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
         return std::find(config.graph_op_node_ids.begin(), config.graph_op_node_ids.end(), node_id) !=
                config.graph_op_node_ids.end();
     };
+    // The sample shape an edge carries, where the compiler recorded it.
+    std::map<int, const CompiledGraphNode*> plan_node;
+    for (const auto& node : plan.nodes) plan_node[node.node_id] = &node;
+    const auto edge_shape = [&](const CompiledGraphEdge& edge) -> const std::vector<size_t>* {
+        if (const auto layer = layer_at.find(edge.from_node_id); layer != layer_at.end())
+            return &config.layers[layer->second].output_shape;
+        const auto shapes = config.graph_op_output_shapes.find(edge.from_node_id);
+        const auto from = plan_node.find(edge.from_node_id);
+        if (shapes == config.graph_op_output_shapes.end() || from == plan_node.end()) return nullptr;
+        const auto& pins = from->second->output_pin_ids;
+        const auto pin = std::find(pins.begin(), pins.end(), edge.from_pin_id);
+        const auto index = static_cast<size_t>(pin - pins.begin());
+        return pin == pins.end() || index >= shapes->second.size() ? nullptr : &shapes->second[index];
+    };
     std::map<int, bool> carries;  // node id -> what its outputs carry
     for (const auto& node : plan.nodes) {
         bool has_input = false, carried = false;
+        const std::vector<size_t>* merged = nullptr;
+        if (IsBroadcastingMerge(node.type)) {
+            const auto shapes = config.graph_op_output_shapes.find(node.node_id);
+            if (shapes != config.graph_op_output_shapes.end() && !shapes->second.empty())
+                merged = &shapes->second.front();
+        }
         for (const auto& edge : plan.edges) {
             if (edge.to_node_id != node.node_id) continue;
             has_input = true;
+            if (merged && !merged->empty() && merged->front() != 1) {
+                const std::vector<size_t>* shape = edge_shape(edge);
+                if (shape && !shape->empty() && shape->front() == 1) continue;  // broadcast over the steps
+            }
+            if (start_pin >= 0 && edge.from_pin_id == start_pin) {
+                carried = carried || at_input;
+                continue;
+            }
             const auto from = carries.find(edge.from_node_id);
             carried = carried || (from != carries.end() && from->second);
         }
@@ -215,17 +257,33 @@ std::vector<bool> WalkLayerInputs(const TrainingConfiguration& config, bool at_i
         } else if (is_graph_op(node.node_id)) {
             carries[node.node_id] = carried && sequence_pool_detail::GraphOperationKeepsSequenceAxis(node);
         } else {
-            carries[node.node_id] = has_input ? carried : at_input;
+            carries[node.node_id] = has_input ? carried : start_pin < 0 && at_input;
         }
     }
     return reaching;
 }
 
 // Whether a sequence reaches each layer: batch-first, or time-first inside
-// the Conv1D section (its windows keep the steps, so the lengths pass).
+// the Conv1D section (its windows keep the steps, so the lengths pass). A
+// source with named parts (TOFIX251 251.13): one walk per part the model
+// reads, from that part's pin only. The audio part's features are steps from
+// the pin; any other part's only after a layer that starts them, and a layer
+// that gives one vector per row (an Embedding of the speaker's one id, [D])
+// gives none, so a pool on the speaker's branch pools no steps.
 inline std::vector<bool> LayersOnSequenceSteps(const TrainingConfiguration& config) {
-    return WalkLayerInputs(config, InputIsSequenceSteps(config),
-                           [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); });
+    const auto gives = [&](size_t i, bool steps) { return GivesSequenceSteps(config, i, steps); };
+    if (!config.HasFields()) return WalkLayerInputs(config, InputIsSequenceSteps(config), gives);
+    const auto gives_in_part = [&](size_t i, bool steps) {
+        return gives(i, steps) && config.layers[i].output_shape.size() != 1;
+    };
+    std::vector<bool> on_steps(config.layers.size(), false);
+    for (const CompiledFieldPin& field : config.fields) {
+        if (field.role != FieldRole::Input || field.pin_id < 0) continue;
+        const bool frames = field.name == kSpeechAudioField && InputIsSequenceSteps(config);
+        const auto part = WalkLayerInputs(config, frames, gives_in_part, field.pin_id);
+        for (size_t i = 0; i < on_steps.size(); ++i) on_steps[i] = on_steps[i] || part[i];
+    }
+    return on_steps;
 }
 
 // Layer `index` is a Global Avg / Max Pool that pools a batch-first sequence

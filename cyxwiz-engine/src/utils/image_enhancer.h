@@ -77,11 +77,25 @@ public:
         Laplacian,  // Laplacian operator (second derivative)
         Scharr,     // Scharr operator (high-precision gradient)
         LoG,        // Laplacian of Gaussian: smooth with sigma, then the Laplacian
-        DoG         // Difference of Gaussians: blur(sigma) - blur(sigma2)
+        DoG,        // Difference of Gaussians: blur(sigma) - blur(sigma2)
+        Custom      // a typed kernel (EdgeKernel): x with its transpose as y, or on its own
     };
 
     /**
-     * What a Sobel or Scharr gradient gives
+     * A custom edge kernel: rows x cols numbers, row-major (correlation, the
+     * kernel's centre on the pixel, as cv::filter2D). pair: it is the x kernel
+     * and its transpose the y kernel, joined by the direction as Sobel's are;
+     * otherwise the map is the size of its one answer.
+     */
+    struct EdgeKernel {
+        std::vector<float> values;
+        int rows = 0;
+        int cols = 0;
+        bool pair = true;
+    };
+
+    /**
+     * What a Sobel, Scharr or custom pair gradient gives
      */
     enum class EdgeDirection {
         Magnitude,  // 0.5 |gx| + 0.5 |gy|
@@ -100,6 +114,7 @@ public:
      * @param threshold1 For Canny: low threshold (50.0 recommended)
      * @param threshold2 For Canny: high threshold (150.0 recommended)
      * @param kernel_size For Sobel/Laplacian/Scharr: kernel size (3, 5, or 7)
+     * @param custom For Custom: the kernel
      * @return true if successful, false otherwise
      */
     static bool ApplyEdgeDetection(
@@ -111,7 +126,8 @@ public:
         int kernel_size = 3,
         EdgeDirection direction = EdgeDirection::Magnitude,
         float sigma = 1.0f,
-        float sigma2 = 1.6f
+        float sigma2 = 1.6f,
+        const EdgeKernel* custom = nullptr
     );
 
     /**

@@ -5,8 +5,11 @@
 // and what the drawn data is (Prepared, with a label that says whether all
 // values are shown). Pure: no ImGui, no ImPlot; the renderer is gui/plot.
 
+#include "decision_boundary.h"
+
 #include <cmath>
 #include <cstddef>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +52,9 @@ enum class Kind {
     Residuals,
     LearningCurve,
     Importance,
+    // Decision boundary (TOFIX134 decision boundary S1): a fitted classifier
+    // run on a grid over two features; reads the model, not columns.
+    DecisionBoundary,
     // P2b group 5 (approved board 12): flows, hierarchies and maps.
     Sankey,
     Treemap,
@@ -237,7 +243,68 @@ struct PlotSpec {
     size_t row_from = 1, row_to = 1000;    // RowMode::Range: 1-based, inclusive
     std::vector<RowCondition> conditions;  // RowMode::Filter: all must match
     ColourMode color_mode = ColourMode::Auto;
+    // A Plot on images (TOFIX137): an image step's samples before and after
+    // it, or an image-folder Data Input's images a page at a time. A number
+    // of 0 takes the user's default (Preferences > Studio).
+    bool image_file_list = false;          // the images' file list as a table instead of the pictures
+    int image_samples = 0;                 // before and after: images shown
+    int image_size = 0;                    // before and after: a picture's longest side, px
+    int image_per_page = 0;                // gallery: images a page
+    int image_tile = 0;                    // gallery: a picture's side, px
+    int image_class = -1;                  // -1 every class, else the class index
+    enum class ImageOrder { Default, FileOrder, Random };
+    ImageOrder image_order = ImageOrder::Default;  // Random is seeded: the same images every time
+    int image_page = 0;                    // the page (gallery) or the set of samples (Other samples)
+    // Decision boundary (TOFIX134 decision boundary S1): X and Y are
+    // x_column and y_columns[0] (two of the model's features; empty: its
+    // first two). 0 takes the user's default (Preferences > Studio).
+    int boundary_view = 0;                 // 0 default, 1 slice, 2 PCA map (three or more features)
+    int boundary_shading = 0;              // 0 default, 1 class, 2 probability
+    int boundary_grid = 0;                 // points a side; 0 default
+    int boundary_rows = 0;                 // rows on top: 0 default, 1 test rows, 2 training sample
+    int boundary_held = 0;                 // the others held at: 0 default, 1 their median, 2 a training row
+    size_t boundary_held_row = 1;          // held at a row: the training row (1-based)
+    std::vector<std::pair<std::string, double>> boundary_held_values;  // typed values of held features
+    int boundary_only_wrong = 0;           // 0 default, 1 every row on top, 2 only the wrong ones
 };
+
+// The user's defaults for a decision boundary (Preferences > Studio).
+struct BoundaryDefaults {
+    int grid = kBoundaryGridDefault;
+    bool probability = true;   // shading by how sure the model is (else by class)
+    bool test_rows = true;     // test rows on top (else a training sample)
+    bool pca_map = false;      // three or more features: the PCA map (else a slice)
+    bool held_row = false;     // the others held at a training row (else their median)
+    bool only_wrong = false;   // only the wrong rows on top
+};
+// The decision boundary settings in use: the spec's own, else the defaults, in range.
+BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults);
+
+// The ranges of the image settings above (the Plot window and Preferences).
+constexpr int kImageSamplesMin = 1, kImageSamplesMax = 64;
+constexpr int kImageSizeMin = 32, kImageSizeMax = 512;
+constexpr int kImagePerPageMin = 4, kImagePerPageMax = 200;
+constexpr int kImageTileMin = 48, kImageTileMax = 256;
+
+// The user's defaults for the image settings (Preferences > Studio).
+struct ImageDefaults {
+    int samples = 8, size = 112, per_page = 24, tile = 96;
+    bool random = false;
+};
+// The image settings in use: the spec's own, else the defaults, in range.
+struct ImageSettings {
+    int samples = 8, size = 112, per_page = 24, tile = 96;
+    bool random = false;
+};
+ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& defaults);
+// A Plot node on images (TOFIX137), for its Properties: ("Type", "Before
+// and after (images)" or "Gallery (images)"), ("Images", "8 samples" or "24
+// a page"), ("Size", "112 px"), ("Which", "In file order"), ("Class",
+// "cat"); a default says so. With File list on, the table's summary follows
+// a ("Shows", ...) row. `class_names` by index (may be empty).
+std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec& spec, bool gallery,
+                                                                  const ImageDefaults& defaults,
+                                                                  const std::vector<std::string>& class_names = {});
 
 // "class = 7 and pixel407 > 0" (the filter in words).
 std::string ConditionsText(const std::vector<RowCondition>& conditions);
@@ -252,7 +319,10 @@ std::string MissingEncoding(const PlotSpec& spec);
 // "Surface"), ("Data", "grid columns V1 .. V61 (61)"), ("Rows", ...),
 // ("Colour", "Viridis"), ("View", ...), ("Title", ...); rows that say
 // nothing (all rows, the theme) are left out.
-std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& spec);
+// A decision boundary gives the value in use of each setting left to the
+// user's defaults (`boundary_defaults`), marked "(default)".
+std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& spec,
+                                                             const BoundaryDefaults& boundary_defaults = BoundaryDefaults{});
 
 // Whether the drawn data is all of it (TOFIX134: nothing is cut silently).
 struct DataLabel {
@@ -305,6 +375,7 @@ struct Series {
     bool x_sorted = false;  // x ascends (hover finds the nearest x by search)
     int colour = -1;        // theme series colour index; -1: by position
     bool markers = false;   // lines: also a marker at every point
+    bool dashed = false;    // lines: drawn in dashes (a validation curve beside its training curve)
 };
 
 // Data ready to draw: built off the UI thread from a source, then only drawn.
@@ -466,8 +537,13 @@ struct Prepared {
     std::string colour_label;
     // Rows chosen by the spec's row selection, of all rows of the source.
     size_t rows_selected = 0, rows_total = 0;
+    // Decision boundary: the map (grid, rows on top, words); null otherwise.
+    std::shared_ptr<const BoundaryMap> boundary;
     DataLabel label;
     std::string problem;   // why nothing can be drawn ("" when fine)
+    // With `problem`: another job (Train, a test, Explain) had the model, so
+    // nothing was drawn; the Plot window prepares it again shortly by itself.
+    bool busy = false;
 };
 
 }  // namespace cyxwiz::plot

@@ -66,7 +66,7 @@ std::vector<gui::NodeLink> Links() {
 // A checkpoint of a run trained on the graph with `fingerprint`: 4 epochs
 // planned, batch 8, SGD, seeded and order-exact.
 void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epoch, int next_batch,
-          const std::string& fingerprint) {
+          const std::string& fingerprint, std::vector<cyxwiz::TrainingRunPlan::Loss> losses = {}) {
     auto layers = std::make_shared<cyxwiz::SequentialModel>();
     layers->Add<cyxwiz::LinearModule>(4, 3);
     cyxwiz::SequentialExecutableModel model(layers);
@@ -80,6 +80,7 @@ void Save(const fs::path& folder, cyxwiz::CheckpointKind kind, int completed_epo
     runtime.plan.optimizer = "SGD";
     runtime.plan.learning_rate = 0.1;
     runtime.plan.execution_device = "arrayfire_cpu:0";
+    runtime.plan.losses = std::move(losses);
     runtime.completed_epoch = completed_epoch;
     runtime.model_seed = 7;
     runtime.dataloader_seed = 42;
@@ -131,6 +132,12 @@ int main() {
         Check(cyxwiz::TrainingGraphFingerprint(head, links) == graph_a &&
                   cyxwiz::TrainingGraphFingerprint(whole, links) != graph_a,
               "an audio clip mode at its default is the graph without it; another clip mode is another graph");
+        auto ungrouped = Graph("3", "4", "8"), grouped = ungrouped;
+        ungrouped[0].parameters["audio_group_col"] = "";
+        grouped[0].parameters["audio_group_col"] = "speaker";
+        Check(cyxwiz::TrainingGraphFingerprint(ungrouped, links) == graph_a &&
+                  cyxwiz::TrainingGraphFingerprint(grouped, links) != graph_a,
+              "no group column is the graph saved before the setting; a group column is another graph");
         auto reordered = Graph("3", "4", "8");
         std::swap(reordered[0], reordered[2]);
         auto reversed_links = links;
@@ -186,6 +193,33 @@ int main() {
                   Contains(list.rows.front().status_tooltip, "The checkpoint belongs to a different graph."),
               "Resume of a changed graph shows the refusal text (" +
                   (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) + ")");
+    }
+    // A run with two losses, and the graph's second loss weighted 0.2 since
+    // (251.15): the weight is named, not "a different graph".
+    {
+        const fs::path two = work / "two_losses";
+        auto saved_graph = Graph("3", "4", "8");
+        saved_graph.push_back(Node(9, gui::NodeType::MSELoss, "MSE", {{"loss_weight", "1"}}));
+        saved_graph.push_back(Node(12, gui::NodeType::L1Loss, "L1", {{"loss_weight", "0.1"}}));
+        const auto saved_request = cyxwiz::ResumeRequestFromGraph(saved_graph, links);
+        Check(saved_request.loss_weights.size() == 2 && saved_request.loss_weights.at(12) == 0.1f &&
+                  saved_request.loss_weights.at(9) == 1.0f,
+              "the request holds every loss's weight by its node");
+        Save(two / "train-1" / cyxwiz::TrainingResumeCheckpointName(4, 0), cyxwiz::CheckpointKind::Resume, 3, 0,
+             saved_request.graph_fingerprint,
+             {{9, "MSE", "MSELoss", {{"loss_weight", "1"}}, 1.0},
+              {12, "L1", "L1Loss", {{"loss_weight", "0.1"}}, static_cast<double>(0.1f)}});
+        Save(two / "train-1" / "best-0002", cyxwiz::CheckpointKind::Best, 2, 0, saved_request.graph_fingerprint);
+        Check(cyxwiz::BuildResumeRunList(two, saved_request).rows.size() == 1 &&
+                  cyxwiz::BuildResumeRunList(two, saved_request).rows.front().refusal.empty(),
+              "the same two losses resume");
+        auto heavier = saved_graph;
+        heavier.back().parameters["loss_weight"] = "0.2";
+        const auto list = cyxwiz::BuildResumeRunList(two, cyxwiz::ResumeRequestFromGraph(heavier, links));
+        Check(list.rows.size() == 1 && !list.rows.front().can_resume &&
+                  list.rows.front().refusal == "the loss 'L1' has weight 0.2; the checkpoint's run trained with 0.1",
+              "a changed weight is named (" + (list.rows.empty() ? std::string("no row") : list.rows.front().refusal) +
+                  ")");
     }
     // Another batch size; fewer epochs than the checkpoint's.
     {
@@ -275,6 +309,44 @@ int main() {
         restored.val_loss_history = {0.9f, 0.7f, 0.6f, 0.55f};
         const auto every = cyxwiz::ResumedEpochs(restored);
         Check(every.size() == 4 && std::abs(every[0].val_loss - 0.9) < 1e-6, "every epoch validated: one each");
+        Check(every[0].train_losses.empty() && every[0].val_losses.empty(), "one loss: no values per loss");
+        // A graph with two losses (TOFIX251 251.15): each loss's earlier
+        // epochs go back onto the Dashboard, validation where it ran.
+        restored.plan.validation_freq = 2;
+        restored.val_loss_history = {0.9f, 0.55f};
+        restored.loss_histories = {{{0.7f, 0.6f, 0.5f, 0.4f}, {0.65f, 0.45f}}, {{3.0f, 2.0f, 1.0f, 1.0f}, {2.5f, 1.0f}}};
+        const auto parts = cyxwiz::ResumedEpochs(restored);
+        Check(parts.size() == 4 && parts[2].train_losses == std::vector<float>{0.5f, 1.0f} &&
+                  parts[2].val_losses.empty() && parts[3].val_losses == std::vector<float>{0.45f, 1.0f},
+              "two losses: each loss's training per epoch, its validation on the epochs that validated");
+        Check(!every[0].has_margin && !every[0].has_val_margin, "no margin for a run without the preference loss");
+        // A preference (DPO) run's margin and reward accuracy, a margin below 0 included
+        restored.plan.validation_freq = 2;
+        restored.val_loss_history = {0.9f, 0.55f};
+        restored.margin_history = {0.0f, -0.5f, 0.25f, 1.0f};
+        restored.reward_accuracy_history = {0.0f, 0.25f, 0.5f, 0.75f};
+        restored.val_margin_history = {-0.25f, 1.5f};
+        restored.val_reward_accuracy_history = {0.5f, 1.0f};
+        const auto pairs = cyxwiz::ResumedEpochs(restored);
+        Check(pairs.size() == 4 && pairs[1].has_margin && pairs[1].train_margin == -0.5 &&
+                  pairs[1].has_val_margin && pairs[1].val_margin == -0.25 && !pairs[2].has_val_margin &&
+                  pairs[3].val_reward_accuracy == 1.0 && pairs[3].train_reward_accuracy == 0.75,
+              "the restored epochs draw the margin and reward accuracy on the epochs that measured them");
+        // Two epochs predate preference metrics. Only the last validation had them.
+        restored.margin_history = {-1.0f, 0.25f};
+        restored.reward_accuracy_history = {0.25f, 0.75f};
+        restored.val_margin_history = {-0.5f};
+        restored.val_reward_accuracy_history = {0.5f};
+        const auto continued = cyxwiz::ResumedEpochs(restored);
+        Check(continued.size() == 4 && !continued[0].has_margin && !continued[1].has_margin &&
+                  !continued[1].has_val_margin && continued[2].has_margin && continued[2].train_margin == -1.0 &&
+                  continued[3].train_reward_accuracy == 0.75 && continued[3].has_val_margin &&
+                  continued[3].val_margin == -0.5 && continued[3].val_reward_accuracy == 0.5,
+              "short preference histories cover the latest training and validation epochs");
+        restored.val_reward_accuracy_history.clear();
+        const auto incomplete = cyxwiz::ResumedEpochs(restored);
+        Check(incomplete.size() == 4 && incomplete[3].has_margin && !incomplete[3].has_val_margin,
+              "an incomplete validation pair cannot plot a missing reward as negative accuracy");
     }
 
     fs::remove_all(work);

@@ -6,6 +6,7 @@
 #include "../rl_placement_plan.h"
 #include "../rl_playback_presentation.h"
 #include "../run_execution_device.h"
+#include "../runtime_log_run_context.h"
 #include "../training_trace_collector.h"
 #include "algorithms/arrayfire_backend_utils.h"
 
@@ -61,6 +62,7 @@ bool RLTrainingRun::Start(std::shared_ptr<const RLTrainingConfiguration> config,
     graph_json_ = std::move(graph_json);
     stop_requested_ = false;
     paused_ = false;
+    learning_ = false;
     state_ = State::Running;
     worker_ = std::thread(&RLTrainingRun::Run, this);
     return true;
@@ -274,6 +276,7 @@ bool RLTrainingRun::TrainPpo(const std::shared_ptr<plugin::EnvironmentBatch>& ba
     std::unique_ptr<IExecutableModel> policy, value;
     if (!BuildRLNetworks(c, policy, value, error)) return false;
     PpoTrainer trainer(std::move(env), std::move(policy), std::move(value), c.ppo);
+    trainer.ReportPartTo(&learning_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         trainer_ = &trainer;
@@ -479,6 +482,8 @@ void RLTrainingRun::Run() {
                                .count());
         TrainingTraceCollector::Instance().StartRun(run_id);
         traced = true;
+        ScopedRuntimeLogRunContext log_run_context(run_id);
+        log_run_context.SetDevice(device);
         // Every provider call (fused networks, joint Adam, PPO's kernels) goes
         // into the trace; under Strict a provider failure stops the run instead
         // of changing its route, as in graph training (TOFIX233 B)

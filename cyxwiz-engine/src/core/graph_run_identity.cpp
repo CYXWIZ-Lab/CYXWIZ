@@ -36,10 +36,10 @@ bool IsLoadState(const std::string& key) {
 
 // A Data Input setting at the value its absence means: a graph saved before
 // the setting existed, or before its Data Input was applied, is the same graph
-// (the audio clip mode, TOFIX251 251.7; the rest of the settings Apply writes
-// are TOFIX251 F24).
+// (the audio clip mode, TOFIX251 251.7; no group column, 251.11; the rest of
+// the settings Apply writes are TOFIX251 F24).
 bool IsAbsentDefault(const std::string& key, const std::string& value) {
-    return key == "audio_clip_mode" && value == "head";
+    return (key == "audio_clip_mode" && value == "head") || (key == "audio_group_col" && value.empty());
 }
 
 std::string Sha256Text(const std::string& text) {

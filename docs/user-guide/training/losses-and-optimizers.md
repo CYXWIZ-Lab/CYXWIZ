@@ -81,7 +81,69 @@ settings that matter most:
 | BCE with Logits | **Pos Weight** | 1.0 | Weight of the positive class. |
 | BCE with Logits | **Label Smoothing** | 0 | Targets become `t x (1 - e) + e / 2`. |
 | Smooth L1, Huber | `beta` | 1.0 | Where the loss changes from squared to linear. |
+| MSE, L1, Smooth L1, Huber | **Targets** | as they are | log(1 + target) compares the predictions with the log of the targets; for a paired speech set's durations only. See [Padded targets](#padded-targets). |
 | Tversky | `alpha`, `beta` | 0.5, 0.5 | Penalty of false positives and false negatives. |
+
+## Padded targets
+
+A paired speech set's **audio** or **durations** pin can be the target of
+MSE, L1, Smooth L1 or Huber Loss. Its rows are padded after their own
+frames or characters; these four losses read each row's length and count
+its real steps only, as a masked mean in PyTorch. With **Reduction** mean,
+the loss is the mean over the real values; with sum, their sum; none is
+refused at Compile. The Training Dashboard's MAE and RMSE and **Run Test**
+count the same values, and a resumed run keeps what an epoch counted before
+the stop. Every other loss reads every position of its targets, the padding
+too, and Compile refuses a padded target into it by name. How to wire a
+durations model is in
+[Train a durations model](speech-data.md#train-a-durations-model).
+
+## Several losses
+
+A graph can train on several losses at once, such as two heads on a shared
+trunk, each with its own loss. Link the **Loss** output of every loss to the
+optimizer's **Loss** input, which takes any number of links.
+
+- Each built-in loss has a **Weight** (default 1, a number above 0). The
+  graph trains on the sum of each loss times its weight: one backward pass
+  and one optimizer step a batch. Each loss keeps its own **Reduction**.
+  A graph with one loss of another weight trains and reports that loss
+  times its weight; the run's record and a saved model name it
+  (`0.5 x MSE`).
+- The training, validation and test loss is that total, and early stopping
+  and the best checkpoint follow it. Accuracy, MAE and RMSE are those of
+  the first loss, the loss node added first.
+- **Run Test** shows the total and each loss with its weight.
+- Once the graph compiles, each loss's Properties card shows its **Weight**
+  and the **Prediction** it reads (the head and its shape a sample); a loss
+  on a paired speech set's part adds its **Reduction** and **Target**. One
+  loss at weight 1 shows the card as before.
+- The [Training Dashboard](../../main-window/training-dashboard.md#a-graph-with-several-losses)
+  shows the total and each loss: a card each, the loss chart's lines
+  (validation dashed), Statistics rows and metrics CSV columns. A resumed
+  run draws each loss's earlier epochs.
+- A loss that becomes NaN or infinite stops the run, and the message names
+  that loss.
+- Compile refuses, naming the losses: gradient accumulation above 1, an
+  extension loss beside another loss, a metric-learning loss or a **Preference Loss** beside another,
+  token tagging and language models, two losses on one prediction, and two
+  losses that read the labels in different ways.
+- The PyTorch code export writes every loss: a criterion for each, named
+  after its target (`criterion_durations`, `criterion_speaker`; `head1`,
+  `head2` ... when the losses share the labels), a `forward` that returns
+  each loss's prediction in the losses' order (the order the loss nodes were
+  added), and an example loop whose loss is each loss times its weight,
+  summed, with every weight written (`0.1 * ... + 1 * ...`). A loss on
+  log(1 + target) beside a loss on the same target as it is reads its own
+  `durations_log`. The TensorFlow, Keras and PyCyxWiz exports write one
+  loss and refuse such a graph by name.
+- One loss of a weight other than 1: every export writes it (PyTorch
+  `loss = 0.5 * criterion(...)`, TensorFlow and Keras
+  `loss_weights=[0.5]`, PyCyxWiz `loss = 0.5 * loss_fn(...)`).
+- Local Debug, Smoke Run and Explain run one loss: they refuse a graph with
+  several and name its losses. It trains and tests in training and
+  **Run Test**. On a graph with one loss, Local Debug and Smoke Run show
+  and step that loss without its weight.
 
 ## The loss and the last activation
 

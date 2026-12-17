@@ -7,6 +7,10 @@
 // textures are made on the UI thread in Pump(). At most `capacity` textures
 // are kept, the least recently drawn go first.
 
+#include "../core/image_gallery_presentation.h"
+#include "../core/image_pipeline_preview.h"
+#include "ui_widgets.h"
+
 #include <imgui.h>
 
 #include <condition_variable>
@@ -65,5 +69,38 @@ private:
     bool stop_ = false;
     std::vector<std::thread> workers_;
 };
+
+// What a tile shows over its picture (each may be null or empty).
+struct ThumbnailText {
+    const std::string* tag = nullptr;      // the class, bottom left
+    const std::string* name = nullptr;     // the file name, bottom right
+    const std::string* size = nullptr;     // "1023 x 768", top left
+    const std::string* flag = nullptr;     // a failed check, top right
+    const std::string* tooltip = nullptr;  // the hover text (null: the file name)
+};
+
+// The texture coordinates that crop a thumbnail to the tile's square
+// (fill) or keep it whole (fit), and where it goes in the tile.
+void ThumbnailPlacement(const ImageThumbnails::Thumb& thumb, bool fill, const ImVec2& at, float size, ImVec2* p0, ImVec2* p1,
+                        ImVec2* uv0, ImVec2* uv1);
+
+// A square tile of an image (Explore > Images, the Data Input dialog's
+// strip, a Plot node's gallery): the thumbnail (or its placeholder), its
+// labels, hover and selection washes. Returns true when clicked; `opened`
+// on a double-click.
+bool ThumbnailTile(ImageThumbnails& thumbs, const cyxwiz::image_gallery::Row& row, float size, bool fill,
+                   const ThumbnailText& text, bool selected, bool* opened = nullptr);
+
+// A preview picture on the GPU (Data Studio's image recipe, a Plot node's
+// before-and-after): `first` its texture (a sheet's first tile), `sheet`
+// every tile with its name when the picture is a sheet of channels and
+// `with_sheet` asks for them (empty otherwise). Each texture made is added
+// to `made`, for the caller to delete; a picture without pixels makes none.
+struct PreviewTextures {
+    uint32_t first = 0;
+    std::vector<cyxwiz::ui::SheetTile> sheet;
+};
+PreviewTextures UploadPreviewPicture(const cyxwiz::PreviewPicture& picture, std::vector<uint32_t>& made,
+                                     bool with_sheet = true);
 
 }  // namespace gui

@@ -13,6 +13,7 @@
 #include <numeric>
 #include <random>
 #include <limits>
+#include <stdexcept>
 
 // Undef Windows min/max macros if they leaked through
 #ifdef _WIN32
@@ -84,59 +85,43 @@ Tensor FeatureImportanceAnalyzer::CreateInputTensor(
     Tensor tensor({n_samples, n_features}, DataType::Float32);
     float* data = tensor.Data<float>();
 
-    if (data) {
-        for (size_t i = 0; i < n_samples; i++) {
-            for (size_t j = 0; j < n_features; j++) {
-                data[i * n_features + j] = static_cast<float>(X[i][j]);
-            }
+    if (!data) throw std::runtime_error("Could not prepare feature inputs");
+    for (size_t i = 0; i < n_samples; i++) {
+        for (size_t j = 0; j < n_features; j++) {
+            data[i * n_features + j] = static_cast<float>(X[i][j]);
         }
     }
 
     return tensor;
 }
 
-void FeatureImportanceAnalyzer::ShuffleColumn(
-    std::vector<std::vector<double>>& X,
-    int column_index,
-    unsigned int seed)
-{
-    if (X.empty() || column_index < 0) return;
-
-    std::vector<double> column_values;
-    for (const auto& row : X) {
-        if (column_index < static_cast<int>(row.size())) {
-            column_values.push_back(row[column_index]);
-        }
-    }
-
-    std::mt19937 rng(seed);
-    cyxwiz::portable::Shuffle(column_values.begin(), column_values.end(), rng);
-
-    for (size_t i = 0; i < X.size() && i < column_values.size(); i++) {
-        if (column_index < static_cast<int>(X[i].size())) {
-            X[i][column_index] = column_values[i];
-        }
-    }
+namespace {
+std::string InputError(const std::vector<std::vector<double>>& rows, const std::vector<double>& targets) {
+    if (rows.empty() || rows.front().empty() || targets.empty()) return "Empty input data";
+    if (rows.size() != targets.size()) return "Expected one target per input row";
+    const auto width = rows.front().size();
+    if (std::any_of(rows.begin(), rows.end(), [width](const auto& row) { return row.size() != width; }))
+        return "Expected the same number of features in every row";
+    return {};
 }
+}  // namespace
 
 double FeatureImportanceAnalyzer::EvaluateModel(
     const ModelForward& forward,
-    const std::vector<std::vector<double>>& X,
+    const Tensor& input,
     const std::vector<double>& y,
     const std::string& scoring)
 {
-    if (X.empty() || y.empty()) return 0.0;
+    const Tensor output = forward(input);
+    const size_t n_samples = y.size();
+    if (output.NumElements() == 0 || output.NumElements() % n_samples != 0)
+        throw std::runtime_error("Feature importance needs model scores for each input row");
+    const float* output_data = output.ReadData<float>();
+    if (!output_data) throw std::runtime_error("Could not read model scores");
+    const size_t output_size = output.NumElements() / n_samples;
 
-    Tensor input = CreateInputTensor(X);
-    Tensor output = forward(input);
-
-    const float* output_data = output.Data<float>();
-    if (!output_data) return 0.0;
-
-    size_t n_samples = X.size();
-    size_t output_size = output.NumElements() / n_samples;
-
-    if (scoring == "accuracy") {
+    // Unknown scoring names historically default to accuracy.
+    if (scoring != "mse") {
         // Classification accuracy
         int correct = 0;
         for (size_t i = 0; i < n_samples; i++) {
@@ -159,7 +144,7 @@ double FeatureImportanceAnalyzer::EvaluateModel(
 
         return static_cast<double>(correct) / n_samples;
 
-    } else if (scoring == "mse") {
+    } else {
         // Mean squared error (return negative so higher is still better)
         double mse = 0.0;
         for (size_t i = 0; i < n_samples; i++) {
@@ -171,9 +156,6 @@ double FeatureImportanceAnalyzer::EvaluateModel(
 
         return -mse;  // Negative so higher is better
 
-    } else {
-        // Default to accuracy
-        return EvaluateModel(forward, X, y, "accuracy");
     }
 }
 
@@ -192,12 +174,13 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputePermutationImportance(
 {
     FeatureImportanceResult result;
     result.method = "permutation";
-
-    if (X.empty() || y.empty()) {
-        result.success = false;
-        result.error_message = "Empty input data";
+    if (n_repeats <= 0) {
+        result.error_message = "Expected at least one permutation repeat";
         return result;
     }
+
+    result.error_message = InputError(X, y);
+    if (!result.error_message.empty()) return result;
 
     int n_features = static_cast<int>(X[0].size());
 
@@ -215,23 +198,28 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputePermutationImportance(
                  n_features, n_repeats);
 
     // Compute baseline score
-    result.baseline_score = EvaluateModel(forward, X, y, scoring);
+    result.baseline_score = EvaluateModel(forward, CreateInputTensor(X), y, scoring);
     spdlog::info("Baseline {} = {:.4f}", scoring, result.baseline_score);
 
     result.importances.resize(n_features, 0.0);
     result.importances_std.resize(n_features, 0.0);
 
-    // For each feature
+    // Keep a separate tensor for each forward. A model can retain its input.
+    // Shuffle only the chosen column in the tensor already needed for that pass.
+    std::vector<float> column(X.size());
+    std::vector<double> repeat_scores;
+    repeat_scores.reserve(n_repeats);
     for (int feat = 0; feat < n_features; feat++) {
-        std::vector<double> repeat_scores;
-
+        repeat_scores.clear();
         for (int rep = 0; rep < n_repeats; rep++) {
-            // Create copy and shuffle column
-            std::vector<std::vector<double>> X_shuffled = X;
-            ShuffleColumn(X_shuffled, feat, static_cast<unsigned int>(feat * n_repeats + rep));
+            Tensor input = CreateInputTensor(X);
+            float* values = input.Data<float>();
+            for (size_t i = 0; i < X.size(); ++i) column[i] = values[i * n_features + feat];
+            std::mt19937 rng(static_cast<unsigned int>(feat) * n_repeats + rep);
+            portable::Shuffle(column.begin(), column.end(), rng);
+            for (size_t i = 0; i < X.size(); ++i) values[i * n_features + feat] = column[i];
 
-            // Evaluate on shuffled data
-            double shuffled_score = EvaluateModel(forward, X_shuffled, y, scoring);
+            double shuffled_score = EvaluateModel(forward, input, y, scoring);
 
             // Importance = baseline - shuffled (drop in performance)
             double importance = result.baseline_score - shuffled_score;
@@ -290,11 +278,8 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputeDropColumnImportance(
     FeatureImportanceResult result;
     result.method = "drop_column";
 
-    if (X.empty() || y.empty()) {
-        result.success = false;
-        result.error_message = "Empty input data";
-        return result;
-    }
+    result.error_message = InputError(X, y);
+    if (!result.error_message.empty()) return result;
 
     int n_features = static_cast<int>(X[0].size());
 
@@ -305,26 +290,23 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputeDropColumnImportance(
         result.feature_names = feature_names;
     }
 
+    while (result.feature_names.size() < static_cast<size_t>(n_features))
+        result.feature_names.push_back("Feature_" + std::to_string(result.feature_names.size()));
+
     spdlog::info("Computing drop-column importance for {} features", n_features);
 
     // Compute baseline score
-    result.baseline_score = EvaluateModel(forward, X, y, scoring);
+    result.baseline_score = EvaluateModel(forward, CreateInputTensor(X), y, scoring);
 
     result.importances.resize(n_features, 0.0);
     result.importances_std.resize(n_features, 0.0);
 
     // For each feature
     for (int feat = 0; feat < n_features; feat++) {
-        // Create copy and zero out column
-        std::vector<std::vector<double>> X_dropped = X;
-        for (auto& row : X_dropped) {
-            if (feat < static_cast<int>(row.size())) {
-                row[feat] = 0.0;  // Set to zero (simplified drop)
-            }
-        }
-
-        // Evaluate on dropped data
-        double dropped_score = EvaluateModel(forward, X_dropped, y, scoring);
+        Tensor input = CreateInputTensor(X);
+        float* values = input.Data<float>();
+        for (size_t i = 0; i < X.size(); ++i) values[i * n_features + feat] = 0.0f;
+        double dropped_score = EvaluateModel(forward, input, y, scoring);
 
         // Importance = baseline - dropped
         result.importances[feat] = result.baseline_score - dropped_score;
@@ -380,7 +362,7 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputeWeightImportance(
     const Tensor& weights = it->second;
     const auto& shape = weights.Shape();
 
-    if (shape.size() < 2) {
+    if (shape.size() != 2 || !shape[0] || !shape[1]) {
         result.success = false;
         result.error_message = "Unexpected weight shape";
         return result;
@@ -389,6 +371,11 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputeWeightImportance(
     size_t out_features = shape[0];
     size_t in_features = shape[1];
 
+    if (!feature_names.empty() && feature_names.size() != in_features) {
+        result.error_message = "The model expects " + std::to_string(in_features) +
+                               " input features. Select that many columns in training order.";
+        return result;
+    }
     spdlog::info("Computing weight importance from layer '{}' with {} input features",
                  first_layer->GetName(), in_features);
 
@@ -402,16 +389,16 @@ FeatureImportanceResult FeatureImportanceAnalyzer::ComputeWeightImportance(
     // Compute mean absolute weight for each input feature
     result.importances.resize(in_features, 0.0);
 
-    const float* weight_data = weights.Data<float>();
-    if (weight_data) {
-        for (size_t j = 0; j < in_features; j++) {
-            double sum_abs = 0.0;
-            for (size_t i = 0; i < out_features; i++) {
-                sum_abs += std::abs(weight_data[i * in_features + j]);
-            }
-            result.importances[j] = sum_abs / out_features;
-        }
+    const float* weight_data = weights.ReadData<float>();
+    if (!weight_data) {
+        result.error_message = "Could not read the first layer's weights";
+        return result;
     }
+    for (size_t i = 0; i < out_features; ++i) {
+        for (size_t j = 0; j < in_features; ++j)
+            result.importances[j] += std::abs(weight_data[i * in_features + j]);
+    }
+    for (double& value : result.importances) value /= out_features;
 
     // Normalize
     NormalizeImportances(result.importances);

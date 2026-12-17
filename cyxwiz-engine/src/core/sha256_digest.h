@@ -36,6 +36,12 @@ bool Sha256File(const std::filesystem::path& path, std::string& digest, std::str
 // The stamp of a file: its path, size and write time ("" when it cannot be
 // read); `bytes` gets its size.
 std::string FileStamp(const std::filesystem::path& path, uint64_t* bytes = nullptr);
+// The stamp of a folder: its own write time and its subfolders' by name (a
+// file added, removed or renamed in one of them changes it; one rewritten in
+// place does not). "" when it cannot be read.
+std::string FolderStamp(const std::filesystem::path& folder);
+// FolderStamp of a folder, FileStamp of a file; `path` is UTF-8.
+std::string SourceStamp(const std::string& path);
 // The digest recorded for this stamp, or "".
 std::string KnownFileDigest(const std::string& stamp, const std::filesystem::path& store_dir);
 void RememberFileDigest(const std::string& stamp, const std::filesystem::path& store_dir, const std::string& digest);

@@ -76,7 +76,20 @@ void CheckLoaded() {
     Check(s.facts.size() == 3 && s.facts[0].value == "52,681" && s.facts[0].label == "samples" &&
               s.facts[1].value == "7" && s.facts[1].label == "classes" && s.facts[2].label == "on disk",
           "facts: samples, classes, size");
-    Check(s.note == "30.4 MB in memory", "held: " + s.note);
+    Check(s.note == "30.4 MB in memory" && !s.note_warns, "held: " + s.note);
+
+    // A failed Apply over a loaded set: still loaded, and the note warns why.
+    StripInput kept = in;
+    kept.failed = true;
+    kept.failure = WithKeptSet("no text column: pick the column of the transcripts");
+    s = BuildStrip(kept);
+    Check(s.tone == LoadTone::Loaded && s.note_warns &&
+              s.note == "The last Apply failed: no text column: pick the column of the transcripts. The set loaded "
+                        "before stays in use.",
+          "a failed Apply keeps the loaded set and warns: " + s.note);
+    Check(WithKeptSet("Give each file one row. ") == "Give each file one row. The set loaded before stays in use." &&
+              WithKeptSet("") == "The set loaded before stays in use.",
+          "the reason's own full stop is not doubled");
 
     // A time series names the column its rows are ordered by.
     StripInput series;
@@ -116,6 +129,15 @@ void CheckLoaded() {
     Check(s.facts.size() == 3 && s.facts[0].value == "400" && s.facts[1].value == "2" &&
               s.facts[1].label == "left out (see Audit)",
           "audio: what is left out");
+    // Paired speech: recordings with their text, no classes.
+    audio.paired_speech = true;
+    audio.classes = 0;
+    audio.dataset_name = "ds_speech";
+    s = BuildStrip(audio);
+    Check(s.facts.size() == 2 && s.facts[0].label == "recordings with text" && s.facts[1].value == "2" &&
+              s.detail == "as ds_speech (paired speech)" &&
+              s.note == "prepared once into cache/audio when training starts; it trains through the Data Loader's named pins",
+          "paired speech: recordings with text, no classes, prepared as audio and trained through its pins: " + s.note);
 
     StripInput disk = SentimentCsv();
     disk.loaded = true;
@@ -157,8 +179,23 @@ void CheckCloudSource() {
     Check(s.note.find("without a copy here") != std::string::npos, "cloud note: " + s.note);
 }
 
+// The links an Apply removed with the node's paired speech pins are shown in
+// every state, in order, under the note.
+void CheckRemovedLinks() {
+    const std::vector<std::string> removed = {
+        "Removed the link 'Speech' text -> 'Embed' Input 1 (link #12): 'Speech' no longer gives paired speech",
+        "Removed the link 'Speech' speaker -> 'Speaker' Input 1 (link #13): 'Speech' no longer gives paired speech"};
+    StripInput in = SentimentCsv();
+    in.removed_links = removed;
+    Check(BuildStrip(in).removed_links == removed, "not loaded: the removed links, in order");
+    in.loading = true;
+    Check(BuildStrip(in).removed_links == removed, "loading: the removed links stay shown");
+    Check(BuildStrip(SentimentCsv()).removed_links.empty(), "no Apply removed a link: no line");
+}
+
 int main() {
     CheckFormatting();
+    CheckRemovedLinks();
     CheckNotLoaded();
     CheckLoadingAndFailed();
     CheckLoaded();

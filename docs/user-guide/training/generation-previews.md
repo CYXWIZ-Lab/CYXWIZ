@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: training
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-16
 related:
   - fine-tune-language-models.md
   - ../evaluation/language-model-generation.md
@@ -142,16 +142,27 @@ Training Dashboard shows the tab **Generations (n)** next to **Overview**
 once the run has a preview folder; Data Studio's Results lists every run of
 the project that wrote previews, newest first.
 
+The view checks for report changes every two seconds while open. If you select
+a specific pass under **Show** or **Compare two points**, it stays selected by
+filename when other reports arrive. If that file disappears, the view returns
+to its default for that selection. An unreadable or unsupported report appears
+under **Not shown** while the other passes remain available.
+
 | View | Shows |
 | --- | --- |
-| **Latest** | The newest pass (or another under **Show**): tiles for the pass, **checks passed**, **stopped by itself**, **repeating itself** and the **validation loss**; one card per prompt with its output, how it ended (*Stopped by itself · 114 tokens*, *Hit the 128-token limit*, *Stopped at "</answer>"*), a *Repeats "..."* note when a phrase of 3 or more words repeats, the check result, and **What the model saw**. |
+| **Latest** | The newest pass (or another under **Show**). **How these were made** says in one sentence what the model wrote, how many times, with which decoding and seed, and what stopped it. Four tiles follow, each with a line on what its number means for this run: **Stopped by themselves** (against the base model), **Checks passed** (what a check needs), **Repeating** (which sample, how often, and whether that points to the model or the decoding) and **Validation loss** (against the pass before). Then one card per prompt: the prompt as the model saw it, in a fixed-width font, verbatim, with `\n` for a trailing newline; each sample verbatim, ending in `[end]`, `[stopped at "..."]` or `[cut at N tokens]`; and under each sample its verdict in words: how it stopped, whether it repeats a phrase and how many times, whether it passed its check and why, and one line on what that means. **Same prompt over time** on a card shows sample 1 of that prompt at the last three passes side by side. |
 | **Compare two points** | Two passes side by side, prompt by prompt. |
-| **One prompt over time** | One prompt's output at every pass, with the validation loss next to each. |
+| **One prompt over time** | One prompt's output at every pass, with the validation loss and the verdict next to each. |
 
-**How these were made** lists the mode, template, decoding, token limit,
-stop texts, weights, context and time. **Export samples (JSONL)** writes
-every sample of the run, one JSON object per line, to `samples.jsonl` in the
-same folder.
+Hover over a pass in either comparison list to see its report filename.
+This helps distinguish repeated passes at the same epoch.
+
+**Copy as Markdown** copies the summary, tiles, prompts, samples and verdicts
+for the shown pass. In a narrow panel the button moves below the view selector.
+The rail's **How these were made** table keeps the exact settings
+(mode, template, decoding, token limit, stop texts, weights, context, time).
+**Export samples (JSONL)** writes every sample of the run, one JSON object
+per line, to `samples.jsonl` in the same folder.
 
 Each pass also logs one block in the Console at Info level (each sample's
 full record, token ids included, at Debug):

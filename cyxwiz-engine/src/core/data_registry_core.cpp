@@ -37,6 +37,7 @@ void DataRegistry::ForgetTabularSourcePathUnlocked(const std::string& name) {
         tabular_dataset_by_source_path_.erase(reverse);
     }
     tabular_source_paths_by_name_.erase(it);
+    source_stamps_.erase(name);
 }
 
 // Here with the other lookups (not with the loaders): training's dispatch asks

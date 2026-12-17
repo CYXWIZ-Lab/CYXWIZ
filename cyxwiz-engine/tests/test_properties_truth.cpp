@@ -1,6 +1,9 @@
 #include "../src/gui/properties_truth.h"
 #include "../src/gui/properties_parameter_rules.h"
+#include "../src/core/graph_node_factory.h"
+#include "../src/core/paired_speech_text.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <set>
@@ -86,46 +89,20 @@ void AddOutput(gui::MLNode& node, int pin_id, std::string name) {
 
 int main() {
     {
-        auto missing = MakeNode(
-            100, gui::NodeType::FillMissingValues, "Missing Value");
-        missing.parameters["operation_mode"] = "fit_transform";
-        missing.parameters["save_state"] = "true";
-
+        // A node that fits saves its values itself (TOFIX253): the state
+        // file is for Transform Only, every fitting node alike.
         cyxwiz::ParameterDefinition state_path;
         state_path.name = "state_path";
-        cyxwiz::ParameterDefinition save_state;
-        save_state.name = "save_state";
-        cyxwiz::ParameterDefinition state_overwrite;
-        state_overwrite.name = "state_overwrite";
-
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Fit + Transform should expose state path when saving is enabled");
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Fit + Transform should expose Save fitted state");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "overwrite should stay hidden until a state path is selected");
-        Check(gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Fit + Transform should browse for a fitted-state destination");
-
-        missing.parameters["state_path"] = "training.cyxstate.json";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "selected fit-state path should expose overwrite control");
-
-        missing.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Transform Only should expose the training state picker");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Transform Only should hide the inapplicable save toggle");
-        Check(!gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Transform Only should browse for an existing fitted state");
+        for (const auto type : {gui::NodeType::FillMissingValues, gui::NodeType::StandardScaler,
+                                gui::NodeType::PCANode, gui::NodeType::TFIDFVectorizer}) {
+            auto node = MakeNode(100, type, "fitting node");
+            node.parameters["operation_mode"] = "fit_transform";
+            Check(gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Fit + Transform saves its values itself: no state file to pick");
+            node.parameters["operation_mode"] = "transform_only";
+            Check(!gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Transform Only shows the state file for values from elsewhere");
+        }
 
         // Normalize: the typed values its statistics read, and no others.
         auto normalize = MakeNode(102, gui::NodeType::Normalize, "Normalize");
@@ -142,21 +119,11 @@ int main() {
         Check(!shown("per_clip", mean) && !shown("per_clip", channel_mean), "Normalize, per clip: no typed values");
         Check(!shown("per_channel", mean) && shown("per_channel", channel_mean), "Normalize, per channel: the channel rows");
         Check(shown("imagenet", channel_mean), "Normalize, ImageNet: the channel rows it fills");
-
-        auto scaler = MakeNode(
-            101, gui::NodeType::StandardScaler, "Standard Scaler");
-        scaler.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  scaler, state_path),
-              "Standard Scaler should share the Transform Only state picker contract");
-
-        auto vectorizer = MakeNode(
-            102, gui::NodeType::TFIDFVectorizer, "TF-IDF");
-        vectorizer.parameters["operation_mode"] = "fit_transform";
-        vectorizer.parameters["save_state"] = "true";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  vectorizer, state_path),
-              "TF-IDF should share the fitted-state save path contract");
+        cyxwiz::ParameterDefinition per;
+        per.name = "per";
+        Check(!shown("training", mean) && !shown("training", channel_mean) && shown("training", per),
+              "Normalize, from the training rows: no typed values, one value or one per channel");
+        Check(!shown("same", per), "Normalize, same: no choice of one value or per channel");
     }
 
     {
@@ -199,8 +166,8 @@ int main() {
         // 76 tofix48 baseline nodes + RNN (tofix68 Studio RNN wiring) +
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
-        // + Cyx Transformer Decoder (TOFIX124).
-        Check(covered.size() == 85,
+        // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16).
+        Check(covered.size() == 87,
               "the baseline should record each specialized truth-covered node");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::RNN),
               "RNN should be in specialized truth coverage");
@@ -651,6 +618,136 @@ int main() {
     }
 
     {
+        // A paired speech file: its columns and durations, no label column and
+        // no classes. It trains through its pins: no row says it cannot; in
+        // Align mode the durations say, in Compile's words, that this build
+        // has no aligner.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Speech input");
+        input.parameters["file_category"] = "paired_speech";
+        input.parameters["dataset_name"] = "speech";
+        input.parameters["audio_text_col"] = "transcript";
+        input.parameters["audio_durations"] = "column";
+        input.parameters["audio_durations_col"] = "frames";
+        input.parameters["label_column"] = "";
+
+        const auto unloaded = gui::properties_truth::ResolveNodeTruth(input, gui::properties_truth::NodeTruthContext{});
+        Check(!FindProperty(unloaded, "label_column") && !FindProperty(unloaded, "dataset_class_count"),
+              "paired speech: no label column and no classes");
+        const auto* category = FindProperty(unloaded, "file_category");
+        const auto* text = FindProperty(unloaded, "audio_text_col");
+        const auto* speaker = FindProperty(unloaded, "audio_speaker_col");
+        const auto* durations = FindProperty(unloaded, "audio_durations");
+        Check(category && category->effective_value == "Paired speech" && text && text->effective_value == "transcript" &&
+                  speaker && speaker->effective_value == "found by its name, or none" && durations &&
+                  durations->effective_value == "from the column 'frames'",
+              "paired speech: the category, the picked text column, a speaker found by name, the durations' column");
+        Check(!FindProperty(unloaded, "paired_speech_training") && durations &&
+                  !HasStatus(*durations, gui::properties_truth::TruthStatus::Unsupported) &&
+                  durations->message.find("aligner") == std::string::npos,
+              "paired speech: no row says it cannot train; durations from a column say nothing they cannot do");
+        // Align mode: Unsupported only while the durations pin of a Data
+        // Loader it reaches is wired (until the aligner exists); unwired, a
+        // plain value saying what it will give.
+        auto align_input = input;
+        align_input.parameters["audio_durations"] = "align";
+        gui::NodePin dataset;
+        dataset.id = 10;
+        dataset.name = "Dataset";
+        align_input.outputs.push_back(dataset);
+        auto loader = MakeNode(3, gui::NodeType::DataLoader, "Loader");
+        loader.parameters[gui::kBatchPartsParameter] = gui::kPairedSpeechBatchParts;
+        gui::NodePin partitions;
+        partitions.id = 30;
+        partitions.name = "Partitions";
+        partitions.is_input = true;
+        loader.inputs.push_back(partitions);
+        for (const char* name : {"text", "speaker", "audio", "durations"}) {
+            gui::NodePin pin;
+            pin.id = 11 + static_cast<int>(loader.outputs.size());
+            pin.name = name;
+            loader.outputs.push_back(pin);
+        }
+        const std::vector<gui::MLNode> canvas = {align_input, MakeNode(2, gui::NodeType::Dense, "Dense"), loader};
+        const std::vector<gui::NodeLink> text_only = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}};
+        const auto align = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &text_only});
+        const auto* aligned = FindProperty(align, "audio_durations");
+        Check(aligned && aligned->effective_value == "align in the Engine" &&
+                  !HasStatus(*aligned, gui::properties_truth::TruthStatus::Unsupported) &&
+                  aligned->message.find("from the aligner while training") != std::string::npos &&
+                  aligned->message.find("It is not wired") != std::string::npos,
+              "paired speech in Align mode, durations pin unwired: a plain value saying what it will give: " +
+                  (aligned ? aligned->message : std::string("(no row)")));
+        const auto no_links = gui::properties_truth::ResolveNodeTruth(align_input, gui::properties_truth::NodeTruthContext{});
+        Check(FindProperty(no_links, "audio_durations") &&
+                  !HasStatus(*FindProperty(no_links, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
+              "paired speech in Align mode with no links known: not Unsupported");
+        const std::vector<gui::NodeLink> durations_wired = {{3, 1, 10, 3, 30}, {1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
+        const auto wired = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
+        const auto* refused = FindProperty(wired, "audio_durations");
+        Check(refused && refused->effective_value == "align in the Engine" &&
+                  HasStatus(*refused, gui::properties_truth::TruthStatus::Unsupported) &&
+                  refused->message.find(cyxwiz::kPairedDurationsNeedAligner) != std::string::npos &&
+                  refused->message.find("Compile refuses the durations pin wired in this mode") != std::string::npos,
+              "paired speech in Align mode, its Data Loader's durations pin wired: Unsupported, naming the missing "
+              "aligner in Compile's words");
+        // A Data Loader it does not reach does not count.
+        const std::vector<gui::NodeLink> other_loader = {{1, 3, 11, 2, 21}, {2, 3, 14, 2, 21}};
+        const auto unreached = gui::properties_truth::ResolveNodeTruth(
+            align_input, gui::properties_truth::NodeTruthContext{&canvas, &other_loader});
+        Check(FindProperty(unreached, "audio_durations") &&
+                  !HasStatus(*FindProperty(unreached, "audio_durations"), gui::properties_truth::TruthStatus::Unsupported),
+              "the durations pin of a Data Loader the Data Input does not reach: not Unsupported");
+        // The Data Loader's batch_parts is current, not stale.
+        const auto loader_truth = gui::properties_truth::ResolveNodeTruth(
+            loader, gui::properties_truth::NodeTruthContext{&canvas, &durations_wired});
+        const auto parts = std::find_if(loader_truth.raw_parameters.begin(), loader_truth.raw_parameters.end(),
+                                        [](const auto& raw) { return raw.key == gui::kBatchPartsParameter; });
+        Check(parts != loader_truth.raw_parameters.end() &&
+                  !HasStatus(*parts, gui::properties_truth::TruthStatus::Stale),
+              "a Data Loader's batch_parts is not stale");
+        // The pin contract the data nodes' pins are built from is current on
+        // each of them, not stale.
+        for (const auto type : {gui::NodeType::DataInput, gui::NodeType::DataSplit, gui::NodeType::DataLoader}) {
+            auto data_node = MakeNode(9, type, "Data node");
+            data_node.parameters["data_boundary_pin_contract"] = "dataset.v2";
+            const auto truth = gui::properties_truth::ResolveNodeTruth(data_node, gui::properties_truth::NodeTruthContext{});
+            const auto contract = std::find_if(truth.raw_parameters.begin(), truth.raw_parameters.end(),
+                                               [](const auto& raw) { return raw.key == "data_boundary_pin_contract"; });
+            Check(contract != truth.raw_parameters.end() &&
+                      !HasStatus(*contract, gui::properties_truth::TruthStatus::Stale),
+                  "the data boundary pin contract is not stale on a data node");
+        }
+        auto dense_node = MakeNode(10, gui::NodeType::Dense, "Dense");
+        dense_node.parameters["data_boundary_pin_contract"] = "dataset.v2";
+        const auto dense_truth = gui::properties_truth::ResolveNodeTruth(dense_node, gui::properties_truth::NodeTruthContext{});
+        const auto stray = std::find_if(dense_truth.raw_parameters.begin(), dense_truth.raw_parameters.end(),
+                                        [](const auto& raw) { return raw.key == "data_boundary_pin_contract"; });
+        Check(stray != dense_truth.raw_parameters.end() && HasStatus(*stray, gui::properties_truth::TruthStatus::Stale),
+              "the same key on a layer is stale");
+
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "speech";
+        fact.backing_store = "PairedSpeech";
+        fact.found = true;
+        fact.rows = 398;
+        fact.has_class_count = true;
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        const auto loaded = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto* rows = FindProperty(loaded, "dataset_rows");
+        Check(rows && rows->effective_value == "398" && !FindProperty(loaded, "dataset_class_count"),
+              "paired speech loaded: its recordings, no classes");
+
+        facts.front().found = false;
+        facts.front().rows = 0;
+        const auto reopened = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!FindProperty(reopened, "dataset_rows"), "paired speech not loaded yet: no count of 0 recordings");
+    }
+
+    {
         auto input = MakeNode(1, gui::NodeType::DataInput, "Tabular input");
         input.parameters["dataset_name"] = "table";
         input.parameters["label_column"] = "missing";
@@ -1051,6 +1148,51 @@ int main() {
                          gui::properties_truth::TruthStatus::Unsupported) &&
                   class_weight->message.find("Train part's class counts") != std::string::npos,
               "balanced CrossEntropy class_weight is supported and says where it comes from");
+    }
+
+    // A regression loss's Targets (TOFIX251 251.14): as they are by default,
+    // log(1 + target) says where it applies, another value is unsupported;
+    // a loss that does not read lengths has no such row.
+    {
+        auto loss = MakeNode(2, gui::NodeType::HuberLoss, "Durations loss");
+        const auto plain = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* as_is = FindProperty(plain, "targets");
+        Check(as_is != nullptr && as_is->effective_value == "as_is" &&
+                  HasStatus(*as_is, gui::properties_truth::TruthStatus::Defaulted),
+              "Huber Loss shows Targets, as they are by default");
+        Check(FindProperty(plain, "beta") != nullptr, "Huber Loss keeps its beta row after Targets");
+        loss.parameters["targets"] = "log1p";
+        const auto logged = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* log1p = FindProperty(logged, "targets");
+        Check(log1p != nullptr && !HasStatus(*log1p, gui::properties_truth::TruthStatus::Unsupported) &&
+                  log1p->message.find("durations only") != std::string::npos,
+              "log(1 + target) says it is for the durations only");
+        loss.parameters["targets"] = "sqrt";
+        const auto other_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* other = FindProperty(other_truth, "targets");
+        Check(other != nullptr && HasStatus(*other, gui::properties_truth::TruthStatus::Unsupported),
+              "another Targets value is unsupported");
+        const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
+        Check(FindProperty(ce, "targets") == nullptr, "Cross Entropy has no Targets row");
+    }
+
+    // A loss's Weight in the total (TOFIX251 251.15): 1 by default, a number
+    // above 0, on every built-in loss.
+    {
+        auto loss = MakeNode(2, gui::NodeType::MSELoss, "Durations loss");
+        const auto weight_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* weight = FindProperty(weight_truth, "loss_weight");
+        Check(weight != nullptr && weight->effective_value == "1" &&
+                  HasStatus(*weight, gui::properties_truth::TruthStatus::Defaulted) &&
+                  weight->message.find("sum of its losses") != std::string::npos,
+              "a loss shows its Weight, 1 by default, and what it weighs");
+        loss.parameters["loss_weight"] = "0";
+        const auto zero_truth = gui::properties_truth::ResolveNodeTruth(loss);
+        const auto* zero = FindProperty(zero_truth, "loss_weight");
+        Check(zero != nullptr && HasStatus(*zero, gui::properties_truth::TruthStatus::Unsupported),
+              "a Weight of 0 is unsupported");
+        const auto ce = gui::properties_truth::ResolveNodeTruth(MakeNode(3, gui::NodeType::CrossEntropyLoss, "CE"));
+        Check(FindProperty(ce, "loss_weight") != nullptr, "Cross Entropy has a Weight row");
     }
 
     {
@@ -1882,6 +2024,92 @@ int main() {
         const auto* leftover = FindRaw(report, "leftover");
         Check(leftover && HasStatus(*leftover, gui::properties_truth::TruthStatus::Stale),
               "undeclared parameter stays stale");
+    }
+    {
+        // Image Edges shows only the rows its method reads (owner 2026-12-09).
+        auto edges = MakeNode(110, gui::NodeType::ImageEdges, "Image Edges");
+        const auto hidden = [&edges](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(edges, param);
+        };
+        Check(!hidden("threshold1") && hidden("custom_kernel") && hidden("direction") && hidden("sigma"),
+              "Canny (the default) shows its thresholds, not the kernel, direction or sigma");
+        edges.parameters["method"] = "custom";
+        Check(!hidden("custom_kernel") && !hidden("custom_use") && !hidden("direction") && hidden("threshold1") &&
+                  hidden("kernel_size") && !hidden("keep_image"),
+              "a custom kernel shows its grid, how it is used and Direction");
+        edges.parameters["custom_use"] = "single";
+        Check(hidden("direction") && !hidden("custom_kernel"), "a kernel on its own reads no Direction");
+        edges.parameters["method"] = "dog";
+        Check(!hidden("sigma") && !hidden("sigma2") && hidden("kernel_size") && hidden("custom_use"),
+              "DoG shows its two sigmas");
+        edges.parameters["method"] = "sobel";
+        Check(!hidden("direction") && !hidden("kernel_size") && hidden("sigma"), "Sobel shows direction and size");
+
+        cyxwiz::ParameterDefinition kernel;
+        kernel.name = "custom_kernel";
+        kernel.type = "kernel";
+        std::string error;
+        Check(gui::properties_rules::ValidateParameter("-1 0 1; -2 0 2; -1 0 1", kernel, error),
+              "a typed kernel is valid");
+        Check(!gui::properties_rules::ValidateParameter("1 2; 3", kernel, error) &&
+                  error.find("rows differ") != std::string::npos,
+              "a ragged kernel names the row");
+    }
+    {
+        // A Length Regulator's pins (TOFIX251 251.16): Durations from the
+        // Data Loader, Predicted durations unwired (Speak cannot run), its
+        // frames the audio pin's through the loss after it.
+        auto loader = MakeNode(1, gui::NodeType::DataLoader, "Loader");
+        AddOutput(loader, 11, "text");
+        AddOutput(loader, 12, "durations");
+        AddOutput(loader, 13, "audio");
+        auto mel = MakeNode(2, gui::NodeType::MelSpectrogram, "Mel");
+        AddInput(mel, 21, "Input");
+        AddOutput(mel, 22, "Output");
+        auto regulator = MakeNode(3, gui::NodeType::LengthRegulator, "Regulator");
+        AddInput(regulator, 31, "Encodings");
+        AddInput(regulator, 32, "Durations");
+        AddInput(regulator, 33, "Predicted durations");
+        AddOutput(regulator, 34, "Frames");
+        auto loss = MakeNode(4, gui::NodeType::L1Loss, "Loss");
+        AddInput(loss, 41, "Predictions");
+        AddInput(loss, 42, "Targets");
+        const std::vector<gui::MLNode> nodes = {loader, mel, regulator, loss};
+        std::vector<gui::NodeLink> links;
+        const auto link = [&](int from_node, int from_pin, int to_node, int to_pin) {
+            gui::NodeLink l;
+            l.id = static_cast<int>(links.size()) + 1;
+            l.from_node = from_node;
+            l.from_pin = from_pin;
+            l.to_node = to_node;
+            l.to_pin = to_pin;
+            links.push_back(l);
+        };
+        link(1, 12, 3, 32);
+        link(1, 13, 2, 21);
+        link(3, 34, 4, 41);
+        link(2, 22, 4, 42);
+        gui::properties_truth::NodeTruthContext context;
+        context.nodes = &nodes;
+        context.links = &links;
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::LengthRegulator),
+              "Length Regulator has truth rows of its own");
+        const auto report = gui::properties_truth::ResolveNodeTruth(regulator, context);
+        const auto* durations = FindProperty(report, "pin.durations");
+        Check(durations && durations->message ==
+                               "Training, Evaluate and Run Test: from 'Loader' (the Data Loader's durations pin).",
+              "Durations row names the Data Loader");
+        const auto* predicted = FindProperty(report, "pin.predicted_durations");
+        Check(predicted && predicted->message == "Not wired: Speak cannot run this model." &&
+                  HasStatus(*predicted, gui::properties_truth::TruthStatus::Missing),
+              "Predicted durations row: not wired, Speak cannot run");
+        const auto* frames = FindProperty(report, "pin.frames");
+        Check(frames && frames->message == "As many as the recordings in the batch ('audio' pin); each row's own "
+                                           "frames are the sum of its durations, and the layers after it mask the "
+                                           "rest.",
+              "Frames row names the audio pin");
     }
     std::cout << "Properties truth resolver tests passed\n";
     return 0;

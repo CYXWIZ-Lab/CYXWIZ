@@ -81,6 +81,19 @@ public:
     void AddEpochLoss(int epoch, double train_loss, double val_loss = -1.0);
     void AddEpochAccuracy(int epoch, double train_acc, double val_acc = -1.0);
     void AddCustomMetric(const std::string& metric_name, int epoch, double value);
+    // A graph with several losses (TOFIX251 251.15): each loss's label, weight
+    // and what it averages over, in the losses' order, set as the run starts;
+    // empty (one loss) keeps the Dashboard as before. Then each loss's own
+    // value at a batch point (x as AddLossPoint's) and at an epoch's end with
+    // its validation (`val` empty: the epoch was not validated).
+    struct RunLoss {
+        std::string label;
+        float weight = 1.0f;
+        training_dashboard::LossScope scope = training_dashboard::LossScope::EveryRow;
+    };
+    void SetRunLosses(const std::vector<RunLoss>& losses);
+    void AddLossPartPoint(double epoch, const std::vector<float>& values);
+    void AddEpochLossParts(int epoch, const std::vector<float>& train, const std::vector<float>& val);
 
     // Control
     void Clear();
@@ -295,6 +308,22 @@ private:
     MetricSeries train_loss_epochs_;      // one whole-epoch value per epoch
     MetricSeries train_accuracy_epochs_;
     std::vector<MetricSeries> custom_metrics_;
+    // Each loss of a graph with several (SetRunLosses); empty with one.
+    struct LossPart {
+        RunLoss loss;
+        MetricSeries train;         // batch points, and the epoch's value when it had none
+        MetricSeries train_epochs;  // one whole-epoch value per epoch
+        MetricSeries val;
+        bool shown = true;          // its chip
+    };
+    std::vector<LossPart> loss_parts_;
+    bool total_shown_ = true;  // the Total chip
+    bool each_loss_default_ = true;  // Preferences: each loss's chip starts shown
+    std::vector<std::string> LossLabels() const;
+    // The series of a loss line (training_dashboard::LossLines) and whether
+    // its group's chip shows it.
+    const MetricSeries& LossLineSeries(const training_dashboard::LossLine& line) const;
+    bool LossLineShown(const training_dashboard::LossLine& line) const;
     std::vector<TrainingRunComparisonRecord> run_comparison_records_;
     // The exports (the header's More menu, the Runs card's Export): asked for
     // while drawing and run after the frame's lock is released, so the save
@@ -421,6 +450,9 @@ private:
     float test_loss_ = 0.0f;
     float test_accuracy_ = 0.0f;
     float test_mae_ = 0.0f;
+    bool test_preference_ = false;  // the held-out test's margin and reward accuracy apply
+    float test_margin_ = 0.0f;
+    float test_reward_accuracy_ = 0.0f;
     bool run_details_open_ = false;
     std::vector<float> epoch_times_;  // For averaging
     bool last_render_visible_ = false;
@@ -469,6 +501,7 @@ private:
         bool smoothed = false;
         DrawnSeries train_loss, val_loss, train_accuracy, val_accuracy;
         std::vector<MetricSeries> custom;
+        std::vector<DrawnSeries> part_train, part_val;  // each loss's (several losses)
     };
     uint64_t data_version_ = 0;
     DrawnCache drawn_;
@@ -537,10 +570,12 @@ private:
     void ClearLocked();
     std::string MetricsCsvLocked() const;
     std::pair<double, double> CalculateEpochWindow(const MetricSeries& series) const;
-    ValueRange CalculateVisibleRange(const MetricSeries& primary,
-                                     const MetricSeries& secondary,
-                                     double min_epoch,
-                                     double max_epoch) const;
+    // Of the points of `series` in the window, together; the first one's whole
+    // range when the window holds none of them.
+    ValueRange CalculateVisibleRange(
+        const std::vector<const MetricSeries*>& series,
+        double min_epoch,
+        double max_epoch) const;
     void TrimDataIfNeeded(MetricSeries& series);
     void RecordPanelEvent(const std::string& action,
                           const std::string& detail = "") const;

@@ -261,6 +261,13 @@ void DataStudioPanel::ShowExplore(const std::string& dataset_name, ExploreTab ta
     if (tab == ExploreTab::Regression && regression_) regression_->Select(column);
 }
 
+void DataStudioPanel::ShowPrepare(const std::string& dataset_name) {
+    SetActiveDataset(dataset_name);
+    visible_ = true;
+    ::gui::BringToFront("Data Studio");
+    job_ = studio::Job::Prepare;
+}
+
 void DataStudioPanel::ShowGroups(groups::Method method) {
     if (groups_) groups_->SelectMethod(method);
     ShowExplore(active_dataset_, ExploreTab::Groups);
@@ -412,6 +419,7 @@ void DataStudioPanel::RefreshView() {
                 n.output_dataset = f->second.output_dataset;
                 n.finished_at = f->second.finished_at;
                 n.written_path = f->second.written_path;
+                n.fitted_state = f->second.fitted_state;
             }
             in.nodes.push_back(std::move(n));
             return true;
@@ -458,6 +466,8 @@ void DataStudioPanel::RefreshView() {
         d.columns = entry.columns;
         d.tabular = IsTabularDataset(entry);
         d.images = entry.modality == DatasetModality::Image && !d.tabular;
+        if (!d.tabular && entry.modality == DatasetModality::Audio) d.unit = "clips";
+        if (!d.tabular && entry.modality == DatasetModality::PairedSpeech) d.unit = "recordings with text";
         if (d.images) {
             const ImageIndexStatus index = GetImageIndexStatus(d.name);
             if (index.state == ImageIndexStatus::State::Building)

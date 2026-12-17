@@ -43,6 +43,9 @@ parts are.
 - [The compute path standard](architecture/compute-path-standard.md): the
   provider table at configure, the registry of record, the placement and
   compute path records, the provider checks and the test switches.
+- [Training batches and the batcher contract](architecture/training-batches.md):
+  what a batch carries (one input or named fields), and how a batcher
+  orders, ends and resumes an epoch.
 
 - [The protocol](protocol.md): every gRPC service, who serves and calls it,
   and the rules for changing a message.

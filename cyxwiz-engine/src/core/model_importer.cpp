@@ -10,6 +10,7 @@
 #include <cyxwiz/sequential.h>
 #include <spdlog/spdlog.h>
 #include <nlohmann/json.hpp>
+#include <charconv>
 #include <chrono>
 #include <algorithm>
 #include <filesystem>
@@ -195,12 +196,6 @@ static bool CompileModelGraph(
     }
 }
 
-// A graph with branches (merges, splits, multi-input layers) runs as a
-// GraphExecutableModel; its layers alone are not the model.
-static bool HasBranches(const TrainingConfiguration& config) {
-    return !config.graph_op_node_ids.empty() || !config.multi_input_layer_node_ids.empty();
-}
-
 // The compile's warnings about extension nodes (TOFIX125 P6): an installed
 // extension that is not the one the model was trained with ("is not the one
 // this graph was saved with ..."). The weights still load; the user is told.
@@ -223,7 +218,7 @@ static bool BuildModelFromGraph(
     TrainingConfiguration config;
     if (!CompileModelGraph(graph_json, config, error_message)) return false;
     warnings = ExtensionWarnings(config);
-    if (HasBranches(config)) {
+    if (config.RunsOnGraphRuntime()) {
         error_message = "the package holds a graph with branches; it loads as a graph model "
                         "(ModelImporter::ImportExecutableModel), not as a layer stack";
         return false;
@@ -241,7 +236,8 @@ static bool BuildModelFromGraph(
     return true;
 }
 
-ProbeResult ModelImporter::ProbeFile(const std::string& input_path) {
+ProbeResult ModelImporter::ProbeFile(const std::string& input_path, std::string* graph_json) {
+    if (graph_json) graph_json->clear();
     ProbeResult result;
 
     // Check file exists
@@ -360,7 +356,7 @@ ProbeResult ModelImporter::ProbeFile(const std::string& input_path) {
             }
 
             formats::CyxModelFormat cyxmodel;
-            result = cyxmodel.Probe(input_path);
+            result = cyxmodel.Probe(input_path, graph_json);
             break;
         }
 
@@ -647,8 +643,10 @@ ImportResult ModelImporter::ImportCyxModel(
     const std::string& input_path,
     SequentialModel& model,
     const ImportOptions& options,
-    ProgressCallback progress_cb
+    ProgressCallback progress_cb,
+    formats::CyxModelServingAssets* serving
 ) {
+    if (serving) *serving = {};
     // Check if this is binary format
     if (IsCyxwBinaryFormat(input_path) && !formats::CyxModelArchive::IsV3(input_path)) {
         spdlog::info("Detected binary CYXW format: {}", input_path);
@@ -685,7 +683,8 @@ ImportResult ModelImporter::ImportCyxModel(
             weight_shapes,
             opt_state_ptr,
             options,
-            &weight_dtypes
+            &weight_dtypes,
+            serving
         );
 
         if (!success) {
@@ -731,93 +730,46 @@ ImportResult ModelImporter::ImportCyxModel(
         if (!model_built && !weight_shapes.empty()) {
             spdlog::info("Building model from weight shapes (graph unavailable)");
 
-            // Collect Dense layer shapes from weights
-            std::vector<std::pair<int, int>> dense_layers;  // (in_features, out_features)
-            std::map<int, std::pair<int, int>> layer_shapes;  // layer_idx -> (in, out)
-
+            // The legacy stack has Dense layers in numeric order, with a
+            // ReLU between them. Equal shapes and identical bytes (e.g. zero
+            // biases) do not identify which layer a parameter belongs to.
+            std::map<int, std::string> dense_layers;
             for (const auto& [name, shape] : weight_shapes) {
-                // Parse layer index from name like "layer0.weight" or "layer3.bias"
-                if (name.find(".weight") != std::string::npos && shape.size() == 2) {
-                    size_t layer_start = name.find("layer");
-                    size_t dot_pos = name.find(".");
-                    if (layer_start != std::string::npos && dot_pos != std::string::npos) {
-                        std::string idx_str = name.substr(layer_start + 5, dot_pos - layer_start - 5);
-                        try {
-                            int layer_idx = std::stoi(idx_str);
-                            int out_features = static_cast<int>(shape[0]);
-                            int in_features = static_cast<int>(shape[1]);
-                            layer_shapes[layer_idx] = {in_features, out_features};
-                        } catch (...) {}
+                if (shape.size() != 2 || !name.ends_with(".weight")) continue;
+                const auto layer = name.rfind("layer");
+                if (layer == std::string::npos) continue;
+                const auto dot = name.size() - 7;
+                int index = 0;
+                const auto parsed = std::from_chars(name.data() + layer + 5, name.data() + dot, index);
+                if (parsed.ec != std::errc{} || parsed.ptr != name.data() + dot || index < 0) continue;
+                if (!dense_layers.emplace(index, name.substr(0, dot)).second)
+                    throw std::runtime_error("Duplicate legacy Dense layer index " + std::to_string(index));
+            }
+
+            if (!dense_layers.empty()) {
+                decltype(weights) remapped_weights;
+                decltype(weight_shapes) remapped_shapes;
+                decltype(weight_dtypes) remapped_dtypes;
+                for (const auto& [index, prefix] : dense_layers) {
+                    if (index != dense_layers.begin()->first) model.Add<ReLUModule>();
+                    const auto target = "layer" + std::to_string(model.Size());
+                    const auto& shape = weight_shapes.at(prefix + ".weight");
+                    model.Add<LinearModule>(shape[1], shape[0]);
+
+                    for (const char* suffix : {".weight", ".bias"}) {
+                        const auto source = prefix + suffix;
+                        auto it = weights.find(source);
+                        if (it == weights.end()) continue;  // strict validation checks missing biases below
+                        const auto name = target + suffix;
+                        remapped_weights.emplace(name, std::move(it->second));
+                        remapped_shapes.emplace(name, std::move(weight_shapes.at(source)));
+                        remapped_dtypes.emplace(name, weight_dtypes.at(source));
                     }
                 }
-            }
-
-            // Build model with Dense + ReLU layers
-            std::vector<std::pair<int, std::pair<int, int>>> sorted_layers;
-            for (const auto& [idx, dims] : layer_shapes) {
-                sorted_layers.push_back({idx, dims});
-            }
-
-            for (size_t i = 0; i < sorted_layers.size(); ++i) {
-                int in_features = sorted_layers[i].second.first;
-                int out_features = sorted_layers[i].second.second;
-
-                // Add Linear layer
-                model.Add<LinearModule>(in_features, out_features);
-
-                // Add ReLU after all but the last Dense layer
-                if (i < sorted_layers.size() - 1) {
-                    model.Add<ReLUModule>();
-                }
-            }
-
-            if (model.Size() > 0) {
-                model_built = true;
-                spdlog::info("Built model with {} layers from weight shapes", model.Size());
-
-                // Remap weights to match model parameter names
-                // Model uses sequential naming: weight, bias for each linear layer
-                auto model_params = model.GetParameters();
-                std::map<std::string, std::vector<uint8_t>> remapped_weights;
-                std::map<std::string, std::vector<int64_t>> remapped_shapes;
-
-                // Map old names to new names by matching shapes
-                for (const auto& [model_name, model_tensor] : model_params) {
-                    auto model_shape = model_tensor.Shape();
-
-                    // Find matching weight by shape
-                    for (const auto& [weight_name, weight_shape] : weight_shapes) {
-                        if (weight_shape.size() == model_shape.size()) {
-                            bool match = true;
-                            for (size_t d = 0; d < weight_shape.size(); ++d) {
-                                if (static_cast<size_t>(weight_shape[d]) != model_shape[d]) {
-                                    match = false;
-                                    break;
-                                }
-                            }
-                            if (match && remapped_weights.find(model_name) == remapped_weights.end()) {
-                                // Check if this weight was already used
-                                bool already_used = false;
-                                for (const auto& [rn, rv] : remapped_weights) {
-                                    if (weights.at(weight_name) == rv) {
-                                        already_used = true;
-                                        break;
-                                    }
-                                }
-                                if (!already_used) {
-                                    remapped_weights[model_name] = weights.at(weight_name);
-                                    remapped_shapes[model_name] = weight_shape;
-                                    spdlog::debug("Remapped weight {} -> {}", weight_name, model_name);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Replace original weights with remapped ones
                 weights = std::move(remapped_weights);
                 weight_shapes = std::move(remapped_shapes);
+                weight_dtypes = std::move(remapped_dtypes);
+                spdlog::info("Built model with {} layers from weight shapes", model.Size());
             }
         }
 
@@ -945,7 +897,7 @@ ImportResult ModelImporter::ImportExecutableModel(
         model = std::shared_ptr<IExecutableModel>(std::move(built.model));
         if (progress_cb) progress_cb(4, 4, "Import complete!");
         spdlog::info("Imported {} from {} ({} parameters, {} layers)",
-                     HasBranches(config) ? "a graph model" : "a layer stack", input_path, result.num_parameters,
+                     config.RunsOnGraphRuntime() ? "a graph model" : "a layer stack", input_path, result.num_parameters,
                      result.num_layers);
     } catch (const std::exception& e) {
         model.reset();

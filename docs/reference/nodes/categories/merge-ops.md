@@ -17,9 +17,9 @@ The **Merge Ops** group of the node palette has 4 nodes: all run.
 
 | Node | Status | What it does |
 | --- | --- | --- |
-| [Add](../merge-ops/add.md) | Runs | Add tensors elementwise. |
-| [Average](../merge-ops/average.md) | Runs | Average tensors elementwise. |
+| [Add](../merge-ops/add.md) | Runs | Add tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch) |
+| [Average](../merge-ops/average.md) | Runs | Average tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch) |
 | [Concatenate](../merge-ops/concatenate.md) | Runs | Concatenate tensors along a dimension. |
-| [Multiply](../merge-ops/multiply.md) | Runs | Multiply tensors elementwise. |
+| [Multiply](../merge-ops/multiply.md) | Runs | Multiply tensors elementwise; inputs of one rank may differ where one is 1 (broadcast as in PyTorch) |
 
 [All nodes](../index.md)

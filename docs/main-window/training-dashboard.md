@@ -89,7 +89,9 @@ The first card says what the run is doing, in plain words.
     before the stop included;
   - the held-out test, when the split has test rows: "Held-out test:
     accuracy 94.15%, loss 0.2220 (188 rows the model never saw)". A
-    regression run shows the loss and the mean absolute error.
+    regression run shows the loss and the mean absolute error. A run with
+    the **Preference Loss (DPO)** adds the test pairs' margin and reward
+    accuracy ("..., margin 1.2500, reward accuracy 75.00%").
 
 ## Run details
 
@@ -125,6 +127,23 @@ the training loss at the same epoch. The last card is the time left while the
 run trains (with the samples per second, timed over the training pass without
 its validation) and the total time once it is done.
 
+A token-window run adds a **Sequence Metrics** card with the latest epoch's
+training and validation figures: **Token Accuracy**, then **Entity F1** for
+token tagging. A run with the **Preference Loss (DPO)** adds two rows
+(hover a row's name for what it means):
+
+| Row | What it is |
+| --- | --- |
+| **Margin** | How much more the model prefers the chosen answer than the reference does, summed over the answer's tokens: the mean over the epoch's pairs. 0 at the start (the model is the reference); it grows as the model learns. |
+| **Reward accuracy** | The share of pairs where the model prefers the chosen answer (a margin above 0). |
+
+The same figures are on the **Metrics** chart, one point an epoch
+(**Train Margin**, **Val Margin**, **Train Reward Accuracy**, **Val Reward
+Accuracy**), and they are kept in the run's resume checkpoints, so a run
+continued with **Train > Resume a run...** draws them again. If you continue
+an older checkpoint that predates these metrics, the chart starts each
+series at the first training or validation epoch that recorded it.
+
 ## The charts
 
 **Loss** and **Accuracy** (and **Metrics** for a run that reports others)
@@ -148,6 +167,33 @@ before the stop are not kept. See
   with - and + steps; a value outside the range is brought into it.
 - In a chart's own window the wheel zooms, and the same options sit in its
   toolbar.
+
+### A graph with several losses
+
+A graph that trains on several losses (see
+[Several losses](../user-guide/training/losses-and-optimizers.md#several-losses))
+shows the total it trains on and each loss beside it. A graph with one loss
+shows the dashboard as above.
+
+- **Cards**: **Total loss** first, with the sum it is made of under its value
+  ("1 × L1 Loss · audio + 0.1 × MSE · durations"; its best epoch is in the
+  hover), then a card per loss with that loss's own value (not times its
+  weight) and what it averages over: "over real frames only" (a padded audio
+  target), "over real tokens only" (a padded text target such as the
+  durations) or "over every row". The validation card is the total's.
+- **Loss chart**: the total in the training-loss colour and each loss in a
+  colour of its own; training lines are solid and validation lines dashed.
+  The card's line reads "training and validation, each loss and the total".
+- **Chips**: beside **Loss** in the Charts row, **Total** and one chip per
+  loss show or hide that group of lines. Whether each loss starts shown is
+  **Show each loss** in **Preferences > Training**.
+- **Statistics**: rows **Total train** and **Total val**, then each loss's
+  train and val rows.
+- **Metrics (CSV)**: the total stays in `TrainLoss` and `ValLoss`; each loss
+  adds `<label>_train_loss` and `<label>_val_loss`, the label in lower case
+  with every other character an underscore (`mse_durations_val_loss`).
+- A run continued with **Train > Resume a run...** draws each loss's earlier
+  epochs too.
 
 ## Runs
 
@@ -180,7 +226,7 @@ Each export asks where to save (the project's `exports` folder at first) and
 then says where it saved, or why it could not, under the menu you used.
 
 - **Metrics (CSV)**: the loss, accuracy and metric points of the run on the
-  charts.
+  charts (with several losses, each loss's too).
 - **Runs (CSV)**: every run in the Runs table with all its columns, plus when
   it ended, the epochs that ran and its device.
 - **Clear all...** clears the run's charts, cards and metrics from the

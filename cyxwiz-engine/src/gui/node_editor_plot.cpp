@@ -5,16 +5,19 @@
 
 #include "icons.h"
 #include "plot/plot_node_lane.h"
+#include "plot/plot_images_view.h"
 #include "plot/plot_window.h"
+#include "properties.h"
 #include "dashboard/dashboard_links.h"
 #include "dashboard/dashboard_window.h"
 #include "../core/dashboard/dashboard_model.h"
-#include "../core/preparation_recipe.h"
+#include "../core/explore_presentation.h"
 #include "subgraph_document.h"
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 
 #include <arrow/api.h>
+#include <algorithm>
 #include <imgui.h>
 #include <imnodes.h>
 #include <spdlog/spdlog.h>
@@ -38,13 +41,30 @@ ImVec4 StateColour(State s) {
     }
 }
 
+// The two lines under a Plot node on images (TOFIX137): "8 images · before
+// and after", "25,000 images · gallery".
+std::pair<std::string, std::string> ImageStatusLines(const Lane::Status& st, const cyxwiz::plot::PlotSpec& spec) {
+    if (st.state == State::Unavailable) return {"Images not loaded", st.reason};
+    const long long images = st.table ? st.table->num_rows() : 0;
+    const std::string read = st.read_at.empty() ? std::string() : " \xC2\xB7 read " + st.read_at;
+    if (st.images_gallery)
+        return {cyxwiz::plot::Thousands(images) + " images \xC2\xB7 gallery", st.feeder_name + read};
+    const int samples = cyxwiz::plot::ResolveImageSettings(spec, cyxwiz::plot::UserImageDefaults()).samples;
+    return {std::to_string(std::min<long long>(samples, images)) + " images \xC2\xB7 before and after",
+            "at " + st.feeder_name + ", of " + cyxwiz::plot::Thousands(images) + " in " + st.image_input_name + read};
+}
+
 // The two lines under a Plot node.
 std::pair<std::string, std::string> StatusLines(const Lane::Status& st, const cyxwiz::plot::PlotSpec& spec) {
+    if (st.images && !spec.image_file_list && st.state != State::Running) return ImageStatusLines(st, spec);
     switch (st.state) {
         case State::NotConnected: return {"Not connected", "Connect a table to plot it."};
         case State::Unavailable:
+            if (st.network == Lane::Status::Network::NotTrained) return {"Not trained yet", st.reason};
             return {"Not available yet", st.reason + (st.alternative_name.empty() ? std::string()
-                                                                              : " Plot its input (" + st.alternative_name + ") instead.")};
+                                                      : st.alternative_is_output
+                                                          ? " Plot the output layer (" + st.alternative_name + ") instead."
+                                                          : " Plot its input (" + st.alternative_name + ") instead.")};
         case State::Idle:
             return {"Not read yet", "Open the plot to read " + (st.feeder_name.empty() ? std::string("its input") : st.feeder_name) + "."};
         case State::Running: {
@@ -121,48 +141,31 @@ const NodeEditor::PlotLaneGraph& NodeEditor::PlotGraph(bool fresh) {
     PlotLaneGraph& g = plot_lane_graph_;
     if (!fresh && g.built_at >= 0.0 && now - g.built_at < 0.5) return g;
     g.built_at = now;
-    g.nodes = nodes_;
-    g.links = links_;
-    if (subgraphs_.empty()) return g;
     // Lowered as the Data Pipeline lowers them (BuildDataPipelineJson): the
     // recipe's steps take its place and its links move to their pins.
-    nlohmann::json lowered;
-    try {
-        nlohmann::json document;
-        gui::detail::WriteEditorGraphContent(document, nodes_, links_, subgraphs_, {});
-        lowered = cyxwiz::LowerPreparationRecipes(document);
-    } catch (const std::exception& e) {
-        spdlog::debug("Plot lane: the graph is read as drawn ({})", e.what());
-        return g;  // the plot says the recipe cannot be read
-    }
-    std::vector<MLNode> nodes;
-    for (const auto& n : lowered.at("nodes")) {
-        const int id = n.at("id").get<int>();
-        if (const MLNode* found = FindStep(id)) nodes.push_back(*found);
-    }
-    const auto pin_of = [&](int node_id, int index, bool input) {
-        for (const auto& n : nodes)
-            if (n.id == node_id) {
-                const auto& pins = input ? n.inputs : n.outputs;
-                return index >= 0 && index < static_cast<int>(pins.size()) ? pins[static_cast<size_t>(index)].id : -1;
-            }
-        return -1;
-    };
-    std::vector<NodeLink> links;
-    int next_id = 1;
-    for (const auto& l : lowered.at("links")) {
-        NodeLink link;
-        link.id = next_id++;
-        link.from_node = l.at("from_node").get<int>();
-        link.to_node = l.at("to_node").get<int>();
-        link.from_pin = pin_of(link.from_node, l.value("from_pin_index", 0), false);
-        link.to_pin = pin_of(link.to_node, l.value("to_pin_index", 0), true);
-        if (link.from_pin < 0 || link.to_pin < 0) continue;
-        links.push_back(link);
-    }
-    g.nodes = std::move(nodes);
-    g.links = std::move(links);
+    std::string error;
+    detail::RunGraph run = detail::LowerEditorGraph(nodes_, links_, subgraphs_, &error);
+    if (!error.empty()) spdlog::debug("Plot lane: the graph is read as drawn ({})", error);  // the plot says the recipe cannot be read
+    g.nodes = std::move(run.nodes);
+    g.links = std::move(run.links);
     return g;
+}
+
+std::string NodeEditor::ModelFingerprint(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links,
+                                         bool editor_graph) const {
+    static const std::vector<SubgraphData> kNone;
+    const std::vector<SubgraphData>& subgraphs = editor_graph ? subgraphs_ : kNone;  // both lvalues: no copy
+    return detail::EditorModelFingerprint(nodes, links, subgraphs);
+}
+
+NodeEditor::PlotImageInfo NodeEditor::PlotImageInfoOf(int node_id) const {
+    PlotImageInfo info;
+    if (!plot_lane_) return info;
+    const Lane::Status& st = plot_lane_->StatusOf(node_id);
+    info.images = st.images;
+    info.gallery = st.images_gallery;
+    if (st.images && st.state != State::Unavailable) info.dataset = st.dataset_name;
+    return info;
 }
 
 void NodeEditor::OpenPlotNode(int node_id) {
@@ -174,6 +177,33 @@ void NodeEditor::OpenPlotNode(int node_id) {
         window = std::make_shared<cyxwiz::plot::PlotWindow>("plot_node_" + std::to_string(node_id));
         window->SetSpec(SpecOf(*node));
         window->draw_header = [this, node_id]() { DrawPlotNodeHeader(node_id); };
+        // On images (TOFIX137): the graph's steps, the Data Input's dialog,
+        // Data Studio and the lane's read come from here.
+        auto& images = window->Images();
+        images.SetEditor(this);
+        // A floating window is drawn above docked ones, and the dialog may
+        // open as a dock tab: the Plot window steps aside while the dialog
+        // is open and comes back when it closes (RenderPlotNodes).
+        images.open_node = [this, node_id](int id) {
+            ConfigureNode(id);
+            const auto found = plot_windows_.find(node_id);
+            if (properties_panel_ && properties_panel_->HasOpenDialog() && found != plot_windows_.end()) {
+                found->second->visible = false;
+                plot_waiting_for_dialog_ = node_id;
+            }
+        };
+        images.open_data_studio = [this](const std::string& dataset, bool prepare) {
+            if (open_data_studio_images_) open_data_studio_images_(dataset, prepare);
+        };
+        images.refresh_lane = [this, node_id]() {
+            if (!plot_lane_) return;
+            const auto& g = PlotGraph();
+            plot_lane_->Refresh(node_id, g.nodes, g.links, task_owner_token_);
+        };
+        // A decision boundary's test results open in Data Studio.
+        window->on_open_dataset = [this](const std::string& dataset) {
+            if (open_data_studio_profile_) open_data_studio_profile_(dataset);
+        };
         // The plot type, columns and labels are saved in the node.
         window->on_spec_changed = [this, node_id](const cyxwiz::plot::PlotSpec& spec) {
             if (MLNode* n = FindNodeById(node_id)) {
@@ -197,12 +227,43 @@ void NodeEditor::PlotNodeInput(int plot_id, int source_id) {
     MLNode* plot = FindNodeById(plot_id);
     MLNode* source = FindNodeById(source_id);
     if (!plot || !source || plot->inputs.empty() || source->outputs.empty()) return;
+    SaveUndoState();  // relinking the Plot is undoable, as every canvas edit is
     std::erase_if(links_, [plot_id](const NodeLink& l) { return l.to_node == plot_id; });
     CreateLink(source->outputs.front().id, plot->inputs.front().id, source_id, plot_id);
     if (plot_lane_) {
         const auto& g = PlotGraph();
         plot_lane_->Refresh(plot_id, g.nodes, g.links, task_owner_token_);
     }
+}
+
+bool NodeEditor::AddDecisionBoundaryPlot(const std::string& spec_json, const std::string& model_fingerprint,
+                                         std::string& message) {
+    using Action = cyxwiz::plot::CanvasBoundaryPlot::Action;
+    // Plots asked for and not on the canvas yet (it adds them when it next draws).
+    std::vector<int> plot_pending_after;
+    for (const auto& request : pending_steps_after_)
+        if (request.branch && request.type == NodeType::Plot) plot_pending_after.push_back(request.after);
+    const auto d = cyxwiz::plot::DecideCanvasBoundaryPlot(nodes_, links_, model_fingerprint, ModelFingerprint(nodes_, links_, true),
+                                                          plot_pending_after);
+    message = d.message;
+    if (d.action == Action::Refuse) return false;
+    if (d.action == Action::Reuse) {
+        FocusNode(d.plot_id, true);  // D-b: selected, framed, Studio forward
+        return true;
+    }
+    if (d.action == Action::Pending) {
+        Raise();  // selected once it is added, as the first click asked
+        return true;
+    }
+    // D-c: added as Data Studio's Keep as Plot node adds one; the new node is
+    // selected and framed once drawn, and Studio comes forward (its window
+    // opens when the user opens the node).
+    const std::string name = "Plot: Decision boundary";
+    RequestBranchAfter(d.layer_id, NodeType::Plot, {{"plot_spec", spec_json}}, name);
+    Raise();
+    message = "Added the Plot node \"" + name + "\" reading \"" + d.layer_name + "\" (Ctrl+Z on the canvas undoes it). " +
+              cyxwiz::explore_view::BranchAddedNote();
+    return true;
 }
 
 void NodeEditor::DrawPlotNodeHeader(int node_id) {
@@ -243,35 +304,38 @@ void NodeEditor::DrawPlotNodeHeader(int node_id) {
     if (ImGui::IsItemHovered() && !running && can_refresh && st.needs_run)
         ImGui::SetTooltip("Runs the %d node(s) above the plot (progress in Background Tasks).", st.run_node_count);
 
-    // Banners: running, out of date, unavailable, failed.
-    const auto banner = [&](const ImVec4& tint, const std::function<void()>& body) {
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, cyxwiz::ui::WithAlpha(tint, 0.12f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, t.rounding_card);
-        ImGui::BeginChild("##plot_banner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding);
-        body();
-        ImGui::EndChild();
-        ImGui::PopStyleVar();
-        ImGui::PopStyleColor();
-    };
+    // Banners: running, out of date, unavailable, a network's state, failed.
+    using cyxwiz::plot::DrawPlotBanner;
+    using cyxwiz::plot::NetworkBanner;
+    const std::function<void()> train = train_callback_ ? std::function<void()>([this]() { train_callback_(nodes_, links_); })
+                                                        : std::function<void()>();
+    const std::function<void()> run_test =
+        run_test_callback_ ? std::function<void()>([this]() { run_test_callback_(nodes_, links_); }) : std::function<void()>();
     if (running) {
         ImGui::ProgressBar(st.progress, ImVec2(-1, 0), st.progress_text.c_str());
     } else if (st.state == State::OutOfDate) {
-        banner(t.warning, [&]() {
+        DrawPlotBanner(t.warning, [&]() {
             ImGui::Text("Out of date: %s changed after %s.", st.feeder_name.c_str(), st.read_at.c_str());
             ImGui::TextColored(t.text_dim, "The plot shows the data of %s until you refresh.", st.read_at.c_str());
         });
+    } else if (st.state == State::Unavailable && st.network == Lane::Status::Network::NotTrained) {
+        cyxwiz::plot::DrawNetworkBanner(NetworkBanner::NotTrained, st.reason, train, run_test);
     } else if (st.state == State::Unavailable) {
-        banner(t.warning, [&]() {
+        DrawPlotBanner(t.warning, [&]() {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(st.reason.c_str());
             ImGui::PopTextWrapPos();
             if (st.alternative_id >= 0) {
-                const std::string label = "Plot its input (" + st.alternative_name + ")";
+                const std::string label = (st.alternative_is_output ? "Plot the output layer (" : "Plot its input (") +
+                                          st.alternative_name + ")";
                 if (cyxwiz::ui::SecondaryButton(label.c_str())) PlotNodeInput(node_id, st.alternative_id);
             }
         });
+    } else if (st.network == Lane::Status::Network::Ready && (st.network_changed || !st.network_tested)) {
+        cyxwiz::plot::DrawNetworkBanner(cyxwiz::plot::NetworkBannerFor(true, st.network_changed, st.network_tested), {},
+                                        train, run_test);
     } else if (st.state == State::Failed) {
-        banner(t.error, [&]() {
+        DrawPlotBanner(t.error, [&]() {
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextUnformatted(st.error.c_str());
             ImGui::PopTextWrapPos();
@@ -466,6 +530,13 @@ void NodeEditor::RenderPlotNodes() {
         plot_lane_->Poll(g.nodes, g.links, task_owner_token_);
     }
 
+    // The dialog a Plot window opened has closed: the window comes back.
+    if (plot_waiting_for_dialog_ >= 0 && !(properties_panel_ && properties_panel_->HasOpenDialog())) {
+        const auto found = plot_windows_.find(plot_waiting_for_dialog_);
+        if (found != plot_windows_.end()) found->second->Focus();
+        plot_waiting_for_dialog_ = -1;
+    }
+
     for (auto it = plot_windows_.begin(); it != plot_windows_.end();) {
         const int id = it->first;
         MLNode* node = FindNodeById(id);
@@ -484,9 +555,25 @@ void NodeEditor::RenderPlotNodes() {
                 window->SetSpec(SpecOf(*node));
         }
         const Lane::Status& st = plot_lane_->StatusOf(id);
+        if (st.images) {
+            cyxwiz::plot::ImageSource source;
+            source.gallery = st.images_gallery;
+            source.node_id = st.feeder_id;
+            source.node_name = st.feeder_name;
+            source.input_id = st.image_input_id;
+            source.input_name = st.image_input_name;
+            const bool loaded = st.state != State::Unavailable && !st.dataset_name.empty();
+            source.dataset = loaded ? st.dataset_name : std::string();
+            source.reason = loaded ? std::string() : st.reason;
+            window->SetImageSource(source);
+        } else {
+            window->SetImageSource(std::nullopt);
+        }
+        window->SetBoundaryLink(st.model ? st.feeder_name : std::string(), st.state == State::Running);
         uint64_t& shown = plot_window_data_versions_[id];
         const bool has_data = st.table && (st.state == State::Ready || st.state == State::OutOfDate || st.state == State::Running);
         if (has_data && shown != st.data_version) {
+            window->SetBoundarySource(st.boundary);  // a trainer's model: its decision boundary
             window->SetArrowTable(node->name + " \xC2\xB7 " + st.feeder_name, st.table);
             shown = st.data_version;
         } else if (!has_data && st.sparse) {

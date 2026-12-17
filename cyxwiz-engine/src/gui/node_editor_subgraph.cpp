@@ -1,6 +1,7 @@
 #include "node_editor.h"
 #include "subgraph_presentation.h"
 #include "subgraph_document.h"
+#include "../core/fitted_state_link.h"
 #include "../core/graph_node_factory.h"
 #include "../core/guided_sql.h"
 #include "../core/node_metadata_registry.h"
@@ -464,6 +465,11 @@ const MLNode* NodeEditor::FindStep(int node_id) const {
         for (const auto& internal : data.internal_nodes)
             if (internal.id == node_id) return &internal;
     return nullptr;
+}
+
+void NodeEditor::KeepNamedStateFiles() const {
+    cyxwiz::KeepNamedFittedStateFiles(nodes_);
+    for (const auto& data : subgraphs_) cyxwiz::KeepNamedFittedStateFiles(data.internal_nodes);
 }
 
 bool NodeEditor::SetStepParameters(int node_id, const std::map<std::string, std::string>& values,

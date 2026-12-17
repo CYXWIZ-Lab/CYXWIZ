@@ -55,6 +55,10 @@ public:
     // and end): what the runtime truth reports as an RL training
     static bool AnyActive();
     bool Paused() const { return paused_; }
+    // A PPO run's part of its update now: learning from the rollout, or
+    // collecting it (false). SAC, TD3 and DQN learn between their steps, too
+    // often to show: always false.
+    bool Learning() const { return learning_.load(std::memory_order_relaxed); }
     State GetState() const { return state_; }
     std::string Message() const;  // why it failed, or how it ended
     // While the run waits for its GPU (another training run holds it): what to
@@ -147,6 +151,7 @@ private:
     std::atomic<State> state_{State::Idle};
     std::atomic<bool> paused_{false};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<bool> learning_{false};  // Learning
     mutable std::mutex mutex_;  // guards the members below and the trainers
     std::vector<PpoUpdateMetrics> updates_;
     std::vector<OffPolicyUpdateMetrics> reports_;

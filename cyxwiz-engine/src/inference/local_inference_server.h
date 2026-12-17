@@ -41,7 +41,7 @@ struct ExecutionDeviceContext;
  *   POST /v1/predict   - Run inference
  *   POST /v1/embeddings - Run embedding extraction inference
  *   POST /v1/pair-score - Score pairs through the loaded embedding model
- *   POST /v1/generate  - Greedy text generation for packaged text models
+ *   POST /v1/generate  - Text generation for packaged text models (greedy or sampling, stop texts)
  */
 class LocalInferenceServer {
 public:

@@ -172,6 +172,60 @@ std::string YLabel(const Prepared& p) {
     return "";
 }
 
+// A line in dashes over the plot, in its pixels (ImPlot draws solid lines
+// only); points a log axis cannot place are skipped.
+void DrawDashes(const std::vector<double>& x, const std::vector<double>& y, const ImVec4& colour, float thickness,
+                bool log_y) {
+    constexpr double kDash = 6.0, kGap = 4.0;
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    const ImVec2 origin = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const double low[2] = {origin.x - thickness, origin.y - thickness};
+    const double high[2] = {origin.x + size.x + thickness, origin.y + size.y + thickness};
+    const ImU32 c = ImGui::GetColorU32(colour);
+    const auto placed = [log_y](double vx, double vy) { return std::isfinite(vx) && std::isfinite(vy) && (!log_y || vy > 0.0); };
+    ImPlot::PushPlotClipRect();
+    double phase = 0.0;  // distance into the dash pattern
+    const size_t n = std::min(x.size(), y.size());
+    for (size_t i = 1; i < n; ++i) {
+        if (!placed(x[i - 1], y[i - 1]) || !placed(x[i], y[i])) continue;
+        const ImVec2 a = ImPlot::PlotToPixels(x[i - 1], y[i - 1]);
+        const ImVec2 b = ImPlot::PlotToPixels(x[i], y[i]);
+        const double start[2] = {a.x, a.y};
+        const double delta[2] = {static_cast<double>(b.x) - a.x, static_cast<double>(b.y) - a.y};
+        const double length = std::hypot(delta[0], delta[1]);
+        if (!(length > 0.0) || !std::isfinite(length)) continue;
+        // Only the part inside the plot: zoomed in, a segment is millions of
+        // pixels long.
+        double from = 0.0, to = 1.0;
+        for (int axis = 0; axis < 2; ++axis) {
+            if (delta[axis] == 0.0) {
+                if (start[axis] < low[axis] || start[axis] > high[axis]) to = -1.0;
+                continue;
+            }
+            const double first = (low[axis] - start[axis]) / delta[axis], second = (high[axis] - start[axis]) / delta[axis];
+            from = std::max(from, std::min(first, second));
+            to = std::min(to, std::max(first, second));
+        }
+        if (from < to) {
+            const double ux = delta[0] / length, uy = delta[1] / length;
+            const double x0 = start[0] + delta[0] * from, y0 = start[1] + delta[1] * from;
+            const double visible = (to - from) * length;
+            double in_pattern = std::fmod(phase + from * length, kDash + kGap);
+            for (double at = 0.0; at < visible;) {
+                const bool dash = in_pattern < kDash;
+                const double end = std::min(visible, at + (dash ? kDash : kDash + kGap) - in_pattern);
+                if (dash)
+                    dl->AddLine(ImVec2(static_cast<float>(x0 + ux * at), static_cast<float>(y0 + uy * at)),
+                                ImVec2(static_cast<float>(x0 + ux * end), static_cast<float>(y0 + uy * end)), c, thickness);
+                at = end;
+                in_pattern = dash ? kDash : 0.0;
+            }
+        }
+        phase = std::fmod(phase + length, kDash + kGap);
+    }
+    ImPlot::PopPlotClipRect();
+}
+
 ImVec4 LabelColour(DataLabel::State s) {
     const ui::Tokens& t = ui::CurrentTokens();
     switch (s) {
@@ -328,6 +382,7 @@ void PlotView::ExportMenu(const Options& o) {
             st.grid = HexColour(grid.x, grid.y, grid.z);
             st.text = HexColour(t.text.x, t.text.y, t.text.z);
             st.text_dim = HexColour(t.text_dim.x, t.text_dim.y, t.text_dim.z);
+            st.error = HexColour(t.error.x, t.error.y, t.error.z);
             for (int i = 0; i < 6; ++i) st.series[i] = HexColour(t.series[i].x, t.series[i].y, t.series[i].z);
             st.scale_low = HexColour(t.scale_sequential[0].x, t.scale_sequential[0].y, t.scale_sequential[0].z);
             st.scale_high = HexColour(t.scale_sequential[3].x, t.scale_sequential[3].y, t.scale_sequential[3].z);
@@ -371,18 +426,22 @@ void PlotView::DrawToolbar(const Options& o) {
     // The row's own bounds (window-local): a chart may sit in a table cell.
     const float row_left = ImGui::GetCursorPosX();
     const float row_right = row_left + ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
     bool any_left = false;  // something drawn before the actions
-    const auto next_left = [&any_left]() {
-        if (any_left) ImGui::SameLine();
+    // Beside what is drawn when `width` fits in the row, else on a new line
+    // (a narrow plot cut the label off at its edge).
+    const auto next_left = [&](float width) {
+        const float last_end = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
+        if (any_left && last_end + gap + width <= row_right) ImGui::SameLine();
         any_left = true;
     };
     if (o.toolbar_left) {
-        next_left();
+        next_left(0.0f);
         o.toolbar_left();
     }
     if (has_data_ && data_.problem.empty()) {
-        next_left();
         const std::string label = data_.label.Text();
+        next_left(ui::StatusPillWidth(label.c_str()));
         ui::StatusPill(("##label" + id_).c_str(), label.c_str(), LabelColour(data_.label.state));
         if (ImGui::IsItemHovered()) {
             switch (data_.label.state) {
@@ -401,13 +460,12 @@ void PlotView::DrawToolbar(const Options& o) {
         }
     }
     if (ImGui::GetTime() < note_until_) {
-        next_left();
+        next_left(ImGui::CalcTextSize(note_.c_str()).x);
         ImGui::TextColored(t.text_dim, "%s", note_.c_str());
     }
     // The actions at the right of the row; under the label when they do not
     // fit beside it, wrapping when the place is narrower than all of them.
     const char* own = ICON_FA_WINDOW_RESTORE;
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
     const bool three_d = has_data_ && Info(data_.spec.kind).group == Group::ThreeD;
     const bool graph = has_data_ && (data_.spec.kind == Kind::Network || data_.spec.kind == Kind::Tree);
     const char* views[] = {"Turn", "Top", "Front", "Side"};
@@ -504,11 +562,15 @@ void PlotView::Draw(ImVec2 size, const Options& o) {
     if (!has_data_) {
         ImGui::Dummy(ImVec2(size.x, std::min(size.y, 40.0f)));
     } else if (!data_.problem.empty()) {
+        // Centred, wrapped to the plot's width (a long reason is never cut).
         const ImVec2 at = ImGui::GetCursorPos();
         ImGui::Dummy(size);
-        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str());
+        const float wrap = std::max(80.0f, size.x - 24.0f);
+        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str(), nullptr, false, wrap);
         ImGui::SetCursorPos(ImVec2(at.x + std::max(0.0f, (size.x - ts.x) * 0.5f), at.y + size.y * 0.4f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ts.x + 1.0f);
         ImGui::TextDisabled("%s", data_.problem.c_str());
+        ImGui::PopTextWrapPos();
     } else {
         DrawPlot(size);
         if (pending_->action != Pending::Action::None && capture_frame_ > 0 && ImGui::GetFrameCount() >= capture_frame_) {
@@ -700,6 +762,10 @@ void PlotView::DrawPlot(ImVec2 size) {
     }
     if (kind == Kind::Network || kind == Kind::Tree) {
         DrawGraph(size);
+        return;
+    }
+    if (kind == Kind::DecisionBoundary) {
+        DrawBoundary(size);
         return;
     }
     const ui::Tokens& t = ui::CurrentTokens();
@@ -994,6 +1060,21 @@ void PlotView::DrawPlot(ImVec2 size) {
                 else if (kind == Kind::Stem) {
                     ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 2.5f, c, 0.0f);
                     ImPlot::PlotStems(label, s.x.data(), s.y.data(), n(s.x));
+                } else if (s.dashed && kind == Kind::Line) {
+                    // The legend's entry in the line's colour; the line itself
+                    // clear (its points fit the axes and carry the markers),
+                    // its dashes drawn over it.
+                    const ImVec4 line = smoothed ? ui::WithAlpha(c, 0.55f) : c;
+                    ImPlot::SetNextLineStyle(line, smoothed ? 1.2f : 1.8f);
+                    ImPlot::PlotDummy(label);
+                    // Hidden by a click on its legend entry: no dashes either.
+                    if (const ImPlotItem* entry = ImPlot::GetItem(label); !entry || entry->Show) {
+                        ImPlot::SetNextLineStyle(ImVec4(0.0f, 0.0f, 0.0f, 0.0f), 1.8f);
+                        if (s.markers) ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, c, 0.0f);
+                        ImPlot::PlotLine((legend_label + "##dashed").c_str(), s.x.data(), s.y.data(), n(s.x),
+                                         ImPlotItemFlags_NoLegend);
+                        DrawDashes(s.x, s.y, line, smoothed ? 1.2f : 1.8f, log_y_);
+                    }
                 } else {
                     if (s.markers) ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, c, 0.0f);
                     ImPlot::PlotLine(label, s.x.data(), s.y.data(), n(s.x));

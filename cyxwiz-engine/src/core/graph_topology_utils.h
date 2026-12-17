@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -16,6 +17,15 @@ std::unordered_set<int> CollectReachableNodeIds(
 std::unordered_set<int> CollectAncestorNodeIds(
     int sink_node_id,
     const std::vector<gui::NodeLink>& links);
+
+// Each node's direct upstream nodes (to_node -> from_nodes): built once for
+// several ancestor walks over one graph (the editor's per-frame pin sync).
+using IncomingNodeMap = std::unordered_map<int, std::vector<int>>;
+IncomingNodeMap BuildIncomingNodeMap(const std::vector<gui::NodeLink>& links);
+// The nodes `sink_node_id` is reached from, itself included.
+std::unordered_set<int> CollectAncestorNodeIds(
+    int sink_node_id,
+    const IncomingNodeMap& incoming);
 
 bool HasOutgoingLink(
     int node_id,

@@ -181,7 +181,9 @@ Each item opens a tool window or a Data Studio tab on the right view:
 
 - **Model** (the Model window: summary, learning rate finder, explanations,
   training health, embedding projector, and **Neural Architecture
-  Search**), **Evaluation**, **Clustering and Projection**, **Statistics**.
+  Search**), **Evaluation** (its **Decision Boundary** opens the Model
+  window's Decision boundary tab), **Clustering and Projection**,
+  **Statistics**.
 - **Linear Algebra**, **Signal Processing**, **Optimization and
   Calculus**, **Time Series**, **Text** (including **Language Model
   Generation**), **Utilities** (calculator, unit converter, random, hash,
@@ -207,9 +209,11 @@ in the Script Editor), **Stop Script** (Shift+F5 in the Script Editor),
   signed in; signed out, **Login Required** asks you to sign in first.
   **Connect to Server...** reserves a node for remote training: see
   [Run a remote job](../distributed-training/run-a-remote-job.md).
-- **Model Serving** opens the Model Serving window. In this version it has
-  no way to load a model, so **Start Server** stays greyed out; see
-  [Known issues](../known-issues.md#model-serving-cannot-load-a-model).
+- **Model Serving** opens the **Deploy Model** window on its **Embedded**
+  tab: the Engine serves an exported package over HTTP on this machine, no
+  sign-in needed. See [Serve a model on this
+  machine](../user-guide/deployment/serve-a-model.md). The same window's
+  **Server Node** tab is **Deploy to Server Node...**.
 - **Export Model** (the same submenu as in File).
 - **Convert Model**: **Binary to Directory...**, **Directory to
   Binary...**, between a `.cyxmodel` file and the folder layout older
