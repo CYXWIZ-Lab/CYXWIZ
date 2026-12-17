@@ -12,8 +12,11 @@ using gui::NodeType;
 
 enum class Group { Pipeline, Network, Training, Other };
 constexpr std::array<const char*, 4> headings{"Data pipeline", "Network", "Training & output", "Other"};
-constexpr float narrow_width = 466.f;
-constexpr std::array<int, 7> zoom_presets{25, 50, 55, 60, 100, 135, 200};
+
+// Outline, zoom controls, minimap and inspector share a row when they fit.
+constexpr bool FoldCanvasTools(float available, float zoom_width, float icon, float gap) {
+    return available < zoom_width + 3 * (icon + gap);
+}
 
 inline Group Stage(const MLNode& node) {
     if (node.type == NodeType::Output || node.type == NodeType::DataOutput) return Group::Training;
@@ -63,7 +66,4 @@ inline bool Matches(std::string_view query, const MLNode& node, const std::strin
     return contains(label) || contains(node.name) || contains(id);
 }
 
-inline float CanvasWidth(float available, bool narrow) {
-    return narrow ? std::min(narrow_width, available) : available;
-}
 } // namespace cyxwiz::studio_inspector

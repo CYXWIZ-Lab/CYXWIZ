@@ -1,17 +1,13 @@
 #pragma once
 
+#include "studio_canvas_detail.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <vector>
 
 namespace cyxwiz::studio_canvas {
-
-enum class Detail { Overview, Preview, Full };
-
-inline Detail AtZoom(float zoom) {
-    return zoom < .55f ? Detail::Overview : zoom < .85f ? Detail::Preview : Detail::Full;
-}
 
 // Screen pixels relative to the canvas. Ordinary nodes keep the center of their
 // original 64-unit square. Row editors and named outputs keep their own bounds.
@@ -22,24 +18,24 @@ struct Box {
     float Top() const { return cy - height * .5f; }
 };
 
-inline float ActionHeight(float zoom) { return AtZoom(zoom) == Detail::Overview ? 22.f : 30.f; }
+inline float ActionHeight(Detail level) { return level == Detail::Overview ? 22.f : 30.f; }
 
 // Use one mode for the whole graph. A dense saved layout may leave less
 // than three usable targets even above the usual preview threshold.
-inline bool CompactActions(const std::vector<Box>& boxes, float zoom) {
-    return AtZoom(zoom) == Detail::Overview ||
+inline bool CompactActions(const std::vector<Box>& boxes, Detail level) {
+    return level == Detail::Overview ||
            std::any_of(boxes.begin(), boxes.end(), [](const Box& b) {
                return b.width < 72.f || b.height < 50.f;
            });
 }
 
-inline float FooterHeight(const Box& b, float zoom) {
-    return b.fixed ? ActionHeight(zoom) : std::min(ActionHeight(zoom), b.height * .45f);
+inline float FooterHeight(const Box& b, Detail level) {
+    return b.fixed ? ActionHeight(level) : std::min(ActionHeight(level), b.height * .45f);
 }
 
-inline Box Card(float x, float y, float zoom) {
-    const float h = AtZoom(zoom) == Detail::Overview ? 128.f : AtZoom(zoom) == Detail::Preview ? 155.f : 148.f;
-    return {x + 32 * zoom, y + 32 * zoom, 180 * zoom, h * zoom + ActionHeight(zoom), false};
+inline Box Card(float x, float y, float zoom, Detail level) {
+    const float h = level == Detail::Overview ? 128.f : level == Detail::Preview ? 155.f : 148.f;
+    return {x + 32 * zoom, y + 32 * zoom, 180 * zoom, h * zoom + ActionHeight(level), false};
 }
 
 inline float Gutter(float zoom) { return std::max(16.f, 44 * zoom); }

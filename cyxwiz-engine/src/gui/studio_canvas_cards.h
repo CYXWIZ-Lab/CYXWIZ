@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../core/graph_model.h"
+#include "../core/studio_canvas_detail.h"
 #include <array>
 #include <imgui.h>
 #include <unordered_map>
@@ -14,6 +15,7 @@ struct Sample {
 using Samples = std::unordered_map<int, Sample>;
 Samples CollectSamples(const std::vector<MLNode>& nodes, const std::vector<NodeLink>& links);
 
-void Draw(ImDrawList& draw, const MLNode& node, const ImVec2& min, const ImVec2& max, float zoom, ImU32 colour,
+void Draw(ImDrawList& draw, const MLNode& node, const ImVec2& min, const ImVec2& max, float zoom,
+          cyxwiz::studio_canvas::Detail level, ImU32 colour,
           ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer);
 } // namespace gui::studio_cards

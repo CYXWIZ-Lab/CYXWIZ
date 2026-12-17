@@ -15,6 +15,7 @@
 // graph, its compile or the run's configuration changes.
 
 #include "../core/training_flow_presentation.h"
+#include "../core/studio_canvas_detail.h"
 #include "studio_geometry.h"
 
 #include <imgui.h>
@@ -93,7 +94,8 @@ public:
 
     // Around ImNodes::EndNodeEditor: the glow under the nodes and the link
     // callback, then the tags and the readout above them.
-    void BeforeEndNodeEditor(float zoom, const ImVec2& canvas_min, const ImVec2& canvas_max);
+    void BeforeEndNodeEditor(float zoom, cyxwiz::studio_canvas::Detail level,
+                             const ImVec2& canvas_min, const ImVec2& canvas_max);
     void AfterEndNodeEditor(const ImVec2& map_min, const ImVec2& map_max);
 
     // The one line on what moves on a hovered wire (beside the canvas's own hover).
@@ -132,6 +134,7 @@ private:
 
     // This frame
     float zoom_ = 1.0f;
+    cyxwiz::studio_canvas::Detail level_ = cyxwiz::studio_canvas::Detail::Full;
     ImVec2 canvas_min_{0, 0}, canvas_max_{0, 0};
     ImDrawList* canvas_draw_list_ = nullptr;
     struct NodeBox {

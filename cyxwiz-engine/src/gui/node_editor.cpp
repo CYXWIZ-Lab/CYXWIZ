@@ -3,7 +3,6 @@
 #include "ui_widgets.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
-#include "../core/studio_inspector_presentation.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
 #include "../core/studio_canvas_layout.h"
@@ -438,10 +437,7 @@ void NodeEditor::Render() {
         UpdateTrainingFlow();
 
         // One rectangle for input, live metrics and the overlay itself.
-        ImVec2 room = ImGui::GetContentRegionAvail();
-        const float width = cyxwiz::studio_inspector::CanvasWidth(room.x, navigation_.Narrow());
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (room.x - width) * .5f);
-        room.x = width;
+        const ImVec2 room = ImGui::GetContentRegionAvail();
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const auto footer = MeasureCanvasFooter(room);
         constexpr float inset = 10.0f;
@@ -586,7 +582,9 @@ void NodeEditor::Render() {
         RenderFrames();
 
         node_buttons_.Begin(graph_generation_, mouse_in_minimap_bounds || minimap_navigating_);
-        RenderNodes();
+        const auto thresholds = cyxwiz::core::EngineConfig::Instance().GetStudio().node_detail;
+        const auto level = cyxwiz::studio_canvas::AtZoom(zoom_, thresholds);
+        RenderNodes(level);
         const auto frame_actions = detail::DrawExpandedSubgraphFrames(
             nodes_, subgraphs_, zoom_, GetGraphReplacementBlockReason(), frame_selected_subgraph_id_);
 
@@ -616,7 +614,7 @@ void NodeEditor::Render() {
         }
 
         training_flow_->BeforeEndNodeEditor(
-            zoom_, canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x, canvas_origin_.y + canvas_size_.y));
+            zoom_, level, canvas_origin_, ImVec2(canvas_origin_.x + canvas_size_.x, canvas_origin_.y + canvas_size_.y));
         ImNodes::EndNodeEditor();
         // What follows is menus, dialogs and tooltips: they read at the
         // normal size at any zoom (a popup takes this window's font scale).
@@ -1802,7 +1800,7 @@ void NodeEditor::RebuildPinLookup() {
     }
 }
 
-void NodeEditor::RenderNodes() {
+void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level) {
     const ui::Tokens& t = ui::CurrentTokens();
     // Update execution pulse animation
     execution_pulse_time_ += ImGui::GetIO().DeltaTime;
@@ -1855,7 +1853,7 @@ void NodeEditor::RenderNodes() {
         else
             body.labels = cyxwiz::audio_input_view::CanvasPinLabels(node, nodes_, links_);
         if (!body.task && body.labels.empty()) {
-            bounds.push_back(layout::Card(x, y, zoom_));
+            bounds.push_back(layout::Card(x, y, zoom_, level));
             continue;
         }
         ImVec2 size = body.task ? body.task->size : ImVec2(ICON_BOX_SIZE, ICON_BOX_SIZE);
@@ -1867,12 +1865,12 @@ void NodeEditor::RenderNodes() {
                 widest = std::max(widest, ImGui::GetFont()->CalcTextSizeA(body.label_size, FLT_MAX, 0, label.text.c_str()).x);
             size.x += widest + 2 * label_pad;
         }
-        size.y += layout::ActionHeight(zoom_);
+        size.y += layout::ActionHeight(level);
         bounds.push_back({x + size.x*.5f, y + size.y*.5f, size.x, size.y, true});
     }
     layout::FitCards(bounds, zoom_);
-    const bool compact_actions = layout::CompactActions(bounds, zoom_);
-    const auto samples = layout::AtZoom(zoom_) == layout::Detail::Overview ?
+    const bool compact_actions = layout::CompactActions(bounds, level);
+    const auto samples = level == layout::Detail::Overview ?
         studio_cards::Samples{} : studio_cards::CollectSamples(nodes_, links_);
 
     size_t index = 0;
@@ -1881,7 +1879,7 @@ void NodeEditor::RenderNodes() {
         const Body& body = bodies[index];
         const auto& rect = bounds[index++];
         const ImVec2 box(rect.width, rect.height);
-        const float footer = layout::FooterHeight(rect, zoom_);
+        const float footer = layout::FooterHeight(rect, level);
         const float body_height = box.y - footer;
         const ImVec2 offset = rect.fixed ? ImVec2() : ImVec2(32 - box.x / (2 * zoom_), 32 - box.y / (2 * zoom_));
         // Unified Canvas Phase 6: Check execution state for highlighting
@@ -2115,8 +2113,8 @@ void NodeEditor::RenderNodes() {
                                        ImNodes::IsNodeSelected(node.id), zoom_, font, icon);
             } else if (!rect.fixed) {
                 if (ImGui::IsRectVisible(icon_pos, icon_max))
-                    studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_, title_color, font, icon,
-                                       ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
+                    studio_cards::Draw(*draw_list, node, icon_pos, ImVec2(icon_max.x, icon_max.y - footer), zoom_,
+                                       level, title_color, font, icon, ImNodes::IsNodeSelected(node.id), show_name, body.ordinal, samples, footer);
             } else {
                 // Background with subtle border
                 draw_list->AddRectFilled(icon_pos, icon_max, bg_color, CORNER_RADIUS);
@@ -2167,9 +2165,9 @@ void NodeEditor::RenderNodes() {
             }
 
             // Named speech outputs retain the icon and individually measured pin rows.
-            const bool speech_overview = !pin_labels.empty() && layout::AtZoom(zoom_) == layout::Detail::Overview;
+            const bool speech_overview = !pin_labels.empty() && level == layout::Detail::Overview;
             if (show_name && !pin_labels.empty() && (!speech_overview || ImNodes::IsNodeSelected(node.id))) {
-                const auto name = layout::AtZoom(zoom_) == layout::Detail::Full
+                const auto name = level == layout::Detail::Full
                                       ? node.name + "  #" + std::to_string(node.id) : node.name;
                 ImVec2 name_size = ImGui::CalcTextSize(name.c_str());
                 float name_x = icon_pos.x + (box.x - name_size.x) * 0.5f;
@@ -2293,7 +2291,7 @@ void NodeEditor::RenderNodes() {
         // Plot nodes show their data status below the node (TOFIX134 P2).
         if (node.type == NodeType::Plot || node.type == NodeType::Dashboard) {
             DrawPlotNodeStatus(node);
-        } else if (!node.description.empty() && layout::AtZoom(zoom_) != layout::Detail::Overview) {
+        } else if (!node.description.empty() && level != layout::Detail::Overview) {
             // Keep notes below the body at readable scales.
             ImVec2 node_pos = visual_min;
             ImVec2 node_dims = ImNodes::GetNodeDimensions(node.id);
@@ -2660,7 +2658,7 @@ void NodeEditor::RenderNodes() {
             // action row on its first neighbor. The cubic reaches about a third
             // of the control-point drop at that edge. Keep picking and flow on it.
             const float bend = training_flow_->IsLabelLink(display->id)
-                ? 165.f * zoom_ + 3.f * cyxwiz::studio_canvas::ActionHeight(zoom_) : 0.f;
+                ? 165.f * zoom_ + 3.f * cyxwiz::studio_canvas::ActionHeight(level) : 0.f;
             ImNodes::Link(display->id, display->from_pin, display->to_pin, bend);
         }
 

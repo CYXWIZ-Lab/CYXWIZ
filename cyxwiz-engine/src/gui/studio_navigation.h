@@ -24,7 +24,6 @@ public:
     StudioPage InspectorPage() const { return inspector_page_; }
     bool DrawInspector(NodeEditor&, const MLNode&);
     void DrawViewControls(NodeEditor&);
-    bool Narrow() const { return narrow_; }
     bool TakeFit();
     void DrawCanvasLinks(NodeEditor&);
     void DrawPropertiesLinks(NodeEditor&, int node);
@@ -55,8 +54,7 @@ private:
     bool inspector_focus_ = false;
     int inspector_node_ = -1;
     double focus_time_ = -1;
-    bool narrow_ = false, fit_requested_ = false;
-    Place wide_camera_;
+    bool fit_requested_ = false;
     std::vector<Place> history_;
     Place current_;
     Place restore_;

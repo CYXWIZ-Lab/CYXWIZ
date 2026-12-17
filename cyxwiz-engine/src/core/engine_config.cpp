@@ -304,6 +304,15 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.minimap = s.value("minimap", true);
             studio_.animate_training = s.value("animate_training", true);
             studio_.wire_values = s.value("wire_values", true);
+            // Read both percentages together. A malformed pair must not invalidate other preferences.
+            const auto percent = [&](const char* key) {
+                const auto it = s.find(key);
+                if (it == s.end() || !it->is_number_integer() || *it < 0 ||
+                    *it > studio_canvas::Thresholds::kMaxFull) return 0;
+                return it->get<int>();
+            };
+            const studio_canvas::Thresholds detail{percent("node_preview_percent"), percent("node_full_percent")};
+            if (detail.Valid()) studio_.node_detail = detail;
         }
         training_dashboard_ = TrainingDashboardConfig{};
         if (config.contains("training_dashboard") && config["training_dashboard"].is_object()) {
@@ -706,7 +715,9 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
         config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start},
                             {"minimap", studio_.minimap},
                             {"animate_training", studio_.animate_training},
-                            {"wire_values", studio_.wire_values}};
+                            {"wire_values", studio_.wire_values},
+                            {"node_preview_percent", studio_.node_detail.preview},
+                            {"node_full_percent", studio_.node_detail.full}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},
                                         {"follow_current_epoch", training_dashboard_.follow_current_epoch},
                                         {"epoch_window", training_dashboard_.epoch_window},
@@ -1120,8 +1131,10 @@ StudioConfig EngineConfig::GetStudio() const {
 
 void EngineConfig::SetStudio(const StudioConfig& studio) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!(studio_ == studio)) {
-        studio_ = studio;
+    auto validated = studio;
+    if (!validated.node_detail.Valid()) validated.node_detail = {};
+    if (!(studio_ == validated)) {
+        studio_ = validated;
         modified_ = true;
     }
 }

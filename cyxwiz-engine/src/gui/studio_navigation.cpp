@@ -8,10 +8,10 @@
 #include "properties.h"
 #include "separate_windows.h"
 #include "ui_tokens.h"
+#include "ui_buttons.h"
 #include <imgui_internal.h>
 #include <imnodes.h>
 #include <algorithm>
-#include <cmath>
 
 namespace gui {
 namespace inspector = cyxwiz::studio_inspector;
@@ -35,6 +35,44 @@ constexpr Destination properties{Page::Properties, ICON_FA_SLIDERS " Properties"
 constexpr Destination info{Page::Info, ICON_FA_CIRCLE_INFO " Node Info", "Show documentation for this node"};
 constexpr Destination debug{Page::Debugger, ICON_FA_BUG " Debugger", "Inspect this node without starting a debug run"};
 constexpr Destination view{Page::Model, ICON_FA_CUBE " View in 3D", "Show the dense network. Input and dense layers are selectable."};
+
+// A selected dock tab can be visible without having keyboard focus. Reveal a
+// background tab or minimized window first, so the toggle never hides it unseen.
+bool PanelShown(const char* name, bool open) {
+    const auto* w = open ? ImGui::FindWindowByName(name) : nullptr;
+    return w && !w->Collapsed && (!w->DockIsActive || w->DockTabIsVisible) &&
+           !(w->Viewport && (w->Viewport->Flags & ImGuiViewportFlags_IsMinimized));
+}
+
+enum class CanvasIcon { Outline, Map, Inspector };
+
+// Reserve the same glyph slot for all three icons, independent of the node font pack.
+constexpr auto iconSlot = "    ";
+bool CanvasToggle(CanvasIcon icon, bool on, const char* tip, bool enabled = true) {
+    namespace ui = cyxwiz::ui;
+    ImGui::PushID(static_cast<int>(icon));
+    const bool clicked = ui::GhostButton(iconSlot, enabled, "Node inspector is unavailable", on);
+    const auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float x = (a.x + b.x) * .5f, y = (a.y + b.y) * .5f;
+    const float r = std::min(b.x - a.x, b.y - a.y) * .28f;
+    const auto& t = ui::CurrentTokens();
+    const ImU32 ink = ui::ToU32(on ? t.accent_text : enabled ? t.text : t.text_dim);
+    auto* d = ImGui::GetWindowDrawList();
+    if (icon == CanvasIcon::Map) {
+        const ImVec2 points[] = {{x-r,y-r*.65f}, {x-r/3,y-r}, {x+r/3,y-r*.65f}, {x+r,y-r},
+                                 {x+r,y+r*.65f}, {x+r/3,y+r}, {x-r/3,y+r*.65f}, {x-r,y+r}};
+        d->AddPolyline(points, 8, ink, ImDrawFlags_Closed, 1.4f);
+        d->AddLine(points[1], points[6], ink, 1.2f);
+        d->AddLine(points[2], points[5], ink, 1.2f);
+    } else {
+        d->AddRect({x-r,y-r}, {x+r,y+r}, ink, 2.f, 0, 1.5f);
+        const float split = x + (icon == CanvasIcon::Outline ? -.35f : .35f) * r;
+        d->AddLine({split,y-r}, {split,y+r}, ink, 1.4f);
+    }
+    if (enabled && ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+    ImGui::PopID();
+    return clicked;
+}
 
 bool Button(const char* label, const char* tip, bool active = false) {
     const auto& t = cyxwiz::ui::CurrentTokens();
@@ -60,8 +98,7 @@ void StudioNavigation::Sync(NodeEditor& e) {
     inspector_page_ = Page::Properties;
     inspector_node_ = -1;
     inspector_focus_ = false;
-    wide_camera_ = {};
-    narrow_ = fit_requested_ = false;
+    fit_requested_ = false;
 }
 
 void StudioNavigation::RememberCamera(float zoom, float x, float y) {
@@ -186,7 +223,8 @@ void StudioNavigation::DrawBar(NodeEditor& e, Page source, int id) {
         }
     };
     if (source == Page::Canvas) {
-        link(outline); link(model); link(data); link(systemInfo); link(training); link(console); link(panels);
+        link(model);
+        link(training);
     } else if (source == Page::Data) {
         if (selected) link({Page::Canvas, ICON_FA_DIAGRAM_PROJECT " Locate input", "Center the training input for this compiled graph"});
         link(outline); link(model); link(panels);
@@ -323,87 +361,68 @@ bool StudioNavigation::TakeFit() {
 
 void StudioNavigation::DrawViewControls(NodeEditor& e) {
     namespace st = cyxwiz::studio_toolbar;
-    const auto fit_id = ImGui::GetID("##OpeningFitZoom");
     ImGui::PushID("StudioView");
     const auto gap = ImGui::GetStyle().ItemSpacing.x;
     const float available = ImGui::GetContentRegionAvail().x;
-    const auto fit = [&] { fit_requested_ = true; };
-    const auto narrow = [&] {
-        narrow_ = !narrow_;
-        if (narrow_) {
-            wide_camera_ = current_;
-            fit();
-        } else if (wide_camera_.zoom > 0.f) {
-            e.zoom_ = wide_camera_.zoom;
-            ImNodes::EditorContextResetPanning({wide_camera_.x, wide_camera_.y});
-            ImGui::GetStateStorage()->SetFloat(fit_id, 0.f);
-            wide_camera_ = {};
-        } else fit();
-    };
-    const auto preset = [&](int percent) {
-        const ImVec2 pan = ImNodes::EditorContextGetPanning();
-        const ImVec2 center((e.canvas_size_.x * .5f - pan.x) / e.zoom_,
-                            (e.canvas_size_.y * .5f - pan.y) / e.zoom_);
-        e.zoom_ = percent / 100.f;
-        const int id = e.GetSelectedNodeId();
-        if (id >= 0 && e.cached_node_positions_.count(id)) e.FocusNode(id, false);
-        else e.CenterViewOn(center);
-    };
-    const char* narrow_label = ICON_FA_DESKTOP " Narrow";
-    const char* map_label = ICON_FA_BORDER_ALL " Minimap";
-    const char* fit_label = ICON_FA_EXPAND " Fit";
-    const auto pct = std::to_string(static_cast<int>(std::lround(e.zoom_ * 100))) + "%";
-    const float essential = Width(fit_label) + Width(ICON_FA_MINUS) + Width(ICON_FA_PLUS) +
-        Width("200%") + Width(narrow_label) + Width(map_label) + gap * 5;
-    float all = essential;
-    for (int p : inspector::zoom_presets)
-        all += Width((std::to_string(p) + "%").c_str()) + gap;
-    const bool compact = available < essential;
-    if (!compact) {
-        if (Button(fit_label, "Fit all nodes in the current canvas")) fit();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!st::ZoomOut(e.zoom_).enabled);
-        if (Button(ICON_FA_MINUS, "Zoom out around the center (-)")) e.ZoomAroundCentre(-1);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (Button(pct.c_str(), "Choose a zoom level for the selected node")) ImGui::OpenPopup("Presets");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!st::ZoomIn(e.zoom_).enabled);
-        if (Button(ICON_FA_PLUS, "Zoom in around the center (+)")) e.ZoomAroundCentre(1);
-        ImGui::EndDisabled();
-        if (available >= all) {
-            for (int p : inspector::zoom_presets) {
-                ImGui::SameLine();
-                const auto label = std::to_string(p) + "%";
-                ImGui::PushID(p);
-                if (Button(label.c_str(), "Zoom to this scale and center the selection", pct == label)) preset(p);
-                ImGui::PopID();
-            }
-        }
-        ImGui::SameLine();
-        if (Button(narrow_label, narrow_ ? "Restore the previous canvas width and framing" :
-                   "Preview the graph in a 466 px canvas without resizing the engine", narrow_)) narrow();
-        ImGui::SameLine();
-        if (Button(map_label, "Show or hide the existing graph navigator (M)", e.show_minimap_))
-            e.show_minimap_ = !e.show_minimap_;
-    } else {
-        if (Button(("View  " + pct + "##view").c_str(), "Fit, zoom, narrow canvas and minimap"))
-            ImGui::OpenPopup("Presets");
-        if (available >= Width("View  200%") + gap + Width(narrow_label)) {
-            ImGui::SameLine();
-            if (Button(narrow_label, "Toggle the 466 px canvas preview", narrow_)) narrow();
+    namespace ui = cyxwiz::ui;
+    const auto pct = st::ZoomText(e.zoom_);
+    const auto out = st::ZoomOut(e.zoom_), in = st::ZoomIn(e.zoom_);
+    const auto width = [](const char* label) { return ui::ButtonWidth(label, ui::ButtonSize::Small); };
+    constexpr auto fit_label = ICON_FA_EXPAND " Fit";
+    const float icon = width(iconSlot);
+    const float zoom_width = width(fit_label) + width(ICON_FA_MINUS) + ImGui::CalcTextSize("200%").x +
+                             width(ICON_FA_PLUS) + 3 * gap;
+    const bool compact = inspector::FoldCanvasTools(available, zoom_width, icon, gap);
+    const float right = ImGui::GetCursorPosX() + available;
+    const bool outline_shown = PanelShown("Graph outline", outline_);
+    if (CanvasToggle(CanvasIcon::Outline, outline_shown, outline_shown ? "Hide graph outline" :
+                     "Show graph outline to find a node by name or ID")) {
+        if (outline_shown) outline_ = false;
+        else {
+            current_.page = Page::Canvas;
+            Activate(e, Page::Outline);
         }
     }
-    if (ImGui::BeginPopup("Presets")) {
-        if (ImGui::MenuItem("Fit all nodes")) fit();
-        if (ImGui::MenuItem("Narrow canvas", nullptr, narrow_)) narrow();
-        if (ImGui::MenuItem("Minimap", "M", e.show_minimap_)) e.show_minimap_ = !e.show_minimap_;
-        ImGui::Separator();
-        for (int p : inspector::zoom_presets) {
-            const auto label = std::to_string(p) + "%";
-            if (ImGui::MenuItem(label.c_str(), nullptr, pct == label)) preset(p);
+    ImGui::SameLine();
+    if (compact) {
+        if (ui::GhostButton((pct + " " ICON_FA_CHEVRON_DOWN "###CanvasZoom").c_str()))
+            ImGui::OpenPopup("CanvasTools");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fit, zoom and minimap");
+        if (ImGui::BeginPopup("CanvasTools")) {
+            if (ImGui::MenuItem("Fit all nodes", "F")) fit_requested_ = true;
+            if (ImGui::MenuItem("Zoom out", "-", false, out.enabled)) e.ZoomAroundCentre(-1);
+            if (ImGui::MenuItem("Zoom in", "+", false, in.enabled)) e.ZoomAroundCentre(1);
+            if (ImGui::MenuItem("Minimap", "M", e.show_minimap_)) e.show_minimap_ = !e.show_minimap_;
+            ImGui::EndPopup();
         }
-        ImGui::EndPopup();
+    } else {
+        if (ui::GhostButton(fit_label)) fit_requested_ = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fit all nodes in the current canvas (F)");
+        ImGui::SameLine();
+        if (ui::GhostButton(ICON_FA_MINUS, out.enabled, out.reason.c_str())) e.ZoomAroundCentre(-1);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom out around the center (-)");
+        ImGui::SameLine();
+        const float scale_x = ImGui::GetCursorPosX();
+        const float scale_w = ImGui::CalcTextSize("200%").x;
+        ImGui::SetCursorPosX(scale_x + (scale_w - ImGui::CalcTextSize(pct.c_str()).x) * .5f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(pct.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the mouse wheel over the canvas to zoom around the pointer.");
+        ImGui::SameLine(scale_x + scale_w + gap);
+        if (ui::GhostButton(ICON_FA_PLUS, in.enabled, in.reason.c_str())) e.ZoomAroundCentre(1);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom in around the center (+)");
+        ImGui::SameLine(right - 2 * icon - gap);
+        if (CanvasToggle(CanvasIcon::Map, e.show_minimap_, "Show or hide the minimap (M)"))
+            e.show_minimap_ = !e.show_minimap_;
+    }
+    if (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + gap + icon <= right)
+        ImGui::SameLine(right - icon);
+    bool* visible = e.properties_panel_ ? e.properties_panel_->GetVisiblePtr() : nullptr;
+    const bool inspecting = PanelShown("Properties", visible && *visible);
+    if (CanvasToggle(CanvasIcon::Inspector, inspecting, inspecting ? "Hide node inspector" :
+                     "Show node inspector for Settings, Info and Debug", visible != nullptr)) {
+        *visible = !inspecting;
+        if (*visible) BringToFront("Properties");
     }
     ImGui::PopID();
 }

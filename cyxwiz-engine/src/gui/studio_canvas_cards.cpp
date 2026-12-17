@@ -2,7 +2,6 @@
 
 #include "../core/arrow_dataset.h"
 #include "../core/data_registry.h"
-#include "../core/studio_canvas_layout.h"
 #include "../core/studio_inspector_presentation.h"
 #include "ui_tokens.h"
 
@@ -205,14 +204,13 @@ Samples CollectSamples(const std::vector<MLNode>& nodes, const std::vector<NodeL
     return samples;
 }
 
-void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, float z, ImU32 colour, ImFont* icons,
-          const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer) {
+void Draw(ImDrawList& d, const MLNode& n, const ImVec2& lo, const ImVec2& hi, float z, layout::Detail level,
+          ImU32 colour, ImFont* icons, const char* glyph, bool selected, bool show_name, int ordinal, const Samples& samples, float footer) {
     const auto& t = ui::CurrentTokens();
     const float w = hi.x - lo.x, h = hi.y - lo.y, r = std::min({10 * z, w * .15f, 6.f});
     const ImVec4 tone = ImGui::ColorConvertU32ToFloat4(colour);
     const auto tint = ui::Mix(t.bg_raised, tone, .23f);
     const ImU32 ink = ui::ToU32(ui::Mix(tone, ui::ReadableOn(t, tint), .36f));
-    const auto level = layout::AtZoom(z);
     const bool compact = level == layout::Detail::Overview || w < 70 || h < 78;
     const auto bg = compact ? tint : t.bg_raised;
     d.AddRectFilled(lo, hi, ui::ToU32(bg), r, ImDrawFlags_RoundCornersTop);

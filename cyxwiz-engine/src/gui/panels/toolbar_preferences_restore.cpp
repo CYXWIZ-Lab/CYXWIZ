@@ -84,6 +84,7 @@ void ToolbarPanel::RestorePageDefaults(const std::string& page) {
     } else if (page == "Appearance") {
         ::gui::ResetAppearance();  // saves the appearance itself
     } else if (page == "Studio") {
+        pending_node_detail_.reset();
         config.SetStudio({});
         config.SetRequireDebugBeforeTrain(false);
     } else if (page == "Script Editor") {

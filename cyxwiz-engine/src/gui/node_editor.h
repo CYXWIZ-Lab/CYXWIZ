@@ -1,6 +1,7 @@
 #pragma once
 
 #include "starter_graphs.h"
+#include "../core/studio_canvas_detail.h"
 #include "studio_node_buttons.h"
 #include "studio_navigation.h"
 
@@ -940,7 +941,7 @@ private:
     bool unsaved_ = false;
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
-    void RenderNodes();
+    void RenderNodes(cyxwiz::studio_canvas::Detail level);
     void RenderHoveredNodeTooltip(int hovered_node_id);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();

@@ -3,6 +3,7 @@
 
 #include "user_folders.h"  // ExecutableDirectory()
 #include "appearance_options.h"
+#include "studio_canvas_detail.h"
 
 #include <string>
 #include <mutex>
@@ -133,6 +134,7 @@ struct StudioConfig {
     bool minimap = true;              // the canvas minimap
     bool animate_training = true;     // lights along the training path while a graph trains
     bool wire_values = true;          // batch shapes, the loss and the readout on the canvas during a run
+    studio_canvas::Thresholds node_detail;
     bool operator==(const StudioConfig&) const = default;
 };
 

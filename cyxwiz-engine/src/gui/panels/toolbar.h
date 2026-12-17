@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -375,6 +376,7 @@ private:
     // Preferences > Nodes panel (toolbar_preferences_nodes_panel.cpp)
     void RenderNodesPanelPreferences();
     void RenderTrainingPreferences();
+    std::optional<studio_canvas::Thresholds> pending_node_detail_;
     void RenderStudioPreferences();  // Preferences > Studio
     void RenderToolsPreferences();   // Preferences > Tools
     void RenderRestoreDefaults(const std::string& page);  // "Restore this page's defaults"

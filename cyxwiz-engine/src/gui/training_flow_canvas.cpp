@@ -179,8 +179,10 @@ void TrainingFlowCanvas::ReserveBelow(int node_id, float screen_y) {
     reserved_y_ = screen_y;
 }
 
-void TrainingFlowCanvas::BeforeEndNodeEditor(float zoom, const ImVec2& canvas_min, const ImVec2& canvas_max) {
-    if (!frame_.active && (!settings_.show_values || zoom < .55f)) return;
+void TrainingFlowCanvas::BeforeEndNodeEditor(float zoom, cyxwiz::studio_canvas::Detail level,
+                                               const ImVec2& canvas_min, const ImVec2& canvas_max) {
+    if (!frame_.active && (!settings_.show_values || level == cyxwiz::studio_canvas::Detail::Overview)) return;
+    level_ = level;
     zoom_ = zoom;
     canvas_min_ = canvas_min;
     canvas_max_ = canvas_max;
@@ -245,7 +247,8 @@ void TrainingFlowCanvas::DrawLink(size_t index, const ImVec2* curve, ImDrawList*
     const auto motion = frame_.active ? tf::EffectiveMotion(link, frame_) : link.motion;
     if (motion == tf::Motion::Still) return;
     const bool selected = link.from_node == settings_.selected_node || link.to_node == settings_.selected_node;
-    const bool detail = zoom_ >= .85f || (zoom_ >= .55f && (selected || frame_.active));
+    using cyxwiz::studio_canvas::Detail;
+    const bool detail = level_ == Detail::Full || (level_ == Detail::Preview && (selected || frame_.active));
     const bool tagged = settings_.show_values && (detail || (zoom_ >= .45f && link.labels)) &&
                         !tf::TagText(link, frame_).empty();
     if (!frame_.active && !tagged) return;

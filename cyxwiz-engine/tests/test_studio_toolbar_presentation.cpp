@@ -62,12 +62,13 @@ void CheckCanvasCatalog() {
                   file.filename().string() + " missing glyph for type " + std::to_string(i));
             ImGui::NewFrame();
             auto* draw = ImGui::GetForegroundDrawList();
-            for (float zoom : {.45f, .60f, 1.f}) {
-                const auto box = canvas::Card(0, 0, zoom);
-                const auto footer = canvas::FooterHeight(box, zoom);
+            for (float zoom : {.60f, .65f, .95f}) {
+                const auto level = canvas::AtZoom(zoom);
+                const auto box = canvas::Card(0, 0, zoom, level);
+                const auto footer = canvas::FooterHeight(box, level);
                 const auto before = draw->VtxBuffer.Size;
                 studio_cards::Draw(*draw, node, {50, 50}, {50 + box.width, 50 + box.height - footer},
-                                   zoom, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer);
+                                   zoom, level, IM_COL32(70, 150, 210, 255), icons, glyph, false, true, 0, {}, footer);
                 Check(draw->VtxBuffer.Size > before, "Card produced draw geometry");
                 ++draws;
             }
@@ -114,11 +115,10 @@ int main() {
         second.type = gui::NodeType::Dense;
         second.category = gui::NodeCategory::Workflow;
         Check(inspector::Stage(second) == inspector::Group::Other, "Keep uncategorized nodes visible");
-        Check(inspector::CanvasWidth(1200, true) == 466 && inspector::CanvasWidth(300, true) == 300 &&
-              inspector::CanvasWidth(1200, false) == 1200, "Narrow canvas never exceeds available room");
-        Check(std::is_sorted(inspector::zoom_presets.begin(), inspector::zoom_presets.end()) &&
-              inspector::zoom_presets.front() == 25 && inspector::zoom_presets.back() == 200,
-              "Order the Studio zoom presets");
+        Check(!inspector::FoldCanvasTools(290, 200, 24, 6) &&
+               inspector::FoldCanvasTools(289, 200, 24, 6) &&
+               inspector::FoldCanvasTools(290, 200, 25, 6),
+              "Keep both panel toggles and fold zoom and minimap only when needed");
     }
     namespace model = cyxwiz::studio_model;
     const std::vector<model::Layer> dense{{1,64}, {5,128}, {7,64}, {9,10}};
@@ -135,17 +135,36 @@ int main() {
     Check(model::Project({{2,0}, {3,100000000}}, 0, 0).points.size() == 144, "Bound large layer samples");
     using namespace cyxwiz::studio_toolbar;
     namespace canvas = cyxwiz::studio_canvas;
-    Check(canvas::AtZoom(.549f) == canvas::Detail::Overview && canvas::AtZoom(.55f) == canvas::Detail::Preview &&
-          canvas::AtZoom(.85f) == canvas::Detail::Full, "Card detail thresholds");
+    using canvas::Detail;
+    Check(canvas::Thresholds{} == canvas::Thresholds{65, 95}, "Default thresholds");
+    for (const auto pair : {canvas::Thresholds{}, canvas::Thresholds{55, 85}, canvas::Thresholds{70, 105},
+                            canvas::Thresholds{150, 200}, canvas::Thresholds{55, 65}}) {
+        Check(pair.Valid(), "Valid preference pair");
+        for (int offset : {-1, 0, 1, 0, -1}) {
+            Check(canvas::AtZoom((pair.preview + offset) / 100.f, pair) ==
+                      (offset < 0 ? Detail::Overview : Detail::Preview), "Enter and leave preview");
+            Check(canvas::AtZoom((pair.full + offset) / 100.f, pair) ==
+                      (offset < 0 ? Detail::Preview : Detail::Full), "Enter and leave full detail");
+        }
+    }
+    Check(canvas::AtZoom(.6499f) == Detail::Overview && canvas::AtZoom(.9499f) == Detail::Preview,
+          "Do not round a fractional zoom up to the threshold");
+    float wheel = 1.95f;
+    for (int i = 0; i < 10; ++i) wheel -= .1f;
+    Check(canvas::AtZoom(wheel) == Detail::Full, "Repeated steps reach the full boundary");
+    Check(!canvas::Thresholds{54, 95}.Valid() && !canvas::Thresholds{151, 170}.Valid() &&
+          !canvas::Thresholds{65, 74}.Valid() && !canvas::Thresholds{90, 85}.Valid() &&
+          !canvas::Thresholds{65, 201}.Valid(), "Reject invalid ranges and gaps");
     const int origins[] = {0, 260, 520, 780, 1040, 1240, 1420, 1620, 1800, 2000, 2200, 2400};
     for (int step = 8; step <= 200; ++step) {
         const float z = step / 100.f;
+        const auto level = canvas::AtZoom(z);
         std::vector<canvas::Box> boxes;
-        for (int x : origins) boxes.push_back(canvas::Card(x * z, x >= 2000 ? 60 * z : 0.f, z));
+        for (int x : origins) boxes.push_back(canvas::Card(x * z, x >= 2000 ? 60 * z : 0.f, z, level));
         canvas::FitCards(boxes, z);
-        Check(canvas::CompactActions(boxes, z) == (z < .55f), "Digits switches all controls together");
+        Check(canvas::CompactActions(boxes, level) == (z < .65f), "Digits switches all controls together");
         for (const auto& b : boxes) {
-            Check(canvas::FooterHeight(b, z) <= b.height * .45f, "Leave the body draggable");
+            Check(canvas::FooterHeight(b, level) <= b.height * .45f, "Leave the body draggable");
         }
         for (size_t i = 1; i < boxes.size(); ++i) {
             const auto& a = boxes[i-1];
@@ -154,18 +173,18 @@ int main() {
             Check(std::abs(b.cx - (origins[i] + 32) * z) < .001f, "Preserve saved centers");
         }
     }
-    const float narrow = canvas::FitZoom(466, 220, 2580, 215);
-    Check(narrow < .25f && narrow * 2580 < 466, "Narrow Fit can show the entire graph");
-    std::vector<canvas::Box> vertical{canvas::Card(0, 150, 1), canvas::Card(0, 0, 1),
+    const float small_fit = canvas::FitZoom(420, 220, 2580, 215);
+    Check(small_fit < .25f && small_fit * 2580 < 420, "Fit shows the entire graph in a small dock");
+    std::vector<canvas::Box> vertical{canvas::Card(0, 150, 1, Detail::Full), canvas::Card(0, 0, 1, Detail::Full),
                                     {265, 32, 300, 150, true}};
     canvas::FitCards(vertical, 1);
     Check(vertical[0].Top() > vertical[1].Top() + vertical[1].height, "Vertical neighbors");
     Check(vertical[2].width == 300 && vertical[1].Left() + vertical[1].width < vertical[2].Left(),
           "Task body and named pin bounds are fixed");
-    std::vector<canvas::Box> tight{canvas::Card(0, 0, 1), canvas::Card(48, 0, 1), canvas::Card(0, 52, 1)};
+    std::vector<canvas::Box> tight{canvas::Card(0, 0, 1, Detail::Full), canvas::Card(48, 0, 1, Detail::Full), canvas::Card(0, 52, 1, Detail::Full)};
     canvas::FitCards(tight, 1);
-    Check(canvas::CompactActions(tight, 1), "Tight cards trigger the shared compact fallback");
-    Check(canvas::FooterHeight({0, 0, 60, 40, true}, .25f) == 22, "Fixed task rows retain their height");
+    Check(canvas::CompactActions(tight, Detail::Full), "Tight cards trigger the shared compact fallback");
+    Check(canvas::FooterHeight({0, 0, 60, 40, true}, Detail::Overview) == 22, "Fixed task rows retain their height");
     const auto corner = gui::studio::PanelOverlay({250,110,1420,610}, {1020,185,1300,510},
                                                  {1234,515,1415,603}, {{660,185,930,510}},
                                                  246, 54, {1164,122,1414,150});
