@@ -3442,6 +3442,18 @@ endif()
 set_target_properties(test_normalize_from_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME normalize_from_training COMMAND test_normalize_from_training)
 
+# A new Normalize's Statistics on the graph it joins: Per bin when it reads
+# audio (Compile refuses From the training rows there), else the registry's.
+add_executable(test_new_node_graph_defaults tests/test_new_node_graph_defaults.cpp)
+target_include_directories(test_new_node_graph_defaults PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_new_node_graph_defaults PRIVATE cyxwiz-training-core cyxwiz-backend Arrow::arrow_shared
+    Parquet::parquet_shared nlohmann_json::nlohmann_json spdlog::spdlog fmt::fmt)
+if(WIN32)
+    target_compile_definitions(test_new_node_graph_defaults PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_new_node_graph_defaults PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME new_node_graph_defaults COMMAND test_new_node_graph_defaults)
+
 # The graph's Normalize on raw rows outside training (TOFIX134 S2, TOFIX145
 # G48): the same values the table batchers give the model.
 add_executable(test_model_input_normalization tests/test_model_input_normalization.cpp)

@@ -1026,6 +1026,17 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
 // Data Input dialog reads a linked split the same way to show its parts.
 void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
 
+// The Data Input a run trains on, as Compile picks it: the one on a Data
+// Split's Training Dataset input that reaches the loss, else the first Data
+// Input that reaches a loss, else the first connected one, else the first
+// (nullptr: the graph has none). The data's domain (audio, images, a table)
+// is this node's.
+const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
+                                         const std::vector<gui::NodeLink>& links);
+
+// A Data Input's data kind from its file_category (Unknown without one).
+DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
+
 // The Data Split's settings for the training dataset's audio rows: what the
 // audio and speech batchers split by (AudioEpochOrder), and what Compile
 // splits a paired speech set by to check its Train rows (TOFIX251 251.13).
@@ -1114,9 +1125,6 @@ private:
     ) const;
 
     // Find specific node types
-    const gui::MLNode* FindDataInputNode(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links) const;
     const gui::MLNode* FindLossNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOptimizerNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;
