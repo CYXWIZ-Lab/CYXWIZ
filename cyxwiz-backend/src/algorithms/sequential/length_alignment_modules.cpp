@@ -27,7 +27,7 @@ namespace {
 constexpr const char* kLengthRegulator = "Length Regulator";
 constexpr const char* kMonotonicAlignment = "Monotonic Alignment";
 
-[[noreturn]] void DeviceFailure(const char* module, const char* what, const af::exception& e) {
+[[noreturn]] void ThrowDeviceError(const char* module, const char* what, const af::exception& e) {
     throw std::runtime_error(std::string(module) + ": " + what + " failed on the ArrayFire device: " + e.what());
 }
 
@@ -135,7 +135,7 @@ Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const Sequ
         durations.eval();
         return Tensor::FromSemanticArray(durations, {batch, tokens});
     } catch (const af::exception& e) {
-        DeviceFailure(kLengthRegulator, "the frames per token from the predicted durations", e);
+        ThrowDeviceError(kLengthRegulator, "the frames per token from the predicted durations", e);
     }
 }
 
@@ -218,7 +218,7 @@ Tensor LengthRegulatorModule::ForwardInputs(const std::vector<Tensor>& inputs) {
         encodings_shape_ = shape;
         return output;
     } catch (const af::exception& e) {
-        DeviceFailure(kLengthRegulator, "the frames from the durations", e);
+        ThrowDeviceError(kLengthRegulator, "the frames from the durations", e);
     }
 }
 
@@ -243,7 +243,7 @@ std::vector<Tensor> LengthRegulatorModule::BackwardInputs(const Tensor& grad_out
         transposed.eval();
         return {Tensor::FromArrayRowMajor3D(transposed).BatchMatMul(grad_output), Tensor(), Tensor()};
     } catch (const af::exception& e) {
-        DeviceFailure(kLengthRegulator, "the encodings' gradient", e);
+        ThrowDeviceError(kLengthRegulator, "the encodings' gradient", e);
     }
 }
 
@@ -384,7 +384,7 @@ Tensor MonotonicAlignmentModule::AlignmentScore(const Tensor& means, const Tenso
         score.eval();
         return Tensor::FromSemanticArray(score, {batch, frame_count, tokens});
     } catch (const af::exception& e) {
-        DeviceFailure(kMonotonicAlignment, "the score of the frames under the means", e);
+        ThrowDeviceError(kMonotonicAlignment, "the score of the frames under the means", e);
     }
 }
 
@@ -515,7 +515,7 @@ Tensor MonotonicAlignmentModule::BestPathDurations(const Tensor& score, const Se
         durations.eval();
         return Tensor::FromSemanticArray(durations, {batch, tokens});
     } catch (const af::exception& e) {
-        DeviceFailure(kMonotonicAlignment, "the best path of tokens over frames", e);
+        ThrowDeviceError(kMonotonicAlignment, "the best path of tokens over frames", e);
     }
 }
 
