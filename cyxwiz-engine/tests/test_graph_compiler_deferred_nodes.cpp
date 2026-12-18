@@ -1357,8 +1357,7 @@ int main() {
         // What a remote job trains with is read without compiling, and it is
         // what Compile takes.
         auto loop = compiler.ReadLoopSettings(nodes, links);
-        Check(loop.from_data_loader && loop.data_loader_name == "Pinned DataLoader",
-              "the loop settings name the Data Loader node Compile reads");
+        Check(loop.from_data_loader, "the loop settings come from the Data Loader node Compile reads");
         Check(loop.batch_size == config.batch_size && loop.batch_size == 8,
               "the loop settings carry the Data Loader's batch size");
         Check(loop.epochs == config.epochs, "an unset epochs keeps Compile's default");

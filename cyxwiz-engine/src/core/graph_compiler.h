@@ -1039,8 +1039,6 @@ struct GraphLoopSettings {
     int batch_size = TrainingConfiguration{}.batch_size;
     int epochs = TrainingConfiguration{}.epochs;
     bool from_data_loader = false;  // false: the graph has no Data Loader node, these are the defaults
-    int data_loader_node_id = 0;    // the node the values come from
-    std::string data_loader_name;
 };
 
 class GraphCompiler {

@@ -362,7 +362,6 @@ public:
         uint64_t samples = 0;        // samples trained
         double last_loss = 0.0;
         double train_seconds = 0.0;  // from the first batch to the last
-        bool data_used_up = false;   // the round's data ended before its budget
     };
     // The round reads `batchers` (rows, or token windows as every round of
     // this executor). An executor that ran Train takes no rounds.
@@ -770,7 +769,6 @@ private:
     }
     const RoundRun* round_run_ = nullptr;
     bool round_started_ = false;
-    bool round_data_used_up_ = false;
     uint64_t round_steps_ = 0;
     uint64_t round_samples_ = 0;
     std::chrono::steady_clock::time_point round_start_;

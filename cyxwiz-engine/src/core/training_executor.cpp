@@ -576,7 +576,6 @@ TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& roun
     stop_requested_.store(false);
     round_run_ = &round;
     round_started_ = false;
-    round_data_used_up_ = false;
     round_steps_ = 0;
     round_samples_ = 0;
     round_seconds_ = 0.0;
@@ -609,7 +608,6 @@ TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& roun
     result.samples = round_samples_;
     result.last_loss = metrics.train_loss;
     result.train_seconds = round_seconds_;
-    result.data_used_up = round_data_used_up_;
     return result;
 }
 
@@ -1920,7 +1918,6 @@ void TrainingExecutor::Train(
 
         if (round_run_) {
             // A round is one pass over its own data at most.
-            round_data_used_up_ = !ShouldStop();
             round_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - round_start_).count();
             break;
         }

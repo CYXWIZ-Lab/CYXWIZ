@@ -7858,8 +7858,6 @@ GraphLoopSettings GraphCompiler::ReadLoopSettings(
         nodes, CollectReachableNodeIds(dataset_node->id, links), gui::NodeType::DataLoader);
     if (!loader) return settings;
     settings.from_data_loader = true;
-    settings.data_loader_node_id = loader->id;
-    settings.data_loader_name = loader->name;
     const auto read = [&](const char* key, int& value) {
         const auto it = loader->parameters.find(key);
         if (it == loader->parameters.end()) return;
