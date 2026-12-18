@@ -1,0 +1,5 @@
+kind: added
+area: extending
+page: sdk/cpp-api/cyxwiz/sequential.md
+
+`cyxwiz/sequential.h` adds `MonotonicAlignmentModule`, monotonic alignment search (Glow-TTS / VITS / Grad-TTS) for speech models that learn each character's frames while training: two inputs (Means `[batch, tokens, F]`, each token's Mel mean made by the model, and Frames `[batch, frames, F]`, the recordings' Mel frames) and Durations `[batch, tokens]` (int32) out, the frames of each token along the most likely monotonic path of tokens over frames: at least one frame per real token, each row summing to its frames, 0 on padded tokens. The score is Grad-TTS's unit-variance Gaussian log-likelihood (`AlignmentScore`, one batched matmul); the path is VITS's recurrence on the device, one loop over frames vectorised over tokens and rows, several frames evaluated together, with the same float32 adds in the same order, so the same score gives the same durations as the VITS loops (`BestPathDurations`). No gradient flows through it. Token and frame lengths come by slot (`SequenceLengthsBySlotReader`), one forward each.

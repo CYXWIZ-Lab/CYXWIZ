@@ -6678,6 +6678,44 @@ set_target_properties(test_computation_truth_length_regulator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Monotonic Alignment (TOFIX251 251.16a) =====
+# MonotonicAlignmentModule (cyxwiz/sequential.h): monotonic alignment search on
+# the device, against the straight VITS loops in NumPy float32 fed the same
+# score, Grad-TTS's log prior for the score, and the templates case
+# (reference/generate_monotonic_alignment_fixtures.py).
+set(CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/monotonic_alignment_reference.json"
+)
+add_executable(test_computation_truth_monotonic_alignment
+    tests/computation_truth/test_computation_truth_monotonic_alignment.cpp
+)
+target_include_directories(test_computation_truth_monotonic_alignment PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_monotonic_alignment PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE
+    CYXWIZ_MONOTONIC_ALIGNMENT_FIXTURE="${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_monotonic_alignment_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures/monotonic_alignment_reference.json"
+    SOURCES "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_monotonic_alignment copy_test_computation_truth_monotonic_alignment_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_monotonic_alignment PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
 # Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
 # section's closing SequencePoolModule on padded [L,C,N] batches, against
@@ -9726,6 +9764,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_monotonic_alignment
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr

@@ -4,7 +4,7 @@
  "counts": {
   "covered": 72,
   "gap": 27,
-  "partial": 71
+  "partial": 72
  },
  "components": [
   {
@@ -1964,6 +1964,33 @@
    "checks": "",
    "evidence": [],
    "gap": "no oracle test drives the module; the MishActivation it wraps is checked separately; test_fused_mlp compares it with the fused kernel only (engine vs engine)"
+  },
+  {
+   "component": "MonotonicAlignmentModule",
+   "kind": "module",
+   "header": "cyxwiz-backend/include/cyxwiz/sequential.h",
+   "status": "partial",
+   "checks": "monotonic alignment search vs the straight VITS loops (monotonic_align/core.pyx) in NumPy float32 fed the same score: durations exactly equal for 1, 2, 3, 4 (the module's) and 7 frames evaluated together, 9 cases: random score, exact ties at the backtrack's decisions, every cell a tie, as many tokens as frames, one token, padding on both axes with large values in the padded cells, one row much shorter, frame counts past a multiple of the count, few frames; each row's durations sum to its frames, at least 1 on a real token, 0 on a padded one; the score from means and frames vs Grad-TTS's log prior (float64) within 1e-5; templates repeated by known durations plus noise give those durations exactly; engine vs engine: no gradient for Means and Frames, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_monotonic_alignment",
+     "fixture": "monotonic_alignment_reference.json",
+     "cases": [
+      "score_cases/random",
+      "score_cases/ties",
+      "score_cases/all_ties",
+      "score_cases/tokens_equal_frames",
+      "score_cases/one_token",
+      "score_cases/padding_both_axes",
+      "score_cases/one_row_much_shorter",
+      "score_cases/wide",
+      "score_cases/few_frames",
+      "score_from_means",
+      "templates"
+     ]
+    }
+   ],
+   "gap": "level 1 only here; inside a graph and a training trajectory with the step commit (the model-made loss target) and the PyTorch export"
   },
   {
    "component": "MultiHeadAttentionLayer",

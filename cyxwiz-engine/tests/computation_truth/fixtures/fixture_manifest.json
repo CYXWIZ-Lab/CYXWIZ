@@ -278,6 +278,11 @@
    "generator": "reference/generate_model_summary_fixtures.py",
    "generator_sha256": "7894d4a8c97485c17be20faa25345b6a0c31ee16880626237d88f0cc22db1c5a"
   },
+  "monotonic_alignment_reference.json": {
+   "fixture_sha256": "57ff303109c2751b49706d4c1d2bf31e34c1d3985167633e386434a827979eb7",
+   "generator": "reference/generate_monotonic_alignment_fixtures.py",
+   "generator_sha256": "b089e863e6e6f5547b8370e903f3c261cc32c075532559f68e00b631973b5fe5"
+  },
   "optimization_truth.json": {
    "fixture_sha256": "aefa5ecefaddf9bd7232a052b28f0f4081ae43556be5a69d7ead86ae3063cb99",
    "generator": "reference/generate_optimization_fixtures.py",
