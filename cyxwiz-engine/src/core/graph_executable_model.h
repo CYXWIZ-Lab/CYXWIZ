@@ -8,6 +8,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -98,6 +99,12 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    // The modules the last BackwardHeads ran a backward of. A layer it did
+    // not reach (a head with no gradient this step) has no gradient: its
+    // entries leave GetGradients, as PyTorch leaves a parameter's grad None,
+    // instead of the gradient an earlier backward left in it.
+    bool backward_ran_ = false;
+    std::set<size_t> backward_reached_;
 };
 
 } // namespace cyxwiz
