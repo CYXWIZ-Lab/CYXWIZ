@@ -311,6 +311,19 @@ void CheckAgainstTorch(const std::string& name, const Builder& build, const json
     Check(summary.uncounted_layers == 0, name + ": every layer's multiply-adds are counted");
 }
 
+// The Length Regulator's alignment matmul is counted (frames x characters x
+// width a sample), not taken for an element-wise layer.
+void CheckSpeechLayerCosts() {
+    cyxwiz::CompiledLayer regulator;
+    regulator.type = gui::NodeType::LengthRegulator;
+    regulator.input_shape = {12, 64};
+    regulator.output_shape = {80, 64};
+    const auto cost = cyxwiz::CountLayerMultiplyAdds(regulator);
+    Check(cost.counted && cost.value == 80LL * 12 * 64,
+          "Length Regulator: frames x characters x width multiply-adds: " + std::to_string(cost.value) + " (" +
+              cost.formula + ")");
+}
+
 void CheckWords() {
     const Compiled compiled = CompileAndCount("mnist_cnn", MnistCnn());
     const auto summary = Summarize(compiled);
@@ -425,6 +438,7 @@ int main(int argc, char** argv) {
         CheckAgainstTorch(name, build, truth, print);
     }
     CheckWords();
+    CheckSpeechLayerCosts();
 
     if (failures > 0) {
         std::cerr << failures << " of " << checks << " checks failed\n";

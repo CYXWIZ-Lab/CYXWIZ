@@ -62,6 +62,7 @@ bool IsZeroCostLayer(gui::NodeType type) {
         case gui::NodeType::TransformerDecoder:
         case gui::NodeType::LinearAttention:
         case gui::NodeType::CrossAttention:
+        case gui::NodeType::LengthRegulator:
         case gui::NodeType::SqueezeExcitation:
         case gui::NodeType::PluginCustom:
             return false;
