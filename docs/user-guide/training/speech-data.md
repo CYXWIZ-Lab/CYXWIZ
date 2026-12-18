@@ -387,8 +387,8 @@ Compile refuses, each by name on the regulator:
 | **Predicted Form** against the duration loss's **Targets** | Set the same form on both |
 
 An unwired **Predicted durations** is a warning: the model trains, and Speak
-cannot run it. **Code** export refuses the Length Regulator for now; train it
-in the Engine.
+cannot run it. **Code** exports it to PyTorch only: see
+[Export the graph's code](#export-the-graphs-code).
 
 ### Find the durations while training
 
@@ -469,8 +469,8 @@ Compile refuses, each by name on the Monotonic Alignment:
 **Properties** has a row per pin and an **Alignment** row: *Monotonic
 Alignment: the most likely path of characters over frames; no gradient flows
 through it; trained by the prior loss 'Prior loss'*, or what is missing, in
-Compile's words. **Code** export refuses the graph, as it does the Length
-Regulator.
+Compile's words. **Code** exports it to PyTorch only: see
+[Export the graph's code](#export-the-graphs-code).
 
 ## Export the graph's code
 
@@ -505,6 +505,29 @@ loss, named after its part (`criterion_durations`, `criterion_speaker`), a
 and the loss as each loss times its weight: `loss = 0.1 *
 masked_loss(criterion_durations, durations_pred, durations,
 durations_lengths, 'mean') + 1 * criterion_speaker(speaker_pred, speaker)`.
+
+A [Length Regulator](#make-the-mel-frames-from-the-text) is written as a
+`LengthRegulator` module at the top of the file, with the Engine's
+arithmetic: one alignment matrix per batch and one batched matmul, and for
+Speak, `floor(frames x duration scale + 0.5)` frames per character (halves
+round up, as the Engine rounds them). The forward calls it with each input
+from its own source and the text's lengths, `x, v10_lengths =
+self.layer3(v7, durations, v8, text_lengths)`, and the layers after it read
+the frames' lengths it returns (`v10_key_padding` for a Transformer
+Encoder). When the audio is a forward argument, it also takes
+`max_frames=audio.size(1)`, so its frames match the recordings'. A
+durations part that the regulator reads and a loss compares is unpacked
+once; its log goes in `durations_log`.
+
+A [Monotonic Alignment](#find-the-durations-while-training) is written as a
+`MonotonicAlignment` module: the same search, with no gradient. The forward
+returns the durations it finds after the predictions, `return x, v10, v14,
+v9`, and the loop trains the duration head on them, one per character:
+`aligned_durations_lengths = (text != 0).sum(dim=1).clamp(min=1)`, then
+`masked_loss(criterion_head3, head3_pred, aligned_durations,
+aligned_durations_lengths, 'mean')`. TensorFlow, Keras and PyCyxWiz refuse
+either node by name, and PyTorch refuses them in a graph that is not on a
+Data Loader's named pins.
 
 ## Where else it shows
 
