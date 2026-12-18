@@ -125,6 +125,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_TI_ROTATE;
             case NodeType::LengthRegulator:  // token vectors stretched over their frames
                 return ICON_TI_ARROW_AUTOFIT_WIDTH;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_TI_ROUTE;
             case NodeType::Embedding:
                 return ICON_TI_TYPOGRAPHY;
 
@@ -580,6 +582,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_RI_REFRESH;
             case NodeType::LengthRegulator:  // token vectors stretched over their frames
                 return ICON_RI_EXPAND_WIDTH;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_RI_ROUTE;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -962,6 +966,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_LU_REPEAT;
             case NodeType::LengthRegulator:  // token vectors stretched over their frames
                 return ICON_LU_STRETCH_HORIZONTAL;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_LU_ROUTE;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1295,6 +1301,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_IO_REFRESH;
             case NodeType::LengthRegulator:  // token vectors stretched over their frames
                 return ICON_IO_ARROW_SEPARATE;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_IO_PATH_ARROW;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1628,6 +1636,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
                 return ICON_PH_REPEAT;
             case NodeType::LengthRegulator:  // token vectors stretched over their frames
                 return ICON_PH_ARROWS_HORIZONTAL;
+            case NodeType::MonotonicAlignment:  // the best path of characters over frames
+                return ICON_PH_PATH;
             case NodeType::Embedding:
             case NodeType::WordEmbeddings:
             case NodeType::TextTokenizer:
@@ -1920,6 +1930,8 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             return ICON_FA_ROTATE;
         case NodeType::LengthRegulator:  // token vectors stretched over their frames
             return ICON_FA_ARROWS_LEFT_RIGHT;
+        case NodeType::MonotonicAlignment:  // the best path of characters over frames
+            return ICON_FA_ROUTE;
         case NodeType::Embedding:
             return ICON_FA_FONT;
 

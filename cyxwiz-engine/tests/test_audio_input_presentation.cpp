@@ -628,12 +628,13 @@ void TestLjSpeechHint() {
 }
 
 void TestPairedDurations() {
-    std::cout << "paired speech: durations say what each way gives; Align that this build has no aligner\n";
+    std::cout << "paired speech: durations say what each way gives; Align that a Monotonic Alignment node finds "
+                 "them\n";
     view::PairedSpeechSettings s;
     const std::string align = view::PairedDurationsText(s);
-    Check(Has(align, cyxwiz::kPairedDurationsNeedAligner) && Has(align, "alignment") &&
-              Has(align, "Compile refuses the durations pin wired in this mode"),
-          "Align: Compile's words, and that the durations pin cannot be wired: " + align);
+    Check(align == "Align: a Monotonic Alignment node in the graph finds each character's frames while training; "
+                   "nothing is read from the file, and the Data Loader's durations pin gives nothing in this mode.",
+          "Align: a Monotonic Alignment node finds them, and the durations pin gives nothing: " + align);
     s.durations = cyxwiz::AudioDurationsMode::Column;
     s.durations_column = "frames";
     const std::string column = view::PairedDurationsText(s);
@@ -992,7 +993,7 @@ void TestPairedPinRows() {
                                    "\xC2\xB7 its lengths read by Audio pool (#6)",
           "the audio names its pool: " + value(rows, "audio"));
     Check(value(rows, "durations") ==
-              "Int32 [batch, tokens] \xC2\xB7 from the aligner while training \xC2\xB7 not wired",
+              "Int32 [batch, tokens] \xC2\xB7 nothing in Align mode \xC2\xB7 not wired",
           "an unwired pin says so, and nothing about its lengths: " + value(rows, "durations"));
     compiled.fields[2].role = cyxwiz::FieldRole::Target;
     Check(Has(value(view::WhatItDoes(loader, &compiled, &nodes, &links), "audio"), "Mel (#5) \xC2\xB7 feeds the loss's "
@@ -1037,16 +1038,15 @@ void TestPairedOutputPins() {
     Check(lines == std::vector<std::string>{"text \xC2\xB7 Int64 [batch, tokens] + lengths",
                                             "speaker \xC2\xB7 Int64 [batch]",
                                             "audio \xC2\xB7 Float32 [batch, frames, bins] + lengths, from the Mel node after it",
-                                            "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 from the aligner while "
-                                            "training"},
+                                            "durations \xC2\xB7 Int32 [batch, tokens] \xC2\xB7 nothing in Align mode"},
           "Align: M2's four lines, in pin order");
     Check(align.pins.size() == 4 && align.pins[3].tone == view::PinLabelTone::Disabled &&
               align.pins[0].tone == view::PinLabelTone::Text && align.pins[1].tone == view::PinLabelTone::Text &&
               align.pins[2].tone == view::PinLabelTone::Text,
           "Align: only the durations in the disabled text colour");
-    Check(align.pins[3].hover_note == "Align: from the aligner while training; Compile refuses it wired until the "
-                                      "aligner exists.",
-          "Align: the durations' hover says Compile refuses it wired: " + align.pins[3].hover_note);
+    Check(align.pins[3].hover_note == "Align: a Monotonic Alignment node in the graph finds each character's frames "
+                                      "while training; this pin gives nothing in this mode.",
+          "Align: the durations' hover says a Monotonic Alignment node finds them: " + align.pins[3].hover_note);
     Check(align.where == "On the right edge of the Data Loader this set reaches (through a Data Split, or linked "
                          "straight), in this order.",
           "where the pins are: " + align.where);
@@ -1152,7 +1152,7 @@ void TestCanvasPinLabels() {
     Check(texts == "text, speaker, audio, durations", "each part pin labelled, in pin order: " + texts);
     Check(labels.size() == 4 && labels[3].tone == view::PinLabelTone::Disabled &&
               labels[0].tone == view::PinLabelTone::Text && labels[1].tone == view::PinLabelTone::Text &&
-              Has(labels[3].hover_note, "Compile refuses it wired until the aligner exists") &&
+              Has(labels[3].hover_note, "this pin gives nothing in this mode") &&
               labels[0].hover_note.empty() && labels[1].hover_note.empty(),
           "Align upstream: the durations label in the disabled colour with its hover note; the others in the text "
           "colour");

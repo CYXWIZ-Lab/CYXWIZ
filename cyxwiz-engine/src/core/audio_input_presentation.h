@@ -180,8 +180,8 @@ size_t PairedLjSpeechColumns(const PairedSpeechHead& head, const PairedSpeechSet
 std::string PairedLjSpeechHint(const PairedSpeechHead& head, const PairedSpeechSettings& settings);
 PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t columns);
 
-// Durations: what the chosen way means. Align says, in Compile's words, that
-// this build has no aligner, so the durations pin cannot be wired in it.
+// Durations: what the chosen way means. Align says a Monotonic Alignment node
+// in the graph finds them while training, so the durations pin gives nothing.
 std::string PairedDurationsText(const PairedSpeechSettings& settings);
 
 // After Apply: "Checked: 398 of 400 rows usable", the checks with their
@@ -264,8 +264,8 @@ FirstRows PairedFirstRows(const PairedSpeechHead& head, const PairedSpeechSettin
 // One table for the canvas, the dialog's Output pins card and Properties.
 
 // How the canvas draws a pin's label: in the theme's text colour, or in its
-// disabled text colour (the durations while Align is chosen: nothing gives
-// them in this build).
+// disabled text colour (the durations while Align is chosen: the pin gives
+// nothing then; a Monotonic Alignment node finds them).
 enum class PinLabelTone { Text, Disabled };
 
 struct PairedPin {
@@ -281,7 +281,8 @@ struct PairedOutputPinsView {
     std::string where;            // where the pins are: "On the right edge of the Data Loader ..."
 };
 // The four pins as M2's card has them; the durations' source follows the
-// chosen way (Align: from the aligner while training, its label disabled).
+// chosen way (Align: nothing on the pin, its label disabled; a Monotonic
+// Alignment node finds them).
 // `loaders`: the names of the Data Loaders the set reaches, which `where`
 // names (none: "None is linked yet"); null when the canvas is not known.
 PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings,

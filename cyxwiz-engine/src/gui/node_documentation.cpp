@@ -151,6 +151,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         // Core Layers
         case NodeType::Dense:
         case NodeType::LengthRegulator:
+        case NodeType::MonotonicAlignment:
             return "Core Layers";
 
         // Convolutional
@@ -844,11 +845,11 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Repeats each character's vector by its duration in frames (FastSpeech).",
         "Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by "
         "its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read "
-        "Durations (the Data Loader's durations pin, durations From a column), so the frames match the "
-        "recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration "
-        "scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it "
-        "(a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the "
-        "gradient reaches the Encodings only.",
+        "Durations (the Data Loader's durations pin with durations From a column, or a Monotonic Alignment's "
+        "Durations in Align mode), so the frames match the recordings; Speak reads Predicted durations: frames "
+        "per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are "
+        "the sum of its durations, and the layers after it (a Transformer Encoder, the pools, Conv1D) read "
+        "them, so the padded frames stay out. No weights; the gradient reaches the Encodings only.",
         {
             {"predicted_form", "What Predicted durations carry: log1p = log(1 + frames), frames = as they are; "
                                "must match the targets of the loss that trains the duration head"},
@@ -859,7 +860,33 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "decides the frames",
             "Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the "
             "durations with targets log1p, so the model can speak",
-            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins)"
+            "Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins, "
+            "or a Monotonic Alignment whose Means come from that text)"
+        },
+        "Core Layers"
+    };
+
+    docs_[NodeType::MonotonicAlignment] = {
+        "Monotonic Alignment",
+        "Finds each character's Mel frames while training (monotonic alignment search, Glow-TTS / Grad-TTS).",
+        "Means [characters, F] and Frames [frames, F] in, Durations [characters] out. It scores every recording "
+        "frame under every character's Mel mean (a unit-variance Gaussian) and keeps the path through the "
+        "characters in order with the highest total score: every character gets at least one frame, and each "
+        "row's durations sum to its frames; 0 after the text. For a paired speech set in Align mode (no "
+        "durations column). No gradient flows through it: the Means learn through the prior loss. A graph: "
+        "the encodings into a Time Distributed with as many units as the Mel node has bins give the Means; the "
+        "Data Loader's audio pin through the Mel node gives the Frames; a Length Regulator of the Means by these "
+        "Durations into an MSE Loss on the audio is the prior loss; a second Length Regulator of the encodings by "
+        "these Durations leads the decoder into the L1 Loss on the audio; a duration head into an MSE Loss "
+        "(targets log1p) whose Targets are these Durations teaches the model to speak. The search runs on the "
+        "run's device.",
+        {},
+        {
+            "Give the layer before Means as many units as the Mel node has bins",
+            "Wire Frames from the Data Loader's audio pin through the Mel node, not through a layer of the model",
+            "Leave the Data Loader's durations pin unwired in Align mode: this node gives the durations",
+            "Every recording needs at least as many Mel frames as its text has characters; a smaller hop length "
+            "on the Mel node gives more frames"
         },
         "Core Layers"
     };

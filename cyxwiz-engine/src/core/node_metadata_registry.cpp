@@ -3469,7 +3469,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
         "Repeats each character's vector by its duration in frames: [characters, D] -> [frames, D]",
         "FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero "
         "frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate "
-        "and Run Test read Durations (the Data Loader's durations pin, durations From a column); Speak reads "
+        "and Run Test read Durations (the Data Loader's durations pin with durations From a column, or a Monotonic "
+        "Alignment's Durations in Align mode); Speak reads "
         "Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. "
         "Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames "
         "stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the "
@@ -3482,7 +3483,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Embedding, an Add of the speaker)."},
          {"Durations", PinType::Tensor, true,
           "Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a "
-          "column). Read in training, Evaluate and Run Test."},
+          "column) or a Monotonic Alignment's Durations (Align mode). Read in training, Evaluate and Run Test."},
          {"Predicted durations", PinType::Tensor, false,
           "A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by "
           "Speak only; without it the model trains and cannot speak."}},
@@ -3498,7 +3499,7 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           {}, "0.25-4.0", "Duration Scale", "Durations", false, false}},
         NodeImplementationStatus::Implemented});
 
-    RegisterNode({NodeType::MonotonicAlignment, NodeCategory::Layers, "Monotonic Alignment", ICON_FA_ALIGN_LEFT,
+    RegisterNode({NodeType::MonotonicAlignment, NodeCategory::Layers, "Monotonic Alignment", ICON_FA_ROUTE,
         {"monotonic_alignment", "monotonic alignment", "aligner", "align", "mas", "durations", "speech", "tts",
          "glow-tts", "vits"}, 0, false,
         "Finds each character's frames while training: Means [characters, F] and Frames [frames, F] -> Durations",

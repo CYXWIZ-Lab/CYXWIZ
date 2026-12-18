@@ -312,7 +312,8 @@ void CheckAgainstTorch(const std::string& name, const Builder& build, const json
 }
 
 // The Length Regulator's alignment matmul is counted (frames x characters x
-// width a sample), not taken for an element-wise layer.
+// width a sample), not taken for an element-wise layer; a Monotonic
+// Alignment's score depends on the recordings' frames, so it is not counted.
 void CheckSpeechLayerCosts() {
     cyxwiz::CompiledLayer regulator;
     regulator.type = gui::NodeType::LengthRegulator;
@@ -322,6 +323,13 @@ void CheckSpeechLayerCosts() {
     Check(cost.counted && cost.value == 80LL * 12 * 64,
           "Length Regulator: frames x characters x width multiply-adds: " + std::to_string(cost.value) + " (" +
               cost.formula + ")");
+    cyxwiz::CompiledLayer aligner;
+    aligner.type = gui::NodeType::MonotonicAlignment;
+    aligner.input_shape = {12, 80};
+    aligner.output_shape = {12};
+    const auto aligned = cyxwiz::CountLayerMultiplyAdds(aligner);
+    Check(!aligned.counted && aligned.formula.find("recordings' frames") != std::string::npos,
+          "Monotonic Alignment: not counted, the recordings' frames named: " + aligned.formula);
 }
 
 void CheckWords() {

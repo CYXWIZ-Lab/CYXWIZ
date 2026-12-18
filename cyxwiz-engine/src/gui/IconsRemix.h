@@ -60,3 +60,4 @@
 #define ICON_RI_TARGET     "\xee\xb5\x8d"  // U+ED4D focus-fill
 #define ICON_RI_FLASHLIGHT "\xee\xb4\xbc"  // U+ED3C flashlight-fill
 #define ICON_RI_EXPAND_WIDTH "\xef\x92\x9d"  // U+F49D expand-width-fill
+#define ICON_RI_ROUTE "\xef\x82\x9a"  // U+F09A route-fill

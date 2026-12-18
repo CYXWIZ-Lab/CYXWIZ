@@ -35,6 +35,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"MultiHeadAttention", NodeType::MultiHeadAttention},
         {"CrossAttention", NodeType::CrossAttention},
         {"LengthRegulator", NodeType::LengthRegulator},
+        {"MonotonicAlignment", NodeType::MonotonicAlignment},
         {"LinearAttention", NodeType::LinearAttention},
         {"TransformerEncoder", NodeType::TransformerEncoder},
         {"TransformerDecoder", NodeType::TransformerDecoder},
