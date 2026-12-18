@@ -29,11 +29,26 @@ enum class CodeFramework {
 // layers in `packed_layer_nodes`: counted from its ids when it has a pad id
 // (the text: `text != 0`), else given beside it, `<name>_lengths=None`
 // (the audio's frames, as whole audio clips give theirs).
+// The layers in `slot_reader_nodes` read its lengths on one of their inputs
+// (TOFIX251 251.16 / 251.16a: a Length Regulator its text's, a Monotonic
+// Alignment its text's and its audio's), so they are written for them too.
 struct ExportNamedInput {
     std::string name;
     int pin_id = -1;  // the Data Loader's output pin
     std::optional<int64_t> pad_id;
     std::vector<int> packed_layer_nodes;
+    std::vector<int> slot_reader_nodes;
+};
+
+// Lengths a layer makes (TOFIX251 251.16, design tofix251_s16 section 28): a
+// Length Regulator's frames, each row's sum of its durations. The forward
+// writes them after the regulator's line, and the layers in `reader_nodes`
+// (the ones only those frames reach) read them as a part's readers read the
+// part's. `frames_part`: the part its frames match (the audio).
+struct ExportMadeLengths {
+    int maker_node = -1;
+    std::string frames_part;
+    std::vector<int> reader_nodes;
 };
 
 struct CodeExportOptions {
@@ -63,6 +78,9 @@ struct CodeExportOptions {
     // compiles it once to find them. PyTorch writes it; TensorFlow, Keras and
     // PyCyxWiz refuse it by name.
     std::vector<ExportNamedInput> named_inputs;
+    // The lengths each Length Regulator of such a graph makes (TOFIX251
+    // 251.16), filled with named_inputs; empty for a graph without one.
+    std::vector<ExportMadeLengths> made_lengths;
     // The padded parts that are the targets of losses that read each row's
     // length (TOFIX251 251.14: "audio", "durations"), in the losses' order
     // (251.15: a graph may have several); empty for none. The export writes

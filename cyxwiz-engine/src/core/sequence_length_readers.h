@@ -465,16 +465,23 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
 // read its own lengths (LayersSequenceLengthsInput); the text's are counted
 // from its pad id, every other part's are given beside it. A padded part as
 // the target of a loss that reads each row's length (TOFIX251 251.14) is
-// named in padded_targets, for every loss of the run (251.15).
+// named in padded_targets, for every loss of the run (251.15). The layers
+// that read a part's lengths on a slot (TOFIX251 251.16 / 251.16a: a Length
+// Regulator its text's, a Monotonic Alignment its text's and its audio's, as
+// AddMadeSequenceLengthsRoutes / AddAlignerSequenceLengthsRoutes route them)
+// are that part's slot_reader_nodes, and each Length Regulator's made lengths
+// with the readers only they reach are in made_lengths (design tofix251_s16
+// section 28).
 inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, CodeExportOptions& options) {
     options.packed_layer_nodes.clear();
     options.named_inputs.clear();
+    options.made_lengths.clear();
     options.padded_targets.clear();
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
         // A target the model makes (TOFIX251 251.16a) is no part: the
-        // export refuses its graph (the Length Regulator it needs).
+        // forward returns it (the export's made target).
         for (const CompiledLoss& loss : RunLosses(config))
             if (loss.target_padded && !loss.target_part.empty() && LossReadsTargetLengths(loss.type) &&
                 std::find(options.padded_targets.begin(), options.padded_targets.end(), loss.target_part) ==
@@ -489,8 +496,24 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
             named.pin_id = field.pin_id;
             for (size_t i = 0; i < input.size(); ++i)
                 if (input[i] == f) named.packed_layer_nodes.push_back(config.layers[i].node_id);
+            for (size_t i = 0; i < config.layers.size(); ++i) {
+                const bool aligner = config.layers[i].type == gui::NodeType::MonotonicAlignment;
+                const bool text_slot = aligner || MakesSequenceLengths(config, i);
+                if ((text_slot && field.name == kSpeechTextField) || (aligner && field.name == kSpeechAudioField))
+                    named.slot_reader_nodes.push_back(config.layers[i].node_id);
+            }
             if (field.name == kSpeechTextField) named.pad_id = kSpeechTextPadId;
             options.named_inputs.push_back(std::move(named));
+        }
+        const auto made_by = LayersMadeSequenceLengthsBy(config);
+        for (size_t m = 0; m < config.layers.size(); ++m) {
+            if (!MakesSequenceLengths(config, m)) continue;
+            ExportMadeLengths made;
+            made.maker_node = config.layers[m].node_id;
+            made.frames_part = config.layers[m].frames_part;
+            for (size_t i = 0; i < made_by.size(); ++i)
+                if (made_by[i] == m) made.reader_nodes.push_back(config.layers[i].node_id);
+            options.made_lengths.push_back(std::move(made));
         }
         return;
     }
