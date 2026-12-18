@@ -3167,8 +3167,9 @@ const TrainingPlotPanel::DrawnCache& TrainingPlotPanel::Drawn() {
     return drawn_;
 }
 
-TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot() const {
+TrainingStatusSnapshot TrainingPlotPanel::GetStatusSnapshot(training_dashboard::HeaderFacts* run) const {
     std::lock_guard<std::mutex> lock(data_mutex_);
+    if (run) *run = HeaderFactsNow();
 
     TrainingStatusSnapshot snapshot;
     snapshot.has_data = !train_loss_.values.empty();

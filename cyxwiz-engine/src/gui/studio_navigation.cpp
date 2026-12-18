@@ -25,7 +25,7 @@ struct Destination {
 constexpr Destination canvas{Page::Canvas, ICON_FA_DIAGRAM_PROJECT " Studio", "Return to the Studio canvas"};
 constexpr Destination locate{Page::Canvas, ICON_FA_DIAGRAM_PROJECT " Locate in Studio", "Select and center this graph node"};
 constexpr Destination outline{Page::Outline, ICON_FA_LIST " Graph outline", "Find a node in this graph by name or ID"};
-constexpr Destination model{Page::Model, ICON_FA_CUBE " Viewport", "Orbit the current compiled dense network"};
+constexpr Destination model{Page::Model, ICON_FA_CUBE " Viewport", "Inspect the compiled network or explore a read-only architecture pattern"};
 constexpr Destination data{Page::Data, ICON_FA_DATABASE " Data Studio", "Focus Data Studio without changing its open tabs"};
 constexpr Destination systemInfo{Page::System, ICON_FA_CIRCLE_INFO " System Information", "Inspect devices, runtime and training details in the Viewport"};
 constexpr Destination training{Page::Training, ICON_FA_CHART_LINE " Training", "Focus the Training Dashboard without starting a run"};
@@ -34,7 +34,7 @@ constexpr Destination panels{Page::Panels, ICON_FA_MAGNIFYING_GLASS " Panels", "
 constexpr Destination properties{Page::Properties, ICON_FA_SLIDERS " Properties", "Open settings for this node"};
 constexpr Destination info{Page::Info, ICON_FA_CIRCLE_INFO " Node Info", "Show documentation for this node"};
 constexpr Destination debug{Page::Debugger, ICON_FA_BUG " Debugger", "Inspect this node without starting a debug run"};
-constexpr Destination view{Page::Model, ICON_FA_CUBE " View in 3D", "Show the dense network. Input and dense layers are selectable."};
+constexpr Destination view{Page::Model, ICON_FA_CUBE " View in 3D", "Inspect this node in the compiled model. The current filter may hide it."};
 
 // A selected dock tab can be visible without having keyboard focus. Reveal a
 // background tab or minimized window first, so the toggle never hides it unseen.
@@ -94,7 +94,7 @@ void StudioNavigation::Sync(NodeEditor& e) {
     restore_ = {};
     history_.clear();
     search_[0] = 0;
-    pressed_ = -1;
+    LeaveBlock();
     inspector_page_ = Page::Properties;
     inspector_node_ = -1;
     inspector_focus_ = false;
@@ -139,6 +139,8 @@ void StudioNavigation::RememberPlace(NodeEditor& e, StudioPage source) {
     Place from = current_;
     from.page = source;
     from.id = e.GetSelectedNodeId();
+    from.yaw = yaw_;
+    from.pitch = pitch_;
     if (const auto* n = e.FindNodeById(from.id)) {
         from.type = static_cast<int>(n->type);
         from.extension = n->extension_type_id;
@@ -156,6 +158,12 @@ void StudioNavigation::Back(NodeEditor& e) {
         if (place.id >= 0 && (!n || static_cast<int>(n->type) != place.type ||
                              n->extension_type_id != place.extension)) continue;
         restore_ = place;
+        if (place.page == Page::Model || place.page == Page::System) {
+            yaw_ = place.yaw;
+            pitch_ = place.pitch;
+            e.selected_node_id_ = place.id;
+            if (e.properties_panel_) e.properties_panel_->SetSelectedNode(e.FindNodeById(place.id));
+        }
         OpenPlace(e, place.page, place.id, true);
         return;
     }
@@ -164,7 +172,10 @@ void StudioNavigation::Back(NodeEditor& e) {
 void StudioNavigation::OpenPlace(NodeEditor& e, Page page, int id, bool restore) {
     current_.page = page;
     if (page == Page::Canvas) {
-        if (!restore && id >= 0) e.FocusNode(id);
+        if (!restore && id >= 0) {
+            restore_ = {};  // An explicit Locate takes priority over deferred canvas selection.
+            e.FocusNode(id);
+        }
         else e.Raise();
         return;
     }
@@ -174,6 +185,10 @@ void StudioNavigation::OpenPlace(NodeEditor& e, Page page, int id, bool restore)
         return;
     }
     if (page == Page::Model || page == Page::System) model_ = page == Page::Model;
+    if (page == Page::Model && id >= 0 && !restore) {
+        pattern_id_.clear();
+        LeaveBlock();
+    }
     using Action = studio_cards::PanelAction;
     const auto action = page == Page::Properties ? Action::Properties : page == Page::Info ? Action::Info :
                         page == Page::Debugger ? Action::Debugger : Action::None;
@@ -190,7 +205,12 @@ void StudioNavigation::OpenPlace(NodeEditor& e, Page page, int id, bool restore)
                 e.FocusNode(id, false);
             }
         }
-        if (e.properties_panel_ && id != e.GetSelectedNodeId()) e.properties_panel_->SetSelectedNode(node);
+        // A central Viewport hides Studio. Publish the ID now so a second
+        // shortcut cannot read the previous selection before BeginCanvas.
+        if (id != e.GetSelectedNodeId()) {
+            e.selected_node_id_ = id;
+            if (e.properties_panel_) e.properties_panel_->SetSelectedNode(node);
+        }
         if (e.node_selected_callback_) e.node_selected_callback_(node, action);
     } else if (open_) {
         open_(page);
@@ -201,23 +221,42 @@ void StudioNavigation::DrawBar(NodeEditor& e, Page source, int id) {
     Sync(e);
     ImGui::PushID("StudioRoutes");
     const bool selected = id >= 0 && e.FindNodeById(id);
+    const bool in_viewport = source == Page::Model || source == Page::System;
     const bool compact = ImGui::GetContentRegionAvail().x < 330.f;
     const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
     const float gap = ImGui::GetStyle().ItemSpacing.x;
     const char* back = compact ? ICON_FA_ARROW_LEFT : ICON_FA_ARROW_LEFT " Back";
+    auto route_button = [&](const char* label, const char* tip, bool active = false) {
+        if (!in_viewport) return Button(label, tip, active);
+        const bool hit = cyxwiz::ui::GhostButton(label, true, nullptr, active);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+        return hit;
+    };
+    const auto width = [&](const char* label) {
+        return in_viewport ? cyxwiz::ui::ButtonWidth(label, cyxwiz::ui::ButtonSize::Small) : Width(label);
+    };
     ImGui::BeginDisabled(history_.empty());
-    if (Button(back, "Return to the previous view and selection (Alt+Left)")) Back(e);
+    if (route_button(back, "Return to the previous view and selection (Alt+Left)")) Back(e);
     ImGui::EndDisabled();
     constexpr auto more = ICON_FA_LIST " Links";
+    if (source == Page::Model && selected) {
+        const auto title = inspector::InstanceName(e.GetNodes(), *e.FindNodeById(id)) + "  #" + std::to_string(id);
+        if (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::CalcTextSize(title.c_str()).x +
+            width(more) + 2 * gap < right) ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(cyxwiz::ui::CurrentTokens().accent_text, "%s", title.c_str());
+        ImGui::PopTextWrapPos();
+    }
     std::vector<Destination> hidden;
     auto link = [&](Destination dest) {
         if (!hidden.empty() || ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x +
-                                   2 * gap + Width(dest.label) + Width(more) > right) {
+                                   2 * gap + width(dest.label) + width(more) > right) {
             hidden.push_back(dest);
             return;
         }
         ImGui::SameLine();
-        if (Button(dest.label, dest.tip, dest.page == source)) {
+        if (route_button(dest.label, dest.tip, dest.page == source)) {
             current_.page = source;
             Activate(e, dest.page, id);
         }
@@ -233,11 +272,13 @@ void StudioNavigation::DrawBar(NodeEditor& e, Page source, int id) {
     } else {
         link(selected ? locate : canvas);
         if (selected) { link(properties); link(info); link(debug); }
-        link(training); link(console); link(data); link(panels);
+        if (source == Page::System) link(training);
+        else hidden.push_back(training);
+        hidden.insert(hidden.end(), {outline, console, data, panels});
     }
     if (!hidden.empty()) {
-        if (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + gap + Width(more) <= right) ImGui::SameLine();
-        if (Button(more, "More links to engine panels")) ImGui::OpenPopup("##MoreLinks");
+        if (ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + gap + width(more) <= right) ImGui::SameLine();
+        if (route_button(more, "More links to engine panels")) ImGui::OpenPopup("##MoreLinks");
         if (ImGui::BeginPopup("##MoreLinks")) {
             for (const auto& dest : hidden) {
                 if (ImGui::MenuItem(dest.label)) {
@@ -438,24 +479,108 @@ void StudioNavigation::DrawDataLinks(NodeEditor& e) {
 void StudioNavigation::DrawPropertiesLinks(NodeEditor& e, int id) {
     DrawBar(e, Page::Properties, id);
 }
+void StudioNavigation::PrepareViewport() {
+    // Apply only explicit layout requests, before Begin. Ordinary panel links
+    // must respect the user's saved dock or detached window.
+    const ImGuiID target = viewport_target_;
+    viewport_target_ = 0;
+    if (!target) return;
+    if (auto* leaf = ImGui::DockBuilderGetNode(target); leaf && leaf->IsLeafNode()) {
+        ImGui::SetNextWindowDockID(target, ImGuiCond_Always);
+        ImGui::SetNextWindowFocus();
+    }
+}
+
 bool StudioNavigation::DrawViewport(NodeEditor& e) {
     Sync(e);
-    const char* title = ICON_FA_CUBE " 3D model";
-    if (Button(title, model.tip, model_)) {
-        current_.page = model_ ? Page::Model : Page::System;
+    namespace ui = cyxwiz::ui;
+    auto* studio = ImGui::FindWindowByName(NodeEditor::kWindowId);
+    const auto dock = ImGui::GetWindowDockID();
+    const bool central = studio && dock && studio->DockId == dock;
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const auto width = [](const char* label) { return ui::ButtonWidth(label, ui::ButtonSize::Small); };
+    const bool compact = ImGui::GetContentRegionAvail().x < 700.f;
+    bool first = true;
+    auto next = [&](const char* label) {
+        if (!first && ImGui::GetItemRectMax().x + gap + width(label) <= right) ImGui::SameLine();
+        first = false;
+    };
+    auto tool = [&](const char* label, const char* tip, bool on = false) {
+        next(label);
+        const bool hit = ui::GhostButton(label, true, nullptr, on);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
+        if (on) {
+            const auto end = ImGui::GetItemRectMax();
+            ImGui::GetWindowDrawList()->AddLine({ImGui::GetItemRectMin().x, end.y}, end,
+                ImGui::GetColorU32(ui::CurrentTokens().accent_text), 2.f);
+        }
+        return hit;
+    };
+    if (tool(ICON_FA_CUBE " Model", model.tip, model_) && !model_) {
+        current_.page = Page::System;
         Activate(e, Page::Model);
     }
-    if (ImGui::GetContentRegionAvail().x >= Width(title) + Width(systemInfo.label) + ImGui::GetStyle().ItemSpacing.x)
-        ImGui::SameLine();
-    const char* system = ImGui::GetContentRegionAvail().x < Width(systemInfo.label) ?
-        ICON_FA_CIRCLE_INFO " System" : systemInfo.label;
-    if (Button(system, systemInfo.tip, !model_)) {
-        current_.page = model_ ? Page::Model : Page::System;
+    if (tool(compact ? ICON_FA_CIRCLE_INFO " System" : systemInfo.label, systemInfo.tip, !model_) && model_) {
+        current_.page = Page::Model;
         Activate(e, Page::System);
     }
-    DrawBar(e, model_ ? Page::Model : Page::System, e.GetSelectedNodeId());
-    ImGui::Separator();
+    const char* layout = central ? ICON_FA_COMPRESS " Dock below" : ICON_FA_EXPAND " Return to center";
+    if (model_ && layout_ == Layout::Orbit) {
+        if (tool(compact ? ICON_FA_ROTATE_LEFT : ICON_FA_ROTATE_LEFT " Reset orbit",
+                 "Reset the model camera. Drag or focus the scene and use arrow keys to orbit.")) {
+            yaw_ = .53f;
+            pitch_ = .29f;
+        }
+    }
+    if (tool(layout, central ? "Dock below Studio to see the graph and model together" :
+                              "Return the Viewport to the Studio tab group above")) {
+        if (!studio || !studio->DockId || !studio->DockNode) {
+            e.Raise();
+        } else if (!central) {
+            viewport_home_ = dock;
+            viewport_target_ = studio->DockId;
+        } else {
+            // Reuse the lower tab group when possible. A one-tab group can
+            // disappear on expansion. Fall back to a new resizable split.
+            auto* root = ImGui::DockNodeGetRootNode(studio->DockNode);
+            auto below = [&](ImGuiID id) {
+                auto* n = id ? ImGui::DockBuilderGetNode(id) : nullptr;
+                return n && n->IsLeafNode() && ImGui::DockNodeGetRootNode(n) == root &&
+                       n->Pos.y > studio->Pos.y && n->Pos.x < studio->Pos.x + studio->Size.x &&
+                       n->Pos.x + n->Size.x > studio->Pos.x;
+            };
+            if (below(viewport_home_)) viewport_target_ = viewport_home_;
+            else if (auto* console_window = ImGui::FindWindowByName("Console");
+                     console_window && below(console_window->DockId)) viewport_target_ = console_window->DockId;
+            else if (auto* dashboard = ImGui::FindWindowByName("Training Dashboard");
+                     dashboard && below(dashboard->DockId) && dashboard->DockNode &&
+                     dashboard->DockNode->Size.x > 48.f * ImGui::GetFontSize()) {
+                // When expansion removed the last tab on the lower left,
+                // restore that split beside the plots, leaving Studio its height.
+                ImGui::DockContextQueueDock(GImGui, nullptr, dashboard->DockNode, ImGui::GetCurrentWindow(),
+                                            ImGuiDir_Left, .58f, false);
+            } else ImGui::DockContextQueueDock(GImGui, nullptr, studio->DockNode, ImGui::GetCurrentWindow(),
+                                             ImGuiDir_Down, .5f, false);
+            e.Raise();
+        }
+    }
+    next(iconSlot);
+    const bool shown = PanelShown("Graph outline", outline_);
+    if (CanvasToggle(CanvasIcon::Outline, shown, shown ? "Hide graph outline" : "Show graph outline")) {
+        outline_ = !shown;
+        if (outline_) BringToFront("Graph outline");
+    }
+    next(iconSlot);
+    bool* visible = e.properties_panel_ ? e.properties_panel_->GetVisiblePtr() : nullptr;
+    const bool inspecting = PanelShown("Properties", visible && *visible);
+    if (CanvasToggle(CanvasIcon::Inspector, inspecting, inspecting ? "Hide node inspector" :
+                     "Show node inspector", visible != nullptr)) {
+        *visible = !inspecting;
+        if (*visible) BringToFront("Properties");
+    }
     if (model_) DrawModel(e);
+    if (!model_ || pattern_id_.empty()) DrawBar(e, model_ ? Page::Model : Page::System, e.GetSelectedNodeId());
     return model_;
 }
 
@@ -502,11 +627,15 @@ void StudioNavigation::DrawOutline(NodeEditor& e) {
                                      ? units->second : std::string();
                 const auto start = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##row", active, 0, {0, ImGui::GetFrameHeight()})) {
-                    current_.page = Page::Outline;
-                    Activate(e, Page::Canvas, node.id);
+                    const auto* studio = ImGui::FindWindowByName(NodeEditor::kWindowId);
+                    const auto* viewport = ImGui::FindWindowByName("Viewport");
+                    const bool in_model = model_ && pattern_id_.empty() && viewport && viewport->WasActive &&
+                        PanelShown("Viewport", true) && studio && studio->DockId && studio->DockId == viewport->DockId;
+                    current_.page = in_model ? Page::Model : Page::Outline;
+                    Activate(e, in_model ? inspector_page_ : Page::Canvas, node.id);
                 }
                 if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Locate %s %s in Studio%s%s", name.c_str(), id.c_str(),
+                    ImGui::SetTooltip("Select %s %s in Studio%s%s", name.c_str(), id.c_str(),
                                       value.empty() ? "" : "\nOutput units  ", value.c_str());
                 if (ImGui::IsItemVisible()) {
                     const auto end = ImGui::GetItemRectMax();

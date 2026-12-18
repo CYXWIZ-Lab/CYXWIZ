@@ -3,6 +3,7 @@
 #include "../src/core/studio_inspector_presentation.h"
 #include "../src/core/studio_canvas_layout.h"
 #include "../src/core/studio_model_presentation.h"
+#include "../src/core/studio_architecture_presentation.h"
 #include "../src/gui/studio_geometry.h"
 #include "../src/gui/node_editor.h"
 #include "../src/gui/studio_canvas_cards.h"
@@ -144,6 +145,64 @@ int main() {
               "Keep both panel toggles and fold zoom and minimap only when needed");
     }
     namespace model = cyxwiz::studio_model;
+    {
+        using G = model::Glyph;
+        using T = gui::NodeType;
+        model::Stage block{17,G::Transformer,"custom",{},0,T::CyxTransformerDecoder};
+        block.params = {{"d_model","96"},{"num_heads","6"},{"dim_feedforward","384"},
+                        {"repeat","3"},{"step_signal","step_embedding"}};
+        model::ExplainBlock(block);
+        auto has = [&](const std::string& name,const std::string& detail="") {
+            if (!block.inside) return false;
+            for (const auto& s : block.inside->stages)
+                if (s.name == name && (detail.empty() || s.shape == detail)) return true;
+            return false;
+        };
+        Check(has("Causal mask") && has("Query","6 x 16") && has("Step signal"), "Cyx decoder uses actual configuration");
+        Check(!model::Contains(block,0), "Conceptual operation is never a Studio target");
+        block = {17,G::Transformer,"custom",{},0,T::MultiHeadAttention};
+        block.params = {{"embed_dim","96"},{"num_heads","6"}};
+        model::ExplainBlock(block);
+        Check(has("Query","6 x 16") && !has("Causal mask") && !has("Add"), "Standalone attention excludes decoder operations");
+        block.params["causal"] = "true";
+        model::ExplainBlock(block);
+        Check(has("Causal mask"), "Attention reads causal flag");
+        block.params["position_encoding"]="rope";
+        block.params["qk_norm"]="true";
+        model::ExplainBlock(block);
+        Check(has("Normalize K") && has("Rotate Q") && has("Causal mask"), "Cyx Attention preset options");
+        block.params["num_heads"]="5";
+        model::ExplainBlock(block);
+        Check(!block.inside && !block.help.empty(),"Invalid head count clears previous explanation");
+        block = {17,G::Transformer,"custom",{},0,T::TransformerDecoder};
+        model::ExplainBlock(block);
+        Check(block.inside && block.inside->second_row>0 &&
+              block.inside->second_row < static_cast<int>(block.inside->stages.size()) &&
+              has("Add","residual") && has("Dropout"),"Draw decoder feed-forward path after the attention residual");
+        block = {17,G::Transformer,"custom",{},0,T::LSTM};
+        model::ExplainBlock(block);
+        Check(has("Previous c") && has("Output gate") && has("Retain"), "LSTM state paths");
+        for (auto type : {T::RNN,T::GRU,T::TransformerEncoder,T::SqueezeExcitation}) {
+            block = {17,G::Transformer,"custom",{},0,type};
+            model::ExplainBlock(block);
+            Check(has("Output") && !has("Causal mask"), "Noncausal block explanation");
+            auto slots = model::PlaceStages(*block.inside);
+            for (auto e : block.inside->edges) Check(slots[e.from].rank < slots[e.to].rank, "Forward routes");
+        }
+        model::Stage conv{50,G::Convolution,"renamed",{},64,T::Conv2D};
+        model::Stage act{23,G::Activation,"activation",{},0,T::ReLU};
+        model::Stage pool{42,G::Pooling,"down"}, up{64,G::Convolution,"up"};
+        pool.step=1; up.step=-1;
+        model::Stage head{12,G::Convolution,"output",{},2,T::Conv2D};
+        auto d=model::Arrange({head,up,pool,act,conv,{8,G::Operation,"merge"}},
+            {{50,23},{23,42},{42,64},{64,8},{23,8},{8,12}},false);
+        auto grouped=model::GroupFeatures(d);
+        Check(grouped.stages.size()==5 && grouped.edges.size()==5 && model::Contains(grouped.stages.front(),23),
+              "Follow graph endpoints across visual groups");
+        auto slots=model::PlaceStages(grouped);
+        Check(slots[1].y>slots[0].y && slots[3].y==slots[0].y, "Scale changes drive the diagram");
+        for (auto slot:model::PlaceStages(grouped,true)) Check(slot.y==0,"Linear remains flat");
+    }
     const std::vector<model::Layer> dense{{1,64}, {5,128}, {7,64}, {9,10}};
     const auto start = model::Project(dense, .53f, .29f);
     Check(start.offsets == std::vector<std::size_t>{0,64,192,256,266}, "Digits projection preserves layer widths");
@@ -155,6 +214,32 @@ int main() {
               std::abs(dot.y) <= moved.extent_y && std::isfinite(dot.depth), "Orbit retains layer and extents");
     }
     Check(model::Project({}, 0, 0).points.empty(), "Empty model");
+    {
+        using G = model::Glyph;
+        // Intentionally out of order, repeated labels and a folded preprocessing route.
+        const std::vector<model::Stage> stages{
+            {77, G::Dense, "Dense", "10"}, {31, G::Activation, "ReLU", "128"},
+            {94, G::Input, "Data", "64"}, {12, G::Dense, "Dense", "128"}};
+        const std::vector<model::Edge> graph{{94, 11}, {11, 12}, {12, 31}, {31, 77}};
+        const auto all = model::Arrange(stages, graph, false);
+        Check(all.stages.size() == 4 && all.stages[0].id == 94 && all.stages[1].id == 12 &&
+              all.stages[2].id == 31 && all.stages[3].id == 77, "Actual routes order repeated layer names");
+        const auto filtered = model::Arrange(stages, graph, true);
+        Check(filtered.stages.size() == 3 && filtered.stages[2].id == 77 && filtered.edges.size() == 2 &&
+              filtered.edges.front().folded && filtered.edges.back().folded, "Filter retains exact endpoints");
+        const auto branched = model::Arrange(stages, {{94,12},{94,31},{12,77},{31,77}}, false);
+        Check(branched.edges.size() == 4 && std::none_of(branched.edges.begin(), branched.edges.end(),
+            [&](auto e) { return branched.stages[e.from].id == 12 && branched.stages[e.to].id == 31; }),
+            "A branch is never joined to its sibling by display order");
+        const auto skip = model::Arrange(stages, {{94,12},{12,31},{31,77},{12,77}}, false);
+        Check(std::any_of(skip.edges.begin(), skip.edges.end(),
+            [](auto e) { return e.from == 1 && e.to == 3; }), "Residual bypass stays visible");
+        const auto cycle = model::Arrange(stages, {{94,11},{11,13},{13,11},{13,12}}, false);
+        Check(cycle.edges.size() == 1 && cycle.edges.front().folded, "Hidden cycle terminates");
+        Check(model::Arrange({}, {}, false).stages.empty(), "Empty model remains empty");
+        Check(model::SectionStart(78, 77, 16) == 62 && model::SectionStart(78, 39, 16) == 31 &&
+              model::SectionStart(4, 0, 16) == 0, "Bounded orbit section follows the selected layer");
+    }
     Check(model::Project({{2,0}, {3,100000000}}, 0, 0).points.size() == 144, "Bound large layer samples");
     using namespace cyxwiz::studio_toolbar;
     namespace canvas = cyxwiz::studio_canvas;

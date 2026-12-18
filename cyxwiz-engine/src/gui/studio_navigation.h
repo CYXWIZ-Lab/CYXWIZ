@@ -29,6 +29,7 @@ public:
     void DrawPropertiesLinks(NodeEditor&, int node);
     void DrawDataLinks(NodeEditor&);
     void DrawOutline(NodeEditor&);
+    void PrepareViewport();
     bool DrawViewport(NodeEditor&);
     void BeginCanvas(NodeEditor&);
     void RememberCamera(float zoom, float x, float y);
@@ -42,6 +43,7 @@ private:
         int type = -1;
         std::string extension;
         float zoom = 0, x = 0, y = 0;
+        float yaw = .53f, pitch = .29f;
     };
     void Sync(NodeEditor&);
     void Back(NodeEditor&);
@@ -61,8 +63,22 @@ private:
     std::uint64_t generation_ = 0;
     bool outline_ = true;
     bool model_ = true;
+    unsigned int viewport_home_ = 0, viewport_target_ = 0;
     char search_[128]{};
     float yaw_ = .53f, pitch_ = .29f;
     int pressed_ = -1;
+    // The model view is per workspace. Pattern previews never select live graph IDs.
+    enum class Layout { Structure, Orbit, Linear };
+    enum class Filter { Architecture, Full, Dense };
+    Layout layout_ = Layout::Structure;
+    Filter filter_ = Filter::Architecture;
+    bool connections_ = true, grid_ = true, labels_ = true, details_ = true;
+    std::string pattern_id_;
+    bool graph_structure_ = false;
+    int example_node_ = -1;
+    int expanded_ = -1, operation_ = -1;
+    float magnification_ = 1.f, pan_x_ = 0, pan_y_ = 0;
+    void FitModel() { magnification_ = 1.f; pan_x_ = pan_y_ = 0; }
+    void LeaveBlock() { expanded_ = operation_ = pressed_ = -1; FitModel(); }
 };
 } // namespace gui
