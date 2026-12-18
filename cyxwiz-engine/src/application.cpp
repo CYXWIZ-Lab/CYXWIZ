@@ -477,6 +477,17 @@ bool CyxWizApp::Initialize() {
 
     // Setup Platform/Renderer backends
 #ifdef _WIN32
+    // A Windows virtual Delete can arrive with only the extended flag
+    // and no scan code. GLFW cannot map that event. Queue one complete
+    // tap for ImGui so normal focus/text handling still owns the key.
+    glfwSetKeyCallback(window_, [](GLFWwindow*, int key, int scan, int action, int) {
+        constexpr int extended_without_scan = 0x100;
+        if (key != GLFW_KEY_UNKNOWN || scan != extended_without_scan || action != GLFW_PRESS ||
+            !(GetKeyState(VK_DELETE) & 0x8000)) return;
+        auto& io = ImGui::GetIO();
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        io.AddKeyEvent(ImGuiKey_Delete, false);
+    });
     // Windows can deliver a wheel tick before the pending cursor move. Queue its
     // position first so ImGui routes the tick to the panel under the pointer.
     // The GLFW backend chains this callback before submitting the wheel itself.

@@ -74,6 +74,11 @@ inline void FitCards(std::vector<Box>& boxes, float zoom) {
     }
 }
 
+// Keep the same grid point at the center of a resized manual view.
+inline float RestoredPan(float pan, float previous, float current) {
+    return pan + .5f * (current - previous);
+}
+
 inline float FitZoom(float width, float height, float graph_width, float graph_height) {
     const auto scale = [](float pixels, float extent) {
         const float inset = std::min(48.f, pixels * .05f);

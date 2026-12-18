@@ -5,6 +5,7 @@
 #include "node_editor.h"
 #include "node_editor_task_nodes.h"
 #include "studio_canvas_cards.h"
+#include "studio_geometry.h"
 #include "../core/studio_canvas_layout.h"
 #include "appearance_settings.h"
 #include "../core/freeze_actions.h"
@@ -140,6 +141,15 @@ void NodeEditor::ShowNodes(std::vector<int> node_ids) {
     }
     pending_show_nodes_ = std::move(node_ids);
     Raise();
+}
+
+// The Viewport can publish a selection while the canvas tab is hidden.
+// Record the same identity in both paths so removal invalidates the Info pin.
+void NodeEditor::PublishNodeSelection(const MLNode* node, studio_cards::PanelAction action) {
+    info_node_id_ = info_shown_id_ = node ? node->id : -1;
+    if (node) info_shown_type_ = node->type;
+    info_shown_extension_ = node ? node->extension_type_id : std::string{};
+    if (node_selected_callback_) node_selected_callback_(node, action);
 }
 
 void NodeEditor::Raise() {
@@ -477,7 +487,8 @@ void NodeEditor::Render() {
         const auto fit_zoom = ImGui::GetID("##OpeningFitZoom");
         const auto fit_x = ImGui::GetID("##OpeningFitX");
         const auto fit_y = ImGui::GetID("##OpeningFitY");
-        navigation_.BeginCanvas(*this);
+        const float graph_height = room.y - footer.height;
+        const bool resized_history = navigation_.BeginCanvas(*this, room.x, graph_height);
         const ImVec2 previous_pan = ImNodes::EditorContextGetPanning();
         const bool resized = room.x != canvas_size_.x || room.y != canvas_size_.y;
         if (zoom_ != storage.GetFloat(fit_zoom) || previous_pan.x != storage.GetFloat(fit_x) ||
@@ -862,7 +873,23 @@ void NodeEditor::Render() {
             RenderMinimap();
         }
         RenderSavedPatternNotice(footer.height);
-        if ((navigation_.TakeFit() || first_view || (resized && storage.GetFloat(fit_zoom) == zoom_)) &&
+        // The center of a wide manual view may be empty space between
+        // branches. Only fall back to Fit if the new bounds lost every card.
+        const auto lost_graph = [&] {
+            if (!resized_history && !resized) return false;
+            const auto pan = ImNodes::EditorContextGetPanning();
+            for (int id : placed_this_frame_) {
+                const auto at = cached_node_positions_.find(id);
+                if (at == cached_node_positions_.end()) continue;
+                const auto offset = ImNodes::GetNodeDisplayOffset(id);
+                const auto size = ImNodes::GetNodeDimensions(id);
+                const float x = (at->second.x + offset.x) * zoom_ + pan.x;
+                const float y = (at->second.y + offset.y) * zoom_ + pan.y;
+                if (x < room.x && y < graph_height && x + size.x > 0 && y + size.y > 0) return false;
+            }
+            return true;
+        };
+        if ((navigation_.TakeFit() || first_view || (resized && storage.GetFloat(fit_zoom) == zoom_) || lost_graph()) &&
             !placed_this_frame_.empty() && !pending_context_reset_ && room.y > footer.height) {
             canvas_size_.y -= footer.height;
             FrameAll();
@@ -961,7 +988,9 @@ void NodeEditor::Render() {
 
         // Show node add search (top-right search box for quick node creation)
         const auto camera = ImNodes::EditorContextGetPanning();
-        navigation_.RememberCamera(zoom_, camera.x, camera.y);
+        const bool fitted = storage.GetFloat(fit_zoom) == zoom_ &&
+                            storage.GetFloat(fit_x) == camera.x && storage.GetFloat(fit_y) == camera.y;
+        navigation_.RememberCamera(zoom_, camera.x, camera.y, room.x, graph_height, fitted);
         ShowNodeAddSearch(footer.height);
 
         // A panel action commits on release and uses the normal selection sync.
@@ -1081,11 +1110,8 @@ void NodeEditor::Render() {
         const int info_id = frame_selected_subgraph_id_ >= 0 ? frame_selected_subgraph_id_ : selected_node_id_;
         if (info_id != info_node_id_ || reveal) {
             info_node_id_ = info_id;
-            if (const MLNode* node = info_id > 0 ? FindNodeById(info_id) : nullptr; node && node_selected_callback_) {
-                node_selected_callback_(node, reveal && info_id == target ? node_buttons_.Action() : PanelAction::None);
-                info_shown_id_ = info_id;
-                info_shown_type_ = node->type;
-                info_shown_extension_ = node->extension_type_id;
+            if (const MLNode* node = info_id > 0 ? FindNodeById(info_id) : nullptr) {
+                PublishNodeSelection(node, reveal && info_id == target ? node_buttons_.Action() : PanelAction::None);
             }
         }
         // A deselect keeps the node in the Info panel; a removed node leaves
@@ -1093,8 +1119,7 @@ void NodeEditor::Render() {
         const MLNode* shown = info_shown_id_ > 0 ? FindNodeById(info_shown_id_) : nullptr;
         if (info_shown_id_ > 0 &&
             (!shown || shown->type != info_shown_type_ || shown->extension_type_id != info_shown_extension_)) {
-            info_shown_id_ = -1;
-            if (node_selected_callback_) node_selected_callback_(nullptr, PanelAction::None);
+            PublishNodeSelection(nullptr, PanelAction::None);
         }
     }
     ImGui::End();
@@ -1122,7 +1147,6 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
     // reach the canvas, as the hint says); only the buttons below them do.
     // Both are sized here, so they are centred in the frame they first show.
     const ImGuiStyle& style = ImGui::GetStyle();
-    const float centre_x = canvas_origin_.x + canvas_size_.x * 0.5f;
     const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoNav |
                                    ImGuiWindowFlags_NoMove;
@@ -1154,14 +1178,20 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
     const float actions_h = rows * ui::ButtonHeight(ui::ButtonSize::Small) + (rows - 1.0f) * style.ItemSpacing.y +
                             style.WindowPadding.y * 2.0f;
 
-    // Shown whole or not at all: never cut by the canvas edges or the footer
-    const float room_h = canvas_size_.y - footer_height - 16.0f;
-    if (words_h + actions_h > room_h || std::max(words_w, actions_w) > canvas_size_.x - 16.0f) return;
-    const float top = canvas_origin_.y + 8.0f;
-    const float words_y = std::clamp(canvas_origin_.y + canvas_size_.y * 0.40f - words_h * 0.5f, top,
-                                     top + room_h - words_h - actions_h);
-
-    if (::gui::BeginCanvasOverlay("##EmptyCanvas", centre_x - words_w * 0.5f, words_y, words_w, words_h,
+    const studio::Rect canvas{canvas_origin_.x, canvas_origin_.y, canvas_origin_.x + canvas_size_.x,
+                              canvas_origin_.y + canvas_size_.y - footer_height};
+    const studio::Rect map{minimap_screen_min_.x, minimap_screen_min_.y,
+                           minimap_screen_max_.x, minimap_screen_max_.y};
+    const auto search_box = studio::SearchBox(canvas, map, std::max(28.f, ImGui::GetTextLineHeight() + 12.f));
+    auto area = studio::StartOverlay(canvas, map, search_box, std::max(words_w, actions_w), words_h + actions_h);
+    const bool heading = area.right > area.left;
+    if (!heading) {
+        area = studio::StartOverlay(canvas, map, search_box, actions_w, actions_h);
+        if (area.right <= area.left) return;
+    }
+    const float centre_x = (area.left + area.right) * .5f;
+    const float words_y = area.top;
+    if (heading && ::gui::BeginCanvasOverlay("##EmptyCanvas", centre_x - words_w * 0.5f, words_y, words_w, words_h,
                                   flags | ImGuiWindowFlags_NoInputs, true)) {
         const auto centred = [wrap](const char* line, const ImVec4& colour) {
             const float w = std::min(ImGui::CalcTextSize(line).x, wrap);
@@ -1174,7 +1204,7 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
         centred(text.title, t.text_bright);
         centred(text.hint, t.text_dim);
     }
-    ::gui::EndCanvasOverlay();
+    if (heading) ::gui::EndCanvasOverlay();
 
     // Before each button: beside the last one, or centred on a line of its own
     const auto place = [&](const char* label, bool first) {
@@ -1184,7 +1214,7 @@ void NodeEditor::RenderEmptyCanvas(float footer_height) {
         }
         ImGui::SetCursorPosX(style.WindowPadding.x + (widest - ui::ButtonWidth(label, ui::ButtonSize::Small)) * 0.5f);
     };
-    if (::gui::BeginCanvasOverlay("##EmptyCanvasActions", centre_x - actions_w * 0.5f, words_y + words_h, actions_w,
+    if (::gui::BeginCanvasOverlay("##EmptyCanvasActions", centre_x - actions_w * 0.5f, area.bottom - actions_h, actions_w,
                                   actions_h, flags, true)) {
         place(search, true);
         if (ui::SecondaryButton(search)) {
@@ -2804,46 +2834,6 @@ void NodeEditor::HandleInteractions() {
             ClearValidationState();  // Graph changed — stale compile results
             spdlog::info("Deleted link {}", deleted_link_id);
             links_.erase(it);
-        }
-    }
-
-    // Handle node deletion (Delete key)
-    const int num_selected_nodes = ImNodes::NumSelectedNodes();
-
-    // Debug: Log selection count (only when it changes)
-    static int last_selected_count = 0;
-    if (num_selected_nodes != last_selected_count) {
-        spdlog::debug("Selected nodes: {}", num_selected_nodes);
-        last_selected_count = num_selected_nodes;
-    }
-
-    // Only when the canvas has the keyboard: Delete in another panel's text
-    // field (or a field on a node) edits that text, not the graph.
-    const bool canvas_has_keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
-                                 !ImGui::GetIO().WantTextInput;
-    if (num_selected_nodes == 0 && selected_annotation_id_ >= 0 && canvas_has_keys &&
-        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        DeleteNote(selected_annotation_id_);  // a selected note (Delete did nothing)
-    }
-    if (num_selected_nodes > 0 && canvas_has_keys && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
-        SaveUndoState();  // Save state before deleting nodes
-
-        std::vector<int> selected_nodes(num_selected_nodes);
-        ImNodes::GetSelectedNodes(selected_nodes.data());
-
-        spdlog::info("Deleting {} selected nodes", num_selected_nodes);
-        for (int node_id : selected_nodes) {
-            DeleteNode(node_id);
-        }
-
-        // Clear selection after deletion to prevent stale node IDs
-        ImNodes::ClearNodeSelection();
-        ImNodes::ClearLinkSelection();
-        selected_node_id_ = -1;
-
-        // Also clear properties panel
-        if (properties_panel_) {
-            properties_panel_->ClearSelection();
         }
     }
 }

@@ -122,4 +122,24 @@ inline Rect SearchBox(Rect canvas, Rect map, float height) {
     return {left, top, right, top + height};
 }
 
+// Place the empty graph actions and their heading together. The search
+// box and minimap use the same screen coordinates as the canvas footer.
+inline Rect StartOverlay(Rect canvas, Rect map, Rect search, float width, float height) {
+    constexpr float gap = 5.f;
+    const float left = canvas.left + gap, right = canvas.right - gap;
+    const float top = std::max(canvas.top, search.bottom) + gap, bottom = canvas.bottom - gap;
+    if (width > right - left || height > bottom - top) return {};
+    float x = (left + right - width) * .5f;
+    float y = (top + bottom - height) * .5f;
+    if (map.right > map.left && x < map.right + gap && x + width > map.left - gap &&
+        y < map.bottom + gap && y + height > map.top - gap) {
+        if (top + height <= map.top - gap) y = map.top - gap - height;
+        else if (bottom - height >= map.bottom + gap) y = map.bottom + gap;
+        else if (left + width <= map.left - gap) x = map.left - gap - width;
+        else if (right - width >= map.right + gap) x = map.right + gap;
+        else return {};
+    }
+    return {x, y, x + width, y + height};
+}
+
 }  // namespace gui::studio

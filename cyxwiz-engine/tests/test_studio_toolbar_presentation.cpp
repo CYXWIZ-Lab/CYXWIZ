@@ -86,6 +86,22 @@ int main() {
     CheckCanvasCatalog();
     {
         using namespace gui::studio;
+        const Rect short_canvas{231, 174, 950, 353};
+        for (const float x : {241.f, 760.f}) {
+            for (const float y : {184.f, 287.f}) {
+                const Rect map{x, y, x + 180, y + 56};
+                const auto search = SearchBox(short_canvas, map, 28);
+                const auto start = StartOverlay(short_canvas, map, search, 512, 104);
+                Check(start.right - start.left == 512 && start.top > search.bottom &&
+                      start.bottom < short_canvas.bottom && start.left >= short_canvas.left &&
+                      start.right <= short_canvas.right, "Keep all start actions inside the short canvas");
+                Check(start.right < map.left || start.left > map.right ||
+                      start.bottom < map.top || start.top > map.bottom, "Avoid all four minimap corners");
+            }
+        }
+        const auto centered = StartOverlay(short_canvas, {}, SearchBox(short_canvas, {}, 28), 512, 104);
+        Check(centered.left + centered.right == 1181, "Center the start actions when the map is hidden");
+        Check(StartOverlay(short_canvas, {}, {}, 800, 104).right == 0, "Never draw a clipped start action");
         const Rect graph{204, 166, 1474, 591};
         float x = 840, y = 581;
         Check(FitWireLabel(x, y, 80, 20, graph) && x == 840 && y + 20 == 585,
@@ -145,6 +161,9 @@ int main() {
               "Keep both panel toggles and fold zoom and minimap only when needed");
     }
     namespace model = cyxwiz::studio_model;
+    Check(model::InputWidth({}, 1) == 0, "An unresolved shape must not become one feature");
+    Check(model::InputWidth({1}, 1) == 1, "A scalar feature remains visible");
+    Check(model::InputWidth({8, 32}, 32) == 32, "Keep the compiled per-token width");
     {
         using G = model::Glyph;
         using T = gui::NodeType;
@@ -281,6 +300,10 @@ int main() {
             Check(std::abs(b.cx - (origins[i] + 32) * z) < .001f, "Preserve saved centers");
         }
     }
+    Check(canvas::RestoredPan(-42, 800, 800) == -42, "Back preserves pan at the same size");
+    const float smaller = canvas::RestoredPan(70, 900, 300);
+    Check(150 - smaller == 450 - 70, "Back after a shrink preserves the grid center");
+    Check(canvas::RestoredPan(smaller, 300, 900) == 70, "Restoring the old size recovers the pan");
     const float small_fit = canvas::FitZoom(420, 220, 2580, 215);
     Check(small_fit < .25f && small_fit * 2580 < 420, "Fit shows the entire graph in a small dock");
     std::vector<canvas::Box> vertical{canvas::Card(0, 150, 1, Detail::Full), canvas::Card(0, 0, 1, Detail::Full),

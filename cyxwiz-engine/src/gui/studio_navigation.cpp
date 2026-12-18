@@ -1,6 +1,7 @@
 #include "studio_navigation.h"
 #include "../core/live_graph_compile.h"
 #include "../core/studio_toolbar_presentation.h"
+#include "../core/studio_canvas_layout.h"
 #include "../core/studio_inspector_presentation.h"
 #include "icons.h"
 #include "appearance_settings.h"
@@ -101,26 +102,38 @@ void StudioNavigation::Sync(NodeEditor& e) {
     fit_requested_ = false;
 }
 
-void StudioNavigation::RememberCamera(float zoom, float x, float y) {
+void StudioNavigation::RememberCamera(float zoom, float x, float y, float width, float height, bool fitted) {
+    if (width <= 0 || height <= 0) return;
+    current_.width = width;
+    current_.height = height;
+    current_.fitted = fitted;
     current_.zoom = zoom;
     current_.x = x;
     current_.y = y;
 }
 
-void StudioNavigation::BeginCanvas(NodeEditor& e) {
-    if (restore_.zoom <= 0.f) return;
+bool StudioNavigation::BeginCanvas(NodeEditor& e, float width, float height) {
+    if (restore_.zoom <= 0.f || width <= 0 || height <= 0) return false;
     auto place = std::move(restore_);
     restore_ = {};
     const auto* n = e.FindNodeById(place.id);
     if (place.id >= 0 && (!n || place.type != static_cast<int>(n->type) ||
-                          place.extension != n->extension_type_id)) return;
+                          place.extension != n->extension_type_id)) return false;
     e.pending_focus_node_id_ = -1;
     e.pending_show_nodes_.clear();
-    ImGui::GetStateStorage()->SetFloat(ImGui::GetID("##OpeningFitZoom"), 0.f);
+    using cyxwiz::studio_canvas::RestoredPan;
+    const bool resized = width != place.width || height != place.height;
+    // Use the normal post-layout Fit pass for a fitted view. Manual views
+    // keep their scale, even when Studio was hidden throughout the resize.
+    // Locate clears Fit even when the dock size is unchanged. Restore it
+    // on Back so a later maximize continues to follow the graph.
+    if (place.fitted) fit_requested_ = true;
     e.zoom_ = place.zoom;
-    ImNodes::EditorContextResetPanning({place.x, place.y});
+    ImNodes::EditorContextResetPanning({RestoredPan(place.x, place.width, width),
+                                       RestoredPan(place.y, place.height, height)});
     ImNodes::ClearNodeSelection();
     if (n && e.cached_node_positions_.count(place.id)) ImNodes::SelectNode(place.id);
+    return resized;
 }
 
 void StudioNavigation::Activate(NodeEditor& e, Page page, int id) {
@@ -211,7 +224,7 @@ void StudioNavigation::OpenPlace(NodeEditor& e, Page page, int id, bool restore)
             e.selected_node_id_ = id;
             if (e.properties_panel_) e.properties_panel_->SetSelectedNode(node);
         }
-        if (e.node_selected_callback_) e.node_selected_callback_(node, action);
+        e.PublishNodeSelection(node, action);
     } else if (open_) {
         open_(page);
     }

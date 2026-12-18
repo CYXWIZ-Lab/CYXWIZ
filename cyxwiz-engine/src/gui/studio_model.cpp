@@ -155,7 +155,7 @@ Diagram GraphDiagram(NodeEditor& e, const cyxwiz::TrainingConfiguration* config,
     } else {
         if (const auto* input = e.GetNodeForConfiguration(config->data_source_node_id)) {
             auto& s = add(*input, NodeType::DataInput, input->parameters);
-            s.units = config->input_shape.empty() ? 0 : config->input_size;
+            s.units = model::InputWidth(config->input_shape, config->input_size);
             s.shape = s.units ? cyxwiz::FormatCompiledShape(config->input_shape) : "Width pending";
         }
         for (const auto& layer : config->layers) {
@@ -198,10 +198,10 @@ std::string Label(const Stage& s, bool detail) {
     return s.name + (detail ? "  #" + std::to_string(s.id) : "") + (s.shape.empty() ? "" : "  " + s.shape);
 }
 
-void LayerTip(const Stage& s, bool sample) {
+void LayerTip(const Stage& s, bool sample, bool explanation) {
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 25);
-    ImGui::TextColored(Tone(s.glyph), "%s", Label(s, !sample).c_str());
+    ImGui::TextColored(Tone(s.glyph), "%s", Label(s, !sample && !explanation).c_str());
     const char* help = "A stage in the model. Follow the incoming and outgoing links.";
     switch (s.glyph) {
         case Glyph::Input: help = "Features supplied to the network."; break;
@@ -216,6 +216,7 @@ void LayerTip(const Stage& s, bool sample) {
     if (s.type != NodeType::Unknown || s.help.empty()) ImGui::TextWrapped("%s", help);
     if (!s.help.empty()) ImGui::TextWrapped("%s",s.help.c_str());
     if (s.inside) ImGui::TextDisabled("Double-click to expand");
+    else if (explanation) ImGui::TextDisabled("Select to inspect this configured operation");
     else ImGui::TextDisabled("%s", sample ? "Select to explore this example" : "Select to inspect this node");
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
@@ -430,7 +431,7 @@ int Structure(const Diagram& diagram, int selected, int& pressed, bool linear, b
     if (ImGui::IsItemActivated()) pressed=hit;
     if (ImGui::IsMouseDragging(0,4)) pressed=-1;
     if (hit>=0) {
-        for (const auto& s:nodes) if (s.id==hit) { LayerTip(s,sample); break; }
+        for (const auto& s:nodes) if (s.id==hit) { LayerTip(s, sample, diagram.explanation); break; }
         if (ImGui::IsItemDeactivated() && pressed==hit) { pressed=-1; return hit; }
     }
     return -1;
@@ -586,7 +587,7 @@ int Orbit(const Diagram& diagram, int selected, int& pressed, float& yaw, float&
     d->PopClipRect();
     if (ImGui::IsItemActivated()) pressed = hit;
     if (!dragging && hit >= 0) {
-        for (const auto& s : stages) if (s.id == hit) { LayerTip(s, sample); break; }
+        for (const auto& s : stages) if (s.id == hit) { LayerTip(s, sample, diagram.explanation); break; }
         if (ImGui::IsItemDeactivated() && pressed == hit) { pressed = -1; return hit; }
     }
     if (!ImGui::IsMouseDown(0)) pressed = -1;
@@ -793,8 +794,8 @@ void StudioNavigation::DrawModel(NodeEditor& editor) {
     ImGui::BeginChild("##StageBoard",{std::max(board,1.f),height},ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
     const auto picked=layout_==Layout::Orbit ?
-        Orbit(diagram,selected,pressed_,yaw_,pitch_,sample||owner,grid_,connections_,camera,height,labels_) :
-        Structure(diagram,selected,pressed_,layout_==Layout::Linear,sample||owner,grid_,connections_,labels_,camera,height,center);
+        Orbit(diagram,selected,pressed_,yaw_,pitch_,sample,grid_,connections_,camera,height,labels_) :
+        Structure(diagram,selected,pressed_,layout_==Layout::Linear,sample,grid_,connections_,labels_,camera,height,center);
     if (picked>=0) {
         pick(picked);
         if (!owner && ImGui::GetIO().MouseClickedLastCount[0]==2)
@@ -853,7 +854,7 @@ void StudioNavigation::DrawModel(NodeEditor& editor) {
             const auto tone = Tone(s.glyph);
             const auto label = Label(s, false);
             if (ui::GhostButton(label.c_str(), true, nullptr, selected == s.id, ui::ButtonSize::Small, &tone)) pick(s.id);
-            if (ImGui::IsItemHovered()) LayerTip(s, sample);
+            if (ImGui::IsItemHovered()) LayerTip(s, sample, diagram.explanation);
             if (selected == s.id) {
                 const auto end = ImGui::GetItemRectMax();
                 ImGui::GetWindowDrawList()->AddLine({ImGui::GetItemRectMin().x,end.y},end,Tint(t.accent_text),2);
@@ -875,7 +876,7 @@ void StudioNavigation::DrawModel(NodeEditor& editor) {
                     storage->SetBool(seek,true);
                 }
             }
-            if (ImGui::IsItemHovered()) LayerTip(s,sample||owner);
+            if (ImGui::IsItemHovered()) LayerTip(s, sample, diagram.explanation);
             ImGui::PopID();
         }
         ImGui::EndCombo();

@@ -84,7 +84,9 @@ void NodeEditor::Undo() {
     pending_positions_ = previous.positions;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;
-    pending_context_keep_view_ = true;
+    // An empty canvas has no useful graph transform. Let the normal
+    // opening Fit measure the restored cards after rebuilding ImNodes.
+    pending_context_keep_view_ = !before.empty();
     selected_node_ids_.clear();
     ClearValidationState();
     links_ = previous.links;
@@ -135,7 +137,9 @@ void NodeEditor::Redo() {
     pending_positions_ = next.positions;
     pending_positions_frames_ = 3;
     pending_context_reset_ = true;
-    pending_context_keep_view_ = true;
+    // An empty canvas has no useful graph transform. Let the normal
+    // opening Fit measure the restored cards after rebuilding ImNodes.
+    pending_context_keep_view_ = !before.empty();
     selected_node_ids_.clear();
     ClearValidationState();
     links_ = next.links;
@@ -474,6 +478,14 @@ void NodeEditor::HandleKeyboardShortcuts() {
 
     const bool ctrl = ImGui::GetIO().KeyCtrl;
     const bool shift = ImGui::GetIO().KeyShift;
+
+    // Share Edit > Delete selected, including its single undo snapshot.
+    if (!ctrl && !shift && !ImGui::GetIO().KeyAlt && !ImGui::GetIO().KeySuper &&
+        ImGui::IsKeyPressed(ImGuiKey_Delete, false)) {
+        if (ImNodes::NumSelectedNodes() > 0) DeleteSelected();
+        else if (selected_annotation_id_ >= 0) DeleteNote(selected_annotation_id_);
+        return;
+    }
 
     // Ctrl+Z - Undo
     if (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Z)) {

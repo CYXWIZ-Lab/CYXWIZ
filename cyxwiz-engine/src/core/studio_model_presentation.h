@@ -12,6 +12,12 @@
 
 namespace cyxwiz::studio_model {
 
+// The compiler starts the shape product at one, even before dimensions
+// are known. Only a resolved shape can supply a real feature count.
+inline std::size_t InputWidth(const std::vector<std::size_t>& shape, std::size_t width) {
+    return shape.empty() ? 0 : width;
+}
+
 struct Layer {
     int node;
     std::size_t units;

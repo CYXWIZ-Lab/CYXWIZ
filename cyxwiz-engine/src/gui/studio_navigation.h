@@ -31,8 +31,8 @@ public:
     void DrawOutline(NodeEditor&);
     void PrepareViewport();
     bool DrawViewport(NodeEditor&);
-    void BeginCanvas(NodeEditor&);
-    void RememberCamera(float zoom, float x, float y);
+    bool BeginCanvas(NodeEditor&, float width, float height);
+    void RememberCamera(float zoom, float x, float y, float width, float height, bool fitted);
     void RememberPlace(NodeEditor&, StudioPage source);
     void Activate(NodeEditor&, StudioPage, int id = -1);
 
@@ -43,6 +43,8 @@ private:
         int type = -1;
         std::string extension;
         float zoom = 0, x = 0, y = 0;
+        float width = 0, height = 0;
+        bool fitted = false;
         float yaw = .53f, pitch = .29f;
     };
     void Sync(NodeEditor&);
