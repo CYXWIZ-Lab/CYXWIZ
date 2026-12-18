@@ -1920,6 +1920,15 @@ int main(int argc, char** argv) {
     try {
         cyxwiz::GraphCompilerDatasetHooks hooks;
         hooks.is_dataset_registered = [](const std::string&) { return false; };
+        // A paired speech set is audio: the regulator's and the aligner's graphs
+        // have the Mel node on their training path (the Studio's loader says so).
+        hooks.labels_from_structure = [](const std::string& category) -> std::optional<bool> {
+            return category == "paired_speech";
+        };
+        hooks.preprocessing_domain = [](const std::string& category) -> std::optional<cyxwiz::PreprocessingDomain> {
+            if (category == "paired_speech") return cyxwiz::PreprocessingDomain::Audio;
+            return std::nullopt;
+        };
         cyxwiz::SetGraphCompilerDatasetHooks(hooks);
         const fs::path debug_root = fs::temp_directory_path() / "cyxwiz_oracle_train_debug";
         const cyxwiz::ScopedDebugRunRootOverrideForTesting debug_override(debug_root);
