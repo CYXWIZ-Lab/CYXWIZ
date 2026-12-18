@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../panel.h"
+#include "../../core/studio_live_debug.h"
 #include "../../core/debug_session.h"
 #include "../../core/debug_executor.h"
 #include "../../core/crash_run_recorder.h"
@@ -34,6 +35,7 @@
 namespace cyxwiz {
 
 class LiveGraphCompile;
+struct StudioOptimizerView;
 class DebugModelSession;
 struct ItemsRun;
 namespace occlusion {
@@ -118,6 +120,8 @@ public:
     // start.
     void SetRunStatusMessage(std::string message) { run_status_message_ = std::move(message); }
     void SetRunCompletedCallback(RunCompletedCallback callback) { run_completed_callback_ = std::move(callback); }
+    std::function<StudioRecording()> current_graph;
+    std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
     void SetGraphDomainCallback(GraphDomainCallback callback) { graph_domain_callback_ = std::move(callback); }
     // The way back to the canvas and on to training (TOFIX178 UI-1): the
@@ -356,6 +360,24 @@ private:
     bool load_in_progress_ = false;
     bool history_refresh_in_progress_ = false;
     bool history_loaded_ = false;
+    bool all_projects_ = false;
+    std::string history_scope_;
+    mutable std::shared_ptr<StudioRecording> recording_;
+    mutable std::string recording_id_;
+    int recorded_node_ = -1;
+    float recording_scale_ = 1.f;
+    bool center_recording_ = true;
+    const StudioRecording& Recording() const;
+    bool CanFocusRecorded(int id) const;
+    void RenderRecordedGraph(bool replay);
+    LiveMarker marker_;
+    int live_index_ = 0, live_sequence_ = 0;
+    std::map<std::pair<int, bool>, int> live_offsets_;
+    std::shared_ptr<StudioLiveDebug> live_;
+    void RenderBreakpoints();
+    void RenderLiveStatus();
+    std::shared_ptr<StudioOptimizerView> optimizer_;
+    void RenderOptimizer();
     // Live view of the running run, copied from the worker each frame.
     StudioDebuggerRunMode running_mode_ = StudioDebuggerRunMode::FullWorkflow;
     std::vector<StudioDebuggerStep> running_steps_;

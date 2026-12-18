@@ -2,6 +2,7 @@
 #include <cyxwiz/neural_provider_dispatch.h>
 #include "atomic_json_file.h"
 #include "debug_run_paths.h"
+#include "studio_replay_scope.h"
 #include "algorithms/arrayfire_backend_utils.h"
 #include "execution_device_context.h"
 #include "process_memory_snapshot.h"
@@ -637,6 +638,10 @@ void PopulateRunLevelTraceSummary(TrainingTraceSummary& summary) {
 } // namespace
 
 TrainingTraceCollector& TrainingTraceCollector::Instance() {
+    if (StudioReplayScope::Current()) {
+        static TrainingTraceCollector verification;
+        return verification;
+    }
     static TrainingTraceCollector collector;
     return collector;
 }
@@ -653,7 +658,7 @@ void TrainingTraceCollector::StartRun(const std::string& run_id) {
     run_started_ns_.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed);
     // The host-tensor peak shown with the run is this run's, not the highest
     // since the Engine started.
-    MemoryManager::ResetPeak();
+    if (!StudioReplayScope::Current()) MemoryManager::ResetPeak();
     run_id_ = run_id;
     randomness_ = TrainingRandomness{};
     status_ = "running";
@@ -1982,7 +1987,7 @@ void TrainingTraceCollector::FlushPersistedTrace() {
 }
 
 void TrainingTraceCollector::MaybePersistLocked(bool force) {
-    if (!settings_.persist_enabled) {
+    if (StudioReplayScope::Current() || !settings_.persist_enabled) {
         return;
     }
 

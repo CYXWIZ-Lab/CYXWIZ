@@ -1,5 +1,7 @@
 #include "../../core/runtime_timeline_layout.h"
 #include "studio_debugger_panel.h"
+#include "../../core/studio_recording.h"
+#include "../../core/project_manager.h"
 #include "studio_debugger_colors.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -779,9 +781,8 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     session_ = std::move(session);
     parked_latest_.reset();
     current_run_id_ = session_.run_id;
-    if (!session_.run_history.empty()) {
-        history_loaded_ = true;
-    }
+    history_loaded_ = false;
+    RequestRunHistoryRefresh();
     if (!session_.graph_domain.empty()) {
         smoke_capability_ = EvaluateSmokeCapability(session_.graph_domain);
         smoke_capability_known_ = true;
@@ -911,25 +912,37 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
         return;
     }
     history_refresh_in_progress_ = true;
+    const auto project = all_projects_ ? std::string{} : StudioProjectKey(ProjectManager::Instance().GetProjectRoot());
+    history_scope_ = project;
+    session_.run_history.clear();
+    training_run_rows_.clear();
     auto state = std::make_shared<AsyncLoadState>();
     auto training = std::make_shared<std::vector<training_snapshots::RunRow>>();
     AsyncTaskManager::Instance().RunAsync(
         "Studio Debugger: saved runs",
-        [state, training](LambdaTask&) {
-            auto history = DebugRunStore::ListRecent(8);
-            // Training runs that kept layer snapshots (6.3d), the newest 8.
-            for (const auto& id : ListRunsWithLayerCaptures()) {
+        [state, training, project](LambdaTask&) {
+            auto history = DebugRunStore::ListRecent(8, project);
+            for (const auto& id : ListRunsWithLayerCaptures(true)) {
+                const auto record = LoadTrainingRunRecord(id);
+                if (!project.empty() && (!record || StudioRecording::Decode(record->studio_graph).project != project))
+                    continue;
                 const auto captures = ListLayerCaptureInfo(id);
-                if (std::none_of(captures.begin(), captures.end(), [](const auto& c) { return c.epoch > 0; })) continue;
-                training->push_back(training_snapshots::TrainingRunRow(id, LoadTrainingRunRecord(id), captures));
+                if (!record && std::none_of(captures.begin(), captures.end(), [](const auto& c) { return c.epoch > 0; })) continue;
+                auto row = training_snapshots::TrainingRunRow(id, record, captures);
+                if (!record || StudioRecording::Decode(record->studio_graph).project.empty()) row.detail += "  |  Unassigned";
+                training->push_back(std::move(row));
                 if (training->size() >= 8) break;
             }
             std::lock_guard<std::mutex> lock(state->mutex);
             state->history = std::move(history);
         },
         nullptr,
-        [this, state, training](bool, const std::string&) {
+        [this, state, training, project](bool, const std::string&) {
             history_refresh_in_progress_ = false;
+            if (project != (all_projects_ ? std::string{} : StudioProjectKey(ProjectManager::Instance().GetProjectRoot()))) {
+                RequestRunHistoryRefresh();
+                return;
+            }
             history_loaded_ = true;
             training_run_rows_ = std::move(*training);
             std::lock_guard<std::mutex> lock(state->mutex);
@@ -976,7 +989,7 @@ void StudioDebuggerPanel::FollowCanvasNode(int node_id, const std::string& name,
         inspector_pending_ = false;
         return;
     }
-    const int matching = has_session_ && session_.graph_hash == graph_hash ? node_id : -1;
+    const int matching = has_session_ && session_.graph_hash == graph_hash && CanFocusRecorded(node_id) ? node_id : -1;
     const auto title = name + " #" + std::to_string(node_id);
     if (selected_graph_node_ == matching && title == canvas_node_title_) return;
     SelectGraphNode(matching);
@@ -995,7 +1008,7 @@ void StudioDebuggerPanel::InspectCanvasNode(int node_id, const std::string& name
     shown_training_run_.clear();
     section_view_[0] = 0;
     // Integer IDs can be reused by another graph. A panel shortcut never runs preflight.
-    SelectGraphNode(has_session_ && session_.graph_hash == graph_hash ? node_id : -1);
+    SelectGraphNode(has_session_ && session_.graph_hash == graph_hash && CanFocusRecorded(node_id) ? node_id : -1);
     canvas_node_title_ = name + " #" + std::to_string(node_id);
     active_section_ = StudioDebuggerSection::Overview;
     active_lens_ = StudioDebuggerLens::Overview;
@@ -1371,15 +1384,14 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
         "Studio Debugger: load saved run",
         [state, run_id](LambdaTask&) {
             auto record = DebugRunStore::Load(run_id);
-            auto history = DebugRunStore::ListRecent(8);
             std::lock_guard<std::mutex> lock(state->mutex);
-            state->history = std::move(history);
             if (!record) {
                 return;
             }
             StudioDebuggerSnapshot loaded;
             loaded.run_id = record->summary.run_id;
             loaded.graph_hash = record->summary.graph_hash;
+            loaded.studio_graph = record->summary.studio_graph;
             loaded.success = record->summary.success;
             loaded.failure_summary = record->summary.success ? "" : record->summary.summary;
             loaded.sample_summary = "Saved Studio Debugger run";
@@ -1407,8 +1419,8 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
                 parked_latest_ = std::move(session_);
             }
             session_ = std::move(*state->result);
-            session_.run_history = state->history;
-            history_loaded_ = true;
+            history_loaded_ = false;
+            RequestRunHistoryRefresh();
             has_session_ = true;
             selected_trace_index_ = -1;
             run_comparison_trace_.reset();
@@ -5035,7 +5047,7 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
     }
 
     if (trace.node_id >= 0 && focus_node_callback_) {
-        if (ui::SecondaryButton("Show on canvas")) {
+        if (ui::SecondaryButton("Show on canvas", CanFocusRecorded(trace.node_id), "Requires a matching recorded graph and project")) {
             focus_node_callback_(trace.node_id);
         }
     }
@@ -5086,7 +5098,7 @@ void StudioDebuggerPanel::RenderRecommendations() {
 
         if (rec.node_id >= 0 && focus_node_callback_) {
             ImGui::SameLine();
-            if (ui::LinkButton("Show on canvas")) {
+            if (ui::SecondaryButton("Show on canvas", CanFocusRecorded(rec.node_id), "Requires a matching recorded graph and project")) {
                 focus_node_callback_(rec.node_id);
             }
         }

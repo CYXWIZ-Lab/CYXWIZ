@@ -1,6 +1,7 @@
 // Read-only inspection of Studio Debugger captures. Playback never dispatches
 // a training command or maps an unverified historical node onto a live graph.
 #include "studio_debugger_panel.h"
+#include "../../core/studio_recording.h"
 #include "studio_debugger_widgets.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/debug_numerics.h"
@@ -168,9 +169,11 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
     if (!replay_.epoch)
         for (const auto& row : shown_training_captures_)
             if (row.label == layer_capture_label_) replay_.epoch = row.epoch;
+    if (!replay_.epoch && run && !run->epochs.empty() && shown_training_captures_.empty())
+        replay_.epoch = run->epochs.back().epoch;
     if (ui::SecondaryButton(ICON_FA_PLAY " Replay")) SelectSection(StudioDebuggerSection::Replay);
     SameLineIfFits(230.f);
-    ImGui::TextDisabled("Epoch %d   |   Recorded evaluation", replay_.epoch);
+    ImGui::TextDisabled("Epoch %d   |   %s", replay_.epoch, layer_capture_ ? "Recorded evaluation" : "Training metrics");
     if (!gradients) {
         if (!run || run->epochs.empty()) {
             ImGui::TextWrapped("No epoch metrics were saved with this capture.");
@@ -264,7 +267,11 @@ void StudioDebuggerPanel::PickLayer(size_t index) {
     layer_keep_node_.reset();
     replay_.missing = false;
     canvas_node_title_.clear();
-    if (!shown_training_run_.empty()) return;
+    if (!shown_training_run_.empty()) {
+        recorded_node_ = layer.node_id;
+        center_recording_ = true;
+        return;
+    }
     selected_graph_node_ = layer.node_id;
     selected_trace_index_ = -1;
     for (size_t i = 0; i < session_.traces.size(); ++i) {
@@ -325,6 +332,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (!training && selected_trace_index_ >= 0) RenderSelectedTraceDetails();
         return;
     }
+    if (curves && !cursor.epoch && shown_training_captures_.empty()) cursor.epoch = record->epochs.back().epoch;
     if (training && !cursor.epoch && capture)
         for (const auto& row : shown_training_captures_)
             if (row.label == layer_capture_label_) cursor.epoch = row.epoch;
@@ -437,7 +445,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 }
             } else cursor.playing = false;
         }
-        ImGui::TextWrapped("%s  |  %s", training ? "Recorded evaluation" : "Local Debug",
+        ImGui::TextWrapped("%s  |  %s", training ? (capture ? "Recorded evaluation" : "Training history") : "Local Debug",
                            layer_capture_run_id_.c_str());
         if (events && selected_trace_index_ >= 0 && selected_trace_index_ < static_cast<int>(session_.traces.size())) {
             const auto& t = session_.traces[selected_trace_index_];
@@ -445,7 +453,8 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                                 session_.traces.size(), t.phase.c_str(), t.node_name.c_str(), t.duration_ms);
         }
         if (curves && shown_training_read_) {
-            ImGui::TextColored(DebuggerBright(), "Epoch %d / %d", cursor.epoch, record->epochs.back().epoch);
+            if (cursor.epoch) ImGui::TextColored(DebuggerBright(), "Epoch %d / %d", cursor.epoch, record->epochs.back().epoch);
+            else ImGui::TextDisabled("Loading epoch...");
             ImGui::SameLine();
             ImGui::TextColored(DebuggerSuccess(), "Train");
             ImGui::SameLine();
@@ -462,7 +471,15 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 ImGui::EndTable();
             }
         }
+        if (curves) RenderOptimizer();
         if (capture != layer_capture_) return;
+        if (!count && !Recording().nodes.empty()) {
+            if (ui::GhostButton(cursor.reference ? "Hide reference canvas" : "Reference canvas")) {
+                cursor.reference = !cursor.reference;
+                cursor.playing = false;
+            }
+            if (cursor.reference) RenderRecordedGraph(true);
+        }
         if (count > 0) {
             ImGui::TextColored(DebuggerBright(), ICON_FA_LAYER_GROUP "  Forward pass");
             SameLineIfFits(165.f);
@@ -472,7 +489,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             }
             Tip("Explore this recording without changing the Studio graph");
             const auto& layers = capture->Layers();
-            if (cursor.reference && !training && !view_graph_layout_.nodes.empty()) {
+            if (cursor.reference && !Recording().nodes.empty()) {
+                RenderRecordedGraph(true);
+            } else if (cursor.reference && !training && !view_graph_layout_.nodes.empty()) {
                 const int old = selected_graph_node_;
                 RenderGraphTraceView(206.f);
                 if (selected_graph_node_ != old) MatchTraceLayer();

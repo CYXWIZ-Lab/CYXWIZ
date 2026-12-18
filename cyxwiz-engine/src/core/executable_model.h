@@ -157,6 +157,10 @@ public:
     void SetTokenPadId(std::optional<int64_t> pad_id) { token_pad_id_ = pad_id; }
     std::optional<int64_t> TokenPadId() const { return token_pad_id_; }
 
+    LayerForwardObserver ExchangeForwardObserver(LayerForwardObserver observer) {
+        layer_forward_observer_.swap(observer);
+        return observer;
+    }
     void SetLayerForwardObserver(LayerForwardObserver observer) {
         layer_forward_observer_ = std::move(observer);
     }

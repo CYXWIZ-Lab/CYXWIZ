@@ -3,6 +3,10 @@
 #include "training_manager.h"
 #include "resume_run_presentation.h"
 #include "training_recipe.h"
+#include "studio_live_debug.h"
+#include "debug_run_paths.h"
+#include "studio_replay_scope.h"
+#include "../plugin/registries/plugin_training_hook_manager.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
 #include "model_builder.h"
@@ -157,6 +161,14 @@ std::string TrainingManager::WaitingForGpu() const {
     return cached_metrics_.waiting_for_gpu;
 }
 
+struct TrainingManager::ReplayRecipe {
+    std::string run;
+    TrainingRecipe recipe;
+    TrainingConfiguration config;
+    RunIdentity identity;
+    ProcessDeviceSelection device;
+};
+
 bool TrainingManager::StartTrainingCommon(
     const TrainingRecipe& recipe,
     TrainingConfiguration config,
@@ -169,6 +181,7 @@ bool TrainingManager::StartTrainingCommon(
     // mutex_.
     const std::string& task_name = recipe.task_name;
     const std::string& start_msg = recipe.start_message;
+    replay_recipe_.reset();
     is_training_.store(true);
     stop_requested_.store(false);
     {
@@ -336,7 +349,7 @@ bool TrainingManager::StartTrainingRecipe(
     }
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (is_training_.load()) return false;
+    if (IsTrainingActive()) return false;
 
     // The recipe is made on the training thread (TOFIX242 2.3d): building the
     // batchers of a large Parquet, audio or resolved set no longer blocks the
@@ -535,7 +548,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
                 "Checkpoint loading was cancelled; the active model was not replaced.";
             return result;
         }
-        if (is_training_.load()) {
+        if (IsTrainingActive()) {
             result.error_message =
                 "Training started while the checkpoint was loading; the "
                 "active model was not replaced.";
@@ -627,7 +640,125 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.metadata.val_loss);
     return result;
 }
+bool TrainingManager::CanReplay(const std::string& run) const {
+    std::lock_guard lock(mutex_);
+    return !IsTrainingActive() && replay_recipe_ && replay_recipe_->run == run;
+}
+
+std::string TrainingManager::VerifyReplay(const std::string& run, const std::filesystem::path& from,
+                                          const std::filesystem::path& target, const std::function<bool()>& cancelled) {
+    namespace fs = std::filesystem;
+    std::shared_ptr<const ReplayRecipe> source;
+    {
+        std::lock_guard lock(mutex_);
+        if (IsTrainingActive() || !replay_recipe_ || replay_recipe_->run != run)
+            return "Replay requires the latest finished local training recipe.";
+        source = replay_recipe_;
+        stop_requested_ = false;
+        replaying_ = true;
+    }
+    struct Done {
+        std::atomic<bool>& active;
+        ~Done() { active = false; }
+    } done{replaying_};
+    const auto stop = [&] { return stop_requested_.load() || cancelled(); };
+    if (plugin::PluginTrainingHookManager::Instance().GetHookCount())
+        return "Replay unavailable while training plug-ins are attached.";
+    Device::ActivateProcessDeviceOnThisThread();
+    const auto device = CurrentThreadModelDevice();
+    if (!device || device->type != source->device.type || device->device_id != source->device.device_id)
+        return "Select the original training device before replay.";
+    std::string error;
+    const auto start = OpenCheckpoint(from, error);
+    if (!start) return error;
+    const auto end = OpenCheckpoint(target, error);
+    if (!end) return error;
+    const auto& a = start->Runtime();
+    const auto& b = end->Runtime();
+    if (start->Summary().run_id != run || end->Summary().run_id != run ||
+        start->Summary().kind != CheckpointKind::Resume || !start->Summary().can_resume ||
+        a.in_epoch || b.in_epoch || a.optimizer_step_count >= b.optimizer_step_count ||
+        a.completed_epoch >= b.completed_epoch || !a.data_order_exact || !b.data_order_exact ||
+        a.model_seed < 0 || a.model_seed != b.model_seed || a.dataloader_seed != b.dataloader_seed ||
+        a.plan.execution_device != b.plan.execution_device || a.plan.epochs != b.plan.epochs ||
+        source->identity.graph_fingerprint.empty() || start->Identity().graph_fingerprint != source->identity.graph_fingerprint)
+        return "No compatible earlier Resume checkpoint with exact data order and seeds.";
+    const auto plan = CheckResumePlan(start->Identity(), a.plan, end->Identity(), b.plan);
+    if (!plan.refusal.empty()) return plan.refusal;
+    if (!plan.not_exact.empty()) return plan.not_exact;
+    if (stop()) return "Replay cancelled.";
+    // SetResumeFrom uses the source's parent as its writable timeline. Copy only
+    // verified inventory files into a newly owned directory, never the source run.
+    const auto root = GetDebugRunRoot();
+    if (!root.is_absolute()) return "No private debug folder is available.";
+    const fs::path dir = root / ("verify-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (!fs::create_directory(dir)) return "Could not allocate a separate replay folder.";
+    struct Cleanup {
+        fs::path path;
+        ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
+    } cleanup{dir};
+    StudioReplayScope verification(dir);
+    const auto stage = [&](const fs::path& path) {
+        const auto manifest = LoadCheckpointManifestV2(path, error);
+        if (!manifest || manifest->run_id != run || path.filename().empty()) return false;
+        const auto copy = dir / path.filename();
+        fs::create_directory(copy);
+        for (const auto& part : manifest->payloads) {
+            if (!IsSafeCheckpointPayloadPath(part.relative_path) || stop()) return false;
+            fs::create_directories((copy / part.relative_path).parent_path());
+            fs::copy_file(path / part.relative_path, copy / part.relative_path);
+        }
+        fs::copy_file(path / "manifest.json", copy / "manifest.json");
+        return OpenCheckpoint(copy, error).has_value();
+    };
+    if (!stage(from)) return stop() ? "Replay cancelled." : "Could not verify the staged source. " + error;
+    if (a.best) {
+        const fs::path name = a.best->folder;
+        if (name != name.filename() || name.string().rfind("best-", 0) != 0 ||
+            !stage(from.parent_path()/name)) return "The earlier Resume point needs its verified Best checkpoint.";
+    }
+    auto config = source->config;
+    config.initialize_from_checkpoint.clear();
+    config.initialize_from_weights_file.clear();
+    config.checkpoint_dir = dir.string();
+    auto worker = source->recipe.make(config, a.plan.batch_size, error);
+    if (!worker) return "Cannot reconstruct the batchers. " + error;
+    worker->SetGpuWaitHooks({{}, stop});
+    worker->EnableResumeCheckpoints(source->identity, 2);
+    worker->SetResumeFrom(dir/from.filename());
+    fs::path computed;
+    worker->SetResumeCheckpointCallback([&](const fs::path& path, int epoch, int batch) {
+        if (epoch == b.completed_epoch && !batch) { computed = path; worker->Stop(); }
+    });
+    worker->Train(a.plan.epochs, a.plan.batch_size, [&](int, int, int, float, float) {
+        if (stop()) worker->Stop();
+    });
+    if (stop()) return "Replay cancelled.";
+    if (computed.empty()) return "Replay did not reach the target. " + worker->GetMetrics().terminal_reason;
+    const auto replay = OpenCheckpoint(computed, error);
+    if (!replay) return error;
+    const auto actual = LoadCheckpointManifestV2(computed, error);
+    const auto expected = LoadCheckpointManifestV2(target, error);
+    if (!expected || !actual) return error;
+    const auto digest = [](const auto& manifest, CheckpointPayloadKind kind) {
+        for (const auto& part : manifest.payloads) if (part.kind == kind) return part.sha256;
+        return std::string{};
+    };
+    const auto& r = replay->Runtime();
+    if (r.completed_epoch != b.completed_epoch || r.optimizer_step_count != b.optimizer_step_count ||
+        r.scheduler_step_count != b.scheduler_step_count || r.in_epoch || !r.data_order_exact ||
+        r.model_seed != b.model_seed || r.dataloader_seed != b.dataloader_seed ||
+        r.plan.execution_device != b.plan.execution_device) return "Replay diverged in the runtime cursor, device or data order.";
+    for (const auto kind : {CheckpointPayloadKind::ModelParameters, CheckpointPayloadKind::OptimizerState,
+                            CheckpointPayloadKind::SchedulerState}) {
+        if (digest(*actual, kind) != digest(*expected, kind))
+            return "Replay diverged in " + ToString(kind) + " at step " + std::to_string(b.optimizer_step_count);
+    }
+    return "Replay matched model, optimizer, scheduler and cursor at step " + std::to_string(b.optimizer_step_count);
+}
+
 void TrainingManager::StopTraining() {
+    if (replaying_) { stop_requested_ = true; return; }
     if (!is_training_.load()) {
         return;
     }
@@ -736,6 +867,7 @@ void TrainingManager::TrainingThreadFunc(
         // The run's identity and resume checkpoints (TOFIX242 2.6h): written
         // in its folder at epoch ends; a resume continues its checkpoint.
         if (made && run_checkpoints) {
+            made->SetStudioDebug(std::move(run_checkpoints->studio_graph), run_checkpoints->live);
             if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
             else made->SetRunIdentity(run_checkpoints->identity);
             if (!run_checkpoints->resume_from.empty()) made->SetResumeFrom(run_checkpoints->resume_from);
@@ -1299,6 +1431,13 @@ void TrainingManager::TrainingThreadFunc(
                 completed_config.dataset_roles.train.label_column.empty()
                     ? completed_config.target.primary_column
                     : completed_config.dataset_roles.train.label_column;
+            if (success && info->model_device && run_checkpoints && run_checkpoints->live &&
+                run_checkpoints->resume_from.empty() && !config.embedding_output && !config.generation_preview.enabled &&
+                !config.learning_rate_range.enabled && !config.HasFields()) {
+                const auto id = run_checkpoints->live->Read().run;
+                if (!id.empty()) replay_recipe_ = std::make_shared<ReplayRecipe>(
+                    ReplayRecipe{id, recipe, config, run_checkpoints->identity, *info->model_device});
+            }
             last_trained_model_ = current_executor_->ReleaseModel();
             last_optimizer_ = current_executor_->ReleaseOptimizer();
             last_metrics_ = std::move(metrics);

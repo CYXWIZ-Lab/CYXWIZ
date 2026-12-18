@@ -4,6 +4,9 @@
 // (GTX 1050 Ti, sentiment Tabular graph, 7 nodes).
 
 #include "../src/core/studio_debugger_presentation.h"
+#include "../src/core/studio_recording.h"
+#include "../src/core/studio_live_debug.h"
+#include "../src/core/model_builder.h"
 #include <limits>
 
 #include <cmath>
@@ -427,7 +430,53 @@ void TestRunSummaryRoundTrip() {
 
 } // namespace
 
+static void TestHistoricalGraph() {
+    StudioRecording graph{"project", 42,
+                          {{7, 1, "Conv", {{1, 16, 0}}}, {8, 2, "Pool", {{0, 17, 0}, {0, 19, 0}}}},
+                          {{7, 16, 8, 17, 0}}};
+    const auto saved = StudioRecording::Decode(graph.Encode());
+    graph.nodes.front().x = 42;
+    Check(MatchStudioGraph(saved, graph, 8).allowed, "layout alone preserves a link");
+    Check(!MatchStudioGraph(saved, graph, 9).allowed, "unknown node");
+    Check(!MatchStudioGraph(StudioRecording::Decode("invalid"), graph, 8).allowed, "legacy reference only");
+    auto edit = graph;
+    edit.project = "another";
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "same IDs in a different project");
+    edit = graph;
+    ++edit.revision;
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "parameter edit");
+    edit = graph;
+    edit.edges.front()[3] = 19;
+    auto result = MatchStudioGraph(saved, edit, 8);
+    Check(!result.allowed && result.changed.size() == 2 && result.route_checked, "same nodes rewired");
+    edit.edges.front()[3] = 999;
+    Check(!MatchStudioGraph(saved, edit, 8).route_checked, "invalid pin");
+    edit = graph;
+    edit.nodes.push_back(graph.nodes.front());
+    Check(!MatchStudioGraph(saved, edit, 8).allowed, "duplicate ID");
+
+    LiveMarker marker{graph, 8, 1};
+    StudioLiveDebug missing(marker);
+    missing.Bind("unmapped", {});
+    Check(!missing.Armed(), "unmapped marker cannot block");
+    StudioLiveDebug live(marker);
+    live.Bind("run", {{1, 0, 8, "Pool"}});
+    Check(live.Armed(), "module zero can stop");
+    live.Release(true);
+    live.EndForward();
+    Check(!live.Armed(), "no pending step when forward bypasses the marker");
+    live.RequestSample();
+    Check(!live.TakeRequest(), "no capture outside pause");
+    live.Boundary(true, true);
+    live.RequestSample();
+    Check(live.TakeRequest() && !live.TakeRequest(), "one evaluation per request");
+    live.FinishSample("cancelled");
+    live.Finish();
+    Check(!live.Read().paused && !live.Read().can_capture, "stop releases the boundary");
+}
+
 int main() {
+    TestHistoricalGraph();
     TrainingTraceSummary summary;
     summary.run_id = "training";
     summary.latest_epoch = 6;

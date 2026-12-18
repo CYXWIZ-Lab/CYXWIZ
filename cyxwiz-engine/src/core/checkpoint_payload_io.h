@@ -6,11 +6,27 @@
 #include <cyxwiz/sequential.h>
 
 #include <filesystem>
+#include <map>
 #include <string>
 
 namespace cyxwiz {
 
 class IExecutableModel;
+
+struct CheckpointSlice {
+    std::vector<size_t> shape;
+    std::vector<float> values;
+    std::optional<int> step;
+};
+struct CheckpointPreview {
+    std::map<std::string, CheckpointSlice> model, state;
+    int step = 0;
+    double rate = 0;
+    std::string optimizer;
+    std::map<std::string,double> settings;
+};
+bool ReadCheckpointPreview(const std::filesystem::path& path, const CheckpointManifestV2& manifest,
+                           CheckpointPreview& preview, std::string& error);
 
 bool VerifyCheckpointPayloadFile(
     const std::filesystem::path& checkpoint_directory,

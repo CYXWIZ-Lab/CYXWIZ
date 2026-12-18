@@ -590,6 +590,23 @@ void StudioDebuggerPanel::RenderSectionBar() {
 }
 
 void StudioDebuggerPanel::RenderDebuggerOutline() {
+    if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
+        ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  Captured calls");
+        const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
+        if (view.calls.empty()) ImGui::TextWrapped("Choose a marker and start training to inspect a call.");
+        for (int i = 0; i < static_cast<int>(view.calls.size()); ++i) {
+            ImGui::PushID(i);
+            const auto& c = *view.calls[i];
+            const auto label = c.name + " #" + std::to_string(c.node);
+            if (ImGui::Selectable(label.c_str(), i == live_index_)) {
+                live_index_ = i;
+                compact_pane_ = CompactPane::Workspace;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect captured module %zu without advancing training", c.module);
+            ImGui::PopID();
+        }
+        return;
+    }
     ImGui::TextColored(DebuggerBright(), ICON_FA_LIST "  %s", ViewingCaptureHistory() ? "Recorded layers" : "Debug graph");
     const bool recorded = ViewingCaptureHistory();
     if (recorded) {
@@ -802,8 +819,8 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
         }
         case StudioDebuggerSection::Runtime: {
             static const char* const kViews[] = {"Execution", "Timeline", "Data preparation",
-                                                 "Backend", "Tensors", "Memory", "Crash"};
-            selector("StudioDebuggerRuntimeViews", kViews, 7);
+                                                 "Backend", "Tensors", "Memory", "Crash", "Breakpoints"};
+            selector("StudioDebuggerRuntimeViews", kViews, 8);
             active_lens_ = StudioDebuggerLens::Runtime;
             RefreshLiveTrainingTrace();
             switch (view) {
@@ -819,6 +836,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
                 case 3: RenderBackendDecisionAudit(); break;
                 case 4: RenderTensorLifecycle(); break;
                 case 5: RenderMemoryTrace(session_.training_trace); break;
+                case 7: RenderBreakpoints(); break;
                 default: RenderLastRun(); break;
             }
             return;
@@ -836,7 +854,7 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
 
 void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash) const {
     // Read only. Never change the run, workflow filter or timeline in the full debugger.
-    if (!has_session_ || session_.graph_hash != graph_hash) {
+    if (!has_session_ || session_.graph_hash != graph_hash || !CanFocusRecorded(node_id)) {
         ImGui::TextWrapped(has_session_ ? "The current run belongs to a different graph revision."
                                        : "No trace for this node. Collect a run in Studio Debugger to inspect runtime values.");
         return;
@@ -889,7 +907,7 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
     if (node_id >= 0 && focus_node_callback_ && !parked_latest_ && session_.run_id == current_run_id_) {
         const char* label = ICON_FA_CROSSHAIRS " Show on canvas";
         RightAlignOnLine(ui::ButtonWidth(label, ui::ButtonSize::Small));
-        if (ui::SecondaryButton(label)) {
+        if (ui::SecondaryButton(label, CanFocusRecorded(node_id), "Requires a matching recorded graph and project")) {
             focus_node_callback_(node_id);
         }
     }
@@ -897,6 +915,36 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
 }
 
 void StudioDebuggerPanel::RenderInspectorPane() {
+    if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
+        ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Breakpoint inspector");
+        const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
+        if (view.calls.empty()) {
+            ImGui::TextWrapped("Step next runs one more forward call. Previous recorded reads the captured values without rewinding training.");
+            ImGui::TextWrapped("Continue releases this marker for the rest of the run.");
+            return;
+        }
+        const int index = live_sequence_ == view.sequence ? live_index_ : static_cast<int>(view.calls.size())-1;
+        if (index < 0 || index >= static_cast<int>(view.calls.size())) return;
+        const auto& call = *view.calls[index];
+        ImGui::TextWrapped("%s", view.run.c_str());
+        if (view.paused) ImGui::TextColored(DebuggerWarning(), "Worker stopped at #%d", view.calls.back()->node);
+        ImGui::TextWrapped("%s #%d   |   Module %zu", call.name.c_str(), call.node, call.module);
+        ImGui::TextWrapped("Epoch %d   |   %s %d", call.epoch, view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch);
+        const auto describe = [&](const LiveValues& v, bool output) {
+            std::string shape;
+            for (auto d : v.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
+            ImGui::Separator();
+            ImGui::TextWrapped("%s   %s", output ? "Output" : "First input", shape.c_str());
+            const auto offset = static_cast<size_t>(live_offsets_[{index, output}]);
+            if (offset < v.data.size()) ImGui::TextWrapped("Offset %zu   |   %.9g", offset, v.data[offset]);
+            ImGui::TextWrapped("%zu values captured", v.data.size());
+        };
+        describe(call.input, false);
+        describe(call.output, true);
+        ImGui::Separator();
+        ImGui::TextWrapped("Green is positive, amber is negative. Brighter cells have larger magnitudes. White marks the selection.");
+        return;
+    }
     if (ViewingCaptureHistory()) {
         inspector_pending_ = false;
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Inspector");
@@ -1112,6 +1160,7 @@ void StudioDebuggerPanel::SetFullSize(bool on) {
 
 void StudioDebuggerPanel::Render() {
     if (!visible_) {
+        if (live_ && live_->Armed()) live_->Release(false);
         replay_.playing = false;
         SetFullSize(false);
         return;
@@ -1130,6 +1179,7 @@ void StudioDebuggerPanel::Render() {
         RefreshLiveTrainingTrace();
         RenderToolbar();
         RenderSessionStatusStrip();
+        RenderLiveStatus();
         RenderSectionBar();
         RenderLensContent();
     }

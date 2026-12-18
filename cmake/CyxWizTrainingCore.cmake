@@ -151,6 +151,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/model_memory_estimate.cpp
     ${_cyxwiz_engine_src}/core/layer_capture.cpp
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
+    ${_cyxwiz_engine_src}/core/studio_recording.cpp
+    ${_cyxwiz_engine_src}/core/studio_live_debug.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp

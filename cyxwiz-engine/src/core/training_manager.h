@@ -105,7 +105,10 @@ public:
     static TrainingManager& Instance();
 
     // Check if training is currently active
-    bool IsTrainingActive() const { return is_training_.load(); }
+    bool IsTrainingActive() const { return is_training_.load() || replaying_.load(); }
+    bool CanReplay(const std::string& run) const;
+    std::string VerifyReplay(const std::string& run, const std::filesystem::path& from,
+                             const std::filesystem::path& target, const std::function<bool()>& cancelled);
 
     // Get the current training task ID (0 if none)
     uint64_t GetCurrentTaskId() const { return current_task_id_.load(); }
@@ -195,6 +198,8 @@ public:
     // resume checkpoint it starts from. Set before each start: a start takes
     // and clears it; nullopt (a cross-validation, a search) writes none.
     struct RunCheckpointPlan {
+        std::string studio_graph;
+        std::shared_ptr<StudioLiveDebug> live;
         RunIdentity identity;
         int keep = 0;
         std::filesystem::path resume_from;
@@ -310,6 +315,9 @@ private:
         std::function<void(bool)> node_editor_callback
     );
 
+    struct ReplayRecipe;
+    std::shared_ptr<const ReplayRecipe> replay_recipe_;
+    std::atomic<bool> replaying_{false};
     std::atomic<bool> is_training_{false};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> stop_with_checkpoint_requested_{false};

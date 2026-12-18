@@ -1,4 +1,5 @@
 #include "../core/image_batchers.h"
+#include "../core/studio_recording.h"
 #include "../core/cloud_dataset_file_format.h"
 #include "../core/cloud_connection.h"
 #include "../core/session_query_service.h"
@@ -1298,6 +1299,21 @@ MainWindow::MainWindow()
                 return {};
             }
         });
+        studio_debugger_panel_->current_graph = [this]() {
+            if (!node_editor_) return cyxwiz::StudioRecording{};
+            const auto& nodes = node_editor_->GetNodes();
+            const auto& links = node_editor_->GetLinks();
+            auto graph = cyxwiz::RecordStudioGraph(cyxwiz::ProjectManager::Instance().GetProjectRoot(),
+                                                  HashGraphStructure(nodes, links), nodes, links);
+            const auto& positions = node_editor_->GetCachedNodePositions();
+            for (auto& node : graph.nodes) {
+                if (auto it = positions.find(node.id); it != positions.end()) {
+                    node.x = it->second.x;
+                    node.y = it->second.y;
+                }
+            }
+            return graph;
+        };
         studio_debugger_panel_->SetFocusNodeCallback([this](int node_id) {
             if (node_editor_) {
                 node_editor_->Show();
@@ -4305,6 +4321,13 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 cyxwiz::TrainingManager::RunCheckpointPlan plan;
                 plan.identity = cyxwiz::GraphRunIdentity(node_editor_ ? node_editor_->GetGraphJson() : std::string(),
                                                          nodes, links, project.GetProjectRoot());
+                if (studio_debugger_panel_ && studio_debugger_panel_->current_graph) {
+                    auto frozen = studio_debugger_panel_->current_graph();
+                    if (frozen.revision == current_graph_hash) {
+                        plan.studio_graph = frozen.Encode();
+                        plan.live = studio_debugger_panel_->PrepareLiveDebug(frozen);
+                    }
+                }
                 plan.keep = config.keep_resume_checkpoints;
                 plan.resume_from = resume_from;
                 if (!resume_from.empty() &&
@@ -4637,7 +4660,7 @@ void MainWindow::RecordArtifactConsistencyTrace(
         spdlog::warn(
             "Failed to persist artifact consistency run {}", run_id);
     }
-    session.run_history = cyxwiz::DebugRunStore::ListRecent(8);
+    // History is scoped by the panel when the run is published.
     studio_debugger_panel_->SetSession(std::move(session));
     studio_debugger_panel_->Show();
 }
@@ -4762,6 +4785,16 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     session.link_count = links.size();
     if (inputs) session.node_groups = inputs->node_groups;
     session.graph_hash = HashGraphStructure(nodes, links);
+    if (inputs) {
+        auto graph = cyxwiz::RecordStudioGraph(inputs->project_root, session.graph_hash, nodes, links);
+        for (auto& node : graph.nodes) {
+            if (auto it = inputs->node_positions.find(node.id); it != inputs->node_positions.end()) {
+                node.x = it->second.first;
+                node.y = it->second.second;
+            }
+        }
+        session.studio_graph = graph.Encode();
+    }
     session.run_id = MakeDebuggerRunId(session.graph_hash);
     const bool run_full = mode == cyxwiz::StudioDebuggerRunMode::FullWorkflow;
     const bool run_local_debug = run_full || mode == cyxwiz::StudioDebuggerRunMode::LocalDebug;
@@ -4952,6 +4985,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.summary.run_id = session.run_id;
         record.summary.timestamp = NowLocalTimestampForDebugStore();
         record.summary.graph_hash = session.graph_hash;
+        record.summary.studio_graph = session.studio_graph;
         record.summary.success = session.success;
         record.summary.summary = session.failure_summary.empty()
             ? std::string(cyxwiz::StudioDebuggerRunModeLabel(session.mode)) + ": " +
@@ -4964,7 +4998,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         record.studio_events = session.studio_events;
         record.recommendations = session.recommendations;
         cyxwiz::DebugRunStore::Save(record);
-        session.run_history = cyxwiz::DebugRunStore::ListRecent(8);
+        // The panel refreshes history using the active project on completion.
     };
 
     session.studio_events.push_back({
