@@ -21,6 +21,8 @@ struct LiveCall {
     std::string name;
     int epoch = 0, batch = 0;
     LiveValues input, output;
+    bool backward = false;
+    size_t invocation = 0;
 };
 struct LiveMarker {
     StudioRecording graph;
@@ -28,6 +30,7 @@ struct LiveMarker {
     size_t layer = 0;
     int condition = 0;
     float threshold = 1;
+    bool backward = false;
 };
 
 // One owner per training run. Only the training worker touches device tensors.
@@ -45,7 +48,17 @@ public:
     void Bind(const std::string& id, const std::vector<BuiltModuleProvenance>& modules);
     bool Armed() const { return armed_.load(); }
     void Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch);
-    void EndForward();
+    void ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch);
+    void EndPass();
+    struct Page {
+        int sequence;
+        bool output;
+        size_t start;
+        std::vector<float> data;
+        std::string error;
+    };
+    void RequestPage(int sequence, bool output, size_t offset);
+    std::shared_ptr<const Page> ReadPage(bool output) const;
     void Release(bool next);
     void Boundary(bool confirmed, bool can_capture);
     void RequestSample();
@@ -55,7 +68,11 @@ public:
     void Finish();
     const LiveMarker& Marker() const { return marker_; }
 private:
-    std::shared_ptr<const LiveCall> Copy(size_t index, const Tensor& in, const Tensor& out, int epoch, int batch);
+    std::shared_ptr<const LiveCall> Copy(size_t index, const Tensor* in, const Tensor& out, int epoch, int batch);
+    void StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch, int batch);
+    size_t invocation_ = 0;
+    std::shared_ptr<Page> pending_[2];
+    std::shared_ptr<const Page> pages_[2];
     LiveMarker marker_;
     std::atomic<bool> armed_;
     mutable std::mutex mutex_;

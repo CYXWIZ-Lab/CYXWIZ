@@ -147,6 +147,67 @@ void WrappedMuted(const std::string& text) {
 
 }  // namespace
 
+void StudioDebuggerPanel::RenderSnapshotComparison() {
+    const auto& labels = layer_capture_labels_;
+    // Compare with: None or another snapshot of the run.
+    if (compare_label_ == layer_capture_label_ ||
+        std::find(labels.begin(), labels.end(), compare_label_) == labels.end())
+        compare_label_.clear();
+    std::vector<std::string> pins = {"None"};
+    std::vector<std::string> pin_labels = {""};
+    for (const auto& label : labels) {
+        if (label == layer_capture_label_) continue;
+        pins.push_back(training_snapshots::SnapshotName(label));
+        pin_labels.push_back(label);
+    }
+    const auto picked_pin = std::find(pin_labels.begin(), pin_labels.end(), compare_label_);
+    int pin = static_cast<int>(picked_pin - pin_labels.begin());
+    float pins_width = ImGui::CalcTextSize("Compare with").x + ImGui::GetStyle().ItemSpacing.x;
+    for (const auto& p : pins) pins_width += ui::ButtonWidth(p.c_str(), ui::ButtonSize::Small);
+    SameLineIfFits(pins.size() <= 6 ? pins_width : 260.0f, 24.0f);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(DebuggerMuted(), "Compare with");
+    ImGui::SameLine();
+    if (pins.size() <= 6) {
+        std::vector<const char*> texts;
+        for (const auto& p : pins) texts.push_back(p.c_str());
+        if (ui::SegmentedControl("LayerCompareWith", texts.data(), static_cast<int>(texts.size()), &pin))
+            compare_label_ = pin_labels[static_cast<size_t>(pin)];
+    } else {
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("epoch 0000").x + ImGui::GetFrameHeight() * 2.0f);
+        if (ImGui::BeginCombo("##LayerCompareWith", pins[static_cast<size_t>(pin)].c_str())) {
+            for (size_t i = 0; i < pins.size(); ++i)
+                if (ImGui::Selectable(pins[i].c_str(), static_cast<int>(i) == pin)) compare_label_ = pin_labels[i];
+            ImGui::EndCombo();
+        }
+    }
+    // The compared snapshot, read off the UI thread.
+    const std::string want = compare_label_.empty() ? std::string() : layer_capture_run_id_ + "/" + compare_label_;
+    if (want != compare_read_) {
+        compare_read_ = want;
+        compare_capture_.reset();
+        if (!want.empty()) {
+            struct Read {
+                std::shared_ptr<const LayerCapture> capture;
+                std::string error;
+            };
+            auto read = std::make_shared<Read>();
+            AsyncTaskManager::Instance().RunAsync(
+                "Studio Debugger: read a snapshot to compare",
+                [read, run = layer_capture_run_id_, label = compare_label_](LambdaTask&) {
+                    read->capture = LoadLayerCapture(run, label, &read->error);
+                },
+                nullptr,
+                [this, read, want](bool, const std::string&) {
+                    if (compare_read_ != want) return;  // another snapshot is compared now
+                    compare_capture_ = read->capture;
+                    if (!read->error.empty())
+                        spdlog::warn("Studio Debugger: the compared snapshot was not read: {}", read->error);
+                });
+        }
+    }
+}
+
 // What the shown view read, and its textures; rebuilt when the selection
 // changes, never per frame.
 struct StudioDebuggerPanel::LayerViewCache {
@@ -158,7 +219,12 @@ struct StudioDebuggerPanel::LayerViewCache {
                           cursor.tensor == tensor_index && cursor.offset >= 0 &&
                           static_cast<size_t>(cursor.offset) % spatial->channels == order[rank];
         cursor.tensor = tensor_index;
+        cursor.preference = "output";
+        cursor.selected_key = "output";
         if (!same) cursor.offset = static_cast<int>(order[rank]);
+        auto axes = output->tensor.Shape();
+        if (axes.size() == 4) axes.pop_back();
+        cursor.offsets[{"output", axes}] = cursor.offset;
     }
 
     uint64_t capture_id = 0;  // layer_capture_id_ it was read from
@@ -460,63 +526,7 @@ void StudioDebuggerPanel::RenderLayersView() {
             SameLineIfFits(ImGui::CalcTextSize(note.c_str()).x, 12.0f);
             ImGui::TextColored(DebuggerMuted(), "%s", note.c_str());
 
-            // Compare with: None or another snapshot of the run.
-            if (compare_label_ == layer_capture_label_ ||
-                std::find(labels.begin(), labels.end(), compare_label_) == labels.end())
-                compare_label_.clear();
-            std::vector<std::string> pins = {"None"};
-            std::vector<std::string> pin_labels = {""};
-            for (const auto& label : labels) {
-                if (label == layer_capture_label_) continue;
-                pins.push_back(training_snapshots::SnapshotName(label));
-                pin_labels.push_back(label);
-            }
-            const auto picked_pin = std::find(pin_labels.begin(), pin_labels.end(), compare_label_);
-            int pin = static_cast<int>(picked_pin - pin_labels.begin());
-            float pins_width = ImGui::CalcTextSize("Compare with").x + ImGui::GetStyle().ItemSpacing.x;
-            for (const auto& p : pins) pins_width += ui::ButtonWidth(p.c_str(), ui::ButtonSize::Small);
-            SameLineIfFits(pins.size() <= 6 ? pins_width : 260.0f, 24.0f);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(DebuggerMuted(), "Compare with");
-            ImGui::SameLine();
-            if (pins.size() <= 6) {
-                std::vector<const char*> texts;
-                for (const auto& p : pins) texts.push_back(p.c_str());
-                if (ui::SegmentedControl("LayerCompareWith", texts.data(), static_cast<int>(texts.size()), &pin))
-                    compare_label_ = pin_labels[static_cast<size_t>(pin)];
-            } else {
-                ImGui::SetNextItemWidth(ImGui::CalcTextSize("epoch 0000").x + ImGui::GetFrameHeight() * 2.0f);
-                if (ImGui::BeginCombo("##LayerCompareWith", pins[static_cast<size_t>(pin)].c_str())) {
-                    for (size_t i = 0; i < pins.size(); ++i)
-                        if (ImGui::Selectable(pins[i].c_str(), static_cast<int>(i) == pin)) compare_label_ = pin_labels[i];
-                    ImGui::EndCombo();
-                }
-            }
-            // The compared snapshot, read off the UI thread.
-            const std::string want = compare_label_.empty() ? std::string() : layer_capture_run_id_ + "/" + compare_label_;
-            if (want != compare_read_) {
-                compare_read_ = want;
-                compare_capture_.reset();
-                if (!want.empty()) {
-                    struct Read {
-                        std::shared_ptr<const LayerCapture> capture;
-                        std::string error;
-                    };
-                    auto read = std::make_shared<Read>();
-                    AsyncTaskManager::Instance().RunAsync(
-                        "Studio Debugger: read a snapshot to compare",
-                        [read, run = layer_capture_run_id_, label = compare_label_](LambdaTask&) {
-                            read->capture = LoadLayerCapture(run, label, &read->error);
-                        },
-                        nullptr,
-                        [this, read, want](bool, const std::string&) {
-                            if (compare_read_ != want) return;  // another snapshot is compared now
-                            compare_capture_ = read->capture;
-                            if (!read->error.empty())
-                                spdlog::warn("Studio Debugger: the compared snapshot was not read: {}", read->error);
-                        });
-                }
-            }
+            RenderSnapshotComparison();
             if (!layer_capture_) return;
         } else {
             compare_label_.clear();

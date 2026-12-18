@@ -327,6 +327,7 @@ public:
     const PreparationManifest& Preparation() const { return state_.preparation; }
     const CheckpointTokenizer& Tokenizer() const { return state_.tokenizer; }
     const RunIdentity& Identity() const { return state_.identity; }
+    bool MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const;
     const TrainingResumeRuntime& Runtime() const { return state_.runtime; }
     // What the checkpoint records about its run (both formats).
     const CheckpointMetadata& Record() const { return record_; }

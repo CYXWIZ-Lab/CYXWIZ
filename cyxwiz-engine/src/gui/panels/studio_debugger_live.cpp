@@ -1,6 +1,9 @@
 #include "studio_debugger_panel.h"
 #include "studio_debugger_widgets.h"
 #include "studio_debugger_colors.h"
+#include "studio_tensor_page.h"
+#include <numeric>
+#include <climits>
 #include "../../core/live_graph_compile.h"
 #include "../../core/training_manager.h"
 #include "../ui_buttons.h"
@@ -9,6 +12,19 @@
 #include <cmath>
 
 namespace cyxwiz {
+
+bool StudioDebuggerPanel::MarkerMatchesCanvas() const {
+    return marker_.node >= 0 && current_graph && MatchStudioGraph(marker_.graph,current_graph(),marker_.node).allowed;
+}
+
+void StudioDebuggerPanel::RefreshMarkerAfterInputLoad() {
+    // The caller verified the marker immediately before Apply/PollLoad on the
+    // same UI tick. Only allow the loader's parameter writes, never rewiring.
+    auto after = current_graph();
+    const auto revision = after.revision;
+    after.revision = marker_.graph.revision;
+    if (MatchStudioGraph(marker_.graph,after,marker_.node).allowed) marker_.graph.revision = revision;
+}
 
 std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const StudioRecording& graph) {
     LiveMarker next;
@@ -24,7 +40,7 @@ void StudioDebuggerPanel::RenderLiveStatus() {
     if (!live_) return;
     const auto view = live_->Read();
     if (!view.paused && !view.boundary) return;
-    if (ui::LinkButton(view.paused ? "Paused at a forward call  |  Breakpoints" : "Paused between batches  |  Breakpoints")) {
+    if (ui::LinkButton(view.paused ? (view.calls.back()->backward ? "Paused before backward  |  Breakpoints" : "Paused after forward  |  Breakpoints") : "Paused between batches  |  Breakpoints")) {
         SelectSection(StudioDebuggerSection::Runtime);
         section_view_[static_cast<int>(active_section_)] = 7;
     }
@@ -63,26 +79,32 @@ void StudioDebuggerPanel::RenderBreakpoints() {
                 }
                 ImGui::EndCombo();
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop after the first matching forward call in the next local training run");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop at the first matching call in the next local training run");
             if (marker_.node >= 0) {
                 const auto match = MatchStudioGraph(marker_.graph, graph, marker_.node);
                 if (!match.allowed) ImGui::TextWrapped("Disarmed. %s. Reselect the layer.", match.reason.c_str());
-                ImGui::TextDisabled("Break when");
+                if (ui::GhostButton("Forward",true,nullptr,!marker_.backward)) marker_.backward = false;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause after computing the output");
+                SameLineIfFits(120.f);
+                if (ui::GhostButton("Backward",true,nullptr,marker_.backward)) marker_.backward = true;
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause on the incoming loss gradient before this module runs backward");
+                ImGui::TextWrapped("Break when  |  %s", marker_.backward ? "Incoming dL/dY" : "Output");
                 ImGui::SetNextItemWidth(std::min(260.f, ImGui::GetContentRegionAvail().x));
-                ImGui::Combo("##liveCondition", &marker_.condition, "Call completes\0Maximum exceeds\0NaN or infinity\0");
+                ImGui::Combo("##liveCondition", &marker_.condition, marker_.backward ?
+                    "Gradient arrives\0Maximum exceeds\0NaN or infinity\0" : "Call completes\0Maximum exceeds\0NaN or infinity\0");
                 if (marker_.condition == 1) {
                     SameLineIfFits(110.f);
-                    ui::NumberField("##liveThreshold", &marker_.threshold, {-1.e30, 1.e30, 0., "%.6g", 98.f, "Maximum output threshold"});
+                    ui::NumberField("##liveThreshold", &marker_.threshold, {-1.e30, 1.e30, 0., "%.6g", 98.f, "Maximum of the selected output or incoming gradient"});
                 }
             }
             ImGui::TextWrapped("Start Train in Studio. One marker per run. Observing a fused chain uses individual modules. Sparse and merged operations can lack a call.");
-        } else ImGui::TextWrapped("Open a project with a clean compiled graph and an observable forward path.");
+        } else ImGui::TextWrapped("Open a project with a clean compiled graph and an observable module. Preference-pair training has no live hook.");
     } else if (live_) {
-        ImGui::TextWrapped("%s  |  %s", view.run.c_str(), view.paused ? "Paused after forward" : view.boundary ?
+        ImGui::TextWrapped("%s  |  %s", view.run.c_str(), view.paused ? view.message.c_str() : view.boundary ?
                            "Worker paused between batches" : tm.IsPaused() ? "Pause requested" : live_->Armed() ? "Waiting for marker" : "Training");
         if (view.paused) {
             if (ui::PrimaryButton("Step next")) live_->Release(true);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Run to the next observable call or finish this forward pass");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Run to the next observable call in execution order or finish the pass");
             SameLineIfFits(110.f);
             if (ui::SecondaryButton("Continue")) live_->Release(false);
         } else if (view.boundary) {
@@ -108,7 +130,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
         if (ui::SecondaryButton("Previous recorded", live_index_ > 0, "No earlier captured call")) --live_index_;
         SameLineIfFits(145.f);
         if (ui::SecondaryButton(view.paused ? "Return to stop" : "Latest capture", live_index_ != stop, "Already at the latest call")) live_index_ = stop;
-        if (view.paused && live_index_ != stop) ImGui::TextWrapped("Reviewing history. Worker remains at node #%d.", view.calls.back()->node);
+
         for (int i = 0; i <= stop; ++i) {
             ImGui::PushID(i);
             const auto& c = *view.calls[i];
@@ -118,42 +140,47 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             ImGui::PopID();
         }
         const auto& call = *view.calls[live_index_];
-        ImGui::TextWrapped("Module %zu  |  Epoch %d  |  %s %d  |  Capture %d", call.module, call.epoch,
-                           view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch, view.sequence);
-        ImGui::TextWrapped("First 512 row-major values at most. Click a cell to read the exact value.");
+        const auto& worker = *view.calls.back();
+        const bool at_stop = view.paused && live_index_ == stop;
+        if (view.paused && !at_stop)
+            ImGui::TextWrapped("Reviewing %s #%d  |  Worker paused at %s #%d", call.name.c_str(), call.node,
+                               worker.name.c_str(), worker.node);
+        ImGui::TextWrapped("%s  |  Module %zu  |  Epoch %d  |  %s %d  |  Call %zu",
+                           call.backward ? "Backward" : "Forward", call.module, call.epoch,
+                           view.message.find("Evaluation") == 0 ? "Update" : "Batch", call.batch,
+                           call.invocation ? call.invocation : size_t(live_index_ + 1));
+        if (call.backward) ImGui::TextWrapped("Incoming dL/dY. Input gradients and parameter gradients are unavailable before this call.");
+        ImGui::TextWrapped("%s", at_stop ? "Full tensor  |  Row-major  |  64 values per page" :
+                           "Recorded preview  |  First 512 values at most");
         const auto map = [&](const LiveValues& values, bool output) {
             ImGui::PushID(output ? "out" : "in");
             std::string shape;
             for (size_t d : values.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
-            ImGui::TextWrapped("%s  %s", output ? "Output" : "First input", shape.c_str());
+            ImGui::TextWrapped("%s  %s", call.backward ? "Incoming gradient" : output ? "Output" : "First input", shape.c_str());
             int& offset = live_offsets_[{live_index_, output}];
-            if (offset >= static_cast<int>(values.data.size())) offset = 0;
-            const int cols = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / 14.f), 4, 24);
-            const float cell = std::min(17.f, ImGui::GetContentRegionAvail().x / cols);
-            const ImVec2 p = ImGui::GetCursorScreenPos();
-            const int count = static_cast<int>(values.data.size());
-            if (count) {
-                const int rows = (count+cols-1)/cols;
-                const bool clicked = ImGui::InvisibleButton("##preview", {cell*cols,cell*rows});
-                const auto mouse = ImGui::GetMousePos();
-                const int hover = static_cast<int>((mouse.y-p.y)/cell)*cols + static_cast<int>((mouse.x-p.x)/cell);
-                if (ImGui::IsItemHovered() && hover >= 0 && hover < count) {
-                    ImGui::SetTooltip("Offset %d  |  %.9g", hover, values.data[hover]);
-                    if (clicked) offset = hover;
+            const size_t total = at_stop ? std::accumulate(values.shape.begin(), values.shape.end(), size_t(1),
+                                                          std::multiplies<size_t>()) : values.data.size();
+            if (values.data.empty() || total > INT_MAX) ImGui::TextDisabled("Tensor size unsupported");
+            else {
+                studio_page::Navigate(offset, int(total));
+                const int begin = offset / 64 * 64;
+                if (size_t(begin) < values.data.size()) {
+                    studio_page::Grid(values.data.data()+begin, std::min(64, int(values.data.size())-begin), begin, offset, values.shape);
+                } else if (at_stop) {
+                    const auto page = live_->ReadPage(output);
+                    if (page && page->sequence == view.sequence && page->start == size_t(begin)) {
+                        if (!page->error.empty()) ImGui::TextWrapped("%s", page->error.c_str());
+                        else studio_page::Grid(page->data.data(), int(page->data.size()), begin, offset, values.shape);
+                    } else {
+                        live_->RequestPage(view.sequence, output, offset);
+                        ImGui::TextDisabled("Reading paused tensor...");
+                    }
                 }
-                for (int i=0; i<count; ++i) {
-                    const ImVec2 pos(p.x + i%cols*cell, p.y + i/cols*cell);
-                    const float v = values.data[i];
-                    ImGui::GetWindowDrawList()->AddRectFilled(pos, {pos.x+cell-1,pos.y+cell-1},
-                        DebuggerU32(i == offset ? DebuggerBright() : v < 0 ? DebuggerWarning() : DebuggerSuccess(),
-                            i == offset ? 1.f : .13f + .87f*std::min(1.f,std::abs(v))), 2.f);
-                }
-                ImGui::TextWrapped("Offset %d  |  %.9g", offset, values.data[offset]);
             }
             ImGui::PopID();
         };
-        if (ImGui::BeginTable("##liveValues", ImGui::GetContentRegionAvail().x > 470.f ? 2 : 1)) {
-            ImGui::TableNextColumn(); map(call.input, false);
+        if (ImGui::BeginTable("##liveValues", !call.backward && ImGui::GetContentRegionAvail().x > 470.f ? 2 : 1)) {
+            if (!call.backward) { ImGui::TableNextColumn(); map(call.input, false); }
             ImGui::TableNextColumn(); map(call.output, true);
             ImGui::EndTable();
         }

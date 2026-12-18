@@ -15,6 +15,7 @@
 #include "../src/core/test_predictions_metrics.h"
 #include "../src/core/training_batcher_setup.h"
 #include "../src/core/training_executor.h"
+#include "../src/core/studio_live_debug.h"
 #include "../src/core/training_pass.h"
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_failure.h"
@@ -1026,6 +1027,71 @@ public:
     void OnBatchEnd(cyxwiz::plugin::TrainingContext& context) override { losses.push_back(context.train_loss); }
     std::vector<float> losses;
 };
+
+void TestBackwardBreakpoint(const std::filesystem::path& work_dir) {
+    for (const bool stop : {false,true}) {
+        auto config = MakeConfig(work_dir / "reverse-debug");
+        config.layers.front().node_id = 30;
+        auto first = config.layers.front();
+        first.units = 256;
+        first.node_id = 10;
+        cyxwiz::CompiledLayer relu;
+        relu.type = gui::NodeType::ReLU;
+        relu.node_id = 20;
+        config.layers.insert(config.layers.begin(), {first, relu});
+        cyxwiz::LiveMarker marker;
+        marker.backward = true;
+        marker.node = 30;
+        marker.layer = 2;
+        marker.condition = 1;
+        marker.threshold = -1.f;
+        auto live = std::make_shared<cyxwiz::StudioLiveDebug>(marker);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::RolesFrom(ThreeRowFactory()));
+        executor.SetStudioDebug({},live);
+        std::atomic<bool> done{false};
+        bool first_hit = false, next_hit = false, page_ok = false;
+        std::thread controls([&] {
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            bool asked = false;
+            while (!done && std::chrono::steady_clock::now() < limit) {
+                const auto view = live->Read();
+                if (view.paused && view.sequence == 1) {
+                    const auto& call = *view.calls.back();
+                    first_hit = call.backward && call.node == 30 && call.input.data.empty() && call.output.data.size() == 6;
+                    live->Release(true);
+                } else if (view.paused && view.sequence == 2) {
+                    const auto& call = *view.calls.back();
+                    next_hit = view.calls.size() == 2 && call.node == 20 && call.invocation == 2 &&
+                               call.output.data.size() == 512 && call.batch == 1;
+                    if (!asked) {
+                        live->RequestPage(1,true,512);
+                        live->RequestPage(2,false,512);
+                        live->RequestPage(2,true,767);
+                        asked = true;
+                    }
+                    if (const auto page = live->ReadPage(true)) {
+                        page_ok = page->start == 704 && page->sequence == 2 && page->data.size() == 64 &&
+                                  !live->ReadPage(false);
+                        if (stop) executor.Stop();
+                        else live->Release(false);
+                        return;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            live->Release(false);
+        });
+        try { executor.Train(1, 3, nullptr, nullptr, nullptr); }
+        catch (...) { done = true; controls.join(); throw; }
+        done = true;
+        controls.join();
+        Check(first_hit && next_hit, "conditional backward hit and step follow worker order");
+        Check(page_ok && !live->ReadPage(true), "paused gradients page beyond preview and invalidate on release");
+        const auto metrics = executor.GetMetrics();
+        Check(metrics.optimizer_step_count == (stop ? 0 : 4) && metrics.current_batch == (stop ? 0 : 4),
+              "stop discards the provisional batch and continue completes one pass");
+    }
+}
 
 void TestPluginBatchEndHasTheBatchLoss(const std::filesystem::path& work_dir) {
     auto config = MakeConfig(work_dir / "plugin-batch-loss");
@@ -5222,9 +5288,11 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     strict_config.backend_placements.clear();
 
     cyxwiz::BackendPlacementEntry cpu_stage;
-    cpu_stage.node_id = strict_config.layers.front().node_id;
-    cpu_stage.node_name = strict_config.layers.front().name;
-    cpu_stage.node_type = "Dense";
+    // An independent native CPU stage cannot be rebound to an accelerated
+    // Dense provider when the test runs on a CUDA-capable machine.
+    cpu_stage.node_id = strict_config.layers.front().node_id + 1;
+    cpu_stage.node_name = "CPU transform";
+    cpu_stage.node_type = "NativeCpuTransform";
     cpu_stage.expected_backend = "CPU";
     cpu_stage.fallback_backend = "CPU";
     cpu_stage.status = cyxwiz::BackendPlacementStatus::Cpu;
@@ -5270,7 +5338,7 @@ void TestStrictPlacementPreflightRejectsKnownNativeCpuStage(
     bool saw_preflight_terminal = false;
     for (const auto& warning : trace.warnings) {
         if (warning.find("placement_preflight_failed") != std::string::npos &&
-            warning.find("Dense") != std::string::npos) {
+            warning.find("NativeCpuTransform") != std::string::npos) {
             saw_preflight_warning = true;
         }
     }
@@ -5851,6 +5919,7 @@ int main(int argc, char** argv) {
     TestSharedStepIsTheTrainingStep(work_dir);
     TestRunTestIsTheSharedEvaluation(work_dir);
     TestEveryBatchDrawsFromItsSeed(work_dir);
+    TestBackwardBreakpoint(work_dir);
     TestPluginBatchEndHasTheBatchLoss(work_dir);
     TestBalancedClassWeightsOnEveryPath(work_dir);
     TestMissingValuesRefusalKeepsColumns(work_dir);

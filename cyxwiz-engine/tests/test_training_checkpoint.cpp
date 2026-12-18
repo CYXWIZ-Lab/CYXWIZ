@@ -457,6 +457,14 @@ void TestRunCheckpoint(const fs::path& work) {
             Check(!slice.values.empty() && slice.values.size() <= 8, "bounded model preview for " + key);
         for (const auto& [key, slice] : preview.state)
             Check(slice.values.size() <= 8, "bounded optimizer preview for " + key);
+        for (const auto& [key, slice] : preview.model) {
+            cyxwiz::CheckpointPreview page;
+            Check(cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements-1) &&
+                  page.model.at(key).values.size() == 1 && page.model.at(key).start == slice.elements-1,
+                  "read final parameter scalar");
+            Check(!cyxwiz::ReadCheckpointPreview(*latest, *manifest, page, problem, key, slice.elements),
+                  "reject one-past-end page");
+        }
         auto wrong = *manifest;
         ++wrong.optimizer_step;
         Check(!cyxwiz::ReadCheckpointPreview(*latest, wrong, preview, problem),

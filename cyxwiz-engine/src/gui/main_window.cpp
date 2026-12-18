@@ -77,6 +77,8 @@
 #include "panels/python_node_maker_panel.h"
 #include "panels/resume_run_dialog.h"
 #include "../core/graph_run_identity.h"
+#include "../core/studio_restart.h"
+#include "../core/graph_document.h"
 #include "patterns/pattern_library.h"
 #include "panels/theme_editor.h"
 #include "panels/monitor_panel.h"
@@ -1313,6 +1315,51 @@ MainWindow::MainWindow()
                 }
             }
             return graph;
+        };
+        studio_debugger_panel_->load_replay_data = [this]() -> std::string {
+            if (!node_editor_) return "Open the matching graph.";
+            const auto loading = StartDataInputLoads(node_editor_->GetNodes(),node_editor_->GetLinks());
+            return loading.empty() ? "No pending Data Input. Check local inputs." :
+                   "Loading " + loading + ". Check local inputs when ready.";
+        };
+        studio_debugger_panel_->restart_recipe = [this](const std::string& saved, bool rebuild) {
+            auto input = std::make_shared<cyxwiz::StudioRestart>();
+            try {
+                auto& project = cyxwiz::ProjectManager::Instance();
+                if (!node_editor_ || !project.HasActiveProject()) {
+                    input->error = "Open the matching project and graph.";
+                    return input;
+                }
+                const auto& nodes = node_editor_->GetNodes();
+                const auto& links = node_editor_->GetLinks();
+                input->identity = cyxwiz::GraphRunIdentity(saved, nodes, links, project.GetProjectRoot());
+                cyxwiz::GraphDocument document;
+                if (rebuild) {
+                    // Loading a document regenerates pin IDs and restores data boundary
+                    // defaults. Compare like documents, in addition to the live run identity.
+                    cyxwiz::GraphDocument current;
+                    if (!cyxwiz::ParseGraphDocument(saved, document, input->error) ||
+                        !cyxwiz::ParseGraphDocument(node_editor_->GetGraphJson(), current, input->error))
+                        return input;
+                    if (document.links.size() != links.size() || current.links.size() != links.size() ||
+                        cyxwiz::TrainingGraphFingerprint(document.nodes, document.links) !=
+                            cyxwiz::TrainingGraphFingerprint(current.nodes, current.links)) {
+                        input->error = "The saved graph does not match the open graph.";
+                        return input;
+                    }
+                }
+                cyxwiz::GraphCompiler compiler;
+                auto& config = input->config;
+                config = rebuild ? compiler.Compile(document.nodes,document.links) : compiler.Compile(nodes,links);
+                if (!config.is_valid) {
+                    input->error = "Cannot compile the saved graph. " + config.error_message;
+                    return input;
+                }
+                cyxwiz::ResolveProjectRelativePaths(config,project.GetProjectRoot());
+                input->recipe = GraphTrainingRecipe(cyxwiz::DataRegistry::Instance(),config);
+                if (!input->recipe) input->error = input->recipe.error;
+            } catch (const std::exception& e) { input->error = e.what(); }
+            return input;
         };
         studio_debugger_panel_->SetFocusNodeCallback([this](int node_id) {
             if (node_editor_) {
@@ -3707,9 +3754,11 @@ std::string MainWindow::StartDataInputLoads(const std::vector<MLNode>& nodes, co
     for (const int id : ids) {
         MLNode* node = node_editor_->GetNodeForConfiguration(id);
         if (!node) continue;
+        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
         auto dialog = std::make_unique<DataInputDialog>(node);
         dialog->SetNodeEditor(node_editor_.get());
         dialog->Apply();
+        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
         spdlog::info("Loading '{}' first (its data is not loaded in this session)", node->name);
         names += (names.empty() ? "" : ", ") + node->name;
         data_input_loads_.push_back({id, node->name, std::move(dialog)});
@@ -3788,7 +3837,9 @@ void MainWindow::PollDataInputLoads() {
     bool busy = false;
     for (auto& load : data_input_loads_) {
         load.dialog->RebindNode(node_editor_ ? node_editor_->GetNodeForConfiguration(load.node_id) : nullptr);
+        const bool armed = studio_debugger_panel_ && studio_debugger_panel_->MarkerMatchesCanvas();
         load.dialog->PollLoad();
+        if (armed) studio_debugger_panel_->RefreshMarkerAfterInputLoad();
         busy = busy || load.dialog->IsBusy();
     }
     if (busy) return;

@@ -16,6 +16,9 @@ class IExecutableModel;
 struct CheckpointSlice {
     std::vector<size_t> shape;
     std::vector<float> values;
+    std::streamoff data_offset = 0;
+    size_t elements = 0;
+    size_t start = 0;
     std::optional<int> step;
 };
 struct CheckpointPreview {
@@ -26,7 +29,8 @@ struct CheckpointPreview {
     std::map<std::string,double> settings;
 };
 bool ReadCheckpointPreview(const std::filesystem::path& path, const CheckpointManifestV2& manifest,
-                           CheckpointPreview& preview, std::string& error);
+                           CheckpointPreview& preview, std::string& error,
+                           const std::string& parameter = {}, size_t start = 0);
 
 bool VerifyCheckpointPayloadFile(
     const std::filesystem::path& checkpoint_directory,

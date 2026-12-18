@@ -164,6 +164,10 @@ public:
     void SetLayerForwardObserver(LayerForwardObserver observer) {
         layer_forward_observer_ = std::move(observer);
     }
+    LayerBackwardObserver ExchangeBackwardObserver(LayerBackwardObserver observer) {
+        layer_backward_observer_.swap(observer);
+        return observer;
+    }
     void SetLayerBackwardObserver(LayerBackwardObserver observer) {
         layer_backward_observer_ = std::move(observer);
     }

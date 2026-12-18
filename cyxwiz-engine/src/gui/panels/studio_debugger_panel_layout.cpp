@@ -919,7 +919,7 @@ void StudioDebuggerPanel::RenderInspectorPane() {
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Breakpoint inspector");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
         if (view.calls.empty()) {
-            ImGui::TextWrapped("Step next runs one more forward call. Previous recorded reads the captured values without rewinding training.");
+            ImGui::TextWrapped("Step next follows the selected pass in execution order. Previous recorded inspects history without rewinding training.");
             ImGui::TextWrapped("Continue releases this marker for the rest of the run.");
             return;
         }
@@ -934,12 +934,17 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             std::string shape;
             for (auto d : v.shape) shape += (shape.empty() ? "" : " x ") + std::to_string(d);
             ImGui::Separator();
-            ImGui::TextWrapped("%s   %s", output ? "Output" : "First input", shape.c_str());
+            ImGui::TextWrapped("%s   %s", call.backward ? "Incoming dL/dY" : output ? "Output" : "First input", shape.c_str());
             const auto offset = static_cast<size_t>(live_offsets_[{index, output}]);
             if (offset < v.data.size()) ImGui::TextWrapped("Offset %zu   |   %.9g", offset, v.data[offset]);
-            ImGui::TextWrapped("%zu values captured", v.data.size());
+            else if (view.paused && size_t(index+1) == view.calls.size()) {
+                const auto page = live_->ReadPage(output);
+                if (page && page->sequence == view.sequence && offset >= page->start && offset-page->start < page->data.size())
+                    ImGui::TextWrapped("Offset %zu   |   %.9g", offset, page->data[offset-page->start]);
+            }
+            ImGui::TextWrapped("%zu values retained in history", v.data.size());
         };
-        describe(call.input, false);
+        if (!call.backward) describe(call.input, false);
         describe(call.output, true);
         ImGui::Separator();
         ImGui::TextWrapped("Green is positive, amber is negative. Brighter cells have larger magnitudes. White marks the selection.");

@@ -44,7 +44,7 @@ void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleP
     }
 }
 
-std::shared_ptr<const LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor& in, const Tensor& out,
+std::shared_ptr<const LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor* in, const Tensor& out,
                                                       int epoch, int batch) {
     auto call = std::make_shared<LiveCall>();
     call->module = index;
@@ -52,19 +52,30 @@ std::shared_ptr<const LiveCall> StudioLiveDebug::Copy(size_t index, const Tensor
     call->name = modules_[index].second;
     call->epoch = epoch;
     call->batch = batch;
-    call->input = Preview(in);
+    call->backward = !in;
+    call->invocation = invocation_;
+    if (in) call->input = Preview(*in);
     call->output = Preview(out);
     return call;
 }
 
 void StudioLiveDebug::Observe(size_t index, const Tensor& input, const Tensor& output, int epoch, int batch) {
+    if (!marker_.backward) StopAt(index, &input, output, epoch, batch);
+}
+
+void StudioLiveDebug::ObserveBackward(size_t index, const Tensor& gradient, int epoch, int batch) {
+    if (marker_.backward) StopAt(index, nullptr, gradient, epoch, batch);
+}
+
+void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& output, int epoch, int batch) {
     if (!armed_ || index >= modules_.size()) return;
+    ++invocation_;
     bool stepping;
     {
         std::lock_guard lock(mutex_);
         stepping = step_;
     }
-    if (!stepping && (target_ != index || visited_)) return;
+    if (!stepping && target_ != index) return;
     visited_ = true;
     if (!stepping && !Matches(output, marker_)) return;
     const auto call = Copy(index, input, output, epoch, batch);
@@ -75,18 +86,55 @@ void StudioLiveDebug::Observe(size_t index, const Tensor& input, const Tensor& o
     view_.calls.push_back(call);
     ++view_.sequence;
     view_.paused = true;
-    view_.message = "Paused after forward";
-    spdlog::info("Studio Debugger: {} stopped after node {} module {} epoch {} batch {}",
-                 view_.run, call->node, index, epoch, batch);
-    wake_.wait(lock, [&] { return !view_.paused; });
+    view_.message = input ? "Paused after forward" : "Paused before backward";
+    spdlog::info("Studio Debugger: {} {} node {} module {} epoch {} batch {} call {}",
+                 view_.run, view_.message, call->node, index, epoch, batch, invocation_);
+    // Only the training thread can access the tensors. A release invalidates both
+    // queued reads and any response in flight, even if the same layer runs again.
+    while (view_.paused) {
+        wake_.wait(lock, [&] { return !view_.paused || pending_[0] || pending_[1]; });
+        if (!view_.paused) break;
+        auto page = std::move(pending_[pending_[0] ? 0 : 1]);
+        const Tensor& tensor = page->output ? output : *input;
+        lock.unlock();
+        try {
+            const auto size = tensor.NumElements();
+            if (page->start >= size) throw std::out_of_range("Outside this tensor");
+            const auto length = std::min<size_t>(64, size - page->start);
+            page->data.resize(length);
+            const af::array flat = tensor.GetRowMajorFlatArray();
+            ReadDebugValues(flat(af::seq(double(page->start), double(page->start + length - 1))),
+                            page->data.data(), "StudioLiveDebug", "paused tensor page");
+        } catch (const std::exception& e) {
+            page->data.clear();
+            page->error = e.what();
+        }
+        lock.lock();
+        if (view_.paused && view_.sequence == page->sequence) pages_[page->output] = page;
+    }
 }
 
-void StudioLiveDebug::EndForward() {
+void StudioLiveDebug::RequestPage(int sequence, bool output, size_t offset) {
+    std::lock_guard lock(mutex_);
+    if (!view_.paused || view_.sequence != sequence || (!output && marker_.backward)) return;
+    const size_t start = offset / 64 * 64;
+    if (pages_[output] && pages_[output]->start == start) return;
+    pending_[output] = std::make_shared<Page>(Page{sequence, output, start, {}, {}});
+    wake_.notify_all();
+}
+
+std::shared_ptr<const StudioLiveDebug::Page> StudioLiveDebug::ReadPage(bool output) const {
+    std::lock_guard lock(mutex_);
+    return pages_[output];
+}
+
+void StudioLiveDebug::EndPass() {
+    invocation_ = 0;
     std::lock_guard lock(mutex_);
     if (!armed_) return;
     if (step_ || !visited_) {
         armed_ = false;
-        view_.message = step_ ? "Forward pass complete" : "This path bypassed the marked layer. Training continues.";
+        view_.message = step_ ? (marker_.backward ? "Backward pass complete" : "Forward pass complete") : "This path bypassed the marked layer. Training continues.";
         step_ = false;
     }
     visited_ = false;
@@ -97,7 +145,9 @@ void StudioLiveDebug::Release(bool next) {
     if (next && !view_.paused) return;
     step_ = next;
     armed_ = next;
-    if (view_.paused) view_.message = next ? "Stepping forward" : "Continued";
+    if (view_.paused) view_.message = next ? "Stepping" : "Continued";
+    for (auto& page : pages_) page.reset();
+    for (auto& request : pending_) request.reset();
     view_.paused = false;
     wake_.notify_all();
 }
@@ -121,7 +171,7 @@ bool StudioLiveDebug::TakeRequest() {
     return true;
 }
 void StudioLiveDebug::Sample(size_t index, const Tensor& in, const Tensor& out, int epoch, int step) {
-    if (index < modules_.size() && sample_.size() < 32) sample_.push_back(Copy(index, in, out, epoch, step));
+    if (index < modules_.size() && sample_.size() < 32) sample_.push_back(Copy(index, &in, out, epoch, step));
 }
 void StudioLiveDebug::FinishSample(const std::string& error) {
     std::lock_guard lock(mutex_);

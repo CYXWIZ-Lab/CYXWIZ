@@ -463,7 +463,7 @@ static void TestHistoricalGraph() {
     live.Bind("run", {{1, 0, 8, "Pool"}});
     Check(live.Armed(), "module zero can stop");
     live.Release(true);
-    live.EndForward();
+    live.EndPass();
     Check(!live.Armed(), "no pending step when forward bypasses the marker");
     live.RequestSample();
     Check(!live.TakeRequest(), "no capture outside pause");

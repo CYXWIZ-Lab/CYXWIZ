@@ -6,6 +6,8 @@
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/debug_numerics.h"
 #include "../ui_widgets.h"
+#include "studio_tensor_page.h"
+#include <climits>
 
 #include <algorithm>
 #include <cmath>
@@ -260,8 +262,7 @@ void StudioDebuggerPanel::PickLayer(size_t index) {
         selected_channel_rank_ = 0;
         heatmap_row_begin_ = 0;
         heatmap_kernel_position_ = -1;
-        replay_.tensor = 0;
-        replay_.offset = 0;
+
     }
     selected_layer_ = index;
     layer_keep_node_.reset();
@@ -292,7 +293,6 @@ void StudioDebuggerPanel::MatchTraceLayer() {
         if (trace && trace->phase == "Forward" ? !Matches(*trace, layers[i]) :
             layers[i].node_id != selected_graph_node_) continue;
         selected_layer_ = i;
-        replay_.tensor = replay_.offset = 0;
         replay_.missing = false;
         break;
     }
@@ -350,17 +350,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             const int from = static_cast<int>(selected_layer_);
             const int to = ReplayStep(from, direction, count);
             if (!ready || to < 0) { cursor.playing = false; return; }
-            const int old = cursor.offset;
-            const auto& op = capture->Layers()[direction > 0 ? to : from];
-            const auto* input = op.Find(Role::Input);
-            const auto* output = op.Find(Role::Output);
-            const bool pointwise = input && output && input->tensor.Shape() == output->tensor.Shape() &&
-                                   op.node_name.find("ReLU") != std::string::npos;
             PickLayer(static_cast<size_t>(to));
-            if (pointwise) cursor.offset = old;
-            else if (to == cursor.previous_index) cursor.offset = cursor.previous_offset;
-            cursor.previous_index = from;
-            cursor.previous_offset = old;
         };
         const bool prev = ui::SecondaryButton(ICON_FA_BACKWARD_STEP " Previous node", ready && selected_layer_ > 0,
                                                "No earlier recorded layer");
@@ -471,7 +461,11 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 ImGui::EndTable();
             }
         }
-        if (curves) RenderOptimizer();
+        if (curves) {
+            ImGui::PushID("optimizer");
+            RenderOptimizer();
+            ImGui::PopID();
+        }
         if (capture != layer_capture_) return;
         if (!count && !Recording().nodes.empty()) {
             if (ui::GhostButton(cursor.reference ? "Hide reference canvas" : "Reference canvas")) {
@@ -602,10 +596,22 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (inspector) ImGui::EndChild();
         return;
     }
-    if (cursor.cache_id != layer_capture_id_ || cursor.layer != selected_layer_) {
-        if (cursor.cached_tensor < 0 || cursor.layer != selected_layer_ ||
-            cursor.tensor >= static_cast<int>(layer.tensors.size()))
-            cursor.tensor = out ? static_cast<int>(out - layer.tensors.data()) : 0;
+    const auto key = [](const CapturedTensor& t) {
+        std::string role = CapturedTensorRoleName(t.role);
+        if (t.role == Role::Input || t.role == Role::Output) return role;
+        const bool weight = (t.role == Role::Gradient || t.role == Role::Parameter) && t.name == "weights";
+        return role + "/" + (weight ? "weight" : t.name);
+    };
+    if (cursor.cache_id != layer_capture_id_ || cursor.layer != selected_layer_ ||
+        cursor.tensor >= static_cast<int>(layer.tensors.size())) {
+        cursor.tensor = out ? int(out - layer.tensors.data()) : 0;
+        int found = -1;
+        for (int i = 0; i < int(layer.tensors.size()); ++i) {
+            if (key(layer.tensors[i]) != cursor.preference) continue;
+            if (found >= 0) { found = -1; break; }
+            found = i;
+        }
+        if (found >= 0) cursor.tensor = found;
     }
     const auto tensor_name = [](const CapturedTensor& t) {
         std::string name = CapturedTensorRoleName(t.role);
@@ -630,7 +636,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 ImGui::PushID(static_cast<int>(i));
                 if (ImGui::Selectable(tensor_name(layer.tensors[i]).c_str(), static_cast<int>(i) == cursor.tensor)) {
                     cursor.tensor = static_cast<int>(i);
-                    cursor.offset = 0;
+                    cursor.preference = key(layer.tensors[i]);
                 }
                 ImGui::PopID();
             }
@@ -638,49 +644,94 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         }
     }
     const auto& tensor = layer.tensors[cursor.tensor];
+    const auto selected = key(tensor);
+    if (selected != cursor.preference)
+        ImGui::TextWrapped("%s unavailable here. Showing %s.", cursor.preference.c_str(), selected.c_str());
+    if (detail && layer_capture_labels_.size() > 1) RenderSnapshotComparison();
+    auto axes = tensor.tensor.Shape();
+    const bool activation = tensor.role == Role::Input || tensor.role == Role::Output;
+    size_t count_values = tensor.tensor.NumElements();
+    const bool hwcn = activation && axes.size() == 4;
+    if (activation && axes.size() >= 2) {
+        const auto batch = hwcn ? axes.back() : axes.front();
+        count_values = batch ? count_values / batch : 0;
+        axes.erase(hwcn ? axes.end()-1 : axes.begin());
+    }
+    if (!count_values || count_values > INT_MAX) {
+        ImGui::TextWrapped("Empty or unsupported tensor size.");
+        if (inspector) ImGui::EndChild();
+        return;
+    }
+    auto& saved = cursor.offsets[{selected, axes}];
+    if (cursor.selected_key != selected || cursor.layer != selected_layer_ ||
+        cursor.cache_id != layer_capture_id_ || cursor.cached_tensor != cursor.tensor)
+        cursor.offset = saved;
+    cursor.selected_key = selected;
+    cursor.offset = std::clamp(cursor.offset, 0, int(count_values)-1);
+    if (!summary) {
+        studio_page::Navigate(cursor.offset, int(count_values));
+        if (hwcn && axes.back() > 1) {
+            const int stride = int(axes.back());
+            int ch = cursor.offset % stride;
+            ImGui::TextDisabled("Channel");
+            ImGui::SameLine();
+            ui::NumberField("##channel", &ch, 0, stride - 1, 0, 76.f, "Zero-based feature map index");
+            cursor.offset = cursor.offset / stride * stride + ch;
+        }
+    }
+    // Preserve the small paired spatial maps. Other views read one bounded page.
+    const bool map = hwcn && axes[0] <= 16 && axes[1] <= 16 && count_values <= 4096;
+    const int base = map ? 0 : cursor.offset / 64 * 64;
     if (cursor.cache_id != layer_capture_id_ || cursor.layer != selected_layer_ ||
-        cursor.cached_tensor != cursor.tensor || cursor.item != selected_layer_sample_) {
+        cursor.cached_tensor != cursor.tensor || cursor.item != selected_layer_sample_ ||
+        cursor.page_start != base || cursor.compared != compare_capture_) {
         cursor.cache_id = layer_capture_id_;
         cursor.layer = selected_layer_;
         cursor.cached_tensor = cursor.tensor;
         cursor.item = selected_layer_sample_;
+        cursor.compared = compare_capture_;
+        cursor.page_start = base;
         cursor.error.clear();
         cursor.values.clear();
         cursor.input.clear();
+        cursor.comparison.clear();
         try {
             const auto read = [&](const CapturedTensor& t) {
-                const bool activation = t.role == Role::Input || t.role == Role::Output;
-                if (t.tensor.NumElements() > 1048576)
-                    throw std::length_error("Large tensor. Use Model > Layers for the paged view.");
-                return activation ? layer_view::ReadValues(layer_view::SampleOf(t.tensor, cursor.item))
-                                  : layer_view::ReadValues(t.tensor);
+                return map ? layer_view::ReadValues(layer_view::SampleOf(t.tensor, cursor.item))
+                           : layer_view::ReadPage(t.tensor, base, activation, cursor.item);
             };
             cursor.values = read(tensor);
             cursor.stats = SummarizeReplayValues(cursor.values);
             if (in && tensor.role == Role::Output && in->tensor.Shape() == tensor.tensor.Shape())
                 cursor.input = read(*in);
+            if (cursor.compared) for (const auto& l : cursor.compared->Layers()) {
+                if (l.node_id != layer.node_id || l.module_index != layer.module_index) continue;
+                const auto* t = l.Find(tensor.role, tensor.name);
+                if (t && t->tensor.Shape() == tensor.tensor.Shape()) cursor.comparison = read(*t);
+            }
         } catch (const std::exception& e) { cursor.error = e.what(); }
     }
-    const int n = static_cast<int>(cursor.values.size());
+    const int n = int(cursor.values.size());
+    int local = cursor.offset - base;
     if (!cursor.error.empty()) ImGui::TextWrapped("%s", cursor.error.c_str());
-    if (summary && n > 0) {
-        ImGui::TextWrapped("%s", tensor_name(tensor).c_str());
-        ImGui::TextWrapped("%s", ReplayOperationHint(layer.node_name));
-        const int index = std::clamp(cursor.offset, 0, n - 1);
-        ImGui::Text("Offset %d    %.9g", index, cursor.values[index]);
+    if (n > local) {
+        if (summary) ImGui::TextWrapped("%s", tensor_name(tensor).c_str());
+        ImGui::TextWrapped("Offset %d  %s   %.9g", cursor.offset, studio_page::Coordinates(axes,cursor.offset).c_str(),
+                           cursor.values[local]);
+        if (!compare_label_.empty() && compare_label_ != layer_capture_label_) {
+            if (cursor.comparison.size() == cursor.values.size()) {
+                ImGui::TextWrapped("%s  %.9g", compare_label_.c_str(), cursor.comparison[local]);
+                SameLineIfFits(178.f);
+                ImGui::Text("Change %+.9g", double(cursor.values[local])-cursor.comparison[local]);
+            }
+            else ImGui::TextDisabled("No matching comparison loaded");
+        }
         if (cursor.input.size() == cursor.values.size())
-            ImGui::Text("Input %.7g  " ICON_FA_ARROW_RIGHT "  Output %.7g", cursor.input[index], cursor.values[index]);
-    } else if (n > 0) {
-        cursor.offset = std::clamp(cursor.offset, 0, n - 1);
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Offset");
-        ImGui::SameLine();
-        ui::NumberField("##offset", &cursor.offset, 0, n - 1, 0, 91.f, "Flat row-major position within this item");
-        SameLineIfFits(125.f);
-        ImGui::TextColored(DebuggerSuccess(), "%.7g", cursor.values[cursor.offset]);
-        if (cursor.input.size() == cursor.values.size())
-            ImGui::TextWrapped("Input %.7g  " ICON_FA_ARROW_RIGHT "  Output %.7g", cursor.input[cursor.offset], cursor.values[cursor.offset]);
+            ImGui::TextWrapped("Input %.9g  " ICON_FA_ARROW_RIGHT "  Output %.9g", cursor.input[local], cursor.values[local]);
+    }
+    if (!summary && n > 0) {
         if (detail) {
+            ImGui::TextDisabled("%s  |  Row-major", map ? "Item statistics" : "Page statistics");
             const auto& s = cursor.stats;
             if (s.finite) ImGui::TextWrapped("Min %.5g    Max %.5g    Mean %.5g    Zeros %zu / %d",
                                             s.minimum, s.maximum, s.mean, s.zeros, n);
@@ -688,12 +739,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 ImGui::TextColored(DebuggerWarning(), "%zu non-finite values", cursor.values.size() - s.finite);
         }
         if (detail && cursor.values_tab) {
-            const int begin = cursor.offset / 64 * 64;
-            if (ui::SecondaryButton(ICON_FA_CHEVRON_LEFT " Previous", begin > 0)) cursor.offset -= 64;
-            ImGui::SameLine();
-            ImGui::Text("%d / %d", begin / 64 + 1, (n + 63) / 64);
-            ImGui::SameLine();
-            if (ui::SecondaryButton("Next " ICON_FA_CHEVRON_RIGHT, begin + 64 < n)) cursor.offset = std::min(n - 1, cursor.offset + 64);
+            const int begin = local / 64 * 64;
             const int columns = std::clamp(static_cast<int>(ImGui::GetContentRegionAvail().x / 91.f), 1, 8);
             if (ImGui::BeginTable("##values", columns, ImGuiTableFlags_SizingStretchSame)) {
                 for (int i = begin; i < std::min(n, begin + 64); ++i) {
@@ -701,8 +747,8 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                     ImGui::PushID(i);
                     char text[32];
                     std::snprintf(text, sizeof(text), "%.5g", cursor.values[i]);
-                    if (ImGui::Selectable(text, cursor.offset == i)) cursor.offset = i;
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Offset %d   %.9g", i, cursor.values[i]);
+                    if (ImGui::Selectable(text, local == i)) local = i;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Offset %d   %.9g", base+i, cursor.values[i]);
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
@@ -714,15 +760,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                                  shape[0] * shape[1] * shape[2] == cursor.values.size();
             const int stride = spatial ? static_cast<int>(shape[2]) : 1;
             const int cols = spatial ? static_cast<int>(shape[1]) : 8;
-            const int rows = spatial ? static_cast<int>(shape[0]) : std::min(8, (n - cursor.offset / 64 * 64 + 7) / 8);
-            if (spatial && stride > 1) {
-                int ch = cursor.offset % stride;
-                ImGui::TextDisabled("Channel");
-                ImGui::SameLine();
-                ui::NumberField("##channel", &ch, 0, stride - 1, 0, 76.f, "Zero-based feature map index");
-                cursor.offset = cursor.offset / stride * stride + ch;
-            }
-            const int begin = spatial ? cursor.offset % stride : cursor.offset / 64 * 64;
+            const int rows = spatial ? static_cast<int>(shape[0]) : std::min(8, (n - local / 64 * 64 + 7) / 8);
+
+            const int begin = spatial ? local % stride : local / 64 * 64;
             const bool paired = cursor.input.size() == cursor.values.size();
             const float width = ImGui::GetContentRegionAvail().x;
             const float size = std::clamp((paired ? width * .5f - 6.f : width) / cols, 2.f, detail ? 44.f : 21.f);
@@ -752,10 +792,10 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                     auto color = v < 0 ? DebuggerWarning() : DebuggerSuccess();
                     color.w = std::isfinite(v) ? .14f + .86f * std::abs(v) / peak : .4f;
                     draw->AddRectFilled(a, b, DebuggerU32(color), 2.f);
-                    if (cursor.offset == i) draw->AddRect(a, b, DebuggerU32(DebuggerBright()), 2.f);
+                    if (local == i) draw->AddRect(a, b, DebuggerU32(DebuggerBright()), 2.f);
                     if (ImGui::IsItemHovered() && ImGui::IsMouseHoveringRect(a, b)) {
-                        ImGui::SetTooltip("Offset %d   %.9g", i, v);
-                        if (ImGui::IsMouseClicked(0)) cursor.offset = i;
+                        ImGui::SetTooltip("Offset %d   %.9g", base+i, v);
+                        if (ImGui::IsMouseClicked(0)) local = i;
                     }
                 }
             };
@@ -764,9 +804,10 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 ImGui::SameLine(0, 8.f);
             }
             grid("##heat", cursor.values);
-            if (!spatial) ImGui::TextDisabled("Flat values %d-%d of %d", begin, end - 1, n);
+            if (!spatial) ImGui::TextDisabled("Flat values %d-%d of %d", base+begin, base+end - 1, int(count_values));
         }
     }
+    saved = cursor.offset = base + local;
     if (inspector || !inspector_beside_workspace_) {
         if (ui::SecondaryButton("Open layer views")) {
             if (tensor.role == Role::Output && n > 0) {

@@ -1182,6 +1182,27 @@ std::string WriteCheckpointDecision(const fs::path& checkpoint, const std::strin
     }
 }
 
+bool CheckpointView::MatchesReplayEnvironment(const CheckpointView& target, std::string& reason) const {
+    const auto a = LoadCheckpointManifestV2(Path(), reason);
+    const auto b = LoadCheckpointManifestV2(target.Path(), reason);
+    if (!a || !b) return false;
+    if (a->engine_version != GetVersionString() || b->engine_version != a->engine_version ||
+        a->backend_version != BackendVersion() || b->backend_version != a->backend_version ||
+        Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion ||
+        target.Summary().runtime_schema_version != kTrainingRuntimeSchemaVersion) {
+        reason = "The engine, backend or runtime version differs.";
+        return false;
+    }
+    if (PlanToJson(Runtime().plan) != PlanToJson(target.Runtime().plan) ||
+        PreparationManifestJson(Preparation()) != PreparationManifestJson(target.Preparation()) ||
+        Identity().partition_fingerprint.empty() || Identity().partition_fingerprint == "unrecorded" ||
+        Identity().partition_fingerprint != target.Identity().partition_fingerprint) {
+        reason = "The run plan, preparation or partition is missing or changed.";
+        return false;
+    }
+    return true;
+}
+
 std::string DataFilesManifestJson(const std::map<std::string, std::string>& files,
                                   const std::map<std::string, std::string>& sha256) {
     json out = json::object();

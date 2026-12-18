@@ -6,6 +6,15 @@
 #include "studio_live_debug.h"
 #include "debug_run_paths.h"
 #include "studio_replay_scope.h"
+#include "studio_restart.h"
+#include "arrow_dataset.h"
+#include "materialization_cache.h"
+#include "sha256_digest.h"
+#include "execution_device_context.h"
+#include "checkpoint_payload_io.h"
+#include <nlohmann/json.hpp>
+#include <cstring>
+#include <fstream>
 #include "../plugin/registries/plugin_training_hook_manager.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
@@ -640,20 +649,157 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
         result.metadata.val_loss);
     return result;
 }
+namespace {
+// Record positive evidence separately from the stamp fields used by ordinary
+// Resume. Never follow a path read from a checkpoint to find the original data.
+std::string IdentifyTable(RunIdentity& identity, const TrainingRecipe& recipe) {
+    if (!recipe.replay_table || identity.dataset_manifest_json.empty())
+        return "Replay needs one loaded local Arrow table.";
+    auto files = nlohmann::json::parse(identity.dataset_manifest_json);
+    if (!files.is_object() || files.size() != 1) return "Replay needs one local data source.";
+    auto& entry = files.begin().value();
+    const auto path = entry.at("path").get<std::string>();
+    if (!std::filesystem::path(path).is_absolute() || !std::filesystem::is_regular_file(path))
+        return "The local input file is missing.";
+    std::string sha, error;
+    if (!Sha256File(path,sha,error)) return "Input hash unavailable. " + error;
+    if (DataFilesManifestJson({{files.begin().key(),path}}) != identity.dataset_manifest_json)
+        return "The local input changed while checking it.";
+    entry["replay_sha256"] = sha;
+    entry["replay_table"] = ComputeTableContentFingerprint(recipe.replay_table->GetArrowTable());
+    entry["replay_schema"] = ComputeSchemaFingerprint(recipe.replay_table->GetSchema());
+    const auto manifest = files.dump(2);
+    Sha256Hasher hash;
+    if (!hash.Update(manifest,error) || !hash.Finish(sha,error)) return error;
+    identity.dataset_manifest_json = manifest;
+    identity.dataset_fingerprint = sha;
+    return {};
+}
+
+// Look only at corresponding float tensors at the *same* optimizer step.
+// Shape, metadata, scheduler and integer changes have no comparable float cell.
+void FirstReplayDifference(const std::filesystem::path& target, const CheckpointManifestV2& expected,
+                           const std::filesystem::path& computed, const CheckpointManifestV2& actual,
+                           CheckpointPayloadKind kind, const std::function<bool()>& stop, ReplayDifference& out) {
+    if (kind != CheckpointPayloadKind::ModelParameters && kind != CheckpointPayloadKind::OptimizerState) return;
+    CheckpointPreview left,right;
+    std::string error;
+    if (!ReadCheckpointPreview(target,expected,left,error) || !ReadCheckpointPreview(computed,actual,right,error) ||
+        left.step != right.step) return;
+    const auto open = [kind](const auto& folder, const auto& manifest) {
+        for (const auto& part : manifest.payloads)
+            if (part.kind == kind && IsSafeCheckpointPayloadPath(part.relative_path))
+                return std::ifstream(folder/part.relative_path,std::ios::binary);
+        return std::ifstream{};
+    };
+    auto a = open(target,expected), b = open(computed,actual);
+    const bool model = kind == CheckpointPayloadKind::ModelParameters;
+    const auto& other = model ? right.model : right.state;
+    for (const auto& [name,slice] : model ? left.model : left.state) {
+        const auto found = other.find(name);
+        if (slice.values.empty() || found == other.end() || found->second.values.empty() ||
+            found->second.shape != slice.shape) continue;
+        a.seekg(slice.data_offset);
+        b.seekg(found->second.data_offset);
+        float x[1024], y[1024];
+        for (size_t start = 0; start < slice.elements; start += 1024) {
+            if (stop()) return;
+            const size_t count = std::min<size_t>(1024,slice.elements-start);
+            if (!a.read(reinterpret_cast<char*>(x),count*sizeof(float)) ||
+                !b.read(reinterpret_cast<char*>(y),count*sizeof(float))) return;
+            for (size_t i = 0; i < count; ++i) {
+                if (!std::memcmp(x+i,y+i,sizeof(float))) continue;
+                const auto slash = name.find('/');
+                out.parameter = model ? name : name.substr(slash+1);
+                out.role = model ? "Parameter" : name.substr(0,slash);
+                out.shape = slice.shape;
+                out.offset = start+i;
+                out.expected = x[i];
+                out.actual = y[i];
+                out.step = left.step;
+                return;
+            }
+        }
+    }
+}
+
+std::string RestartRefusal(const std::string& run, const CheckpointView& start,
+                           const CheckpointView& end, const StudioRestart& inputs) {
+    if (!inputs.error.empty()) return inputs.error;
+    const auto& config = inputs.config;
+    if (!inputs.recipe || !inputs.recipe.replay_table || config.embedding_output || config.generation_preview.enabled ||
+        config.learning_rate_range.enabled || config.HasFields() || config.sequence_batch.enabled)
+        return "Only single-table runs without external training outputs can be reconstructed.";
+    const auto& a = start.Runtime();
+    const auto& b = end.Runtime();
+    if (run.empty() || start.Summary().run_id != run || end.Summary().run_id != run ||
+        start.Summary().kind != CheckpointKind::Resume || !start.Summary().can_resume ||
+        !start.Summary().not_exact.empty() || !end.Summary().not_exact.empty() ||
+        a.in_epoch || b.in_epoch || a.optimizer_step_count >= b.optimizer_step_count ||
+        a.completed_epoch >= b.completed_epoch || !a.data_order_exact || !b.data_order_exact ||
+        a.model_seed < 0 || a.dataloader_seed < 0 || a.model_seed != b.model_seed ||
+        a.dataloader_seed != b.dataloader_seed || config.epochs != a.plan.epochs || config.batch_size != a.plan.batch_size)
+        return "Resume cursor, batch schedule, seeds or exact data order unavailable.";
+    auto local = inputs.identity;
+    const auto& old = start.Identity();
+    if (old.graph_fingerprint.empty() || local.graph_fingerprint != old.graph_fingerprint ||
+        old.graph_fingerprint != end.Identity().graph_fingerprint || old.graph_json.empty() ||
+        old.graph_json != end.Identity().graph_json || local.graph_json != old.graph_json)
+        return "The open graph or saved graph changed.";
+    if (old.dataset_manifest_json.find("\"replay_sha256\"") == std::string::npos)
+        return "Legacy recording. The data file has no saved byte digest.";
+    std::string error;
+    if (!start.MatchesReplayEnvironment(end,error)) return error.empty() ? "Runtime mismatch." : error;
+    if (a.best) {
+        const std::filesystem::path name = a.best->folder;
+        if (name != name.filename() || name.string().rfind("best-",0) != 0) return "Invalid Best reference.";
+        std::string digest;
+        if (!Sha256File(start.Path().parent_path()/name/"manifest.json",digest,error) ||
+            digest != a.best->manifest_sha256) return "The linked Best manifest is missing or changed.";
+        const auto best = OpenCheckpoint(start.Path().parent_path()/name,error);
+        if (!best || best->Summary().kind != CheckpointKind::Best || best->Summary().run_id != run)
+            return "Missing or invalid linked Best. " + error;
+    }
+    Device::ActivateProcessDeviceOnThisThread();
+    const auto device = ArrayFireBackendNameForContext(static_cast<int>(af::getActiveBackend())) +
+                        ":" + std::to_string(af::getDevice());
+    if (a.plan.execution_device != device) return "Select the recorded device " + a.plan.execution_device + ".";
+    if (auto why = IdentifyTable(local,inputs.recipe); !why.empty()) return why;
+    if (local.dataset_fingerprint != old.dataset_fingerprint ||
+        local.dataset_manifest_json != old.dataset_manifest_json ||
+        old.dataset_manifest_json != end.Identity().dataset_manifest_json ||
+        old.dataset_fingerprint != end.Identity().dataset_fingerprint)
+        return "The local file, prepared rows or schema changed.";
+    return {};
+}
+} // namespace
+
+std::string CheckStudioRestart(const std::string& run, const std::filesystem::path& from,
+                               const std::filesystem::path& target, const StudioRestart& inputs) {
+    std::string error;
+    const auto start = OpenCheckpoint(from,error);
+    if (!start) return error;
+    const auto end = OpenCheckpoint(target,error);
+    if (!end) return error;
+    return RestartRefusal(run,*start,*end,inputs);
+}
+
 bool TrainingManager::CanReplay(const std::string& run) const {
     std::lock_guard lock(mutex_);
     return !IsTrainingActive() && replay_recipe_ && replay_recipe_->run == run;
 }
 
 std::string TrainingManager::VerifyReplay(const std::string& run, const std::filesystem::path& from,
-                                          const std::filesystem::path& target, const std::function<bool()>& cancelled) {
+                                          const std::filesystem::path& target, const std::function<bool()>& cancelled,
+                                          const StudioRestart* restart, ReplayDifference* difference) {
+    if (difference) *difference = {};
     namespace fs = std::filesystem;
     std::shared_ptr<const ReplayRecipe> source;
     {
         std::lock_guard lock(mutex_);
-        if (IsTrainingActive() || !replay_recipe_ || replay_recipe_->run != run)
+        if (IsTrainingActive() || (!restart && (!replay_recipe_ || replay_recipe_->run != run)))
             return "Replay requires the latest finished local training recipe.";
-        source = replay_recipe_;
+        if (!restart) source = replay_recipe_;
         stop_requested_ = false;
         replaying_ = true;
     }
@@ -666,13 +812,20 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
         return "Replay unavailable while training plug-ins are attached.";
     Device::ActivateProcessDeviceOnThisThread();
     const auto device = CurrentThreadModelDevice();
-    if (!device || device->type != source->device.type || device->device_id != source->device.device_id)
+    if (!device || (source && (device->type != source->device.type || device->device_id != source->device.device_id)))
         return "Select the original training device before replay.";
     std::string error;
     const auto start = OpenCheckpoint(from, error);
     if (!start) return error;
     const auto end = OpenCheckpoint(target, error);
     if (!end) return error;
+    if (restart) {
+        const auto why = RestartRefusal(run,*start,*end,*restart);
+        if (!why.empty()) return "Read only. " + why;
+        auto identity = start->Identity();
+        identity.partition_fingerprint.clear(); // require the rebuilt batcher to produce its own
+        source = std::make_shared<ReplayRecipe>(ReplayRecipe{run,restart->recipe,restart->config,identity,*device});
+    }
     const auto& a = start->Runtime();
     const auto& b = end->Runtime();
     if (start->Summary().run_id != run || end->Summary().run_id != run ||
@@ -718,6 +871,10 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
             !stage(from.parent_path()/name)) return "The earlier Resume point needs its verified Best checkpoint.";
     }
     auto config = source->config;
+    if (restart) {
+        config.model_seed = a.model_seed;
+        config.dataloader_seed = a.dataloader_seed;
+    }
     config.initialize_from_checkpoint.clear();
     config.initialize_from_weights_file.clear();
     config.checkpoint_dir = dir.string();
@@ -737,6 +894,8 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
     if (computed.empty()) return "Replay did not reach the target. " + worker->GetMetrics().terminal_reason;
     const auto replay = OpenCheckpoint(computed, error);
     if (!replay) return error;
+    if (restart && !replay->MatchesReplayEnvironment(*end,error))
+        return "Replay diverged. " + error;
     const auto actual = LoadCheckpointManifestV2(computed, error);
     const auto expected = LoadCheckpointManifestV2(target, error);
     if (!expected || !actual) return error;
@@ -751,8 +910,11 @@ std::string TrainingManager::VerifyReplay(const std::string& run, const std::fil
         r.plan.execution_device != b.plan.execution_device) return "Replay diverged in the runtime cursor, device or data order.";
     for (const auto kind : {CheckpointPayloadKind::ModelParameters, CheckpointPayloadKind::OptimizerState,
                             CheckpointPayloadKind::SchedulerState}) {
-        if (digest(*actual, kind) != digest(*expected, kind))
+        if (digest(*actual, kind) != digest(*expected, kind)) {
+            if (difference) FirstReplayDifference(target,*expected,computed,*actual,kind,stop,*difference);
+            if (stop()) return "Replay cancelled.";
             return "Replay diverged in " + ToString(kind) + " at step " + std::to_string(b.optimizer_step_count);
+        }
     }
     return "Replay matched model, optimizer, scheduler and cursor at step " + std::to_string(b.optimizer_step_count);
 }
@@ -867,6 +1029,15 @@ void TrainingManager::TrainingThreadFunc(
         // The run's identity and resume checkpoints (TOFIX242 2.6h): written
         // in its folder at epoch ends; a resume continues its checkpoint.
         if (made && run_checkpoints) {
+            if (run_checkpoints->live && run_checkpoints->keep > 0 && run_checkpoints->resume_from.empty() &&
+                recipe.replay_table && !stop_requested_.load()) {
+                try {
+                    const auto why = IdentifyTable(run_checkpoints->identity,recipe);
+                    if (!why.empty()) spdlog::info("Studio Debugger: restart replay unavailable. {}",why);
+                } catch (const std::exception& e) {
+                    spdlog::warn("Studio Debugger: restart input verification unavailable. {}",e.what());
+                }
+            }
             made->SetStudioDebug(std::move(run_checkpoints->studio_graph), run_checkpoints->live);
             if (run_checkpoints->keep > 0) made->EnableResumeCheckpoints(run_checkpoints->identity, run_checkpoints->keep);
             else made->SetRunIdentity(run_checkpoints->identity);

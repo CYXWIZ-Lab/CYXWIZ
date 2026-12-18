@@ -19,6 +19,8 @@ namespace cyxwiz {
 
 class TrainingPlotPanel;
 struct TrainingRecipe;
+struct StudioRestart;
+struct ReplayDifference;
 
 enum class ActiveModelOrigin {
     None,
@@ -108,7 +110,8 @@ public:
     bool IsTrainingActive() const { return is_training_.load() || replaying_.load(); }
     bool CanReplay(const std::string& run) const;
     std::string VerifyReplay(const std::string& run, const std::filesystem::path& from,
-                             const std::filesystem::path& target, const std::function<bool()>& cancelled);
+                             const std::filesystem::path& target, const std::function<bool()>& cancelled,
+                             const StudioRestart* restart = nullptr, ReplayDifference* difference = nullptr);
 
     // Get the current training task ID (0 if none)
     uint64_t GetCurrentTaskId() const { return current_task_id_.load(); }

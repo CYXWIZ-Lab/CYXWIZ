@@ -2334,6 +2334,9 @@ void TestLayerTensorReader() {
     const Tensor sample = SampleOf(activation, 1);
     ExpectTrue(sample.Shape() == std::vector<size_t>({H, W, C}), "a spatial sample is [H, W, C]");
     const std::vector<float> sample_values = ReadValues(sample);
+    ExpectTrue(ReadPage(activation, 0, true, 1) == sample_values, "paged HWCN reads the selected item");
+    ExpectTrue(ReadPage(activation, sample_values.size()-1, true, 1) == std::vector<float>{sample_values.back()},
+               "paged HWCN last scalar");
     bool same = sample_values.size() == H * W * C;
     for (size_t h = 0; same && h < H; ++h)
         for (size_t w = 0; w < W; ++w)

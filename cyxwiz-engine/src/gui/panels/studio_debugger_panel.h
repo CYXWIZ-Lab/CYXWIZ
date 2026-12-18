@@ -35,6 +35,7 @@
 namespace cyxwiz {
 
 class LiveGraphCompile;
+struct StudioRestart;
 struct StudioOptimizerView;
 class DebugModelSession;
 struct ItemsRun;
@@ -121,6 +122,10 @@ public:
     void SetRunStatusMessage(std::string message) { run_status_message_ = std::move(message); }
     void SetRunCompletedCallback(RunCompletedCallback callback) { run_completed_callback_ = std::move(callback); }
     std::function<StudioRecording()> current_graph;
+    std::function<std::shared_ptr<StudioRestart>(const std::string&, bool)> restart_recipe;
+    std::function<std::string()> load_replay_data;
+    bool MarkerMatchesCanvas() const;
+    void RefreshMarkerAfterInputLoad();
     std::shared_ptr<StudioLiveDebug> PrepareLiveDebug(const StudioRecording& graph);
     void SetFocusNodeCallback(FocusNodeCallback callback) { focus_node_callback_ = std::move(callback); }
     void SetGraphDomainCallback(GraphDomainCallback callback) { graph_domain_callback_ = std::move(callback); }
@@ -209,6 +214,7 @@ private:
     void MatchTraceLayer();
     void SeekReplayEpoch(int epoch);
     void ResetReplay();
+    void RenderSnapshotComparison();
     struct ReplayPreviews;
     struct ReplayCursor {
         std::shared_ptr<ReplayPreviews> previews;
@@ -224,8 +230,11 @@ private:
         double due = 0.0;
         int tensor = 0;
         int offset = 0;
-        int previous_offset = 0;
-        int previous_index = -1;
+        std::string preference = "output", selected_key;
+        std::map<std::pair<std::string,std::vector<size_t>>,int> offsets;
+        int page_start = -1;
+        std::shared_ptr<const LayerCapture> compared;
+        std::vector<float> comparison;
         uint64_t cache_id = 0;
         size_t item = 0;
         size_t layer = 0;

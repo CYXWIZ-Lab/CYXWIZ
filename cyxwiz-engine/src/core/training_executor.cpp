@@ -3481,6 +3481,23 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Forward, epoch, batch_num, total);
             const auto forward_start = std::chrono::steady_clock::now();
             Tensor predictions;
+            // Install before forward so a fused dense chain cannot hide a backward call.
+            // Preserve existing instrumentation through the entire observed step.
+            struct ReverseScope {
+                IExecutableModel* model = nullptr;
+                IExecutableModel::LayerBackwardObserver prior;
+                ~ReverseScope() {
+                    if (model) model->SetLayerBackwardObserver(std::move(prior));
+                }
+            } reverse;
+            if (studio_live_ && studio_live_->Armed() && studio_live_->Marker().backward && !preference_reference_) {
+                reverse.model = model_.get();
+                reverse.prior = model_->ExchangeBackwardObserver({});
+                model_->SetLayerBackwardObserver([&](size_t i, const Tensor& gradient) {
+                    if (reverse.prior) reverse.prior(i, gradient);
+                    if (!ShouldStop()) studio_live_->ObserveBackward(i, gradient, epoch, batch_num);
+                });
+            }
             if (preference_reference_) {
                 const auto reseed_chosen = [&] {
                     SeedCurrentArrayFireRandomEngine(
@@ -3495,7 +3512,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     for (auto& [name, gradient] : pair_step->gradients) gradient = gradient * weight;
                 predictions = last_predictions_ = pair_step->chosen_logits;
                 pair_margins.Add(pair_step->margins);
-            } else if (studio_live_ && studio_live_->Armed()) {
+            } else if (!reverse.model && studio_live_ && studio_live_->Armed()) {
                 // The observer lives only for this training forward. Restore it before
                 // backward, validation or a scheduled evaluation capture can start.
                 struct Restore {
@@ -3508,7 +3525,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                     if (!ShouldStop()) studio_live_->Observe(i, in, out, epoch, batch_num);
                 });
                 predictions = StepForward(step);
-                studio_live_->EndForward();
+                studio_live_->EndPass();
                 if (ShouldStop()) {
                     --batch_num;
                     sample_count -= step.size;
@@ -3547,9 +3564,31 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             TraceBatchStage(should_report, TrainingTraceStage::ComputeLoss, epoch, batch_num, total, current_loss, 0.0f,
                             0.0f, "device_resident");
             TrainingProfileStageFence();
-            metrics_start = std::chrono::steady_clock::now();
             TrainingTraceCollector::Instance().RecordStageTiming(
-                TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(metrics_start - loss_start).count());
+                TrainingTraceStage::ComputeLoss, std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - loss_start).count());
+            const auto backward = [&] {
+                CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
+                const auto start = std::chrono::steady_clock::now();
+                if (!pair_step) StepBackward(heads, step);
+                TrainingProfileStageFence();
+                const auto ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+                TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f, ms);
+            };
+            // A stopped reverse pass must never enter the metric sums, optimizer
+            // window or resume cursor. Keep normal training's original order.
+            if (reverse.model) {
+                backward();
+                studio_live_->EndPass();
+                if (ShouldStop()) {
+                    --batch_num;
+                    sample_count -= step.size;
+                    pass_samples -= step.size;
+                    stopped = true;
+                    break;
+                }
+            }
+            metrics_start = std::chrono::steady_clock::now();
             // The batch's loss and metric sums, and below the report interval's
             // reads: the batch's metric work (timing only).
             if (pair_step) {
@@ -3567,14 +3606,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
             metrics_ms =
                 std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - metrics_start).count();
 
-            CrashRunRecorder::Instance().MarkStage(TrainingTraceStage::Backward, epoch, batch_num, total, current_loss);
-            const auto backward_start = std::chrono::steady_clock::now();
-            if (!pair_step) StepBackward(heads, step);
-            TrainingProfileStageFence();
-            const auto backward_ms =
-                std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - backward_start).count();
-            TraceBatchStage(should_report, TrainingTraceStage::Backward, epoch, batch_num, total, current_loss, 0.0f,
-                            backward_ms);
+            if (!reverse.model) backward();
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(batch_num) + " of epoch " + std::to_string(epoch), *step.batch);
         }

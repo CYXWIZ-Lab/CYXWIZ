@@ -194,7 +194,8 @@ bool ReadArchive(
     const std::string& expected_payload_type,
     LoadedArchive& archive,
     std::string& error,
-    std::map<std::string, CheckpointSlice>* preview = nullptr)
+    std::map<std::string, CheckpointSlice>* preview = nullptr,
+    const std::string& parameter = {}, size_t start = 0)
 {
     if (!VerifyCheckpointPayloadFile(checkpoint_directory, descriptor, error)) {
         return false;
@@ -287,11 +288,19 @@ bool ReadArchive(
             if (preview) {
                 CheckpointSlice slice;
                 slice.shape = shape;
+                slice.data_offset = input.tellg();
+                slice.elements = elements;
                 size_t read = 0;
                 if (type == DataType::Float32) {
-                    slice.values.resize(std::min<size_t>(8, elements));
-                    read = slice.values.size() * sizeof(float);
-                    input.read(reinterpret_cast<char*>(slice.values.data()), read);
+                    const bool page = !parameter.empty() &&
+                        (name == parameter || name == "first_moment/" + parameter || name == "second_moment/" + parameter);
+                    if (page && start < elements) {
+                        input.seekg(static_cast<std::streamoff>(start * sizeof(float)), std::ios::cur);
+                        slice.start = start;
+                        slice.values.resize(std::min<size_t>(64, elements-start));
+                    } else slice.values.resize(std::min<size_t>(8, elements));
+                    read = (slice.start + slice.values.size()) * sizeof(float);
+                    input.read(reinterpret_cast<char*>(slice.values.data()), slice.values.size() * sizeof(float));
                 } else if (type == DataType::Int32 && elements == 1) {
                     int32_t step = 0;
                     read = sizeof(step);
@@ -333,15 +342,23 @@ bool ReadArchive(
 } // namespace
 
 bool ReadCheckpointPreview(const fs::path& path, const CheckpointManifestV2& manifest,
-                           CheckpointPreview& preview, std::string& error) {
+                           CheckpointPreview& preview, std::string& error,
+                           const std::string& parameter, size_t start) {
     LoadedArchive model, state;
     CheckpointPreview next;
     try {
         for (const auto& p : manifest.payloads) {
             if (p.kind == CheckpointPayloadKind::ModelParameters &&
-                !ReadArchive(path, p, "model_parameters", model, error, &next.model)) return false;
+                !ReadArchive(path, p, "model_parameters", model, error, &next.model, parameter, start)) return false;
             if (p.kind == CheckpointPayloadKind::OptimizerState &&
-                !ReadArchive(path, p, "optimizer_state", state, error, &next.state)) return false;
+                !ReadArchive(path, p, "optimizer_state", state, error, &next.state, parameter, start)) return false;
+        }
+        if (!parameter.empty()) {
+            const auto it = next.model.find(parameter);
+            if (it == next.model.end() || it->second.values.empty() || start >= it->second.elements) {
+                error = "Parameter page missing, unsupported or outside this checkpoint";
+                return false;
+            }
         }
         next.step = state.metadata.at("step_count").get<int>();
         next.optimizer = state.metadata.at("optimizer_type").get<std::string>();
