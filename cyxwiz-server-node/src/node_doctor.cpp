@@ -72,15 +72,23 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
     const auto& routes = facts.capability.routes;
     size_t certified = 0;
     for (const auto& entry : routes) certified += entry.route.certified ? 1 : 0;
+    std::string outdated;
+    for (const auto& [name, reason] : facts.outdated_routes) {
+        outdated += (outdated.empty() ? "" : "; ") + name + ": " + reason;
+    }
 
     if (!facts.route_evidence_loaded) {
         checks.push_back({"Verified routes", DoctorStatus::Fail,
                           facts.route_evidence_message +
-                              " - verify this machine's devices (Engine Preferences > Devices, or the installer); "
+                              " - verify this machine's devices: cyxwiz-server-daemon --verify-devices; "
                               "training jobs are refused until then"});
     } else if (certified == 0) {
         checks.push_back({"Verified routes", DoctorStatus::Fail,
                           "no route passed verification; training jobs are refused"});
+    } else if (!outdated.empty()) {
+        checks.push_back({"Verified routes",
+                          facts.outdated_routes.size() >= certified ? DoctorStatus::Fail : DoctorStatus::Warn,
+                          outdated + " - run cyxwiz-server-daemon --verify-devices; training on it is refused until then"});
     } else {
         std::string names;
         for (const auto& entry : routes) {
@@ -132,9 +140,10 @@ std::vector<DoctorCheck> EvaluateNodeReadiness(const DoctorFacts& facts) {
                                     entry.route.device_id == device_id);
         }
         const std::string name = backend + ":" + std::to_string(device_id);
+        verified = verified && !facts.outdated_routes.contains(name);
         checks.push_back(verified ? DoctorCheck{"Compute preference", DoctorStatus::Ok, name}
                                   : DoctorCheck{"Compute preference", DoctorStatus::Fail,
-                                                name + " is not a verified route; jobs would be refused"});
+                                                name + " is not a currently verified route; jobs would be refused"});
     }
 
     if (!facts.data_dir_writable) {
@@ -183,8 +192,21 @@ DoctorFacts GatherDoctorFacts(const DoctorOptions& options) {
     facts.route_evidence_loaded = qualification.loaded;
     facts.route_evidence_message = qualification.message;
     facts.capability = DetectMachineCapability();
+    const auto devices = Device::GetAvailableDevices();
     if (const auto snapshot = GetRouteQualificationSnapshot()) {
-        facts.provider_checks = ApplyComputePathEvidence(*snapshot, Device::GetAvailableDevices()).entries;
+        facts.provider_checks = ApplyComputePathEvidence(*snapshot, devices).entries;
+    }
+    // A verified route whose device no longer matches its evidence (a new
+    // driver, another card): jobs on it are refused until it is verified again.
+    for (const auto& entry : facts.capability.routes) {
+        if (!entry.route.certified) continue;
+        std::string reason = "the device was not found";
+        for (const auto& device : devices) {
+            if (device.type != entry.route.type || device.device_id != entry.route.device_id) continue;
+            const auto decision = EvaluateRouteQualification(device);
+            reason = decision.qualified ? std::string{} : decision.message;
+        }
+        if (!reason.empty()) facts.outdated_routes[RouteName(entry.route)] = reason;
     }
 
     const auto preference = LoadComputeRuntimeConfig(GetComputeRuntimeConfigPath());

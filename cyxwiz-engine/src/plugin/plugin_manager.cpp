@@ -466,6 +466,9 @@ bool PluginManager::InitializePlugin(const std::string& plugin_id) {
         }
     } unload_on_failure{*this, *plugin, *ctx, plugin_id, started};
 
+    // Its programs can be started from OnInitialize on.
+    PluginPrograms::Instance().Register(plugin_id, plugin->plugin_dir, plugin->programs);
+
     // Call OnInitialize (with crash isolation)
     {
         bool init_ok = false;
@@ -897,6 +900,7 @@ void PluginManager::RemoveRegistrations(const std::string& plugin_id) {
     PluginDataLoaderRegistry::Instance().RemoveByPlugin(plugin_id);
     PluginTrainingHookManager::Instance().RemoveByPlugin(plugin_id);
     PluginAnalyticsRegistry::Instance().RemoveByPlugin(plugin_id);
+    PluginPrograms::Instance().RemoveByPlugin(plugin_id);
 }
 
 void PluginManager::SetPluginStoppingHandler(std::function<void(const std::string& plugin_id)> handler) {

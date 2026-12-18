@@ -105,11 +105,13 @@ set(CYXWIZ_COMPILE_JOBS ${_cyxwiz_compile_jobs} CACHE STRING
 set(CYXWIZ_LINK_JOBS 2 CACHE STRING "Ninja generators: links one build runs at once")
 # Visual Studio: one pool of CYXWIZ_COMPILE_JOBS compiler processes for the
 # whole solution (MSBuild's MultiToolTask), however many projects MSBuild builds
-# at once (-m), instead of /MP in every project times the MSBuild nodes.
+# at once (-m), instead of /MP in every project times the MSBuild nodes. The pool
+# is per build, not shared by every build on the machine
+# (EnforceProcessCountAcrossBuilds): a shared pool loses its places when a build
+# is killed, and every later build on the machine then waits with no compiler.
 if(CMAKE_GENERATOR MATCHES "^Visual Studio")
     list(APPEND CMAKE_VS_GLOBALS
         "UseMultiToolTask=true"
-        "EnforceProcessCountAcrossBuilds=true"
         "CL_MPCount=${CYXWIZ_COMPILE_JOBS}")
 endif()
 # Ninja: compiles and links in their own pools (a test links the whole Engine
@@ -572,6 +574,8 @@ if(CYXWIZ_BUILD_ENGINE)
     add_subdirectory(plugins/examples/data_formats)
     # A plugin with a panel, also built from the installed SDK by scripts/sdk/check_plugin_sdk.sh
     add_subdirectory(plugins/examples/panel_example)
+    # A plugin that brings a program and starts it, built from the SDK the same way
+    add_subdirectory(plugins/examples/program_example)
     # The SDK's template plugin, built here so it always compiles.
     add_subdirectory(plugins/template)
     if(CYXWIZ_BUILD_MUJOCO_PLUGIN)

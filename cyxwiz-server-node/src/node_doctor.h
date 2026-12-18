@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +33,9 @@ struct DoctorFacts {
     // this node loads (ApplyComputePathEvidence): a check made with another
     // module says nothing about this node's.
     std::vector<ComputePathEvidenceApplied> provider_checks;
+    // Verified routes the machine no longer matches (a new driver, another card):
+    // backend:id and why. Training on them is refused.
+    std::map<std::string, std::string> outdated_routes;
     // Preferences > Devices: the saved preferred route, if any.
     bool preference_file_loaded = false;
     std::optional<std::pair<std::string, int>> preferred_route;  // backend, device id

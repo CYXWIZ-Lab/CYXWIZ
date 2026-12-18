@@ -920,6 +920,78 @@ class PackageReleaseTests(unittest.TestCase):
         self.assertEqual(["pack-fixture"], [key["key_id"] for key in trust["keys"]])
 
     @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_carries_the_programs_plugin_json_lists(self) -> None:
+        plugin = self.create_plugin()
+        for name, data in (
+            ("viewer/viewer.exe", b"program"), ("viewer/fmt.dll", b"its own copy"),
+            ("viewer/data/scene.txt", b"scene"), ("tool/tool", b"no suffix"), ("unlisted/x.exe", b"x"),
+            ("elsewhere/run", b"another system's"),
+        ):
+            (plugin / "programs" / name).parent.mkdir(parents=True, exist_ok=True)
+            (plugin / "programs" / name).write_bytes(data)
+        self.set_plugin_json(plugin, programs=[
+            {"id": "viewer", "name": "Viewer", "entry": {"windows": "programs/viewer/viewer.exe"},
+             "stays_open": True},
+            {"id": "tool", "name": "Tool", "entry": {"windows": "programs/tool/tool"}},
+            {"id": "elsewhere", "name": "Elsewhere", "entry": {"linux": "programs/elsewhere/run"}},
+        ])
+
+        stage, archive = package_release.build_package(self.plugin_pack_args(plugin), self.script)
+
+        # The program's own copy of a library the base has stays: it runs on its own
+        self.assertEqual(b"its own copy", (stage / "programs" / "viewer" / "fmt.dll").read_bytes())
+        self.assertFalse((stage / "bin" / "fmt.dll").exists())
+        self.assertFalse((stage / "programs" / "unlisted").exists())
+        self.assertFalse((stage / "programs" / "elsewhere").exists())
+        manifest = json.loads(archive.with_suffix(".zip.manifest.json").read_text(encoding="utf-8"))
+        package_release.validate_pack_manifest(manifest)
+        components = {item["path"]: item for item in manifest["signed"]["components"]}
+        self.assertTrue(components["programs/viewer/viewer.exe"]["executable"])
+        self.assertTrue(components["programs/tool/tool"]["executable"])
+        self.assertFalse(components["programs/viewer/data/scene.txt"]["executable"])
+        self.assertEqual("plugin-program", components["programs/viewer/data/scene.txt"]["source"])
+
+        # Files beside a program need a notice, as libraries beside the plugin do
+        (plugin / "bin" / "mujoco.dll").unlink()
+        with self.assertRaisesRegex(package_release.PackageError, "programs bring files of their own"):
+            package_release.build_package(self.artifact_args(
+                "plugin", "--plugin-dir", str(plugin),
+                "--base-pack-id", "cyxwiz-base-1.2.3-1-windows-x86_64",
+                "--generated-utc", "2026-11-06T12:00:00Z",
+                "--signing-key-id", "release-2026", "--signature", "A" * 86,
+            ), self.script)
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
+    def test_plugin_pack_refuses_programs_the_engine_would_refuse(self) -> None:
+        plugin = self.create_plugin()
+        (plugin / "programs" / "p").mkdir(parents=True)
+        (plugin / "programs" / "p" / "p.exe").write_bytes(b"program")
+        good = {"id": "p", "name": "P", "entry": {"windows": "programs/p/p.exe"}}
+        for programs, message in (
+            ({"id": "p"}, "is not a list"),
+            ([{**good, "id": "a/b"}], "is not a plain name"),
+            ([{**good, "id": ".."}], "is not a plain name"),
+            ([{**good, "id": "a."}], "is not a plain name"),
+            ([{"name": "P"}], "is not a plain name"),
+            ([good, good], "twice"),
+            ([{**good, "name": ""}], "has no name"),
+            ([{"id": "p", "name": "P"}], "has no entry"),
+            ([{**good, "entry": {}}], "has no entry"),
+            ([{**good, "entry": {"windows": "programs/p/run.Bat"}}], "is a batch file"),
+            ([{**good, "entry": {"windows": "programs/p/p.exe "}}], "is not a file under"),
+            ([{**good, "stays_open": "yes"}], "is not true or false"),
+            ([{**good, "used_by": "org.other"}], "is not a list of plugin ids"),
+            ([{**good, "entry": {"windows": "bin/mujoco_plugin.dll"}}], "is not a file under"),
+            ([{**good, "entry": {"windows": "programs/p/../../LICENSE"}}], "is not a file under"),
+            ([{**good, "entry": {"linux": "programs/p/..\\x"}}], "is not a file under"),
+            ([{**good, "entry": {"windows": "C:/Windows/notepad.exe"}}], "is not a file under"),
+            ([{**good, "entry": {"windows": "programs/p/gone.exe"}}], "Missing program p"),
+        ):
+            self.set_plugin_json(plugin, programs=programs)
+            with self.assertRaisesRegex(package_release.PackageError, message):
+                package_release.build_package(self.plugin_pack_args(plugin), self.script)
+
+    @unittest.skipUnless(sys.platform == "win32", "Plugin packs are qualified on Windows first")
     def test_plugin_pack_refuses_a_name_it_cannot_sign(self) -> None:
         plugin = self.create_plugin()
         for fields, message in (

@@ -47,7 +47,8 @@ them.
 
 Token tagging and language-model batches (token windows, preference pairs)
 are padded to the batch's longest row, never past the maximum length or the
-window context: a batch of short rows is built and trained at its own
+window context; above a context of 256 the length is rounded up to a
+multiple of 64, so the device keeps buffers for a few lengths only: a batch of short rows is built and trained at its own
 length, so rows much shorter than the context train in a fraction of the
 time. The loss and the gradients are those of the full-length batch: the
 padded targets are not counted, and every layer the steps pass keeps each

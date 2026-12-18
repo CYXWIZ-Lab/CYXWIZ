@@ -41,6 +41,7 @@ class PolicyPlaybackPanel;
 class PipelineExecutor;
 class PipelineExecutionTracker;
 struct TaskInfo;
+struct TrainingNodeProgress;
 namespace guided { struct CheckNode; }
 }
 
@@ -985,8 +986,8 @@ private:
     bool unsaved_ = false;
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
-    void RenderNodes();
-    void RenderHoveredNodeTooltip(int hovered_node_id);
+    void RenderNodes(const cyxwiz::TrainingNodeProgress* active);
+    void RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what

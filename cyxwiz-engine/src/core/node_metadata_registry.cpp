@@ -1704,7 +1704,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         // channel; from the training rows (TOFIX253 Part B): measured at the
         // start of every run on the Train part, the default for new nodes (a
         // node saved without the choice keeps its typed mean and std); audio
-        // features (TOFIX251 251.7) per bin or per clip.
+        // features (TOFIX251 251.7) per bin or per clip. A new node on a graph
+        // that reads audio starts at per_bin (new_node_graph_defaults.h).
         ParameterDefinition statistics{"statistics", "enum", "training",
                                        "training: measured at the start of every run on the training part of the "
                                        "split only, then used unchanged for validation, test and the trained model "
@@ -1721,7 +1722,9 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                        "deltas, the values, the deltas and the delta-deltas each by their own), or "
                                        "of its own samples on the raw waveform, nothing kept; "
                                        "per_channel: one typed pair per image channel; imagenet: torchvision's "
-                                       "ImageNet values",
+                                       "ImageNet values. A new node starts at training, or at per_bin when it reads "
+                                       "audio: added after audio or a feature node, or added to a graph whose "
+                                       "training Data Input is audio",
                                        {"same", "per_bin", "per_clip", "per_channel", "imagenet", "training"}, "",
                                        "Statistics"};
         statistics.enum_labels = {"Same for every channel", "Per bin, fitted on Train", "Per clip", "Per channel",

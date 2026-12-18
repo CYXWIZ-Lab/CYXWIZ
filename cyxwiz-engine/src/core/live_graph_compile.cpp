@@ -9,7 +9,6 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <charconv>
 #include <exception>
 #include <string>
 #include <string_view>
@@ -29,10 +28,10 @@ void Mix(uint64_t& h, std::string_view text) {
 }
 
 void Mix(uint64_t& h, long long value) {
-    // Preserve the original decimal hash input without constructing a string.
-    char digits[32];
-    const auto end = std::to_chars(digits, digits + sizeof(digits), value).ptr;
-    Mix(h, std::string_view(digits, end - digits));
+    // This revision is local to the live compiler. Mix numeric fields
+    // directly instead of formatting every pin and link on every frame.
+    h ^= static_cast<uint64_t>(value);
+    h *= 0x100000001b3ULL;
 }
 
 // Skip the sort buffer for strictly increasing keys. Keep the
@@ -62,16 +61,38 @@ LiveGraphCompile::~LiveGraphCompile() {
 uint64_t LiveGraphCompile::HashGraph(const std::vector<gui::MLNode>& nodes,
                                      const std::vector<gui::NodeLink>& links) {
     uint64_t h = 0xcbf29ce484222325ULL;
+    Mix(h, nodes.size());
+    Mix(h, links.size());
+    const auto mix_pins = [&](const auto& pins) {
+        Mix(h, pins.size());
+        for (const auto& pin : pins) {
+            Mix(h, pin.id);
+            Mix(h, pin.name);
+            Mix(h, static_cast<long long>(pin.type));
+            Mix(h, pin.is_input);
+            Mix(h, pin.is_variadic);
+            Mix(h, pin.min_connections);
+            Mix(h, pin.max_connections);
+        }
+    };
     VisitSorted(nodes, [](const auto& a, const auto& b) { return a.id < b.id; }, [&](const auto& node) {
         Mix(h, node.id);
         Mix(h, static_cast<long long>(node.type));
         Mix(h, node.name);
+        if (node.type == gui::NodeType::PluginCustom) {
+            Mix(h, node.extension_type_id);
+            Mix(h, node.extension_version);
+            Mix(h, node.extension_content_hash);
+            Mix(h, node.extension_missing);
+            Mix(h, node.extension_load_note);
+        }
+        Mix(h, node.parameters.size());
         for (const auto& [key, value] : node.parameters) {
             Mix(h, key);
             Mix(h, value);
         }
-        for (const auto& pin : node.inputs) Mix(h, pin.id);
-        for (const auto& pin : node.outputs) Mix(h, pin.id);
+        mix_pins(node.inputs);
+        mix_pins(node.outputs);
     });
     const auto link_key = [](const auto& link) {
         return std::tie(link.from_node, link.from_pin, link.to_node, link.to_pin);
@@ -203,11 +224,14 @@ const TrainingConfiguration* LiveGraphCompile::CleanConfig() const {
 }
 
 bool LiveGraphCompile::NodeHasError(int node_id) const {
-    return !NodeErrorMessage(node_id).empty();
+    if (!UpToDate()) return false;
+    for (const auto& issue : result_->config.issues)
+        if (issue.node_id == node_id && issue.level == IssueLevel::Error && !issue.message.empty()) return true;
+    return false;
 }
 
 std::string LiveGraphCompile::NodeErrorMessage(int node_id) const {
-    if (!result_) return {};
+    if (!UpToDate()) return {};
     for (const auto& issue : result_->config.issues) {
         if (issue.node_id == node_id && issue.level == IssueLevel::Error) return issue.message;
     }

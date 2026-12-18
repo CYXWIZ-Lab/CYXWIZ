@@ -4,6 +4,7 @@
 #include "../core/fitted_state_link.h"
 #include "../core/graph_node_factory.h"
 #include "../core/guided_sql.h"
+#include "../core/new_node_graph_defaults.h"
 #include "../core/node_metadata_registry.h"
 #include "../core/preparation_recipe.h"
 #include "../core/sql_step_contract.h"
@@ -703,6 +704,8 @@ void NodeEditor::InsertStepAfter(const PendingStepAfter& request) {
         // the label); nothing moves.
         const float height = cached_node_positions_.count(after_id) ? ImNodes::GetNodeDimensions(after_id).y / zoom_ : 80.0f;
         MLNode step = CreateNode(request.type, !request.name.empty() ? request.name : kind);
+        // What feeds it decides its graph defaults (a Normalize after audio starts at Per bin).
+        cyxwiz::ApplyNewNodeGraphDefaults(step, nodes_, links_, after_id);
         for (const auto& [key, value] : request.parameters) step.parameters[key] = value;
         step.initial_pos_x = at.x + 160.0f;
         step.initial_pos_y = at.y + height + 80.0f;
@@ -773,6 +776,7 @@ void NodeEditor::InsertStepAfter(const PendingStepAfter& request) {
                                            : !sql                ? kind
                                            : request.guided      ? after->name + " (guided)"
                                                                  : after->name + " (query)");
+    cyxwiz::ApplyNewNodeGraphDefaults(step, nodes_, links_, after_id);
     if (sql) {
         if (request.guided) {
             const cyxwiz::guided::GuidedStep empty;
@@ -956,6 +960,15 @@ void NodeEditor::ReplaceStep(const PendingReplacement& request) {
     if (properties_panel_) properties_panel_->ClearNodeReferences();
     const bool default_name = !old_meta || old->name == old_meta->name || old->name == GetNodeTypeName(old->type);
     MLNode step = CreateNode(request.type, default_name ? kind : old->name);
+    // What fed the old step decides the new one's graph defaults.
+    int fed_by = -1;
+    for (const auto& link : links_) {
+        if (link.to_node == old->id && link.to_pin == old->inputs.front().id) {
+            fed_by = link.from_node;
+            break;
+        }
+    }
+    cyxwiz::ApplyNewNodeGraphDefaults(step, nodes_, links_, fed_by);
     for (const auto& [key, value] : request.parameters) step.parameters[key] = value;
     if (step.inputs.empty() || step.outputs.empty()) {
         spdlog::error("A new {} node has no input or output pin; nothing replaced", kind);

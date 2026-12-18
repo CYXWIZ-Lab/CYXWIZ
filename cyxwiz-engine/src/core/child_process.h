@@ -1,10 +1,14 @@
 #pragma once
 
-// Runs a short helper program (python -c ..., python -m venv ...) and waits
-// for it. No shell and, on Windows, no console window: a GUI app that went
-// through system() or _popen() flashed a cmd.exe window for each call.
+// Programs the Engine starts: a short helper it waits for (RunHidden: python
+// -c ..., python -m venv ...) and one that runs beside it (ChildProgram). No
+// shell and, on Windows, no console window: a GUI app that went through
+// system() or _popen() flashed a cmd.exe window for each call.
 
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace cyxwiz::core {
@@ -15,6 +19,49 @@ namespace cyxwiz::core {
 // stderr is always discarded (a warning there would spoil parsed output).
 // Returns the program's exit code, or -1 when it could not start.
 int RunHidden(const std::vector<std::string>& args, std::string* output = nullptr);
+
+struct ChildProgramStart {
+    std::filesystem::path program;           // a full path: PATH is not searched
+    std::vector<std::string> arguments;      // UTF-8, one argument each, without the program
+    // Added to this process's environment; a name already there is replaced.
+    std::vector<std::pair<std::string, std::string>> environment;
+    std::filesystem::path working_directory; // must exist; empty: this process's
+    std::filesystem::path output_file;       // stdout and stderr, replaced; empty: discarded
+    // True: a helper that ends with this process (on Windows also when it
+    // crashes). False: an application of its own that stays open.
+    bool ends_with_parent = true;
+};
+
+// A program started without waiting for it. It inherits its output file and
+// no other handle of this process, so it can never keep one of our locks.
+// One thread at a time.
+class ChildProgram {
+public:
+    // Null when it did not start, with the reason in `error`.
+    static std::unique_ptr<ChildProgram> Start(const ChildProgramStart& start, std::string& error);
+    // Ends a program that ends with its parent; lets go of any other.
+    ~ChildProgram();
+    ChildProgram(const ChildProgram&) = delete;
+    ChildProgram& operator=(const ChildProgram&) = delete;
+
+    // Cheap enough to ask every frame. ExitCode is -1 until it has ended, and
+    // when a signal ended it.
+    bool Running();
+    int ExitCode();
+    // Brings its main window to the front. False when it has no window yet,
+    // or where the platform has no way to do this (Windows only for now).
+    bool Show();
+    // Asks it to close as its window's X does (a signal elsewhere): it may
+    // ask the user to save first, or refuse. False when there was no one to ask.
+    bool AskToClose();
+    // Ends it now, with the programs it started when it ends with its parent.
+    void End();
+
+private:
+    struct State;
+    explicit ChildProgram(std::unique_ptr<State> state);
+    std::unique_ptr<State> state_;
+};
 
 #ifdef _WIN32
 // A Windows command line that CommandLineToArgvW (and the C runtime) reads

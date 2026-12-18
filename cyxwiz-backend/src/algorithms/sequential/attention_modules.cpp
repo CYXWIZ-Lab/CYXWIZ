@@ -68,7 +68,8 @@ MultiHeadAttentionModule::MultiHeadAttentionModule(size_t embed_dim, size_t num_
     if (options_.alibi) layer_->SetAlibi(true);
     if (options_.qk_norm) layer_->SetQKNorm(true, options_.qk_norm_eps);
     layer_->SetLogitSoftcap(options_.logit_softcap);
-    // Forward passes the standard causal mask, or no mask when not causal.
+    // Let the chosen route build its own mask. In particular, never allocate
+    // a dense [seq,seq] mask that the fused provider will not read.
     layer_->DeclareStandardMask(options_.causal, options_.sliding_window);
 }
 
@@ -80,18 +81,8 @@ Tensor MultiHeadAttentionModule::Forward(const Tensor& input) {
     // would see no key at all (its real queries see no pad either way).
     std::shared_ptr<const SequenceLengths> lengths = std::move(lengths_);
     lengths_.reset();
-    if (!options_.causal) {
-        layer_->SetSequenceLengths(std::move(lengths));
-        return layer_->Forward(input);
-    }
-    const auto& shape = input.Shape();
-    if (shape.size() != 3) {
-        throw std::invalid_argument("MultiHeadAttention expects [batch, seq_len, embed_dim] input");
-    }
-    const Tensor mask = TransformerDecoderLayer::GenerateCausalMask(static_cast<int>(shape[1]),
-                                                                     options_.sliding_window);
     if (options_.sliding_window == 0) layer_->SetSequenceLengths(std::move(lengths));
-    return layer_->Forward(input, input, input, &mask);
+    return layer_->Forward(input);
 }
 
 Tensor MultiHeadAttentionModule::ForwardIncremental(const Tensor& input, size_t position_offset) {

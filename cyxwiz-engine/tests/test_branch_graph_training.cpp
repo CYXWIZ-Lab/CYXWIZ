@@ -1879,6 +1879,7 @@ public:
     void SetParameters(const std::map<std::string, cyxwiz::Tensor>&) override {}
     std::map<std::string, cyxwiz::Tensor> GetGradients() override { return {}; }
     void UpdateParameters(cyxwiz::Optimizer*) override {}
+    std::vector<cyxwiz::ModelStateEntry> GetState() override { return {}; }
     size_t LayerCount() const override { return modules.size(); }
     cyxwiz::Module* LayerModule(size_t index) override { return modules.at(index).get(); }
 };

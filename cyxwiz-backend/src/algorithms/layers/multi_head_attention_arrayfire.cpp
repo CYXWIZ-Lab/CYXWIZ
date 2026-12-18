@@ -11,6 +11,7 @@
 
 #include <arrayfire.h>
 #include "../arrayfire_matmul.h"
+#include "attention_mask.h"
 #ifdef max
 #undef max
 #endif
@@ -46,7 +47,8 @@ af::array ApplyRotary(const af::array& x, float base, float direction, dim_t rot
     const af::array sin_full = af::tile(af::join(1, sin_half, sin_half), spread);
     const af::array x1 = x(af::span, af::seq(0, static_cast<double>(half - 1)), af::span, af::span);
     const af::array x2 = x(af::span, af::seq(static_cast<double>(half), static_cast<double>(rot_dim - 1)), af::span, af::span);
-    const af::array rotated = af::join(1, x1, x2) * cos_full + af::join(1, -x2, x1) * sin_full;
+    const af::array prefix = rot_dim == dim ? x : af::join(1, x1, x2);
+    const af::array rotated = prefix * cos_full + af::join(1, -x2, x1) * sin_full;
     if (rot_dim == dim) {
         return rotated;
     }
@@ -149,28 +151,29 @@ bool MultiHeadAttentionLayer::TryFusedAttention(const void* qh_ptr, const void* 
     const NeuralOpRequest request =
         AttentionProviderRequest(NeuralOp::AttentionForward, CaptureCurrentNeuralDeviceTarget(), shape);
     const size_t d = static_cast<size_t>(head_dim_), h = request.heads, kvh = request.kv_heads;
-    const Tensor q = Tensor::FromSemanticArray(af::reorder(qh, 1, 0, 2, 3), {d, sq, batch, h});
-    const Tensor k = Tensor::FromSemanticArray(af::reorder(kh, 1, 0, 2, 3), {d, sk, batch, kvh});
-    const Tensor v = Tensor::FromSemanticArray(af::reorder(vh, 1, 0, 2, 3), {d, sk, batch, kvh});
-    std::vector<const Tensor*> inputs{&q, &k, &v};
-    if (alibi_) {
-        if (fused_slopes_.Shape() != std::vector<size_t>{h}) {
-            const std::vector<float> slopes = AlibiSlopes();
-            fused_slopes_ = Tensor::FromSemanticArray(af::array(static_cast<dim_t>(h), slopes.data()), {h});
-        }
-        inputs.push_back(&fused_slopes_);
-    }
-    // The kernels read the lengths as whole Float32 numbers (every
-    // device-resident input is Float32), converted on the device.
-    Tensor lengths;
-    if (key_lengths) {
-        lengths = Tensor::FromSemanticArray(key_lengths->Lengths().GetSemanticArray().as(f32), {batch});
-        inputs.push_back(&lengths);
-    }
+    Tensor q, k, v, lengths;
     std::vector<Tensor> outputs;
     std::string provider_id;
     if (!DispatchNeuralProviderOp(request, "MultiHeadAttention", [&](INeuralNetworkProvider& provider) {
             provider_id = provider.ProviderId();
+            // Avoid packing device buffers when the registry declines this request.
+            q = Tensor::FromSemanticArray(af::reorder(qh, 1, 0, 2, 3), {d, sq, batch, h});
+            k = Tensor::FromSemanticArray(af::reorder(kh, 1, 0, 2, 3), {d, sk, batch, kvh});
+            v = Tensor::FromSemanticArray(af::reorder(vh, 1, 0, 2, 3), {d, sk, batch, kvh});
+            std::vector<const Tensor*> inputs{&q, &k, &v};
+            if (alibi_) {
+                if (fused_slopes_.Shape() != std::vector<size_t>{h}) {
+                    const std::vector<float> slopes = AlibiSlopes();
+                    fused_slopes_ = Tensor::FromSemanticArray(af::array(static_cast<dim_t>(h), slopes.data()), {h});
+                }
+                inputs.push_back(&fused_slopes_);
+            }
+            // The kernels read the lengths as whole Float32 numbers (every
+            // device-resident input is Float32), converted on the device.
+            if (key_lengths) {
+                lengths = Tensor::FromSemanticArray(key_lengths->Lengths().GetSemanticArray().as(f32), {batch});
+                inputs.push_back(&lengths);
+            }
             return ExecuteNeuralOpOnDevice(provider, request, inputs, {{d, sq, batch, h}, {sq, batch, h}}, outputs);
         })) {
         // A provider that failed is not asked again in this layer
@@ -185,9 +188,9 @@ bool MultiHeadAttentionLayer::TryFusedAttention(const void* qh_ptr, const void* 
     *static_cast<af::array*>(context_ptr) = af::reorder(outputs[0].GetSemanticArray(), 1, 0, 2, 3);
     if (!incremental_) {
         fused_dropout_seed_ = drop ? request.dropout_seed : 0;
-        cached_fused_q_ = q;
-        cached_fused_k_ = k;
-        cached_fused_v_ = v;
+        cached_fused_q_ = std::move(q);
+        cached_fused_k_ = std::move(k);
+        cached_fused_v_ = std::move(v);
         cached_fused_o_ = std::move(outputs[0]);
         cached_fused_lse_ = std::move(outputs[1]);
         cached_fused_lengths_ = std::move(lengths);
@@ -248,9 +251,11 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
             cached_query_ = query;
             cached_key_ = key;
             cached_value_ = value;
-            cached_Q_ = std::move(q);
-            cached_K_ = std::move(k);
-            cached_V_ = std::move(v);
+            // Fused backward consumes packed heads. Only RMS normalization
+            // needs the raw Q/K projections, and nothing needs raw V.
+            cached_Q_ = qk_norm_ ? std::move(q) : Tensor();
+            cached_K_ = qk_norm_ ? std::move(k) : Tensor();
+            cached_V_ = Tensor();
             cached_context_ = std::move(context);
             cached_attn_weights_ = Tensor();
             cached_self_attention_ = (&query == &key && &key == &value);
@@ -262,7 +267,6 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
             return output;
         }
     }
-    cached_fused_ = false;
     kh = ExpandKvHeads(kh, groups);
     vh = ExpandKvHeads(vh, groups);
     af::array scores = cyxwiz::DeviceMatMul(qh, kh, AF_MAT_NONE, AF_MAT_TRANS) * scale_;
@@ -272,33 +276,40 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
     if (alibi_) {
         scores = scores + af::tile(AlibiBias(AlibiSlopes(), qh.dims(0), kh.dims(0)), af::dim4(1, 1, qh.dims(2), 1));
     }
+    constexpr float absent = -std::numeric_limits<float>::infinity();
+    const bool causal = fused_declared_ && fused_causal_ && mask == nullptr;
+    const af::dim4 spread(1, 1, qh.dims(2), num_heads_);
+    af::array excluded;
     if (mask) {
-        scores = scores + af::tile(mask->GetSemanticArray(), af::dim4(1, 1, qh.dims(2), num_heads_));
+        const af::array offsets = mask->GetSemanticArray();
+        scores = scores + af::tile(offsets, spread);
+        excluded = offsets == absent;
+    } else if (causal) {
+        excluded = attention_detail::CausalExclusions(qh.dims(0), kh.dims(0), 0, fused_window_);
+        scores = af::select(af::tile(excluded, spread), absent, scores);
     }
     if (forward_key_lengths_) {
-        // Keys past each row's length: -infinity by a select (never -inf * 0),
-        // [1, Sk, B] over the queries and heads; a row keeps at least one key.
         const af::array valid = af::reorder(forward_key_lengths_->Valid().GetSemanticArray(), 2, 1, 0);
-        const af::array key_bias = af::select(valid > 0.5f, af::constant(0.0f, valid.dims(), f32),
-                                              -static_cast<double>(std::numeric_limits<float>::infinity()));
-        scores = scores + af::tile(key_bias, af::dim4(qh.dims(0), 1, 1, num_heads_));
+        const af::array padded = af::tile(valid <= 0.5f, af::dim4(qh.dims(0)));
+        scores = af::select(af::tile(padded, af::dim4(1, 1, 1, num_heads_)), absent, scores);
+        excluded = mask || causal ? (af::tile(excluded, af::dim4(1, 1, qh.dims(2))) || padded) : padded;
     }
+    // An unpadded causal self-attention row always sees its own key.
+    // Otherwise only *mask* exclusions count, never nonfinite model logits.
+    const bool may_be_empty = mask || forward_key_lengths_ || (causal && qh.dims(0) > kh.dims(0));
     af::array row_max = af::max(scores, 1);
     af::array fully_blocked;
-    if (mask) {
-        // Only an explicit all-negative-infinity mask row means no visible key.
-        // Keep this decision on device; do not hide nonfinite unmasked logits.
-        fully_blocked = af::tile(af::allTrue(
-            mask->GetSemanticArray() == -std::numeric_limits<float>::infinity(), 1),
-            af::dim4(1, 1, qh.dims(2), num_heads_));
+    if (may_be_empty) {
+        fully_blocked = af::tile(af::allTrue(excluded, 1),
+            af::dim4(1, 1, forward_key_lengths_ ? 1 : qh.dims(2), num_heads_));
         row_max = af::select(fully_blocked, 0.0, row_max);
     }
     af::array exps = af::exp(scores - af::tile(row_max, af::dim4(1, kh.dims(0))));
-    if (mask) {
+    if (may_be_empty) {
         exps = af::select(af::tile(fully_blocked, af::dim4(1, kh.dims(0))), 0.0, exps);
     }
     af::array denominator = af::sum(exps, 1);
-    if (mask) {
+    if (may_be_empty) {
         denominator = af::select(fully_blocked, 1.0, denominator);
     }
     const af::array attention = exps / af::tile(denominator, af::dim4(1, kh.dims(0)));
@@ -316,6 +327,13 @@ Tensor MultiHeadAttentionLayer::ForwardArrayFire(
     }
     Tensor context = Tensor::FromSemanticArray(JoinHeads(cyxwiz::DeviceMatMul(used_attention, vh)), query.Shape());
     Tensor output = project(context, W_o_, b_o_, true);
+    if (cached_fused_) {
+        // Release the previous pass's provider buffers on a route change.
+        cached_fused_q_ = cached_fused_k_ = cached_fused_v_ = Tensor();
+        cached_fused_o_ = cached_fused_lse_ = cached_fused_lengths_ = Tensor();
+        cached_fused_has_lengths_ = false;
+    }
+    cached_fused_ = false;
     cached_query_ = query;
     cached_key_ = key;
     cached_value_ = value;
@@ -358,20 +376,26 @@ Tensor MultiHeadAttentionLayer::BackwardArrayFire(const Tensor& grad_output) {
     Tensor gwo, gbo, gwq, gbq, gwk, gbk, gwv, gbv;
     const Tensor dc = backward_project(cached_context_, grad_output.GetSemanticArray(), W_o_, gwo, gbo);
     const af::array dch = SplitHeads(dc.GetSemanticArray(), head_dim_, num_heads_);
-    // Scores used the normalized, rotated and head-expanded Q and K; cached
-    // projections are raw, so those steps are recomputed here.
-    af::array q = SplitHeads(cached_Q_.GetSemanticArray(), head_dim_, num_heads_);
-    af::array k = SplitHeads(cached_K_.GetSemanticArray(), head_dim_, num_kv_heads_);
-    af::array q_n, k_n, q_inv_rms, k_inv_rms;
+    // Fused backward already has the rotated heads. Only RMS backward
+    // needs the unscaled normalized projections on both routes.
+    af::array q, k, q_n, k_n, q_inv_rms, k_inv_rms;
+    if (!cached_fused_ || qk_norm_) {
+        q = SplitHeads(cached_Q_.GetSemanticArray(), head_dim_, num_heads_);
+        k = SplitHeads(cached_K_.GetSemanticArray(), head_dim_, num_kv_heads_);
+    }
     if (qk_norm_) {
         q_n = RmsNormalizeHeads(q, qk_norm_eps_, q_inv_rms);
         k_n = RmsNormalizeHeads(k, qk_norm_eps_, k_inv_rms);
-        q = q_n * TileHeadGamma(q_norm_gamma_, q_n);
-        k = k_n * TileHeadGamma(k_norm_gamma_, k_n);
     }
-    if (rope_) {
-        q = ApplyRotary(q, rope_base_, 1.0f, RotaryDims());
-        k = ApplyRotary(k, rope_base_, 1.0f, RotaryDims());
+    if (!cached_fused_) {
+        if (qk_norm_) {
+            q = q_n * TileHeadGamma(q_norm_gamma_, q_n);
+            k = k_n * TileHeadGamma(k_norm_gamma_, k_n);
+        }
+        if (rope_) {
+            q = ApplyRotary(q, rope_base_, 1.0f, RotaryDims());
+            k = ApplyRotary(k, rope_base_, 1.0f, RotaryDims());
+        }
     }
     af::array dq_heads, dk_heads, dv_heads;
     if (cached_fused_) {
@@ -544,14 +568,9 @@ Tensor MultiHeadAttentionLayer::ForwardIncrementalArrayFire(const Tensor& input)
     if (alibi_) {
         scores = scores + af::tile(AlibiBias(AlibiSlopes(), new_positions, total, offset), af::dim4(1, 1, qh.dims(2), 1));
     }
-    const af::dim4 grid(new_positions, total);
-    const af::array query_pos = af::range(grid, 0, s32) + static_cast<int>(offset);
-    const af::array key_pos = af::range(grid, 1, s32);
-    af::array hidden = key_pos > query_pos;
-    if (incremental_window_ > 0) {
-        hidden = hidden || (query_pos - key_pos >= incremental_window_);
-    }
-    scores = scores + af::tile(hidden.as(f32) * -1e9f, af::dim4(1, 1, qh.dims(2), num_heads_));
+    const af::array hidden = attention_detail::CausalExclusions(new_positions, total, offset, incremental_window_);
+    scores = af::select(af::tile(hidden, af::dim4(1, 1, qh.dims(2), num_heads_)),
+                        -std::numeric_limits<float>::infinity(), scores);
     const af::array row_max = af::max(scores, 1);
     const af::array exps = af::exp(scores - af::tile(row_max, af::dim4(1, total)));
     const af::array attention = exps / af::tile(af::sum(exps, 1), af::dim4(1, total));

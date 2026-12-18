@@ -146,6 +146,12 @@ struct RuntimeQualificationResult {
     RouteFailureDiagnostic diagnostic;
 };
 
+// What verifying this installation's devices takes: the probe beside the program
+// in program_dir, the saved evidence and the active runtime. Empty, with `error`
+// set, when the probe is missing or the runtime's identity cannot be read.
+std::optional<RouteQualificationOptions> InstalledRouteQualificationOptions(
+    const std::filesystem::path& program_dir,
+    std::string& error);
 std::span<const std::string_view> RequiredRouteQualificationOperations();
 RouteProbeResult RunIsolatedRouteProbe(
     const RouteProbeInvocation& invocation,

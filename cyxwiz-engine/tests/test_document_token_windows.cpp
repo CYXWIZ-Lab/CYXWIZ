@@ -385,6 +385,71 @@ void CheckWindowsOnDisk() {
     REQUIRE(streamed.tokenizer_vocabulary_artifact == memory.tokenizer_vocabulary_artifact);
     const auto memory_rows = AllRows(*memory.batcher);
     REQUIRE(AllRows(*streamed.batcher) == memory_rows);  // in order without shuffle
+    REQUIRE(AllRows(*streamed.batcher) == memory_rows);  // preflight samples consumed only once
+    for (int group = 0; group < 4; ++group) {
+        REQUIRE(file->GetRowGroupFirstRow(group) == group);
+        REQUIRE(file->GetRowGroupSize(group) == 1);
+    }
+    REQUIRE(file->GetRowGroupFirstRow(-1) == 0);
+    REQUIRE(file->GetRowGroupFirstRow(4) == 0);
+
+    // One training batch spans three single-row groups. Only the epoch tail is dropped.
+    auto drop = cfg;
+    drop.drop_last = true;
+    auto dropped = BuildSequenceBatcherFromWindowSources(train, drop, 3);
+    REQUIRE(dropped.success());
+    REQUIRE(dropped.batcher->GetNumBatches() == 1);
+    auto first_three = memory_rows;
+    first_three.resize(3);
+    REQUIRE(AllRows(*dropped.batcher) == first_three);
+    dropped.batcher->Reset();
+    const auto full = dropped.batcher->GetNextBatch();
+    REQUIRE(full.size == 3);
+    REQUIRE(full.last);
+    REQUIRE(dropped.batcher->IsEpochComplete());
+    REQUIRE(dropped.batcher->GetNextBatch().size == 0);
+    auto none = BuildSequenceBatcherFromWindowSources(train, drop, 5);
+    REQUIRE(none.success());
+    REQUIRE(none.batcher->GetNumBatches() == 0);
+    REQUIRE(none.batcher->IsEpochComplete());
+    REQUIRE(none.batcher->GetNextBatch().size == 0);
+    // An uneven group leaves one row to carry into the next full batch.
+    const auto uneven_path = path.parent_path() / "cyxwiz_windows_uneven.parquet";
+    {
+        auto out = arrow::io::FileOutputStream::Open(uneven_path.string()).ValueOrDie();
+        auto props = parquet::ArrowWriterProperties::Builder().store_schema()->build();
+        REQUIRE(parquet::arrow::WriteTable(*all, arrow::default_memory_pool(), out, 3,
+                                           parquet::default_writer_properties(), props).ok());
+        REQUIRE(out->Close().ok());
+        SequenceWindowSource uneven;
+        uneven.file = ParquetBackedDataset::Open(uneven_path.string(), "windows_uneven");
+        REQUIRE(uneven.file != nullptr);
+        REQUIRE(uneven.file->GetRowGroupSize(0) == 3);
+        REQUIRE(uneven.file->GetRowGroupFirstRow(1) == 3);
+        REQUIRE(uneven.file->GetRowGroupSize(1) == 1);
+        REQUIRE(uneven.file->RowGroupForRow(-1) == -1);
+        REQUIRE(uneven.file->RowGroupForRow(0) == 0);
+        REQUIRE(uneven.file->RowGroupForRow(2) == 0);
+        REQUIRE(uneven.file->RowGroupForRow(3) == 1);
+        REQUIRE(uneven.file->RowGroupForRow(4) == -1);
+        auto carried = BuildSequenceBatcherFromWindowSources(uneven, drop, 2);
+        REQUIRE(carried.success());
+        REQUIRE(carried.batcher->GetNumBatches() == 2);
+        REQUIRE(AllRows(*carried.batcher) == memory_rows);
+        CheckRowsNamed(*carried.batcher, all);
+    }
+    std::filesystem::remove(uneven_path);
+    drop.shuffle = true;
+    auto mixed = BuildSequenceBatcherFromWindowSources(train, drop, 3);
+    REQUIRE(mixed.success());
+    REQUIRE(mixed.batcher->BeginEpoch(17));
+    const auto mixed_ids = mixed.batcher->GetNextBatch().row_ids;
+    REQUIRE(mixed_ids.size() == 3);
+    REQUIRE(mixed.batcher->IsEpochComplete());
+    REQUIRE(mixed.batcher->BeginEpoch(17));
+    REQUIRE(mixed.batcher->GetNextBatch().row_ids == mixed_ids);
+
+
     cfg.shuffle = true;
     auto shuffled = BuildSequenceBatcherFromWindowSources(train, cfg, 2);
     REQUIRE(shuffled.success());
@@ -404,10 +469,20 @@ void CheckWindowsOnDisk() {
     // Validation from a table in memory beside a training set on disk.
     cfg = Config(); cfg.has_data_split = true; cfg.train_ratio = 0.9f; cfg.val_ratio = 0.1f; cfg.test_ratio = 0.0f;
     SequenceWindowSource dev; dev.table = all->Slice(3, 1);
+    cfg.shuffle = true;
+    cfg.drop_last = true;
     auto with_dev = BuildSequenceBatcherFromWindowSources(train, cfg, 2, dev);
     INFO(with_dev.error_message); REQUIRE(with_dev.success());
     REQUIRE(with_dev.batcher->HasPhase(BatcherPhase::Val)); REQUIRE_FALSE(with_dev.batcher->HasPhase(BatcherPhase::Test));
-    with_dev.batcher->SetPhase(BatcherPhase::Val); REQUIRE(AllRows(*with_dev.batcher).size() == 1);
+    REQUIRE(with_dev.batcher->GetNextBatch().size == 2);
+    with_dev.batcher->SetPhase(BatcherPhase::Val);
+    REQUIRE(with_dev.batcher->GetNumSamples() == 1);
+    REQUIRE(with_dev.batcher->GetNumBatches() == 1);
+    const auto validation = with_dev.batcher->GetNextBatch();
+    REQUIRE(validation.size == 1);
+    REQUIRE(validation.last);
+    REQUIRE(validation.row_ids.at(0) == 0);
+    REQUIRE(AllRows(*with_dev.batcher).size() == 1);
     CheckRowsNamed(*with_dev.batcher, dev.table);
     // A ratio split of a file is refused (also a test share left to cut from
     // Train beside a supplied validation set); a role with other metadata too.

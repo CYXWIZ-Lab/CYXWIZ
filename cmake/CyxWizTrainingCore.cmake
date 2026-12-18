@@ -160,6 +160,9 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp
+    ${_cyxwiz_engine_src}/core/model_state_layout.cpp
+    ${_cyxwiz_engine_src}/core/round_update_codec.cpp
+    ${_cyxwiz_engine_src}/core/round_training_session.cpp
     ${_cyxwiz_engine_src}/core/dense_chain_runner.cpp
     ${_cyxwiz_engine_src}/core/graph_executable_model.cpp
     ${_cyxwiz_engine_src}/core/parquet_backed_dataset.cpp
@@ -204,6 +207,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/loss_prediction_form.cpp
     ${_cyxwiz_engine_src}/core/code_export.cpp
     ${_cyxwiz_engine_src}/core/graph_topology_utils.cpp
+    ${_cyxwiz_engine_src}/core/new_node_graph_defaults.cpp
     ${_cyxwiz_engine_src}/core/node_metadata_registry.cpp
     ${_cyxwiz_engine_src}/core/extension_node_metadata.cpp
     ${_cyxwiz_engine_src}/core/pipeline_runtime_capabilities.cpp
@@ -213,6 +217,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/machine_capability.cpp
     ${_cyxwiz_engine_src}/core/graph_job_memory_probe.cpp
     ${_cyxwiz_engine_src}/core/training_checkpoint.cpp
+    ${_cyxwiz_engine_src}/core/graph_run_identity.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_manifest.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_payload_io.cpp
 )

@@ -51,9 +51,10 @@ namespace cyxwiz::plugin {
 // lengths, SequenceLengthReader, NeuralOpRequest::key_lengths), on top of
 // 1.5's manifest without its signature field. 1.7: PluginEnvironmentInfo and
 // PluginEnvironmentStepBuffers gained the reward terms and endings, and the
-// info its named quantities.
+// info its named quantities. 1.8: PluginContext gained GetPrograms, last in
+// the class, so plugins built for 1.7 still load.
 inline constexpr int kFingerprintApiMajor = 1;
-inline constexpr int kFingerprintApiMinor = 7;
+inline constexpr int kFingerprintApiMinor = 8;
 // The oldest minor whose binary shape this Engine still reads. Raise it with
 // kFingerprintApiMinor when a type the Engine and a plugin pass to each other
 // by value, or a class a plugin derives from, changes layout (1.5: PluginManifest

@@ -26,9 +26,14 @@ std::string FourDecimals(double value) {
 }
 
 std::string ShortPoint(const GenerationPreviewReport& report) {
-    if (report.point == "baseline") return "Before";
-    if (report.point == "step") return "Step " + std::to_string(report.step);
-    return std::to_string(report.epoch);
+    std::string label;
+    if (report.point == "baseline") label = "Before";
+    else if (report.point == "step") label = "Step " + std::to_string(report.step);
+    else if (report.point == "chat") label = "Chat";
+    else if (report.point == "try") label = "Try";
+    else label = std::to_string(report.epoch);
+    if (report.pass_number > 1) label += " #" + std::to_string(report.pass_number);
+    return label;
 }
 
 std::string FirstLine(const std::string& text) { return text.substr(0, text.find('\n')); }
@@ -114,7 +119,6 @@ void GenerationPreviewView::Refresh(bool force) {
     if (folder_.empty()) return;
     auto stamp = GenerationPreviewFolderStamp(folder_);
     if (!force && stamp == stamp_) return;
-    stamp_ = std::move(stamp);
     copied_until_ = 0.0;
     export_note_.clear();
     skipped_.clear();
@@ -125,8 +129,8 @@ void GenerationPreviewView::Refresh(bool force) {
                    ? reports_[static_cast<size_t>(index)].file : std::filesystem::path{};
     };
     const auto shown = selected(shown_), left = selected(left_), right = selected(right_);
-    reports_.clear();
-    reports_ = LoadGenerationPreviewReports(folder_, &skipped_);
+    ReloadGenerationPreviewReports(stamp_, stamp, reports_, &skipped_);
+    stamp_ = std::move(stamp);
     const auto restore = [&](const std::filesystem::path& path) {
         if (path.empty()) return -1;
         const auto it = std::find_if(reports_.begin(), reports_.end(), [&](const auto& r) { return r.file == path; });

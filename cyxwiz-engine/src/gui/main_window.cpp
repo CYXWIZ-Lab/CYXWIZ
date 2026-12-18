@@ -3957,7 +3957,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // findings. If the graph has any Error-level issues, refuse to
         // start training and trigger the popup with a "blocked" header
         // instead of silently logging.
-        BuildCompileResult(nodes, links);
+        cyxwiz::TrainingConfiguration config;
+        BuildCompileResult(nodes, links, &config);
         if (!compile_result_success_) {
             ShowCompileReport(cyxwiz::compile_report::Mode::TrainBlocked);
             spdlog::error("StartTrainingFromGraph: blocked - graph has errors");
@@ -4018,23 +4019,11 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
             spdlog::warn("StartTrainingFromGraph: {}", msg);
         }
 
-        // Compile a fresh config for the actual run. BuildCompileResult
-        // already validated the graph; this Compile call will succeed
-        // identically and produce the same TrainingConfiguration.
-        cyxwiz::GraphCompiler compiler;
-        cyxwiz::TrainingConfiguration config = compiler.Compile(nodes, links);
         // Kept with the trained model: a later edit shows it out of date. The
         // graph with its recipes lowered, as the Plot node compares it; an
         // architecture search's graph is not the canvas's (none of its recipes).
         const bool editor_graph = !marked || marked->editor_graph;
         config.graph_fingerprint = node_editor_ ? node_editor_->ModelFingerprint(nodes, links, editor_graph) : std::string();
-
-        if (!config.is_valid) {
-            // Defensive - should be unreachable because BuildCompileResult
-            // already validated. Keep as a safety net in case of races.
-            spdlog::error("Graph compilation failed (post-gate): {}", config.error_message);
-            return;
-        }
 
         spdlog::info("Graph compiled successfully: {} layers, input={}, output={}",
                      config.layers.size(), config.input_size, config.output_size);
@@ -5684,7 +5673,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
 }
 
 void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
-                                     const std::vector<NodeLink>& links) {
+                                    const std::vector<NodeLink>& links,
+                                    cyxwiz::TrainingConfiguration* accepted) {
     spdlog::info("BuildCompileResult: compiling {} nodes, {} links", nodes.size(), links.size());
 
     compile_result_issues_.clear();
@@ -5878,13 +5868,15 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         // (compile passed) or red filled (compile failed) after compile.
         if (node_editor_) {
             node_editor_->SetAllNodesPinState(NodeEditor::NodePinState::CompilePassed);
-            for (const auto& issue : config.issues) {
+            // Include node-specific readiness errors added after compilation.
+            for (const auto& issue : compile_result_issues_) {
                 if (issue.level == cyxwiz::IssueLevel::Error && issue.node_id >= 0) {
                     node_editor_->SetNodePinState(
                         issue.node_id, NodeEditor::NodePinState::CompileFailed);
                 }
             }
         }
+        if (accepted && compile_result_success_) *accepted = std::move(config);
     } catch (const std::exception& e) {
         compile_result_success_ = false;
         cyxwiz::ValidationIssue exc_issue;
@@ -6579,23 +6571,14 @@ void MainWindow::LoadCheckpointForTesting() {
         return;
     }
 
-    const auto nodes = node_editor_->GetNodes();
-    const auto links = node_editor_->GetLinks();
-    BuildCompileResult(nodes, links);
+    auto nodes = node_editor_->GetNodes();
+    auto links = node_editor_->GetLinks();
+    auto config = std::make_shared<cyxwiz::TrainingConfiguration>();
+    BuildCompileResult(nodes, links, config.get());
     if (!compile_result_success_) {
         ShowCompileReport(cyxwiz::compile_report::Mode::CheckpointBlocked);
         spdlog::error(
             "LoadCheckpoint: active graph did not pass the compile gate.");
-        return;
-    }
-
-    cyxwiz::TrainingConfiguration config;
-    try {
-        cyxwiz::GraphCompiler compiler;
-        config = compiler.Compile(nodes, links);
-    } catch (const std::exception& exception) {
-        ShowOperationError("Cannot load checkpoint",
-            std::string("Graph compilation failed: ") + exception.what());
         return;
     }
 
@@ -6610,10 +6593,10 @@ void MainWindow::LoadCheckpointForTesting() {
 
     cyxwiz::AsyncTaskManager::Instance().RunAsync(
         "Load checkpoint for testing",
-        [config = std::move(config), nodes, links, selected_path,
+        [config = std::move(config), nodes = std::move(nodes), links = std::move(links), selected_path,
          graph_fingerprint, load_result,
          step_roots](cyxwiz::LambdaTask& task) {
-            auto evaluation_config = config;
+            auto& evaluation_config = *config;
             task.ReportProgress(0.05f,
                                 "Preparing evaluation dataset...");
             std::string effective_dataset_name =

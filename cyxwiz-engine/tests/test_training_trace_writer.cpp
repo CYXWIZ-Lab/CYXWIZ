@@ -73,6 +73,60 @@ void FillLongTrace(TrainingTraceCollector& collector, const std::string& run_id)
 }
 
 // Child mode: end the process right after a routine write was handed over.
+void CheckCanvasTrace(TrainingTraceCollector& collector) {
+    TrainingTraceSettings settings;
+    settings.persist_enabled = false;
+    settings.max_recent_events = 200;
+    collector.Configure(settings);
+    collector.StartRun("prepare");
+    Check(collector.IsRunning() && !collector.LatestNodeProgress(), "empty run has no active node");
+    for (int i = 0; i < 200; ++i)
+        collector.RecordTaskProgress(1, "Prepare", "Features", 0.5f, "decoding", "running", i, "input", 4096, 4, 8);
+    collector.RecordRuntimeEvent("Setup", "a newer event without a node");
+    const auto progress = collector.LatestNodeProgress();
+    Check(progress && progress->node_id == 199 && progress->stage == "Features" &&
+              progress->task_name == "Prepare" && progress->message == "decoding" &&
+              progress->task_progress == 0.5f && progress->estimated_memory_bytes == 4096 &&
+              progress->processed_items == 4 && progress->total_items == 8,
+          "canvas reads the last node even after unrelated events");
+
+    // Diagnostic only. Machine load varies, correctness does not depend on timing.
+    int sum = 0;
+    const double history_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 100; ++i) {
+            const auto trace = collector.Snapshot();
+            for (auto it = trace.recent_events.rbegin(); it != trace.recent_events.rend(); ++it) {
+                if (it->node_id >= 0) { sum += it->node_id; break; }
+            }
+        }
+    });
+    const double canvas_ms = MillisecondsOf([&] {
+        for (int i = 0; i < 100; ++i) {
+            if (const auto node = collector.LatestNodeProgress()) sum += node->node_id;
+        }
+    });
+    Check(sum == 39800, "full trace and canvas agree");
+    std::cout << "100 lookups in ms, history=" << history_ms << ", canvas=" << canvas_ms << '\n';
+
+    settings.max_recent_events = 20;
+    collector.Configure(settings);
+    const auto limited = collector.Snapshot();
+    Check(limited.recent_events.size() == 20 && limited.materialization_events.size() == 20 &&
+              limited.materialization_events.front().node_id == 180, "both histories shrink on reconfiguration");
+    for (int i = 0; i < 20; ++i) collector.RecordRuntimeEvent("Batch", "training");
+    Check(!collector.LatestNodeProgress(), "retained materialization history cannot revive an expired badge");
+    collector.RecordTaskProgress(2, "Continue", "", 0.25f, "", "running", 7);
+    Check(collector.ContinueRun("train"), "attach the preparation trace");
+    const auto attached = collector.LatestNodeProgress();
+    Check(attached && attached->node_id == 7 && attached->stage == "TaskProgress", "fallback stage after attach");
+    collector.FinishRun("completed");
+    Check(!collector.IsRunning() && !collector.LatestNodeProgress(), "terminal run has no canvas badge");
+    collector.StartRun("another");
+    Check(!collector.LatestNodeProgress() && progress && progress->message == "decoding",
+          "new run starts empty and older reads own their text");
+    collector.FinishRun("completed");
+}
+
 int ExitWithPendingWrite(const std::filesystem::path& root) {
     ScopedDebugRunRootOverrideForTesting root_override(root);
     auto& collector = TrainingTraceCollector::Instance();
@@ -97,6 +151,8 @@ int main(int argc, char** argv) {
         ScopedDebugRunRootOverrideForTesting root_override(root);
         const auto path = TracePath();
         const std::string detail(2048, 'z');
+
+        CheckCanvasTrace(collector);
 
         // 1. A routine write does not run on the recording thread: the
         // recording call costs the copy only, a forced one the whole write.

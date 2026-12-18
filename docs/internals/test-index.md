@@ -32,9 +32,9 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 487 | 347 |
-| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
-| Server node tests | 11 | 10 |
+| Engine tests | 493 | 351 |
+| Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
+| Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
 | Python: Release packaging | 19 modules | see below |
@@ -259,6 +259,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_plugin_fingerprint` | Plugin build fingerprint. | yes |
 | `test_plugin_pack_load` | An installed add-on (plugin pack) is checked against its signed inventory before it loads. | yes |
 | `test_plugin_presentation` | Plugins across sessions and what each adds. | no |
+| `test_plugin_programs` | The programs plugins bring (plugin.json "programs"): what may be listed, who may start one, what a program gets, and what ends with whom. | yes |
 | `test_plugin_tensor_nodes` | Trainable nodes from a real C++ plugin. | no |
 | `test_plugin_unload_registrations` | Unloading a plugin removes everything it registered. | no |
 
@@ -281,6 +282,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_model_explain` | The Model window's Explain tab against PyTorch (generate_model_explain_fixtures.py). | yes |
 | `test_model_input_normalization` | The graph's Normalize on raw rows outside training. | yes |
 | `test_model_memory_estimate` | The training-step memory estimate for every layer kind. | yes |
+| `test_model_state_layout` | The model's full state as one flat layout for group training: segment order, roles (trainable, statistic, frozen) and the values read and written. | no |
 | `test_model_summary_presentation` | The Model window's Summary against PyTorch. | yes |
 | `test_normalize_from_checkpoint` | Normalize from the training rows kept with the checkpoint. | yes |
 | `test_onnx_export` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. | yes |
@@ -360,6 +362,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_one_vs_rest_curves` | Multi-class ROC / PR for the Test step. | yes |
 | `test_prefetch_batcher_forwarding` | A prefetching batcher answers the item lookups as its source does. | yes |
 | `test_regularization_node_training` | Regularization nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; penalty node -&gt; SGD. | yes |
+| `test_round_training_session` | One group-training round of the Engine against the PyTorch reference (tests/computation_truth/reference/round_training_reference.py). | yes |
 | `test_run_test_trained_labels` | Run Test reads the trained run's labels. | yes |
 | `test_scheduler_node_training` | Scheduler nodes through the Engine's own path, against PyTorch: Data Input -&gt; Dense -&gt; MSE -&gt; SGD -&gt; scheduler node. | yes |
 | `test_sequence_batch_padding` | Sequence batches padded to their longest row, not the context (SequenceBatcherConfig::pad_to_longest_row). | yes |
@@ -507,6 +510,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
+| `test_new_node_graph_defaults` | A new Normalize's Statistics on the graph it joins. | yes |
 | `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
 | `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
 | `test_node_palette` | Where the palettes put a node. | yes |
@@ -576,6 +580,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_installer_catalog_arguments` | The add-on catalog the Engine was started with goes to the CyxWiz Installer its add-on buttons open (core/installer_catalog_arguments). | yes |
 | `test_installer_product_removal` | Checks `installer/installer_external_session.h` *(no description in the source yet)* | yes |
 | `test_installer_verification_summary` | Checks `core/backend_pack_decision_reconciliation.h` *(no description in the source yet)* | yes |
+| `test_round_update_codec` | The update codec against the PyTorch reference's fixtures (tests/computation_truth/reference/generate_round_training_fixtures.py). | no |
 
 ### Engine core: projects, files, tasks and errors
 
@@ -599,6 +604,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_asset_tree` | Checks `core/asset_tree.h` *(no description in the source yet)* | yes |
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
@@ -642,6 +648,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
 | `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 9 more |
 | `tests/unit/test_conv_transpose2d_layer.cpp` | Cases "ConvTranspose2DLayer computes deterministic forward and backward values", "ConvTranspose2D initialization preserves singleton parameter shapes", "ConvTranspose2D output padding extends biased output and gradient" and 5 more |
+| `tests/unit/test_cyx_attention.cpp` | Cases "Explicit masks and key padding can jointly block a query", "A finite future or expired score cannot overcome causal exclusion", "A zero-length batch row contributes no attention or gradient" and 2 more |
 | `tests/unit/test_cyxmodel_format.cpp` | Cases "CyxModel packages tokenizer assets" |
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
@@ -712,6 +719,7 @@ when `CYXWIZ_BUILD_TESTS` is on; see [Tests and checks](testing.md#server-node-t
 | `test_cloud_dataset_fetcher` | A node pulls a dataset file from CyxCloud. | yes |
 | `test_cyxwiz_loader_extension` | A model with an extension node (a user's C++ plugin or Python node) runs the extension's own code, which the Server Node does not have. | no |
 | `test_daemon_client_reconnect` | The GUI's daemon client finds its daemon again after the daemon restarts, and finds a daemon that starts after the GUI. | yes |
+| `test_group_worker` | A group worker against a coordinator that follows a script. | yes |
 | `test_grpc_listen` | A daemon's gRPC port cannot be taken by a second daemon. | yes |
 | `test_job_execution_service` | Cases "JobExecutionService - Server Startup", "JobExecutionService - ConnectToNode", "JobExecutionService - SendJob" and 17 more | yes |
 | `test_node_job_route` | The route a node trains on comes from what the process chose, on any thread. | yes |

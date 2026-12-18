@@ -1026,6 +1026,17 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
 // Data Input dialog reads a linked split the same way to show its parts.
 void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
 
+// The Data Input a run trains on, as Compile picks it: the one on a Data
+// Split's Training Dataset input that reaches the loss, else the first Data
+// Input that reaches a loss, else the first connected one, else the first
+// (nullptr: the graph has none). The data's domain (audio, images, a table)
+// is this node's.
+const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
+                                         const std::vector<gui::NodeLink>& links);
+
+// A Data Input's data kind from its file_category (Unknown without one).
+DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
+
 // The Data Split's settings for the training dataset's audio rows: what the
 // audio and speech batchers split by (AudioEpochOrder), and what Compile
 // splits a paired speech set by to check its Train rows (TOFIX251 251.13).
@@ -1033,6 +1044,13 @@ inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& confi
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
 }
+
+// How a graph iterates its training data (see GraphCompiler::ReadLoopSettings).
+struct GraphLoopSettings {
+    int batch_size = TrainingConfiguration{}.batch_size;
+    int epochs = TrainingConfiguration{}.epochs;
+    bool from_data_loader = false;  // false: the graph has no Data Loader node, these are the defaults
+};
 
 class GraphCompiler {
 public:
@@ -1072,6 +1090,13 @@ public:
     // Check if node is a model layer (trainable); also read by code export,
     // which refuses a model layer it does not write.
     bool IsModelLayer(gui::NodeType type) const;
+    // The batch size and epochs Compile takes for this graph, without
+    // compiling it: the values of the Data Loader node Compile reads, else
+    // the defaults. A value that is not a number keeps its default (Compile
+    // reports it).
+    GraphLoopSettings ReadLoopSettings(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links) const;
 
 private:
     // An RL graph: Environment -> layers -> Policy Head / Value Head -> PPO (rl_graph_compile.cpp)
@@ -1100,9 +1125,6 @@ private:
     ) const;
 
     // Find specific node types
-    const gui::MLNode* FindDataInputNode(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links) const;
     const gui::MLNode* FindLossNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOptimizerNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;

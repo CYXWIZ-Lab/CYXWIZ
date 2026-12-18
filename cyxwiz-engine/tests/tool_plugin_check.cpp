@@ -12,7 +12,8 @@
 // "Check gradient" does; list its dataset formats and analytics (TOFIX181);
 // create two copies of each environment it offers, reset them and step them
 // with mid-range actions, every value finite (TOFIX195); list its panels
-// (they are not drawn: the check has no window).
+// (they are not drawn: the check has no window) and its programs (each file
+// is there; none is started).
 // With --open, read each file through the plugin's dataset format as Data
 // Input's Apply does (the format its extension and CanLoad pick, every batch,
 // the data validated), and run each of its analytics on the columns that
@@ -614,8 +615,34 @@ bool CheckFolder(const fs::path& folder, const std::vector<fs::path>& files) {
             }
         }
     }
-    if (nodes + formats + analytics + environments + panels == 0) {
-        std::cout << "  FAIL the plugin registered no nodes, dataset formats, analytics, environments or panels\n";
+    // Programs it brings: listed, not started.
+    size_t programs = 0;
+    if (const auto* loaded = manager.GetLoadedPlugin(manifest.id)) {
+        programs = loaded->programs.size();
+        if (programs > 0 && !cyxwiz::plugin::HasPermission(manifest.permissions,
+                                                           cyxwiz::plugin::PluginPermission::SystemCommands) &&
+            std::all_of(loaded->programs.begin(), loaded->programs.end(),
+                        [](const auto& program) { return program.used_by.empty(); })) {
+            std::cout << "  FAIL it brings programs that nothing can start: plugin.json does not declare the "
+                         "SystemCommands permission, and no program names a plugin in \"used_by\"\n";
+            ok = false;
+        }
+        for (const auto& program : loaded->programs) {
+            if (program.entry.empty()) {
+                std::cout << "  note program " << program.id << " (" << program.name << ") is not for this system\n";
+                continue;
+            }
+            std::error_code ec;
+            const std::u8string entry(program.entry.begin(), program.entry.end());
+            const bool there = fs::is_regular_file(folder / fs::path(entry), ec);
+            std::cout << (there ? "  ok   program " : "  FAIL program ") << program.id << " (" << program.name << "), "
+                      << (there ? "not started here" : "its file " + program.entry + " is missing") << "\n";
+            ok = ok && there;
+        }
+    }
+    if (nodes + formats + analytics + environments + panels + programs == 0) {
+        std::cout << "  FAIL the plugin registered no nodes, dataset formats, analytics, environments or panels, and "
+                     "brings no programs\n";
         ok = false;
     }
     for (const auto& file : files) ok = OpenThrough(manifest.id, file) && ok;

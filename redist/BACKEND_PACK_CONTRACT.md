@@ -622,6 +622,27 @@ python redist/scripts/package_release.py plugin --plugin-dir plugins/simulation/
 
 The Gymnasium notice covers the task models in `assets/` (MIT).
 
+### Programs in a plugin pack
+
+A plugin may bring programs the Engine starts for it: `plugin.json` lists each
+in `programs` with an `id`, a `name` and an `entry` per system (`windows`,
+`linux`, `macos`), a file under `programs/<id>/`. Packaging stages the whole
+`programs/<id>/` folder of every program with an entry for the pack's system
+and no other; a list the Engine would refuse, a missing entry or a link inside
+the folder fails packaging. These files are ordinary signed components with
+the source `plugin-program`: they are hashed with the rest of the add-on at
+each Engine start. `executable` is true for a declared entry whatever its
+suffix.
+
+A program runs in a process of its own, so it ships every library it needs,
+including one the base provides. When it brings any file besides its entry,
+packaging requires a third-party notice.
+
+A program must not write in the pack folder: a changed or added file makes the
+add-on Damaged. The Engine starts it in a data folder outside the runtime. A
+large program belongs in a plugin pack of its own, so that the plugin that
+uses it stays small and the user chooses to install it.
+
 ## Customer Verification Summary
 
 The consolidated installer reads the shared machine-local qualification

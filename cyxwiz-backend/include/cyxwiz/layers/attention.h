@@ -28,9 +28,9 @@ public:
                             bool use_bias, int num_kv_heads);
 
     Tensor Forward(const Tensor& input) override;
-    // Float32 additive [query_length,key_length] mask. A row entirely -infinity
-    // contributes zero attention/context and zero Q/K/V gradient. Output bias
-    // still applies. Finite mask values remain additive score offsets.
+    // Float32 additive [query_length,key_length] mask. If -infinity entries
+    // and padding together exclude every key, context and Q/K/V gradients
+    // are zero. Output bias and finite additive score offsets still apply.
     Tensor Forward(const Tensor& query, const Tensor& key, const Tensor& value,
                    const Tensor* attn_mask = nullptr);
 
@@ -78,12 +78,11 @@ public:
     int GetNumKvHeads() const { return num_kv_heads_; }
 
     // Fused (FlashAttention-style) provider dispatch (tofix112 phase 5b).
-    // The caller declares what its `attn_mask` argument always is: the
-    // standard causal mask (with an optional sliding window), or no mask.
-    // Only then may the layer run the fused kernel, which builds the mask
-    // itself and never materializes [Sq, Sk] scores. Without a declaration,
-    // with attention dropout, or when no provider serves the device, the
-    // ArrayFire path runs. GetAttentionWeights() is empty after a fused pass.
+    // Declare the standard causal mask (optionally windowed) or no mask.
+    // A null attn_mask then uses this declaration on both execution routes.
+    // Clear the declaration before using a custom mask. The fused kernel
+    // builds its own mask without materializing scores, so GetAttentionWeights()
+    // is empty after a fused pass.
     void DeclareStandardMask(bool causal, int sliding_window = 0);
     void ClearStandardMaskDeclaration() { fused_declared_ = false; }
     bool LastForwardUsedFusedAttention() const { return cached_fused_; }

@@ -1924,8 +1924,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         {
             "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
             "rows",
-            "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once "
-            "did without a node",
+            "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
+            "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",
             "Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize"
         },

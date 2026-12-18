@@ -535,8 +535,7 @@ void TrainingPlotPanel::RenderWindow() {
         return;
     }
 
-    // Lock data for reading
-    std::lock_guard<std::mutex> lock(data_mutex_);
+    std::unique_lock<std::mutex> lock(data_mutex_);
     ApplySeriesColours(train_loss_, val_loss_, train_accuracy_, val_accuracy_, custom_metrics_);
 
     // The Run switcher once a word-vector run exists; such a run has its own
@@ -551,6 +550,19 @@ void TrainingPlotPanel::RenderWindow() {
         }
     }
 
+    // Only the UI thread touches the preview view. Scanning and parsing the
+    // files must not block the training thread from publishing metrics.
+    if (generation_view_.Folder() != generation_folder_) {
+        const auto folder = generation_folder_;
+        lock.unlock();
+        generation_view_.SetFolder(folder);
+        lock.lock();
+    } else if (!generation_folder_.empty()) {
+        lock.unlock();
+        generation_view_.Poll();
+        lock.lock();
+    }
+
     // What the header, the cards and the insights read, once a frame
     // (data_mutex_ is held).
     facts_ = DashboardFacts();
@@ -558,9 +570,8 @@ void TrainingPlotPanel::RenderWindow() {
     RenderTrainingStatus();
 
     // Generations (TOFIX159 A4): the run's samples, beside the metrics.
-    if (!generation_folder_.empty()) {
-        generation_view_.SetFolder(generation_folder_);
-        generation_view_.Poll();
+    // A run can change while the UI is reading the previous folder.
+    if (!generation_folder_.empty() && generation_view_.Folder() == generation_folder_) {
         if (ImGui::BeginTabBar("##dash_tabs")) {
             if (ImGui::BeginTabItem("Overview")) {
                 show_generations_ = false;
@@ -574,8 +585,10 @@ void TrainingPlotPanel::RenderWindow() {
             ImGui::EndTabBar();
         }
         if (show_generations_) {
+            lock.unlock();
             generation_view_.Render();
             ImGui::End();
+            lock.lock();
             RenderChartWindows();
             return;
         }

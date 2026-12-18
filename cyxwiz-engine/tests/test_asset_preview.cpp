@@ -40,6 +40,14 @@ void WriteText(const fs::path& path, const std::string& text) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    Check(PreviewColumns(0, 0).count == 0 && PreviewColumns(511, 0).count == 511,
+          "ordinary tables reserve the row-number column");
+    Check(PreviewColumns(512, 0).count == 128 && PreviewColumns(512, 384).count == 128,
+          "wide previews fit the renderer");
+    const auto tail = PreviewColumns(513, 512);
+    Check(tail.first == 512 && tail.count == 1 && PreviewColumns(513, 640).first == 0,
+          "last partial page and stale page offset");
+
     // --keep <dir>: write the fixtures there and leave them (sample files for
     // a screen check of the Asset Browser preview).
     const bool keep = argc > 2 && std::string(argv[1]) == "--keep";
@@ -88,6 +96,37 @@ int main(int argc, char** argv) {
     peek = PeekFile((dir / "crlf.tsv").string());
     Check(peek.ok && peek.total_rows == 2 && peek.rows[1][1] == "4", "tsv rows, CRLF, no final newline");
 
+    // Preview records are logical CSV rows. Count quoted newlines even
+    // beyond the display limit and when an escaped quote crosses blocks.
+    WriteText(dir / "quotes.csv", "\r\n\xEF\xBB\xBFid,name\r\n1,\"a\r\nb\"\r\n2,\"x\"\"y\"\r\n3,\"c\nd\"");
+    PeekLimits two;
+    two.max_rows = 2;
+    peek = PeekFile((dir / "quotes.csv").string(), two);
+    Check(peek.ok && peek.total_rows == 3 && peek.columns[0] == "id" && peek.rows.size() == 2 &&
+          peek.rows[0][1] == "a\r\nb" && peek.rows[1][1] == "x\"y", "BOM, blank prefix and multiline CSV");
+    WriteText(dir / "blocks.csv", "x\n\"" + std::string(65532, 'b') + "\"\"\nc\"\nd\n");
+    peek = PeekFile((dir / "blocks.csv").string());
+    Check(peek.ok && peek.total_rows == 2 && peek.rows.size() == 2 &&
+          peek.rows.front()[0].substr(65532) == "\"\nc", "escaped quote across a block");
+    PeekLimits bounded;
+    bounded.head_bytes = 8;
+    peek = PeekFile((dir / "blocks.csv").string(), bounded);
+    Check(peek.ok && peek.total_rows == 2 && peek.rows.empty() && !peek.note.empty(),
+          "no partial row beyond the sample even when counting exactly");
+    WriteText(dir / "bad.csv", "a,b\n1,\"unclosed\n");
+    Check(!PeekFile((dir / "bad.csv").string()).ok, "unterminated quoted field");
+    WriteText(dir / "header.csv", "long_header\nvalue\n");
+    Check(!PeekFile((dir / "header.csv").string(), bounded).ok, "bounded header");
+    int checks = 0;
+    bounded.cancel_requested = [&] { return ++checks == 2; };
+    Check(!PeekFile((dir / "blocks.csv").string(), bounded).ok && checks == 2, "cancel between CSV blocks");
+
+    WriteText(dir / "alias.tab", "x\ty\n1\t2\n");
+    peek = PeekFile((dir / "alias.tab").string());
+    Check(peek.ok && peek.columns.size() == 2 && peek.total_rows == 1, "TAB alias");
+    for (const auto* path : {"a.tab", "a.PQ", "a.FEA", "a.ipc"})
+        Check(PeeksAsTable(path) && KindOfPath(path, false) != FileKind::Other, "table alias kinds");
+
     // A large file: the row count is estimated from the head, not read in full.
     PeekLimits small;
     small.head_bytes = 256;
@@ -134,6 +173,18 @@ int main(int argc, char** argv) {
     peek = PeekFile((dir / "notes.md").string());
     Check(peek.lines.size() == 12 && peek.more_lines, "long text cut at 12 lines");
 
+    WriteText(dir / "long.txt", std::string(12000, 'x') + "\nsecond\n");
+    bounded.cancel_requested = {};
+    peek = PeekFile((dir / "long.txt").string(), bounded);
+    Check(peek.ok && peek.more_lines && peek.lines == std::vector<std::string>{"xxxxxxxx..."},
+          "long text stops at byte budget");
+    peek = PeekFile((dir / "long.txt").string());
+    Check(peek.ok && !peek.more_lines && peek.lines.size() == 2 && peek.lines[0].size() == 403 &&
+          peek.lines[1] == "second", "discard clipped text across blocks without losing the next line");
+    WriteText(dir / "boundary.txt", "one\ntwo\n");
+    peek = PeekFile((dir / "boundary.txt").string(), bounded);
+    Check(peek.ok && !peek.more_lines && peek.lines.size() == 2, "text exactly at byte budget");
+
     // Unreadable / empty.
     peek = PeekFile((dir / "missing.csv").string());
     Check(!peek.ok && !peek.error.empty(), "missing file reports an error");
@@ -160,7 +211,28 @@ int main(int argc, char** argv) {
     Check(peek.ok && peek.table && peek.total_rows == 30 && peek.rows.size() == 8 && peek.rows[2][0] == "20",
           "feather: 30 rows from the footer, the first batch shown: " + peek.error);
 
+    fs::copy_file(dir / "t.feather", dir / "alias.fea", fs::copy_options::overwrite_existing);
+    fs::copy_file(dir / "t.parquet", dir / "alias.pq", fs::copy_options::overwrite_existing);
+    Check(PeekFile((dir / "alias.fea").string()).rows.size() == 8 &&
+          PeekFile((dir / "alias.pq").string()).rows.size() == 12, "columnar aliases open");
+    // The stream schema remains readable but the first batch is truncated.
+    {
+        arrow::Int64Builder values;
+        (void)values.Append(42);
+        auto array = values.Finish().ValueOrDie();
+        const auto schema = arrow::schema({arrow::field("x", arrow::int64())});
+        auto out = arrow::io::FileOutputStream::Open((dir / "broken.ipc").string()).ValueOrDie();
+        auto writer = arrow::ipc::MakeStreamWriter(out, schema).ValueOrDie();
+        auto batch = arrow::RecordBatch::Make(schema, 1, {array});
+        Check(writer->WriteRecordBatch(*batch).ok() && writer->Close().ok() && out->Close().ok(),
+              "IPC stream fixture written");
+        fs::resize_file(dir / "broken.ipc", fs::file_size(dir / "broken.ipc") - 24);
+        peek = PeekFile((dir / "broken.ipc").string());
+        Check(!peek.ok && peek.error.find("stream rows") != std::string::npos, "failed stream read reported");
+    }
+
 #ifdef CYXWIZ_HAS_HDF5
+
     // HDF5: the top-level objects, metadata only.
     {
         HighFive::File file((dir / "t.h5").string(), HighFive::File::Overwrite);

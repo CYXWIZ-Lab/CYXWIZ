@@ -216,7 +216,8 @@ a time-delay network (the frame layers of x-vector speaker models) on MFCC.
 ## Scale the features
 
 Nothing scales audio features unless the graph says so. Add a **Normalize**
-after the feature node and choose its **Statistics**:
+after the feature node and choose its **Statistics**. A new Normalize on an
+audio graph starts at **Per bin, fitted on Train**:
 
 - **Per bin, fitted on Train**: one mean and standard deviation for each mel
   band, frequency or coefficient, measured on the Train clips' own frames

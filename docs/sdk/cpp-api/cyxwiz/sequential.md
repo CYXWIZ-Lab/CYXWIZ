@@ -19,6 +19,24 @@ generated: true
 
 Backend header of the plugin SDK; [every header](../index.md).
 
+## ModelStateRole
+
+`enum class cyxwiz::ModelStateRole`
+
+What a stored value of a model is to training (SequentialModel::GetState).
+
+- `Trainable`: has a gradient; the optimizer updates it
+- `Statistic`: changes in training without a gradient (Module::GetStateNames)
+- `Frozen`: belongs to a layer that is not trainable
+
+## ModelStateEntry
+
+`struct cyxwiz::ModelStateEntry`
+
+- `std::string name`: "layer&lt;i>.&lt;parameter>", as in GetParameters
+- `Tensor value`
+- `ModelStateRole role = ModelStateRole::Trainable`
+
 ## ModuleType
 
 `enum class cyxwiz::ModuleType`
@@ -2599,6 +2617,8 @@ Example: SequentialModel model; model.Add&lt;LinearModule>(784, 128); model.Add&
   Parameters:
 
   - `params`: Map of "layer_idx.param_name" -> tensor
+
+- `std::vector<ModelStateEntry> GetState()`: Every stored value of the model, as GetParameters, with its role to training. In layer order, then parameter name. SetParameters accepts all of these names.
 
 - `std::map<std::string, Tensor> GetGradients()`: Get all parameter gradients.
 
