@@ -2853,6 +2853,50 @@
     }
    ],
    "gap": "level 1 only here; inside a graph and a training trajectory with the graph runtime's commits"
+  },
+  "CoxLoss": {
+   "checks": "Breslow partial likelihood (mean over the batch's events) and dL/d(log risk) vs PyTorch autograd (float64 reference, [B,B] risk-set mask + logsumexp), within 2e-5 + 2e-4 |torch|, 8 cases: distinct times, tied times, one event, every row an event, no event (loss 0, gradient 0), large log risks (mean 90), one row, 600 rows; the mean denominator is the event count exactly; [B] and [B,1] predictions alike; a shift of every log risk leaves loss and gradient unchanged; [B,1] targets and [B,2] predictions refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "evidence": [
+    {
+     "test": "test_computation_truth_time_to_event",
+     "fixture": "time_to_event_pytorch_lifelines.json",
+     "cases": [
+      "cox_loss/distinct times",
+      "cox_loss/tied times",
+      "cox_loss/one event",
+      "cox_loss/every row an event",
+      "cox_loss/no event",
+      "cox_loss/large log risks",
+      "cox_loss/one row",
+      "cox_loss/600 rows",
+      "concordance/distinct times",
+      "concordance/tied times and risks",
+      "concordance/heavy censoring",
+      "concordance/risk from the time",
+      "concordance/equal risks",
+      "concordance/same-time pair",
+      "concordance/two strata",
+      "concordance/a stratum without pairs",
+      "concordance/3000 rows"
+     ]
+    }
+   ],
+   "gap": "the C-index (Harrell's, lifelines concordance_index(T, -risk, E), within 1e-12, per stratum too) is host code checked by the same test; a training trajectory with the Cox Loss is checked engine vs engine only"
+  },
+  "StackedTripletLoss": {
+   "checks": "",
+   "evidence": [],
+   "gap": "splits one model pass's stacked [anchors; positives; negatives] embeddings into TripletLoss (oracle-checked in its own row); the split is checked engine vs engine in test_metric_graph_training, not against a reference"
+  },
+  "StackedPairLoss": {
+   "checks": "",
+   "evidence": [],
+   "gap": "splits one model pass's stacked [left; right] embeddings into ContrastiveLoss or CosineEmbeddingLoss (oracle-checked in their own rows); the split is checked engine vs engine in test_metric_graph_training, not against a reference"
+  },
+  "GuardedExtensionLoss": {
+   "checks": "",
+   "evidence": [],
+   "gap": "runs a plugin's or Python bundle's own loss behind the Engine's guard; the extension's maths is its author's, so there is no reference to compare with"
   }
  }
 }

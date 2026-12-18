@@ -6750,6 +6750,42 @@ set_target_properties(test_computation_truth_length_regulator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: time to event, the Cox Loss and the C-index (TOFIX269 269.1) =====
+# CoxLoss (core/cox_loss.h): Breslow's partial likelihood over a batch and its
+# gradient against torch's autograd; ConcordanceIndex (core/concordance_index.h)
+# against lifelines' concordance_index, strata included
+# (reference/generate_time_to_event_fixtures.py).
+set(CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/time_to_event_pytorch_lifelines.json"
+)
+add_executable(test_computation_truth_time_to_event
+    tests/computation_truth/test_computation_truth_time_to_event.cpp
+)
+target_link_libraries(test_computation_truth_time_to_event PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-training-core
+)
+target_compile_definitions(test_computation_truth_time_to_event PRIVATE
+    CYXWIZ_TIME_TO_EVENT_FIXTURE="${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+)
+add_custom_target(copy_test_computation_truth_time_to_event_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_time_to_event>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_time_to_event>/computation_truth_fixtures/time_to_event_pytorch_lifelines.json"
+    SOURCES "${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_time_to_event copy_test_computation_truth_time_to_event_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_time_to_event PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+    target_link_options(test_computation_truth_time_to_event PRIVATE /STACK:4194304)
+endif()
+set_target_properties(test_computation_truth_time_to_event PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: the Conv1D section's windows reading each row's length (TOFIX251 251.10b) =====
 # Conv1DModule (dilation, groups), MaxPool1DModule, AvgPool1DModule and the
 # section's closing SequencePoolModule on padded [L,C,N] batches, against
@@ -9809,6 +9845,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
     test_computation_truth_roc_pr

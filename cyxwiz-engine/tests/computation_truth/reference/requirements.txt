@@ -3,3 +3,5 @@ torch==2.10.0
 # Audio fixtures (generate_audio_dsp_fixtures.py), from the oracle venv: see ../README.md.
 torchaudio==2.10.0
 scikit-learn==1.8.0
+# Time-to-event fixtures (generate_time_to_event_fixtures.py): the C-index reference.
+lifelines==0.30.3

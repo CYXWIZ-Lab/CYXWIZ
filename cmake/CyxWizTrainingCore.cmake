@@ -157,6 +157,8 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/layer_capture_store.cpp
     ${_cyxwiz_engine_src}/core/guarded_extension_module.cpp
     ${_cyxwiz_engine_src}/core/stacked_metric_loss.cpp
+    ${_cyxwiz_engine_src}/core/cox_loss.cpp
+    ${_cyxwiz_engine_src}/core/concordance_index.cpp
     ${_cyxwiz_engine_src}/core/metric_learning_mining.cpp
     ${_cyxwiz_engine_src}/core/spatial_batch_layout.cpp
     ${_cyxwiz_engine_src}/core/executable_model.cpp

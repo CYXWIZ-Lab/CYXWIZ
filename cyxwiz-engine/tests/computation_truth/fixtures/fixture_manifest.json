@@ -447,6 +447,11 @@
    "generator": "reference/generate_time_series_fixtures.py",
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
+  "time_to_event_pytorch_lifelines.json": {
+   "fixture_sha256": "96663e7bd2bfd761ba5dcc4bbd161e8ee343c75b0f3c33c49fe59c14971ddc3c",
+   "generator": "reference/generate_time_to_event_fixtures.py",
+   "generator_sha256": "3cfcc937e918512e96128072b73077f0af3e14dc840bd849c3575f92cbf76374"
+  },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "4e7b1ce3e24017a5b598e4c728d9e85550a80153caa3defe36ee2c2112f1a512",
    "generator": "reference/generate_train_trajectory_fixtures.py",
