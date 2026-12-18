@@ -774,6 +774,8 @@ void StudioDebuggerPanel::SetSession(StudioDebuggerSnapshot session) {
     // The run already carries its evidence (loaded on the worker); the panel
     // does no disk I/O here and never replaces the run's training truth with
     // whatever trace is newest (tofix96). One copy is kept.
+    ResetReplay();
+    shown_training_run_.clear();
     session_ = std::move(session);
     parked_latest_.reset();
     current_run_id_ = session_.run_id;
@@ -822,6 +824,7 @@ bool StudioDebuggerPanel::StartRun(StudioDebuggerRunMode mode,
     pending_explain_node_id_ = explain_node_id;
     run_status_message_.clear();
     run_in_progress_ = true;
+    ResetReplay();
     shown_training_run_.clear();
     pending_task_id_ = AsyncTaskManager::Instance().RunAsync(
         std::string("Studio Debugger: ") + StudioDebuggerRunModeLabel(mode),
@@ -939,7 +942,6 @@ void StudioDebuggerPanel::RequestRunHistoryRefresh() {
 
 void StudioDebuggerPanel::ShowRuntimeProfile() {
     active_section_ = StudioDebuggerSection::Runtime;
-    section_selection_pending_ = true;
     active_lens_ = StudioDebuggerLens::Runtime;
     next_training_trace_refresh_ = {};
     Show();
@@ -955,7 +957,7 @@ void StudioDebuggerPanel::SelectGraphNode(int node_id) {
         const auto& trace = session_.traces[i];
         if (trace.node_id != node_id) continue;
         const int rank = TraceStatusSeverity(trace.status);
-        if (rank > best_rank) {
+        if (rank > best_rank || (rank == best_rank && trace.phase == "Forward")) {
             best_rank = rank;
             selected_trace_index_ = i;
         }
@@ -967,6 +969,10 @@ void StudioDebuggerPanel::FollowCanvasNode(int node_id, const std::string& name,
     if (!FollowingCanvas()) return;
     if (node_id < 0) {
         SelectGraphNode(-1);
+        if (active_section_ == StudioDebuggerSection::Replay) {
+            replay_.playing = false;
+            replay_.missing = true;
+        }
         inspector_pending_ = false;
         return;
     }
@@ -974,17 +980,31 @@ void StudioDebuggerPanel::FollowCanvasNode(int node_id, const std::string& name,
     const auto title = name + " #" + std::to_string(node_id);
     if (selected_graph_node_ == matching && title == canvas_node_title_) return;
     SelectGraphNode(matching);
+    if (active_section_ == StudioDebuggerSection::Replay) {
+        replay_.playing = false;
+        if (matching < 0) replay_.missing = true;
+        else MatchTraceLayer();
+    }
     canvas_node_title_ = title;
 }
 
 void StudioDebuggerPanel::InspectCanvasNode(int node_id, const std::string& name, uint64_t graph_hash) {
     RebuildViewModelIfNeeded();
+    // Explicit canvas navigation leaves the historical training selection.
+    ResetReplay();
+    shown_training_run_.clear();
+    section_view_[0] = 0;
     // Integer IDs can be reused by another graph. A panel shortcut never runs preflight.
     SelectGraphNode(has_session_ && session_.graph_hash == graph_hash ? node_id : -1);
     canvas_node_title_ = name + " #" + std::to_string(node_id);
     active_section_ = StudioDebuggerSection::Overview;
-    section_selection_pending_ = true;
     active_lens_ = StudioDebuggerLens::Overview;
+    show_inspector_ = true;
+    if (selected_graph_node_ >= 0) {
+        RefreshLayerCaptureSource();
+        MatchTraceLayer();
+        if (layer_capture_ && !replay_.missing) SelectSection(StudioDebuggerSection::Replay);
+    }
     inspector_pending_ = true;
     Show();
 }
@@ -993,7 +1013,6 @@ void StudioDebuggerPanel::ShowNodeExplanation(int node_id) {
     canvas_node_title_.clear();
     inspector_pending_ = false;
     active_section_ = StudioDebuggerSection::Overview;
-    section_selection_pending_ = true;
     active_lens_ = StudioDebuggerLens::Overview;
     selected_trace_index_ = -1;
     for (int index = 0; index < static_cast<int>(session_.traces.size());
@@ -1011,6 +1030,10 @@ void StudioDebuggerPanel::Clear() {
     if (run_in_progress_) {
         return;
     }
+    ResetReplay();
+    shown_training_run_.clear();
+    layer_capture_.reset();
+    ++layer_capture_id_;
     session_ = StudioDebuggerSnapshot{};
     parked_latest_.reset();
     has_session_ = false;
@@ -1329,6 +1352,7 @@ void StudioDebuggerPanel::LoadStoredRun(const std::string& run_id) {
     if (load_in_progress_ || run_in_progress_) {
         return;
     }
+    ResetReplay();
     shown_training_run_.clear();
     if (run_id == current_run_id_ && parked_latest_) {
         auto history = std::move(session_.run_history);
@@ -1645,6 +1669,25 @@ void StudioDebuggerPanel::RefreshLiveTrainingTrace() {
     UpdateStudioDebuggerTrainingTrace(session_, current_run_id_, trace, training_active);
 }
 
+namespace {
+void DrawTrainingProgress(const TrainingTraceSummary& trace) {
+    ImGui::TextWrapped("Epoch %d  |  %s  |  %s", trace.latest_epoch,
+                       DebuggerBatchLabel(trace).c_str(), trace.latest_stage.c_str());
+    if (trace.latest_loss != 0 || trace.latest_accuracy != 0 ||
+        (!trace.recent_events.empty() && !trace.recent_events.back().metric_scope.empty()))
+        ImGui::Text("Loss %.4f  Accuracy %.2f%%", trace.latest_loss, trace.latest_accuracy * 100.0f);
+    else
+        ImGui::TextDisabled("No nonzero metrics on this event.");
+}
+
+void DrawEventPosition(const TrainingTraceEvent& event) {
+    if (event.batch > 0 && event.total_batches >= event.batch)
+        ImGui::Text("Epoch %d  Batch %d/%d", event.epoch, event.batch, event.total_batches);
+    else if (event.epoch > 0)
+        ImGui::Text("Epoch %d  |  No batch on this event", event.epoch);
+}
+} // namespace
+
 void StudioDebuggerPanel::RenderLiveTrainingStatus() {
     RefreshLiveTrainingTrace();
     const auto& trace = session_.training_trace;
@@ -1663,14 +1706,7 @@ void StudioDebuggerPanel::RenderLiveTrainingStatus() {
     ImGui::Text("Run: %s", trace.run_id.c_str());
     ImGui::SameLine();
     ImGui::TextDisabled("Status: %s", trace.status.c_str());
-    ImGui::Text("Epoch %d  Batch %d/%d  Stage: %s",
-                trace.latest_epoch,
-                trace.latest_batch,
-                trace.latest_total_batches,
-                trace.latest_stage.c_str());
-    ImGui::Text("Loss %.4f  Accuracy %.2f%%",
-                trace.latest_loss,
-                trace.latest_accuracy * 100.0f);
+    DrawTrainingProgress(trace);
     if (!trace.warnings.empty()) {
         ImGui::TextColored(DebuggerWarning(),
                            "Latest %s warning: %s",
@@ -2199,11 +2235,7 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
                             trace.synchronization_event_count),
                         FormatBytesCompact(
                             trace.synchronization_known_bytes).c_str());
-    ImGui::Text("Latest: epoch %d batch %d/%d  stage=%s",
-                trace.latest_epoch, trace.latest_batch,
-                trace.latest_total_batches, trace.latest_stage.c_str());
-    ImGui::Text("Metrics: loss=%.4f acc=%.2f%%",
-                trace.latest_loss, trace.latest_accuracy * 100.0f);
+    DrawTrainingProgress(trace);
 
     if (!trace.warnings.empty()) {
         ImGui::TextColored(DebuggerWarning(),
@@ -2714,7 +2746,7 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
             const auto& event = *events[cluster.events[0]];
             ImGui::Text("%s", event.stage.c_str());
             ImGui::Text("Thread: %s", thread_id.c_str());
-            ImGui::Text("Epoch %d batch %d/%d", event.epoch, event.batch, event.total_batches);
+            DrawEventPosition(event);
             ImGui::Text("Duration: %.2f ms", event.duration_ms);
             if (event.run_ms >= 0.0)
                 ImGui::Text("Ended %s into the run", TimelineTimeText(event.run_ms).c_str());
@@ -2812,11 +2844,8 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
     ImGui::SameLine();
     ImGui::TextDisabled("Status: %s", selected_event->status.c_str());
     ImGui::Text("Thread: %s", selected_thread_id.c_str());
-    ImGui::Text("Epoch %d  Batch %d/%d  Duration %.2f ms",
-                selected_event->epoch,
-                selected_event->batch,
-                selected_event->total_batches,
-                selected_event->duration_ms);
+    DrawEventPosition(*selected_event);
+    ImGui::Text("Duration %.2f ms", selected_event->duration_ms);
     if (!selected_event->stage_backend.empty()) {
         ImGui::Text("Stage backend: %s device=%d %s",
                     selected_event->stage_backend.c_str(),
@@ -2948,7 +2977,7 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
         const TrainingTraceEvent& event = *snapshots[start + std::min(relative, point_count - 1)];
         ImGui::BeginTooltip();
         ImGui::Text("%s", event.stage.c_str());
-        ImGui::Text("Epoch %d batch %d/%d", event.epoch, event.batch, event.total_batches);
+        DrawEventPosition(event);
         ImGui::Text("CPU: %s  peak %s",
                     FormatBytesCompact(event.cpu_allocated_bytes).c_str(),
                     FormatBytesCompact(event.cpu_peak_bytes).c_str());
@@ -4130,6 +4159,8 @@ void StudioDebuggerPanel::RenderTraceTimeline() {
                 canvas_node_title_.clear();
                 selected_trace_index_ = i;
                 selected_graph_node_ = trace.node_id;
+                if (trace.phase == "Forward") MatchTraceLayer();
+                else if (active_section_ == StudioDebuggerSection::Replay) replay_.missing = true;
             }
 
             ImGui::SameLine();

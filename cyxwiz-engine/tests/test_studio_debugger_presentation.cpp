@@ -4,6 +4,7 @@
 // (GTX 1050 Ti, sentiment Tabular graph, 7 nodes).
 
 #include "../src/core/studio_debugger_presentation.h"
+#include <limits>
 
 #include <cmath>
 #include <cstdlib>
@@ -427,6 +428,43 @@ void TestRunSummaryRoundTrip() {
 } // namespace
 
 int main() {
+    TrainingTraceSummary summary;
+    summary.run_id = "training";
+    summary.latest_epoch = 6;
+    TrainingTraceEvent batch;
+    batch.epoch = 6;
+    batch.batch = batch.total_batches = 45;
+    summary.recent_events = {batch, TrainingTraceEvent{}};
+    Check(DebuggerBatchLabel(summary) == "Last recorded batch 45/45", "keep batch separate from evaluation");
+    summary.latest_epoch = 7;
+    Check(DebuggerBatchLabel(summary) == "No batch recorded", "do not reuse another epoch");
+    summary.latest_batch = 7;
+    summary.latest_total_batches = 45;
+    Check(DebuggerBatchLabel(summary) == "Batch 7/45", "use current batch when present");
+    const auto narrow = PlanDebuggerPanes(650, 547, true, true);
+    Check(narrow.compact && narrow.outline == 0 && narrow.inspector == 0, "compact workspace");
+    const auto mock = PlanDebuggerPanes(931, 360, true, true);
+    Check(mock.compact && !mock.inspector && !mock.outline, "931px workspace gets full width");
+    Check(PlanDebuggerPanes(1060, 360, true, true).compact &&
+          PlanDebuggerPanes(1061, 360, true, true).inspector == 360, "inspector breakpoint");
+    Check(!PlanDebuggerPanes(1310, 360, true, true).outline &&
+          PlanDebuggerPanes(1311, 360, true, true).outline > 0, "outline breakpoint");
+    Check(DebuggerMapColumns(870, 8) == 4 && DebuggerMapColumns(500, 8) == 2 &&
+          DebuggerMapColumns(118, 8) == 1 && DebuggerMapColumns(1500, 1) == 1, "labelled channel tiles");
+    const auto stats = SummarizeReplayValues({-2.f, 0.f, 5.f, std::numeric_limits<float>::infinity()});
+    Check(stats.finite == 3 && stats.minimum == -2 && stats.maximum == 5 && stats.zeros == 1 &&
+          stats.mean == 1 && !SummarizeReplayValues({}).finite, "finite tensor statistics");
+    Check(std::string(ReplayOperationHint("Pool")).find("regions") != std::string::npos &&
+          std::string(ReplayOperationHint("Custom")).find("Offsets") != std::string::npos, "operation help");
+    const auto wide = PlanDebuggerPanes(1720, 547, true, true);
+    Check(wide.outline > 0 && wide.inspector == 547, "restore custom inspector width");
+    Check(PlanDebuggerPanes(1100, 620, false, false).inspector == 0, "manual hiding");
+    Check(ReplayStep(1, 1, 7) == 2 && ReplayStep(1, -1, 7) == 0, "ReLU to Pool and Conv");
+    Check(ReplayStep(0, -1, 7) == -1 && ReplayStep(6, 1, 7) == -1 && ReplayStep(0, 1, 0) == -1,
+          "do not cross capture boundaries");
+    Check(NearestReplayEpoch({1, 2, 3, 4, 5, 6}, 0.4f) == 3 &&
+          NearestReplayEpoch({1, 2, 6}, 0.6f) == 6 && NearestReplayEpoch({}, 0.f) == -1,
+          "seek sparse metric curves");
     TestModeAndStateKeysRoundTrip();
     TestSmokeCapabilityBeforeDispatch();
     TestStepPlans();

@@ -781,6 +781,7 @@ set(ENGINE_SOURCES
     src/gui/model_images.cpp
     src/gui/panels/studio_debugger_panel.cpp
     src/gui/panels/studio_debugger_panel_layout.cpp
+    src/gui/panels/studio_debugger_replay.cpp
     src/gui/panels/studio_debugger_layers.cpp
     src/gui/panels/studio_debugger_where_it_looks.cpp
     src/gui/panels/studio_debugger_runs.cpp

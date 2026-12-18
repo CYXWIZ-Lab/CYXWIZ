@@ -603,6 +603,12 @@ void StudioNavigation::DrawOutline(NodeEditor& e) {
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) && ImGui::IsKeyPressed(ImGuiKey_LeftArrow, false))
         Back(e);
     if (!outline_) return;
+    // The debugger owns its recording outline while occupying the Studio dock.
+    // Keep the live canvas outline available beside a detached debugger.
+    const auto* debugger = ImGui::FindWindowByName("###StudioDebuggerPanel");
+    const auto* canvas_window = ImGui::FindWindowByName(NodeEditor::kWindowId);
+    if (debugger && debugger->WasActive && canvas_window && canvas_window->DockId && debugger->DockId == canvas_window->DockId &&
+        PanelShown("###StudioDebuggerPanel", true)) return;
     if (auto* host = ImGui::FindWindowByName("Asset Browser"); host && host->DockId)
         ImGui::SetNextWindowDockID(host->DockId, ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSize(ImVec2(270, 420), ImGuiCond_FirstUseEver);

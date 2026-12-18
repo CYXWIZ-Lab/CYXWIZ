@@ -44,7 +44,6 @@ constexpr size_t kAllChannelsCap = 256;
 constexpr size_t kHistogramBins = 32;
 constexpr size_t kHeatmapCells = 262144;  // values per heatmap page
 constexpr size_t kHeatmapRowsCap = 128;
-constexpr float kLayerListWidth = 270.0f;
 
 enum class Scale { Heat, Gray, Diverging };
 
@@ -151,6 +150,17 @@ void WrappedMuted(const std::string& text) {
 // What the shown view read, and its textures; rebuilt when the selection
 // changes, never per frame.
 struct StudioDebuggerPanel::LayerViewCache {
+    void FocusOutput(ReplayCursor& cursor, const CapturedLayer& layer, size_t index, size_t rank) const {
+        const auto* output = layer.Find(CapturedTensorRole::Output);
+        if (!output || !spatial || !spatial->channels || rank >= order.size()) return;
+        const int tensor_index = static_cast<int>(output - layer.tensors.data());
+        const bool same = cursor.layer == index && cursor.cache_id == capture_id &&
+                          cursor.tensor == tensor_index && cursor.offset >= 0 &&
+                          static_cast<size_t>(cursor.offset) % spatial->channels == order[rank];
+        cursor.tensor = tensor_index;
+        if (!same) cursor.offset = static_cast<int>(order[rank]);
+    }
+
     uint64_t capture_id = 0;  // layer_capture_id_ it was read from
     std::vector<lv::LayerInfo> layers;
     std::vector<lv::LayerRow> rows;
@@ -235,6 +245,7 @@ void StudioDebuggerPanel::RefreshLayerCaptureSource() {
             layer_capture_labels_ = {kLocalDebugCaptureLabel};
             layer_capture_listed_ = true;
             selected_layer_ = 0;
+            MatchTraceLayer();
         }
         return;
     }
@@ -269,34 +280,47 @@ void StudioDebuggerPanel::RefreshLayerCaptureSource() {
             const auto has = [&](const std::string& l) {
                 return std::find(loaded->labels.begin(), loaded->labels.end(), l) != loaded->labels.end();
             };
-            loaded->label = !wanted.empty() && has(wanted) ? wanted
+            loaded->label = !wanted.empty() ? wanted
                             : has(kLocalDebugCaptureLabel) ? std::string(kLocalDebugCaptureLabel)
                                                            : loaded->labels.back();
             loaded->capture = LoadLayerCapture(run_id, loaded->label, &loaded->error);
         },
         nullptr,
-        [this, loaded, run_id](bool, const std::string&) {
+        [this, loaded, run_id, wanted](bool, const std::string&) {
             layer_capture_loading_ = false;
+            if (layer_capture_label_ != wanted) return;
             if (layer_capture_run_id_ != run_id) return;  // another run is shown now
             layer_capture_labels_ = loaded->labels;
             layer_capture_label_ = loaded->label;
             layer_capture_ = loaded->capture;
             ++layer_capture_id_;
             selected_layer_ = 0;
-            if (layer_capture_ && !layer_keep_node_.empty()) {
+            if (layer_capture_ && layer_keep_node_) {
                 const auto& layers = layer_capture_->Layers();
-                for (size_t i = 0; i < layers.size(); ++i)
-                    if (layers[i].node_name == layer_keep_node_) selected_layer_ = i;
+                replay_.missing = true;
+                for (size_t i = 0; i < layers.size(); ++i) {
+                    if (layers[i].module_index == layer_keep_node_->first && layers[i].node_id == layer_keep_node_->second) {
+                        selected_layer_ = i;
+                        replay_.missing = false;
+                        break;
+                    }
+                }
+                if (!replay_.missing) layer_keep_node_.reset();
+            } else if (shown_training_run_.empty()) {
+                MatchTraceLayer();
             }
-            layer_keep_node_.clear();
             if (!loaded->error.empty()) spdlog::warn("Studio Debugger: layer capture not read: {}", loaded->error);
         });
 }
 
 void StudioDebuggerPanel::ShowLayerSnapshot(const std::string& label) {
     if (label == layer_capture_label_ && layer_capture_) return;
-    if (layer_capture_ && selected_layer_ < layer_capture_->Layers().size())
-        layer_keep_node_ = layer_capture_->Layers()[selected_layer_].node_name;
+    if (!replay_.missing && layer_capture_ && selected_layer_ < layer_capture_->Layers().size()) {
+        const auto& current = layer_capture_->Layers()[selected_layer_];
+        layer_keep_node_ = std::make_pair(current.module_index, current.node_id);
+    }
+    replay_.epoch = 0;
+    replay_.missing = false;
     layer_capture_label_ = label;
     layer_capture_.reset();
     ++layer_capture_id_;
@@ -312,6 +336,9 @@ void StudioDebuggerPanel::RenderLayersView() {
         ImGui::PushTextWrapPos(0.0f);
         if (layer_capture_loading_) {
             ImGui::TextColored(DebuggerMuted(), ICON_FA_SPINNER "  Reading this run's layer capture...");
+        } else if (!shown_training_run_.empty()) {
+            ImGui::TextWrapped("No layer snapshot is available for this epoch. Choose another point in Replay.");
+            if (ui::SecondaryButton("Open replay")) SelectSection(StudioDebuggerSection::Replay);
         } else {
             ImGui::TextColored(DebuggerBright(), "No layer capture for this run.");
             const bool capture_on = layer_capture::CapturesAnything(CaptureSettings(), false);
@@ -341,6 +368,7 @@ void StudioDebuggerPanel::RenderLayersView() {
         for (const auto& layer : layer_capture_->Layers()) {
             std::string kind;
             for (const auto& trace : session_.traces) {
+                if (!shown_training_run_.empty()) break;
                 if (trace.node_id == layer.node_id && !trace.node_type.empty()) {
                     kind = trace.node_type;
                     break;
@@ -356,11 +384,13 @@ void StudioDebuggerPanel::RenderLayersView() {
             }
         }
         std::map<int, std::string> group_of_node;
-        for (const auto& group : session_.node_groups)
-            for (int id : group.node_ids) group_of_node.emplace(id, group.name);
+        if (shown_training_run_.empty()) {
+            for (const auto& group : session_.node_groups)
+                for (int id : group.node_ids) group_of_node.emplace(id, group.name);
+        }
         cache.sections = lv::SectionLayers(cache.layers, group_of_node);
         selected_layer_ = std::min(selected_layer_, cache.layers.empty() ? 0 : cache.layers.size() - 1);
-        selected_layer_sample_ = std::min(selected_layer_sample_, cache.samples - 1);
+        selected_layer_sample_ = std::min(selected_layer_sample_, cache.samples ? cache.samples - 1 : 0);
     }
     if (cache.layers.empty()) {
         ImGui::TextColored(DebuggerMuted(), "The capture holds no layers.");
@@ -480,7 +510,7 @@ void StudioDebuggerPanel::RenderLayersView() {
             compare_label_.clear();
         }
         if (cache.samples > 1) {
-            if (controls) ImGui::SameLine(0.0f, 16.0f);
+            if (controls) SameLineIfFits(210.f, 16.0f);
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(DebuggerMuted(), "Item");
             ImGui::SameLine();
@@ -495,60 +525,55 @@ void StudioDebuggerPanel::RenderLayersView() {
     }
     ImGui::Spacing();
 
-    const float list_width = std::min(kLayerListWidth, ImGui::GetContentRegionAvail().x * 0.4f);
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, DebuggerPanelBg());
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
-    ImGui::BeginChild("StudioDebuggerLayerList", ImVec2(list_width, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
-    ImGui::TextColored(DebuggerMuted(), "Layer");
-    RightAlignOnLine(ImGui::CalcTextSize("Output per sample").x);
-    ImGui::TextColored(DebuggerMuted(), "Output per sample");
-    const float line = ImGui::GetTextLineHeight();
-    for (const auto& section : cache.sections) {
-        if (!section.name.empty()) {
-            ImGui::Spacing();
-            ImGui::PushTextWrapPos(0.0f);
-            ImGui::TextColored(DebuggerFaint(), "%s", section.name.c_str());
-            ImGui::PopTextWrapPos();
-        }
-        for (size_t i : section.layers) {
-            const auto& row = cache.rows[i];
-            ImGui::PushID(static_cast<int>(i));
-            ui::PushListRowColours();
-            if (ImGui::Selectable("##layer", selected_layer_ == i, 0,
-                                  ImVec2(0.0f, row.kind.empty() ? line + 4.0f : line * 2.0f + 4.0f))) {
-                if (selected_layer_ != i) {
-                    selected_layer_ = i;
-                    selected_layer_tab_ = 0;
-                    selected_channel_rank_ = 0;
-                    heatmap_row_begin_ = 0;
-                    heatmap_kernel_position_ = -1;
-                }
+    const auto& captured = layer_capture_->Layers();
+    const auto layer_label = [&](size_t i) {
+        return cache.rows[i].name + " #" + std::to_string(captured[i].node_id);
+    };
+    float needed = 132.f;
+    for (size_t i = 0; i < captured.size(); ++i)
+        needed += ui::ButtonWidth(layer_label(i).c_str(), ui::ButtonSize::Small) + ImGui::GetStyle().ItemSpacing.x;
+    const bool compact = needed > ImGui::GetContentRegionAvail().x;
+    if (compact) ImGui::SetNextItemWidth(std::max(90.f, std::min(320.f, ImGui::GetContentRegionAvail().x - 130.f)));
+    const bool list = !compact || ImGui::BeginCombo("##captureLayer", replay_.missing ? "Choose a layer" :
+                                                   layer_label(selected_layer_).c_str());
+    if (list) {
+        bool first = true;
+        for (const auto& section : cache.sections) {
+            if (compact && !section.name.empty()) ImGui::TextDisabled("%s", section.name.c_str());
+            for (size_t i : section.layers) {
+                ImGui::PushID(static_cast<int>(i));
+                const auto& row = cache.rows[i];
+                const auto label = layer_label(i);
+                const bool active = !replay_.missing && selected_layer_ == i;
+                if (!compact && !first) ImGui::SameLine();
+                first = false;
+                if (compact ? ImGui::Selectable(label.c_str(), active) : ui::GhostButton(label.c_str(), true, nullptr, active))
+                    PickLayer(i);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s  %s\n%s\nOutput per sample  %s", section.name.c_str(), label.c_str(),
+                                      row.kind.c_str(), row.output.c_str());
+                ImGui::PopID();
             }
-            ui::PopListRowColours();
-            // The row's words over the Selectable, drawn (not laid out) so the
-            // cursor stays where the Selectable left it.
-            const ImVec2 min = ImGui::GetItemRectMin();
-            const ImVec2 max = ImGui::GetItemRectMax();
-            ImDrawList* dl = ImGui::GetWindowDrawList();
-            const float output_width = ImGui::CalcTextSize(row.output.c_str()).x;
-            dl->PushClipRect(min, max, true);
-            dl->AddText(ImVec2(min.x + 4.0f, min.y + 2.0f), DebuggerU32(DebuggerText()), row.name.c_str());
-            dl->AddText(ImVec2(max.x - output_width - 4.0f, min.y + 2.0f), DebuggerU32(DebuggerText()), row.output.c_str());
-            if (!row.kind.empty())
-                dl->AddText(ImVec2(min.x + 4.0f, min.y + 2.0f + line), DebuggerU32(DebuggerFaint()), row.kind.c_str());
-            dl->PopClipRect();
-            ImGui::PopID();
         }
+        if (compact) ImGui::EndCombo();
     }
-    ImGui::EndChild();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor();
-
-    ImGui::SameLine();
+    SameLineIfFits(120.f);
+    if (ui::SecondaryButton(ICON_FA_PLAY " Replay")) {
+        cache.FocusOutput(replay_, captured[selected_layer_], selected_layer_, selected_channel_rank_);
+        SelectSection(StudioDebuggerSection::Replay);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Follow this layer across saved epochs or step through the recorded pass");
+    if (replay_.missing) {
+        ImGui::TextWrapped("No captured activation for this selection. Choose a recorded layer above.");
+        return;
+    }
     ImGui::PushStyleColor(ImGuiCol_ChildBg, DebuggerPanelBg());
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
-    ImGui::BeginChild("StudioDebuggerLayerView", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding);
+    // On short windows scroll the controls and maps together in the workspace.
+    const bool short_view = ImGui::GetContentRegionAvail().y < 15.f * ImGui::GetTextLineHeightWithSpacing();
+    ImGui::BeginChild("StudioDebuggerLayerView", ImVec2(0.0f, 0.0f), ImGuiChildFlags_AlwaysUseWindowPadding |
+                      (short_view ? ImGuiChildFlags_AutoResizeY : ImGuiChildFlags_None));
 
     const CapturedLayer& layer = layer_capture_->Layers()[selected_layer_];
     const lv::LayerInfo& info = cache.layers[selected_layer_];
@@ -759,6 +784,17 @@ void StudioDebuggerPanel::RenderLayersView() {
         }
     }
 
+    // Resolve the clicked channel by identity, even if another epoch or sort
+    // moved its tile. Do not expand a large capture beyond the display budget.
+    if (tab.view == lv::View::FeatureMaps && cache.spatial && clicked_channel_layer_ == selected_layer_) {
+        if (selected_channel_rank_ >= cache.order.size() || cache.order[selected_channel_rank_] != clicked_channel_) {
+            const auto pos = std::find(cache.order.begin(), cache.order.end(), clicked_channel_);
+            if (pos != cache.order.end()) selected_channel_rank_ = static_cast<size_t>(pos - cache.order.begin());
+        }
+        if (selected_channel_rank_ >= cache.tiles.size())
+            ImGui::TextWrapped("Channel %zu is outside the displayed maps. Change the order or channel count.", clicked_channel_);
+    }
+
     // Compare with another snapshot of the run (6.3d): the same view drawn
     // twice, side by side, the compared one without the controls. Where it
     // looks stays one snapshot at a time (it runs that snapshot's model).
@@ -768,7 +804,7 @@ void StudioDebuggerPanel::RenderLayersView() {
     const CapturedLayer* compared = nullptr;
     if (comparing) {
         for (const auto& l : compare_capture_->Layers())
-            if (l.node_name == layer.node_name) compared = &l;
+            if (l.node_id == layer.node_id && l.module_index == layer.module_index) compared = &l;
     }
     if (compared && cache.error.empty()) {
         if (!compare_view_cache_) compare_view_cache_ = std::make_shared<LayerViewCache>();
@@ -792,11 +828,8 @@ void StudioDebuggerPanel::RenderLayersView() {
         ImGui::Spacing();
         const float avail = ImGui::GetContentRegionAvail().x;
         const float gap = 10.0f;
-        // A power of two per row that fits, so 16 or 32 maps fill whole rows.
-        const int fit = std::max(1, static_cast<int>((avail + gap) / (96.0f + gap)));
-        int columns = 1;
-        while (columns * 2 <= fit) columns *= 2;
-        const float tile = std::min(120.0f, (avail - gap * (columns - 1)) / columns);
+        const int columns = DebuggerMapColumns(avail, c.tiles.size());
+        const float tile = std::clamp((avail - gap * (columns - 1)) / columns, 1.f, 200.f);
         const float tile_h = tile * static_cast<float>(c.spatial->height) /
                              static_cast<float>(std::max<size_t>(1, c.spatial->width));
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -804,7 +837,13 @@ void StudioDebuggerPanel::RenderLayersView() {
             if (k % static_cast<size_t>(columns) != 0) ImGui::SameLine(0.0f, gap);
             ImGui::PushID(static_cast<int>(k));
             const ImVec2 at = ImGui::GetCursorScreenPos();
-            if (ImGui::InvisibleButton("##tile", ImVec2(tile, tile_h)) && clickable) {
+            const size_t ch = c.order[k];
+            const std::string label = "Ch " + std::to_string(ch);
+            const std::string mean = "Mean " + Number(c.channels.means[ch]);
+            const float mean_width = ImGui::CalcTextSize(mean.c_str()).x;
+            const bool wrap = ImGui::CalcTextSize(label.c_str()).x + mean_width + 8.f > tile;
+            const float line = ImGui::GetTextLineHeightWithSpacing();
+            if (ImGui::InvisibleButton("##tile", ImVec2(tile, tile_h + (wrap ? 2 : 1) * line + 6.f)) && clickable) {
                 selected_channel_rank_ = k;
                 NoteClickedChannel(selected_layer_, c.order[k]);
             }
@@ -815,8 +854,11 @@ void StudioDebuggerPanel::RenderLayersView() {
                             DebuggerU32(DebuggerAccentText(), k == selected_channel_rank_ ? 1.0f : 0.5f), 5.0f, 0,
                             2.0f);
             }
+            const float y = at.y + tile_h + 5.f;
+            dl->AddText(ImVec2(at.x, y), DebuggerU32(DebuggerText()), label.c_str());
+            dl->AddText(ImVec2(wrap ? at.x : at.x + tile - mean_width, wrap ? y + line : y),
+                        DebuggerU32(DebuggerMuted()), mean.c_str());
             if (ImGui::IsItemHovered()) {
-                const size_t ch = c.order[k];
                 ImGui::SetTooltip("Channel %zu \xC2\xB7 mean %s \xC2\xB7 max %s", ch,
                                   Number(c.channels.means[ch]).c_str(), Number(c.channels.maxima[ch]).c_str());
             }
@@ -1124,7 +1166,15 @@ void StudioDebuggerPanel::ReadLayerSample() {
 }
 
 bool StudioDebuggerPanel::RenderLayersInspector() {
-    if (!layer_capture_ || !layer_view_cache_ || layer_view_cache_->layers.empty()) return false;
+    if (replay_.missing || !layer_capture_ || !layer_view_cache_ || layer_view_cache_->layers.empty() ||
+        layer_view_cache_->capture_id != layer_capture_id_ || selected_layer_ >= layer_view_cache_->layers.size()) return false;
+    if (ui::SecondaryButton(ICON_FA_BUG " Node Debug")) {
+        SelectSection(StudioDebuggerSection::Replay);
+        replay_.detail = true;
+        layer_view_cache_->FocusOutput(replay_, layer_capture_->Layers()[selected_layer_], selected_layer_,
+                                       selected_channel_rank_);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect this recorded layer's tensors without running the model");
     LayerViewCache& cache = *layer_view_cache_;
     ReadLayerSample();
 

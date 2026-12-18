@@ -56,7 +56,8 @@ enum class StudioDebuggerSection {
     Model,
     Training,
     Runtime,
-    Diagnostics
+    Diagnostics,
+    Replay
 };
 
 class StudioDebuggerPanel : public Panel {
@@ -195,7 +196,45 @@ private:
     void RenderToolbar();
     void RenderCaptureControl();
     void RenderTraceSettings();
-    void RenderSectionRail();
+    void RenderSectionBar();
+    void RenderDebuggerOutline();
+    void RenderReplay(bool inspector);
+    bool ViewingCaptureHistory() const;
+    void RenderTrainingHistory(bool gradients);
+    void PickLayer(size_t index);
+    void MatchTraceLayer();
+    void SeekReplayEpoch(int epoch);
+    void ResetReplay();
+    struct ReplayPreviews;
+    struct ReplayCursor {
+        std::shared_ptr<ReplayPreviews> previews;
+        bool playing = false;
+        bool detail = false;
+        bool values_tab = false;
+        bool reference = false;
+        ReplayStatistics stats;
+        bool missing = false;
+        int epoch = 0;
+        int scope = 0;
+        int speed = 1;
+        double due = 0.0;
+        int tensor = 0;
+        int offset = 0;
+        int previous_offset = 0;
+        int previous_index = -1;
+        uint64_t cache_id = 0;
+        size_t item = 0;
+        size_t layer = 0;
+        int cached_tensor = -1;
+        std::vector<float> values;
+        std::vector<float> input;
+        std::string error;
+    } replay_;
+    bool show_outline_ = true;
+    bool show_inspector_ = true;
+    enum class CompactPane { Workspace, Outline, Inspector };
+    CompactPane compact_pane_ = CompactPane::Workspace;
+    bool inspector_beside_workspace_ = false;
     void RenderStepChecklist(const std::vector<StudioDebuggerStep>& steps);
     void RenderRunningBoard();
     void RenderSessionStatusStrip();
@@ -336,7 +375,7 @@ private:
     std::map<StudioDebuggerSection, DebuggerTone> view_section_tone_;
     int selected_graph_node_ = -1;
     // Selected sub-view per section (Summary / Runs / Compare, ...).
-    int section_view_[6] = {0, 0, 0, 0, 0, 0};
+    int section_view_[static_cast<int>(StudioDebuggerSection::Replay) + 1] = {};
 
     // Model > Layers. The cache holds what the shown view read from the
     // device and its textures (studio_debugger_layers.cpp).
@@ -348,9 +387,8 @@ private:
     std::string layer_capture_run_id_;   // the run the capture belongs to
     std::string layer_capture_label_;    // "local_debug", "epoch_0005"
     std::vector<std::string> layer_capture_labels_;
-    // Stepping snapshots (6.3d) keeps the picked layer: its node, matched in
-    // the next capture read.
-    std::string layer_keep_node_;
+    // Match by module and node, since the graph can have repeated layer names.
+    std::optional<std::pair<size_t, int>> layer_keep_node_;
     // Reads another snapshot of the shown run, keeping the layer, tab and channel.
     void ShowLayerSnapshot(const std::string& label);
     // Compare with (6.3d): another snapshot of the same run, read in the
@@ -419,7 +457,6 @@ private:
     int trace_persist_every_n_events_ = 1000;
     int trace_max_recent_events_ = 200;
     StudioDebuggerSection active_section_ = StudioDebuggerSection::Overview;
-    bool section_selection_pending_ = false;
     StudioDebuggerLens active_lens_ = StudioDebuggerLens::Overview;
     StudioDebuggerRunMode run_mode_ = StudioDebuggerRunMode::FullWorkflow;
     int selected_sample_index_ = 0;

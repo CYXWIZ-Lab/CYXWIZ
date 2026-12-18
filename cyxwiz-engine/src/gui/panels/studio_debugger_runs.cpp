@@ -45,6 +45,7 @@ const std::optional<TrainingRunRecord>& StudioDebuggerPanel::ShownTrainingRecord
 }
 
 void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
+    ResetReplay();
     shown_training_run_ = run_id;
     // Model > Layers reads this run from now on (a snapshot opened from
     // Compare before Layers is shown is kept).
@@ -154,6 +155,9 @@ void StudioDebuggerPanel::RenderRunHistory() {
                 ImGui::EndTable();
             }
         }
+        const bool open = ui::SecondaryButton(shown ? "Selected" : "Open", !shown && !load_in_progress_ && !run_in_progress_);
+        SameLineIfFits(118.f);
+        const bool compare = ui::GhostButton("Compare", !load_in_progress_ && !run_in_progress_);
         const bool clicked = !details_clicked && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
                              ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive() &&
                              !ImGui::IsAnyItemHovered();
@@ -161,13 +165,18 @@ void StudioDebuggerPanel::RenderRunHistory() {
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-        if (clicked && !shown) {
+        if ((clicked || open || compare) && !shown && !load_in_progress_ && !run_in_progress_) {
             if (row.training) {
                 ShowTrainingRun(row.run_id);
             } else {
                 shown_training_run_.clear();
                 LoadStoredRun(row.run_id);
             }
+        }
+        if (compare) section_view_[0] = 2;
+        if (open && row.training) {
+            SelectSection(StudioDebuggerSection::Model);
+            section_view_[static_cast<int>(active_section_)] = 0;
         }
         ImGui::Spacing();
         ImGui::PopID();
