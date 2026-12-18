@@ -10,7 +10,8 @@
 #include "../../core/training_manager.h"
 #include "../../core/studio_restart.h"
 #include <algorithm>
-#include <charconv>
+#include "../../core/studio_optimizer_presentation.h"
+#include <cstdio>
 
 namespace cyxwiz {
 namespace {
@@ -66,12 +67,34 @@ void LoadVerified(const RetainedPoint& point, VerifiedPoint& result) {
 }
 
 int Owner(const std::string& name, const TrainingRunRecord& record) {
-    const size_t dot = name.find('.');
-    if (name.rfind("layer",0) != 0 || dot == std::string::npos || dot <= 5) return -1;
-    size_t index = 0;
-    const auto parsed = std::from_chars(name.data()+5, name.data()+dot, index);
-    if (parsed.ec != std::errc{} || parsed.ptr != name.data()+dot || index >= record.module_nodes.size()) return -1;
-    return record.module_nodes[index];
+    const auto p = studio_optimizer::ParseParameter(name);
+    return p && p->module < record.module_nodes.size() ? record.module_nodes[p->module] : -1;
+}
+
+void OptimizerFact(const char* label, const std::string& value) {
+    ImGui::TextColored(DebuggerMuted(), "%s", label);
+    ImGui::TextWrapped("%s", value.c_str());
+}
+
+std::string Scalar(double v, bool exact = false, bool delta = false) {
+    char text[48];
+    std::snprintf(text, sizeof(text), exact ? (delta ? "%+.17g" : "%.17g") : (delta ? "%+.7g" : "%.7g"), v);
+    return text;
+}
+
+void OptimizerSummary(const CheckpointPreview& data, int epoch, size_t files) {
+    const int cols = std::clamp(int(ImGui::GetContentRegionAvail().x / (ImGui::GetFontSize()*9.f)), 1, 4);
+    if (!ImGui::BeginTable("##optimizerSummary", cols, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) return;
+    ImGui::TableNextColumn();
+    OptimizerFact("Optimizer", data.optimizer);
+    ImGui::TableNextColumn();
+    OptimizerFact("Epoch", std::to_string(epoch));
+    ImGui::TableNextColumn();
+    OptimizerFact("Step", std::to_string(data.step));
+    ImGui::TableNextColumn();
+    OptimizerFact("Learning rate", Scalar(data.rate));
+    ImGui::EndTable();
+    ImGui::TextColored(DebuggerSuccess(), "%zu files verified", files);
 }
 } // namespace
 
@@ -82,6 +105,9 @@ struct StudioOptimizerView {
     std::shared_ptr<VerifiedPoint> verified;
     std::map<std::pair<std::string,std::vector<size_t>>, int> offsets;
     int selected = -1, previous = -1;
+    int quantity = 0;
+    bool precision = false;
+    std::string navigation;
     bool checking = false, checked = false;
     std::shared_ptr<StudioRestart> restart;
     std::shared_ptr<ReplayDifference> difference;
@@ -125,6 +151,7 @@ void StudioDebuggerPanel::RenderOptimizer() {
         state.selected = i;
         state.previous = -1;
         state.result.clear();
+        state.navigation.clear();
         state.restart.reset();
         state.difference.reset();
         state.checked = false;
@@ -174,11 +201,11 @@ void StudioDebuggerPanel::RenderOptimizer() {
         ImGui::TextWrapped("Checkpoint blocked. %s", state.verified->error.c_str());
         return;
     }
-    ImGui::TextWrapped("%s  |  Step %d  |  Learning rate %.7g  |  %zu payloads verified", data.optimizer.c_str(),
-                       data.step, data.rate, state.verified->manifest.payloads.size());
+    OptimizerSummary(data, point.summary.completed_epoch, state.verified->manifest.payloads.size());
     if (ImGui::TreeNode("Checkpoint details")) {
-        ImGui::TextWrapped("Batch size %d  |  %s  |  %s", point.summary.plan.batch_size,
-            point.summary.plan.execution_device.c_str(), point.summary.not_exact.empty() ? "No recorded replay limitations" : point.summary.not_exact.c_str());
+        OptimizerFact("Batch size", std::to_string(point.summary.plan.batch_size));
+        OptimizerFact("Device", point.summary.plan.execution_device);
+        OptimizerFact("Replay", point.summary.not_exact.empty() ? "No recorded replay limitations" : point.summary.not_exact);
         for (const auto& [k,v] : data.settings) ImGui::TextWrapped("%s  %.9g", k.c_str(), v);
         for (const auto& p : state.verified->manifest.payloads)
             ImGui::TextWrapped("%s  %llu bytes", p.relative_path.c_str(), static_cast<unsigned long long>(p.byte_size));
@@ -187,37 +214,56 @@ void StudioDebuggerPanel::RenderOptimizer() {
     if (!data.model.count(state.parameter)) state.parameter = data.model.begin()->first;
     const auto title = [&](const std::string& key) {
         const auto* node = Recording().Find(Owner(key, record));
-        return node ? node->name+" #"+std::to_string(node->id)+"  |  "+key : key;
+        return node ? node->name+" #"+std::to_string(node->id)+"    "+key : key;
     };
     ImGui::SetNextItemWidth(std::min(350.f, ImGui::GetContentRegionAvail().x));
     if (ImGui::BeginCombo("##parameter", title(state.parameter).c_str())) {
         for (const auto& kv : data.model)
-            if (ImGui::Selectable(title(kv.first).c_str(), state.parameter == kv.first)) state.parameter = kv.first;
+            if (ImGui::Selectable(title(kv.first).c_str(), state.parameter == kv.first)) {
+                state.parameter = kv.first;
+                state.navigation.clear();
+            }
         ImGui::EndCombo();
     }
     const auto owner = Owner(state.parameter,record);
-    SameLineIfFits(190.f);
-    if (ui::GhostButton("Inspect recorded node", owner >= 0 && Recording().Find(owner), "No verified module for this parameter")) {
-        if (layer_capture_) {
-            replay_.missing = true;
-            for (size_t i = 0; i < layer_capture_->Layers().size(); ++i) {
-                if (layer_capture_->Layers()[i].node_id == owner) { PickLayer(i); break; }
-            }
-        }
-        recorded_node_ = owner;
-        center_recording_ = true;
-        SelectSection(StudioDebuggerSection::Overview);
-        section_view_[0] = 1;
-    }
     const auto& tensor = data.model.at(state.parameter);
     auto& offset = state.offsets[{state.parameter,tensor.shape}];
+    SameLineIfFits(ui::ButtonWidth("Inspect recorded node", ui::ButtonSize::Small));
+    if (ui::GhostButton("Inspect recorded node", owner >= 0 && Recording().Find(owner) && !layer_capture_loading_,
+                        "Wait for the snapshot or select a parameter with a verified owner")) {
+        const auto target = studio_optimizer::ParseParameter(state.parameter);
+        state.navigation = "No matching parameter in this epoch's layer capture. The checkpoint remains available here.";
+        if (target && layer_capture_ && layer_capture_run_id_ == shown_training_run_ &&
+            layer_capture_label_ == EpochCaptureLabel(point.summary.completed_epoch) &&
+            offset >= 0 && size_t(offset) < tensor.elements && tensor.elements <= INT_MAX) {
+            const auto& layers = layer_capture_->Layers();
+            for (size_t i = 0; i < layers.size(); ++i) {
+                const auto& layer = layers[i];
+                const auto* captured = layer.Find(CapturedTensorRole::Parameter, target->name);
+                if (!captured || !target->Matches(layer.module_index, layer.node_id, owner, captured->name,
+                                                  captured->tensor.Shape(), tensor.shape)) continue;
+                PickLayer(i);
+                replay_.preference = target->ReplayKey();
+                replay_.tensor = static_cast<int>(captured - layer.tensors.data());
+                replay_.offset = offset;
+                replay_.offsets[{replay_.preference, tensor.shape}] = offset;
+                replay_.cached_tensor = -1;
+                state.navigation.clear();
+                SelectSection(StudioDebuggerSection::Model);
+                section_view_[static_cast<int>(active_section_)] = studio_optimizer::kRecordedTensorView;
+                return;
+            }
+        }
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Follow this parameter and offset to the same recorded layer in Model");
+    if (!state.navigation.empty()) ImGui::TextWrapped("%s", state.navigation.c_str());
     if (tensor.values.empty() || tensor.elements > INT_MAX) {
         ImGui::TextWrapped("Only float32 parameters of supported size are inspectable.");
         return;
     }
     std::string dims;
     for (size_t d : tensor.shape) dims += (dims.empty() ? "" : " x ") + std::to_string(d);
-    ImGui::TextWrapped("%s  |  %zu values  |  Row-major", dims.c_str(), tensor.elements);
+    ImGui::TextWrapped("%s    %zu values    Row-major", dims.c_str(), tensor.elements);
     studio_page::Navigate(offset, int(tensor.elements));
     const int begin = offset / 64 * 64;
     auto loaded = state.verified;
@@ -252,34 +298,67 @@ void StudioDebuggerPanel::RenderOptimizer() {
         ImGui::TextDisabled("Verifying tensor page...");
     else if (!loaded->page) ImGui::TextWrapped("%s",loaded->page_error.c_str());
     else {
-        const auto& slice = loaded->page->model.at(state.parameter);
-        studio_page::Grid(slice.values.data(), int(slice.values.size()), begin, offset, tensor.shape);
-        const auto show = [&](const std::string& role, const char* label) {
-            const auto key = role + state.parameter;
-            const auto value = [&](const CheckpointPreview& view) -> std::optional<float> {
-                const auto& entries = role.empty() ? view.model : view.state;
-                const auto it = entries.find(key);
-                if (it == entries.end() || it->second.shape != tensor.shape || it->second.start != size_t(begin) ||
-                    size_t(offset-begin) >= it->second.values.size()) return {};
-                return it->second.values[offset-begin];
-            };
-            const auto now = value(*loaded->page), old = value(*loaded->earlier);
-            if (!now) ImGui::TextDisabled("%s unavailable",label);
-            else if (old) ImGui::TextWrapped("%s  %.9g  |  Step %d  %.9g  |  Change %+.9g",
-                                             label,*now,loaded->earlier->step,*old,double(*now)-*old);
-            else ImGui::TextWrapped("%s  %.9g",label,*now);
+        const char* labels[] = {"Parameter", "First moment", "Second moment"};
+        const char* tips[] = {"Saved weight or bias", "Average of recent gradients", "Average of squared gradients"};
+        const auto slice = [&](const CheckpointPreview& view, int index) -> const CheckpointSlice* {
+            const std::string prefix = index == 1 ? "first_moment/" : index == 2 ? "second_moment/" : "";
+            const auto& entries = index ? view.state : view.model;
+            const auto it = entries.find(prefix + state.parameter);
+            if (it == entries.end() || it->second.shape != tensor.shape || it->second.start != size_t(begin) ||
+                size_t(offset-begin) >= it->second.values.size()) return nullptr;
+            return &it->second;
         };
-        show("", "Parameter");
-        show("first_moment/","First moment (m)");
-        show("second_moment/","Second moment (v)");
+        if (!slice(*loaded->page, state.quantity)) state.quantity = 0;
+        for (int q = 0; q < 3; ++q) {
+            if (q) SameLineIfFits(ui::ButtonWidth(labels[q], ui::ButtonSize::Small));
+            if (ui::GhostButton(labels[q], slice(*loaded->page, q) != nullptr, "Not saved for this parameter",
+                                state.quantity == q)) state.quantity = q;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s. Select to view this map.", tips[q]);
+        }
+        if (const auto* active = slice(*loaded->page, state.quantity))
+            studio_page::Grid(active->values.data(), int(active->values.size()), begin, offset, tensor.shape);
+        const bool prior = slice(*loaded->earlier, 0) != nullptr;
+        if (!prior) ImGui::TextWrapped("No earlier matching parameter is available.");
+        ImGui::Checkbox("Full precision", &state.precision);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show the stored floating-point values and their difference with 17 significant digits");
+        const std::string headers[] = {"Quantity", prior ? "Step " + std::to_string(loaded->earlier->step) : "Earlier",
+                                      "Step " + std::to_string(data.step), "Change"};
+        const bool wide = ImGui::GetContentRegionAvail().x >= ImGui::GetFontSize() * (state.precision ? 64.f : 41.f);
+        if (ImGui::BeginTable("##optimizerValues", wide ? 4 : 2,
+                              ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
+            if (wide) {
+                for (const auto& h : headers) ImGui::TableSetupColumn(h.c_str());
+                ImGui::TableHeadersRow();
+            }
+            for (int q = 0; q < 3; ++q) {
+                const auto* now = slice(*loaded->page, q);
+                const auto* old = slice(*loaded->earlier, q);
+                const auto index = static_cast<size_t>(offset-begin);
+                const std::string cells[] = {labels[q], old ? Scalar(old->values[index], state.precision) : "Unavailable",
+                    now ? Scalar(now->values[index], state.precision) : "Unavailable",
+                    old && now ? Scalar(double(now->values[index])-old->values[index], state.precision, true) : "Unavailable"};
+                for (int c = 0; c < 4; ++c) {
+                    ImGui::TableNextColumn();
+                    if (!wide) {
+                        ImGui::TextWrapped("%s", headers[c].c_str());
+                        ImGui::TableNextColumn();
+                    }
+                    if (!c && state.quantity == q) ImGui::PushStyleColor(ImGuiCol_Text, DebuggerAccentText());
+                    ImGui::TextWrapped("%s", cells[c].c_str());
+                    if (!c && state.quantity == q) ImGui::PopStyleColor();
+                }
+            }
+            ImGui::EndTable();
+        }
+        ImGui::TextWrapped("Change is the selected step minus the earlier step.");
     }
     const auto step = data.state.find("parameter_step/"+state.parameter);
     if (step != data.state.end() && step->second.step) ImGui::TextDisabled("Parameter step %d", *step->second.step);
     auto& manager = TrainingManager::Instance();
     const bool cold = !manager.CanReplay(record.run_id);
     if (cold)
-        ImGui::TextWrapped("%s",loaded->has_digest ? "Saved run  |  Verify local inputs before replay" :
-                           "Read only  |  No saved input digest for restart replay");
+        ImGui::TextWrapped("%s",loaded->has_digest ? "Verify local inputs before replaying this saved run." :
+                           "Read only. This run has no saved input digest.");
     if (cold && loaded->has_digest && load_replay_data && current_graph) {
         const auto match = MatchStudioGraph(Recording(),current_graph(),owner);
         if (ui::SecondaryButton("Load local data", !manager.IsTrainingActive() && match.route_checked &&
@@ -366,17 +445,22 @@ void StudioDebuggerPanel::RenderOptimizer() {
                     keep->reveal = true;
                 });
         }
-        if (state.previous >= 0) ImGui::TextWrapped("Private copy  |  Step %d to %d", state.points[state.previous].step, point.step);
+        if (state.previous >= 0) ImGui::TextWrapped("Private copy from step %d to %d", state.points[state.previous].step, point.step);
     }
     if (state.difference) {
         const auto& d = *state.difference;
-        ImGui::TextWrapped("Step %d  |  %s  |  %s  %s",d.step,title(d.parameter).c_str(),d.role.c_str(),
-                           studio_page::Coordinates(d.shape,d.offset).c_str());
-        ImGui::TextWrapped("Retained %.9g  |  Replay %.9g  |  Difference %+.9g",
-                           d.expected,d.actual,double(d.actual)-d.expected);
+        ImGui::TextWrapped("Replay difference at step %d", d.step);
+        OptimizerFact("Parameter", title(d.parameter));
+        OptimizerFact("Quantity", d.role + "  " + studio_page::Coordinates(d.shape,d.offset));
+        OptimizerFact("Retained", Scalar(d.expected, true));
+        OptimizerFact("Replay", Scalar(d.actual, true));
+        OptimizerFact("Replay minus retained", Scalar(double(d.actual)-d.expected, true, true));
         if (data.model.count(d.parameter) && data.model.at(d.parameter).shape == d.shape && d.offset < INT_MAX &&
             ui::SecondaryButton("Inspect difference")) {
             state.parameter = d.parameter;
+            state.navigation.clear();
+            state.quantity = d.role.find("first_moment") != std::string::npos ? 1 :
+                             d.role.find("second_moment") != std::string::npos ? 2 : 0;
             state.offsets[{d.parameter,d.shape}] = int(d.offset);
         }
     }

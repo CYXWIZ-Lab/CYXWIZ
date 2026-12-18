@@ -59,6 +59,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <future>
 // Last on purpose: the checks are asserts, and they must run in Release too
 // (NDEBUG would compile them to nothing).
 #undef NDEBUG
@@ -3742,13 +3743,31 @@ void TestDebugModelSession() {
     const auto r_res = r_exe.Run();
     ExpectTrue(r_res.success && r_res.layer_capture, "the ResNet runs with capture: " + r_res.failure_summary);
     error.clear();
-    auto r_session = DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    auto r_session = std::async(std::launch::async, [&] {
+        return DebugModelSession::FromCapture(resnet, *r_res.layer_capture, &error);
+    }).get();
     ExpectTrue(r_session != nullptr, "the ResNet's model is rebuilt from its capture: " + error);
     const Tensor& image = CapturedTensorOf(r_res.layer_capture->Layers().front(), CapturedTensorRole::Input);
     const Tensor r_out = r_session->Forward(image);
     ExpectTrue(r_out.Shape() == CapturedTensorOf(r_res.layer_capture->Layers().back(), CapturedTensorRole::Output).Shape(),
                "the rebuilt ResNet's output has the run's output shape");
     for (float v : RowMajor(r_out)) ExpectTrue(std::isfinite(v), "the rebuilt ResNet's output is finite");
+    // Studio dispatches construction and each evaluation independently.
+    const auto selected = Device::GetProcessDevice();
+    const auto reference = RowMajor(r_out);
+    for (int pass = 0; pass < 2; ++pass) {
+        const auto values = std::async(std::launch::async, [&] {
+            if (selected && selected->type != DeviceType::CPU)
+                Device(DeviceType::CPU, 0).ActivateExact(false);
+            r_session->BindWorker();
+            const auto* active = Device::GetCurrentDevice();
+            ExpectTrue(active && (!selected || (active->GetType() == selected->type &&
+                                               active->GetDeviceId() == selected->device_id)),
+                       "evaluation uses the selected device on a fresh worker");
+            return RowMajor(r_session->Forward(image));
+        }).get();
+        ExpectTrue(MaxAbsDifference(reference, values) < 1e-5f, "worker ResNet prediction matches reference");
+    }
     const size_t pixels = image.NumElements();
     CheckInputGradient(*r_session, image, {pixels / 7, pixels / 2 + 13, pixels - 5}, 1e-2f, "ResNet");
     spdlog::info("  OK: MLP rebuilt output worst {}", worst);
@@ -4579,6 +4598,12 @@ int main(int argc, char** argv) {
             std::string(argv[1]) == "--checkpoint-serialization-only") {
             TestCheckpointTensorSerializationCompatibility();
             std::cout << "Checkpoint serialization compatibility passed\n";
+            return 0;
+        }
+
+        if (argc == 2 && std::string(argv[1]) == "--model-session-only") {
+            TestDebugModelSession();
+            std::cout << "Debug model session passed\n";
             return 0;
         }
 

@@ -7,6 +7,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/unit_weights.h"
 #include "studio_debugger_colors.h"
+#include "studio_evaluation_notice.h"
 #include "studio_debugger_widgets.h"
 
 #include "../../core/async_task_manager.h"
@@ -1247,10 +1248,12 @@ bool StudioDebuggerPanel::RenderLayersInspector() {
             for (size_t i = 0; i < output.size(); ++i) out += (i ? ", " : " ") + Number(output[i]);
             ImGui::TextColored(DebuggerText(), "%s", out.c_str());
         }
-        if (shown) {
-            ImGui::TextColored(DebuggerFaint(), "%s",
-                               eval_output ? "From the evaluation pass (dropout off, BatchNorm on its running statistics)."
-                                           : ("From the run's training step: " + eval_unavailable + ".").c_str());
+        if (eval_output) {
+            ImGui::TextColored(DebuggerFaint(), "From the evaluation pass (dropout off, BatchNorm on its running statistics).");
+        } else if (!eval_unavailable.empty()) {
+            ImGui::TextColored(DebuggerFaint(), "%s", output.empty() ? "No recorded prediction."
+                                                                    : "Recorded at the training step.");
+            RenderEvaluationNotice("Prediction", eval_unavailable);
         }
         ImGui::TextColored(DebuggerFaint(), "After the data steps, as the first layer received it.");
         ImGui::PopTextWrapPos();

@@ -11,6 +11,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/debug_host_read.h"
 #include "studio_debugger_colors.h"
+#include "studio_evaluation_notice.h"
 #include "studio_debugger_widgets.h"
 
 #include "../../core/async_task_manager.h"
@@ -203,7 +204,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
                 try {
                     built->session = DebugModelSession::FromCapture(config, *capture, &built->error);
                 } catch (const std::exception& e) {
-                    built->error = e.what();
+                    built->error = std::string("Rebuild failed.\n") + e.what();
                 }
             },
             nullptr,
@@ -224,6 +225,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
         s.unavailable = "the run did not keep the model's input";
         return;
     }
+    s.unavailable.clear();
     s.evaluating = true;
     s.eval_item = selected_layer_sample_;
     s.eval_output.clear();  // the item before's prediction is not this one's
@@ -237,6 +239,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
         "Studio Debugger: evaluation pass",
         [state, output, failed, input_tensor, item, spatial](LambdaTask&) {
             try {
+                state->session->BindWorker();
                 const Tensor one = ItemInput(input_tensor, item,
                                              spatial ? occlusion::InputKind::Image : occlusion::InputKind::Features);
                 *output = HostRowMajor(state->session->Forward(one));
@@ -250,7 +253,7 @@ void StudioDebuggerPanel::UpdateLayerModelSession() {
             state->evaluating = false;
             if (state->eval_item != item) return;
             state->eval_output = std::move(*output);
-            if (!failed->empty()) state->unavailable = "its evaluation pass failed (" + *failed + ")";
+            if (!failed->empty()) state->unavailable = "Prediction failed.\n" + *failed;
         });
 }
 
@@ -280,10 +283,10 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
     const lv::OutputRule rule = lv::OutputRuleFromKey(facts.output_rule);
 
     if (!s.unavailable.empty()) {
-        WrappedMuted("Where it looks runs the run's model again, and it cannot be rebuilt: " + s.unavailable + ".");
+        RenderEvaluationNotice("WhereItLooks", s.unavailable);
         return;
     }
-    if (s.building || (!s.session && !s.unavailable.empty()) || !s.session) {
+    if (s.building || !s.session) {
         WrappedMuted("Rebuilding the run's model from its capture...");
         return;
     }
@@ -476,6 +479,7 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
                     [state, result, worker_plan, error, input_tensor, item, target, rule, pieces, chunk,
                      items_job](LambdaTask&) {
                         try {
+                            state->session->BindWorker();
                             const Tensor one = ItemInput(input_tensor, item, worker_plan->kind);
                             if (worker_plan->kind == occlusion::InputKind::Image) {
                                 // The fill: the image's mean per channel ([H, W, C] row-major).
@@ -529,7 +533,7 @@ void StudioDebuggerPanel::RenderWhereItLooks(uint32_t sample_texture, int sample
         }
         WrappedMuted(wl::PassesText(plan, pieces.size(), chunk));
     }
-    if (!s.error.empty()) WrappedMuted("Not computed: " + s.error + ".");
+    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
     if (s.result_key != key) return;
 
     // The result.
@@ -667,6 +671,7 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
                 "Studio Debugger: saliency",
                 [state, result, error, input_tensor, item, target, rule, kind, embedding_layer](LambdaTask&) {
                     try {
+                        state->session->BindWorker();
                         *result = saliency::Run(*state->session, ItemInput(input_tensor, item, kind), kind, rule,
                                                 target, embedding_layer);
                     } catch (const std::exception& e) {
@@ -687,7 +692,7 @@ void StudioDebuggerPanel::RenderSaliency(occlusion::InputKind kind, const std::v
         ImGui::SameLine(0.0f, 12.0f);
         WrappedMuted(wl::SaliencyPassesText());
     }
-    if (!s.error.empty()) WrappedMuted("Not computed: " + s.error + ".");
+    if (!s.error.empty()) RenderEvaluationNotice("Explanation", s.error);
     if (s.saliency_key != key) return;
 
     // The result: one value per pixel, token or feature.

@@ -5,6 +5,8 @@
 
 #include "../src/core/studio_debugger_presentation.h"
 #include "../src/core/studio_recording.h"
+#include "../src/core/studio_optimizer_presentation.h"
+#include "../src/gui/panels/studio_evaluation_notice.h"
 #include "../src/core/studio_live_debug.h"
 #include "../src/core/model_builder.h"
 #include <limits>
@@ -475,7 +477,63 @@ static void TestHistoricalGraph() {
     Check(!live.Read().paused && !live.Read().can_capture, "stop releases the boundary");
 }
 
+static void TestEvaluationDetails() {
+    ImGui::CreateContext();
+    auto& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(640, 900);
+    unsigned char* pixels = nullptr;
+    int width = 0, height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+    const std::string trace = "Prediction failed.\nCUDA_ERROR_INVALID_CONTEXT(201)\n"
+                              "ArrayFire Exception\n#0 compileModule\n#1 reorder\n#2 Forward";
+    auto draw = [&](bool expand) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(260, 780));
+        ImGui::Begin("Inspector");
+        if (expand) {
+            ImGui::PushID("Prediction");
+            ImGui::PushID(trace.c_str());
+            ImGui::GetStateStorage()->SetInt(ImGui::GetID("Details"), 1);
+            ImGui::PopID();
+            ImGui::PopID();
+        }
+        const float top = ImGui::GetCursorPosY();
+        RenderEvaluationNotice("Prediction", trace);
+        const float used = ImGui::GetCursorPosY() - top;
+        ImGui::End();
+        ImGui::EndFrame();
+        return used;
+    };
+    const float collapsed = draw(false);
+    const float expanded = draw(true);
+    Check(collapsed > 0 && expanded > collapsed + 50, "technical details open only on request in a narrow Inspector");
+    ImGui::DestroyContext();
+}
+
 int main() {
+    TestEvaluationDetails();
+    const auto notice = EvaluationSummary("Conv2DLayer::Forward failed\nCUDA_ERROR_INVALID_CONTEXT(201)\n#0 file.cpp");
+    Check(notice.find("CUDA") != std::string::npos && notice.find("file.cpp") == std::string::npos &&
+          notice.find("201") == std::string::npos, "CUDA errors keep traces and error codes in Details");
+    Check(!EvaluationSummary("Prediction failed.\nbackend exception").empty() &&
+          !EvaluationSummary("ArrayFire error 998").empty(), "technical failures get a concise summary");
+    Check(EvaluationSummary("the run did not keep the model's input").empty(),
+          "capture advice remains visible");
+    const auto dense = studio_optimizer::ParseParameter("layer4.weight");
+    const auto conv = studio_optimizer::ParseParameter("layer0.weights");
+    Check(dense && dense->ReplayKey() == "parameter/weight" &&
+          dense->Matches(4, 10, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(5, 10, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(4, 9, 10, "weight", {128,128}, {128,128}) &&
+          !dense->Matches(4, 10, 10, "bias", {128}, {128}) &&
+          !dense->Matches(4, 10, 10, "weight", {64,256}, {128,128}),
+          "optimizer follows only the exact module, owner, parameter and axes");
+    Check(conv && conv->ReplayKey() == "parameter/weight" &&
+          conv->Matches(0, 6, 6, "weights", {3,3,1,8}, {3,3,1,8}),
+          "convolution keeps the original tensor name while using the replay alias");
+    Check(!studio_optimizer::ParseParameter("layer4.") && !studio_optimizer::ParseParameter("layer4x.weight") &&
+          !studio_optimizer::ParseParameter("layer-1.bias"), "reject malformed checkpoint keys");
     TestHistoricalGraph();
     TrainingTraceSummary summary;
     summary.run_id = "training";

@@ -1,6 +1,7 @@
 // Read-only inspection of Studio Debugger captures. Playback never dispatches
 // a training command or maps an unverified historical node onto a live graph.
 #include "studio_debugger_panel.h"
+#include "../../core/studio_optimizer_presentation.h"
 #include "../../core/studio_recording.h"
 #include "studio_debugger_widgets.h"
 #include "../../core/layer_tensor_reader.h"
@@ -157,7 +158,9 @@ struct StudioDebuggerPanel::ReplayPreviews {
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
     return active_section_ == StudioDebuggerSection::Replay || active_section_ == StudioDebuggerSection::Training ||
-           (active_section_ == StudioDebuggerSection::Model && section_view_[static_cast<int>(active_section_)] == 0) ||
+           (active_section_ == StudioDebuggerSection::Model &&
+            (section_view_[static_cast<int>(active_section_)] == 0 ||
+             section_view_[static_cast<int>(active_section_)] == studio_optimizer::kRecordedTensorView)) ||
            (active_section_ == StudioDebuggerSection::Overview && section_view_[0] != 0);
 }
 
@@ -585,7 +588,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     if (inspector) ImGui::BeginChild("##nodeReplay");
     ImGui::TextColored(DebuggerBright(), "%s  %s #%d", inspector ? "Node Debug" : "Recorded layer",
                        layer.node_name.c_str(), layer.node_id);
-    ImGui::TextDisabled("Module %zu   |   Item %zu   |   %zu of %d", layer.module_index, selected_layer_sample_ + 1,
+    ImGui::TextWrapped("Module %zu     Item %zu     Layer %zu of %d", layer.module_index, selected_layer_sample_ + 1,
                         selected_layer_ + 1, count);
     const auto* in = layer.Find(Role::Input);
     const auto* out = layer.Find(Role::Output);
@@ -722,7 +725,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             if (cursor.comparison.size() == cursor.values.size()) {
                 ImGui::TextWrapped("%s  %.9g", compare_label_.c_str(), cursor.comparison[local]);
                 SameLineIfFits(178.f);
-                ImGui::Text("Change %+.9g", double(cursor.values[local])-cursor.comparison[local]);
+                ImGui::TextWrapped("Current minus comparison  %+.9g", double(cursor.values[local])-cursor.comparison[local]);
             }
             else ImGui::TextDisabled("No matching comparison loaded");
         }

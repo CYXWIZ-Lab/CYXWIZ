@@ -2,6 +2,7 @@
 #include "../separate_windows.h"
 #include "../ui_widgets.h"
 #include "studio_debugger_panel.h"
+#include "../../core/studio_optimizer_presentation.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
@@ -787,10 +788,14 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             RenderBatchInspector();
             return;
         case StudioDebuggerSection::Model: {
-            static const char* const kViews[] = {"Layers", "Construction", "Shape comparison", "Graph path"};
-            selector("StudioDebuggerModelViews", kViews, 4);
+            static const char* const kViews[] = {"Layers", "Construction", "Shape comparison", "Graph path", "Recorded tensor"};
+            selector("StudioDebuggerModelViews", kViews, shown_training_run_.empty() ? 4 : 5);
             active_lens_ = StudioDebuggerLens::Shapes;
-            if (view == 0) {
+            if (view == studio_optimizer::kRecordedTensorView) {
+                ImGui::TextWrapped("Saved evaluation at epoch %d. Optimizer moments are available in Replay.", replay_.epoch);
+                if (layer_capture_ && layer_capture_labels_.size() > 1) RenderSnapshotComparison();
+                RenderReplay(true);
+            } else if (view == 0) {
                 RenderLayersView();
             } else if (view == 1) {
                 RenderModelConstructionTrace();
@@ -953,6 +958,14 @@ void StudioDebuggerPanel::RenderInspectorPane() {
     if (ViewingCaptureHistory()) {
         inspector_pending_ = false;
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Inspector");
+        if (active_section_ == StudioDebuggerSection::Model &&
+            section_view_[static_cast<int>(active_section_)] == studio_optimizer::kRecordedTensorView) {
+            ImGui::TextWrapped("Saved run");
+            ImGui::TextWrapped("%s", shown_training_run_.c_str());
+            ImGui::TextWrapped("Epoch %d", replay_.epoch);
+            if (ui::SecondaryButton("Return to replay")) SelectSection(StudioDebuggerSection::Replay);
+            return;
+        }
         if (active_section_ == StudioDebuggerSection::Model && RenderLayersInspector()) return;
         if (active_section_ == StudioDebuggerSection::Overview) {
             ImGui::TextWrapped("Training history   %s", shown_training_run_.c_str());
