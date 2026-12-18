@@ -500,7 +500,7 @@ struct CompiledLoss {
     // The named part its targets read (a paired speech set's); empty: the
     // Data Input's labels.
     std::string target_part;
-    bool target_padded = false;   // that part is padded after each row's steps
+    bool target_padded = false;   // that part (or the made target) is padded after each row's steps
     // Targets made inside the model (TOFIX251 251.16a): a Monotonic
     // Alignment's Durations, read after each forward in place of a batch
     // part (the one target that does not leave the Data Loader, design
@@ -1227,9 +1227,10 @@ private:
                                                   TrainingConfiguration& config) const;
 
     // Each loss whose Targets are a Monotonic Alignment's Durations
-    // (TOFIX251 251.16a): CompiledLoss::target_made_by; a loss whose
-    // prediction is made from that node too is refused (it would learn to
-    // copy its target).
+    // (TOFIX251 251.16a): CompiledLoss::target_made_by, target_padded (0
+    // after each row's characters); a loss that does not read each row's
+    // length (LossReadsTargetLengths) is refused, as one whose prediction is
+    // made from that node too (it would learn to copy its target).
     void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              TrainingConfiguration& config) const;
 

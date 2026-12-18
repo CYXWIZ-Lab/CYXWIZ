@@ -3429,7 +3429,9 @@ void ValidateLossParameters(const gui::MLNode& loss_node, const CompiledLoss& lo
 void LabelLosses(const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
     for (size_t i = 0; i < config.losses.size() && i < loss_nodes.size(); ++i) {
         CompiledLoss& loss = config.losses[i];
-        loss.label = loss_nodes[i]->name + (loss.target_part.empty() ? std::string() : " \xC2\xB7 " + loss.target_part);
+        // A target the model makes (251.16a) is an aligner's durations.
+        const std::string part = loss.target_made_by ? std::string(kSpeechDurationsField) : loss.target_part;
+        loss.label = loss_nodes[i]->name + (part.empty() ? std::string() : " \xC2\xB7 " + part);
     }
     std::map<std::string, int> uses;
     for (const auto& loss : config.losses) ++uses[loss.label];
@@ -3528,7 +3530,7 @@ void ValidateSeveralLosses(const std::vector<gui::MLNode>& nodes, const std::vec
     bool first_continuous = false;
     for (size_t i = 0; i < config.losses.size(); ++i) {
         const CompiledLoss& loss = config.losses[i];
-        if (!loss.target_part.empty() || IsExtensionLossNode(*loss_nodes[i])) continue;
+        if (!loss.target_part.empty() || loss.target_made_by || IsExtensionLossNode(*loss_nodes[i])) continue;
         const bool continuous = i == 0 ? reads_labels_continuous : loss.continuous;
         if (!first_on_labels) {
             first_on_labels = &loss;
@@ -6776,7 +6778,10 @@ TrainingConfiguration GraphCompiler::Compile(
             head_node) {
             const gui::MLNode* loss = FindNodeById(head.loss_node_id, nodes);
             if (std::string refusal =
-                    PaddedTargetShapeRefusal(head_node->name, *predicted, compiled_loss.target_part, *wanted);
+                    PaddedTargetShapeRefusal(head_node->name, *predicted,
+                                             compiled_loss.target_made_by ? std::string(kSpeechDurationsField)
+                                                                          : compiled_loss.target_part,
+                                             *wanted);
                 loss && !refusal.empty())
                 AddIssue(config, IssueLevel::Error, std::move(refusal), loss->id, loss->name,
                          errors::Compiler::LabelOutputShapeMismatch);
@@ -10717,6 +10722,24 @@ void GraphCompiler::BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, c
             loss.target_made_by = {from->id, link.from_pin};
         }
         if (!loss.target_made_by) continue;
+        // The durations are padded with 0 after each row's characters
+        // (251.16a commit 3): the loss reads each row's length, as one on the
+        // durations part does (the padded-target check of
+        // CompileFieldBinding, in its words).
+        loss.target_padded = true;
+        const auto reduction = loss_node->parameters.find("reduction");
+        const bool per_step = reduction != loss_node->parameters.end() && reduction->second == "none";
+        if (!LossReadsTargetLengths(loss_node->type)) {
+            AddIssue(config, IssueLevel::Error,
+                     "'" + loss_node->name +
+                         "' reads every position of its targets, and the durations target is padded after each "
+                         "row's text. Losses that read each row's length: MSE, L1, Smooth L1 and Huber Loss",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidConnectivity);
+        } else if (per_step) {
+            AddIssue(config, IssueLevel::Error,
+                     "Reduction none gives a value per step; training needs one number: choose mean or sum",
+                     loss_node->id, loss_node->name, errors::Compiler::InvalidParameter);
+        }
         // The copy rule for a made target (ruling Q12's idea): a prediction
         // made from the node that makes its target would learn to copy it.
         bool copies = false;

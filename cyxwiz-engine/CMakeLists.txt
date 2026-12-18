@@ -9526,6 +9526,21 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
 
+# ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
+# Trains through the training executor: an oracle test (BeginTrainingOracleTest
+# pins the run's device), registered per device in CYXWIZ_ORACLE_TESTS below.
+add_executable(test_monotonic_alignment_training tests/test_monotonic_alignment_training.cpp)
+target_link_libraries(test_monotonic_alignment_training PRIVATE cyxwiz-training-core cyxwiz-backend)
+target_compile_features(test_monotonic_alignment_training PRIVATE cxx_std_20)
+target_include_directories(test_monotonic_alignment_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(test_monotonic_alignment_training PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(test_monotonic_alignment_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_training PRIVATE /STACK:4194304)
+endif()
+
 # ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
 add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
 target_link_libraries(test_graph_compiler_multi_loss PRIVATE cyxwiz-training-core)
@@ -9810,6 +9825,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_engine_node_parity
     test_graph_training_job
     test_masked_regression_training
+    test_monotonic_alignment_training
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last

@@ -50,6 +50,10 @@ public:
     // (TOFIX251 251.15): a reverse walk that sums each node's consumers.
     size_t HeadCount() const override { return plan_.heads.size(); }
     Tensor Prediction(size_t head) const override;
+    // A node's output from the last forward, as the pins keep it (a loss
+    // target made inside the model, TOFIX251 251.16a); throws before a
+    // forward, or for a pin the forward did not fill.
+    Tensor OutputOf(int node_id, int pin_id) const override;
     Tensor BackwardHeads(const std::vector<Tensor>& head_gradients) override;
     void SetTraining(bool training) override;
 

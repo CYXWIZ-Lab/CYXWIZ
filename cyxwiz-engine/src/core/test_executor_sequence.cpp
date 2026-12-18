@@ -104,7 +104,7 @@ void TestExecutor::TestCausalSequence(TestRoleBatcher role, int batch_size, Test
             metrics.Add(step, pairs.chosen_logits, true);
             pair_margins.Add(pairs.margins);
         } else {
-            EvaluateStep(*model_, config_, step, pass);
+            EvaluateStep(*model_, config_, batches, step, pass);
         }
         windows_seen += static_cast<int64_t>(step.size);
         ++batches_seen;

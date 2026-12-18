@@ -18,7 +18,9 @@
 // and refused when missing or of another case. Refused by name: an entry that
 // is not paired, a clip mode other than Whole, no feature node, the Audio
 // Augmentation, Normalize per clip, durations more than 2 frames off (the
-// first rows by line), and with the speaker pin wired, Validation or Test
+// first rows by line), with a Monotonic Alignment in the graph a row with
+// fewer Mel frames than characters (A7, the first by line; TOFIX251
+// 251.16a), and with the speaker pin wired, Validation or Test
 // speakers the Train rows lack (Compile's words and counts). Without a
 // speaker or a durations column the batch has no such field.
 // Runs on the device CYXWIZ_TEST_ARRAYFIRE_BACKEND asks for.
@@ -510,6 +512,38 @@ void TestColumns(const fs::path& root) {
               Names(b) == std::vector<std::string>({cyxwiz::kSpeechTextField, cyxwiz::kSpeechAudioField}) &&
               Fault(b, batcher, entry, nullptr).empty(),
           "no speaker column, durations aligned: text and audio only, no speaker map");
+
+    // A Monotonic Alignment in the graph (A7, TOFIX251 251.16a): a recording
+    // with fewer Mel frames than characters is refused before the first
+    // step, the first such row by line; without an aligner, or with a frame
+    // for every character, every row is read.
+    cyxwiz::AudioPreprocessingConfig coarse = Mel();
+    coarse.spec.n_fft = 512;
+    coarse.spec.hop_length = 512;
+    const int64_t coarse_frames = cyxwiz::audio::FrameCount(coarse.spec, static_cast<int64_t>(Samples(0)));
+    cyxwiz::SpeechBatcher aligned(entry, coarse, 4, kSplit, true, 7);
+    aligned.SetAligned(true);
+    const std::string too_few = ThrownBy([&] { aligned.PrepareData(); });
+    Check(coarse_frames < 7 &&
+              too_few == "line 2 ('wavs/r0.wav') has 7 characters and " + std::to_string(coarse_frames) +
+                             " Mel frames: Align gives every character at least one frame, so a recording needs at "
+                             "least as many frames as characters. Use a smaller hop length on the Mel node, or leave "
+                             "the row out.",
+          "A7: with an aligner, a row with fewer frames than characters is refused by line: " + too_few);
+    // The factory sets it for a graph with a Monotonic Alignment layer.
+    cyxwiz::TrainingConfiguration aligner_run;
+    aligner_run.audio_preprocessing = coarse;
+    cyxwiz::CompiledLayer aligner_layer;
+    aligner_layer.type = ::gui::NodeType::MonotonicAlignment;
+    aligner_run.layers.push_back(aligner_layer);
+    const auto from_factory = cyxwiz::MakeSpeechTrainingBatcher(entry, aligner_run, 4, kSplit);
+    Check(ThrownBy([&] { from_factory->PrepareData(); }) == too_few,
+          "A7: the factory refuses the same row for a graph with a Monotonic Alignment");
+    cyxwiz::SpeechBatcher unaligned(entry, coarse, 4, kSplit, true, 7);
+    Check(ThrownBy([&] { unaligned.PrepareData(); }).empty(), "A7: without an aligner the same rows are read");
+    cyxwiz::SpeechBatcher enough(entry, Mel(), 4, kSplit, true, 7);
+    enough.SetAligned(true);
+    Check(ThrownBy([&] { enough.PrepareData(); }).empty(), "A7: with a frame for every character every row is read");
 
     SetShape off;
     off.off = {{4, 3}, {7, -3}};

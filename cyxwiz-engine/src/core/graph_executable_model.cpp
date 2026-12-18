@@ -837,6 +837,15 @@ Tensor GraphExecutableModel::Prediction(size_t head) const {
     return prediction->Clone();
 }
 
+Tensor GraphExecutableModel::OutputOf(int node_id, int pin_id) const {
+    const CachedTensor output = FindSharedTensor(node_id, pin_id);
+    if (!output) {
+        throw std::runtime_error("GraphExecutableModel has no output of node " + std::to_string(node_id) + " (pin " +
+                                 std::to_string(pin_id) + ") from the last forward");
+    }
+    return output->Clone();
+}
+
 Tensor GraphExecutableModel::Backward(const Tensor& grad_output) {
     return BackwardHeads({grad_output});
 }

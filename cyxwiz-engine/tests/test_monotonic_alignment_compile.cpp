@@ -2,8 +2,10 @@
 // sections 12, 15, 16 and 17): the aligner graph trains in Align mode, the
 // duration loss reads the aligner's Durations as its target (made by the
 // model, log(1 + target) allowed), the copy rule lets the recordings reach the
-// aligner's Frames pin and nothing else on a prediction's side, and each
-// refusal comes in its words on its node.
+// aligner's Frames pin and nothing else on a prediction's side, the made
+// target is padded (0 after each row's characters) and goes only into a loss
+// that reads each row's length, and each refusal comes in its words on its
+// node.
 #include "paired_speech_graph_test_util.h"
 
 #include "../src/core/audio_manifest.h"
@@ -124,6 +126,8 @@ void CheckGraphCompiles() {
               duration_loss->target_made_by.pin_id == a.g.Node(a.aligner).outputs.at(0).id &&
               duration_loss->target_part.empty(),
           "the duration loss's target is made by the aligner, not a batch part");
+    Check(duration_loss && duration_loss->target_padded && duration_loss->label == "Duration loss \xC2\xB7 durations",
+          "the made target is padded after each row's characters, and the loss is labelled by the durations");
     const auto* prior_loss = LossOf(config, a.prior_loss);
     Check(prior_loss && !prior_loss->target_made_by && prior_loss->target_part == "audio",
           "the prior loss reads the audio part");
@@ -203,6 +207,36 @@ void CheckRefusals() {
                         "Monotonic Alignment 'Aligner' finds durations that nothing reads: wire its Durations output "
                         "to a Length Regulator.") == "Aligner",
               "A6: Durations unread warns");
+    }
+    {
+        // A made target into a loss that reads every position: the
+        // durations are 0 after each row's characters.
+        Aligner a = AlignerGraph();
+        auto& g = a.g;
+        g.links.erase(std::remove_if(g.links.begin(), g.links.end(),
+                                     [&](const ::gui::NodeLink& l) {
+                                         return l.to_node == a.duration_loss || l.from_node == a.duration_loss;
+                                     }),
+                      g.links.end());
+        g.nodes.erase(std::remove_if(g.nodes.begin(), g.nodes.end(),
+                                     [&](const ::gui::MLNode& n) { return n.id == a.duration_loss; }),
+                      g.nodes.end());
+        const int bce = g.Add(T::BCELoss, "Duration BCE");
+        g.Link(a.duration_head, bce, 0, 0);
+        g.Link(a.aligner, bce, 0, 1);
+        g.Link(bce, a.adam);
+        Check(ErrorNode(Compile(g), "'Duration BCE' reads every position of its targets, and the durations target is "
+                                    "padded after each row's text. Losses that read each row's length: MSE, L1, "
+                                    "Smooth L1 and Huber Loss") == "Duration BCE",
+              "a made target into a loss that reads every position is refused");
+    }
+    {
+        // Reduction none on the made target's loss: one number is needed.
+        Aligner a = AlignerGraph();
+        a.g.Node(a.duration_loss).parameters["reduction"] = "none";
+        Check(ErrorNode(Compile(a.g), "Reduction none gives a value per step; training needs one number: choose mean "
+                                      "or sum") == "Duration loss",
+              "reduction none on the made target's loss is refused");
     }
     {
         // The Length Regulator's form check (R7) reads the duration loss on

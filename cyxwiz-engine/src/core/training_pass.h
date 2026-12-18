@@ -82,6 +82,8 @@ public:
     // the device for a regression loss, then log(1 + target) when the loss's
     // `targets` is log1p (251.14); every other run from Batch::labels. Each
     // loss of a graph with several (251.15) gets its own, in the losses' order.
+    // A target made inside the model (CompiledLoss::target_made_by, 251.16a)
+    // is read after the forward: ReadMadeTargets.
     TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config);
     // A token tagging or causal LM pass: the run's label policy gives the
     // step kind and its ignore_index, the id its padded targets hold; the
@@ -95,8 +97,17 @@ public:
     // A run resumed inside an epoch skips the batches its checkpoint trained
     // (every kind of data, TOFIX242 2.6e).
     void Skip(size_t batches) { batcher_->SkipBatches(batches); }
-    // The next batch into step; false at the pass's end.
+    // The next batch into step; false at the pass's end. A loss whose target
+    // the model makes has its lengths (the text's: one per character) and
+    // no targets until ReadMadeTargets.
     bool Next(TrainingStepInput& step);
+    // After the step's forward (TOFIX251 251.16a, design tofix251_s16 section
+    // 16): each target made inside the model, a Monotonic Alignment's
+    // Durations (IExecutableModel::OutputOf), into `step` as its loss reads
+    // it: cast to Float32 on the device, then log(1 + target) when the loss
+    // asks, as a batch part's. Nothing for a pass without one. Training,
+    // validation and Run Test call it between the forward and the losses.
+    void ReadMadeTargets(const IExecutableModel& model, TrainingStepInput& step);
 
 private:
     // How one loss reads its targets. A source with named parts: the target
@@ -107,9 +118,17 @@ private:
         bool float_targets = false;
         bool log1p_targets = false;
         Tensor cast;
+        // A target made inside the model (251.16a): the node and pin it
+        // leaves, and its value from the step's forward.
+        CompiledLoss::MadeTarget made;
+        Tensor made_value;
     };
-    // `read`'s targets of the current batch, and their lengths when padded.
+    // `read`'s targets of the current batch, and their lengths when padded;
+    // null for a made target (ReadMadeTargets reads it after the forward).
     const Tensor* ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths);
+    // `values` as `read`'s loss reads them: as they are, or cast into
+    // `read.cast` (Float32 for a regression loss, then log(1 + target)).
+    static const Tensor* AsLossReads(const Tensor& values, TargetRead& read);
 
     IBatcher* batcher_ = nullptr;
     StepKind kind_ = StepKind::Rows;
@@ -313,9 +332,10 @@ Tensor AddStepLoss(Loss& loss, const Tensor& predictions, const TrainingStepInpu
 // per-row results reads it).
 Tensor EvaluateStep(IExecutableModel& model, Loss& loss, const TrainingConfiguration& config,
                     const TrainingStepInput& step, PassMetrics& metrics);
-// The same for every loss of the objective: each loss's sums in `pass`.
-// Returns the first head's output.
-Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, const TrainingStepInput& step,
-                    ObjectivePass& pass);
+// The same for every loss of the objective: each loss's sums in `pass`, the
+// targets the model makes read into `step` after the forward
+// (batches.ReadMadeTargets). Returns the first head's output.
+Tensor EvaluateStep(IExecutableModel& model, const TrainingConfiguration& config, TrainingPassBatches& batches,
+                    TrainingStepInput& step, ObjectivePass& pass);
 
 }  // namespace cyxwiz

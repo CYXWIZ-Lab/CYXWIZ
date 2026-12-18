@@ -42,6 +42,7 @@
 #include "sequence_pool_layers.h"
 
 #include <cyxwiz/sequence_lengths.h>
+#include <cyxwiz/sequential.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -408,6 +409,38 @@ void AddMadeSequenceLengthsRoutes(const TrainingConfiguration& config, size_t mo
     }
 }
 
+// The routes of the Monotonic Alignment layers (TOFIX251 251.16a, design
+// tofix251_s16 section 12), added to `routed`: the k-th
+// MonotonicAlignmentModule is the k-th such layer; it reads the text's
+// lengths on slot 0 (its tokens: the Means are one per character) and the
+// audio part's on slot 1 (its Frames: Compile's A3 holds that they come from
+// the audio pin). Nothing for a graph without one. Its Durations make no
+// lengths of their own: the layers after it read the text's.
+template <class ModuleAt>
+void AddAlignerSequenceLengthsRoutes(const TrainingConfiguration& config, size_t module_count, ModuleAt module_at,
+                                     std::vector<SequenceLengthsRoute>& routed) {
+    const size_t aligner_layers =
+        static_cast<size_t>(std::count_if(config.layers.begin(), config.layers.end(), [](const CompiledLayer& layer) {
+            return layer.type == gui::NodeType::MonotonicAlignment;
+        }));
+    if (aligner_layers == 0) return;
+    std::vector<size_t> aligner_modules;
+    for (size_t m = 0; m < module_count; ++m)
+        if (dynamic_cast<MonotonicAlignmentModule*>(module_at(m))) aligner_modules.push_back(m);
+    if (aligner_modules.size() != aligner_layers) {
+        spdlog::warn("ModelBuilder: {} Monotonic Alignment layers but the model has {} aligner modules; they read "
+                     "every character and every frame as real",
+                     aligner_layers, aligner_modules.size());
+        return;
+    }
+    const auto tokens = FieldIndex(config, kSpeechTextField);
+    const auto frames = FieldIndex(config, kSpeechAudioField);
+    for (const size_t m : aligner_modules) {
+        if (tokens) routed.push_back({m, *tokens, MonotonicAlignmentModule::kTokenLengthsSlot});
+        if (frames) routed.push_back({m, *frames, MonotonicAlignmentModule::kFrameLengthsSlot});
+    }
+}
+
 // Routes the run's lengths to the modules of the layers that read them, each
 // with the input its lengths come from (IExecutableModel::RouteSequenceLengths),
 // and the pad id a forward without a batch's lengths reads them with
@@ -417,6 +450,8 @@ inline void RouteSequenceLengths(IExecutableModel& model, const TrainingConfigur
                                       [&model](size_t m) { return model.LayerModule(m); }, "ModelBuilder");
     AddMadeSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
                                  routed);
+    AddAlignerSequenceLengthsRoutes(config, model.LayerCount(), [&model](size_t m) { return model.LayerModule(m); },
+                                    routed);
     model.SetTokenPadId(routed.empty() ? std::nullopt : SequenceLengthsPadId(config));
     model.RouteSequenceLengths(std::move(routed));
 }
@@ -438,8 +473,10 @@ inline void AddSequenceLengthsToExport(const TrainingConfiguration& config, Code
     if (config.HasFields()) {
         options.token_pad_id.reset();
         options.lengths_argument = false;
+        // A target the model makes (TOFIX251 251.16a) is no part: the
+        // export refuses its graph (the Length Regulator it needs).
         for (const CompiledLoss& loss : RunLosses(config))
-            if (loss.target_padded && LossReadsTargetLengths(loss.type) &&
+            if (loss.target_padded && !loss.target_part.empty() && LossReadsTargetLengths(loss.type) &&
                 std::find(options.padded_targets.begin(), options.padded_targets.end(), loss.target_part) ==
                     options.padded_targets.end())
                 options.padded_targets.push_back(loss.target_part);

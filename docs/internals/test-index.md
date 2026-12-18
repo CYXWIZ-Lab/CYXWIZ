@@ -32,8 +32,8 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 489 | 349 |
-| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
+| Engine tests | 492 | 352 |
+| Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 11 | 10 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
@@ -62,6 +62,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_computation_truth_gradient_clipping` | Gradient clipping by the global norm against PyTorch. | yes |
 | `test_computation_truth_length_regulator` | The Length Regulator: the backend's LengthRegulatorModule, token vectors repeated by their durations in frames. | yes |
 | `test_computation_truth_linear_algebra` | The host LinearAlgebra API (the analysis panels) against PyTorch torch.linalg in float64. | yes |
+| `test_computation_truth_monotonic_alignment` | MonotonicAlignmentModule, monotonic alignment search on the device. | yes |
 | `test_computation_truth_optimization` | The optimization window's backend against sympy / scipy / torch: fixtures/optimization_truth.json from reference/generate_optimization_fixtures.py. | yes |
 | `test_computation_truth_optimizer_trajectory` | 50-step optimizer trajectories against PyTorch, in which epsilon matters. | yes |
 | `test_computation_truth_ppo` | Stable-Baselines3 loss and its gradients for Gaussian and categorical policies under three settings, log-probabilities, GAE, and the samplers' seeds and distributions, and orthogonal weight init. | yes |
@@ -353,6 +354,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_metric_learning_metrics` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | yes |
 | `test_ml_readiness` | Data Studio's ML readiness. | yes |
 | `test_modality_batcher_drop_last` | Checks `core/audio_manifest.h` *(no description in the source yet)* | yes |
+| `test_monotonic_alignment_training` | Monotonic Alignment in the training step. | yes |
 | `test_nas_mutation` | NAS mutations keep the graph connected: adding a layer splices it into the links that fed its target, removing one joins what fed it to what it fed. | no |
 | `test_nas_presentation` | Neural Architecture Search's presentation. | yes |
 | `test_network_worker_lifecycle` | Checks `network/datastream_client.h` *(no description in the source yet)* | yes |
@@ -508,6 +510,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_length_regulator_compile` | The Length Regulator at Compile. | yes |
 | `test_live_graph_compile` | LiveGraphCompile scheduling: a compile made while training ran skips the parameter count. | yes |
 | `test_ml_primitive_coverage_matrix` | Checks `core/metric_learning_metrics.h` *(no description in the source yet)* | no |
+| `test_monotonic_alignment_compile` | Monotonic Alignment at Compile. | yes |
 | `test_node_contract_gates` | Checks `core/node_metadata_registry.h` *(no description in the source yet)* | yes |
 | `test_node_explainer_cyx_decoder` | The Cyx Transformer Decoder's "How it works" in the Info panel. | yes |
 | `test_node_palette` | Where the palettes put a node. | yes |
@@ -644,6 +647,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
 | `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 9 more |
 | `tests/unit/test_conv_transpose2d_layer.cpp` | Cases "ConvTranspose2DLayer computes deterministic forward and backward values", "ConvTranspose2D initialization preserves singleton parameter shapes", "ConvTranspose2D output padding extends biased output and gradient" and 5 more |
+| `tests/unit/test_cyx_attention.cpp` | Cases "Explicit masks and key padding can jointly block a query", "A finite future or expired score cannot overcome causal exclusion", "A zero-length batch row contributes no attention or gradient" and 2 more |
 | `tests/unit/test_cyxmodel_format.cpp` | Cases "CyxModel packages tokenizer assets" |
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |
@@ -673,7 +677,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_onnx_export.cpp` | Tests for ModelExporter::ExportONNX functionality Verifies model export to ONNX format and roundtrip verification. |
 | `tests/unit/test_opencl_provider_parity.cpp` | The OpenCL neural provider. |
 | `tests/unit/test_optimizer.cpp` | Cases "SGD optimizer creation", "Adam optimizer creation", "SGD optimizer updates parameters" and 17 more |
-| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 4 more |
+| `tests/unit/test_pipeline_runtime_capabilities.cpp` | Cases "Data Input runtime formats follow the production source catalog", "Training capability registry allows the CNN stack", "Training capability registry exposes tested causal LM building blocks" and 5 more |
 | `tests/unit/test_pixel_shuffle_execution.cpp` | Cases "PixelShuffle rejects empty and unrepresentable geometry before ", "PixelShuffle strict permutation and inverse stay device resident", "PixelShuffle composes with trainable modules and checkpoint state" and 1 more |
 | `tests/unit/test_pooling_layer.cpp` | Cases "MaxPool2D honors negative padding and overlapping gradients", "MaxPool2D uses row-major first-index tie behavior", "MaxPool2D preserves [H, W, C, N] batch/channel layout" and 4 more |
 | `tests/unit/test_ppo_contract.cpp` | The PPO contracts (sampling, the loss, the advantages) the provider modules that serve them apply (one header in the providers' folder, not a public one). |

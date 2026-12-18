@@ -169,5 +169,13 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
 // empty when they can. Rows without durations are not checked.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const audio::AudioFeatureSpec& spec, int rate);
+// Why `rows` cannot be aligned by a Monotonic Alignment node (TOFIX251
+// 251.16a, design tofix251_s16 A7): the first row whose text (read with
+// `lowercase`, as the vocabulary reads it) has more characters than its Mel
+// frames (`frames`, one per row: a batcher passes its prepared set's), by
+// line and path; empty when every row has a frame for each character. A
+// monotonic path gives every character at least one frame.
+std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                               const std::vector<int64_t>& frames, bool lowercase);
 
 }  // namespace cyxwiz

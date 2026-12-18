@@ -365,4 +365,21 @@ std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vec
            "let the Engine align them";
 }
 
+std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                               const std::vector<int64_t>& frames_of, bool lowercase) {
+    if (frames_of.size() != rows.size())
+        throw std::invalid_argument("SpeechAlignRefusal: " + std::to_string(frames_of.size()) + " frame counts for " +
+                                    std::to_string(rows.size()) + " rows");
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const AudioManifestRow& row = manifest.rows.at(rows[i]);
+        const size_t characters = SpeechCharacterCount(NormalizeSpeechText(row.text, lowercase));
+        if (static_cast<int64_t>(characters) <= frames_of[i]) continue;
+        return "line " + std::to_string(row.line) + " ('" + row.path + "') has " + std::to_string(characters) +
+               " characters and " + std::to_string(frames_of[i]) +
+               " Mel frames: Align gives every character at least one frame, so a recording needs at least as many "
+               "frames as characters. Use a smaller hop length on the Mel node, or leave the row out.";
+    }
+    return {};
+}
+
 }  // namespace cyxwiz
