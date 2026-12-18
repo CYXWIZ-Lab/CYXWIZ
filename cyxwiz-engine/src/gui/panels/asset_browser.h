@@ -6,6 +6,7 @@
 #include "../panel.h"
 #include "../../core/data_registry.h"
 #include "../../core/asset_preview.h"
+#include "../../core/asset_preview_task.h"
 #include "../../core/asset_tree.h"
 #include <imgui.h>
 #include "../../core/data_preview_service.h"
@@ -160,6 +161,8 @@ private:
     // File preview state: the peek (a loaded dataset's page is shown through
     // it too), its column type labels, and the pane's size per placement.
     bool show_dataset_preview_ = true;
+    AssetItem* preview_item_ = nullptr;
+    assets::PreviewTask preview_task_;
     assets::PreviewKey preview_key_;
     std::weak_ptr<const void> preview_source_;
     std::chrono::steady_clock::time_point next_registry_check_{};

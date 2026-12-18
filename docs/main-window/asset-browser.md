@@ -60,6 +60,15 @@ The Script Editor opens `.py`, `.pyw`, `.cyx`, `.ipynb`, `.csv`, `.tsv`,
 
 ## The preview pane
 
+Text and table previews load in the background. You can keep browsing while
+**Reading preview...** is visible. Selecting a different file replaces the
+pending preview. When you select several files, the pane follows the file
+you clicked if it remains selected.
+
+The CSV and TSV previews keep quoted line breaks inside their cells. If a
+row crosses the preview limit, the pane shows only the complete rows that
+fit. The preview also recognizes `.tab`, `.pq`, `.fea` and `.ipc` files.
+
 The preview pane and **Quick Preview** can show different images at the same
 time. Each keeps its own image on the GPU and releases it when you switch
 that preview to a different image.

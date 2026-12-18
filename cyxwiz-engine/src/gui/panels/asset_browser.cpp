@@ -42,7 +42,6 @@ constexpr float kPreviewBesideMinWidth = 700.0f;  // narrower panels put it belo
 constexpr float kPreviewMinExtent = 220.0f;
 constexpr float kTreeMinExtent = 180.0f;
 constexpr float kPreviewHandle = 6.0f;
-constexpr int kPreviewRows = 12;
 
 const char* KindIcon(assets::FileKind kind, bool open) {
     using K = assets::FileKind;
@@ -85,12 +84,6 @@ ImVec4 KindColour(assets::FileKind kind) {
         case K::Video:       return t.series[4];
         default:             return t.text_dim;
     }
-}
-
-bool IsNumericType(const std::string& type) {
-    for (const char* name : {"int", "float", "double", "decimal", "num"})
-        if (type.find(name) != std::string::npos) return true;
-    return false;
 }
 
 } // namespace
@@ -191,6 +184,7 @@ void AssetBrowserPanel::Render() {
             ClearSelection();
             const auto rows = assets::SelectionRows(*directory_root_, !current_search_query_.empty());
             selected_items_.insert(rows.begin(), rows.end());
+            preview_item_ = assets::PreviewSelection(selected_items_, nullptr);
         }
         // F5 - Refresh
         if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
@@ -204,14 +198,7 @@ void AssetBrowserPanel::Render() {
 
     // Main content: the tree, and the selected file's preview beside it (a
     // wide panel) or below it (a narrow one).
-    AssetItem* preview_item = nullptr;
-    for (auto* item : selected_items_) {
-        if (item && !item->is_directory) {
-            preview_item = item;
-            break;
-        }
-    }
-    const bool show_preview = show_dataset_preview_ && preview_item != nullptr;
+    const bool show_preview = show_dataset_preview_ && preview_item_ != nullptr;
     const float footer = ImGui::GetFrameHeightWithSpacing();
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const bool beside = avail.x >= kPreviewBesideMinWidth;
@@ -275,11 +262,16 @@ void AssetBrowserPanel::Render() {
 
     ImGui::EndChild();
 
-    if (show_preview) {
+    // Drawing the tree may have changed the selection since layout.
+    if (show_preview && preview_item_) {
         if (beside) ImGui::SameLine(0.0f, 0.0f);
         PreviewSplitter(beside);
         if (beside) ImGui::SameLine(0.0f, 0.0f);
-        RenderFilePreview(*preview_item, beside ? ImVec2(0.0f, -footer) : ImVec2(0.0f, preview_below_height_));
+        RenderFilePreview(*preview_item_, beside ? ImVec2(0.0f, -footer) : ImVec2(0.0f, preview_below_height_));
+    }
+    if ((!show_dataset_preview_ || !preview_item_) && preview_task_.Pending()) {
+        preview_task_.Cancel();
+        preview_key_ = {};
     }
 
     // Status bar at bottom
@@ -336,6 +328,7 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
     std::unordered_set<std::string> selected_paths;
     const std::string context_path = context_menu_item_ ? context_menu_item_->absolute_path : std::string();
     const std::string last_clicked_path = last_clicked_item_ ? last_clicked_item_->absolute_path : std::string();
+    const std::string preview_path = preview_item_ ? preview_item_->absolute_path : std::string();
     if (had_tree) {
         CollectOpenFolders(*directory_root_, open_folders);
         for (const AssetItem* item : selected_items_) selected_paths.insert(item->absolute_path);
@@ -367,9 +360,11 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
     if (selected_paths.empty() && context_path.empty() && last_clicked_path.empty()) return;
     for (AssetItem* item : assets::SelectionRows(*directory_root_, !current_search_query_.empty())) {
         if (selected_paths.count(item->absolute_path)) selected_items_.insert(item);
+        if (!preview_path.empty() && item->absolute_path == preview_path) preview_item_ = item;
         if (!context_path.empty() && item->absolute_path == context_path) context_menu_item_ = item;
         if (!last_clicked_path.empty() && item->absolute_path == last_clicked_path) last_clicked_item_ = item;
     }
+    preview_item_ = assets::PreviewSelection(selected_items_, preview_item_);
 }
 
 void AssetBrowserPanel::PollForExternalChanges() {
@@ -450,6 +445,7 @@ void AssetBrowserPanel::StartScan(bool reload_previews) {
 }
 
 void AssetBrowserPanel::ClearPreviews() {
+    preview_task_.Cancel();
     preview_key_ = {};
     preview_source_.reset();
     preview_registry_name_.clear();
@@ -1351,9 +1347,11 @@ void AssetBrowserPanel::SelectItem(AssetItem* item, bool ctrl_held, bool shift_h
         selected_items_.insert(item);
         last_clicked_item_ = item;
     }
+    preview_item_ = assets::PreviewSelection(selected_items_, item);
 }
 
 void AssetBrowserPanel::ClearSelection() {
+    preview_item_ = nullptr;
     selected_items_.clear();
     last_clicked_item_ = nullptr;
 }
@@ -1401,6 +1399,7 @@ void AssetBrowserPanel::FilterAssets(const std::string& query) {
         else it = selected_items_.erase(it);
     }
     if (!visible.count(last_clicked_item_)) last_clicked_item_ = nullptr;
+    preview_item_ = assets::PreviewSelection(selected_items_, preview_item_);
 }
 
 // Dataset integration methods
@@ -1488,6 +1487,7 @@ void AssetBrowserPanel::PreviewSplitter(bool beside) {
 }
 
 void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
+    preview_task_.Cancel();
     preview_key_.Capture(item);
     preview_source_.reset();
     preview_widths_.clear();
@@ -1498,43 +1498,29 @@ void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
     preview_registry_name_.clear();
     file_peek_ = assets::FilePeek{};
 
-    // A dataset a Data Input already loaded: its first rows through the data
-    // service (real types, any size, nothing read again).
     if (IsDatasetFile(item)) {
         auto& registry = DataRegistry::Instance();
         if (auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path)) {
             preview_registry_name_ = *name;
-            DataPreviewRequest request;
-            request.dataset_name = *name;
-            request.row_limit = kPreviewRows;
-            auto page = DataPreviewService::PreviewRegisteredTabular(registry, request);
-            preview_source_ = page.source;
-            if (page.ok) {
-                preview_dataset_name_ = *name;
-                file_peek_.ok = true;
-                file_peek_.table = true;
-                file_peek_.total_rows = page.total_rows;
-                for (auto& column : page.schema) {
-                    file_peek_.columns.push_back(std::move(column.name));
-                    file_peek_.numeric.push_back(IsNumericType(column.type));
-                    preview_column_types_.push_back(std::move(column.type));
-                }
-                file_peek_.rows = std::move(page.rows);
-                return;
-            }
+            preview_source_ = DataPreviewService::RegisteredSource(registry, *name);
         }
     }
-    // Otherwise a bounded read of the file itself.
-    file_peek_ = assets::PeekFile(item.absolute_path);
-    for (const bool numeric : file_peek_.numeric) preview_column_types_.push_back(numeric ? "num" : "text");
+    const auto kind = assets::KindOfPath(item.absolute_path, false);
+    if (!preview_registry_name_.empty() || assets::PeeksAsTable(item.absolute_path) || assets::PeeksAsText(kind)) {
+        preview_task_.Start(item.absolute_path, preview_registry_name_);
+    } else {
+        // Keep the HDF5 metadata browser and image rendering on their existing paths.
+        file_peek_ = assets::PeekFile(item.absolute_path);
+    }
 }
 
 void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& size) {
     bool stale = !preview_key_.Matches(item);
     const auto now = std::chrono::steady_clock::now();
-    if (!stale && IsDatasetFile(item) && now >= next_registry_check_) {
-        // Looking up the source canonicalizes the path on disk. Poll for
-        // registration changes independently of the frame rate.
+    auto ready = stale ? std::nullopt : preview_task_.TakeReady();
+    if (ready && !ready->dataset_name.empty()) preview_source_ = ready->source;
+    if (!stale && IsDatasetFile(item) && (ready || now >= next_registry_check_)) {
+        // Recheck on delivery as a registration may have changed during the read.
         auto& registry = DataRegistry::Instance();
         const auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path);
         stale = name ? *name != preview_registry_name_ : !preview_registry_name_.empty();
@@ -1543,8 +1529,14 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
             stale = current.owner_before(preview_source_) || preview_source_.owner_before(current);
         }
     }
-    if (stale) RefreshFilePreview(item);
-    if (stale || now >= next_registry_check_)
+    if (stale) {
+        RefreshFilePreview(item);
+    } else if (ready) {
+        file_peek_ = std::move(ready->peek);
+        preview_dataset_name_ = std::move(ready->dataset_name);
+        preview_column_types_ = std::move(ready->column_types);
+    }
+    if (stale || ready || now >= next_registry_check_)
         next_registry_check_ = now + std::chrono::milliseconds(250);
     const ui::Tokens& t = ui::CurrentTokens();
     const assets::FileKind kind = assets::KindOfPath(item.absolute_path, false);
@@ -1610,7 +1602,9 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
     ImGui::Spacing();
 
     // Body: rows, lines, a picture, or why there is nothing to show.
-    if (!file_peek_.ok) {
+    if (preview_task_.Pending()) {
+        ImGui::TextDisabled("Reading preview...");
+    } else if (!file_peek_.ok) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.warning, "%s", file_peek_.error.empty() ? "Could not read the file." : file_peek_.error.c_str());
         ImGui::PopTextWrapPos();
@@ -1733,6 +1727,7 @@ void AssetBrowserPanel::RenderPreviewTable() {
                                           : " rows of the loaded dataset.";
     ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled("%s", note.c_str());
+    if (!file_peek_.note.empty()) ImGui::TextDisabled("%s", file_peek_.note.c_str());
     ImGui::PopTextWrapPos();
 }
 

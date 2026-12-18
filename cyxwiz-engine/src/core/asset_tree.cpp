@@ -11,6 +11,17 @@
 #include <utility>
 
 namespace cyxwiz::assets {
+// Resolve only on selection changes. Pointer order can change on every scan.
+AssetItem* PreviewSelection(const std::set<AssetItem*>& selected, AssetItem* preferred) {
+    if (preferred && selected.count(preferred) && !preferred->is_directory) return preferred;
+    AssetItem* first = nullptr;
+    for (auto* item : selected) {
+        if (!item || item->is_directory) continue;
+        if (!first || item->absolute_path < first->absolute_path) first = item;
+    }
+    return first;
+}
+
 namespace {
 namespace fs = std::filesystem;
 

@@ -255,6 +255,7 @@ set(ENGINE_SOURCES
     src/core/session_query_service.cpp
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
+    src/core/asset_preview_task.cpp
     src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp

@@ -39,6 +39,17 @@ std::size_t Recount(const AssetItem& item) {
 
 int main() try {
     using namespace cyxwiz::assets;
+    {
+        AssetItem a, z, folder;
+        a.absolute_path = "a";
+        z.absolute_path = "z";
+        folder.is_directory = true;
+        Check(PreviewSelection({&a, &z}, &z) == &z, "prefer the selected click target");
+        Check(PreviewSelection({&folder, &z, &a}, &folder) == &a, "deterministic file when a folder is clicked");
+        Check(PreviewSelection({&folder, &z}, &a) == &z, "do not preview a deselected file");
+        Check(!PreviewSelection({&folder}, nullptr), "folders alone have no file preview");
+    }
+
     using Clock = std::chrono::steady_clock;
     const auto root = fs::temp_directory_path() /
         ("asset_tree_" + std::to_string(Clock::now().time_since_epoch().count()));

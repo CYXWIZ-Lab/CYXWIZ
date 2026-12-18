@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,8 @@ struct PreviewKey {
     void Capture(const AssetItem& item);
     bool Matches(const AssetItem& item) const;
 };
+
+AssetItem* PreviewSelection(const std::set<AssetItem*>& selected, AssetItem* preferred);
 
 const AssetItem* FindAsset(const AssetItem& root, const std::string& path);
 
