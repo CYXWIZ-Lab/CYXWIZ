@@ -22,8 +22,10 @@ the validation and test rows never shape them.
 
 ## Set it up
 
-1. Select the **Normalize** node. New Normalize nodes already have
-   **Statistics: From the training rows**; on an older graph, pick it.
+1. Select the **Normalize** node. New Normalize nodes on tables and
+   images already have **Statistics: From the training rows**; on an older
+   graph, pick it. (On an audio graph a new Normalize starts at **Per bin**
+   instead.)
 2. Choose **Per**:
    - **One value**: one mean and std over every value (tables and
      images).

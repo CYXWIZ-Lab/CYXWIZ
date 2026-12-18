@@ -8,6 +8,7 @@
 #include "../core/freeze_actions.h"
 #include "../core/live_graph_compile.h"
 #include "../core/graph_node_factory.h"
+#include "../core/new_node_graph_defaults.h"
 #include "subgraph_presentation.h"
 #include "training_flow_canvas.h"
 #include "node_documentation.h"
@@ -828,6 +829,8 @@ void NodeEditor::Render() {
             // The Nodes panel's Recent; extension nodes share one type.
             if (pending.type != NodeType::PluginCustom) cyxwiz::NodeMetadataRegistry::Instance().RecordUsage(pending.type);
             MLNode node = CreateNode(pending.type, pending.name);
+            // Nothing feeds it yet: the graph it joins decides (a Normalize on audio starts at Per bin).
+            cyxwiz::ApplyNewNodeGraphDefaults(node, nodes_, links_);
             ApplyUserNodeDefaults(node);
             for (const auto& [key, value] : pending.initial_parameters) node.parameters[key] = value;
 
@@ -857,6 +860,7 @@ void NodeEditor::Render() {
             // A node reading it, to its right (a kept test's Test Evaluation).
             if (pending.then_type && !node.outputs.empty()) {
                 MLNode then = CreateNode(*pending.then_type, pending.then_name);
+                cyxwiz::ApplyNewNodeGraphDefaults(then, nodes_, links_, node.id);
                 ApplyUserNodeDefaults(then);
                 if (!then.inputs.empty()) {
                     links_.push_back({next_link_id_++, node.id, node.outputs.front().id, then.id, then.inputs.front().id,
