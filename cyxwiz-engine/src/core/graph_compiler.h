@@ -1218,8 +1218,9 @@ private:
     // from the audio through a feature node (A3), its Means as wide as the
     // Mel bins (A4), a prior loss that trains its Means (A5: a Length
     // Regulator of the same Means by these Durations into a loss on the
-    // audio), its Durations read (A6, a warning). Returns its output's sample
-    // shape, [characters].
+    // audio). Returns its output's sample shape, [characters]. (A6, its
+    // Durations unread, is checked in Compile over every node: such an
+    // aligner is off the training path.)
     std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                                   const std::vector<gui::NodeLink>& links,
                                                   const std::unordered_map<int, std::vector<size_t>>& pin_shapes,

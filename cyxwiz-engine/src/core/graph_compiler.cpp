@@ -6048,6 +6048,20 @@ TrainingConfiguration GraphCompiler::Compile(
     const std::map<int, std::vector<size_t>> field_start_shapes =
         CompileFieldBinding(nodes, links, dataset_node, field_node, config);
     BindMadeLossTargets(nodes, links, config);
+    // A6 (TOFIX251 251.16a, a warning): an aligner whose Durations nothing
+    // reads leads to no loss, so it is off the training path and the shape
+    // walk never compiles it; checked here over every node.
+    for (const auto& node : nodes) {
+        if (node.type != gui::NodeType::MonotonicAlignment || node.outputs.empty()) continue;
+        const int durations_pin = node.outputs.front().id;
+        if (std::none_of(links.begin(), links.end(),
+                         [durations_pin](const gui::NodeLink& link) { return link.from_pin == durations_pin; })) {
+            AddIssue(config, IssueLevel::Warning,
+                     "Monotonic Alignment '" + node.name +
+                         "' finds durations that nothing reads: wire its Durations output to a Length Regulator.",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
+        }
+    }
     config.graph_plan.field_pins = config.fields;
     config.graph_plan.field_node_id = config.field_node_id;
     config.metric_learning_graph =
@@ -10687,13 +10701,6 @@ std::vector<size_t> GraphCompiler::CompileMonotonicAlignment(
         }
     }
 
-    // Durations nobody reads (A6, a warning).
-    if (std::none_of(links.begin(), links.end(),
-                     [&](const gui::NodeLink& link) { return link.from_pin == durations_pin; })) {
-        AddIssue(config, IssueLevel::Warning,
-                 name + " finds durations that nothing reads: wire its Durations output to a Length Regulator.",
-                 node.id, node.name, errors::Compiler::InvalidConnectivity);
-    }
     return {characters};
 }
 
