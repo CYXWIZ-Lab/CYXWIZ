@@ -1340,13 +1340,20 @@ void CheckRunObjective(const std::string& name, const json& c, const cyxwiz::Tra
         Check(head.size() == 1 && single.Total() == 2.0f * single.Loss(0),
               name + ": one loss of weight 2 counts twice in the total");
         doubled.Backward(model, head, step);
-        // Head B's layer: no gradient reaches it from the first loss, and it
-        // keeps the one it had (a run reaches every layer on its path).
+        // Head B's layer: no gradient reaches it from the first loss, so it
+        // has none this step (PyTorch's None: the optimizer leaves it), not
+        // the one an earlier backward left in it.
         size_t head_b = 0;
         LayerNamed(config, "Head B", &head_b);
         const std::string head_b_prefix = "layer" + std::to_string(head_b) + ".";
-        for (const auto& [key, value] : model.GetGradients()) {
-            if (key.rfind(head_b_prefix, 0) == 0) continue;
+        const auto reaches_head_b = [&](const std::map<std::string, cyxwiz::Tensor>& gradients) {
+            return std::any_of(gradients.begin(), gradients.end(),
+                               [&](const auto& entry) { return entry.first.rfind(head_b_prefix, 0) == 0; });
+        };
+        Check(!reaches_head_b(alone), name + ": a backward of the first loss alone gives Head B no gradient");
+        const auto both = model.GetGradients();
+        Check(!reaches_head_b(both), name + ": the weighted first loss gives Head B no gradient either");
+        for (const auto& [key, value] : both) {
             Check(alone.count(key) && same_bits(value, alone.at(key) * 2.0f),
                   name + ": one loss of weight 2 doubles the gradient of " + key + ", bit for bit");
         }
