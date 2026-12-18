@@ -107,6 +107,7 @@ set(CYXWIZ_PLUGIN_SDK_HEADERS
     plugin/interfaces/i_task_provider.h
     plugin/interfaces/i_panel_provider.h
     plugin/interfaces/i_preferences_provider.h
+    plugin/interfaces/i_program_service.h
     plugin/interfaces/i_tensor_node_provider.h
     plugin/interfaces/i_training_hook.h
     core/extension_node_contract.h
@@ -145,6 +146,8 @@ add_library(cyxwiz-plugin-host STATIC
     src/plugin/security/safe_execute.cpp
     src/plugin/security/tweetnacl.c
     src/plugin/plugin_fingerprint.cpp
+    src/plugin/plugin_programs.cpp
+    src/core/child_process.cpp
 )
 # The Engine reads the same headers from src/ (never also from the SDK copy).
 target_include_directories(cyxwiz-plugin-host PUBLIC
@@ -175,7 +178,6 @@ set(ENGINE_SOURCES
     src/core/engine_config.cpp
     src/core/user_folders.cpp
     src/core/python_detector.cpp
-    src/core/child_process.cpp
     src/core/python_package_smoke.cpp
     src/core/window_manager.cpp
     src/core/installer_catalog_arguments.cpp
@@ -253,6 +255,7 @@ set(ENGINE_SOURCES
     src/core/session_query_service.cpp
     src/core/query_result_cache.cpp
     src/core/asset_preview.cpp
+    src/core/asset_tree.cpp
     src/core/dataset_table_slice.cpp
     src/core/table_grid_rows.cpp
     src/core/dataset_contract.cpp
@@ -777,7 +780,6 @@ set(ENGINE_SOURCES
     src/inference/text_inference_input.cpp
     src/core/language_model_chat.cpp
     src/core/language_model_checkpoints.cpp
-    src/core/graph_run_identity.cpp
     src/core/resume_run_presentation.cpp
     src/core/language_model_loader.cpp
     # DNN inference (Phase 3)
@@ -1533,12 +1535,25 @@ set_target_properties(test_python_requirements PROPERTIES
 add_executable(test_child_process
     tests/test_child_process.cpp
 )
-target_link_libraries(test_child_process PRIVATE cyxwiz-engine-lib)
+target_link_libraries(test_child_process PRIVATE cyxwiz-plugin-host)
 
 set_target_properties(test_child_process PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 add_test(NAME test_child_process COMMAND test_child_process)
+
+# ===== Test: programs a plugin brings =====
+add_executable(plugin_program_child tests/plugin_program_child.cpp)
+set_target_properties(plugin_program_child PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test_plugins/program_child")
+add_executable(test_plugin_programs tests/test_plugin_programs.cpp)
+target_link_libraries(test_plugin_programs PRIVATE cyxwiz-plugin-host)
+target_compile_definitions(test_plugin_programs PRIVATE PROGRAM_CHILD="$<TARGET_FILE:plugin_program_child>")
+add_dependencies(test_plugin_programs plugin_program_child)
+set_target_properties(test_plugin_programs PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+add_test(NAME test_plugin_programs COMMAND test_plugin_programs)
 
 # ===== Test: Sandbox Timeout =====
 # Starts its own interpreter on the Python the build uses.
@@ -7041,6 +7056,12 @@ set_target_properties(test_test_predictions_table PROPERTIES
 add_test(NAME test_predictions_table COMMAND test_test_predictions_table)
 
 # ===== Test: Asset Browser light preview (TOFIX140) =====
+add_executable(test_asset_tree tests/test_asset_tree.cpp src/core/asset_tree.cpp)
+target_include_directories(test_asset_tree PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+set_target_properties(test_asset_tree PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME asset_tree COMMAND test_asset_tree)
+
 add_executable(test_asset_preview
     tests/test_asset_preview.cpp
 )

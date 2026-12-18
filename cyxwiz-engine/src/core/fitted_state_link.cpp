@@ -1,4 +1,5 @@
 #include "fitted_state_link.h"
+#include "fitted_state_path.h"
 
 #include "node_metadata_registry.h"
 
@@ -286,8 +287,9 @@ void DeleteReplaced(SavedStates& s, const std::string& path) {
     }
     s.waiting.erase(path);
     std::error_code error;
-    fs::remove(path, error);
-    if (fs::is_directory(folder, error) && fs::is_empty(folder, error)) fs::remove(folder, error);
+    fs::remove(FittedStateIoPath(path), error);
+    const auto directory = FittedStateIoPath(folder);
+    if (fs::is_directory(directory, error) && fs::is_empty(directory, error)) fs::remove(directory, error);
 }
 
 }  // namespace

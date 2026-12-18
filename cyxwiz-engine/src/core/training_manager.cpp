@@ -211,8 +211,7 @@ bool TrainingManager::StartTrainingCommon(
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto run_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    const auto trace_snapshot = TrainingTraceCollector::Instance().Snapshot();
-    if (!trace_snapshot.available || trace_snapshot.status != "running") {
+    if (!TrainingTraceCollector::Instance().IsRunning()) {
         TrainingTraceCollector::Instance().StartRun(
             "train-" + std::to_string(run_ms));
     } else {

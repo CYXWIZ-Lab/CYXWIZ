@@ -4,6 +4,7 @@
 #include "registries/plugin_analytics_registry.h"
 #include "registries/plugin_data_loader_registry.h"
 #include "registries/plugin_panel_registry.h"
+#include "security/permission_store.h"
 #include "../core/extension_node_registry.h"
 #include "../core/user_folders.h"
 
@@ -66,6 +67,7 @@ void SetLoadAtStartup(const std::string& plugin_id, const std::string& folder, b
 }
 
 size_t LoadStartupPlugins(PluginManager& manager) {
+    security::PermissionStore::Instance().Load();  // the answers of earlier sessions
     size_t loaded = 0;
     std::vector<PluginStartupEntry> packs;
     for (const auto& pack : manager.GetPackPlugins())

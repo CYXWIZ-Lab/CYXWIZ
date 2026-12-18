@@ -1456,8 +1456,7 @@ void TrainingExecutor::Train(
             TrainingTraceCollector::Instance().RecordRuntimeWarning(source, message);
         }
     });
-    const auto trace_snapshot = TrainingTraceCollector::Instance().Snapshot();
-    if (!trace_snapshot.available || trace_snapshot.status != "running") {
+    if (!TrainingTraceCollector::Instance().IsRunning()) {
         TrainingTraceCollector::Instance().StartRun(training_run_id);
     } else {
         TrainingTraceCollector::Instance().RecordRuntimeEvent(

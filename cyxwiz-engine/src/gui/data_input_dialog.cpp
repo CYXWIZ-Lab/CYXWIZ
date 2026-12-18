@@ -143,6 +143,14 @@ DataInputDialog::DataInputDialog(MLNode* node)
                 max_rows_ = 0;
             }
         }
+        // A JSON file's reading as saved: Apply writes these back, so without
+        // them it set json_lines to false and cleared json_path on every load.
+        if (const auto lines = node_->parameters.find("json_lines"); lines != node_->parameters.end())
+            json_lines_ = lines->second == "true";
+        if (const auto json_path = node_->parameters.find("json_path"); json_path != node_->parameters.end()) {
+            std::strncpy(json_path_, json_path->second.c_str(), sizeof(json_path_) - 1);
+            json_path_[sizeof(json_path_) - 1] = '\0';
+        }
         if (node_->parameters.count("folder_path")) {
             const std::string resolved =
                 cyxwiz::ResolveProjectDataPath(node_->parameters["folder_path"], project_root);

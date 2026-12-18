@@ -216,6 +216,7 @@ add_library(cyxwiz-training-core STATIC
     ${_cyxwiz_engine_src}/core/machine_capability.cpp
     ${_cyxwiz_engine_src}/core/graph_job_memory_probe.cpp
     ${_cyxwiz_engine_src}/core/training_checkpoint.cpp
+    ${_cyxwiz_engine_src}/core/graph_run_identity.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_manifest.cpp
     ${_cyxwiz_engine_src}/core/checkpoint_payload_io.cpp
 )

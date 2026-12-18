@@ -292,8 +292,9 @@ Tensor MultiHeadAttentionLayer::Backward(const Tensor& grad_output) {
     const std::vector<size_t> kv_weight_shape{kv_dim, embed_dim};
     if (shape != q_shape || cached_query_.Shape() != q_shape ||
         cached_key_.Shape() != kv_shape || cached_value_.Shape() != kv_shape ||
-        cached_Q_.Shape() != q_shape || cached_K_.Shape() != projected_kv_shape ||
-        cached_V_.Shape() != projected_kv_shape || cached_context_.Shape() != q_shape ||
+        ((!cached_fused_ || qk_norm_) &&
+         (cached_Q_.Shape() != q_shape || cached_K_.Shape() != projected_kv_shape)) ||
+        (!cached_fused_ && cached_V_.Shape() != projected_kv_shape) || cached_context_.Shape() != q_shape ||
         (!cached_fused_ &&
          cached_attn_weights_.Shape() != std::vector<size_t>{seq_len_q, seq_len_kv, batch_size, num_heads}) ||
         W_q_.Shape() != weight_shape || W_k_.Shape() != kv_weight_shape ||

@@ -2,6 +2,7 @@
 #include "user_folders.h"
 #include "column_list.h"
 #include "fitted_state_link.h"
+#include "fitted_state_path.h"
 #include "dataset_lineage.h"
 #include "sha256_digest.h"
 #include "hashing_output_stream.h"
@@ -59,6 +60,7 @@
 #include <fstream>
 #include <filesystem>
 #include <queue>
+#include <unordered_map>
 #include <regex>
 #include <sstream>
 #include <iomanip>
@@ -3190,7 +3192,7 @@ bool PipelineExecutor::ExecutePipeline(const std::string& pipeline_json) {
             if (path == node.parameters.end() || path->second.empty()) continue;
             std::error_code error;
             if (!node.automatic_parameters.count("state_path")) named.push_back(path->second);
-            else if (std::filesystem::is_regular_file(path->second, error)) saved.push_back(path->second);
+            else if (std::filesystem::is_regular_file(FittedStateIoPath(path->second), error)) saved.push_back(path->second);
         }
         EndFittedStateRun(fitted_state_handle, saved, named);
     };
@@ -3395,6 +3397,9 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
             std::optional<int> end_pin_index;
         };
         std::map<int, std::vector<PendingInputLink>> pending_inputs;
+        std::unordered_map<int, size_t> by_id;
+        by_id.reserve(j["nodes"].size());
+        nodes.reserve(j["nodes"].size());
 
         graph_path_ = j.value("graph", std::string());
         split_policy_ = TrainingSplitPolicyFromJson(j);
@@ -3411,7 +3416,12 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                 CanonicalizePipelineParameterAliases(
                     *node.runtime_type, node.parameters);
             }
-            nodes.push_back(node);
+            if (!by_id.emplace(node.id, nodes.size()).second) {
+                Error() = errors::FormatError(errors::Runtime::PipelineMalformed,
+                                             "Pipeline contains duplicate node id: " + std::to_string(node.id));
+                return false;
+            }
+            nodes.push_back(std::move(node));
         }
 
         // Build input/output connections
@@ -3419,19 +3429,16 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
             int start_node = link_json["start_node"];
             int end_node = link_json["end_node"];
 
-            auto start_it = std::find_if(nodes.begin(), nodes.end(),
-                                        [start_node](const Node& n) { return n.id == start_node; });
-            auto end_it = std::find_if(nodes.begin(), nodes.end(),
-                                      [end_node](const Node& n) { return n.id == end_node; });
-
-            if (start_it == nodes.end()) {
+            const auto start_it = by_id.find(start_node);
+            const auto end_it = by_id.find(end_node);
+            if (start_it == by_id.end()) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Link references missing start node id: " +
                         std::to_string(start_node));
                 return false;
             }
-            if (end_it == nodes.end()) {
+            if (end_it == by_id.end()) {
                 Error() = errors::FormatError(
                     errors::Runtime::PipelineMalformed,
                     "Link references missing end node id: " +
@@ -3439,7 +3446,7 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                 return false;
             }
 
-            start_it->outputs.push_back(end_node);
+            nodes[start_it->second].outputs.push_back(end_node);
             PendingInputLink pending;
             pending.start_node = start_node;
             if (link_json.contains("start_pin_index") &&
@@ -3483,9 +3490,7 @@ bool PipelineExecutor::ParsePipeline(const std::string& pipeline_json,
                     });
             }
 
-            auto end_it = std::find_if(
-                nodes.begin(), nodes.end(),
-                [end_node](const Node& node) { return node.id == end_node; });
+            auto* end_it = &nodes[by_id.at(end_node)];
             for (const auto& input : inputs) {
                 end_it->inputs.push_back(input.start_node);
                 end_it->input_links.push_back({
@@ -4021,7 +4026,7 @@ bool PipelineExecutor::ExecuteNode(const Node& node, ExecutionContext& ctx) {
         // It fits, saves the values and hands the file on its State output.
         if (!ExecuteNodeOperation(node, ctx)) return false;
         std::error_code error;
-        if (state_path.empty() || !std::filesystem::is_regular_file(state_path, error)) {
+        if (state_path.empty() || !std::filesystem::is_regular_file(FittedStateIoPath(state_path), error)) {
             ReportError(node.name + ": the fitted values were not saved");
             return false;
         }
@@ -7487,53 +7492,42 @@ uint64_t PipelineExecutor::ComputeNodeHash(const Node& node) const {
     uint64_t hash = 14695981039346656037ULL;  // FNV offset basis
     constexpr uint64_t prime = 1099511628211ULL;  // FNV prime
 
-    // Hash node type
-    for (char c : node.type) {
-        hash ^= static_cast<uint64_t>(c);
-        hash *= prime;
-    }
-
-    // Hash all parameters (sorted for consistency); not the ones the run
-    // sets, which change at each run.
-    std::vector<std::pair<std::string, std::string>> sorted_params;
-    for (const auto& [key, value] : node.parameters)
-        if (!node.automatic_parameters.count(key)) sorted_params.emplace_back(key, value);
-    std::sort(sorted_params.begin(), sorted_params.end());
-
-    for (const auto& [key, value] : sorted_params) {
-        for (char c : key) {
-            hash ^= static_cast<uint64_t>(c);
-            hash *= prime;
-        }
-        for (char c : value) {
-            hash ^= static_cast<uint64_t>(c);
-            hash *= prime;
-        }
-    }
-
-    // The wiring: which node and output pin feeds each input.
+    // Delimit each field. Concatenating adjacent keys and values can otherwise
+    // hide a removed parameter or a change in where the value starts.
     auto mix = [&hash](const std::string& text) {
-        for (char c : text) {
-            hash ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+        hash ^= static_cast<uint64_t>(text.size());
+        hash *= prime;
+        for (unsigned char c : text) {
+            hash ^= c;
             hash *= prime;
         }
-        hash ^= 0xffULL;
-        hash *= prime;
     };
-    // A step after a Data Input reads its rows' partition: another split
-    // (seed, shares, label) is another input.
-    if (!node.inputs.empty() && !split_policy_key_.empty()) mix(split_policy_key_);
+    mix(node.type);
     mix(node.recipe);
+    if (!node.inputs.empty()) mix(split_policy_key_);
+    // parameters is already a sorted map. Skip run-generated paths.
+    for (const auto& [key, value] : node.parameters) {
+        if (node.automatic_parameters.count(key)) continue;
+        mix(key);
+        mix(value);
+    }
+    // Either end of a wire can change the meaning of the input, even when
+    // the list of predecessor nodes remains in exactly the same order.
+    mix(std::to_string(node.inputs.size()));
     for (size_t i = 0; i < node.inputs.size(); ++i) {
-        const auto pin = i < node.input_links.size() ? node.input_links[i].source_pin_index : std::nullopt;
-        mix(std::to_string(node.inputs[i]) + ":" + (pin ? std::to_string(*pin) : std::string("-")));
+        mix(std::to_string(node.inputs[i]));
+        const auto* link = i < node.input_links.size() ? &node.input_links[i] : nullptr;
+        mix(link && link->source_pin_index ? std::to_string(*link->source_pin_index) : "-");
+        mix(link && link->target_pin_index ? std::to_string(*link->target_pin_index) : "-");
     }
     // A parameter naming a file (a source, a vocabulary, a fitted state) makes
     // the node depend on that file's size and time, so an edited file reruns.
-    for (const auto& [key, value] : sorted_params) {
+    for (const auto& [key, value] : node.parameters) {
+        if (node.automatic_parameters.count(key)) continue;
         if (value.empty() || value.size() > 1024) continue;
         std::error_code error;
-        const std::filesystem::path path = ResolveProjectDataPath(value, project_root_);
+        std::filesystem::path path = ResolveProjectDataPath(value, project_root_);
+        if (key == "state_path") path = FittedStateIoPath(std::move(path));
         if (!std::filesystem::is_regular_file(path, error)) continue;
         const auto size = std::filesystem::file_size(path, error);
         const auto time = static_cast<long long>(std::filesystem::last_write_time(path, error).time_since_epoch().count());
@@ -7577,7 +7571,7 @@ void PipelineExecutor::RestoreRunCache(std::vector<Node>& nodes) {
         const bool output_kept = !cache.output.empty() && (registry.GetTableRef(cache.output).has_value() ||
                                                            registry.IsSparseFeatureDataset(cache.output));
         const bool artifact_kept = cache.model_artifact.empty() ||
-                                   std::filesystem::exists(cache.model_artifact, error);
+                                   std::filesystem::exists(FittedStateIoPath(cache.model_artifact), error);
         if (!output_kept || !artifact_kept) {
             run_cache_.erase(it);
             continue;
@@ -7616,24 +7610,26 @@ void PipelineExecutor::MarkDirtyNodes(std::vector<Node>& nodes) {
         }
     }
 
-    // Step 2: Propagate dirty flag to downstream nodes
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (auto& node : nodes) {
-            if (!node.needs_execution) {
-                // Check if any input node is dirty
-                for (int input_id : node.inputs) {
-                    const auto* input_node = FindNodeById(nodes, input_id);
-                    if (input_node && input_node->needs_execution) {
-                        node.needs_execution = true;
-                        changed = true;
-                        spdlog::debug("[Pipeline] Node {} marked dirty (upstream dependency changed)",
-                                     node.name);
-                        break;
-                    }
-                }
-            }
+    // Traverse each dirty node once, regardless of the JSON storage order.
+    // ParsePipeline builds the reverse edges alongside the input list.
+    std::queue<Node*> pending;
+    for (auto& node : nodes)
+        if (node.needs_execution) pending.push(&node);
+    if (pending.empty() || pending.size() == nodes.size()) return;
+
+    std::unordered_map<int, Node*> by_id;
+    by_id.reserve(nodes.size());
+    for (auto& node : nodes) by_id.emplace(node.id, &node);
+    while (!pending.empty()) {
+        const auto* source = pending.front();
+        pending.pop();
+        for (int id : source->outputs) {
+            const auto found = by_id.find(id);
+            if (found == by_id.end() || found->second->needs_execution) continue;
+            auto* next = found->second;
+            next->needs_execution = true;
+            pending.push(next);
+            spdlog::debug("[Pipeline] Node {} marked dirty (upstream dependency changed)", next->name);
         }
     }
 }

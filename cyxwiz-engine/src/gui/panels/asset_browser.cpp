@@ -6,7 +6,6 @@
 #include "../ui_widgets.h"
 #include "../editor_fonts.h"
 #include "../../core/project_manager.h"
-#include "../../core/data_input_formats.h"
 #include "../file_browser_launch.h"
 #include "table_viewer.h"
 #include <imgui.h>
@@ -127,27 +126,13 @@ void AssetBrowserPanel::Render() {
         Refresh();
     }
 
-    // Check if async scan completed and swap in the new tree
-    if (scan_completed_.load()) {
-        std::unique_ptr<AssetItem> rescanned;
-        {
-            std::lock_guard<std::mutex> lock(pending_tree_mutex_);
-            rescanned = std::move(pending_directory_root_);
-        }
-        if (rescanned) {
-            ApplyRescannedTree(std::move(rescanned));
-        }
-        scan_completed_.store(false);
-        is_scanning_directory_.store(false);
-    }
-
-    PollForExternalChanges();
-
     // Collapsed or behind another dock tab: skip the body (TOFIX129 0.6).
     if (!ImGui::Begin(GetName(), &visible_)) {
         ImGui::End();
         return;
     }
+
+    PollForExternalChanges();
 
     // Toolbar at top
     RenderToolbar();
@@ -203,12 +188,9 @@ void AssetBrowserPanel::Render() {
         }
         // Ctrl+A - Select all
         if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A) && directory_root_) {
-            std::vector<AssetItem*> all_items;
-            GetFlatItemList(directory_root_.get(), all_items);
-            selected_items_.clear();
-            for (auto* item : all_items) {
-                selected_items_.insert(item);
-            }
+            ClearSelection();
+            const auto rows = assets::SelectionRows(*directory_root_, !current_search_query_.empty());
+            selected_items_.insert(rows.begin(), rows.end());
         }
         // F5 - Refresh
         if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
@@ -319,7 +301,9 @@ void AssetBrowserPanel::SetProjectRoot(const std::string& root) {
     const bool changed = root != project_root_;
     if (changed) {
         // A different project starts with a fresh view and a fresh fingerprint.
+        ClearPreviews();
         directory_root_.reset();
+        file_count_ = 0;
         ClearSelection();
         context_menu_item_ = nullptr;
         have_disk_signature_ = false;
@@ -327,53 +311,10 @@ void AssetBrowserPanel::SetProjectRoot(const std::string& root) {
     project_root_ = root;
     // The same project again (the window was built after the start page opened
     // it, then the project-opened callback ran): one scan is enough (TOFIX159 D3).
-    if (changed || (!directory_root_ && !is_scanning_directory_.load())) Refresh();
+    if (changed || (!directory_root_ && !scanning_task_id_)) Refresh();
 }
 
 namespace {
-
-// Fingerprint of what the tree shows: every visible entry's path, size and
-// modification time, with the scanner's filters (hidden entries and .cyxwiz
-// project files skipped). Any add, delete, rename or write changes it.
-// The project's cache/ folder and *.tmp files are left out: the Engine writes
-// them itself (cache/materialized while training prepares, cache/query_results
-// on each query, cache/ingestion), so they are not a change made to the project.
-std::uint64_t ProjectDiskSignature(const std::string& root, bool show_hidden) {
-    std::uint64_t hash = 1469598103934665603ULL;  // FNV-1a
-    const auto mix = [&hash](const void* data, size_t size) {
-        const auto* bytes = static_cast<const unsigned char*>(data);
-        for (size_t i = 0; i < size; ++i) {
-            hash ^= bytes[i];
-            hash *= 1099511628211ULL;
-        }
-    };
-    std::error_code ec;
-    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec);
-    const fs::recursive_directory_iterator end;
-    while (!ec && it != end) {
-        const fs::path& path = it->path();
-        const std::string name = path.filename().string();
-        std::error_code entry_ec;
-        std::error_code same_ec;
-        const bool engine_cache = name == "cache" && fs::equivalent(path.parent_path(), root, same_ec);
-        if ((!show_hidden && !name.empty() && name[0] == '.') || path.extension() == ".cyxwiz" ||
-            path.extension() == ".tmp" || engine_cache) {
-            if (it->is_directory(entry_ec)) it.disable_recursion_pending();
-            it.increment(ec);
-            continue;
-        }
-        const std::string text = path.string();
-        mix(text.data(), text.size());
-        if (!it->is_directory(entry_ec)) {
-            const auto size = it->file_size(entry_ec);
-            mix(&size, sizeof(size));
-        }
-        const auto time = it->last_write_time(entry_ec).time_since_epoch().count();
-        mix(&time, sizeof(time));
-        it.increment(ec);
-    }
-    return hash;
-}
 
 void CollectOpenFolders(const AssetBrowserPanel::AssetItem& item, std::unordered_set<std::string>& open) {
     if (item.is_directory && item.is_expanded) open.insert(item.absolute_path);
@@ -405,7 +346,17 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
         RestoreOpenFolders(*directory_root_, open_folders);
         force_tree_state_ = true;  // apply the restored open state this frame
     }
-    SortAssets();
+    if (show_quick_preview_) {
+        const auto* current = assets::FindAsset(*directory_root_, quick_preview_key_.path);
+        if (!current || current->is_directory) {
+            show_quick_preview_ = false;
+            quick_preview_renderer_.Invalidate();
+        } else if (!quick_preview_key_.Matches(*current)) {
+            quick_preview_key_.Capture(*current);
+            quick_preview_renderer_.Invalidate();
+        }
+    }
+    if (!current_search_query_.empty()) assets::FilterTree(*directory_root_, current_search_query_);
 
     // Old item pointers died with the old tree: re-point by path, or drop.
     ClearSelection();
@@ -413,9 +364,8 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
     if (!context_path.empty() && context_path == directory_root_->absolute_path) {
         context_menu_item_ = directory_root_.get();
     }
-    std::vector<AssetItem*> items;
-    GetFlatItemList(directory_root_.get(), items);
-    for (AssetItem* item : items) {
+    if (selected_paths.empty() && context_path.empty() && last_clicked_path.empty()) return;
+    for (AssetItem* item : assets::SelectionRows(*directory_root_, !current_search_query_.empty())) {
         if (selected_paths.count(item->absolute_path)) selected_items_.insert(item);
         if (!context_path.empty() && item->absolute_path == context_path) context_menu_item_ = item;
         if (!last_clicked_path.empty() && item->absolute_path == last_clicked_path) last_clicked_item_ = item;
@@ -423,182 +373,106 @@ void AssetBrowserPanel::ApplyRescannedTree(std::unique_ptr<AssetItem> new_root) 
 }
 
 void AssetBrowserPanel::PollForExternalChanges() {
-    if (!visible_ || project_root_.empty()) return;
+    if (project_root_.empty() || scanning_task_id_) return;
     if (change_probe_.valid()) {
         if (change_probe_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-        const std::uint64_t signature = change_probe_.get();
-        if (change_probe_root_ != project_root_) return;  // project switched meanwhile
-        const bool changed = have_disk_signature_ && signature != last_disk_signature_;
-        last_disk_signature_ = signature;
-        have_disk_signature_ = true;
-        if (changed && !is_scanning_directory_.load()) {
-            spdlog::info("Asset browser: project files changed on disk; rescanning");
-            Refresh();
+        try {
+            const auto signature = change_probe_.get();
+            if (change_probe_owner_.expired()) return;
+            if (!have_disk_signature_ || signature != last_disk_signature_) {
+                spdlog::info("Asset browser: project files changed on disk; rescanning");
+                StartScan(false);
+            }
+        } catch (const std::exception& e) {
+            spdlog::warn("Asset browser change check failed: {}", e.what());
         }
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (now < next_change_probe_ || is_scanning_directory_.load()) return;
+    if (now < next_change_probe_ || !scan_) return;
     next_change_probe_ = now + std::chrono::seconds(2);
-    change_probe_root_ = project_root_;
-    change_probe_ = std::async(std::launch::async, ProjectDiskSignature, project_root_, show_hidden_files_);
+    const assets::ProjectScan request{project_root_, show_hidden_files_,
+        ProjectManager::Instance().IsPythonEnvSetupPending(project_root_)};
+    change_probe_owner_ = scan_;
+    change_probe_ = std::async(std::launch::async, [request, owner = change_probe_owner_] {
+        return assets::ProjectDiskSignature(request, [&owner](std::size_t) { return owner.expired(); });
+    });
 }
 
 void AssetBrowserPanel::Refresh() {
+    StartScan(true);
+}
+
+void AssetBrowserPanel::StartScan(bool reload_previews) {
     if (project_root_.empty()) {
         Clear();
         return;
     }
 
-    // If already scanning, cancel and restart
-    if (is_scanning_directory_.load()) {
-        AsyncTaskManager::Instance().Cancel(scanning_task_id_);
-    }
-
+    if (scanning_task_id_) AsyncTaskManager::Instance().Cancel(scanning_task_id_);
     spdlog::debug("Refreshing asset browser async for project: {}", project_root_);
-
-    is_scanning_directory_.store(true);
-    scan_completed_.store(false);
-
-    // Capture necessary values for the async task
-    std::string project_root = project_root_;
-    bool show_hidden = show_hidden_files_;
-
+    const assets::ProjectScan request{project_root_, show_hidden_files_,
+        ProjectManager::Instance().IsPythonEnvSetupPending(project_root_)};
+    scan_ = std::make_shared<assets::ProjectTree>();
+    const std::weak_ptr<assets::ProjectTree> owner = scan_;
     scanning_task_id_ = AsyncTaskManager::Instance().RunAsync(
         "Scanning project files",
-        [this, project_root, show_hidden](LambdaTask& task) {
+        [request, sort = sort_mode_, owner](LambdaTask& task) {
             task.ReportProgress(0.0f, "Scanning directory structure...");
-
-            // Build the tree in background
-            auto new_root = std::make_unique<AssetItem>();
-            new_root->name = "Project";
-            new_root->is_directory = true;
-            new_root->is_expanded = true;
-            new_root->absolute_path = project_root;
-            new_root->relative_path = "";
-
-            // Track processed entries for progress reporting (no pre-counting)
-            size_t processed_entries = 0;
-
+            auto tree = assets::ReadProjectTree(request, sort, [&](std::size_t visited) {
+                if (visited && visited % 100 == 0)
+                    task.ReportProgress(-1.0f, fmt::format("Scanning files... ({} found)", visited));
+                return task.ShouldStop() || owner.expired();
+            });
             if (task.ShouldStop()) return;
-
-            // Recursively build tree from a directory
-            std::function<void(AssetItem&, const fs::path&)> build_tree;
-            build_tree = [&](AssetItem& parent, const fs::path& dir_path) {
-                if (!fs::exists(dir_path) || !fs::is_directory(dir_path)) return;
-                if (task.ShouldStop()) return;
-
-                try {
-                    for (const auto& entry : fs::directory_iterator(dir_path)) {
-                        if (task.ShouldStop()) return;
-
-                        std::string filename = entry.path().filename().string();
-
-                        // Skip .cyxwiz project files
-                        std::string ext = entry.path().extension().string();
-                        if (ext == ".cyxwiz") {
-                            continue;
-                        }
-
-                        // Skip hidden files unless show_hidden is true
-                        if (!show_hidden && !filename.empty() && filename[0] == '.') {
-                            continue;
-                        }
-
-                        auto item = std::make_unique<AssetItem>();
-                        item->name = entry.path().filename().string();
-                        item->absolute_path = entry.path().string();
-                        // Make relative path manually since we don't have ProjectManager in thread
-                        item->relative_path = fs::relative(entry.path(), project_root).string();
-                        item->is_directory = entry.is_directory();
-
-                        if (entry.is_directory()) {
-                            item->type = AssetType::Folder;
-                            item->is_expanded = false;
-                            // Recursively scan subdirectories
-                            build_tree(*item, entry.path());
-                        } else {
-                            item->type = DetermineAssetType(entry.path().string());
-                            try {
-                                item->file_size = fs::file_size(entry.path());
-                            } catch (...) {
-                                item->file_size = 0;
-                            }
-                        }
-
-                        // Get last modified time
-                        try {
-                            auto ftime = fs::last_write_time(entry.path());
-                            auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                                ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-                            auto time = std::chrono::system_clock::to_time_t(sctp);
-                            char buf[64];
-                            std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", std::localtime(&time));
-                            item->modified_time = buf;
-                        } catch (...) {
-                            item->modified_time = "Unknown";
-                        }
-
-                        parent.children.push_back(std::move(item));
-
-                        // Update progress periodically (every 100 files) - indeterminate progress
-                        processed_entries++;
-                        if (processed_entries % 100 == 0) {
-                            // Use a pulsing progress without total (0.0 = indeterminate in UI)
-                            task.ReportProgress(-1.0f, fmt::format("Scanning files... ({} found)", processed_entries));
-                        }
-                    }
-                } catch (const std::exception& e) {
-                    spdlog::warn("Error scanning directory {}: {}", dir_path.string(), e.what());
-                }
-            };
-
-            // Build tree from project root
-            build_tree(*new_root, project_root);
-
-            if (task.ShouldStop()) return;
-
-            task.ReportProgress(0.95f, "Finalizing...");
-
-            // Store the result
-            {
-                std::lock_guard<std::mutex> lock(pending_tree_mutex_);
-                pending_directory_root_ = std::move(new_root);
-            }
-            scan_completed_.store(true);
-
-            task.MarkCompleted();
+            if (auto result = owner.lock()) *result = std::move(tree);
         },
-        nullptr, // No progress callback needed
-        [this](bool success, const std::string& error) {
-            // Note: If the task was cancelled (e.g., new scan started), success will be false
-            // but that's expected behavior, not an error. Only log actual failures.
-            if (!success && !error.empty()) {
-                spdlog::error("Directory scan failed: {}", error);
+        nullptr,
+        [this, reload_previews](bool success, const std::string& error) {
+            // The manager delivers this on the main thread only while this
+            // particular scan is current, including on same-project refresh.
+            scanning_task_id_ = 0;
+            next_change_probe_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            if (!success || !scan_->root) {
+                if (!error.empty()) spdlog::error("Directory scan failed: {}", error);
+                have_disk_signature_ = false;
+                return;
             }
-            // Reset scanning state on any completion (success, cancel, or failure)
-            is_scanning_directory_.store(false);
-        }
-    );
+            file_count_ = scan_->files;
+            last_disk_signature_ = scan_->signature;
+            have_disk_signature_ = true;
+            if (reload_previews) {
+                preview_key_ = {};
+                quick_preview_renderer_.Invalidate();
+            }
+            ApplyRescannedTree(std::move(scan_->root));
+        }, owner);
+}
+
+void AssetBrowserPanel::ClearPreviews() {
+    preview_key_ = {};
+    preview_source_.reset();
+    preview_registry_name_.clear();
+    preview_dataset_name_.clear();
+    preview_column_types_.clear();
+    preview_widths_.clear();
+    file_peek_ = {};
+    embedded_image_renderer_.reset();
+    show_quick_preview_ = false;
+    quick_preview_key_ = {};
+    quick_preview_renderer_.Invalidate();
 }
 
 void AssetBrowserPanel::Clear() {
-    // Cancel any ongoing directory scan
-    if (is_scanning_directory_.load()) {
-        AsyncTaskManager::Instance().Cancel(scanning_task_id_);
-        is_scanning_directory_.store(false);
-    }
-    scan_completed_.store(false);
-
-    // Clear pending tree data
-    {
-        std::lock_guard<std::mutex> lock(pending_tree_mutex_);
-        pending_directory_root_.reset();
-    }
-
+    ClearPreviews();
+    if (scanning_task_id_) AsyncTaskManager::Instance().Cancel(scanning_task_id_);
+    scanning_task_id_ = 0;
+    scan_.reset();
+    file_count_ = 0;
+    have_disk_signature_ = false;
+    needs_refresh_ = false;
     directory_root_.reset();
-    selected_items_.clear();
-    last_clicked_item_ = nullptr;
+    ClearSelection();
     context_menu_item_ = nullptr;
     project_root_.clear();
 }
@@ -674,7 +548,6 @@ void AssetBrowserPanel::RenderToolbar() {
             bool is_selected = (static_cast<int>(sort_mode_) == i);
             if (ImGui::Selectable(sort_names[i], is_selected)) {
                 sort_mode_ = static_cast<SortMode>(i);
-                SortAssets();
             }
             if (is_selected) {
                 ImGui::SetItemDefaultFocus();
@@ -698,7 +571,7 @@ void AssetBrowserPanel::RenderToolbar() {
 void AssetBrowserPanel::RenderDirectoryView() {
     // Show the loading indicator only for the first scan; a rescan keeps the
     // existing tree on screen without shifting it.
-    if (is_scanning_directory_.load() && !directory_root_) {
+    if (scanning_task_id_ && !directory_root_) {
         ImGui::TextColored(ui::CurrentTokens().running, ICON_FA_SPINNER " Scanning project files...");
         return;
     }
@@ -708,7 +581,9 @@ void AssetBrowserPanel::RenderDirectoryView() {
         return;
     }
 
-    // Render directory tree
+    // The scan sorted the tree in the background. A later sort change
+    // reaches closed folders only when their children are actually drawn.
+    assets::SortFolder(*directory_root_, sort_mode_);
     for (auto& child : directory_root_->children) {
         RenderAssetNode(*child);
     }
@@ -763,15 +638,7 @@ void AssetBrowserPanel::RenderDirectoryView() {
 }
 
 void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
-    // Filter: skip items that don't match search and have no matching children
-    if (!current_search_query_.empty()) {
-        bool matches = MatchesSearch(item, current_search_query_);
-        bool has_matching_children = item.is_directory && HasMatchingChildren(item, current_search_query_);
-
-        if (!matches && !has_matching_children) {
-            return;  // Skip this item entirely
-        }
-    }
+    if (!item.matches_filter) return;
 
     // Set up tree node flags
     ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
@@ -832,7 +699,7 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
     }
 
     // Sync our is_expanded state with ImGui's actual state (for directories)
-    if (item.is_directory && !is_leaf) {
+    if (item.is_directory && !is_leaf && current_search_query_.empty()) {
         item.is_expanded = node_open;
     }
 
@@ -934,7 +801,8 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
             if (!IsDatasetFile(item) && IsPreviewableFile(item)) {
                 if (ImGui::MenuItem(ICON_FA_EYE " Quick Preview")) {
                     show_quick_preview_ = true;
-                    quick_preview_path_ = item.absolute_path;
+                    quick_preview_key_.Capture(item);
+                    quick_preview_renderer_.Invalidate();
                 }
             }
             // Open in CyxWiz Studio (for .cyxgraph files only)
@@ -1041,6 +909,7 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
 
     // Recursively render children if node is open (and not a leaf)
     if (node_open && !is_leaf) {
+        assets::SortFolder(item, sort_mode_);
         for (auto& child : item.children) {
             RenderAssetNode(*child, depth + 1);
         }
@@ -1049,18 +918,20 @@ void AssetBrowserPanel::RenderAssetNode(AssetItem& item, int depth) {
 }
 
 void AssetBrowserPanel::RenderStatusBar() {
-    int total_items = CountItems();
+    const auto total_items = file_count_;
     int selected_count = static_cast<int>(selected_items_.size());
     auto& pm = ProjectManager::Instance();
 
+    const float available = ImGui::GetContentRegionAvail().x;
+    ImGui::BeginGroup();
     if (pm.HasActiveProject()) {
         if (selected_count > 0) {
-            ImGui::Text("%d selected | %d items | %s", selected_count, total_items, pm.GetProjectName().c_str());
+            ImGui::Text("%d selected | %zu items | %s", selected_count, total_items, pm.GetProjectName().c_str());
         } else {
-            ImGui::Text("%d items | %s", total_items, pm.GetProjectName().c_str());
+            ImGui::Text("%zu items | %s", total_items, pm.GetProjectName().c_str());
         }
     } else {
-        ImGui::Text("%d items | No project", total_items);
+        ImGui::Text("%zu items | No project", total_items);
     }
     if (asset_action_status_ != AssetActionStatus::None &&
         !asset_action_message_.empty()) {
@@ -1069,6 +940,15 @@ void AssetBrowserPanel::RenderStatusBar() {
             ? ui::CurrentTokens().error
             : ui::CurrentTokens().success;
         ImGui::TextColored(color, "| %s", asset_action_message_.c_str());
+    }
+    ImGui::EndGroup();
+    if (ImGui::GetItemRectSize().x > available && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+        ImGui::BeginTooltip();
+        ImGui::TextUnformatted(pm.HasActiveProject() ? pm.GetProjectName().c_str() : "No project");
+        if (asset_action_status_ != AssetActionStatus::None && !asset_action_message_.empty()) {
+            ImGui::TextUnformatted(asset_action_message_.c_str());
+        }
+        ImGui::EndTooltip();
     }
 }
 
@@ -1091,7 +971,7 @@ void AssetBrowserPanel::RenderNewFileDialog() {
         new_item.name = created.filename().string();
         new_item.absolute_path = created.string();
         new_item.relative_path = ProjectManager::Instance().MakeRelativePath(created.string());
-        new_item.type = DetermineAssetType(created.string());
+        new_item.type = assets::DetermineAssetType(created.string());
         new_item.is_directory = false;
         on_double_click_(new_item);
     }
@@ -1215,143 +1095,6 @@ void AssetBrowserPanel::RenderNewFolderDialog() {
 
         ImGui::EndPopup();
     }
-}
-
-void AssetBrowserPanel::BuildDirectoryTree() {
-    directory_root_ = std::make_unique<AssetItem>();
-    directory_root_->name = "Project";
-    directory_root_->is_directory = true;
-    directory_root_->is_expanded = true;
-
-    auto& pm = ProjectManager::Instance();
-    if (!pm.HasActiveProject()) return;
-
-    fs::path project_root = pm.GetProjectRoot();
-    directory_root_->absolute_path = project_root.string();
-    directory_root_->relative_path = "";
-
-    // Recursively build tree from a directory
-    std::function<void(AssetItem&, const fs::path&)> build_tree;
-    build_tree = [&](AssetItem& parent, const fs::path& dir_path) {
-        if (!fs::exists(dir_path) || !fs::is_directory(dir_path)) return;
-
-        try {
-            for (const auto& entry : fs::directory_iterator(dir_path)) {
-                std::string filename = entry.path().filename().string();
-
-                // Skip .cyxwiz project files - no need to show them in asset browser
-                std::string ext = entry.path().extension().string();
-                if (ext == ".cyxwiz") {
-                    continue;
-                }
-
-                // Skip hidden files (starting with .) unless show_hidden_files_ is true
-                if (!show_hidden_files_ && !filename.empty() && filename[0] == '.') {
-                    continue;
-                }
-
-                auto item = std::make_unique<AssetItem>();
-                item->name = entry.path().filename().string();
-                item->absolute_path = entry.path().string();
-                item->relative_path = pm.MakeRelativePath(entry.path().string());
-                item->is_directory = entry.is_directory();
-
-                if (entry.is_directory()) {
-                    item->type = AssetType::Folder;
-                    item->is_expanded = false;
-                    // Recursively scan subdirectories
-                    build_tree(*item, entry.path());
-                } else {
-                    item->type = DetermineAssetType(entry.path().string());
-                    // Get file size
-                    try {
-                        item->file_size = fs::file_size(entry.path());
-                    } catch (...) {
-                        item->file_size = 0;
-                    }
-                }
-
-                // Get last modified time
-                try {
-                    auto ftime = fs::last_write_time(entry.path());
-                    auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                        ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
-                    auto time = std::chrono::system_clock::to_time_t(sctp);
-                    char buf[64];
-                    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M", std::localtime(&time));
-                    item->modified_time = buf;
-                } catch (...) {
-                    item->modified_time = "Unknown";
-                }
-
-                parent.children.push_back(std::move(item));
-            }
-
-        } catch (const std::exception& e) {
-            spdlog::warn("Error building directory tree for {}: {}", dir_path.string(), e.what());
-        }
-    };
-
-    // Build tree from project root - scan ALL files and folders
-    build_tree(*directory_root_, project_root);
-
-    // Apply current sort mode
-    SortAssets();
-}
-
-AssetBrowserPanel::AssetType AssetBrowserPanel::DetermineAssetType(const std::string& path) {
-    std::string ext = fs::path(path).extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-
-    // Scripts
-    if (ext == ".py" || ext == ".pyw" || ext == ".cyx" || ext == ".ipynb") return AssetType::Script;
-
-    // Models (note: .h5 can be Keras models OR HDF5 datasets - we prioritize datasets)
-    if (ext == ".onnx" || ext == ".pt" || ext == ".safetensors" || ext == ".bin")
-        return AssetType::Model;
-
-    // Datasets: every format Data Input recognises, so each gets "Create Data Input"
-    if (data_input::DetectFormat(path)) return AssetType::Dataset;
-    for (const auto& external : data_input::ExternalFormats()) {
-        const auto extension = ext.empty() ? std::string{} : ext.substr(1);
-        if (std::find(external.extensions.begin(), external.extensions.end(), extension) != external.extensions.end())
-            return AssetType::Dataset;
-    }
-
-    // Checkpoints
-    if (ext == ".ckpt" || ext == ".checkpoint")
-        return AssetType::Checkpoint;
-
-    // Exports
-    if (ext == ".gguf" || ext == ".lora")
-        return AssetType::Export;
-
-    // Graphs
-    if (ext == ".cyxgraph") return AssetType::Graph;
-
-    // Plugins
-    if (ext == ".dll" || ext == ".so" || ext == ".dylib")
-        return AssetType::Plugin;
-
-    return AssetType::Unknown;
-}
-
-int AssetBrowserPanel::CountItems() const {
-    std::function<int(const AssetItem*)> count_recursive;
-    count_recursive = [&](const AssetItem* item) {
-        int count = item->is_directory ? 0 : 1;
-        for (const auto& child : item->children) {
-            count += count_recursive(child.get());
-        }
-        return count;
-    };
-
-    if (directory_root_) {
-        return count_recursive(directory_root_.get());
-    }
-
-    return 0;
 }
 
 void AssetBrowserPanel::CreateNewFolder() {
@@ -1584,12 +1327,6 @@ void AssetBrowserPanel::SetExpandedRecursive(AssetItem* item, bool expanded) {
     }
 }
 
-void AssetBrowserPanel::SortAssets() {
-    if (directory_root_) {
-        SortChildren(directory_root_.get());
-    }
-}
-
 bool AssetBrowserPanel::IsSelected(AssetItem* item) const {
     return selected_items_.find(item) != selected_items_.end();
 }
@@ -1621,76 +1358,14 @@ void AssetBrowserPanel::ClearSelection() {
     last_clicked_item_ = nullptr;
 }
 
-void AssetBrowserPanel::GetFlatItemList(AssetItem* root, std::vector<AssetItem*>& out_list) {
-    if (!root) return;
-    for (auto& child : root->children) {
-        out_list.push_back(child.get());
-        if (child->is_directory && child->is_expanded) {
-            GetFlatItemList(child.get(), out_list);
-        }
-    }
-}
-
 void AssetBrowserPanel::SelectRange(AssetItem* from, AssetItem* to) {
     if (!from || !to || !directory_root_) return;
-
-    // Build flat list of visible items
-    std::vector<AssetItem*> flat_list;
-    GetFlatItemList(directory_root_.get(), flat_list);
-
-    // Find indices
-    int from_idx = -1, to_idx = -1;
-    for (int i = 0; i < static_cast<int>(flat_list.size()); i++) {
-        if (flat_list[i] == from) from_idx = i;
-        if (flat_list[i] == to) to_idx = i;
-    }
-
-    if (from_idx == -1 || to_idx == -1) return;
-
-    // Select range
-    int start = std::min(from_idx, to_idx);
-    int end = std::max(from_idx, to_idx);
-
-    ClearSelection();
-    for (int i = start; i <= end; i++) {
-        selected_items_.insert(flat_list[i]);
-    }
+    const auto rows = assets::SelectionRows(*directory_root_, !current_search_query_.empty(), from, to);
+    if (rows.empty()) return;
+    selected_items_.clear();
+    selected_items_.insert(rows.begin(), rows.end());
 }
 
-void AssetBrowserPanel::SortChildren(AssetItem* parent) {
-    if (!parent) return;
-
-    std::sort(parent->children.begin(), parent->children.end(),
-        [this](const std::unique_ptr<AssetItem>& a, const std::unique_ptr<AssetItem>& b) {
-            // Directories always come first
-            if (a->is_directory != b->is_directory) {
-                return a->is_directory;
-            }
-
-            switch (sort_mode_) {
-                case SortMode::Name:
-                    return a->name < b->name;
-                case SortMode::Date:
-                    return a->modified_time > b->modified_time;  // Newest first
-                case SortMode::Size:
-                    return a->file_size > b->file_size;  // Largest first
-                case SortMode::Type:
-                    if (a->type != b->type) {
-                        return static_cast<int>(a->type) < static_cast<int>(b->type);
-                    }
-                    return a->name < b->name;
-                default:
-                    return a->name < b->name;
-            }
-        });
-
-    // Recursively sort children
-    for (auto& child : parent->children) {
-        if (child->is_directory) {
-            SortChildren(child.get());
-        }
-    }
-}
 
 std::string AssetBrowserPanel::FormatFileSize(std::uintmax_t size) const {
     const char* units[] = {"B", "KB", "MB", "GB", "TB"};
@@ -1712,34 +1387,20 @@ std::string AssetBrowserPanel::FormatFileSize(std::uintmax_t size) const {
 }
 
 void AssetBrowserPanel::FilterAssets(const std::string& query) {
-    // Store lowercase version of query for filtering
     current_search_query_ = query;
-    std::transform(current_search_query_.begin(), current_search_query_.end(),
-                   current_search_query_.begin(), ::tolower);
-}
-
-bool AssetBrowserPanel::MatchesSearch(const AssetItem& item, const std::string& query) const {
-    if (query.empty()) return true;
-
-    // Case-insensitive search in name
-    std::string lower_name = item.name;
-    std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(), ::tolower);
-
-    return lower_name.find(query) != std::string::npos;
-}
-
-bool AssetBrowserPanel::HasMatchingChildren(const AssetItem& item, const std::string& query) const {
-    if (query.empty()) return true;
-
-    for (const auto& child : item.children) {
-        if (MatchesSearch(*child, query)) {
-            return true;
-        }
-        if (child->is_directory && HasMatchingChildren(*child, query)) {
-            return true;
-        }
+    if (!directory_root_) return;
+    assets::FilterTree(*directory_root_, query);
+    // Search expands matching branches temporarily. Restore the user's open
+    // folders on clear and drop any selection that would now be hidden.
+    if (query.empty()) force_tree_state_ = true;
+    if (selected_items_.empty() && !last_clicked_item_) return;
+    const auto rows = assets::SelectionRows(*directory_root_, !query.empty());
+    const std::unordered_set<AssetItem*> visible(rows.begin(), rows.end());
+    for (auto it = selected_items_.begin(); it != selected_items_.end();) {
+        if (visible.count(*it)) ++it;
+        else it = selected_items_.erase(it);
     }
-    return false;
+    if (!visible.count(last_clicked_item_)) last_clicked_item_ = nullptr;
 }
 
 // Dataset integration methods
@@ -1764,12 +1425,12 @@ void AssetBrowserPanel::RenderQuickPreviewPopup() {
 
     ImGui::SetNextWindowSize(ImVec2(600, 500), ImGuiCond_FirstUseEver);
 
-    std::string title = "Quick Preview - " + fs::path(quick_preview_path_).filename().string() + "###QuickPreview";
+    std::string title = "Quick Preview - " + fs::path(quick_preview_key_.path).filename().string() + "###QuickPreview";
 
     if (ImGui::Begin(title.c_str(), &show_quick_preview_, ImGuiWindowFlags_NoDocking)) {
         // File info bar
-        auto content_type = ::gui::PreviewRenderer::DetectFileType(quick_preview_path_);
-        ImGui::TextColored(ui::CurrentTokens().accent_text, "%s", quick_preview_path_.c_str());
+        auto content_type = ::gui::PreviewRenderer::DetectFileType(quick_preview_key_.path);
+        ImGui::TextColored(ui::CurrentTokens().accent_text, "%s", quick_preview_key_.path.c_str());
         ImGui::SameLine(ImGui::GetContentRegionAvail().x - 80);
 
         // Type indicator
@@ -1790,7 +1451,7 @@ void AssetBrowserPanel::RenderQuickPreviewPopup() {
 
         // Render preview content
         ImGui::BeginChild("##QuickPreviewContent", ImVec2(0, 0), false);
-        quick_preview_renderer_.RenderFilePreview(quick_preview_path_);
+        quick_preview_renderer_.RenderFilePreview(quick_preview_key_.path);
         ImGui::EndChild();
     }
     ImGui::End();
@@ -1827,8 +1488,11 @@ void AssetBrowserPanel::PreviewSplitter(bool beside) {
 }
 
 void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
-    preview_path_ = item.absolute_path;
-    preview_modified_ = item.modified_time;
+    preview_key_.Capture(item);
+    preview_source_.reset();
+    preview_widths_.clear();
+    preview_column_start_ = 0;
+    if (embedded_image_renderer_) embedded_image_renderer_->Invalidate();
     preview_dataset_name_.clear();
     preview_column_types_.clear();
     preview_registry_name_.clear();
@@ -1838,40 +1502,50 @@ void AssetBrowserPanel::RefreshFilePreview(const AssetItem& item) {
     // service (real types, any size, nothing read again).
     if (IsDatasetFile(item)) {
         auto& registry = DataRegistry::Instance();
-        if (auto name = registry.FindTabularDatasetBySourcePath(preview_path_)) {
+        if (auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path)) {
             preview_registry_name_ = *name;
             DataPreviewRequest request;
             request.dataset_name = *name;
             request.row_limit = kPreviewRows;
-            const DataPreviewPage page = DataPreviewService::PreviewRegisteredTabular(registry, request);
+            auto page = DataPreviewService::PreviewRegisteredTabular(registry, request);
+            preview_source_ = page.source;
             if (page.ok) {
                 preview_dataset_name_ = *name;
                 file_peek_.ok = true;
                 file_peek_.table = true;
                 file_peek_.total_rows = page.total_rows;
-                for (const auto& column : page.schema) {
-                    file_peek_.columns.push_back(column.name);
+                for (auto& column : page.schema) {
+                    file_peek_.columns.push_back(std::move(column.name));
                     file_peek_.numeric.push_back(IsNumericType(column.type));
-                    preview_column_types_.push_back(column.type);
+                    preview_column_types_.push_back(std::move(column.type));
                 }
-                file_peek_.rows = page.rows;
+                file_peek_.rows = std::move(page.rows);
                 return;
             }
         }
     }
     // Otherwise a bounded read of the file itself.
-    file_peek_ = assets::PeekFile(preview_path_);
+    file_peek_ = assets::PeekFile(item.absolute_path);
     for (const bool numeric : file_peek_.numeric) preview_column_types_.push_back(numeric ? "num" : "text");
 }
 
 void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& size) {
-    bool stale = preview_path_ != item.absolute_path || preview_modified_ != item.modified_time;
-    // A Data Input loading (or dropping) this file changes what the preview shows.
-    if (!stale && IsDatasetFile(item)) {
-        const auto loaded = DataRegistry::Instance().FindTabularDatasetBySourcePath(item.absolute_path);
-        stale = loaded.value_or(std::string()) != preview_registry_name_;
+    bool stale = !preview_key_.Matches(item);
+    const auto now = std::chrono::steady_clock::now();
+    if (!stale && IsDatasetFile(item) && now >= next_registry_check_) {
+        // Looking up the source canonicalizes the path on disk. Poll for
+        // registration changes independently of the frame rate.
+        auto& registry = DataRegistry::Instance();
+        const auto name = registry.FindTabularDatasetBySourcePath(item.absolute_path);
+        stale = name ? *name != preview_registry_name_ : !preview_registry_name_.empty();
+        if (!stale && name) {
+            const auto current = DataPreviewService::RegisteredSource(registry, *name);
+            stale = current.owner_before(preview_source_) || preview_source_.owner_before(current);
+        }
     }
     if (stale) RefreshFilePreview(item);
+    if (stale || now >= next_registry_check_)
+        next_registry_check_ = now + std::chrono::milliseconds(250);
     const ui::Tokens& t = ui::CurrentTokens();
     const assets::FileKind kind = assets::KindOfPath(item.absolute_path, false);
 
@@ -1929,7 +1603,9 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
     }
 
     if (!preview_dataset_name_.empty()) {
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(t.success, ICON_FA_CIRCLE_CHECK " Loaded as '%s'", preview_dataset_name_.c_str());
+        ImGui::PopTextWrapPos();
     }
     ImGui::Spacing();
 
@@ -1963,7 +1639,22 @@ void AssetBrowserPanel::RenderFilePreview(const AssetItem& item, const ImVec2& s
 
 void AssetBrowserPanel::RenderPreviewTable() {
     const ui::Tokens& t = ui::CurrentTokens();
-    const int columns = static_cast<int>(file_peek_.columns.size());
+    const auto total = file_peek_.columns.size();
+    auto page = assets::PreviewColumns(total, preview_column_start_);
+    if (page.count < total) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Columns %zu-%zu of %zu", page.first + 1, page.first + page.count, total);
+        ImGui::PopTextWrapPos();
+        if (page.first && ui::LinkButton("Previous columns"))
+            preview_column_start_ -= assets::kWidePageSize;
+        if (page.first + page.count < total && ui::LinkButton("Next columns"))
+            preview_column_start_ += assets::kWidePageSize;
+        if (page.first != preview_column_start_) {
+            page = assets::PreviewColumns(total, preview_column_start_);
+            preview_widths_.clear();
+        }
+    }
+    const int columns = static_cast<int>(page.count);
     const int rows = static_cast<int>(file_peek_.rows.size());
     if (columns == 0) {
         ImGui::TextDisabled("No columns.");
@@ -1979,32 +1670,43 @@ void AssetBrowserPanel::RenderPreviewTable() {
     ImGui::PushStyleColor(ImGuiCol_TableRowBgAlt, ui::Mix(t.bg_window, t.bg_raised, 0.2f));
     const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                                   ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoBordersInBody;
+    ImGui::PushID(static_cast<int>(page.first));
     if (ImGui::BeginTable("##peek_table", columns + 1, flags, ImVec2(0.0f, height))) {
         ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed);
         // Each column fits its header (name and type) and its cells; ImGui's
         // auto-fit leaves the header row out and clipped the type label.
         const float gap = ImGui::GetStyle().ItemSpacing.x;
-        for (int c = 0; c < columns; ++c) {
-            const auto column = static_cast<size_t>(c);
-            float width = ImGui::CalcTextSize(file_peek_.columns[column].c_str()).x;
-            if (column < preview_column_types_.size())
-                width += gap + ImGui::CalcTextSize(preview_column_types_[column].c_str()).x;
-            for (const auto& row : file_peek_.rows)
-                if (column < row.size()) width = std::max(width, ImGui::CalcTextSize(row[column].c_str()).x);
-            ImGui::TableSetupColumn(file_peek_.columns[column].c_str(), ImGuiTableColumnFlags_WidthFixed,
-                                    std::min(width, 320.0f));
+        if (preview_widths_.size() != page.count || preview_font_ != ImGui::GetFont() ||
+            preview_font_size_ != ImGui::GetFontSize() || preview_spacing_ != gap) {
+            preview_font_ = ImGui::GetFont();
+            preview_font_size_ = ImGui::GetFontSize();
+            preview_spacing_ = gap;
+            preview_widths_.resize(page.count);
+            for (size_t i = 0; i < page.count; ++i) {
+                const auto column = page.first + i;
+                float width = ImGui::CalcTextSize(file_peek_.columns[column].c_str()).x;
+                if (column < preview_column_types_.size())
+                    width += gap + ImGui::CalcTextSize(preview_column_types_[column].c_str()).x;
+                for (const auto& row : file_peek_.rows)
+                    if (column < row.size()) width = std::max(width, ImGui::CalcTextSize(row[column].c_str()).x);
+                preview_widths_[i] = std::min(width, 320.0f);
+            }
         }
+        for (size_t i = 0; i < page.count; ++i)
+            ImGui::TableSetupColumn(file_peek_.columns[page.first + i].c_str(),
+                                    ImGuiTableColumnFlags_WidthFixed, preview_widths_[i]);
         // Header: the name, then its type in the info tone.
         ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
         ImGui::TableSetColumnIndex(0);
         ImGui::TextDisabled("#");
         for (int c = 0; c < columns; ++c) {
-            ImGui::TableSetColumnIndex(c + 1);
-            ImGui::TextUnformatted(file_peek_.columns[static_cast<size_t>(c)].c_str());
-            if (static_cast<size_t>(c) < preview_column_types_.size()) {
+            if (!ImGui::TableSetColumnIndex(c + 1)) continue;
+            const auto index = page.first + static_cast<size_t>(c);
+            ImGui::TextUnformatted(file_peek_.columns[index].c_str());
+            if (index < preview_column_types_.size()) {
                 ImGui::SameLine();
-                ImGui::TextColored(t.info, "%s", preview_column_types_[static_cast<size_t>(c)].c_str());
+                ImGui::TextColored(t.info, "%s", preview_column_types_[index].c_str());
             }
         }
         for (int r = 0; r < rows; ++r) {
@@ -2012,13 +1714,15 @@ void AssetBrowserPanel::RenderPreviewTable() {
             ImGui::TableSetColumnIndex(0);
             ImGui::TextDisabled("%d", r + 1);
             const auto& row = file_peek_.rows[static_cast<size_t>(r)];
-            for (int c = 0; c < columns && static_cast<size_t>(c) < row.size(); ++c) {
-                ImGui::TableSetColumnIndex(c + 1);
-                ImGui::TextUnformatted(row[static_cast<size_t>(c)].c_str());
+            for (int c = 0; c < columns; ++c) {
+                const auto index = page.first + static_cast<size_t>(c);
+                if (index >= row.size()) break;
+                if (ImGui::TableSetColumnIndex(c + 1)) ImGui::TextUnformatted(row[index].c_str());
             }
         }
         ImGui::EndTable();
     }
+    ImGui::PopID();
     ImGui::PopStyleColor(2);
 
     // Where the rows came from.

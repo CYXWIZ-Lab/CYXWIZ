@@ -29,6 +29,7 @@ add_executable(cyxwiz-tests
     unit/test_gpu_execution_modes.cpp
     unit/test_neural_provider_registry.cpp
     unit/test_attention_contract.cpp
+    unit/test_cyx_attention.cpp
     unit/test_ppo_contract.cpp
     unit/test_adam_contract.cpp
     unit/test_mlp_contract.cpp

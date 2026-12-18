@@ -114,14 +114,26 @@ struct PluginPermissionFacts {
     std::string description;   // "Hook into the training pipeline"
     bool needs_answer = false; // a dangerous permission: the user decides
     PermissionAnswer answer = PermissionAnswer::NotAsked;
+    std::string help;          // for a hover: what it lets through, and what happens without it
 };
 
 struct PluginPermissionRow {
     std::string name;
     std::string description;
     std::string answer;  // "Allowed", "Denied", "Not asked yet", "Allowed (low risk, not asked)"
+    std::string help;
     bool can_change = false;
 };
+
+// A program a plugin may start (plugin.json "programs").
+struct PluginProgramFacts {
+    std::string name;         // "Scan Viewer"
+    bool stays_open = false;  // an application: closing the Engine leaves it open
+    bool of_another = false;  // another add-on brings it and lets this plugin start it
+};
+// "It brings Scan Viewer, which stays open when the Engine closes."; one of another add-on: "It can start
+// Scan Viewer from another add-on, which..."; for none, that another add-on can offer one when it runs.
+std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs);
 
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions);
 // The card's link: "Permissions (2 allowed)", "Permissions (1 allowed, 1 denied)"; empty when it asks for none.

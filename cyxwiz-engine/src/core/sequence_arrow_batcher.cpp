@@ -185,6 +185,10 @@ namespace {
 void ApplyBatchPadding(const TrainingConfiguration& config, SequenceBatcherConfig& batcher) {
     std::string why_not;
     batcher.pad_to_longest_row = SequenceBatchesPadToLongest(config, &why_not);
+    // A long context gives hundreds of lengths: round them to 64 (a short
+    // one has few lengths anyway).
+    batcher.pad_step_multiple = 64;
+    batcher.pad_step_above = 256;
     if (!batcher.pad_to_longest_row)
         spdlog::info("SequenceBatcher: batches padded to the full length: {}", why_not);
 }
@@ -192,9 +196,10 @@ void ApplyBatchPadding(const TrainingConfiguration& config, SequenceBatcherConfi
 // The padding saved, measured on the batcher's training order.
 void LogBatchPadding(const SequenceBatcher& batcher) {
     if (!batcher.PadsToLongestRow() || batcher.SequenceLength() == 0) return;
-    spdlog::info("SequenceBatcher: batches padded to their longest row (context {}; mean batch length {:.1f} over "
+    spdlog::info("SequenceBatcher: batches padded to their longest row{} (context {}; mean batch length {:.1f} over "
                  "one training pass in its current order)",
-                 batcher.SequenceLength(), batcher.MeanBatchSteps());
+                 batcher.SequenceLength() > 256 ? ", rounded up to a multiple of 64" : "", batcher.SequenceLength(),
+                 batcher.MeanBatchSteps());
 }
 
 // Why a supplied role's token windows cannot join Train's (another
@@ -319,7 +324,8 @@ SequenceArrowBatcherBuildResult BuildSequenceBatcherFromWindowSources(
     result.token_vocabulary_size = vocabulary.Size();
     result.word_pad_id = vocabulary.PadIndex();
     auto streamed = std::make_unique<ParquetSequenceBatcher>(
-        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher);
+        std::array<SequenceWindowSource, 3>{train, validation, test}, token_column, context, batcher,
+        vocabulary.Size(), std::move(first_samples));
     result.sample_count = streamed->GetNumSamples();
     result.batcher = std::move(streamed);
     return result;

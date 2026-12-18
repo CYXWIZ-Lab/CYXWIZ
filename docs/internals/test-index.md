@@ -32,8 +32,8 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 490 | 348 |
-| Backend unit tests (`cyxwiz-tests`) | 73 files | all, through `cyxwiz-tests` |
+| Engine tests | 492 | 350 |
+| Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
 | Python: The Engine's Python tools | 5 modules | see below |
@@ -259,6 +259,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_plugin_fingerprint` | Plugin build fingerprint. | yes |
 | `test_plugin_pack_load` | An installed add-on (plugin pack) is checked against its signed inventory before it loads. | yes |
 | `test_plugin_presentation` | Plugins across sessions and what each adds. | no |
+| `test_plugin_programs` | The programs plugins bring (plugin.json "programs"): what may be listed, who may start one, what a program gets, and what ends with whom. | yes |
 | `test_plugin_tensor_nodes` | Trainable nodes from a real C++ plugin. | no |
 | `test_plugin_unload_registrations` | Unloading a plugin removes everything it registered. | no |
 
@@ -602,6 +603,7 @@ its own program and exits with a non-zero code when a check fails.
 
 | Test | What it checks | ctest |
 | --- | --- | --- |
+| `test_asset_tree` | Checks `core/asset_tree.h` *(no description in the source yet)* | yes |
 | `test_auth_refresh_order` | Checks `auth/auth_client.h` *(no description in the source yet)* | yes |
 | `test_carried_state_long_run` | Validation passes keep their time over a long training run. | yes |
 | `test_class_weights` | Class weights in the run's label policy. | yes |
@@ -645,6 +647,7 @@ example `cyxwiz-tests "[tensor]"`.
 | `tests/unit/test_conv1d_layer.cpp` | Cases "Conv1D computes deterministic forward and backward values", "Conv1D preserves channel output and batch layout", "Conv1D handles padding and stride in forward and backward" and 4 more |
 | `tests/unit/test_conv2d_layer.cpp` | Cases "Conv2D computes deterministic forward and backward values", "Conv2D preserves channel output and batch layout", "Conv2D handles padding and stride in forward and backward" and 9 more |
 | `tests/unit/test_conv_transpose2d_layer.cpp` | Cases "ConvTranspose2DLayer computes deterministic forward and backward values", "ConvTranspose2D initialization preserves singleton parameter shapes", "ConvTranspose2D output padding extends biased output and gradient" and 5 more |
+| `tests/unit/test_cyx_attention.cpp` | Cases "Explicit masks and key padding can jointly block a query", "A finite future or expired score cannot overcome causal exclusion", "A zero-length batch row contributes no attention or gradient" and 2 more |
 | `tests/unit/test_cyxmodel_format.cpp` | Cases "CyxModel packages tokenizer assets" |
 | `tests/unit/test_data_loader.cpp` | Helper to create a test CSV file |
 | `tests/unit/test_debug.cpp` | *No description in the source yet.* |

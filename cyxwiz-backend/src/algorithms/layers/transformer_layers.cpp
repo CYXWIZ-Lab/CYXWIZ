@@ -1,6 +1,7 @@
 #include "cyxwiz/layers/transformer.h"
 #include "cyxwiz/activations/relu.h"
 #include "../arrayfire_backend_utils.h"
+#include "attention_mask.h"
 
 #include <arrayfire.h>
 
@@ -1048,31 +1049,20 @@ void TransformerDecoderLayer::ResetIncrementalState() {
     for (auto& replica : replicas_) replica->ResetIncrementalState();
 }
 
-Tensor TransformerDecoderLayer::GenerateCausalMask(int size, int window) {
-    if (window <= 0 || window >= size) {
-        return GenerateCausalMask(size);
-    }
-    try {
-        const af::dim4 dims(size, size);
-        const af::array query = af::range(dims, 0, s32);
-        const af::array key = af::range(dims, 1, s32);
-        const af::array hidden = (key > query) || (query - key >= window);
-        const af::array mask = hidden.as(f32) * -1e9f;
-        mask.eval();
-        return Tensor::FromSemanticArray(mask, {static_cast<size_t>(size), static_cast<size_t>(size)});
-    } catch (const af::exception& e) {
-        throw std::runtime_error(std::string("TransformerDecoderLayer::GenerateCausalMask failed on the ArrayFire device: ") + e.what());
-    }
+Tensor TransformerDecoderLayer::GenerateCausalMask(int size) {
+    return GenerateCausalMask(size, 0);
 }
 
-Tensor TransformerDecoderLayer::GenerateCausalMask(int size) {
+Tensor TransformerDecoderLayer::GenerateCausalMask(int size, int window) {
     if (size <= 0) {
         throw std::invalid_argument("TransformerDecoderLayer causal mask size must be positive");
     }
 
     try {
         const af::dim4 dims(size, size);
-        const af::array mask = (af::range(dims, 1, u32) > af::range(dims, 0, u32)).as(f32) * -1e9f;
+        const af::array hidden = attention_detail::CausalExclusions(size, size, 0, window);
+        const af::array mask = af::select(hidden, -std::numeric_limits<float>::infinity(),
+                                          af::constant(0.0f, dims, f32));
         mask.eval(); // Complete mask generation inside its fallback boundary.
         return Tensor::FromSemanticArray(mask, {static_cast<size_t>(size), static_cast<size_t>(size)});
     } catch (const af::exception& e) {

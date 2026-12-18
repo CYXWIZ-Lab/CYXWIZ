@@ -108,7 +108,10 @@ TrainButton TrainState(const TrainInputs& in) {
 
 std::string TrainingRunText(int epoch, int total_epochs, bool paused, bool waiting_for_gpu, bool compact) {
     if (waiting_for_gpu) return compact ? "Waiting" : "Waiting for the GPU";
-    const std::string of = std::to_string(epoch) + " / " + std::to_string(total_epochs);
+    // Before the first metrics update the executor reports zero. Match the
+    // dashboard's one-based display without advancing an actual epoch.
+    std::string of = std::to_string(std::max(1, epoch));
+    if (total_epochs > 0) of += " / " + std::to_string(total_epochs);
     if (paused) return compact ? "Paused " + of : "Paused at epoch " + of;
     return "Epoch " + of;
 }

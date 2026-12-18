@@ -15,13 +15,31 @@ namespace cyxwiz {
 // SHA-256 over what the graph trains: every node's id, type, name,
 // parameters and extension identity, and every link. Not positions or
 // descriptions, nor what a node records about the data it loaded this
-// session (data_loaded, loaded_rows ...), nor the Data Loader's run controls: its epochs, batch size and
+// session (data_loaded, loaded_rows ...), nor what a Data Input's Apply
+// writes without changing what is read (the dataset's registry name, the
+// settings at the value their absence means, another kind of data's
+// settings, a JSON or Parquet file's CSV settings, json_lines on a .jsonl
+// file), nor the data boundary contract the Engine writes when it opens a
+// graph: the graph as saved and the same graph after its data loaded are one
+// graph. Nor the Data Loader's run controls: its epochs, batch size and
 // gradient accumulation (the plan check names those) and the settings that
 // change how a run is watched or kept, not what it computes (validation
 // cadence, early stopping, logging, workers, prefetch, checkpoints, Start
 // from, generation previews). Moving a node or training longer keeps it;
 // changing a layer changes it.
 std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+// The fingerprint checkpoints saved before 2026-12 recorded: the same, but a
+// Data Input's Apply-written settings and the data boundary contract counted.
+std::string EarlierTrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links);
+
+// The fingerprint to compare a checkpoint's run with: `recorded` (its
+// manifest's), or, when that is the earlier rule's fingerprint of the
+// checkpoint's own graph (`graph_json`, its graph.cyxgraph) -- a checkpoint
+// saved before the data a Data Input loaded stopped counting -- that graph's
+// fingerprint by today's rule. Anything else is `recorded` unchanged.
+std::string SavedGraphFingerprint(const std::string& recorded, const std::string& graph_json);
 
 // The run's identity: the graph's JSON (kept as graph.cyxgraph), its
 // fingerprint, and each Data Input's file (path, bytes, modification time;

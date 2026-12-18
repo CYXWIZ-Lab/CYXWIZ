@@ -6,6 +6,7 @@
 #include "../panel.h"
 #include "../../core/data_registry.h"
 #include "../../core/asset_preview.h"
+#include "../../core/asset_tree.h"
 #include <imgui.h>
 #include "../../core/data_preview_service.h"
 #include "../../core/async_task_manager.h"
@@ -16,7 +17,6 @@
 #include <functional>
 #include <optional>
 #include <set>
-#include <atomic>
 
 namespace cyxwiz {
 
@@ -26,41 +26,9 @@ namespace cyxwiz {
  */
 class AssetBrowserPanel : public Panel {
 public:
-    // Asset types for icon display
-    enum class AssetType {
-        Script,         // .py, .cyx
-        Model,          // .h5, .onnx, .pt, .safetensors, .bin
-        Dataset,        // .csv, .json, .parquet, .h5, .arrow, .txt
-        Checkpoint,     // .ckpt, .pt, .checkpoint
-        Export,         // .onnx, .gguf, .lora
-        Plugin,         // .dll, .so, .dylib
-        Graph,          // .cyxgraph - Node editor graphs
-        Folder,         // Directory
-        Unknown         // Unrecognized file
-    };
-
-    // Sort options
-    enum class SortMode {
-        Name,           // Alphabetical by name
-        Date,           // By modified date (newest first)
-        Size,           // By file size (largest first)
-        Type            // By file type
-    };
-
-    // Asset item in tree
-    struct AssetItem {
-        std::string name;               // Display name
-        std::string relative_path;      // Path relative to project root
-        std::string absolute_path;      // Full filesystem path
-        AssetType type;
-        bool is_directory;
-        bool is_expanded = false;
-        std::vector<std::unique_ptr<AssetItem>> children;
-
-        // File metadata
-        std::uintmax_t file_size = 0;   // Size in bytes
-        std::string modified_time;       // Last modified timestamp
-    };
+    using AssetType = assets::AssetType;
+    using SortMode = assets::SortMode;
+    using AssetItem = assets::AssetItem;
 
     // Callback types
     using AssetCallback = std::function<void(const AssetItem&)>;
@@ -109,6 +77,8 @@ private:
     // panel, below it in a narrow one. A bounded peek only; data enters the
     // Engine through a Data Input.
     void RenderFilePreview(const AssetItem& item, const ImVec2& size);
+    void StartScan(bool reload_previews);
+    void ClearPreviews();
     void RefreshFilePreview(const AssetItem& item);
     void RenderPreviewTable();
     void RenderPreviewLines();
@@ -126,13 +96,6 @@ private:
     void RenderRenameDialog();
     void RenderDeleteConfirmDialog();
 
-    // Asset operations
-    void BuildDirectoryTree();
-    AssetType DetermineAssetType(const std::string& path);
-
-    // Helper to count total items
-    int CountItems() const;
-
     // Helper to format file size
     std::string FormatFileSize(std::uintmax_t size) const;
 
@@ -141,16 +104,12 @@ private:
     void CollapseAll();
     void SetExpandedRecursive(AssetItem* item, bool expanded);
 
-    // Sorting helpers
-    void SortAssets();
-    void SortChildren(AssetItem* parent);
 
     // Selection helpers
     bool IsSelected(AssetItem* item) const;
     void SelectItem(AssetItem* item, bool ctrl_held, bool shift_held);
     void ClearSelection();
     void SelectRange(AssetItem* from, AssetItem* to);
-    void GetFlatItemList(AssetItem* root, std::vector<AssetItem*>& out_list);
 
     // Context menu actions
     void CreateNewFolder();
@@ -166,13 +125,10 @@ private:
 
     // Search/Filter
     void FilterAssets(const std::string& query);
-    bool MatchesSearch(const AssetItem& item, const std::string& query) const;
-    bool HasMatchingChildren(const AssetItem& item, const std::string& query) const;
-
     // State
     std::string project_root_;
     char search_buffer_[256];
-    std::string current_search_query_;  // Cached lowercase search query
+    std::string current_search_query_;
 
     // Asset tree
     std::unique_ptr<AssetItem> directory_root_;
@@ -204,8 +160,14 @@ private:
     // File preview state: the peek (a loaded dataset's page is shown through
     // it too), its column type labels, and the pane's size per placement.
     bool show_dataset_preview_ = true;
-    std::string preview_path_;
-    std::string preview_modified_;
+    assets::PreviewKey preview_key_;
+    std::weak_ptr<const void> preview_source_;
+    std::chrono::steady_clock::time_point next_registry_check_{};
+    std::vector<float> preview_widths_;
+    ImFont* preview_font_ = nullptr;
+    float preview_font_size_ = 0.0f;
+    float preview_spacing_ = 0.0f;
+    std::size_t preview_column_start_ = 0;
     std::string preview_dataset_name_;
     std::string preview_registry_name_;  // the registry's name for the file when last read
     assets::FilePeek file_peek_;
@@ -235,7 +197,7 @@ private:
     // seconds; a rescan runs only when the fingerprint changes.
     void PollForExternalChanges();
     std::future<std::uint64_t> change_probe_;
-    std::string change_probe_root_;
+    std::weak_ptr<assets::ProjectTree> change_probe_owner_;
     std::uint64_t last_disk_signature_ = 0;
     bool have_disk_signature_ = false;
     std::chrono::steady_clock::time_point next_change_probe_{};
@@ -243,16 +205,15 @@ private:
     // Force tree state update (for expand/collapse all)
     bool force_tree_state_ = false;
 
-    // Async directory scanning state
-    std::atomic<bool> is_scanning_directory_{false};
+    // Only the current request owns its completion. The worker never needs
+    // the panel, and task history holds only weak references to its tree.
+    std::shared_ptr<assets::ProjectTree> scan_;
     uint64_t scanning_task_id_ = 0;
-    std::unique_ptr<AssetItem> pending_directory_root_;  // Built in background thread
-    std::mutex pending_tree_mutex_;  // Protects pending_directory_root_
-    std::atomic<bool> scan_completed_{false};  // Signal that scan is done
+    std::size_t file_count_ = 0;
 
     // Quick Preview popup state
     bool show_quick_preview_ = false;
-    std::string quick_preview_path_;
+    assets::PreviewKey quick_preview_key_;
     gui::PreviewRenderer quick_preview_renderer_;
     // The pane and popup can both queue images for the same ImGui frame.
     std::unique_ptr<gui::PreviewRenderer> embedded_image_renderer_;

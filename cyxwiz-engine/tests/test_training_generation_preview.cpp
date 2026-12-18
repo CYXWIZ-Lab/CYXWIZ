@@ -243,14 +243,24 @@ void TestGenerationPreviewPresentation() {
     const auto now=std::filesystem::last_write_time(latest);
     std::filesystem::last_write_time(older,now-std::chrono::hours(2));
     const auto two=GenerationPreviewFolderStamp(run_folder);
+    std::vector<GenerationPreviewReport> live;
+    ReloadGenerationPreviewReports({},two,live,nullptr);
+    Require(live.size()==2&&live.front().file==latest,"load both live reports");
+    const auto* retained=live.front().samples.data();
     report["run_id"]="train-2";
     std::ofstream(older)<<report.dump();
     std::filesystem::last_write_time(older,now-std::chrono::hours(1));
     const auto rewritten=GenerationPreviewFolderStamp(run_folder);
     Require(std::filesystem::file_size(older)==std::filesystem::file_size(latest)&&rewritten!=two,
             "same-size change to an older pass invalidates the stamp");
+    ReloadGenerationPreviewReports(two,rewritten,live,nullptr);
+    Require(live.size()==2&&live.back().file==older&&live.back().run_id=="train-2"&&
+            live.front().samples.data()==retained,"reload only the changed pass");
     std::filesystem::rename(older,run_folder/"epoch_4_2.json");
     const auto renamed=GenerationPreviewFolderStamp(run_folder);
+    ReloadGenerationPreviewReports(rewritten,renamed,live,nullptr);
+    Require(live.size()==2&&live.front().file==latest&&live.front().samples.data()==retained&&
+            live.back().file.filename()=="epoch_4_2.json","remove the old name and restore pass order");
     Require(renamed!=rewritten,"renaming a report invalidates the stamp");
     std::filesystem::create_directory(run_folder/"ignore.json");
     Require(GenerationPreviewFolderStamp(run_folder)==renamed&&LoadGenerationPreviewReports(run_folder).size()==2,
@@ -262,6 +272,17 @@ void TestGenerationPreviewPresentation() {
     const auto repeated=LoadGenerationPreviewReports(run_folder);
     Require(repeated.size()==3&&repeated[1].file.filename()=="epoch_4_2.json"&&
             repeated.back().file.filename()=="epoch_4_10.json","order retry suffixes numerically");
+    Require(repeated.front().pass_number==1&&repeated[1].pass_number==2&&repeated[2].pass_number==10,
+            "pass numbers come from the saved suffix even with gaps");
+    Require(GenerationPreviewPointLabel(repeated.back())=="Epoch 4 of 4 · pass 10","distinct repeated epoch label");
+    const auto step_file=directory/"step_1200_3.json";
+    auto step_report=report;
+    step_report["point"]="step";
+    step_report["step"]=1200;
+    std::ofstream(step_file)<<step_report.dump();
+    std::string step_error;
+    const auto step_pass=LoadGenerationPreviewReport(step_file,step_error);
+    Require(step_pass&&step_pass->pass_number==3,"step number and pass number are distinct");
     Require(FindGenerationPreviewRuns(root/"missing").empty(),"no folder, no runs");
     std::string export_error;
     Require(ExportGenerationPreviewSamples(reports,run_folder/"samples.jsonl",export_error),"export");
@@ -271,6 +292,17 @@ void TestGenerationPreviewPresentation() {
     Require(!std::getline(exported,extra)&&nlohmann::json::parse(first)["check"]["passed"]==false&&
             nlohmann::json::parse(second)["stop_reason"]=="eos","one JSON line per sample");
     exported.close();  // Windows keeps an open file's folder.
+    std::ofstream(older)<<"{";
+    const auto broken=GenerationPreviewFolderStamp(run_folder);
+    skipped.clear();
+    ReloadGenerationPreviewReports(renamed,broken,live,&skipped);
+    Require(live.size()==3&&skipped.size()==1,"incomplete report is skipped");
+    std::ofstream(older)<<report.dump();
+    skipped.clear();
+    ReloadGenerationPreviewReports(broken,GenerationPreviewFolderStamp(run_folder),live,&skipped);
+    Require(live.size()==4&&skipped.empty(),"completed report is retried");
+    ReloadGenerationPreviewReports(GenerationPreviewFolderStamp(run_folder),{},live,nullptr);
+    Require(live.empty(),"removed reports leave no stale rows");
     std::filesystem::remove_all(root);
     std::filesystem::remove_all(directory);
 }

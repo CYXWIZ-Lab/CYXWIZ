@@ -1,5 +1,12 @@
 #include "../src/gui/data_preview_table_renderer.h"
 #include "../src/gui/ui_buttons.h"
+#include "../src/gui/preview/preview_renderer.h"
+#include "../src/gui/preview/hex_preview.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include <string>
 
@@ -104,6 +111,47 @@ int main() {
     io.AddKeyEvent(ImGuiKey_Escape, false);
     frame(24);
     Check(!state.inspect_cell, "closed cell reader must not reopen next frame");
+    {
+        namespace fs = std::filesystem;
+        const auto root = fs::temp_directory_path() /
+            ("preview_frames_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        Check(fs::create_directory(root), "unique preview folder");
+        gui::PreviewRenderer preview;
+        int frame_id = 0;
+        auto render = [&](const fs::path& path) {
+            const auto log = root / ("frame-" + std::to_string(++frame_id) + ".log");
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize(ImVec2(600, 480), ImGuiCond_Always);
+            ImGui::Begin("File preview test");
+            ImGui::LogToFile(10, log.string().c_str());
+            preview.RenderFilePreview(path.string());
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            std::ifstream in(log);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        const auto text = root / "sample.txt";
+        std::ofstream(text, std::ios::binary) << "first line\r\n\r\nlast line\n";
+        auto initial = render(text);
+        Check(initial.find("3 lines") != std::string::npos && initial.find("last line") != std::string::npos,
+              "plain text keeps blank lines and ignores the trailing newline");
+        std::ofstream(text) << "edited";
+        Check(render(text).find("first line") != std::string::npos, "stable frame reuses its snapshot");
+        preview.Invalidate();
+        Check(render(text).find("edited") != std::string::npos, "refresh rereads the same path");
+        const auto missing = root / "absent.txt";
+        Check(render(missing).find("Cannot preview file") != std::string::npos, "missing preview handled");
+        const auto json = root / "bad.json";
+        std::ofstream(json) << "[1e1000]";
+        Check(render(json).find("JSON Parse Error") != std::string::npos, "bad JSON number is reported");
+        gui::HexPreviewRenderer a, b;
+        a.LoadFile(text.string());
+        b.LoadFile(json.string());
+        a.LoadFile(json.string());
+        Check(a.GetDataSize() == b.GetDataSize() && a.GetDataSize() == 8, "independent hex previews");
+        fs::remove_all(root);
+    }
     ImGui::DestroyContext();
     std::cout << "Data preview controls passed\n";
 }

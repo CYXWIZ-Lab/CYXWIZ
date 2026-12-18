@@ -27,8 +27,10 @@ each change. The chip beside **Compile** reads **Checking...**, **Ready**,
 **N errors**, **Failed** (the graph could not be checked) or **Empty**. In
 Data Pipeline mode it reads **Not checked** until you press Compile.
 
-Changing a layer parameter or reconnecting an input triggers a fresh check.
-Moving a node on the canvas leaves the current result in place.
+Changing a layer parameter, reconnecting an input or changing an extension's
+pin names or types triggers a fresh check. Moving a node on the canvas
+leaves the current result in place. **Train** checks the graph and data
+again at launch and uses the configuration that passed those checks.
 
 To see every finding:
 
@@ -188,6 +190,9 @@ Before the first batch, **Train** does these:
 5. **Checks memory.** When preparing the data may not fit, **Memory risk
    before training** shows the estimate, the free memory and the safe
    budget. **Cancel** is the default; **Continue anyway** goes on.
+
+Moving a wire to a different input pin invalidates that step's saved result
+and the results of steps that depend on it. Earlier steps can still be reused.
 
 Rules that apply while the data steps run:
 

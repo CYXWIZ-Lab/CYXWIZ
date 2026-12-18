@@ -6,7 +6,7 @@ node editor, connected like a built-in layer, saved in `.cyxgraph` files and
 trained. This page is how to use them in the Engine; how to write one is in
 [the SDK docs](../sdk/index.md).
 
-> Checked against plugin API 1.7.0 and pycyxwiz 0.2.0.
+> Checked against plugin API 1.8.0 and pycyxwiz 0.2.0.
 
 ## Try the examples first
 

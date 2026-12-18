@@ -1,4 +1,5 @@
 #include "preprocessing_state.h"
+#include "fitted_state_path.h"
 
 #include <arrow/type.h>
 #include <nlohmann/json.hpp>
@@ -13,6 +14,7 @@
 #include <iomanip>
 #include <mutex>
 #include <sstream>
+#include <utility>
 #include <system_error>
 #include <unordered_set>
 
@@ -321,7 +323,7 @@ bool SaveFittedPreprocessingState(
         return false;
     }
 
-    const std::filesystem::path path(path_text);
+    const auto path = FittedStateIoPath(path_text);
     std::error_code ec;
     if (std::filesystem::exists(path, ec)) {
         error = "a fitted state already exists at '" +
@@ -344,6 +346,7 @@ bool SaveFittedPreprocessingState(
     auto temporary = path;
     temporary += ".tmp." + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
                  "." + std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
+    temporary = FittedStateIoPath(std::move(temporary));
     const auto discard = [&] {
         std::error_code ignored;
         std::filesystem::remove(temporary, ignored);
@@ -401,7 +404,7 @@ bool LoadFittedPreprocessingState(
         error = "state artifact path is empty";
         return false;
     }
-    const std::filesystem::path path(path_text);
+    const auto path = FittedStateIoPath(path_text);
     std::error_code path_error;
     if (!std::filesystem::is_regular_file(path, path_error) || path_error) {
         error = "state artifact is missing or is not a readable file at '" +
