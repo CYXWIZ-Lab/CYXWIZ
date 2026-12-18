@@ -1288,8 +1288,9 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
         "Input that no Data Loader reaches, binds each pin to what it reaches and names what a run cannot "
         "read. Train fits the character vocabulary and speaker map on the Train rows and keeps them with the "
         "model; Run Test reads them from the model and reports the loss and accuracy, no per-row results. "
-        "Durations in Align mode come from the aligner, which this build does not have: the Data Loader's "
-        "durations label is greyed then, and Compile refuses the pin wired. Properties has a Parts row naming "
+        "Durations in Align mode come from a Monotonic Alignment node in the graph, which finds them while "
+        "training: the Data Loader's durations label is greyed then, and Compile refuses the pin wired. Properties "
+        "has a Parts row naming "
         "the Data Loader. Switching the node to another kind remakes the pins of each Data Loader it reaches "
         "and removes their links, each link named.",
         "",
@@ -3495,6 +3496,32 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "Speak only: each character's frames are multiplied by it before rounding (above 1 slower speech, below "
           "1 faster).",
           {}, "0.25-4.0", "Duration Scale", "Durations", false, false}},
+        NodeImplementationStatus::Implemented});
+
+    RegisterNode({NodeType::MonotonicAlignment, NodeCategory::Layers, "Monotonic Alignment", ICON_FA_ALIGN_LEFT,
+        {"monotonic_alignment", "monotonic alignment", "aligner", "align", "mas", "durations", "speech", "tts",
+         "glow-tts", "vits"}, 0, false,
+        "Finds each character's frames while training: Means [characters, F] and Frames [frames, F] -> Durations",
+        "Monotonic alignment search (Glow-TTS, VITS, Grad-TTS), for a paired speech set in Align mode (no durations "
+        "column). It scores every recording frame under every character's Mel mean (a unit-variance Gaussian) and "
+        "finds the path through the characters in order with the highest total score: every character gets at "
+        "least one frame, and each row's durations sum to its frames. No gradient flows through it; the Means learn "
+        "through the prior loss, a Length Regulator of the same Means by these Durations into an MSE Loss on the "
+        "Data Loader's audio pin. Its Durations feed the Length Regulators and the duration loss's Targets. The "
+        "search runs on the run's device, frame by frame over every character and row.",
+        "Text Embedding -> Transformer Encoder -> Time Distributed (Mel bins) = Means -> Monotonic Alignment (Frames "
+        "= the audio through the Mel node); Means -> Length Regulator (Durations = the aligner's) -> MSE Loss on the "
+        "audio; the encodings -> Length Regulator -> decoder -> L1 Loss on the audio; a duration head -> MSE Loss "
+        "(targets log1p) with the aligner's Durations as Targets",
+        {{"Means", PinType::Tensor, true,
+          "Each character's Mel mean [characters, F], made by the model (a Time Distributed with as many units as "
+          "the Mel node has bins)."},
+         {"Frames", PinType::Tensor, true,
+          "The recordings' Mel frames [frames, F]: the Data Loader's audio pin through the Mel node."}},
+        {{"Durations", PinType::Tensor, false,
+          "Frames per character [characters], whole numbers, 0 after the text: to the Length Regulators' Durations "
+          "and the duration loss's Targets."}},
+        {},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::LinearAttention, NodeCategory::Attention, "Linear Attention", ICON_FA_BULLSEYE,

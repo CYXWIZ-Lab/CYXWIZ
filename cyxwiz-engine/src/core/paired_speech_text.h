@@ -44,9 +44,10 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13; the
-// aligner comes with 251.16a): Compile refuses the pin in these words, and
-// the Data Input dialog and Properties say it so.
+// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13): the
+// Data Input dialog and Properties say it so. Compile refuses the pin in the
+// Monotonic Alignment's words since 251.16a commit 2; these two places take
+// those words with 251.16a commit 4, and this constant goes then.
 inline constexpr const char* kPairedDurationsNeedAligner =
     "Durations in Align mode come from the aligner, which this build does not have";
 

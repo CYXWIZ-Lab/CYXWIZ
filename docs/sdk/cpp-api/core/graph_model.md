@@ -833,6 +833,10 @@ Node types for ML model building.
 **Appended speech layer**
 
 - `LengthRegulator`: token vectors repeated by their durations in frames (FastSpeech)
+
+**Appended speech aligner**
+
+- `MonotonicAlignment`: each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)
 - `Unknown`: Special sentinel value.
 
 ## PinType

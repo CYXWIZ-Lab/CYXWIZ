@@ -259,7 +259,8 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::CrossAttention:
         case NodeType::LinearAttention:
-        case NodeType::LengthRegulator: {
+        case NodeType::LengthRegulator:
+        case NodeType::MonotonicAlignment: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

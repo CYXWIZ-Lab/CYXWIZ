@@ -710,6 +710,9 @@ enum class NodeType {
     // ===== Appended speech layer (TOFIX251 251.16) =====
     LengthRegulator,    // token vectors repeated by their durations in frames (FastSpeech)
 
+    // ===== Appended speech aligner (TOFIX251 251.16a) =====
+    MonotonicAlignment, // each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)
+
     // Special sentinel value
     Unknown
 };

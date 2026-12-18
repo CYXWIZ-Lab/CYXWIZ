@@ -9507,6 +9507,15 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
+add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
+target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
