@@ -18,7 +18,7 @@ namespace cyxwiz {
 
 namespace {
 
-[[noreturn]] void DeviceFailure(const char* what, const af::exception& e) {
+[[noreturn]] void ThrowDeviceError(const char* what, const af::exception& e) {
     throw std::runtime_error(std::string("Length Regulator: ") + what + " failed on the ArrayFire device: " +
                              e.what());
 }
@@ -127,7 +127,7 @@ Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const Sequ
         durations.eval();
         return Tensor::FromSemanticArray(durations, {batch, tokens});
     } catch (const af::exception& e) {
-        DeviceFailure("the frames per token from the predicted durations", e);
+        ThrowDeviceError("the frames per token from the predicted durations", e);
     }
 }
 
@@ -210,7 +210,7 @@ Tensor LengthRegulatorModule::ForwardInputs(const std::vector<Tensor>& inputs) {
         encodings_shape_ = shape;
         return output;
     } catch (const af::exception& e) {
-        DeviceFailure("the frames from the durations", e);
+        ThrowDeviceError("the frames from the durations", e);
     }
 }
 
@@ -235,7 +235,7 @@ std::vector<Tensor> LengthRegulatorModule::BackwardInputs(const Tensor& grad_out
         transposed.eval();
         return {Tensor::FromArrayRowMajor3D(transposed).BatchMatMul(grad_output), Tensor(), Tensor()};
     } catch (const af::exception& e) {
-        DeviceFailure("the encodings' gradient", e);
+        ThrowDeviceError("the encodings' gradient", e);
     }
 }
 
