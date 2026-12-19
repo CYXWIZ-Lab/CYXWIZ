@@ -1,0 +1,122 @@
+---
+title: Train a time-to-event model
+description: Rank rows by how soon an event comes, from a time column and an event column, with the Cox Loss and the C-index.
+type: how-to
+area: training
+audience: user
+status: experimental
+since: 1.0.8
+owner: training
+last_reviewed: 2026-12-19
+related:
+  - losses-and-optimizers.md
+  - labels-and-targets.md
+  - checkpoints-and-early-stopping.md
+  - ../../reference/nodes/categories/training.md
+---
+
+Use this when each row of a table says how long it was followed and whether
+an event happened in that time: a machine until it failed, a customer until
+they left, a loan until it was repaid. This is time to event, also called
+survival analysis. Rows where the event has not happened yet are
+**censored**: their time is only how long they were followed. A plain
+regression on the time would treat those times as event times; the Cox Loss
+uses them as "no event up to this time".
+
+The model gives each row one number, its **log risk**: higher means the event
+is expected sooner. Training ranks the rows; the Training Dashboard and
+**Run Test** score the ranking with Harrell's **C-index**.
+
+## Before you start
+
+- A table with a **time** column (a number above 0) and an **event** column
+  (1 = the event happened, 0 = censored). Map other codes to 0 and 1 first,
+  with a **Map Values** or **SQL** step.
+- The runnable example in `examples/cyxgraph/time_to_event/`: 1,500 made-up
+  rows (`id`, `x1`, `x2`, `x3`, `duration`, `event`, `group`, `variant`) and
+  a graph, with the figures to expect in its README.
+
+## Steps
+
+1. On the **Data Input** node, open the settings and set **Label column** to
+   the time (`duration`).
+2. Set **Event column** to the event (`event`). The dialog checks the loaded
+   table and shows, for example, *919 events · 581 censored (39%) · time 0.1
+   to 219.7*, or which values are not 0 or 1.
+3. Build the model so its last layer is a **Dense** with **Units** 1 and no
+   activation after it: that value is the log risk.
+4. Add a **Cox Loss** node (Training). Link the last layer to **Predictions**
+   and the Data Loader's labels to **Targets**, then the loss to the
+   optimizer.
+5. On the **Data Loader**, set **Batch size** large: the whole training set
+   for a few thousand rows. Each row is compared only with the rows of its
+   own batch.
+6. Optional: on the **Cox Loss**, set **Strata column** to a column such as a
+   site, region or cohort. The C-index is then scored inside each group and
+   averaged; the loss is unchanged.
+7. Click **Train**. The Training Dashboard shows **Validation C-index**
+   (with its best epoch), **Validation loss**, **Train C-index** and
+   **Batches with no event**, and the C-index curves.
+8. Click **Run Test**: the headline reads **Test C-index**, with each
+   stratum's value when the loss has a strata column.
+
+The graph's **Data Split** can set its own **Event column** (and Label
+column) when a step before the split makes or renames them.
+
+## What the C-index means
+
+The C-index is the share of comparable pairs of rows the model orders right.
+A pair is comparable when the row with the earlier time had the event; it is
+ordered right when that row has the higher risk. 0.5 is chance and 1 a
+perfect ranking; equal risks count a half. The Engine computes it as
+lifelines' `concordance_index(time, -risk, event)` does.
+
+The best epoch, the best checkpoint and early stopping follow the highest
+validation C-index, not the lowest loss. Runs with any other loss keep
+choosing by loss.
+
+## The Cox Loss
+
+The negative Cox partial log-likelihood, with Breslow's approximation for
+tied times, as lifelines and PyTorch references use. For each event row, the
+loss compares its log risk with the log of the summed risks of every row of
+the batch still followed at that time. The loss is the mean over the batch's
+events. A batch with no event adds nothing to the loss or its gradient; the
+dashboard counts such batches.
+
+## If something goes wrong
+
+**needs an event column: set the Event column beside the Label column**: the
+graph has a Cox Loss and the Data Input has no event column. Set it (step 2).
+
+**holds values other than 0 and 1**: the event column has other codes. Map
+them with a Map Values or SQL step before the Data Split.
+
+**not a number above 0**: some times are 0, negative or missing. Filter or
+fix those rows first.
+
+**holds no event (1)**: every row (or every training row) is censored,
+so there is nothing to learn from. Check the event column and the split.
+
+**reads one value per row from the model**: the last layer has more than one
+unit. Set its **Units** to 1.
+
+**trains alone**: a Cox Loss cannot share a graph with another loss.
+
+## Limits
+
+- Risk sets are the batch: a small batch compares each row with few others.
+- The strata column scores the C-index only; the loss has no strata.
+- Cross-validation does not report a C-index yet: it refuses a time-to-event
+  graph. Use a Data Split and the validation C-index.
+- Code export writes the model with `criterion = None` and a note: write the
+  Cox loss there.
+- Sparse text features and group (round) training are not supported with the
+  Cox Loss.
+
+## Related
+
+- [Losses and optimizers](losses-and-optimizers.md)
+- [How training reads the label](labels-and-targets.md)
+- [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
+- [Training nodes](../../reference/nodes/categories/training.md)
