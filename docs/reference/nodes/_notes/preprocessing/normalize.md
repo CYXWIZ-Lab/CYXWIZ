@@ -54,8 +54,14 @@ Split only, so the validation and test rows never shape them.
   or every one within 0..1, such as an image kept as a table) is the
   exception: a new Normalize on it stays at *One value*, *One value* gets
   no spread note there, and *Each column* gets a note that *One value*
-  fits it. One other column (an id or index without a role) makes the
-  table mixed: give it a role to leave it out of the features.
+  fits it. The feature columns are the number columns less the Label
+  column (with Label *(none)* every number column counts), the Event
+  column when a time-to-event loss is on the graph, and the columns whose
+  role is id, group, weight or ignore; so one other column (an id or index
+  without a role) makes the table mixed: give it a role to leave it out.
+  The Engine can look only at a table loaded in memory that no step before
+  the Data Split makes, and whose chosen Label column is in it; otherwise
+  a new Normalize on a table starts at *Each column*.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).
   **Run Test**, a supplied test file and a loaded checkpoint use the
