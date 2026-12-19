@@ -6,6 +6,7 @@
 // model example (TOFIX269 269.2) run as a pipeline.
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/arrow_number.h"
 #include "../src/core/concordance_collector.h"
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_batcher.h"
@@ -20,6 +21,8 @@
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/sha256_digest.h"
+#include "../src/core/test_dataset_selection.h"
+#include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/graph_node_factory.h"
@@ -29,6 +32,7 @@
 #include "oracle/training_oracle_test.h"
 
 #include <arrow/api.h>
+#include <arrow/array/concatenate.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
 #include <nlohmann/json.hpp>
@@ -798,6 +802,51 @@ void CheckExample() {
     Check(m.c_index_history.size() == m.loss_history.size() && m.val_c_index_history.size() == m.val_loss_history.size(),
           "a C-index an epoch");
     Check(m.accuracy_history.empty(), "no accuracy for a time-to-event run");
+
+    // Run Test of the trained model on the test rows, in batches of 64 (the
+    // Data Split's shuffle picked which rows they are; the test reads them in
+    // table order): each test row's risk stays with its table row. The C-index read again from the table's own time,
+    // event and variant at the reported rows is the test's.
+    const cyxwiz::TrainedRun trained{executor.GetConfig(), executor.GetLabelPolicy()};
+    const std::shared_ptr<cyxwiz::IExecutableModel> model(executor.ReleaseModel());
+    cyxwiz::TestExecutor tester(config, dataset, "duration", cyxwiz::TestDatasetScope::ConfiguredTestSplit);
+    tester.SetModel(model);
+    tester.SetTrainedRun(trained);
+    tester.Test(64);
+    const cyxwiz::TestingMetrics t = tester.GetMetrics();
+    Check(t.is_complete && t.time_to_event_mode, "Run Test of the example completes: " + t.status_message);
+    Check(t.risks.size() == 225 && t.row_ids.size() == t.risks.size(),
+          "a risk and a table row for each of the 225 test rows: " + std::to_string(t.risks.size()) + " risks, " +
+              std::to_string(t.row_ids.size()) + " rows");
+    const std::set<int64_t> distinct(t.row_ids.begin(), t.row_ids.end());
+    Check(distinct.size() == t.row_ids.size() && t.row_ids.back() - t.row_ids.front() > 1000,
+          "the test rows are distinct and spread over the table (the split's shuffle)");
+    const auto table = dataset->GetArrowTable();
+    const auto column = [&](const char* name) {
+        auto whole = arrow::Concatenate(table->GetColumnByName(name)->chunks());
+        return whole.ok() ? *whole : nullptr;
+    };
+    const auto durations = column("duration"), events = column("event"), variants = column("variant");
+    Check(durations && events && variants, "the example's duration, event and variant columns");
+    if (durations && events && variants && t.row_ids.size() == t.risks.size() && !t.risks.empty()) {
+        std::vector<double> times, outcomes;
+        std::vector<std::string> strata;
+        for (const int64_t row : t.row_ids) {
+            times.push_back(cyxwiz::ArrowNumberAt(*durations, row));
+            outcomes.push_back(cyxwiz::ArrowNumberAt(*events, row));
+            strata.push_back((*variants->GetScalar(row))->ToString());
+        }
+        const auto again = cyxwiz::ConcordanceIndex(times, outcomes, t.risks, strata);
+        Check(again.index && std::abs(*again.index - t.test_c_index) < 1e-5,
+              "the C-index read again at the reported rows is the test's: " + cyxwiz::DescribeConcordance(again) +
+                  " vs " + t.test_c_index_text);
+        std::vector<double> reversed(t.risks.rbegin(), t.risks.rend());
+        const auto shifted = cyxwiz::ConcordanceIndex(times, outcomes, reversed, strata);
+        Check(shifted.index && std::abs(*shifted.index - t.test_c_index) > 0.05,
+              "misaligned risks give another C-index (the check can fail)");
+        std::cout << "Run Test of the example: " << t.test_c_index_text << ", read again at its rows "
+                  << cyxwiz::DescribeConcordance(again) << "\n";
+    }
 }
 
 // The committed classic Cox model example run as a pipeline: the Train rows
