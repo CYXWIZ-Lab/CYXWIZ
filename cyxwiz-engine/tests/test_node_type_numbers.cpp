@@ -413,10 +413,11 @@ static_assert(Number(NodeType::MaxPool1D) == 392);
 static_assert(Number(NodeType::AvgPool1D) == 393);
 static_assert(Number(NodeType::PreferencePairLoss) == 394);
 static_assert(Number(NodeType::LengthRegulator) == 395);
-static_assert(Number(NodeType::MonotonicAlignment) == 396);
+static_assert(Number(NodeType::CoxLoss) == 396);
+static_assert(Number(NodeType::MonotonicAlignment) == 397);
 
 // Every type is pinned: a type added before Unknown without a line above fails here.
-static_assert(Number(NodeType::Unknown) == 397);
+static_assert(Number(NodeType::Unknown) == 398);
 
 }  // namespace
 

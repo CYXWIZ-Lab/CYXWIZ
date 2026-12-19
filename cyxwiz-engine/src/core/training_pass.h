@@ -11,6 +11,7 @@
 //   - its accuracy, MAE and RMSE are summed on the device (MetricAccumulator)
 //     and read on the caller's cadence, not per batch.
 
+#include "concordance_collector.h"
 #include "dataset_batcher.h"
 #include "executable_model.h"
 #include "graph_compiler.h"
@@ -92,6 +93,7 @@ public:
 
     bool Sequences() const { return kind_ != StepKind::Rows; }
     size_t NumBatches() const { return batcher_->GetNumBatches(); }
+    const IBatcher* Batcher() const { return batcher_; }
     bool Complete() const { return batcher_->IsEpochComplete(); }
     void Reset() { batcher_->Reset(); }
     // A run resumed inside an epoch skips the batches its checkpoint trained
@@ -205,6 +207,9 @@ public:
     PassMetrics(const TrainingConfiguration& config, const std::vector<std::string>& tag_labels, bool sequences);
 
     bool Regression() const { return regression_; }
+    // A time-to-event pass (TOFIX269 269.1): no counts or MAE; its rows are
+    // kept for the C-index (`concordance`), scored after the pass.
+    bool TimeToEvent() const { return time_to_event_; }
     bool Sequences() const { return sequences_; }
     // Token tagging: its accuracy is known on the host after every batch.
     bool Tagging() const { return sequences_ && !language_model_; }
@@ -230,15 +235,26 @@ public:
     MetricAccumulator sums;
     MetricAccumulator::Totals totals;
     SequenceTagMetrics tags;
+    ConcordanceCollector concordance;
 
 private:
     const TrainingConfiguration& config_;
     const std::vector<std::string>& tag_labels_;
     bool sequences_ = false;
     bool regression_ = false;
+    bool time_to_event_ = false;
     bool language_model_ = false;
     std::optional<int> ignore_index_;
 };
+
+// A time-to-event pass's C-index (TOFIX269 269.1): its rows read once and
+// checked (TimeToEventRowsProblem, `where` naming them), their times read
+// again in float64 and the strata column of the run's Cox Loss read by row
+// from `batcher`. Throws std::runtime_error naming the bad values. Whether
+// the Train part holds an event is checked once, before the first batch
+// (TimeToEventPartProblem).
+PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
+                                    const IBatcher* batcher, std::string_view operation, const std::string& where);
 
 // The run's objective (TOFIX251 251.15, design section 16): every loss of
 // the graph with its weight, built once from RunLosses(config). The graph

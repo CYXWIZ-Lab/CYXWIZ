@@ -13,6 +13,7 @@
 #include "upsampling_configuration_policy.h"
 #include "spatial_head_module.h"
 #include "stacked_metric_loss.h"
+#include "cox_loss.h"
 #include "audio_features.h"
 #include "spatial_sequential_head.h"
 #include "sequence_conv_section.h"
@@ -1826,6 +1827,7 @@ bool BuildSequential(
             case gui::NodeType::TverskyLoss:
             case gui::NodeType::JaccardLoss:
             case gui::NodeType::PreferencePairLoss:
+            case gui::NodeType::CoxLoss:
             // Optimizers
             case gui::NodeType::SGD:
             case gui::NodeType::Adam:
@@ -2103,6 +2105,10 @@ ResolvedLossConfiguration ResolveLossConfigurationImpl(
             out.ignore_index_applicable = true;
             out.ignore_index = LossIgnoreIndex(config, labels);
             break;
+        // One mean over the batch's events (Breslow ties): no reduction to choose.
+        case gui::NodeType::CoxLoss:
+            out.reduction = Reduction::Mean;
+            break;
         // One mean over the pairs; beta scales the margin inside the sigmoid.
         case gui::NodeType::PreferencePairLoss:
             out.reduction = Reduction::Mean;
@@ -2269,6 +2275,11 @@ std::unique_ptr<Loss> BuildLossFromConfigImpl(const TrainingConfiguration& confi
                 contrastive ? StackedPairLoss::Kind::Contrastive : StackedPairLoss::Kind::CosineEmbedding,
                 margin, config.metric_mining);
         }
+        case gui::NodeType::CoxLoss:
+            // Breslow's partial likelihood over the batch, mean over its
+            // events, on the device (time + event targets, [B, 2]).
+            CYXWIZ_BUILDER_INFO("TrainingExecutor: Using Cox loss (Breslow ties, mean over the batch's events)");
+            return std::make_unique<CoxLoss>();
         case gui::NodeType::PluginCustom: {
             // An extension loss (TOFIX125 P7): its factory builds the loss,
             // guarded so its result is checked and errors name the node.

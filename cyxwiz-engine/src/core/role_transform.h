@@ -51,7 +51,11 @@ struct RoleTransform {
     size_t classes = 0;
     // Float on a table: the continuous target's columns, the label and
     // <label>_1 ... <label>_{W-1}; 0 for a binary target (the label alone).
+    // A time-to-event target: 2, the label (the time) and `event_column`.
     size_t target_width = 0;
+    // A time-to-event target (TOFIX269 269.1): the event column, read as the
+    // target's second column; empty for every other target.
+    std::string event_column;
     // Float on images or audio: the number of each class (its name); empty:
     // the class number (a binary loss's 0 / 1).
     std::vector<float> class_values;

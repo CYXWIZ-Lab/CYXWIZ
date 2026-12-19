@@ -51,10 +51,12 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     policy.label_column = param(*split, "label_column");
     // A continuous loss stratifies by the target's quantile bins (the loss
     // types UsesContinuousTargetMetrics reads; a plugin loss's targets are
-    // known only at compile).
+    // known only at compile); so does a time-to-event loss, by its time's
+    // (UsesValueTargets).
     for (const auto& node : nodes)
         if (node.type == gui::NodeType::MSELoss || node.type == gui::NodeType::L1Loss ||
-            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss)
+            node.type == gui::NodeType::SmoothL1Loss || node.type == gui::NodeType::HuberLoss ||
+            node.type == gui::NodeType::CoxLoss)
             policy.continuous_target = true;
     std::vector<const gui::MLNode*> training_sources;
     for (const int id : Upstream(links, TrainingInputFeeder(nodes, links)))

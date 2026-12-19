@@ -101,6 +101,15 @@ struct TestingMetrics {
     float weighted_f1 = 0.0f;
     bool regression_mode = false;
     bool causal_lm_mode = false;
+    // A time-to-event model (Cox Loss, TOFIX269 269.1): Harrell's C-index of
+    // the test rows (-1 without a comparable pair), its text naming each
+    // stratum when the loss has a strata column, and why the strata could not
+    // be used, when they could not. No accuracy or class results.
+    bool time_to_event_mode = false;
+    float test_c_index = -1.0f;
+    std::string test_c_index_text;
+    std::string c_index_note;
+    size_t batches_without_event = 0;
     // Preference Loss (DPO) on token-window pairs: test_loss is the pair
     // loss; the mean margin and the reward accuracy over the pairs tested.
     bool preference_mode = false;

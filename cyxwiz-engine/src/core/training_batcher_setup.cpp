@@ -104,7 +104,7 @@ SplitPartitionOptions SharedSplitOptions(const TrainingConfiguration& config, co
                                  static_cast<uint32_t>(std::max(0, config.split_seed)),
                                  config.stratified,
                                  log_context,
-                                 UsesContinuousTargetMetrics(config)};
+                                 UsesValueTargets(config)};
 }
 
 // A class label goes through the policy; so does a binary loss's label, text
@@ -301,7 +301,7 @@ LabelMode RunLabelMode(const TrainingConfiguration& config) {
     if (!config.target.required_by_objective ||
         (config.target.origin != TargetOrigin::DatasetColumn && config.target.origin != TargetOrigin::Unresolved))
         return LabelMode::None;
-    if (config.is_time_series || config.sequence_batch.enabled || UsesContinuousTargetMetrics(config))
+    if (config.is_time_series || config.sequence_batch.enabled || UsesValueTargets(config))
         return LabelMode::None;
     if (config.metric_sampling == MetricSampling::None && UsesScalarBinaryTargets(config.loss_type))
         return LabelMode::Binary;
@@ -425,7 +425,7 @@ std::shared_ptr<const LabelPolicy> ItemLabelPolicy(const TrainingConfiguration& 
     // The classes come from the dataset's structure (folders, a CSV's class
     // column), read by a class loss.
     if (!config.target.required_by_objective || config.target.origin != TargetOrigin::DatasetStructure ||
-        config.is_time_series || config.sequence_batch.enabled || UsesContinuousTargetMetrics(config) ||
+        config.is_time_series || config.sequence_batch.enabled || UsesValueTargets(config) ||
         UsesScalarBinaryTargets(config.loss_type) || config.metric_sampling != MetricSampling::None)
         return nullptr;
     const size_t outputs = RunClassOutputs(config);
@@ -495,7 +495,7 @@ TrainingBatcherSet BuildArrowTrainingBatchers(
                  config.is_time_series, num_workers, config.prefetch_factor,
                  config.dataloader_seed);
 
-    const bool continuous_target = UsesContinuousTargetMetrics(config);
+    const bool continuous_target = UsesValueTargets(config);
     const std::string effective_label = TrainingLabelColumn(config, label_column);
 
     // Every batcher reads its rows by their partition. A table the pipeline
@@ -609,7 +609,7 @@ TrainingBatcherSet BuildParquetTrainingBatchers(
 
     const std::string partition_col = config.is_time_series
         ? kSplitPartitionColumn : "";
-    const bool continuous_target = UsesContinuousTargetMetrics(config);
+    const bool continuous_target = UsesValueTargets(config);
     const std::string effective_label = TrainingLabelColumn(config, label_column);
     // The row split below decides each batcher's rows (a time series: its
     // partition column); the batchers' own ratio slices are not used.

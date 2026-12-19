@@ -36,7 +36,7 @@ bool NumberOf(const std::string& text, double& value) {
 }  // namespace
 
 TargetForm RunTargetForm(const TrainingConfiguration& config) {
-    if (UsesContinuousTargetMetrics(config)) return TargetForm::Float;
+    if (UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config)) return TargetForm::Float;
     // The Pair / Triplet Dataset Builder groups rows by their class id.
     if (config.metric_sampling != MetricSampling::None) return TargetForm::ClassIndex;
     if (UsesScalarBinaryTargets(config.loss_type)) return TargetForm::Float;
@@ -52,6 +52,10 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
     transform.form = RunTargetForm(config);
     if (transform.form == TargetForm::OneHot) transform.classes = RunClassOutputs(config);
     transform.target_width = RegressionTargetWidth(config);
+    if (UsesTimeToEventTargets(config)) {
+        transform.target_width = 2;
+        transform.event_column = config.target.event_column;
+    }
     if (config.preprocessing.has_normalization) {
         transform.normalize = true;
         transform.statistics = config.preprocessing.norm_statistics;
@@ -74,6 +78,9 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
     if (trained.target_width != now.target_width)
         return "the target's width is now " + std::to_string(now.target_width) + "; the model trained with " +
                std::to_string(trained.target_width);
+    if (trained.event_column != now.event_column)
+        return "the event column is now '" + now.event_column + "'; the model trained with '" + trained.event_column +
+               "'";
     if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
         trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
         return "the Normalize node's settings changed";

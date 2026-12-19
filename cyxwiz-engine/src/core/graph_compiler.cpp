@@ -39,6 +39,7 @@
 #include "arrow_dataset.h"
 #include "parquet_backed_dataset.h"
 #include "label_column_resolver.h"
+#include "time_to_event_target.h"
 #include "graph_topology_utils.h"
 #include "worker_defaults.h"
 #include "node_metadata_registry.h"
@@ -5000,6 +5001,133 @@ void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguratio
     }
 }
 
+// A time-to-event target (TOFIX269 269.1): a Cox loss reads the Data Input's
+// Label column as the time and its Event column as the event (1 / 0), Float
+// [B, 2]. Refused, in words for any dataset: no event column, the event
+// column the label itself or not in the table, a target the graph makes, a
+// time-to-event loss beside other losses; on a table in memory, a time that
+// is not a number above 0, event values other than 0 and 1, no event at all
+// (the Train rows are checked again before the first batch). An Event column
+// without a time-to-event loss is not read as the target: said, and dropped.
+static void ResolveTimeToEventTarget(const gui::MLNode* dataset_node, const gui::MLNode* loss_node,
+                              const std::vector<const gui::MLNode*>& loss_nodes, TrainingConfiguration& config) {
+    const bool time_to_event_loss = loss_node && IsTimeToEventLossType(loss_node->type);
+    const int input_id = dataset_node ? dataset_node->id : -1;
+    const std::string input_name = dataset_node ? dataset_node->name : std::string();
+    if (!time_to_event_loss) {
+        if (!config.target.event_column.empty() && loss_node) {
+            AddIssue(config, IssueLevel::Warning,
+                     "The Event column '" + config.target.event_column + "' is read only by a time-to-event loss "
+                     "(Cox Loss); with " + LossDisplayName(loss_node->type) + " it is not the target",
+                     input_id, input_name, errors::Compiler::InvalidParameter);
+        }
+        config.target.event_column.clear();
+        for (const gui::MLNode* other : loss_nodes) {
+            if (other && IsTimeToEventLossType(other->type))
+                AddIssue(config, IssueLevel::Error,
+                         "'" + other->name + "' trains alone: a Cox Loss's risk sets are its batch's rows, so it "
+                         "takes no other loss beside it",
+                         other->id, other->name, errors::Compiler::GenericIssue);
+        }
+        return;
+    }
+    const std::string loss_name = "'" + loss_node->name + "'";
+    if (loss_nodes.size() > 1) {
+        AddIssue(config, IssueLevel::Error,
+                 loss_name + " trains alone: a Cox Loss's risk sets are its batch's rows, so it takes no other loss "
+                 "beside it",
+                 loss_node->id, loss_node->name, errors::Compiler::GenericIssue);
+    }
+    // Images, audio clips, recordings and token sequences are read a file
+    // (or a sequence) at a time, not as a table's rows: no time and event per
+    // row. Text whose steps make a table (a vectorizer's columns) is read by
+    // row like any table.
+    const DatasetModality modality = dataset_node ? DatasetModalityFromNode(*dataset_node) : DatasetModality::Unknown;
+    const char* not_a_table = modality == DatasetModality::Image          ? "images"
+                              : modality == DatasetModality::Audio        ? "audio clips"
+                              : modality == DatasetModality::PairedSpeech ? "recordings with their text"
+                              : config.sequence_batch.enabled             ? "token sequences"
+                                                                          : nullptr;
+    if (not_a_table) {
+        AddIssue(config, IssueLevel::Error,
+                 loss_name + " needs a table: time-to-event training reads one time and one event per row of a "
+                     "table (CSV, Parquet, a pipeline's output), and '" + input_name + "' holds " + not_a_table +
+                     ". Put the times and events in a table, with the features as its other columns",
+                 loss_node->id, loss_node->name, errors::Data::RequiredLabelColumnMissing);
+        return;
+    }
+    if (config.target.value_kind != TargetValueKind::TimeToEvent || config.target.IsGeneratedByGraph() ||
+        config.is_time_series) {
+        AddIssue(config, IssueLevel::Error,
+                 loss_name + " reads a table's time and event columns (the Data Input's Label and Event columns); "
+                 "this graph makes its own targets" +
+                     (config.target.producer_node_name.empty() ? std::string()
+                                                               : " ('" + config.target.producer_node_name + "')"),
+                 loss_node->id, loss_node->name, errors::Data::RequiredLabelColumnMissing);
+        return;
+    }
+    const std::string& time_column = config.target.primary_column;
+    const std::string& event_column = config.target.event_column;
+    if (event_column.empty()) {
+        AddIssue(config, IssueLevel::Error,
+                 loss_name + " needs an event column: set the Event column beside the Label column on '" + input_name +
+                     "' (1 = the event happened, 0 = censored; the label is the time)",
+                 input_id, input_name, errors::Data::RequiredLabelColumnMissing);
+        return;
+    }
+    if (time_column.empty()) return;  // the missing label is refused on its own
+    if (event_column == time_column) {
+        AddIssue(config, IssueLevel::Error,
+                 "The Event column and the Label column are both '" + time_column +
+                     "': the label is the time, the event column says whether the event happened",
+                 input_id, input_name, errors::Compiler::InvalidParameter);
+        return;
+    }
+    config.target.width = 2;
+    std::shared_ptr<arrow::Schema> schema;
+    std::shared_ptr<arrow::Table> table;
+    if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
+        schema = arrow_dataset->GetSchema();
+        table = arrow_dataset->GetArrowTable();
+    } else if (auto parquet_dataset = GraphParquetDataset(config.dataset_name)) {
+        schema = parquet_dataset->GetSchema();
+    }
+    if (!schema) return;
+    if (schema->GetFieldIndex(event_column) < 0) {
+        if (config.training_data_needs_pipeline_run) {
+            AddIssue(config, IssueLevel::Warning,
+                     "Event column '" + event_column + "' is not in '" + config.dataset_name +
+                         "'; the steps before the Data Split must make it (checked when they run)",
+                     input_id, input_name, errors::Compiler::InvalidParameter);
+        } else {
+            AddIssue(config, IssueLevel::Error,
+                     "Event column '" + event_column + "' is not in '" + config.dataset_name + "'",
+                     input_id, input_name, errors::Data::RequiredLabelColumnMissing);
+        }
+        return;
+    }
+    // A table in memory with no step before the Split: every row, now.
+    if (!table || config.training_data_needs_pipeline_run || schema->GetFieldIndex(time_column) < 0) return;
+    TimeToEventCounts counts;
+    std::string error;
+    TimeToEventCheck words(time_column, event_column);
+    if (!CheckTimeToEventTable(*table, time_column, event_column, counts, error)) {
+        AddIssue(config, IssueLevel::Error, "The time-to-event target cannot be read: " + error, input_id, input_name,
+                 errors::Data::RequiredLabelColumnMissing);
+        return;
+    }
+    if (const std::string problem = words.Problem(counts, ""); !problem.empty()) {
+        std::string sentence = problem;
+        sentence[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(sentence[0])));
+        AddIssue(config, IssueLevel::Error, sentence, input_id, input_name, errors::Compiler::InvalidParameter);
+        return;
+    }
+    AddIssue(config, IssueLevel::Info,
+             "Time-to-event target: '" + time_column + "' is the time, '" + event_column + "' the event (" +
+                 TimeToEventCheck::Summary(counts) + ")",
+             input_id, input_name, errors::Compiler::GenericIssue);
+}
+
 TrainingConfiguration GraphCompiler::Compile(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -5411,6 +5539,23 @@ TrainingConfiguration GraphCompiler::Compile(
             : std::string{};
         config.dataset_roles.train.label_column = resolved_label_col;
 
+        // The Event column (TOFIX269 269.1), beside the label: a time-to-event
+        // loss reads the label as the time and this column as the event
+        // (ResolveTimeToEventTarget). The Data Split's wins, as its Label
+        // column does.
+        {
+            std::string requested_event_col;
+            if (const auto it = dataset_node->parameters.find("event_column"); it != dataset_node->parameters.end())
+                requested_event_col = TrimAscii(it->second);
+            if (const gui::MLNode* event_split =
+                    FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataSplit)) {
+                const auto split_event = event_split->parameters.find("event_column");
+                if (split_event != event_split->parameters.end() && !TrimAscii(split_event->second).empty())
+                    requested_event_col = TrimAscii(split_event->second);
+            }
+            config.target.event_column = requested_event_col;
+        }
+
         // The Data Input's column roles (TOFIX129 D7a G1, written by Explore >
         // Profile as `column_roles`: {"column": "id" | "group" | "weight" |
         // "ignore" | ...}): ID, Group, Weight and Ignore keep their column out
@@ -5600,8 +5745,15 @@ TrainingConfiguration GraphCompiler::Compile(
         // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
             resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
+            // The run's time-to-event loss reads the event column as a
+            // target, not a feature, as the batchers do (TrainingTargetColumns).
+            std::vector<int> target_indices{resolved_label_index};
+            if (!config.target.event_column.empty() && loss_node && IsTimeToEventLossType(loss_node->type)) {
+                const int event_index = tabular_schema->GetFieldIndex(config.target.event_column);
+                if (event_index >= 0 && event_index != resolved_label_index) target_indices.push_back(event_index);
+            }
             const size_t feature_count = NumericBatchFeatureColumnNames(
-                tabular_schema, {resolved_label_index}, {}, config.excluded_feature_columns).size();
+                tabular_schema, target_indices, {}, config.excluded_feature_columns).size();
             if (feature_count == 0) {
                 AddIssue(config, IssueLevel::Error,
                          "Registered dataset '" + config.dataset_name +
@@ -6838,6 +6990,9 @@ TrainingConfiguration GraphCompiler::Compile(
                 case gui::NodeType::HuberLoss:
                     config.target.value_kind = TargetValueKind::Continuous;
                     break;
+                case gui::NodeType::CoxLoss:
+                    config.target.value_kind = TargetValueKind::TimeToEvent;
+                    break;
                 default:
                     config.target.value_kind = TargetValueKind::Categorical;
                     break;
@@ -6865,6 +7020,7 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
+    ResolveTimeToEventTarget(dataset_node, loss_node, loss_nodes, config);
     ExtractRegressionTargetTransform(nodes, links, training_path_ids, config);
 
     // Extract optimizer configuration
@@ -7058,6 +7214,22 @@ TrainingConfiguration GraphCompiler::Compile(
                  LossDisplayName(loss_node->type) + " compares the model's " + std::to_string(config.output_size) +
                      " outputs with the label's " + width + (config.target.width == 1 ? " value" : " values") +
                      " per row: set the last layer's units to " + width,
+                 last->node_id, last->name, errors::Compiler::LabelOutputShapeMismatch);
+    }
+
+    // A time-to-event loss scores one log risk per row.
+    if (loss_node && UsesTimeToEventTargets(config) && config.output_size > 1 && !config.layers.empty()) {
+        const CompiledLayer* last = &config.layers.back();
+        for (auto it = config.layers.rbegin(); it != config.layers.rend(); ++it) {
+            if (it->type == gui::NodeType::Dense) {
+                last = &*it;
+                break;
+            }
+        }
+        AddIssue(config, IssueLevel::Error,
+                 LossDisplayName(loss_node->type) + " reads one value per row from the model (its log risk, no "
+                     "activation); the model gives " + std::to_string(config.output_size) +
+                     ": set the last layer's units to 1",
                  last->node_id, last->name, errors::Compiler::LabelOutputShapeMismatch);
     }
 

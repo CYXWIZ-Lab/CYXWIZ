@@ -926,7 +926,8 @@ void TrainingExecutor::Train(
         ? optimizer_->GetLearningRate()
         : static_cast<double>(config_.learning_rate);
     const bool preference = config_.loss_type == gui::NodeType::PreferencePairLoss;
-    UpdateMetrics([epochs, initial_learning_rate, preference](TrainingMetrics& m) {
+    const bool time_to_event = UsesTimeToEventTargets(config_);
+    UpdateMetrics([epochs, initial_learning_rate, preference, time_to_event](TrainingMetrics& m) {
         m.total_epochs = epochs;
         m.current_epoch = 0;
         m.last_executed_epoch = 0;
@@ -951,6 +952,21 @@ void TrainingExecutor::Train(
         m.reward_accuracy_history.clear();
         m.val_margin_history.clear();
         m.val_reward_accuracy_history.clear();
+        m.time_to_event_metrics = time_to_event;
+        m.train_c_index = -1.0f;
+        m.val_c_index = -1.0f;
+        m.test_c_index = -1.0f;
+        m.train_c_index_text.clear();
+        m.val_c_index_text.clear();
+        m.test_c_index_text.clear();
+        m.c_index_note.clear();
+        m.train_batches = 0;
+        m.train_batches_without_event = 0;
+        m.val_batches_without_event = 0;
+        m.best_val_c_index = -1.0f;
+        m.best_c_index_epoch = 0;
+        m.c_index_history.clear();
+        m.val_c_index_history.clear();
         m.has_validation_metrics = false;
         m.optimizer_step_count = 0;
         m.scheduler_step_count = 0;
@@ -1192,6 +1208,43 @@ void TrainingExecutor::Train(
                      pre.norm_measured_unit, pre.norm_measured_total,
                      pre.norm_per_channel ? ChannelSummary("per channel", pre.norm_channel_mean, pre.norm_channel_std)
                                           : fmt::format("mean {:.4f}, std {:.4f}", pre.norm_mean, pre.norm_std));
+    }
+
+    // A time-to-event target (TOFIX269 269.1): every row of each part, read
+    // by row before the first batch, whatever made the columns (a table in
+    // memory, a Parquet file, a pipeline's output): a missing time or event, a
+    // time not above 0, an event other than 0 and 1, or a Train part with no
+    // event stops the run here, not after a whole epoch. A validation or test
+    // part may hold no event.
+    if (UsesTimeToEventTargets(config_) && active_train_ibatcher && !batchers_.sequences) {
+        const std::vector<std::string> columns = TrainingTargetColumns(config_, TrainingLabelColumn(config_, ""));
+        const std::string time_column = columns.empty() ? std::string() : columns.front();
+        struct Part {
+            IBatcher* batcher;
+            const char* where;
+            bool need_event;
+        };
+        const Part parts[] = {
+            {active_train_ibatcher, "the training rows", true},
+            {active_val_ibatcher != active_train_ibatcher ? active_val_ibatcher : nullptr, "the validation rows",
+             false},
+            {active_test_ibatcher != active_train_ibatcher && active_test_ibatcher != active_val_ibatcher
+                 ? active_test_ibatcher
+                 : nullptr,
+             "the test rows", false},
+        };
+        for (const Part& part : parts) {
+            if (!part.batcher) continue;
+            std::string summary;
+            const std::string problem = TimeToEventPartProblem(*part.batcher, time_column, config_.target.event_column,
+                                                               part.where, &summary, part.need_event);
+            if (!problem.empty()) {
+                spdlog::error("TrainingExecutor: {}", problem);
+                fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", problem));
+                return;
+            }
+            spdlog::info("TrainingExecutor: time-to-event {}: {}", part.where, summary);
+        }
     }
 
     // The run's loss, built once now that its data is known: Cross Entropy's
@@ -1478,6 +1531,10 @@ void TrainingExecutor::Train(
     pending_grad_norm_.reset();
 
     float best_val_loss = std::numeric_limits<float>::infinity();
+    // A time-to-event run (TOFIX269 269.1): the best epoch, the best
+    // checkpoint and early stopping follow the highest validation C-index.
+    const bool best_by_c_index = UsesTimeToEventTargets(config_);
+    std::optional<float> best_val_c_index;
     int epochs_without_improvement = 0;
     const int early_stopping_patience = std::max(0, config_.early_stopping_patience);
     const bool save_best_checkpoint = config_.save_best_checkpoint;
@@ -1643,6 +1700,7 @@ void TrainingExecutor::Train(
     FillRunPlan(epochs, batch_size);
     resume_model_seed_ = run_model_seed;
     resume_best_val_loss_ = best_val_loss;
+    resume_best_val_c_index_ = best_val_c_index;
     resume_epochs_without_improvement_ = epochs_without_improvement;
     pending_epoch_resume_.reset();
     last_mid_epoch_checkpoint_step_ = -1;
@@ -1762,8 +1820,10 @@ void TrainingExecutor::Train(
             pending_epoch_resume_ = restored.in_epoch;
         }
         best_val_loss = restored.best_val_loss_set ? restored.best_val_loss : std::numeric_limits<float>::infinity();
+        best_val_c_index = restored.best_val_c_index_set ? std::optional<float>(restored.best_val_c_index) : std::nullopt;
         epochs_without_improvement = restored.epochs_without_improvement;
         resume_best_val_loss_ = best_val_loss;
+        resume_best_val_c_index_ = best_val_c_index;
         resume_epochs_without_improvement_ = epochs_without_improvement;
         // Exact: seeded, order-exact, on the same type of device (K12).
         std::string not_exact;
@@ -1791,6 +1851,12 @@ void TrainingExecutor::Train(
             m.reward_accuracy_history = restored.reward_accuracy_history;
             m.val_margin_history = restored.val_margin_history;
             m.val_reward_accuracy_history = restored.val_reward_accuracy_history;
+            m.c_index_history = restored.c_index_history;
+            m.val_c_index_history = restored.val_c_index_history;
+            if (best_val_c_index) {
+                m.best_val_c_index = *best_val_c_index;
+                if (restored.best) m.best_c_index_epoch = restored.best->epoch;
+            }
             m.optimizer_step_count = restored.optimizer_step_count;
             m.scheduler_step_count = restored.scheduler_step_count;
             m.last_executed_epoch = restored.completed_epoch;
@@ -2032,6 +2098,8 @@ void TrainingExecutor::Train(
             if (regression_metrics) {
                 m.mae_history.push_back(m.train_mae);
                 m.rmse_history.push_back(m.train_rmse);
+            } else if (m.time_to_event_metrics) {
+                m.c_index_history.push_back(m.train_c_index);
             } else {
                 m.accuracy_history.push_back(m.train_accuracy);
             }
@@ -2057,6 +2125,8 @@ void TrainingExecutor::Train(
                 if (regression_metrics) {
                     m.val_mae_history.push_back(m.val_mae);
                     m.val_rmse_history.push_back(m.val_rmse);
+                } else if (m.time_to_event_metrics) {
+                    m.val_c_index_history.push_back(m.val_c_index);
                 } else {
                     m.val_accuracy_history.push_back(m.val_accuracy);
                 }
@@ -2085,7 +2155,15 @@ void TrainingExecutor::Train(
                      epoch_time);
         }
 
-        if (validation_ran_this_epoch && regression_metrics) {
+        if (validation_ran_this_epoch && best_by_c_index) {
+            spdlog::info("Epoch {}/{}: loss={:.4f}, c_index={}, val_loss={:.4f}, val_c_index={}, batches without an "
+                         "event={} of {} ({:.1f}s, {:.0f} samples/sec)",
+                         epoch, epochs, current.train_loss, current.train_c_index_text, current.val_loss,
+                         current.val_c_index_text, current.train_batches_without_event, current.train_batches,
+                         epoch_time, samples_per_sec);
+            TrainingTraceCollector::Instance().RecordValidationMetrics(
+                epoch, current.train_loss, 0.0f, current.val_loss, 0.0f, epoch_time * 1000.0f);
+        } else if (validation_ran_this_epoch && regression_metrics) {
             spdlog::info(
                 "Epoch {}/{}: loss={:.4f}, mae={:.4f}, rmse={:.4f}, "
                 "val_loss={:.4f}, val_mae={:.4f}, val_rmse={:.4f} "
@@ -2115,6 +2193,11 @@ void TrainingExecutor::Train(
                 epoch, epochs, current.train_loss, current.train_mae,
                 current.train_rmse, validation_freq, epoch_time,
                 samples_per_sec);
+        } else if (best_by_c_index) {
+            spdlog::info("Epoch {}/{}: loss={:.4f}, c_index={}, validation skipped (validation_freq={}), batches "
+                         "without an event={} of {} ({:.1f}s, {:.0f} samples/sec)",
+                         epoch, epochs, current.train_loss, current.train_c_index_text, validation_freq,
+                         current.train_batches_without_event, current.train_batches, epoch_time, samples_per_sec);
         } else {
             spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%, validation skipped (validation_freq={}) ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, current.train_accuracy * 100,
@@ -2127,19 +2210,36 @@ void TrainingExecutor::Train(
         // a checkpoint that came after its validation keeps it too.
         const auto keep_epoch_end_checkpoint = [&]() {
             resume_best_val_loss_ = best_val_loss;
+            resume_best_val_c_index_ = best_val_c_index;
             resume_epochs_without_improvement_ = epochs_without_improvement;
             if (resume_enabled_ && (!ShouldStop() || checkpoint_on_stop_.load())) SaveResumeCheckpoint(epoch, std::nullopt);
         };
-        if (validation_ran_this_epoch && std::isfinite(current.val_loss)) {
-            if (current.val_loss < best_val_loss) {
+        // A time-to-event run judges the epoch by its validation C-index
+        // (higher is better; an epoch without a comparable pair is not
+        // judged); every other run by its validation loss.
+        const bool judged = validation_ran_this_epoch && std::isfinite(current.val_loss) &&
+                            (!best_by_c_index || current.val_c_index >= 0.0f);
+        const bool improved = best_by_c_index ? (!best_val_c_index || current.val_c_index > *best_val_c_index)
+                                              : current.val_loss < best_val_loss;
+        if (judged) {
+            if (improved) {
                 const float recorded_best_val_loss = best_val_loss;
+                const std::optional<float> recorded_best_val_c_index = best_val_c_index;
                 best_val_loss = current.val_loss;
+                if (best_by_c_index) {
+                    best_val_c_index = current.val_c_index;
+                    UpdateMetrics([&](TrainingMetrics& m) {
+                        m.best_val_c_index = current.val_c_index;
+                        m.best_c_index_epoch = epoch;
+                    });
+                }
                 epochs_without_improvement = 0;
                 if (save_best_checkpoint) {
                     // A checkpoint v2 (TRN-20): the weights with the optimizer
                     // and the scheduler of this epoch, so the end-of-run
                     // restore puts back all three.
                     resume_best_val_loss_ = best_val_loss;
+                    resume_best_val_c_index_ = best_val_c_index;
                     resume_epochs_without_improvement_ = 0;
                     if (!SaveBestCheckpoint(epoch, current.val_loss)) {
                         // Not recorded: the best stays the one on disk, and a
@@ -2147,6 +2247,8 @@ void TrainingExecutor::Train(
                         // run restores the best that was really kept.
                         best_val_loss = recorded_best_val_loss;
                         resume_best_val_loss_ = recorded_best_val_loss;
+                        best_val_c_index = recorded_best_val_c_index;
+                        resume_best_val_c_index_ = recorded_best_val_c_index;
                     } else {
                         TrainingTraceCollector::Instance()
                             .RecordCheckpointSaved(
@@ -2163,20 +2265,27 @@ void TrainingExecutor::Train(
                 }
             } else {
                 ++epochs_without_improvement;
-                spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val_loss={:.4f})",
-                             epochs_without_improvement, best_val_loss);
+                if (best_by_c_index) {
+                    spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val C-index={:.4f})",
+                                 epochs_without_improvement, best_val_c_index.value_or(0.0f));
+                } else {
+                    spdlog::info("TrainingExecutor: No validation improvement for {} epoch(s) (best val_loss={:.4f})",
+                                 epochs_without_improvement, best_val_loss);
+                }
                 if (early_stopping_patience > 0 &&
                     epochs_without_improvement >= early_stopping_patience) {
                     spdlog::info("TrainingExecutor: Early stopping after {} non-improving epoch(s) (patience={})",
                                  epochs_without_improvement, early_stopping_patience);
                     terminal_status = "early_stopped";
                     terminal_reason =
-                        "validation_loss_plateau_patience_" +
+                        std::string(best_by_c_index ? "validation_c_index_plateau_patience_"
+                                                    : "validation_loss_plateau_patience_") +
                         std::to_string(early_stopping_patience);
                     UpdateMetrics([&](TrainingMetrics& m) {
                         m.terminal_status = terminal_status;
                         m.terminal_reason = terminal_reason;
-                        m.status_message = "Early stopping: validation loss plateaued";
+                        m.status_message = best_by_c_index ? "Early stopping: validation C-index plateaued"
+                                                           : "Early stopping: validation loss plateaued";
                     });
                     stop_after_epoch = true;
                 }
@@ -2479,13 +2588,22 @@ void TrainingExecutor::Train(
             }
         }();
         active_test_ibatcher->SetPhase(train_batcher_phase);
-        UpdateMetrics([test_evaluation](TrainingMetrics& m) {
+        const float test_c_index =
+            test_evaluation.concordance ? static_cast<float>(test_evaluation.concordance->result.index.value_or(-1.0))
+                                        : -1.0f;
+        const std::string test_c_index_text =
+            test_evaluation.concordance ? DescribeConcordance(test_evaluation.concordance->result) : std::string();
+        UpdateMetrics([&test_evaluation, test_c_index, &test_c_index_text](TrainingMetrics& m) {
             m.test_loss = test_evaluation.loss;
             m.test_accuracy = test_evaluation.accuracy;
             m.test_mae = test_evaluation.mae;
             m.test_rmse = test_evaluation.rmse;
+            m.test_c_index = test_c_index;
+            m.test_c_index_text = test_c_index_text;
             m.has_test_metrics = true;
         });
+        final_metrics.test_c_index = test_c_index;
+        final_metrics.test_c_index_text = test_c_index_text;
         final_metrics.test_loss = test_evaluation.loss;
         final_metrics.test_accuracy = test_evaluation.accuracy;
         final_metrics.test_mae = test_evaluation.mae;
@@ -2504,6 +2622,9 @@ void TrainingExecutor::Train(
                 test_evaluation.loss, test_evaluation.mae,
                 test_evaluation.rmse,
                 num_test_samples);
+        } else if (test_evaluation.concordance) {
+            spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_c_index={} ({} samples)",
+                         test_evaluation.loss, test_c_index_text, num_test_samples);
         } else {
             spdlog::info("TrainingExecutor: Held-out test metrics test_loss={:.4f}, test_acc={:.2f}% ({} samples)",
                          test_evaluation.loss, test_evaluation.accuracy * 100.0f,
@@ -3088,6 +3209,8 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.scheduler_step_count = snapshot.scheduler_step_count;
     runtime.best_val_loss_set = std::isfinite(resume_best_val_loss_);
     runtime.best_val_loss = resume_best_val_loss_;
+    runtime.best_val_c_index_set = resume_best_val_c_index_.has_value();
+    runtime.best_val_c_index = resume_best_val_c_index_.value_or(0.0f);
     runtime.epochs_without_improvement = resume_epochs_without_improvement_;
     runtime.model_seed = resume_model_seed_;
     runtime.dataloader_seed = config_.dataloader_seed;
@@ -3110,6 +3233,8 @@ TrainingCheckpointState TrainingExecutor::CheckpointStateNow(int completed_epoch
     runtime.reward_accuracy_history = snapshot.reward_accuracy_history;
     runtime.val_margin_history = snapshot.val_margin_history;
     runtime.val_reward_accuracy_history = snapshot.val_reward_accuracy_history;
+    runtime.c_index_history = snapshot.c_index_history;
+    runtime.val_c_index_history = snapshot.val_c_index_history;
     runtime.in_epoch = in_epoch;
     runtime.best = best_record_;
     if (scheduler_controller_) {
@@ -3820,6 +3945,14 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         read_epoch_sums();
         check_finite();
     }
+    // A time-to-event epoch's C-index: its rows read once (TOFIX269 269.1),
+    // checked as they were batched (a bad time or event, a log risk that is
+    // not finite fails the run). Whether the Train part holds an event was
+    // checked before the first batch: the rows after a resume may hold none.
+    std::optional<PassConcordance> train_concordance;
+    if (metrics.TimeToEvent() && batch_num > 0)
+        train_concordance = ReadPassConcordance(metrics, config_, batches.Batcher(),
+                                                "TrainingExecutor::ReadTrainConcordance", "the training rows");
     // A window still open when a stop came is dropped (CloseGradientWindow):
     // the epoch is then not whole. A round's budget steps it instead.
     const bool window_dropped = gradient_accumulated_batches_ > 0 && EndsUnfinished();
@@ -3828,7 +3961,16 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
     // batch): what a stop that comes before its validation ends keeps (Train).
     if (!stopped && !window_dropped && batch_num > 0) trained_epoch_ = progress_read();
 
-    UpdateMetrics([&](TrainingMetrics& m) { publish(m); });
+    UpdateMetrics([&](TrainingMetrics& m) {
+        publish(m);
+        if (train_concordance) {
+            m.train_c_index = static_cast<float>(train_concordance->result.index.value_or(-1.0));
+            m.train_c_index_text = DescribeConcordance(train_concordance->result);
+            m.train_batches = train_concordance->batches;
+            m.train_batches_without_event = train_concordance->batches_without_event;
+            if (!train_concordance->note.empty()) m.c_index_note = train_concordance->note;
+        }
+    });
     if (batch_num > 0) {
         spdlog::info("Loader timing epoch {}: batches={}, samples={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", epoch,
                      batch_num, sample_count, fetch_total_ms / static_cast<double>(batch_num), fetch_max_ms);
@@ -3903,6 +4045,9 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
     evaluation.entity_f1 = metrics.EntityF1();
     evaluation.token_count = metrics.tags.total_tokens;
     if (preference_reference_) evaluation.margins = pair_margins.Read("TrainingExecutor::ReadValidationMargins");
+    if (metrics.TimeToEvent())
+        evaluation.concordance = ReadPassConcordance(metrics, config_, batches.Batcher(),
+                                                     "TrainingExecutor::ReadValidationConcordance", "the evaluated rows");
     spdlog::info("Loader timing evaluation: batches={}, avg_fetch={:.2f} ms, max_fetch={:.2f} ms", evaluation.batches,
                  fetch_total_ms / static_cast<double>(evaluation.batches), fetch_max_ms);
     return evaluation;
@@ -3945,6 +4090,13 @@ bool TrainingExecutor::RunValidation(TrainingPassBatches& batches) {
         } else {
             m.val_mae = evaluation.mae;
             m.val_rmse = evaluation.rmse;
+        }
+        if (evaluation.concordance) {
+            m.val_c_index = static_cast<float>(evaluation.concordance->result.index.value_or(-1.0));
+            m.val_c_index_text = DescribeConcordance(evaluation.concordance->result);
+            m.val_batches_without_event = evaluation.concordance->batches_without_event;
+            m.val_strata = evaluation.concordance->result.stratified ? evaluation.concordance->result.strata.size() : 0;
+            if (!evaluation.concordance->note.empty()) m.c_index_note = evaluation.concordance->note;
         }
     });
     return true;

@@ -710,6 +710,10 @@ void NodeMetadataRegistry::ApplyRuntimeCapabilityStatus() {
         "language_model",
         "Use for chosen and rejected answer pairs on a language model.");
     apply_task_type_guidance(
+        NodeType::CoxLoss,
+        "time_to_event",
+        "Use for a time column and an event column (1 = the event happened, 0 = censored): ranks rows by risk.");
+    apply_task_type_guidance(
         NodeType::BCELoss,
         "binary_classification",
         "Use for binary targets when predictions are probabilities.");
@@ -1393,7 +1397,8 @@ void NodeMetadataRegistry::InitializeDataSourceNodes() {
          {"stratified", "bool", "true", "Keep each class's share in every part when labels allow it (not for text sequences: a sequence has no one class). With a regression loss (MSE, L1, Smooth L1, Huber): keep the share of each quantile bin of the target (10 bins of equal rows, one per 10 rows under 100 rows), the same for a table in memory and on disk. An audio Data Input with a group column (a labels CSV's speaker, say) keeps every row of a group in one part instead, and the split is then not by class: each group goes to the part furthest below its share, so with few groups the parts' shares can differ from the ratios (Compile warns past 5 points, and refuses fewer groups than parts)", {}, "", "", "Split", false, false},
          {"shuffle", "bool", "true", "Shuffle the rows before splitting them into training, validation and test (seeded). Off: the rows are cut in file order. Time series are always cut in time order. The Data Loader's Shuffle orders the batches and does not change the split", {}, "", "", "Split", false, false},
          {"seed", "int", "42", "Deterministic split seed", {}, "0-2147483647", "", "Split", false, false},
-         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false}},
+         {"label_column", "column", "", "Label column of the data reaching the Training Dataset input; empty uses the Data Input's label. Set it when a step before the Split makes or renames the label. A label is never picked by a column's name: a graph with a loss and no label here or on the Data Input does not compile. Class labels (a loss that reads classes) are read from the Train rows: whole numbers 0 to K-1 (K: the model's class outputs) as they are; other whole numbers (1..3, -1 / +1) numbered in number order; texts in sorted order (all-number texts as numbers: 1, 2, 10). A fraction, more different values than the K outputs, or a Validation / Test class the Train rows lack stops the run, naming the column, value and rows; with class numbers 0 to K-1 such a number is a class of the model, kept with a warning in the run log. A table loaded in memory with no step before the Split is checked when the graph compiles (every row: a fraction, more values than outputs), and an image folder's classes against the outputs; a regression loss on one label column needs one output", {}, "", "", "Split", false, false},
+         {"event_column", "column", "", "Event column for a time-to-event loss (Cox Loss); empty uses the Data Input's Event column. 1 = the event happened, 0 = censored (followed up to the time in the Label column, no event yet). Set it when a step before the Split makes or renames it", {}, "", "Event column", "Split", false, false}},
         NodeImplementationStatus::Implemented});
     RegisterNode({NodeType::DeployToNodeEditorNode, NodeCategory::DataSources, "Deploy to Node Editor", ICON_FA_FILE_EXPORT,
         {"deploy", "node", "editor", "handoff", "dataset"}, 0, false,
@@ -4327,6 +4332,36 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         {{"beta", "float", "0.1", "How strongly the policy may move from the reference model: the loss is -log sigmoid(beta * margin), margin = (log p_policy(chosen) - log p_reference(chosen)) - (log p_policy(rejected) - log p_reference(rejected)), summed over each answer's tokens.", {}, ""},
          {"reference_checkpoint", "string", "", "Checkpoint folder of the frozen reference model (the SFT model). Empty = the Data Loader's Initialize from checkpoint, which is the model this run starts from.", {}, ""},
          {"ignore_index", "int", "-100", "Target id the loss skips (-100, as PyTorch). The padded targets and the prompt positions hold this id, so only the answer's tokens count. One value for the padding, the loss and the metrics: it replaces the Data Loader's own ignore_index", {}, ""}},
+        NodeImplementationStatus::Implemented});
+
+    // Time to event (TOFIX269 269.1): the Data Input's Label column is the
+    // time, its Event column the event; one log risk per row from the model.
+    ParameterDefinition cox_ties{
+        "ties", "enum", "breslow",
+        "How rows with the same time share a risk set: Breslow's approximation, as lifelines and the PyTorch "
+        "reference use (every row still at risk at that time is in it)",
+        {"breslow"}, "", "Ties"};
+    cox_ties.enum_labels = {"Breslow"};
+    ParameterDefinition cox_strata{
+        "strata_column", "column", "",
+        "Optional. The C-index is scored inside each group of this column, then averaged (for example a site, "
+        "region or cohort column); the loss itself is unchanged. The column is read by row from the table the "
+        "rows come from; give it the Group role to keep it out of the features",
+        {}, "", "Strata column"};
+    RegisterNode({NodeType::CoxLoss, NodeCategory::Training, "Cox Loss", ICON_FA_CHART_LINE,
+        {"cox", "time to event", "survival", "censored", "hazard", "risk", "c-index", "concordance",
+         "criterion", "objective", "optimization", "loss"},
+        0, false,
+        "Time to event (also called survival analysis): the negative Cox partial log-likelihood, Breslow ties, mean "
+        "over the batch's events. Risk sets are the batch: each row is compared only with rows in its own batch, so "
+        "use large batches (the whole training set for a few thousand rows). A batch with no event adds nothing; the "
+        "Training Dashboard counts them. The best epoch is the one with the highest validation C-index. The loss reads "
+        "times as 32-bit numbers: times within about 1 part in 16 million of each other (timestamps in seconds, say) "
+        "count as tied; the C-index reads them in 64-bit", "", "",
+        {{"Predictions", PinType::Tensor, true, "One value per row [N,1]: the log risk (higher = the event expected sooner), no activation"},
+         {"Targets", PinType::Labels, true, "Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored). A table's rows only (not images, audio, recordings or token sequences), each with both values"}},
+        {{"Loss", PinType::Loss, true, "Loss value"}},
+        {cox_ties, cox_strata},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::Adam, NodeCategory::Training, "Adam", ICON_FA_GRADUATION_CAP,

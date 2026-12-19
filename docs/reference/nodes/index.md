@@ -41,7 +41,7 @@ The graph editor has 381 nodes in 35 categories (289 run, 89 can't run yet, 2 de
 | [Shape Ops](categories/shape-ops.md) | 10 |
 | [Merge Ops](categories/merge-ops.md) | 4 |
 | [Upsampling](categories/upsampling.md) | 3 |
-| [Training](categories/training.md) | 34 |
+| [Training](categories/training.md) | 35 |
 | [Regularization](categories/regularization.md) | 4 |
 | [Model I/O](categories/model-io.md) | 4 |
 | [ML Services](categories/ml-services.md) | 5 |
@@ -124,7 +124,7 @@ The graph editor has 381 nodes in 35 categories (289 run, 89 can't run yet, 2 de
 
 ## Training
 
-[Adagrad](training/adagrad.md) · [Adam](training/adam.md) · [AdamW](training/adamw.md) · [BCE Loss](training/bce-loss.md) · [BCE with Logits](training/bce-with-logits.md) · [Contrastive Loss](training/contrastive-loss.md) · [Cosine Embedding Loss](training/cosine-embedding-loss.md) · [Cosine LR](training/cosine-lr.md) · [CrossEntropy / Token CE](training/crossentropy-token-ce.md) · [Embedding Output](training/embedding-output.md) · [Exponential LR](training/exponential-lr.md) · [Focal Loss](training/focal-loss.md) · [Huber Loss](training/huber-loss.md) · [Jaccard / IoU Loss](training/jaccard-iou-loss.md) · [L1 Loss](training/l1-loss.md) · [MSE Loss](training/mse-loss.md) · [NAdam](training/nadam.md) · [NLL Loss](training/nll-loss.md) · [Output](training/output.md) · [Pair Dataset Builder](training/pair-dataset-builder.md) · [Pair Metrics](training/pair-metrics.md) · [Pair Score Output](training/pair-score-output.md) · [Preference Loss (DPO)](training/preference-loss-dpo.md) · [Reduce LR](training/reduce-lr.md) · [Retrieval Metrics](training/retrieval-metrics.md) · [RMSprop](training/rmsprop.md) · [SGD](training/sgd.md) · [Smooth L1 Loss](training/smooth-l1-loss.md) · [Soft Dice Loss](training/soft-dice-loss.md) · [Step LR](training/step-lr.md) · [Triplet Dataset Builder](training/triplet-dataset-builder.md) · [Triplet Loss](training/triplet-loss.md) · [Tversky Loss](training/tversky-loss.md) · [Warmup LR](training/warmup-lr.md)
+[Adagrad](training/adagrad.md) · [Adam](training/adam.md) · [AdamW](training/adamw.md) · [BCE Loss](training/bce-loss.md) · [BCE with Logits](training/bce-with-logits.md) · [Contrastive Loss](training/contrastive-loss.md) · [Cosine Embedding Loss](training/cosine-embedding-loss.md) · [Cosine LR](training/cosine-lr.md) · [Cox Loss](training/cox-loss.md) · [CrossEntropy / Token CE](training/crossentropy-token-ce.md) · [Embedding Output](training/embedding-output.md) · [Exponential LR](training/exponential-lr.md) · [Focal Loss](training/focal-loss.md) · [Huber Loss](training/huber-loss.md) · [Jaccard / IoU Loss](training/jaccard-iou-loss.md) · [L1 Loss](training/l1-loss.md) · [MSE Loss](training/mse-loss.md) · [NAdam](training/nadam.md) · [NLL Loss](training/nll-loss.md) · [Output](training/output.md) · [Pair Dataset Builder](training/pair-dataset-builder.md) · [Pair Metrics](training/pair-metrics.md) · [Pair Score Output](training/pair-score-output.md) · [Preference Loss (DPO)](training/preference-loss-dpo.md) · [Reduce LR](training/reduce-lr.md) · [Retrieval Metrics](training/retrieval-metrics.md) · [RMSprop](training/rmsprop.md) · [SGD](training/sgd.md) · [Smooth L1 Loss](training/smooth-l1-loss.md) · [Soft Dice Loss](training/soft-dice-loss.md) · [Step LR](training/step-lr.md) · [Triplet Dataset Builder](training/triplet-dataset-builder.md) · [Triplet Loss](training/triplet-loss.md) · [Tversky Loss](training/tversky-loss.md) · [Warmup LR](training/warmup-lr.md)
 
 ## Regularization
 

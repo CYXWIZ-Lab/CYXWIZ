@@ -834,6 +834,10 @@ Node types for ML model building.
 
 - `LengthRegulator`: token vectors repeated by their durations in frames (FastSpeech)
 
+**Appended time-to-event loss**
+
+- `CoxLoss`: Cox partial likelihood (Breslow ties) over the batch: time + event targets.
+
 **Appended speech aligner**
 
 - `MonotonicAlignment`: each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)

@@ -297,7 +297,11 @@ enum class TargetValueKind {
     Continuous,
     Categorical,
     TokenIds,
-    EnvironmentSignal
+    EnvironmentSignal,
+    // A time and an event column (TOFIX269 269.1): the label is the time, the
+    // event column says whether the event happened (1) or the row is censored
+    // (0). Read as Float [B, 2]; a time-to-event loss (Cox) decides it.
+    TimeToEvent
 };
 
 struct TargetContract {
@@ -310,6 +314,9 @@ struct TargetContract {
     int producer_node_id = -1;
     std::string producer_node_name;
     std::string primary_column;
+    // A time-to-event target: the event column beside the time (the primary
+    // column); empty for every other target.
+    std::string event_column;
     size_t width = 0;
 
     bool IsResolved() const {
@@ -898,6 +905,7 @@ struct TrainingConfiguration {
             case gui::NodeType::ContrastiveLoss: return "Contrastive";
             case gui::NodeType::CosineEmbeddingLoss: return "CosineEmbedding";
             case gui::NodeType::PreferencePairLoss: return "PreferencePair";
+            case gui::NodeType::CoxLoss: return "Cox";
             case gui::NodeType::PluginCustom: return loss_extension_name;
             default: return "CrossEntropy";
         }
@@ -924,6 +932,19 @@ inline bool UsesContinuousTargetMetrics(
            config.loss_type == gui::NodeType::L1Loss ||
            config.loss_type == gui::NodeType::SmoothL1Loss ||
            config.loss_type == gui::NodeType::HuberLoss;
+}
+
+// A time-to-event target (TOFIX269 269.1): the time and the event column,
+// read as numbers (no label policy), Float [B, 2].
+inline bool UsesTimeToEventTargets(const TrainingConfiguration& config) {
+    return config.target.value_kind == TargetValueKind::TimeToEvent;
+}
+
+// Targets read as values, never as classes: a continuous target, or a time and
+// an event. The label policy, class balancing and the split's strata (quantile
+// bins of the label) follow it.
+inline bool UsesValueTargets(const TrainingConfiguration& config) {
+    return UsesContinuousTargetMetrics(config) || UsesTimeToEventTargets(config);
 }
 
 // The run's losses (TOFIX251 251.15): `losses` as Compile made them. A
@@ -1004,12 +1025,17 @@ inline std::string TrainingLabelColumn(const TrainingConfiguration& config, cons
 }
 
 // The target columns a batcher reads for `label_column`: the label itself,
-// and for a continuous target of width > 1 the ordered <label>_1 ... columns.
+// for a continuous target of width > 1 the ordered <label>_1 ... columns, and
+// for a time-to-event target the event column after the time.
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,
                                                       const std::string& label_column) {
     std::vector<std::string> columns;
     if (label_column.empty()) return columns;
     columns.push_back(label_column);
+    if (UsesTimeToEventTargets(config)) {
+        if (!config.target.event_column.empty()) columns.push_back(config.target.event_column);
+        return columns;
+    }
     for (size_t target = 1; target < RegressionTargetWidth(config); ++target)
         columns.push_back(label_column + "_" + std::to_string(target));
     return columns;

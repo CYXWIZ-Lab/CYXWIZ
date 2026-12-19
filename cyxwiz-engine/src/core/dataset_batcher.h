@@ -323,6 +323,35 @@ public:
     virtual std::string SourceSampleName(size_t /*index*/) const { return {}; }
     // The classes in label order, when the batcher knows them.
     virtual std::vector<std::string> ClassNames() const { return {}; }
+    // A column's values at source rows (Batch::row_ids) as text, a missing
+    // value empty (TOFIX269 269.1: a C-index's strata). False, with `error`,
+    // when the batcher cannot read its table's columns by row or the table
+    // has no such column.
+    virtual bool ColumnTextAtRows(const std::string& /*column*/, const std::vector<int64_t>& /*rows*/,
+                                  std::vector<std::string>& /*values*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
+    // The same as numbers, NaN when missing or not a number (a time-to-event
+    // target's times in float64 for the C-index, and its up-front check).
+    virtual bool ColumnNumbersAtRows(const std::string& /*column*/, const std::vector<int64_t>& /*rows*/,
+                                     std::vector<double>& /*values*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
+    // This batcher's part of the split, before balancing or shuffling, a
+    // piece at a time (a table in memory at once, a Parquet file a row group
+    // at a time): `visit` gets the piece's `columns` (in that order) and the
+    // part's rows within them, and returns false with `error` to stop.
+    // False, with `error`, when the batcher does not read a table by row or a
+    // column is missing (a time-to-event target's up-front check).
+    using PartColumnsVisitor = std::function<bool(const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns,
+                                                  const std::vector<int64_t>& rows, std::string& error)>;
+    virtual bool VisitPartColumns(const std::vector<std::string>& /*columns*/, const PartColumnsVisitor& /*visit*/,
+                                  std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
 
     // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
     // The numbers (as GetSourceSamples takes them) of the Train part's items,
@@ -444,6 +473,12 @@ public:
     // Rows of the table by number, as validation sees them (TOFIX178 6.0b).
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
+    bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                          std::vector<std::string>& values, std::string& error) const override;
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override;
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainSourceItems() const override;
@@ -477,8 +512,9 @@ public:
 
 private:
     // The continuous target's `width` ordered columns, the label and
-    // <label>_1 ...: none is a feature. Throws when one is missing.
-    void SetTargetColumns(size_t width);
+    // <label>_1 ...; a time-to-event target's two, the label (the time) and
+    // `event_column`: none is a feature. Throws when one is missing.
+    void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     Batch AssembleBatch(const int64_t* rows, size_t n);
     // Throws when a feature or label column holds missing values (null, or
