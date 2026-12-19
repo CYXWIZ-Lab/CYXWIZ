@@ -15,6 +15,7 @@
 #include "knn_operator.h"
 #include "logistic_regression_operator.h"
 #include "svm_operators.h"
+#include "cox_model_operator.h"
 #include "classic_model_predictor_operator.h"
 #include "regression_model_predictor_operator.h"
 #include "regression_operators.h"
@@ -181,6 +182,8 @@ void PipelineOperatorFactory::RegisterDefaults() {
     RegisterCreator(gui::NodeType::SVMRegressor, []() {
         return std::make_unique<SVMRegressorOperator>();
     });
+    // The classic Cox model of a time to event (TOFIX269 269.2).
+    RegisterCreator(gui::NodeType::CoxModel, []() { return std::make_unique<CoxModelOperator>(); });
     // Tool-to-Node data preprocessing block (closes Phase 4).
     RegisterCreator(gui::NodeType::StandardScaler, []() {
         return std::make_unique<StandardScalerOperator>();

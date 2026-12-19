@@ -1302,7 +1302,8 @@ MLNode CreateGraphNode(NodeType type,
         // Regression nodes
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
-        case NodeType::SVMRegressor: {
+        case NodeType::SVMRegressor:
+        case NodeType::CoxModel: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }

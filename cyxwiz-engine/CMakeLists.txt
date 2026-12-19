@@ -421,6 +421,7 @@ set(ENGINE_SOURCES
     src/core/node_executors/classic_model_common.cpp
     src/core/node_executors/classic_model_artifact.cpp
     src/core/node_executors/classic_model_predictor_operator.cpp
+    src/core/node_executors/cox_model_operator.cpp
     src/core/node_executors/naive_bayes_operator.cpp
     src/core/node_executors/knn_operator.cpp
     src/core/node_executors/logistic_regression_operator.cpp
@@ -1022,6 +1023,7 @@ set(ENGINE_HEADERS
     src/core/node_executors/knn_operator.h
     src/core/node_executors/logistic_regression_operator.h
     src/core/node_executors/svm_operators.h
+    src/core/node_executors/cox_model_operator.h
     src/core/node_executors/regression_model_predictor_operator.h
     src/core/node_executors/preprocessing_operators.h
     src/core/node_executors/time_series_analysis_operators.h

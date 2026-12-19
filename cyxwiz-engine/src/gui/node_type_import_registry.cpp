@@ -207,6 +207,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"LogisticRegressionNode", NodeType::LogisticRegressionNode},
         {"SVMClassifier", NodeType::SVMClassifier},
         {"SVMRegressor", NodeType::SVMRegressor},
+        {"CoxModel", NodeType::CoxModel},
         {"GradientBoostingClassifier", NodeType::GradientBoostingClassifier},
         {"TreeModelPredictor", NodeType::TreeModelPredictor},
         {"ClassicModelPredictor", NodeType::ClassicModelPredictor},

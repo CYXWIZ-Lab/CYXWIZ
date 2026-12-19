@@ -3601,7 +3601,8 @@ bool PipelineExecutor::ResolveAutomaticPreprocessingStatePaths(
             node.type == "KNNClassifier" ||
             node.type == "LogisticRegressionNode" ||
             node.type == "SVMClassifier" ||
-            node.type == "SVMRegressor") {
+            node.type == "SVMRegressor" ||
+            node.type == "CoxModel") {
             const std::string configured_path = TrimString(
                 ParameterOrDefault(node.parameters, "model_path", ""));
             if (configured_path.empty()) {
@@ -6615,7 +6616,8 @@ bool PipelineExecutor::ExecutePipelineOperatorNode(
         type == gui::NodeType::KNNClassifier ||
         type == gui::NodeType::LogisticRegressionNode ||
         type == gui::NodeType::SVMClassifier ||
-        type == gui::NodeType::SVMRegressor) {
+        type == gui::NodeType::SVMRegressor ||
+        type == gui::NodeType::CoxModel) {
         const auto model_path = operator_parameters.find("model_path");
         if (model_path == operator_parameters.end() ||
             model_path->second.empty() ||

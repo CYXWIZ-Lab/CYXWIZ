@@ -2,7 +2,8 @@
 // to, its compile checks, the batchers' [B, 2] (time, event) targets, the
 // end-of-pass row checks and the strata read by row; engine vs engine. The
 // Cox Loss's maths and the C-index are checked against PyTorch and lifelines
-// in test_computation_truth_time_to_event.
+// in test_computation_truth_time_to_event. Also the committed classic Cox
+// model example (TOFIX269 269.2) run as a pipeline.
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/concordance_collector.h"
@@ -12,6 +13,10 @@
 #include "../src/core/checkpoint_manifest.h"
 #include "../src/core/graph_document.h"
 #include "../src/core/parquet_arrow_batcher.h"
+#include "../src/core/pipeline_executor.h"
+#include "../src/core/pipeline_runtime_capabilities.h"
+#include "../src/core/split_partitioning.h"
+#include "../src/core/training_input_preparation.h"
 #include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/prefetch_batcher.h"
 #include "../src/core/sha256_digest.h"
@@ -40,6 +45,7 @@
 #include <limits>
 #include <optional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -794,6 +800,142 @@ void CheckExample() {
     Check(m.accuracy_history.empty(), "no accuracy for a time-to-event run");
 }
 
+// The committed classic Cox model example run as a pipeline: the Train rows
+// fitted, every row's risk, the coefficients pin, and its README's figures.
+void CheckCoxModelExample() {
+    const std::filesystem::path folder = std::filesystem::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "time_to_event";
+    std::ifstream in(folder / "time_to_event_cox_model.cyxgraph");
+    std::stringstream text;
+    text << in.rdbuf();
+    cyxwiz::GraphDocument document;
+    std::string error;
+    Check(cyxwiz::ParseGraphDocument(text.str(), document, error), "the Cox example parses: " + error);
+    int cox_id = -1;
+    for (auto& node : document.nodes) {
+        if (node.type == gui::NodeType::DataInput) node.parameters["file_path"] = (folder / "time_to_event.csv").string();
+        if (node.type == gui::NodeType::CoxModel) {
+            cox_id = node.id;
+            node.parameters["model_path"] =
+                (std::filesystem::temp_directory_path() / "cyxwiz_tte_cox_example.cyxclassic.json").string();
+        }
+    }
+    Check(cox_id >= 0, "the Cox example has a Cox Model node");
+    nlohmann::json pipeline;
+    Check(cyxwiz::PipelineJsonFromGraph(document.nodes, document.links, pipeline, error), "the Cox example's pipeline: " + error);
+    // As the editor runs a graph's data steps: the Data Split belongs to
+    // training (it marks the steps' Train rows through "training_split").
+    Check(pipeline.contains("training_split"), "the Data Split's policy rides with the steps");
+    std::set<int> training_only;
+    nlohmann::json steps = nlohmann::json::array(), step_links = nlohmann::json::array();
+    for (const auto& node : document.nodes)
+        if (cyxwiz::IsTrainingOnlyNode(node.type)) training_only.insert(node.id);
+    for (auto& node : pipeline.at("nodes"))
+        if (!training_only.count(node.at("id").get<int>())) steps.push_back(node);
+    for (auto& link : pipeline.at("links"))
+        if (!training_only.count(link.at("start_node").get<int>()) && !training_only.count(link.at("end_node").get<int>()))
+            step_links.push_back(link);
+    pipeline["nodes"] = steps;
+    pipeline["links"] = step_links;
+    cyxwiz::PipelineExecutor executor;
+    Check(executor.ExecutePipeline(pipeline.dump()), "the Cox example runs: " + executor.GetLastError());
+    const auto results = executor.NodeResults();
+    const auto pins = executor.NodePinResults();
+    const auto out = results.count(cox_id) ? cyxwiz::DataRegistry::Instance().GetArrowDataset(results.at(cox_id)) : nullptr;
+    const auto table = out ? out->GetArrowTable() : nullptr;
+    Check(table && table->num_rows() == 1500 && table->GetColumnByName("risk") &&
+              table->GetColumnByName(cyxwiz::kSplitPartitionColumn),
+          "the Cox example appends a risk to every row of the split table");
+    if (!table) return;
+    const auto numbers = [&](const std::string& column) {
+        std::vector<double> values;
+        const auto chunked = table->GetColumnByName(column);
+        for (int64_t i = 0; i < table->num_rows(); ++i) {
+            const auto scalar = chunked->GetScalar(i);
+            const auto cast = scalar.ok() ? (*scalar)->CastTo(arrow::float64()) : arrow::Result<std::shared_ptr<arrow::Scalar>>();
+            values.push_back(cast.ok() ? std::static_pointer_cast<arrow::DoubleScalar>(*cast)->value : NAN);
+        }
+        return values;
+    };
+    const auto risk = numbers("risk"), time = numbers("duration"), event = numbers("event"),
+               part = numbers(cyxwiz::kSplitPartitionColumn);
+    std::string figures;
+    for (int p = 0; p < 3; ++p) {
+        std::vector<double> t, e, r;
+        for (size_t i = 0; i < risk.size(); ++i)
+            if (part[i] == p) {
+                t.push_back(time[i]);
+                e.push_back(event[i]);
+                r.push_back(risk[i]);
+            }
+        const auto c = cyxwiz::ConcordanceIndex(t, e, r);
+        Check(c.index && *c.index > 0.68 && *c.index < 0.80, "each part's C-index is near the true risk's 0.73");
+        figures += std::string(p == 0 ? "train " : p == 1 ? ", validation " : ", test ") + std::to_string(c.index.value_or(-1.0)) +
+                   " (" + std::to_string(t.size()) + " rows)";
+    }
+    const auto facts = executor.GetNodeRunFacts();
+    const std::string outcome = facts.count(cox_id) ? facts.at(cox_id).outcome : std::string();
+    Check(outcome.rfind("Train C-index ", 0) == 0 && outcome.find("validation") != std::string::npos &&
+              outcome.find("test") != std::string::npos,
+          "the outcome line gives each part's C-index: " + outcome);
+    const auto coefficients_name = pins.count({cox_id, 2}) ? pins.at({cox_id, 2}) : std::string();
+    const auto coefficients = cyxwiz::DataRegistry::Instance().GetArrowDataset(coefficients_name);
+    const auto coefficient_table = coefficients ? coefficients->GetArrowTable() : nullptr;
+    Check(coefficient_table && coefficient_table->num_rows() == 3, "one coefficient row per feature");
+    if (coefficient_table) {
+        const auto value = [&](const char* column, int64_t row) {
+            return std::static_pointer_cast<arrow::DoubleScalar>(*coefficient_table->GetColumnByName(column)->GetScalar(row))->value;
+        };
+        // True log risk 0.8 x1 - 0.5 x2; x3 is noise.
+        Check(value("coefficient", 0) > 0.6 && value("coefficient", 0) < 1.0 && value("coefficient", 1) < -0.35 &&
+                  value("coefficient", 1) > -0.7 && std::abs(value("coefficient", 2)) < 0.15,
+              "the coefficients are near the true 0.8, -0.5 and 0");
+        Check(value("p_value", 0) < 1e-6 && value("p_value", 1) < 1e-6 && value("p_value", 2) > 0.01,
+              "x1 and x2 matter, x3 does not");
+        char buf[200];
+        std::snprintf(buf, sizeof(buf), "coefficients x1 %.3f (p %.2g), x2 %.3f (p %.2g), x3 %.3f (p %.2g)",
+                      value("coefficient", 0), value("p_value", 0), value("coefficient", 1), value("p_value", 1),
+                      value("coefficient", 2), value("p_value", 2));
+        figures += std::string("; ") + buf;
+    }
+    std::cout << "Cox example: " << outcome << "\n  C-index " << figures << "\n";
+    executor.ReleaseAll();
+
+    // Without the Data Split the node fits every row: lifelines 0.30.3's
+    // CoxPHFitter on the example's CSV gives coefficients 0.850348, -0.520091,
+    // 0.037546 (standard errors 0.038473, 0.035449, 0.034020) and C-index
+    // 0.732449 (the README's figures). The features pass through 32-bit
+    // numbers (4 decimals in the file), so within 1e-5.
+    nlohmann::json whole = pipeline;
+    whole.erase("training_split");
+    cyxwiz::PipelineExecutor every_row;
+    Check(every_row.ExecutePipeline(whole.dump()), "the Cox example runs without its split: " + every_row.GetLastError());
+    const auto whole_pins = every_row.NodePinResults();
+    const auto whole_coefficients = whole_pins.count({cox_id, 2})
+                                        ? cyxwiz::DataRegistry::Instance().GetArrowDataset(whole_pins.at({cox_id, 2}))
+                                        : nullptr;
+    const auto whole_table = whole_coefficients ? whole_coefficients->GetArrowTable() : nullptr;
+    Check(whole_table && whole_table->num_rows() == 3, "every row: one coefficient row per feature");
+    if (whole_table) {
+        const auto value = [&](const char* column, int64_t row) {
+            return std::static_pointer_cast<arrow::DoubleScalar>(*whole_table->GetColumnByName(column)->GetScalar(row))->value;
+        };
+        const double coef[3] = {0.850348, -0.520091, 0.037546}, se[3] = {0.038473, 0.035449, 0.034020};
+        double worst = 0.0;
+        for (int64_t k = 0; k < 3; ++k) {
+            worst = (std::max)(worst, std::abs(value("coefficient", k) - coef[k]));
+            worst = (std::max)(worst, std::abs(value("standard_error", k) - se[k]));
+        }
+        Check(worst < 1e-5, "every row: lifelines' coefficients and standard errors, worst " + std::to_string(worst));
+        const auto facts_whole = every_row.GetNodeRunFacts();
+        const std::string whole_outcome = facts_whole.count(cox_id) ? facts_whole.at(cox_id).outcome : std::string();
+        Check(whole_outcome.rfind("C-index 0.732 (1,500 rows)", 0) == 0, "every row: lifelines' C-index 0.732: " + whole_outcome);
+        std::cout << "Cox example on every row: " << whole_outcome << ", worst difference from lifelines " << worst << "\n";
+    }
+    every_row.ReleaseAll();
+    std::error_code ignored;
+    std::filesystem::remove(std::filesystem::temp_directory_path() / "cyxwiz_tte_cox_example.cyxclassic.json", ignored);
+}
+
 std::map<std::string, std::vector<float>> Weights(cyxwiz::SequentialModel* model) {
     std::map<std::string, std::vector<float>> out;
     if (!model) return out;
@@ -1118,6 +1260,7 @@ int main() {
     CheckParquetParts();
     CheckStrataThroughPrefetch();
     CheckExample();
+    CheckCoxModelExample();
     CheckBestAcrossResume();
     CheckFloat64Times();
     CheckMidEpochResume();

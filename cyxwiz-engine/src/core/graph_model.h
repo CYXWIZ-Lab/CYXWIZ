@@ -713,6 +713,9 @@ enum class NodeType {
     // ===== Appended time-to-event loss (TOFIX269 269.1) =====
     CoxLoss,            // Cox partial likelihood (Breslow ties) over the batch: time + event targets
 
+    // ===== Appended classic time-to-event model (TOFIX269 269.2) =====
+    CoxModel,           // penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
+
     // Special sentinel value
     Unknown
 };

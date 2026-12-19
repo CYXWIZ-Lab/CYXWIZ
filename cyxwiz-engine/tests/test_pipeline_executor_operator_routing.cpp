@@ -360,6 +360,7 @@ const std::set<std::string>& BadSchemaRoutingCoverageNodeNames() {
         "StringManipulation",
         "SVMClassifier",
         "SVMRegressor",
+        "CoxModel",
         "TableCropper",
         "TargetEncoder",
         "TreeModelPredictor",
@@ -3770,6 +3771,62 @@ int main(int argc, char** argv) {
           "SVMRegressor model_path should write a model artifact");
     registry.UnloadDataset("ds_operator_SVMRegressor_9618");
     fs::remove(svm_model_path);
+
+    // The classic Cox model (TOFIX269 269.2): a time, an event and a feature
+    // that shortens the time; the risk rises with it, the Model pin is the
+    // saved file and pin 2 the coefficients.
+    const fs::path cox_csv_path = fs::temp_directory_path() / "cyxwiz_operator_routing_cox.csv";
+    const fs::path cox_model_path = fs::temp_directory_path() / "cyxwiz_operator_routing_cox.cyxclassic.json";
+    {
+        std::ofstream csv(cox_csv_path, std::ios::binary | std::ios::trunc);
+        csv << "x,duration,event\n";
+        const double xs[10] = {2.0, 1.5, 1.8, 0.4, 0.9, -0.3, -1.0, 0.1, -1.5, -0.6};
+        const double ts[10] = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0};
+        const int es[10] = {1, 1, 0, 1, 1, 0, 1, 1, 0, 1};
+        for (int i = 0; i < 10; ++i) csv << xs[i] << "," << ts[i] << "," << es[i] << "\n";
+    }
+    const std::string cox_json =
+        R"({"nodes":[)"
+        R"({"id":9619,"type":"DataInput","name":"CoxInput","parameters":{)"
+        R"("source_type":"file","file_path":")" +
+        JsonEscapePath(cox_csv_path.string()) +
+        R"(","type":"csv","has_header":"true"}},)"
+        R"({"id":9620,"type":"CoxModel","name":"Cox","parameters":{)"
+        R"("target_col":"duration","event_column":"event","penalizer":"0.01","model_path":")" +
+        JsonEscapePath(cox_model_path.string()) +
+        R"("}})"
+        R"(],"links":[{"start_node":9619,"end_node":9620}]})";
+    cyxwiz::PipelineExecutor cox_executor;
+    Check(cox_executor.ExecutePipeline(cox_json),
+          "PipelineExecutor routes CoxModel through PipelineOperatorFactory: " + cox_executor.GetLastError());
+    auto cox_output = registry.GetArrowDataset("ds_operator_CoxModel_9620");
+    auto cox_table = cox_output ? cox_output->GetArrowTable() : nullptr;
+    Check(cox_table != nullptr && cox_table->num_rows() == 10 && cox_table->schema()->GetFieldIndex("risk") >= 0 &&
+              ReadNumericValue(cox_table, "risk", 0) > ReadNumericValue(cox_table, "risk", 8),
+          "CoxModel appends a risk that rises with the feature that shortens the time");
+    auto cox_coefficients = registry.GetArrowDataset("ds_operator_CoxModel_9620_pin2");
+    Check(cox_coefficients && cox_coefficients->GetArrowTable() && cox_coefficients->GetArrowTable()->num_rows() == 1 &&
+              ReadNumericValue(cox_coefficients->GetArrowTable(), "coefficient", 0) > 0.0,
+          "CoxModel's Coefficients pin gives one row per feature");
+    Check(fs::exists(cox_model_path), "CoxModel model_path should write a model artifact");
+    registry.UnloadDataset("ds_operator_CoxModel_9620");
+    registry.UnloadDataset("ds_operator_CoxModel_9620_pin2");
+
+    const std::string bad_cox_json =
+        R"({"nodes":[)"
+        R"({"id":9621,"type":"DataInput","name":"CoxInput","parameters":{)"
+        R"("source_type":"file","file_path":")" +
+        JsonEscapePath(cox_csv_path.string()) +
+        R"(","type":"csv","has_header":"true"}},)"
+        R"({"id":9622,"type":"CoxModel","name":"BadCox","parameters":{)"
+        R"("target_col":"duration","event_column":"x"}})"
+        R"(],"links":[{"start_node":9621,"end_node":9622}]})";
+    cyxwiz::PipelineExecutor bad_cox_executor;
+    Check(!bad_cox_executor.ExecutePipeline(bad_cox_json) &&
+              bad_cox_executor.GetLastError().find("other than 0 and 1") != std::string::npos,
+          "CoxModel refuses an event column that is not 0 / 1, in words: " + bad_cox_executor.GetLastError());
+    fs::remove(cox_model_path);
+    fs::remove(cox_csv_path);
 
     const std::string missing_tree_predictor_model_json =
         R"({"nodes":[)"

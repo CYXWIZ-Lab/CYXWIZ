@@ -2585,6 +2585,33 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"tol", "float", "1e-3", "Stop when the largest optimality violation is below this", {}, "", "Tolerance", "Model"}},
         NodeImplementationStatus::Implemented});
 
+    // Time to event (TOFIX269 269.2): the classic Cox proportional hazards model.
+    RegisterNode({NodeType::CoxModel, NodeCategory::Analytics, "Cox Model", ICON_FA_CHART_LINE,
+        {"cox", "proportional hazards", "time to event", "survival", "hazard ratio", "censored", "classic ml"}, 0, false,
+        "Cox proportional hazards model of a time to event",
+        "Fits the classic Cox proportional hazards model (time to event, also called survival analysis) on a time "
+        "column and an event column (1 = the event happened, 0 = censored: followed up to that time with no event "
+        "yet), by Newton-Raphson on the partial likelihood with an L2 penalizer, as lifelines' CoxPHFitter does. It "
+        "learns from the Train rows when a Data Split marked them (every row otherwise) and appends each row's risk, "
+        "the log partial hazard (x - mean) . coefficients: higher means the event is expected sooner. Coefficients "
+        "gives one row per feature (coefficient, hazard ratio, standard error, z, p-value); the outcome line gives "
+        "the C-index of the Train rows and of the Validation and Test rows. The Model output feeds a Classic Model "
+        "Predictor, which gives the risk of other rows.", "",
+        {{"Data", PinType::Dataset, true, "Input table with the features, the time column and the event column"}},
+        {{"Predictions", PinType::Dataset, true, "Input table plus the risk column (log partial hazard)"},
+         {"Model", PinType::Parameters, false, "Fitted Cox model (coefficients and the fitted rows' feature means)"},
+         {"Coefficients", PinType::Dataset, false, "One row per feature: coefficient, hazard_ratio, standard_error, z, p_value"}},
+        {{"target_col", "column", "", "Time column: the time to the event, or to the end of follow-up for a censored row; a number above 0 on every row", {}, "", "Time column", "Columns", true},
+         {"event_column", "column", "", "Event column: 1 = the event happened at that time, 0 = censored (no event yet when follow-up ended)", {}, "", "Event column", "Columns", true},
+         {"feature_cols", "string", "", "Comma-separated numeric features; empty uses every number column except the time and the event (name the features when the table has a numeric id column)", {}, "", "Feature columns", "Columns"},
+         {"prediction_col", "string", "risk", "Name of the appended risk column (log partial hazard; higher = the event sooner)", {}, "", "Risk column", "Output"},
+         {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
+         {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
+         {"ties", "enum", "efron", "Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time", {"efron", "breslow"}, "", "Ties", "Model"},
+         {"max_iter", "int", "100", "Most Newton-Raphson steps; the log warns when the fit stops before tol", {}, "", "Maximum iterations", "Model"},
+         {"tol", "float", "1e-9", "Stop when the largest change of a standardised coefficient in a step is below this", {}, "", "Tolerance", "Model"}},
+        NodeImplementationStatus::Implemented});
+
     RegisterNode({NodeType::RegressionModelPredictor, NodeCategory::Analytics, "Regression Model Predictor", ICON_FA_FILE_IMPORT,
         {"regression", "model", "predict", "inference", "artifact", "classic ml"}, 0, false, "Fitted regression inference",
         "Applies a fitted Linear or Polynomial Regression model to compatible numeric table columns.", "",
@@ -2596,9 +2623,9 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
 
     RegisterNode({NodeType::ClassicModelPredictor, NodeCategory::Analytics, "Classic Model Predictor", ICON_FA_FILE_IMPORT,
         {"classic", "model", "predict", "predictor", "inference", "artifact", "classic ml", "naive bayes", "knn",
-         "logistic", "svm", "saved"}, 0, false, "Fitted classic ML model inference",
-        "Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier or SVM Regressor model to a table and "
-        "appends a prediction column. The model comes from the Model input, or from a saved model file when the Model "
+         "logistic", "svm", "cox", "saved"}, 0, false, "Fitted classic ML model inference",
+        "Applies a fitted Naive Bayes, KNN, Logistic Regression, SVM Classifier, SVM Regressor or Cox model to a table "
+        "and appends a prediction column (a Cox model's: the risk, its log partial hazard). The model comes from the Model input, or from a saved model file when the Model "
         "input is not connected. Feature columns are matched by the names the model was fitted on.", "",
         {{"Data", PinType::Dataset, true, "Input table with the model's feature columns"},
          {"Model", PinType::Parameters, false, "Fitted model from a classic ML node; when connected it is used instead of the saved model file"}},

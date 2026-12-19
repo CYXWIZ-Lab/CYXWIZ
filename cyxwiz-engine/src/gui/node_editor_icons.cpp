@@ -456,6 +456,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::NaiveBayesClassifier:
                 return ICON_TI_CHART_PIE;
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_TI_CHART_LINE;
@@ -664,6 +665,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_RI_LINE_CHART;
@@ -1037,6 +1039,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_LU_LINE_CHART;
@@ -1370,6 +1373,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_IO_GRAPH_UP;
@@ -1703,6 +1707,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
             case NodeType::PRCurveNode:
             case NodeType::GradientBoostingClassifier:
             case NodeType::LogisticRegressionNode:
+            case NodeType::CoxModel:
             case NodeType::LinearRegressionNode:
             case NodeType::PolynomialRegressionNode:
                 return ICON_PH_CHART_LINE;
@@ -2285,6 +2290,7 @@ const char* NodeIconFor(IconPack pack, NodeType type) {
         case NodeType::NaiveBayesClassifier:
             return ICON_FA_CHART_PIE;
         case NodeType::LogisticRegressionNode:
+        case NodeType::CoxModel:
         case NodeType::LinearRegressionNode:
         case NodeType::PolynomialRegressionNode:
             return ICON_FA_CHART_LINE;
