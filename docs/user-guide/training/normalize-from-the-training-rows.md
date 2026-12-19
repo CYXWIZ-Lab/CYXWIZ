@@ -104,9 +104,11 @@ pixels when it has at least 16 feature columns and every one holds whole
 numbers from 0 to 255 (8-bit pixels), or every one holds values from 0 to
 1 (pixels scaled to 0..1):
 
-- A new Normalize on such a table stays at **One value**, when the table
-  is known (loaded, and the graph compiled once); otherwise it starts at
-  **Each column** like any table.
+- A new Normalize on such a table stays at **One value** when the table
+  is loaded and no step before the Data Split makes it (the Engine reads
+  the same bounded sample as **Compile**). When the Data Input is not
+  loaded yet, nothing is known: the Normalize starts at **Each column**
+  like any table, and the run start's note says that **One value** fits.
 - **One value** on such a table gets no spread note.
 - **Each column** on such a table gets a note, at the run start and in
   **Compile**, that **One value** scales them all by one mean and std.

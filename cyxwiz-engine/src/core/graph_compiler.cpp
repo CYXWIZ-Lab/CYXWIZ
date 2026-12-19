@@ -3243,6 +3243,68 @@ std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
     return path;
 }
 
+// The label column a Data Input asks for: its label_column, a text Data
+// Input's text_label_column when that is empty (its dialog's text Label
+// column: without it a text graph trained with no label and read the Text
+// Tokenizer's class column as a feature, TOFIX242 2.7c), and the Data
+// Split's Label column over both (TOFIX178 S0-e: steps before the Split can
+// make or rename the label). `reachable`: what the Data Input reaches.
+std::string RequestedLabelColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
+                                 const std::unordered_set<int>& reachable) {
+    const auto param = [&data_input](const char* key) {
+        const auto it = data_input.parameters.find(key);
+        return it == data_input.parameters.end() ? std::string() : it->second;
+    };
+    std::string label = param("label_column");
+    if (TrimAscii(label).empty() && param("file_category") == "text") label = TrimAscii(param("text_label_column"));
+    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        const auto split_label = split->parameters.find("label_column");
+        if (split_label != split->parameters.end() && !TrimAscii(split_label->second).empty())
+            label = TrimAscii(split_label->second);
+    }
+    return label;
+}
+
+// The Event column (TOFIX269 269.1) beside the label: a time-to-event loss
+// reads the label as the time and this column as the event. The Data
+// Split's wins, as its Label column does.
+std::string RequestedEventColumn(const gui::MLNode& data_input, const std::vector<gui::MLNode>& nodes,
+                                 const std::unordered_set<int>& reachable) {
+    std::string event;
+    if (const auto it = data_input.parameters.find("event_column"); it != data_input.parameters.end())
+        event = TrimAscii(it->second);
+    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        const auto split_event = split->parameters.find("event_column");
+        if (split_event != split->parameters.end() && !TrimAscii(split_event->second).empty())
+            event = TrimAscii(split_event->second);
+    }
+    return event;
+}
+
+// The columns a Data Input's roles keep out of the features (TOFIX129 D7a
+// G1, `column_roles` {"column": "id" | "group" | "weight" | "ignore" | ...}
+// written by Explore > Profile; dataset_contract.h IsFeatureRole), with
+// their role, the label never among them. *readable false when column_roles
+// is set but not a JSON object (then none are kept out).
+std::vector<std::pair<std::string, std::string>> RoleKeptOutColumns(const gui::MLNode& data_input,
+                                                                    const std::string& label, bool* readable) {
+    std::vector<std::pair<std::string, std::string>> kept_out;
+    if (readable) *readable = true;
+    const auto roles = data_input.parameters.find("column_roles");
+    if (roles == data_input.parameters.end() || roles->second.empty()) return kept_out;
+    const auto parsed = nlohmann::json::parse(roles->second, nullptr, false);
+    if (!parsed.is_object()) {
+        if (readable) *readable = false;
+        return kept_out;
+    }
+    for (const auto& [column, role] : parsed.items()) {
+        if (!role.is_string() || column == label) continue;
+        const std::string id = role.get<std::string>();
+        if (id == "id" || id == "group" || id == "weight" || id == "ignore") kept_out.emplace_back(column, id);
+    }
+    return kept_out;
+}
+
 const gui::MLNode* FindFirstOptimizerNodeInSet(
     const std::vector<gui::MLNode>& nodes,
     const std::unordered_set<int>& node_ids) {
@@ -5505,27 +5567,7 @@ TrainingConfiguration GraphCompiler::Compile(
             ? cat_it_lbl->second : std::string();
         const bool labels_from_structure = GraphCategoryLabelsFromStructure(cat_str);
 
-        std::string requested_label_col = dataset_node->parameters.count("label_column")
-            ? dataset_node->parameters.at("label_column")
-            : std::string();
-        // A text Data Input names its label in text_label_column (its dialog's
-        // text Label column) and leaves label_column empty: that is the label
-        // the graph asks for. Without it a text graph trained with no label:
-        // the Text Tokenizer's class column y was read as a feature (the
-        // review starter stopped on its input width), and no label policy
-        // checked the classes (found in TOFIX242 2.7c).
-        if (TrimAscii(requested_label_col).empty() && cat_str == "text") {
-            const auto text_label = dataset_node->parameters.find("text_label_column");
-            if (text_label != dataset_node->parameters.end()) requested_label_col = TrimAscii(text_label->second);
-        }
-        // The Data Split's Label column wins (TOFIX178 S0-e): steps before the
-        // Split can make or rename the label.
-        if (const gui::MLNode* label_split =
-                FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataSplit)) {
-            const auto split_label = label_split->parameters.find("label_column");
-            if (split_label != label_split->parameters.end() && !TrimAscii(split_label->second).empty())
-                requested_label_col = TrimAscii(split_label->second);
-        }
+        const std::string requested_label_col = RequestedLabelColumn(*dataset_node, nodes, dataset_reachable);
 
         std::shared_ptr<arrow::Schema> tabular_schema;
         if (auto arrow_dataset = GraphArrowDataset(config.dataset_name)) {
@@ -5550,18 +5592,7 @@ TrainingConfiguration GraphCompiler::Compile(
         // loss reads the label as the time and this column as the event
         // (ResolveTimeToEventTarget). The Data Split's wins, as its Label
         // column does.
-        {
-            std::string requested_event_col;
-            if (const auto it = dataset_node->parameters.find("event_column"); it != dataset_node->parameters.end())
-                requested_event_col = TrimAscii(it->second);
-            if (const gui::MLNode* event_split =
-                    FindFirstReachableNodeOfType(nodes, dataset_reachable, gui::NodeType::DataSplit)) {
-                const auto split_event = event_split->parameters.find("event_column");
-                if (split_event != event_split->parameters.end() && !TrimAscii(split_event->second).empty())
-                    requested_event_col = TrimAscii(split_event->second);
-            }
-            config.target.event_column = requested_event_col;
-        }
+        config.target.event_column = RequestedEventColumn(*dataset_node, nodes, dataset_reachable);
 
         // The Data Input's column roles (TOFIX129 D7a G1, written by Explore >
         // Profile as `column_roles`: {"column": "id" | "group" | "weight" |
@@ -5569,15 +5600,12 @@ TrainingConfiguration GraphCompiler::Compile(
         // of the features (dataset_contract.h IsFeatureRole). The label stays
         // whatever its role says.
         config.excluded_feature_columns.clear();
-        if (const auto roles = dataset_node->parameters.find("column_roles");
-            roles != dataset_node->parameters.end() && !roles->second.empty()) {
-            const auto parsed = nlohmann::json::parse(roles->second, nullptr, false);
-            if (parsed.is_object()) {
+        {
+            bool roles_readable = true;
+            const auto roled_out = RoleKeptOutColumns(*dataset_node, resolved_label_col, &roles_readable);
+            if (roles_readable) {
                 std::vector<std::string> kept_out;
-                for (const auto& [column, role] : parsed.items()) {
-                    if (!role.is_string() || column == resolved_label_col) continue;
-                    const std::string id = role.get<std::string>();
-                    if (id != "id" && id != "group" && id != "weight" && id != "ignore") continue;
+                for (const auto& [column, id] : roled_out) {
                     config.excluded_feature_columns.push_back(column);
                     kept_out.push_back(column + " (" + id + ")");
                     // Training weighs no rows by it yet (TOFIX242 2.1g; the
@@ -7864,25 +7892,24 @@ TrainingConfiguration GraphCompiler::Compile(
     }
 
     // A table's columns before training (owner 2026-12-19, TOFIX270 gap 20
-    // B): the run start's note on their spreads, or on columns of one kind
-    // with Each column, said here from a bounded sample of a table in memory
-    // (SampleTableColumns, kept per dataset). Not said when the steps before
-    // the Split make the training table, or the table is not in memory: the
-    // run start still says it.
-    if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training" &&
-        config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
-        !config.training_data_needs_pipeline_run && !config.HasErrors()) {
-        if (const auto dataset = GraphArrowDataset(config.dataset_name); dataset && dataset->GetArrowTable()) {
-            const auto features =
-                TrainingFeatureColumnNames(config, dataset->GetSchema(), config.dataset_roles.train.label_column);
-            if (const auto sample = SampleTableColumns(config.dataset_name, dataset->GetArrowTable(), features)) {
-                const std::string note =
-                    NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
-                if (!note.empty()) {
-                    const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
-                    AddIssue(config, IssueLevel::Warning, note, config.preprocessing.norm_node_id,
-                             normalize ? normalize->name : std::string("Normalize"), errors::Compiler::GenericIssue);
-                }
+    // B): a bounded sample of a training table in memory (TableColumnSampleOf,
+    // kept per dataset), taken whether or not the graph has a Normalize yet,
+    // so the first new Normalize finds it too; with Normalize from the
+    // training rows, the run start's note on the columns' spreads, or on
+    // columns of one kind with Each column. Nothing when the steps before the
+    // Split make the training table or it is not in memory: the run start
+    // still says it.
+    if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
+        !config.training_data_needs_pipeline_run) {
+        const auto sample = TableColumnSampleOf(nodes, links, *dataset_node);
+        if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training" &&
+            !config.HasErrors()) {
+            const std::string note =
+                NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
+            if (!note.empty()) {
+                const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
+                AddIssue(config, IssueLevel::Warning, note, config.preprocessing.norm_node_id,
+                         normalize ? normalize->name : std::string("Normalize"), errors::Compiler::GenericIssue);
             }
         }
     }
@@ -8120,6 +8147,44 @@ bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const st
     const std::unordered_set<int> path =
         TrainingPathIds(dataset_node, reachable, TrainingLossNodes(nodes, reachable), links);
     return TableTokenizedOnTrainingPath(PreprocessingDomain::Tabular, nodes, path);
+}
+
+std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
+                                                             const std::vector<gui::NodeLink>& links,
+                                                             const gui::MLNode& data_input) {
+    if (DatasetModalityFromNode(data_input) != DatasetModality::Tabular) return nullptr;
+    const std::unordered_set<int> reachable = CollectReachableNodeIds(data_input.id, links);
+    if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
+        bool needs_pipeline_run = false;
+        FindDatasetSourceConnectedToSplitInput(nodes, links, *split, "Training Dataset", nullptr, nullptr,
+                                               &needs_pipeline_run);
+        if (needs_pipeline_run) return nullptr;
+    }
+    const std::string name = DatasetNameFromNode(data_input);
+    const auto dataset = GraphArrowDataset(name);
+    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    if (!table) return nullptr;
+    const auto schema = table->schema();
+    const std::string label = RequestedLabelColumn(data_input, nodes, reachable);
+    const int label_index = label.empty() ? -1 : schema->GetFieldIndex(label);
+    if (label_index < 0) return nullptr;
+    // The targets, as the batchers read them (TrainingTargetColumns): the
+    // label, and a time-to-event loss's event column.
+    std::vector<int> targets{label_index};
+    const std::string event = RequestedEventColumn(data_input, nodes, reachable);
+    const auto losses = TrainingLossNodes(nodes, reachable);
+    const bool time_to_event = std::any_of(losses.begin(), losses.end(), [](const gui::MLNode* loss) {
+        return IsTimeToEventLossType(loss->type);
+    });
+    if (!event.empty() && time_to_event) {
+        const int event_index = schema->GetFieldIndex(event);
+        if (event_index >= 0 && event_index != label_index) targets.push_back(event_index);
+    }
+    std::vector<std::string> excluded;
+    for (const auto& kept_out : RoleKeptOutColumns(data_input, schema->field(label_index)->name(), nullptr))
+        excluded.push_back(kept_out.first);
+    return SampleTableColumns(name, table,
+                              NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded));
 }
 
 const gui::MLNode* FindTrainingDataInput(

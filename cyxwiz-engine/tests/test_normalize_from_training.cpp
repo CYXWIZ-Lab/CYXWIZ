@@ -568,9 +568,8 @@ void CheckColumnsOfOneKind() {
     Check(sample && sample->rows == 60 && sample->of == 60 && ColumnsOfOneKind(sample->columns) == ColumnsKind::Bytes &&
               NormalizeColumnsNote(sample->columns, sample->names, false).empty(),
           "the sample of a small table reads every row and finds pixels");
-    Check(SampleTableColumns("pixels_table", small, PixelNames()) == sample &&
-              LastTableColumnSample("pixels_table", small.get()) == sample,
-          "the same table and columns are not read again, and the default finds the sample");
+    Check(SampleTableColumns("pixels_table", small, PixelNames()) == sample,
+          "the same table and columns are not read again");
     std::vector<std::string> fewer = PixelNames();
     fewer.pop_back();
     Check(SampleTableColumns("pixels_table", small, fewer) != sample, "other columns are read again");
@@ -581,7 +580,7 @@ void CheckColumnsOfOneKind() {
               bounded->rows * 20 > kColumnSampleValues / 2,
           "a large table is read at most " + std::to_string(kColumnSampleValues) + " values, rows spread evenly: " +
               std::to_string(bounded ? bounded->rows : 0) + " rows");
-    Check(LastTableColumnSample("pixels_table", small.get()) == nullptr,
+    Check(SampleTableColumns("pixels_table", small, PixelNames()) != bounded,
           "a sample of another table is not served for this one");
 }
 

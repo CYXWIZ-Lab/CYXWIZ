@@ -1,8 +1,6 @@
 #include "new_node_graph_defaults.h"
 
-#include "arrow_dataset.h"
 #include "graph_compiler.h"
-#include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
 #include "normalize_from_training.h"
 
@@ -85,11 +83,9 @@ const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes
     return source && SourceModality(*source) == DatasetModality::Tabular ? source : nullptr;
 }
 
-bool TableColumnsOfOneKind(const gui::MLNode& data_input) {
-    const std::string name = DatasetNameFromNode(data_input);
-    const auto dataset = GraphArrowDataset(name);
-    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-    const auto sample = table ? LastTableColumnSample(name, table.get()) : nullptr;
+bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const gui::MLNode& data_input) {
+    const auto sample = TableColumnSampleOf(nodes, links, data_input);
     return sample && ColumnsOfOneKind(sample->columns) != ColumnsKind::Mixed;
 }
 
@@ -100,7 +96,7 @@ void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>
         node.parameters["statistics"] = "per_bin";
     } else if (const gui::MLNode* table = NewNormalizeTableSource(nodes, links, upstream_node_id)) {
         // Pixels kept as a table stay at One value (ColumnsOfOneKind).
-        if (!TableColumnsOfOneKind(*table)) node.parameters["per"] = "column";
+        if (!TableColumnsOfOneKind(nodes, links, *table)) node.parameters["per"] = "column";
     }
 }
 

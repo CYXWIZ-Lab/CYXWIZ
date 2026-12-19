@@ -89,8 +89,8 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 // Compile's look at a table's feature columns before training (owner
 // 2026-12-19, TOFIX270 gap 20 B): at most kColumnSampleValues values, rows
 // spread evenly over the table (every k-th row), missing values skipped.
-// Kept per dataset: the same table and columns are not read again, and the
-// new-node default reads the last sample (LastTableColumnSample).
+// Kept per dataset: the same table and columns are not read again (by
+// Compile, or by the new-node default: TableColumnSampleOf).
 inline constexpr size_t kColumnSampleValues = 1000000;
 struct TableColumnSample {
     std::vector<std::string> names;
@@ -102,8 +102,6 @@ struct TableColumnSample {
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
                                                             const std::vector<std::string>& features);
-// The last sample of `dataset` while it is still `table`; nullptr when none.
-std::shared_ptr<const TableColumnSample> LastTableColumnSample(const std::string& dataset, const arrow::Table* table);
 
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images and tables (in memory or on disk)

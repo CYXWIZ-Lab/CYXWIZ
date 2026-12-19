@@ -365,6 +365,27 @@ int main() {
               "an unknown Per is refused");
     }
 
+    // The first Normalize on pixels kept as a table, before any Compile: the
+    // default takes the sample itself and stays at One value. A Data Input
+    // not loaded yet: nothing is known, Each column as on any table.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        for (const bool loaded : {true, false}) {
+            const auto rows = RowsTable(true);
+            auto installed = catalog;
+            installed.arrow_dataset = [rows, loaded](const std::string& name) {
+                return loaded && name == "normalize_default_rows" ? rows : std::shared_ptr<cyxwiz::ArrowDataset>();
+            };
+            cyxwiz::SetGraphDatasetCatalog(installed);
+            const PinnedGraph first = TableGraph(false);
+            const std::string per = first.Find(first.normalize).parameters.at("per");
+            Check(loaded ? per == "one" : per == "column",
+                  loaded ? "the first Normalize on pixels kept as a table stays at One value, before any Compile: " + per
+                         : "the first Normalize on a table not loaded yet starts at Each column: " + per);
+        }
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
     // A table in memory: Compile looks at its columns (a bounded sample) and
     // gives the run start's note; the next new Normalize reads what it found.
     {
@@ -378,6 +399,8 @@ int main() {
             };
             cyxwiz::SetGraphDatasetCatalog(installed);
             PinnedGraph table = TableGraph(false);
+            for (auto& node : table.nodes)
+                if (node.id == table.normalize) node.parameters["per"] = "column";
             const auto each = cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true);
             const auto each_notes = NormalizeWarnings(each, table.normalize);
             for (auto& node : table.nodes)

@@ -272,13 +272,6 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
     return sample;
 }
 
-std::shared_ptr<const TableColumnSample> LastTableColumnSample(const std::string& dataset, const arrow::Table* table) {
-    std::lock_guard<std::mutex> lock(g_sample_mutex);
-    const auto it = g_samples.find(dataset);
-    if (it == g_samples.end() || !table || it->second.table.lock().get() != table) return nullptr;
-    return it->second.sample;
-}
-
 bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre, std::string& error) {
     std::vector<double> mean, std_dev;
     std::vector<ColumnSpread> spreads;  // a table's columns (rows of feature columns)

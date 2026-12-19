@@ -1089,6 +1089,18 @@ bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const st
 // The dataset a Data Input names (dataset_name, else dataset; "" without).
 std::string DatasetNameFromNode(const gui::MLNode& node);
 
+// The bounded, kept sample of a table Data Input's feature columns as
+// training reads them (the label, a time-to-event loss's event column, the
+// partition column and the columns its roles keep out left out;
+// SampleTableColumns, normalize_from_training.h). nullptr when it is not a
+// table in memory, has no label in the table, or the steps before the Data
+// Split make the training table. Compile takes it for the training Data
+// Input; the new Normalize default reads it (TableColumnsOfOneKind).
+struct TableColumnSample;
+std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
+                                                             const std::vector<gui::NodeLink>& links,
+                                                             const gui::MLNode& data_input);
+
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 

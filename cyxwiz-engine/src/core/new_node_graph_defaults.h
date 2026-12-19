@@ -42,11 +42,14 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
 const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes,
                                            const std::vector<gui::NodeLink>& links, int upstream_node_id = -1);
 
-// Whether Compile's last look at the Data Input's table (LastTableColumnSample,
-// normalize_from_training.h) found its feature columns of one kind: pixels
-// kept as a table (ColumnsOfOneKind). False when nothing is known yet (the
-// table not loaded or not compiled): the run start then notes it.
-bool TableColumnsOfOneKind(const gui::MLNode& data_input);
+// Whether the Data Input's table holds feature columns of one kind
+// (ColumnsOfOneKind, normalize_from_training.h), from the bounded, kept
+// sample Compile also reads (TableColumnSampleOf, graph_compiler.h; taken
+// here when Compile has not yet). False when nothing can be known (the table
+// not loaded, or made by steps before the Data Split): such a Normalize
+// starts at Each column, and the run start's note says if One value fits.
+bool TableColumnsOfOneKind(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                           const gui::MLNode& data_input);
 
 // Applies the graph-dependent defaults above to `node`, just created and not
 // yet in `nodes` (or just linked after `upstream_node_id`). Values the caller
