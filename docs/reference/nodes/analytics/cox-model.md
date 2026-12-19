@@ -51,8 +51,8 @@ Fits the classic Cox proportional hazards model (time to event, also called surv
 | Artifact | Save model path | `model_path` | Text | (empty) |   | The run | JSON path to save the fitted model; empty saves it in the project's artifacts. |
 | Model | Penalizer (L2) | `penalizer` | Number | `0.0` |   | The run | L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events. |
 | Model | Ties | `ties` | Choice | `efron` | `efron`, `breslow` | The run | Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time. |
-| Model | Maximum iterations | `max_iter` | Integer | `100` |   | The run | Most Newton-Raphson steps; the log warns when the fit stops before tol. |
-| Model | Tolerance | `tol` | Number | `1e-9` |   | The run | Stop when the largest change of a standardised coefficient in a step is below this. |
+| Model | Maximum iterations | `max_iter` | Integer | `100` |   | The run | Most Newton-Raphson steps; a fit that stops here before Tolerance is marked not converged on the outcome line, with the likely reason (a feature that separates the events: raise the penalizer) |
+| Model | Tolerance | `tol` | Number | `1e-9` |   | The run | Converged when Newton's full step changes no standardised coefficient by this much. |
 
 **Read by** says whether a run uses the setting (**The run**) or only the editor, a dialog or a view (**The editor only**).
 

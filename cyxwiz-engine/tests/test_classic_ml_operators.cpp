@@ -515,6 +515,54 @@ void CheckCoxModel(const fs::path& dir) {
     Check(message.find("already in the table") != std::string::npos, "a risk column name in use is refused: " + message);
 }
 
+// A feature that separates the rows: at every event the row whose event
+// happens has the largest value of those at risk, so the likelihood keeps
+// rising as the coefficient grows and Newton-Raphson never settles. The fit
+// is given, marked not converged, and says why in words.
+void CheckCoxNotConverged() {
+    std::vector<std::vector<double>> x;
+    std::vector<double> times, events;
+    for (int i = 1; i <= 20; ++i) {
+        x.push_back({-static_cast<double>(i)});
+        times.push_back(i);
+        events.push_back(1.0);
+    }
+    cyxwiz::CoxFitOptions options;
+    options.max_iter = 5;
+    const auto few = cyxwiz::FitCoxModel(x, times, events, options, {"x"});
+    Check(few.success && !few.converged && few.iterations == 5 &&
+              few.not_converged.find("did not converge in 5 iterations") != std::string::npos &&
+              few.not_converged.find("separates") != std::string::npos,
+          "separated rows: not converged, in words: " + few.error + few.not_converged);
+    // With the default 100 steps: still not converged (or refused, naming the
+    // separation, if the Hessian vanishes first); never marked converged.
+    const auto many = cyxwiz::FitCoxModel(x, times, events, cyxwiz::CoxFitOptions{}, {"x"});
+    Check(many.success ? !many.converged && !many.not_converged.empty() : many.error.find("separates") != std::string::npos,
+          "separated rows with 100 steps: never converged: " + many.error + many.not_converged);
+    // A fit that does converge says nothing.
+    std::vector<double> mixed_events(events);
+    for (size_t i = 0; i < mixed_events.size(); i += 3) mixed_events[i] = 0.0;
+    std::vector<std::vector<double>> noisy = x;
+    for (size_t i = 0; i < noisy.size(); ++i) noisy[i][0] = static_cast<double>((i * 7) % 11);
+    const auto fine = cyxwiz::FitCoxModel(noisy, times, mixed_events, cyxwiz::CoxFitOptions{}, {"x"});
+    Check(fine.success && fine.converged && fine.not_converged.empty(), "a fit that converges: " + fine.error);
+
+    // The node's outcome line says it too.
+    std::vector<double> feature;
+    for (const auto& row : x) feature.push_back(row[0]);
+    const auto schema = arrow::schema({arrow::field("x", arrow::float64()), arrow::field("duration", arrow::float64()),
+                                       arrow::field("event", arrow::float64())});
+    const auto table = arrow::Table::Make(schema, {Doubles(feature), Doubles(times), Doubles(events)});
+    cyxwiz::CoxModelOperator op;
+    std::string error;
+    Check(op.Configure({{"target_col", "duration"}, {"event_column", "event"}, {"feature_cols", "x"}, {"max_iter", "5"}},
+                       error),
+          "Cox configures with max_iter 5: " + error);
+    const auto out = op.Apply(table);
+    Check(out.ok() && op.OutcomeSummary().find("did not converge in 5 iterations") != std::string::npos,
+          "the outcome says the fit did not converge: " + (out.ok() ? op.OutcomeSummary() : out.status().ToString()));
+}
+
 void CheckRefusals() {
     cyxwiz::NaiveBayesClassifierOperator op;
     std::string error;
@@ -543,6 +591,7 @@ int main() {
     CheckProbabilityColumns(dir);
     CheckRefusals();
     CheckCoxModel(dir);
+    CheckCoxNotConverged();
     fs::remove_all(dir);
     std::cout << "classic ML operator tests passed\n";
     return 0;

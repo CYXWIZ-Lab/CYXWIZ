@@ -2608,8 +2608,8 @@ void NodeMetadataRegistry::InitializeAnalyticsNodes() {
          {"model_path", "string", "", "JSON path to save the fitted model; empty saves it in the project's artifacts", {}, "", "Save model path", "Artifact"},
          {"penalizer", "float", "0.0", "L2 penalty strength, lifelines' penalizer: the fit maximises the log partial likelihood minus rows x penalizer x 0.5 x (sum of squared coefficients of the standardised features), so the same value shrinks alike for any number of rows and any feature scale. 0 = no penalty (the plain Cox model); try 0.01 to 0.1 when features are collinear or a feature separates the events", {}, "", "Penalizer (L2)", "Model"},
          {"ties", "enum", "efron", "Tied event times: Efron (lifelines' and R's default) or Breslow (the Cox Loss's); the same when no two events share a time", {"efron", "breslow"}, "", "Ties", "Model"},
-         {"max_iter", "int", "100", "Most Newton-Raphson steps; the log warns when the fit stops before tol", {}, "", "Maximum iterations", "Model"},
-         {"tol", "float", "1e-9", "Stop when the largest change of a standardised coefficient in a step is below this", {}, "", "Tolerance", "Model"}},
+         {"max_iter", "int", "100", "Most Newton-Raphson steps; a fit that stops here before Tolerance is marked not converged on the outcome line, with the likely reason (a feature that separates the events: raise the penalizer)", {}, "", "Maximum iterations", "Model"},
+         {"tol", "float", "1e-9", "Converged when Newton's full step changes no standardised coefficient by this much", {}, "", "Tolerance", "Model"}},
         NodeImplementationStatus::Implemented});
 
     RegisterNode({NodeType::RegressionModelPredictor, NodeCategory::Analytics, "Regression Model Predictor", ICON_FA_FILE_IMPORT,

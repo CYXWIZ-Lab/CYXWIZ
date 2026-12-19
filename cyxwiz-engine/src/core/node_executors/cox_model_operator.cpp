@@ -114,11 +114,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     const CoxFit fit = FitCoxModel(x, times, events, options_, features);
     if (!fit.success)
         return arrow::Status::Invalid(GetName() + ": " + fit.error + (split ? " (in the Train rows)" : ""));
-    if (!fit.converged) {
-        spdlog::warn("CoxModel: stopped after max_iter={} without reaching tol={}; raise max_iter, scale the "
-                     "features or raise the penalizer",
-                     options_.max_iter, options_.tol);
-    }
+    if (!fit.converged) spdlog::warn("CoxModel: {}", fit.not_converged);
 
     // Every row's risk, and the C-index of each part.
     ClassicMatrix all_x;
@@ -151,7 +147,7 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
                  explore_view::Number(t.size()) + " rows)";
     }
     outcome_ = parts + " \xC2\xB7 " + std::to_string(fit.iterations) + " iterations" +
-               (fit.converged ? "" : " (not converged)");
+               (fit.converged ? "" : " \xC2\xB7 " + fit.not_converged);
 
     // The coefficients table.
     arrow::StringBuilder names;

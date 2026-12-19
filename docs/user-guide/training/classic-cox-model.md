@@ -94,9 +94,13 @@ missing-value steps.
 
 **the column 'risk' is already in the table**: set another **Risk column**.
 
-The log warns when the fit stops at **Maximum iterations** before
-**Tolerance**: raise the iterations, scale the features or raise the
-penalizer.
+**did not converge in 100 iterations: a coefficient keeps growing...** (on
+the outcome line and in the log): the fit is given, but its figures are not
+final. Most often a feature separates the rows whose event happened from the
+others (at every event, the row with the event has the highest value of those
+still at risk), so no finite coefficient is best: raise the **Penalizer** or
+leave the feature out. **stopped after N iterations: no step raised the
+likelihood**: scale the features or raise the penalizer.
 
 ## Limits
 

@@ -37,7 +37,7 @@ struct CoxFitOptions {
     double penalizer = 0.0;  // >= 0, lifelines' penalizer (L2 only)
     CoxTies ties = CoxTies::Efron;
     int max_iter = 100;      // Newton-Raphson steps at most
-    double tol = 1e-9;       // stop when the largest step in a standardised coefficient is below this
+    double tol = 1e-9;       // converged when Newton's full step moves no standardised coefficient by this much
 };
 
 struct CoxFit {
@@ -61,7 +61,11 @@ struct CoxFit {
     size_t rows = 0;
     size_t events = 0;
     int iterations = 0;
+    // Newton's full step fell below tol. Not converged (the fit is still
+    // given): max_iter steps were taken, or no step along Newton's direction
+    // raised the objective; `not_converged` says which, in words.
     bool converged = false;
+    std::string not_converged;
 };
 
 // `x` is [rows][features]; one time (> 0) and one event (0 / 1) per row,

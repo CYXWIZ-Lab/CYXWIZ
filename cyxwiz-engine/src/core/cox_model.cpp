@@ -224,21 +224,36 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         std::vector<double> next(d);
         CoxTerms next_terms;
         double next_value = -INFINITY;
-        for (int halving = 0; halving < 40; ++halving, step *= 0.5) {
+        bool accepted = false;
+        for (int halving = 0; halving < 40 && !accepted; ++halving, step *= 0.5) {
             for (size_t k = 0; k < d; ++k) next[k] = b[k] + step * delta[k];
             next_terms = Evaluate(z, n, d, t, e, next, options.ties);
             next_value = penalised(next_terms, next);
-            if (std::isfinite(next_value) && next_value >= value - 1e-12 * std::abs(value)) break;
+            accepted = std::isfinite(next_value) && next_value >= value - 1e-12 * std::abs(value);
         }
-        if (!std::isfinite(next_value)) return fit.error = not_invertible, fit;
+        if (!accepted) {
+            // No step along Newton's direction raises the objective: b stays.
+            // At the optimum (the full step below tol) that is rounding, and
+            // the fit converged; otherwise it stops short, and says so.
+            fit.converged = largest < options.tol;
+            if (!fit.converged)
+                fit.not_converged = "stopped after " + std::to_string(iteration) +
+                                    " iterations: no step raised the likelihood; scale the features or raise the "
+                                    "penalizer";
+            break;
+        }
         b = next;
         terms = std::move(next_terms);
         value = next_value;
-        if (largest * step < options.tol) {
+        if (largest < options.tol) {
             fit.converged = true;
             break;
         }
     }
+    if (!fit.converged && fit.not_converged.empty())
+        fit.not_converged = "did not converge in " + std::to_string(options.max_iter) +
+                            " iterations: a coefficient keeps growing, as when a feature separates the rows whose "
+                            "event happened from the others; raise the penalizer or leave the feature out";
 
     // The variance from the penalised Hessian at the fit.
     std::vector<double> negative(d * d);
