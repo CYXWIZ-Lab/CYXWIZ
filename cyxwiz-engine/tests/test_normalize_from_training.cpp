@@ -9,6 +9,7 @@
 // trained model: test_normalize_from_checkpoint.
 
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/arrow_number.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler.h"
@@ -602,22 +603,30 @@ void CheckColumnsOfOneKind() {
     (void)SampleTableColumns("pixels_table", table_of(PixelRows(30), 30), PixelNames());
     Check(unloaded_sample.expired(), "the sample of a table no longer loaded goes when the next sample is kept");
 
-    // Half floats are read from their bits, each value exact.
+    // Half floats are read from their bits, each value exact: a subnormal
+    // counts (the smallest, 2^-24); NaN, infinities and a missing value are
+    // skipped.
     {
-        std::vector<std::shared_ptr<arrow::Field>> fields;
-        std::vector<std::shared_ptr<arrow::Array>> arrays;
         const std::vector<double> halves = {0.5, 1.5, 2.25, -3.0};
+        const double subnormal = std::ldexp(1.0, -24);
         arrow::HalfFloatBuilder builder;
         for (const double v : halves) (void)builder.Append(arrow::util::Float16(v).bits());
+        (void)builder.Append(uint16_t{0x0001});  // the smallest subnormal
+        (void)builder.Append(uint16_t{0x7E00});  // NaN
+        (void)builder.Append(uint16_t{0x7C00});  // +infinity
+        (void)builder.Append(uint16_t{0xFC00});  // -infinity
         (void)builder.AppendNull();
         std::shared_ptr<arrow::Array> array;
         (void)builder.Finish(&array);
         const auto half_table = arrow::Table::Make(arrow::schema({arrow::field("h", arrow::float16())}), {array});
         const auto half = SampleTableColumns("half_table", half_table, {"h"});
-        Check(half && half->columns.size() == 1 && half->columns[0].count == 4.0 &&
-                  std::fabs(half->columns[0].mean - 0.3125) < 1e-12 && half->columns[0].low == -3.0 &&
+        const double mean = (0.5 + 1.5 + 2.25 - 3.0 + subnormal) / 5.0;
+        Check(ArrowNumberAt(*array, 4) == subnormal, "the smallest half-float subnormal is read as 2^-24");
+        Check(half && half->columns.size() == 1 && half->columns[0].count == 5.0 &&
+                  std::fabs(half->columns[0].mean - mean) < 1e-12 && half->columns[0].low == -3.0 &&
                   half->columns[0].high == 2.25 && !half->columns[0].whole,
-              "a half-float column is read value by value from its bits, the missing one skipped");
+              "a half-float column is read from its bits, the subnormal counted, NaN, infinities and the missing "
+              "value skipped");
     }
 }
 
