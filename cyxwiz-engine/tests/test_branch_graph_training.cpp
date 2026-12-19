@@ -26,6 +26,7 @@
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/training_pass.h"
+#include "../src/core/optimizer_step.h"
 #include "../src/core/training_checkpoint.h"
 #include "../src/core/code_export.h"
 #include "../src/core/debug_executor.h"
@@ -1357,6 +1358,29 @@ void CheckRunObjective(const std::string& name, const json& c, const cyxwiz::Tra
             Check(alone.count(key) && same_bits(value, alone.at(key) * 2.0f),
                   name + ": one loss of weight 2 doubles the gradient of " + key + ", bit for bit");
         }
+        // With an L2 penalty Head B still decays, as torch's penalty over every
+        // parameter decays it: SGD 0.1 and l2 0.5 leave w x (1 - 0.1 x 2 x 0.5).
+        auto before = model.GetTrainableParameters();
+        auto gradients = model.GetGradients();
+        cyxwiz::SGDOptimizer sgd(0.1);
+        cyxwiz::OptimizerStepSettings settings;
+        settings.regularization_l2 = 0.5f;
+        cyxwiz::ApplyOptimizerStep(model, sgd, gradients, settings);
+        const auto after = model.GetTrainableParameters();
+        size_t decayed = 0;
+        for (const auto& [key, weight] : before) {
+            if (key.rfind(head_b_prefix, 0) != 0) continue;
+            ++decayed;
+            const cyxwiz::Tensor want_tensor = weight * 0.9f;
+            const cyxwiz::Tensor& got_tensor = after.at(key);
+            const float* want = want_tensor.ReadData<float>();
+            const float* got = got_tensor.ReadData<float>();
+            bool near_enough = want_tensor.NumElements() == got_tensor.NumElements();
+            for (size_t i = 0; near_enough && i < want_tensor.NumElements(); ++i)
+                near_enough = std::fabs(want[i] - got[i]) <= 1e-6f * (1.0f + std::fabs(want[i]));
+            Check(near_enough, name + ": with an L2 penalty the step decays " + key + ", which no loss reached");
+        }
+        Check(decayed > 0, name + ": Head B has trainable parameters to decay");
     }
 }
 
