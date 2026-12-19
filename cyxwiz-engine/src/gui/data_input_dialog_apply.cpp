@@ -253,6 +253,12 @@ void DataInputDialog::ApplyToNode() {
             }
         }
         node_->parameters["label_column"] = effective_label_column;
+        // The event column of a time-to-event target, beside its label (the time).
+        if (event_column_[0] != '\0' && !effective_label_column.empty() && !paired_speech_ && !sequence_tagging_ &&
+            file_category_ != FileCategory::Text)
+            node_->parameters["event_column"] = event_column_;
+        else
+            node_->parameters.erase("event_column");
         ApplySequenceSettings();
         // Paired speech writes its own columns, durations, case and reading
         // (after the table's delimiter, header and quote, which it replaces);
