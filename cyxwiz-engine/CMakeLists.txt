@@ -266,6 +266,7 @@ set(ENGINE_SOURCES
     src/core/explore_presentation.cpp
     src/core/transform_step_presentation.cpp
     src/core/stats_explore.cpp src/core/explore_read.cpp
+    src/core/time_to_event_explore.cpp
     src/core/stats_presentation.cpp
     src/core/groups_explore.cpp
     src/core/groups_presentation.cpp
@@ -887,6 +888,7 @@ set(ENGINE_SOURCES
     src/gui/data_studio/explore_tab.cpp
     src/gui/data_studio/transform_step_view.cpp
     src/gui/data_studio/tests_view.cpp
+    src/gui/data_studio/time_to_event_view.cpp
     src/gui/data_studio/regression_view.cpp
     src/gui/data_studio/groups_view.cpp
     src/gui/data_studio/plugins_view.cpp
@@ -1157,6 +1159,7 @@ set(ENGINE_HEADERS
     src/gui/data_studio/explore_tab.h
     src/gui/data_studio/transform_step_view.h
     src/gui/data_studio/tests_view.h
+    src/gui/data_studio/time_to_event_view.h
     src/gui/data_studio/regression_view.h
     src/gui/data_studio/visualizer.h
     src/gui/data_studio/data_studio_panel.h
@@ -9235,6 +9238,22 @@ if(WIN32)
 endif()
 set_target_properties(test_stats_explore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME StatsExplore COMMAND test_stats_explore)
+
+# Data Studio > Explore > Time to event (TOFIX269 269.3): Kaplan-Meier and the
+# log-rank test against lifelines (the time-to-event fixture), and the answer
+# read through a query.
+add_executable(test_time_to_event_explore tests/test_time_to_event_explore.cpp)
+target_link_libraries(test_time_to_event_explore PRIVATE cyxwiz-engine-lib)
+target_include_directories(test_time_to_event_explore PRIVATE src)
+target_link_libraries(test_time_to_event_explore PRIVATE cyxwiz-backend Arrow::arrow_shared Parquet::parquet_shared duckdb
+    spdlog::spdlog fmt::fmt nlohmann_json::nlohmann_json)
+target_compile_definitions(test_time_to_event_explore PRIVATE
+    CYXWIZ_TIME_TO_EVENT_FIXTURE="${CYXWIZ_TIME_TO_EVENT_FIXTURE_FILE}")
+if(WIN32)
+    target_compile_definitions(test_time_to_event_explore PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+set_target_properties(test_time_to_event_explore PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME TimeToEventExplore COMMAND test_time_to_event_explore)
 
 # Timing of the time series fits on a long series (TOFIX129 D6); prints, not a check.
 add_executable(bench_time_series_long tests/bench_time_series_long.cpp)

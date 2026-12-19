@@ -49,6 +49,7 @@ DataStudioPanel::DataStudioPanel() {
     distribution_ = std::make_unique<DistributionView>();
     tests_ = std::make_unique<TestsView>();
     regression_ = std::make_unique<RegressionView>();
+    time_to_event_ = std::make_unique<TimeToEventView>();
     groups_ = std::make_unique<GroupsView>();
     projection_ = std::make_unique<ProjectionView>();
     plugins_ = std::make_unique<PluginsView>();
@@ -304,7 +305,15 @@ ExploreContext DataStudioPanel::MakeExploreContext() const {
     c.missing_texts = profile_->MissingTexts();
     c.profiling = profile_->IsRunning();
     c.error = profile_->Error();
-    if (const studio::GraphNode* n = NodeOfDataset(active_dataset_)) c.time_column = n->time_column;
+    if (const studio::GraphNode* n = NodeOfDataset(active_dataset_)) {
+        c.time_column = n->time_column;
+        const auto event = n->parameters.find("event_column");
+        const auto label = n->parameters.find("label_column");
+        if (event != n->parameters.end() && label != n->parameters.end() && !event->second.empty()) {
+            c.target_time = label->second;
+            c.target_event = event->second;
+        }
+    }
     return c;
 }
 

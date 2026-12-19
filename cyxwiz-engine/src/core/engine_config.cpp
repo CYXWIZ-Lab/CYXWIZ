@@ -314,6 +314,9 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             studio_.plot_boundary_pca_map = s.value("plot_boundary_pca_map", defaults.plot_boundary_pca_map);
             studio_.plot_boundary_held_row = s.value("plot_boundary_held_row", defaults.plot_boundary_held_row);
             studio_.plot_boundary_only_wrong = s.value("plot_boundary_only_wrong", defaults.plot_boundary_only_wrong);
+            studio_.time_to_event_quantile_groups =
+                std::clamp(s.value("time_to_event_quantile_groups", defaults.time_to_event_quantile_groups), 2, 10);
+            studio_.time_to_event_censor_ticks = s.value("time_to_event_censor_ticks", defaults.time_to_event_censor_ticks);
             studio_.animate_training = s.value("animate_training", true);
             studio_.wire_values = s.value("wire_values", true);
         }
@@ -726,6 +729,8 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
                             {"plot_boundary_pca_map", studio_.plot_boundary_pca_map},
                             {"plot_boundary_held_row", studio_.plot_boundary_held_row},
                             {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong},
+                            {"time_to_event_quantile_groups", studio_.time_to_event_quantile_groups},
+                            {"time_to_event_censor_ticks", studio_.time_to_event_censor_ticks},
                             {"animate_training", studio_.animate_training},
                             {"wire_values", studio_.wire_values}};
         config["training_dashboard"] = {{"auto_scale", training_dashboard_.auto_scale},

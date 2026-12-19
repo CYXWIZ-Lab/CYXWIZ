@@ -413,7 +413,7 @@ void DataStudioPanel::RenderExplore() {
     static const std::pair<const char*, ExploreTab> kTabs[] = {
         {"Query", ExploreTab::Query}, {"Profile", ExploreTab::Profile}, {"Images", ExploreTab::Images}, {"Missing", ExploreTab::Missing},
         {"Outliers", ExploreTab::Outliers}, {"Correlation", ExploreTab::Correlation}, {"Distribution", ExploreTab::Distribution},
-        {"Tests", ExploreTab::Tests}, {"Regression", ExploreTab::Regression},
+        {"Tests", ExploreTab::Tests}, {"Regression", ExploreTab::Regression}, {"Time to event", ExploreTab::TimeToEvent},
         {"Groups", ExploreTab::Groups}, {"Projection", ExploreTab::Projection}, {"Series", ExploreTab::Series}, {"Forecast", ExploreTab::Forecast}, {"Signal", ExploreTab::Signal},
         {"Text", ExploreTab::Text},
         {"Visualize", ExploreTab::Visualize}, {"Plugins", ExploreTab::Plugins}};
@@ -478,6 +478,7 @@ void DataStudioPanel::RenderExplore() {
         case ExploreTab::Distribution: if (distribution_) distribution_->Render(MakeExploreContext()); break;
         case ExploreTab::Tests: if (tests_) tests_->Render(MakeExploreContext()); break;
         case ExploreTab::Regression: if (regression_) regression_->Render(MakeExploreContext()); break;
+        case ExploreTab::TimeToEvent: if (time_to_event_) time_to_event_->Render(MakeExploreContext()); break;
         case ExploreTab::Groups: if (groups_) groups_->Render(MakeExploreContext()); break;
         case ExploreTab::Projection: if (projection_) projection_->Render(MakeExploreContext()); break;
         case ExploreTab::Series: if (series_) series_->Render(MakeExploreContext()); break;
@@ -505,6 +506,7 @@ void DataStudioPanel::RenderStatusBar() {
     else if (distribution_ && distribution_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Fitting distributions");
     else if (tests_ && tests_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Testing");
     else if (regression_ && regression_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Fitting");
+    else if (time_to_event_ && time_to_event_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Working out the curves");
     else if (plugins_ && plugins_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Running a plugin's analytic");
     else if (groups_ && groups_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Grouping");
     else if (projection_ && projection_->IsRunning()) ImGui::TextColored(t.info, ICON_FA_CIRCLE " Projecting");

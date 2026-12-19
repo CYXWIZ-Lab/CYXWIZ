@@ -160,6 +160,8 @@ int main() {
     studio.plot_image_random = true;
     studio.animate_training = false;
     studio.wire_values = false;
+    studio.time_to_event_quantile_groups = 6;  // Explore > Time to event's defaults
+    studio.time_to_event_censor_ticks = false;
     config.SetStudio(studio);
     cyxwiz::core::TrainingDashboardConfig view;
     view.follow_current_epoch = true;
