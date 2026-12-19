@@ -52,13 +52,6 @@ std::string SpacedType(const std::string& type) {
     return out;
 }
 
-const cyxwiz::PipelineNodeRunFacts* FactsFor(const NodeEditor* editor, int node_id) {
-    if (!editor) return nullptr;
-    const auto& facts = editor->GetNodeRunFacts();
-    const auto it = facts.find(node_id);
-    return it == facts.end() ? nullptr : &it->second;
-}
-
 // The count a Check found, from its outcome "passed: <n> ...".
 std::string CheckCount(const std::string& outcome) {
     const std::string prefix = "passed: ";
@@ -622,6 +615,13 @@ void Properties::RenderSqlStepDetails(MLNode& node, const cyxwiz::NodeMetadata* 
     // fusion, Advanced and executor.
     ImGui::Dummy(ImVec2(0.0f, t.space_sm));
     RenderGenericSections(node);
+}
+
+const cyxwiz::PipelineNodeRunFacts* FactsFor(const NodeEditor* editor, int node_id) {
+    if (!editor) return nullptr;
+    const auto& facts = editor->GetNodeRunFacts();
+    const auto it = facts.find(node_id);
+    return it == facts.end() ? nullptr : &it->second;
 }
 
 std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset) {

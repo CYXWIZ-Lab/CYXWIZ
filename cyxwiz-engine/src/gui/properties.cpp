@@ -10,6 +10,7 @@
 #include "properties_parameter_rules.h"
 #include "properties_rows.h"
 #include "properties_sql_step.h"
+#include "../core/data_studio_presentation.h"
 #include "sql_workbench.h"
 #include "properties_truth.h"
 #include "../core/arrow_dataset.h"
@@ -730,11 +731,11 @@ void Properties::RenderWhatItDoes(MLNode& node) {
 }
 
 void Properties::RenderLastRun(const MLNode& node) {
-    if (!node_editor_) return;
-    const auto& all = node_editor_->GetNodeRunFacts();
-    const auto it = all.find(node.id);
-    if (it == all.end()) return;
-    const auto& facts = it->second;
+    // An SQL step shows its run in its own view and its Details table.
+    if (node.type == NodeType::SQLQuery) return;
+    const auto* found = FactsFor(node_editor_, node.id);
+    if (!found) return;
+    const auto& facts = *found;
     if (!facts.error.empty() || (facts.outcome.empty() && facts.pin_outputs.empty())) return;
     if (!Section("Last run", section_last_run_open_)) return;
     const auto& t = cyxwiz::ui::CurrentTokens();
@@ -758,9 +759,7 @@ void Properties::RenderLastRun(const MLNode& node) {
     if (!facts.finished_at.empty()) ImGui::TextColored(t.text_dim, "at %s", facts.finished_at.c_str());
     ImGui::PopTextWrapPos();
     for (const auto& [pin, table] : facts.pin_outputs) {
-        const bool named = pin >= 0 && static_cast<size_t>(pin) < node.outputs.size() &&
-                           !node.outputs[static_cast<size_t>(pin)].name.empty();
-        const std::string name = named ? node.outputs[static_cast<size_t>(pin)].name : "output " + std::to_string(pin + 1);
+        const std::string name = cyxwiz::studio::PinTableName(node, pin);
         ImGui::PushID(pin);
         // Off when the table is gone (released since the run).
         const bool open = open_table_ && RegisteredTable(table) != nullptr;

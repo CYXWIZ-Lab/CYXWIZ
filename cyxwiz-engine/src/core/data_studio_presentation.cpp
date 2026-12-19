@@ -307,6 +307,12 @@ void AddChips(JobView& view, const std::vector<const GraphNode*>& nodes) {
 
 }  // namespace
 
+std::string PinTableName(const gui::MLNode& node, int pin) {
+    if (pin >= 0 && static_cast<size_t>(pin) < node.outputs.size() && !node.outputs[static_cast<size_t>(pin)].name.empty())
+        return node.outputs[static_cast<size_t>(pin)].name;
+    return "output " + std::to_string(pin + 1);
+}
+
 std::vector<StepRow> StepRows(const std::vector<GraphNode>& steps) {
     std::vector<StepRow> rows;
     for (const auto& n : steps) {

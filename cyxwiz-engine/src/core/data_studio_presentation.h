@@ -51,6 +51,10 @@ struct GraphNode {
     std::vector<std::pair<std::string, std::string>> pin_tables;
 };
 
+// The name of a node's output pin `pin` for its run's table there ("Coefficients"),
+// or "output N" (counted from 1) when the pin has no name.
+std::string PinTableName(const gui::MLNode& node, int pin);
+
 struct Dataset {
     std::string name;          // registry name ("ds_sql_101")
     std::string label;         // what the graph calls it ("Tier 1 books (ZIP text)"), may be empty

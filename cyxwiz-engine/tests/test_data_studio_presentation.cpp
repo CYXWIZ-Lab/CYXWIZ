@@ -225,6 +225,13 @@ int main() {
               "a fitting node: its summary on hover, its Coefficients table under it");
         for (const auto& item : fv.rail.back().items)
             Check(item.dataset != "ds_operator_cox_pin2", "the Coefficients table is not listed again under Other");
+        gui::MLNode editor_node{};
+        editor_node.outputs.resize(3);
+        editor_node.outputs[2].name = "Coefficients";
+        Check(cyxwiz::studio::PinTableName(editor_node, 2) == "Coefficients" &&
+                  cyxwiz::studio::PinTableName(editor_node, 1) == "output 2" &&
+                  cyxwiz::studio::PinTableName(editor_node, 7) == "output 8",
+              "a pin table's name: the pin's, else output N");
     }
 
     // A failing check and a failing step.
