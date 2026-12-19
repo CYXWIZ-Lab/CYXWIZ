@@ -162,7 +162,8 @@ std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const
 }
 
 std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,
-                                   const std::string& event_column, const std::string& where, std::string* summary) {
+                                   const std::string& event_column, const std::string& where, std::string* summary,
+                                   bool need_event) {
     // A piece at a time (a Parquet file a row group at a time): only the
     // counts are kept.
     TimeToEventCheck check(time_column, event_column);
@@ -173,7 +174,7 @@ std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& t
                  std::string& visit_error) { return check.AddRows(*columns[0], *columns[1], rows, visit_error); },
         error);
     if (!read) return "The time-to-event target of " + where + " cannot be read: " + error;
-    std::string problem = check.Problem(check.All(), where);
+    std::string problem = check.Problem(check.All(), where, need_event);
     if (!problem.empty()) {
         problem[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(problem[0])));
         return problem;

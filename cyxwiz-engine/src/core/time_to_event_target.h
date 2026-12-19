@@ -53,8 +53,9 @@ public:
     // one that is not a number", "the time column 'duration' has 3 rows that
     // are not a number above 0", "the event column 'outcome' holds values
     // other than 0 and 1: 2 (31 rows), 3 (12 rows)", "the event column
-    // 'event' holds no event (1)".
-    std::string Problem(const TimeToEventCounts& counts, const std::string& where) const;
+    // 'event' holds no event (1)" (only when `need_event`: a validation or
+    // test part may hold none).
+    std::string Problem(const TimeToEventCounts& counts, const std::string& where, bool need_event = true) const;
 
     // "640 events · 360 censored (36%) · time 1 to 2,400".
     static std::string Summary(const TimeToEventCounts& counts);

@@ -1210,23 +1210,41 @@ void TrainingExecutor::Train(
                                           : fmt::format("mean {:.4f}, std {:.4f}", pre.norm_mean, pre.norm_std));
     }
 
-    // A time-to-event target (TOFIX269 269.1): every row of the Train part,
-    // read by row before the first batch, whatever made the columns (a table
-    // in memory, a Parquet file, a pipeline's output): a time not above 0, an
-    // event other than 0 and 1, or no event at all stops the run here, not
-    // after a whole epoch.
+    // A time-to-event target (TOFIX269 269.1): every row of each part, read
+    // by row before the first batch, whatever made the columns (a table in
+    // memory, a Parquet file, a pipeline's output): a missing time or event, a
+    // time not above 0, an event other than 0 and 1, or a Train part with no
+    // event stops the run here, not after a whole epoch. A validation or test
+    // part may hold no event.
     if (UsesTimeToEventTargets(config_) && active_train_ibatcher && !batchers_.sequences) {
         const std::vector<std::string> columns = TrainingTargetColumns(config_, TrainingLabelColumn(config_, ""));
-        std::string summary;
-        const std::string problem =
-            TimeToEventPartProblem(*active_train_ibatcher, columns.empty() ? std::string() : columns.front(),
-                                   config_.target.event_column, "the training rows", &summary);
-        if (!problem.empty()) {
-            spdlog::error("TrainingExecutor: {}", problem);
-            fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", problem));
-            return;
+        const std::string time_column = columns.empty() ? std::string() : columns.front();
+        struct Part {
+            IBatcher* batcher;
+            const char* where;
+            bool need_event;
+        };
+        const Part parts[] = {
+            {active_train_ibatcher, "the training rows", true},
+            {active_val_ibatcher != active_train_ibatcher ? active_val_ibatcher : nullptr, "the validation rows",
+             false},
+            {active_test_ibatcher != active_train_ibatcher && active_test_ibatcher != active_val_ibatcher
+                 ? active_test_ibatcher
+                 : nullptr,
+             "the test rows", false},
+        };
+        for (const Part& part : parts) {
+            if (!part.batcher) continue;
+            std::string summary;
+            const std::string problem = TimeToEventPartProblem(*part.batcher, time_column, config_.target.event_column,
+                                                               part.where, &summary, part.need_event);
+            if (!problem.empty()) {
+                spdlog::error("TrainingExecutor: {}", problem);
+                fail_run(errors::FormatError(errors::Training::TrainingExecutionFailed, "Training failed", problem));
+                return;
+            }
+            spdlog::info("TrainingExecutor: time-to-event {}: {}", part.where, summary);
         }
-        spdlog::info("TrainingExecutor: time-to-event training rows: {}", summary);
     }
 
     // The run's loss, built once now that its data is known: Cross Entropy's

@@ -110,7 +110,8 @@ bool TimeToEventCheck::AddRows(const arrow::ChunkedArray& time, const arrow::Chu
     return true;
 }
 
-std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std::string& where) const {
+std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std::string& where,
+                                      bool need_event) const {
     const std::string in = where.empty() ? std::string() : " in " + where;
     const auto rows_text = [](size_t n) { return Count(static_cast<double>(n)) + (n == 1 ? " row" : " rows"); };
     if (counts.missing_times > 0 || counts.missing_events > 0) {
@@ -134,7 +135,7 @@ std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std
                ". An event column takes 1 (the event happened) and 0 (censored): map the codes with a Map Values "
                "or SQL step first";
     }
-    if (counts.rows > counts.missing && counts.events == 0)
+    if (need_event && counts.rows > counts.missing && counts.events == 0)
         return "the event column '" + event_column_ + "' holds no event (1)" + in +
                ": a time-to-event model learns from the rows whose event happened";
     return {};

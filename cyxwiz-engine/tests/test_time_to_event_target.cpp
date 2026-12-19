@@ -1050,6 +1050,46 @@ void CheckTrainingRefusedUpFront() {
           "a Train part with no event stops before the first batch: " + m.terminal_status + ": " + m.terminal_reason);
 }
 
+// A Parquet file with a missing time in a validation row: the run stops
+// before the first batch, naming the validation rows (not after an epoch,
+// as "not a number above 0").
+void CheckValidationRowsCheckedUpFront() {
+    const auto table = Table(Times(), Events());
+    cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, "tte_val_hole");
+    Graph g = MakeGraph("tte_val_hole", "event", gui::NodeType::CoxLoss, 1);
+    auto& split = g.Node(g.split).parameters;
+    split["train_ratio"] = "0.7";
+    split["val_ratio"] = "0.3";
+    split["test_ratio"] = "0";
+    split["shuffle"] = "false";
+    split["stratified"] = "false";
+    const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+    Check(config.is_valid, "the table compiles" + IssuesText(config));
+    if (!config.is_valid) return;
+    arrow::DoubleBuilder time;
+    for (int i = 0; i < 40; ++i) (void)(i == 33 ? time.AppendNull() : time.Append(Times()[static_cast<size_t>(i)]));
+    std::shared_ptr<arrow::Array> times;
+    (void)time.Finish(&times);
+    const auto holed = *table->SetColumn(table->schema()->GetFieldIndex("time"), arrow::field("time", arrow::float64()),
+                                         std::make_shared<arrow::ChunkedArray>(times));
+    const auto path = WriteParquet(holed, "cyxwiz_time_to_event_val_hole");
+    auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_val_hole_parquet");
+    Check(dataset != nullptr, "the Parquet file with a hole opens");
+    if (dataset) {
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "time"));
+        executor.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
+        const auto m = executor.GetMetrics();
+        Check(m.terminal_status == "failed" && m.loss_history.empty() && m.last_executed_epoch == 0 &&
+                  m.terminal_reason.find("time column 'time' has 1 row in the validation rows with no value") !=
+                      std::string::npos,
+              "a missing time in a validation row stops the run before the first batch: " + m.terminal_status + ": " +
+                  m.terminal_reason);
+    }
+    dataset.reset();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1066,6 +1106,7 @@ int main() {
     CheckMidEpochResume();
     CheckOtherRunsUnchanged();
     CheckTrainingRefusedUpFront();
+    CheckValidationRowsCheckedUpFront();
     if (failures > 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

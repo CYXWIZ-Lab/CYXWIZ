@@ -75,13 +75,13 @@ std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const
 // Every row of `batcher`'s part, read before the first batch a piece at a
 // time (any table the batcher reads by row: in memory, a Parquet file a row
 // group at a time, a pipeline's output): a missing time or event, a time not
-// above 0, an event other than 0 and 1, or no event at all, in words naming
-// the columns and `where`; empty when nothing is, with
-// `summary` (when given) the counts ("640 events · 360 censored (36%) ·
-// time 1 to 2,400").
+// above 0, an event other than 0 and 1, or (when `need_event`: the Train
+// part) no event at all, in words naming the columns and `where`; empty when
+// nothing is, with `summary` (when given) the counts ("640 events · 360
+// censored (36%) · time 1 to 2,400").
 std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,
                                    const std::string& event_column, const std::string& where,
-                                   std::string* summary = nullptr);
+                                   std::string* summary = nullptr, bool need_event = true);
 
 // The pass's times read again from `batcher`'s table by row id, in float64
 // (the batches carry Float32: large times would tie falsely in the C-index).
