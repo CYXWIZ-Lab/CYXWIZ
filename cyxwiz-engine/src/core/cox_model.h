@@ -3,7 +3,8 @@
 // The classic Cox proportional hazards model (TOFIX269 269.2): a penalised Cox
 // regression fitted by Newton-Raphson on the partial likelihood, exactly as
 // lifelines' CoxPHFitter(penalizer=p, l1_ratio=0) fits it. Pure host code in
-// float64 (a classic fit, like the regression and statistics answers).
+// float64 (a classic fit, like the regression and statistics answers); the
+// Cox Model node hands it features read as float32 (cox_model_operator.cpp).
 //
 // What is fitted (lifelines' objective, which the penalizer's meaning follows):
 //   - each feature is standardised over the fitted rows: (x - mean) / sd, sd

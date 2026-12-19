@@ -103,6 +103,9 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
     if (std::string problem = words.Problem(counts, where); !problem.empty())
         return arrow::Status::Invalid(GetName() + ": " + problem);
 
+    // The fit is float64 (cox_model.h), but ReadFeatureMatrix reads the
+    // features as float32, as for every classic model node: the coefficients
+    // are lifelines' on the float32-rounded features.
     ClassicMatrix x;
     int64_t n = 0;
     ARROW_RETURN_NOT_OK(ReadFeatureMatrix(train, features, GetName(), x, n, GetCancellationQuery()));
