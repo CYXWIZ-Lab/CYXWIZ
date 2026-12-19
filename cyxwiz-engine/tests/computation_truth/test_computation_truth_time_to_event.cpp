@@ -17,6 +17,19 @@
 //     censoring, equal risks, an event and a censored row at one time, two
 //     strata (the plain mean of each stratum's C-index), a stratum without a
 //     comparable pair (left out), 3000 rows.
+//   - FitCoxModel (core/cox_model.h, TOFIX269 269.2): lifelines'
+//     CoxPHFitter(penalizer, l1_ratio=0) with Efron's ties, and Breslow's ties
+//     against the same objective maximised in torch: coefficients, standard
+//     errors, the penalised log-likelihood and each row's log partial hazard
+//     within 1e-7 + 1e-6 |reference| (each row's log partial hazard within
+//     1e-6 + 1e-6 |reference|), p-values within 1e-7 + 1e-6 p, the
+//     C-index within 1e-12. lifelines stops when its Newton decrement falls
+//     below its precision, which leaves a gradient near 1e-5: on a feature with
+//     a standard deviation of 0.01 the coefficient (about 29) is then 1.2e-5 from
+//     the optimum that a torch Newton on the same objective and this fit both
+//     reach (checked 2026-12-19), so the scale is 1e-6, not 1e-7.
+//     Distinct times (Efron = Breslow), tied times with features on scales
+//     0.01 to 100, a penalizer, heavy censoring.
 //
 // Engine against itself: [B] and [B, 1] predictions give the same loss; a
 // constant added to every log risk changes nothing; wrong shapes are refused;
@@ -27,6 +40,7 @@
 
 #include "core/concordance_index.h"
 #include "core/cox_loss.h"
+#include "core/cox_model.h"
 
 #include <algorithm>
 #include <cmath>
@@ -47,6 +61,9 @@ int g_failures = 0;
 double g_worst_loss = 0.0;
 double g_worst_gradient = 0.0;
 double g_worst_c_index = 0.0;
+double g_worst_cox_model = 0.0;     // coefficients, standard errors, log-likelihood, risks
+double g_worst_cox_p = 0.0;
+double g_worst_cox_c_index = 0.0;
 
 void Check(bool condition, const std::string& message) {
     if (!condition) {
@@ -158,6 +175,71 @@ void CheckConcordanceCases(const json& fixture) {
     }
 }
 
+// Within 1e-7 + scale * |expected|, the worst difference kept.
+bool Close(double actual, double expected, double scale, double& worst) {
+    const double diff = std::abs(actual - expected);
+    worst = (std::max)(worst, diff);
+    return diff <= 1e-7 + scale * std::abs(expected);
+}
+
+void CheckCoxModelCases(const json& fixture) {
+    for (const auto& c : fixture.at("cox_model")) {
+        const std::string name = c.at("name").get<std::string>();
+        const auto x = c.at("x").get<std::vector<std::vector<double>>>();
+        const auto time = c.at("time").get<std::vector<double>>();
+        const auto event = c.at("event").get<std::vector<double>>();
+        cyxwiz::CoxFitOptions options;
+        options.penalizer = c.at("penalizer").get<double>();
+        Check(cyxwiz::ParseCoxTies(c.at("ties").get<std::string>(), options.ties), name + ": ties read");
+        const cyxwiz::CoxFit fit = cyxwiz::FitCoxModel(x, time, event, options);
+        Check(fit.success && fit.converged, name + ": the fit converges: " + fit.error);
+        if (!fit.success) continue;
+        const auto coef = c.at("coef").get<std::vector<double>>();
+        const auto se = c.at("standard_error").get<std::vector<double>>();
+        const auto p = c.at("p_value").get<std::vector<double>>();
+        bool coef_ok = coef.size() == fit.coef.size(), se_ok = coef_ok, p_ok = coef_ok;
+        for (size_t k = 0; coef_ok && k < coef.size(); ++k) {
+            coef_ok = Close(fit.coef[k], coef[k], 1e-6, g_worst_cox_model) && coef_ok;
+            se_ok = Close(fit.standard_error[k], se[k], 1e-6, g_worst_cox_model) && se_ok;
+            p_ok = Close(fit.p_value[k], p[k], 1e-6, g_worst_cox_p) && p_ok;
+        }
+        Check(coef_ok, name + ": the coefficients are the reference's (" + c.at("oracle").get<std::string>() + ")");
+        Check(se_ok, name + ": the standard errors are the reference's");
+        Check(p_ok, name + ": the p-values are the reference's");
+        Check(Close(fit.penalised_log_likelihood, c.at("penalised_log_likelihood").get<double>(), 1e-7, g_worst_cox_model),
+              name + ": the penalised log partial likelihood is the reference's");
+        const auto expected_risk = c.at("risk").get<std::vector<double>>();
+        const std::vector<double> risk = cyxwiz::CoxLogPartialHazard(x, fit.coef, fit.mean);
+        bool risk_ok = risk.size() == expected_risk.size();
+        // A risk sums each coefficient's difference times the row's distance
+        // from the mean: within 1e-6 + 1e-6 |reference|.
+        for (size_t i = 0; risk_ok && i < risk.size(); ++i) {
+            const double diff = std::abs(risk[i] - expected_risk[i]);
+            g_worst_cox_model = (std::max)(g_worst_cox_model, diff);
+            risk_ok = diff <= 1e-6 + 1e-6 * std::abs(expected_risk[i]);
+        }
+        Check(risk_ok, name + ": each row's log partial hazard is the reference's");
+        const cyxwiz::ConcordanceResult concordance = cyxwiz::ConcordanceIndex(time, event, risk);
+        const double c_diff = concordance.index ? std::abs(*concordance.index - c.at("c_index").get<double>()) : 1.0;
+        g_worst_cox_c_index = (std::max)(g_worst_cox_c_index, c_diff);
+        Check(c_diff <= 1e-12, name + ": the C-index of the fitted rows is the reference's");
+    }
+    // Efron and Breslow agree when no two events share a time.
+    const auto& cases = fixture.at("cox_model");
+    if (cases.size() >= 2) {
+        cyxwiz::CoxFitOptions efron, breslow;
+        breslow.ties = cyxwiz::CoxTies::Breslow;
+        const auto x = cases[0].at("x").get<std::vector<std::vector<double>>>();
+        const auto time = cases[0].at("time").get<std::vector<double>>();
+        const auto event = cases[0].at("event").get<std::vector<double>>();
+        const auto a = cyxwiz::FitCoxModel(x, time, event, efron);
+        const auto b = cyxwiz::FitCoxModel(x, time, event, breslow);
+        bool same = a.success && b.success;
+        for (size_t k = 0; same && k < a.coef.size(); ++k) same = std::abs(a.coef[k] - b.coef[k]) < 1e-10;
+        Check(same, "Efron and Breslow ties give the same fit without tied event times");
+    }
+}
+
 void CheckEngineRules() {
     cyxwiz::CoxLoss loss;
     bool refused = false;
@@ -193,16 +275,20 @@ int main(int, char** argv) {
         const json fixture = json::parse(in);
         CheckCoxCases(fixture);
         CheckConcordanceCases(fixture);
+        CheckCoxModelCases(fixture);
     }
     CheckEngineRules();
-    char worst[128];
-    std::snprintf(worst, sizeof(worst), "worst difference: loss %.3g, gradient %.3g (PyTorch); C-index %.3g (lifelines)",
-                  g_worst_loss, g_worst_gradient, g_worst_c_index);
+    char worst[256];
+    std::snprintf(worst, sizeof(worst),
+                  "worst difference: loss %.3g, gradient %.3g (PyTorch); C-index %.3g (lifelines); Cox model %.3g, "
+                  "p-value %.3g, its C-index %.3g (lifelines / torch)",
+                  g_worst_loss, g_worst_gradient, g_worst_c_index, g_worst_cox_model, g_worst_cox_p,
+                  g_worst_cox_c_index);
     std::cout << worst << std::endl;
     if (g_failures > 0) {
         std::cout << g_failures << " failure(s)" << std::endl;
         return 1;
     }
-    std::cout << "the Cox Loss and the C-index match their references" << std::endl;
+    std::cout << "the Cox Loss, the C-index and the Cox model match their references" << std::endl;
     return 0;
 }

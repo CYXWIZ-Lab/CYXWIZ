@@ -19,8 +19,28 @@ predictions; cases with ties in time, ties in risk, heavy censoring, and
 stratified cases (the C-index per stratum, then the plain mean over the strata
 that have a comparable pair).
 
-All data is synthetic (columns time, event, risk, stratum), drawn from fixed
-seeds.
+Cox model (core/cox_model.h, TOFIX269 269.2): lifelines'
+CoxPHFitter(penalizer=p, l1_ratio=0) - Efron's ties, its objective the log
+partial likelihood minus n * p * 0.5 * ||b||^2 on the features standardised
+with the rows' mean and sd (n - 1) - fitted to a tight tolerance
+(fit_options precision 1e-12, r_precision 1e-14): coefficients, standard
+errors, p-values, the penalised log-likelihood, the C-index on the fitted rows
+and each row's log partial hazard. Breslow's ties (lifelines has none) against
+the same objective written in torch, maximised by Newton's method with
+autograd's gradient and Hessian in float64; its standard errors from the
+inverse negative Hessian. Cases: distinct times (Efron = Breslow), tied times
+with features on different scales, a penalizer, heavy censoring, Breslow with
+tied times.
+
+Kaplan-Meier and log-rank (core/time_to_event_explore.h, TOFIX269 269.3):
+lifelines' KaplanMeierFitter (each observed time's survival, number at risk,
+events and censored rows; the median survival time, inf when not reached) and
+multivariate_logrank_test (chi-square, degrees of freedom, p-value). Cases with
+tied times shared by events and censored rows, heavy censoring, a curve that
+never reaches 0.5, two groups and four groups.
+
+All data is synthetic (columns time, event, risk, stratum, group, x1..x4),
+drawn from fixed seeds.
 
     python generate_time_to_event_fixtures.py   (in an environment with torch and lifelines)
 """
@@ -29,7 +49,10 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
+from lifelines import CoxPHFitter, KaplanMeierFitter
+from lifelines.statistics import multivariate_logrank_test
 from lifelines.utils import concordance_index
 
 OUT = Path(__file__).resolve().parent.parent / "fixtures" / "time_to_event_pytorch_lifelines.json"
@@ -172,12 +195,162 @@ def concordance_cases():
     return cases
 
 
+def cox_data(rng, n, d, scales, beta, integer_times, censor_rate):
+    x = rng.normal(0.0, 1.0, (n, d)) * np.asarray(scales)[None, :]
+    rate = 0.05 * np.exp((x / np.asarray(scales)[None, :]) @ np.asarray(beta))
+    t = rng.exponential(1.0 / rate)
+    c = rng.exponential(1.0 / (0.05 * censor_rate), n)
+    time = np.minimum(t, c)
+    time = np.ceil(time) if integer_times else np.round(time, 4) + 0.001
+    event = (t <= c).astype(float)
+    return f32(x.ravel()).reshape(n, d), f32(time), event
+
+
+def breslow_torch(x, time, event, penalizer):
+    """Breslow's penalised partial likelihood on standardised x, maximised by Newton in float64."""
+    n, d = x.shape
+    mean, sd = x.mean(0), x.std(0, ddof=1)
+    z = torch.tensor((x - mean) / sd, dtype=torch.float64)
+    t = torch.tensor(time, dtype=torch.float64)
+    e = torch.tensor(event, dtype=torch.float64)
+    at_risk = t[None, :] >= t[:, None]  # [i, j]: j in i's risk set
+
+    def objective(b):
+        eta = z @ b
+        masked = eta[None, :].expand(n, n).masked_fill(~at_risk, float("-inf"))
+        ll = (e * (eta - torch.logsumexp(masked, dim=1))).sum()
+        return ll - 0.5 * n * penalizer * (b * b).sum()
+
+    b = torch.zeros(d, dtype=torch.float64)
+    for _ in range(100):
+        g = torch.autograd.functional.jacobian(objective, b)
+        h = torch.autograd.functional.hessian(objective, b)
+        step = torch.linalg.solve(-h, g)
+        b = b + step
+        if float(step.abs().max()) < 1e-14:
+            break
+    h = torch.autograd.functional.hessian(objective, b)
+    variance = torch.linalg.inv(-h).numpy() / np.outer(sd, sd)
+    coef = b.numpy() / sd
+    se = np.sqrt(np.diag(variance))
+    from scipy.stats import chi2
+    return coef, se, chi2.sf((coef / se) ** 2, 1), float(objective(b)), mean
+
+
+def cox_model_case(name, x, time, event, penalizer, ties):
+    n, d = x.shape
+    names = [f"x{k + 1}" for k in range(d)]
+    case = {"name": name, "penalizer": penalizer, "ties": ties, "features": names,
+            "x": [floats(row) for row in x], "time": floats(time), "event": floats(event)}
+    if ties == "efron":
+        frame = pd.DataFrame(x, columns=names).assign(time=time, event=event)
+        fitter = CoxPHFitter(penalizer=penalizer, l1_ratio=0.0)
+        fitter.fit(frame, "time", "event", fit_options={"precision": 1e-12, "r_precision": 1e-14, "max_steps": 500})
+        coef = fitter.params_.values
+        se = fitter.standard_errors_.values
+        p = fitter.summary["p"].values
+        ll = float(fitter.log_likelihood_)
+        risk = fitter.predict_log_partial_hazard(frame[names]).values
+        c_index = float(fitter.concordance_index_)
+        case["oracle"] = "lifelines CoxPHFitter " + __import__("lifelines").__version__
+    else:
+        coef, se, p, ll, mean = breslow_torch(x, time, event, penalizer)
+        risk = (x - mean) @ coef
+        c_index = c_index_of(time, event, risk)
+        case["oracle"] = "torch " + torch.__version__ + " Newton on the Breslow partial likelihood"
+    case.update({"coef": floats(coef), "standard_error": floats(se), "p_value": [float(v) for v in p],
+                 "penalised_log_likelihood": round(ll, 12), "risk": floats(risk), "c_index": round(c_index, 12)})
+    return case
+
+
+def c_index_of(time, event, risk):
+    return float(concordance_index(time, -np.asarray(risk), event))
+
+
+def cox_model_cases():
+    rng = np.random.default_rng(2692)
+    cases = []
+    x, time, event = cox_data(rng, 60, 3, [1.0, 1.0, 1.0], [0.8, -0.5, 0.0], False, 0.6)
+    cases.append(cox_model_case("distinct times, no penalty", x, time, event, 0.0, "efron"))
+    cases.append(cox_model_case("distinct times, no penalty, breslow", x, time, event, 0.0, "breslow"))
+    x, time, event = cox_data(rng, 150, 4, [1.0, 100.0, 0.01, 5.0], [0.6, -0.4, 0.3, 0.0], True, 0.8)
+    cases.append(cox_model_case("tied times, scaled features, no penalty", x, time, event, 0.0, "efron"))
+    cases.append(cox_model_case("tied times, scaled features, penalizer 0.1", x, time, event, 0.1, "efron"))
+    cases.append(cox_model_case("tied times, scaled features, penalizer 0.1, breslow", x, time, event, 0.1, "breslow"))
+    x, time, event = cox_data(rng, 200, 2, [2.0, 1.0], [1.0, 0.5], True, 4.0)
+    cases.append(cox_model_case("heavy censoring, penalizer 0.5", x, time, event, 0.5, "efron"))
+    return cases
+
+
+def kaplan_meier_case(name, time, event):
+    time, event = f32(time), f32(event)
+    kmf = KaplanMeierFitter().fit(time, event)
+    table = kmf.event_table
+    sf = kmf.survival_function_
+    observed = [t for t in table.index if t > 0 or table.loc[t, "observed"] + table.loc[t, "censored"] > 0]
+    median = float(kmf.median_survival_time_)
+    return {"name": name, "time": floats(time), "event": floats(event), "times": floats(observed),
+            "survival": [round(float(sf.loc[t].iloc[0]), 14) for t in observed],
+            "at_risk": [int(table.loc[t, "at_risk"]) for t in observed],
+            "events": [int(table.loc[t, "observed"]) for t in observed],
+            "censored": [int(table.loc[t, "censored"]) for t in observed],
+            "median": None if not np.isfinite(median) else median}
+
+
+def kaplan_meier_cases():
+    rng = np.random.default_rng(2693)
+    cases = []
+    time = rng.integers(1, 15, 60).astype(float)
+    event = (rng.random(60) < 0.6).astype(float)
+    cases.append(kaplan_meier_case("tied times, events and censored rows sharing a time", time, event))
+    time = rng.exponential(100.0, 80).round(2) + 0.5
+    event = (rng.random(80) < 0.08).astype(float)
+    cases.append(kaplan_meier_case("heavy censoring, median not reached", time, event))
+    time = rng.exponential(40.0, 300).round(0) + 1.0
+    event = (rng.random(300) < 0.7).astype(float)
+    cases.append(kaplan_meier_case("300 rows", time, event))
+    cases.append(kaplan_meier_case("every row an event", np.array([3.0, 1.0, 2.0, 2.0, 5.0]), np.ones(5)))
+    return cases
+
+
+def log_rank_case(name, time, event, group):
+    time, event = f32(time), f32(event)
+    result = multivariate_logrank_test(time, np.asarray(group), event)
+    return {"name": name, "time": floats(time), "event": floats(event), "group": [int(g) for g in group],
+            "groups": int(np.max(group)) + 1, "chi_square": round(float(result.test_statistic), 12),
+            "df": int(result.degrees_of_freedom), "p_value": float(result.p_value)}
+
+
+def log_rank_cases():
+    rng = np.random.default_rng(2694)
+    cases = []
+    n = 200
+    group = rng.integers(0, 2, n)
+    time = np.ceil(rng.exponential(1.0 / (0.02 * np.where(group == 1, 1.6, 1.0))))
+    event = (rng.random(n) < 0.7).astype(float)
+    cases.append(log_rank_case("two groups, tied times", time, event, group))
+    group = rng.integers(0, 4, 400)
+    time = rng.exponential(1.0 / (0.01 * np.array([1.0, 1.3, 1.7, 2.8])[group])).round(1) + 0.1
+    follow = rng.uniform(20.0, 250.0, 400)
+    event = (time <= follow).astype(float)
+    time = np.minimum(time, follow).round(1) + 0.1
+    cases.append(log_rank_case("four groups, censored by follow-up", time, event, group))
+    group = rng.integers(0, 3, 90)
+    time = rng.integers(1, 30, 90).astype(float)
+    event = (rng.random(90) < 0.5).astype(float)
+    cases.append(log_rank_case("three groups, no difference", time, event, group))
+    return cases
+
+
 def main():
     fixture = {
         "torch": torch.__version__,
         "lifelines": __import__("lifelines").__version__,
         "cox_loss": cox_cases(),
         "concordance": concordance_cases(),
+        "cox_model": cox_model_cases(),
+        "kaplan_meier": kaplan_meier_cases(),
+        "log_rank": log_rank_cases(),
     }
     OUT.write_text(json.dumps(fixture, indent=1) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {OUT}")

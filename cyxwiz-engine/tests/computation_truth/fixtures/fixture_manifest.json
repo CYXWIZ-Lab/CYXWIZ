@@ -448,9 +448,9 @@
    "generator_sha256": "079aee832c7fb114f96a2ca42c8398821eff198a2322d694b639aaab8b672e0e"
   },
   "time_to_event_pytorch_lifelines.json": {
-   "fixture_sha256": "89ce2adc9aaa161d1d7beb48212dc74174f792b25db4fdbd495d5b927bf64509",
+   "fixture_sha256": "a9422365cf7ed56ef6ec71d1387a41d44cea044f2a135a2b12c45d784614c185",
    "generator": "reference/generate_time_to_event_fixtures.py",
-   "generator_sha256": "a036d7540680296eea6faa9aee4166fafe44b41e060eb4eac52997fc9ebbe5ff"
+   "generator_sha256": "0869e66b744c59d624723f78ab081c0a0602202bb07cb32b244de81bdb473093"
   },
   "train_trajectory_pytorch.json": {
    "fixture_sha256": "4e7b1ce3e24017a5b598e4c728d9e85550a80153caa3defe36ee2c2112f1a512",
