@@ -2175,6 +2175,11 @@ void TrainingExecutor::Train(
                 epoch, epochs, current.train_loss, current.train_mae,
                 current.train_rmse, validation_freq, epoch_time,
                 samples_per_sec);
+        } else if (best_by_c_index) {
+            spdlog::info("Epoch {}/{}: loss={:.4f}, c_index={}, validation skipped (validation_freq={}), batches "
+                         "without an event={} of {} ({:.1f}s, {:.0f} samples/sec)",
+                         epoch, epochs, current.train_loss, current.train_c_index_text, validation_freq,
+                         current.train_batches_without_event, current.train_batches, epoch_time, samples_per_sec);
         } else {
             spdlog::info("Epoch {}/{}: loss={:.4f}, acc={:.2f}%, validation skipped (validation_freq={}) ({:.1f}s, {:.0f} samples/sec)",
                          epoch, epochs, current.train_loss, current.train_accuracy * 100,

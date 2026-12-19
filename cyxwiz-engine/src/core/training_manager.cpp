@@ -202,8 +202,12 @@ bool TrainingManager::StartTrainingCommon(
 
     if (auto panel = plot_panel.lock()) {
         panel->Clear();
-        panel->ShowAccuracyPlot(!regression_mode);
-        panel->ShowCustomMetrics(sequence_mode || regression_mode);
+        // Time to event (TOFIX269 269.1): no accuracy from the start; the
+        // C-index cards and curves arrive with the first epoch.
+        const bool time_to_event = UsesTimeToEventTargets(config);
+        panel->ShowAccuracyPlot(!regression_mode && !time_to_event);
+        panel->ShowCustomMetrics(sequence_mode || regression_mode || time_to_event);
+        if (time_to_event) panel->SetTimeToEventFacts(training_dashboard::RunFacts::TimeToEvent{});
         panel->SetTrainingState(true, 0, epochs, 0.0f, 0.0f);
         panel->SetVisible(true);
     }
@@ -1072,6 +1076,11 @@ void TrainingManager::TrainingThreadFunc(
                 objective_metrics.train_rmse, val_loss,
                 objective_metrics.val_mae, objective_metrics.val_rmse,
                 epoch_time);
+        } else if (objective_metrics.time_to_event_metrics) {
+            // No accuracy: the C-index (val -1: the epoch did not validate).
+            spdlog::info("Epoch {}: loss={:.4f}, c_index={:.4f}, val_loss={:.4f}, val_c_index={:.4f} ({:.1f}s)",
+                         epoch, train_loss, objective_metrics.train_c_index, val_loss,
+                         val_loss >= 0.0f ? objective_metrics.val_c_index : -1.0f, epoch_time);
         } else {
             spdlog::info("Epoch {}: loss={:.4f}, acc={:.2f}%, val_loss={:.4f}, val_acc={:.2f}% ({:.1f}s)",
                          epoch, train_loss, train_acc * 100, val_loss,

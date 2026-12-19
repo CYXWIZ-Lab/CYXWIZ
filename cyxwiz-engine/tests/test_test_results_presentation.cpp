@@ -117,6 +117,26 @@ void CheckOverview() {
 }
 
 // The Test Evaluation node's tables (TOFIX157): the panel's figures and order.
+// A time-to-event test (Cox Loss): the headline is the C-index, the chips
+// the Cox loss; no accuracy.
+void CheckTimeToEvent() {
+    TestingMetrics m;
+    m.is_complete = true;
+    m.time_to_event_mode = true;
+    m.total_samples = 300;
+    m.test_loss = 4.4761f;
+    m.test_c_index = 0.718f;
+    m.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    const View v = BuildView(m, nullptr);
+    bool accuracy = v.headline.find("ccuracy") != std::string::npos;
+    for (const auto& chip : v.chips) accuracy = accuracy || chip.text.find("ccuracy") != std::string::npos;
+    Check(v.headline == "Test C-index 0.718 (A 0.733, B 0.703)" && !accuracy,
+          "time to event: the headline is the test C-index, no accuracy: " + v.headline);
+    m.test_c_index_text.clear();
+    Check(BuildView(m, nullptr).headline == "Test C-index no comparable pairs",
+          "time to event without a comparable pair: " + BuildView(m, nullptr).headline);
+}
+
 void CheckEvaluationTables() {
     TestingMetrics m = SentimentRun(true);
     m.row_ids = {106, 319, 410, 6};
@@ -733,6 +753,7 @@ void CheckErrors() {
 }
 
 int main() {
+    CheckTimeToEvent();
     CheckErrors();
     CheckExportModel();
     CheckOpenModel();

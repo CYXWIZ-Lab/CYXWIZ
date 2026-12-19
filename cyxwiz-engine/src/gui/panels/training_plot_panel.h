@@ -457,6 +457,7 @@ private:
     bool has_test_metrics_ = false;
     float test_loss_ = 0.0f;
     float test_accuracy_ = 0.0f;
+    std::string test_c_index_text_;  // a time-to-event run's held-out test C-index, in words
     float test_mae_ = 0.0f;
     bool test_preference_ = false;  // the held-out test's margin and reward accuracy apply
     float test_margin_ = 0.0f;

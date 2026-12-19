@@ -376,6 +376,31 @@ int main() {
     Check(head.test == "Held-out test: accuracy 94.15%, loss 0.2220, margin 1.2500, reward accuracy 75.00%",
           "preference: " + head.test);
 
+    // A time-to-event run (Cox Loss): the held-out test's C-index, no
+    // accuracy in the test line, the active model or the cards.
+    td::HeaderFacts tte = h;
+    tte.time_to_event = true;
+    tte.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    head = td::BuildHeader(done, tte);
+    Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 0.2220" &&
+              head.active_model_detail == "(validation loss 0.2554)",
+          "time to event: " + head.test + " " + head.active_model_detail);
+    tte.test_c_index_text.clear();
+    head = td::BuildHeader(done, tte);
+    Check(head.test == "Held-out test: C-index (no comparable pair), loss 0.2220", "time to event, no pair: " + head.test);
+    {
+        // The latest batches of the first epoch (a time-to-event run's batches report accuracy 0).
+        td::RunFacts plain_run;
+        plain_run.training = true;
+        plain_run.latest_accuracy_point = td::Point{0.5, 0.0};
+        Check(Find(td::BuildCards(plain_run), "##kpi_acc") != nullptr,
+              "before an epoch finishes a run shows its Accuracy card");
+        td::RunFacts tte_run = plain_run;
+        tte_run.time_to_event = td::RunFacts::TimeToEvent{};
+        Check(Find(td::BuildCards(tte_run), "##kpi_acc") == nullptr,
+              "a time-to-event run shows no Accuracy card, even before an epoch finishes");
+    }
+
     // A GPU that failed its check: the run fell back to the CPU.
     td::HeaderFacts fb = h;
     fb.route = td::Route{"arrayfire_cuda", "arrayfire_cpu", 0, "", "compatibility", true};

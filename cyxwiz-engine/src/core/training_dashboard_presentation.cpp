@@ -264,8 +264,10 @@ std::vector<Card> BuildCards(const RunFacts& facts) {
         card.line2 = LossScopeWords(loss.scope);
         card.line2_tone = Tone::Faint;
     }
-    TrainingCard(cards, facts, facts.train_accuracy_epochs, facts.latest_accuracy_point, "##kpi_acc", "Accuracy", 2,
-                 false, true);
+    // Time to event: no accuracy (the C-index cards below judge the run).
+    if (!facts.time_to_event)
+        TrainingCard(cards, facts, facts.train_accuracy_epochs, facts.latest_accuracy_point, "##kpi_acc", "Accuracy", 2,
+                     false, true);
 
     if (!facts.val_loss.Empty()) {
         const Series& v = facts.val_loss;
@@ -700,7 +702,7 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         const auto fresh = [&](const std::optional<Point>& p) { return p && p->x > finished + 1e-9; };
         if (fresh(run.latest_loss_point)) {
             out.now = "Latest batches: loss " + Format("%.4f", run.latest_loss_point->y);
-            if (fresh(run.latest_accuracy_point))
+            if (fresh(run.latest_accuracy_point) && !run.time_to_event)
                 out.now += kDot + std::string("accuracy ") + Format("%.2f%%", run.latest_accuracy_point->y);
             // The batch is on the status line; the speed here.
             if (run.batches_per_second > 0.0)
@@ -728,12 +730,16 @@ Header BuildHeader(const RunFacts& run, const HeaderFacts& h) {
         }
         if ((loaded || restored) && h.checkpoint_epoch > 0 && h.has_checkpoint_validation) {
             out.active_model_detail = "(validation loss " + Format("%.4f", h.checkpoint_val_loss);
-            if (h.classification) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
+            if (h.classification && !h.time_to_event) out.active_model_detail += ", accuracy " + Format("%.2f%%", h.checkpoint_val_accuracy * 100.0);
             out.active_model_detail += ")";
         }
     }
     if (ended && h.has_test) {
-        if (h.classification) {
+        if (h.time_to_event) {
+            out.test = "Held-out test: C-index " +
+                       (h.test_c_index_text.empty() ? std::string("(no comparable pair)") : h.test_c_index_text) +
+                       ", loss " + Format("%.4f", h.test_loss);
+        } else if (h.classification) {
             out.test = "Held-out test: accuracy " + Format("%.2f%%", h.test_accuracy * 100.0) + ", loss " +
                        Format("%.4f", h.test_loss);
         } else {

@@ -1192,6 +1192,7 @@ void TrainingPlotPanel::SetTrainingComplete(
     has_test_metrics_ = metrics.has_test_metrics;
     test_loss_ = metrics.test_loss;
     test_accuracy_ = metrics.test_accuracy;
+    test_c_index_text_ = metrics.time_to_event_metrics ? metrics.test_c_index_text : std::string();
     test_mae_ = metrics.test_mae;
     test_preference_ = metrics.preference_metrics;
     test_margin_ = metrics.test_margin;
@@ -1919,8 +1920,12 @@ void TrainingPlotPanel::RenderControls() {
         }
         ImGui::PopID();
     }
-    row.Next(ChipToggleWidth("Accuracy"));
-    ChipToggle("Accuracy", &show_accuracy_plot_);
+    // A time-to-event run has no accuracy chart (its C-index curves are in
+    // Custom metrics).
+    if (!time_to_event_) {
+        row.Next(ChipToggleWidth("Accuracy"));
+        ChipToggle("Accuracy", &show_accuracy_plot_);
+    }
     if (!custom_metrics_.empty()) {
         bool has_sequence_metrics = false;
         bool has_non_sequence_metrics = false;
@@ -2755,6 +2760,10 @@ training_dashboard::HeaderFacts TrainingPlotPanel::HeaderFactsNow() const {
     for (const auto& metric : custom_metrics_) {
         if (IsRegressionMetricName(metric.name) && !metric.values.empty()) h.classification = false;
     }
+    // A time-to-event run reports the C-index and no accuracy.
+    h.time_to_event = time_to_event_.has_value();
+    if (h.time_to_event) h.classification = false;
+    h.test_c_index_text = test_c_index_text_;
     h.has_test = has_test_metrics_;
     h.test_loss = test_loss_;
     h.test_accuracy = test_accuracy_;

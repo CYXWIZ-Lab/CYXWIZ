@@ -189,6 +189,11 @@ struct HeaderFacts {
     double checkpoint_val_loss = 0.0;
     double checkpoint_val_accuracy = 0.0;  // a fraction
     bool classification = true;           // accuracy means something (not a regression)
+    // A time-to-event run (Cox Loss): no accuracy anywhere; the held-out
+    // test's C-index in words ("0.718 (A 0.733, B 0.703)"; empty: no
+    // comparable pair).
+    bool time_to_event = false;
+    std::string test_c_index_text;
     // The held-out test after the run.
     bool has_test = false;
     double test_loss = 0.0;
@@ -233,7 +238,7 @@ struct Header {
     Tone outcome_tone = Tone::Plain;
     std::string active_model;   // "Active model: the best validation checkpoint, epoch 10"
     std::string active_model_detail;  // "(validation loss 0.2554, accuracy 92.61%)"
-    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220"
+    std::string test;           // "Held-out test: accuracy 94.15%, loss 0.2220" ("C-index 0.718 (...)" for time to event)
     std::string test_detail;    // "(188 rows the model never saw)"
     bool missing_values = false;  // failed for missing values: the fix card goes under the outcome
     // Run details > The run: the stop code, checkpoint, batches, engine tasks.
