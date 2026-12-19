@@ -103,9 +103,17 @@ SortedBatch Sort(const Tensor& predictions, const Tensor& targets, size_t rows) 
         starts = af::join(0, af::constant(1, 1, b8), differs);
         ends = af::join(0, differs, af::constant(1, 1, b8));
     }
-    const af::array group = (af::accum(starts.as(s32), 0) - 1).as(u32);
-    const af::array first = af::lookup(af::where(starts), group);
-    s.last = af::lookup(af::where(ends), group);
+    // Each position's group's first row: the latest start at or before it (a
+    // running max); its last row: the earliest end at or after it (a running
+    // min from the end). Scans on the device: af::where would read its count
+    // back to the host.
+    const af::array position = af::iota(af::dim4(n), af::dim4(1), s32);
+    const af::array first =
+        af::scan(af::select(starts, position, 0.0), 0, AF_BINARY_MAX).as(u32);
+    s.last = af::flip(af::scan(af::flip(af::select(ends, position, static_cast<double>(n - 1)), 0), 0,
+                               AF_BINARY_MIN),
+                      0)
+                 .as(u32);
     s.log_risk = af::lookup(suffix, first);
     s.events = af::sum(s.event);
     return s;
