@@ -408,6 +408,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
         m.rows_note.clear();
         m.row_ids.clear();
         m.row_files.clear();
+        m.risks.clear();
         m.source_dataset = source_dataset;
         m.class_probabilities.clear();
         m.probability_classes = 0;
@@ -546,6 +547,9 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                     m.test_c_index_text = DescribeConcordance(concordance->result);
                     m.c_index_note = concordance->note;
                     m.batches_without_event = concordance->batches_without_event;
+                    // The rows the C-index read, in its order (the same batches as row_ids).
+                    if (concordance->row_ids.size() == concordance->risks.size()) m.row_ids = concordance->row_ids;
+                    m.risks = std::move(concordance->risks);
                 } else if (regression_mode) {
                     m.test_mae = mae;
                     m.test_rmse = rmse;

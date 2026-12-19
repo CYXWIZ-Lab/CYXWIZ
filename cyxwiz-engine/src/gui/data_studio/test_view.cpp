@@ -3,6 +3,7 @@
 #include "explore_plots.h"
 
 #include "../../core/arrow_dataset.h"
+#include "../../core/column_role_store.h"
 #include "../../core/compiled_node_presentation.h"
 #include "../../core/data_registry.h"
 #include "../../core/dataset_catalog.h"
@@ -274,6 +275,8 @@ void TestView::Render() {
             section("Predictions###predictions", [&] { RenderRegressionRows(*m); });
         }
         if (rows_) section("By column value###by_value", [&] { by_value_.Render(); });
+        if (!RowPredictionChoices(*m).empty())
+            section("Export predictions###export_predictions", [&] { RenderExportPredictions(*m); });
         if (source_ == Source::Latest)
             section("Comparison###comparison", [&] { RenderComparison(); },
                     select_comparison_ ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None);
@@ -1210,6 +1213,123 @@ void TestView::Export(bool json) {
     if (!path) return;
     std::string error;
     note_failed_ = !(json ? WriteTestResultsJson(*m, *path, &error) : WriteTestResultsCsv(*m, *path, &error));
+    note_ = note_failed_ ? "Could not export: " + error : "Saved " + *path;
+}
+
+// ---- Export predictions (TOFIX269 269.4) -----------------------------------------
+
+void TestView::RenderExportPredictions(const TestingMetrics& m) {
+    const ui::Tokens& t = ui::CurrentTokens();
+    const std::vector<RowPrediction> choices = RowPredictionChoices(m);
+    if (export_version_ != shown_version_) {
+        // Another run: its tested table's columns, starting on its ID column.
+        export_version_ = shown_version_;
+        export_ids_.Reset();
+        export_columns_ = TestedTableColumns(m.source_dataset);
+        std::map<std::string, ColumnRole> roles;
+        if (const auto entry = DatasetCatalog::Instance().Resolve(m.source_dataset))
+            roles = ProjectColumnRoles().RolesFor(RoleSourceKey(entry->source_path, entry->Shown()));
+        export_id_column_ = DefaultRowIdColumn(export_columns_, roles);
+        if (std::find(choices.begin(), choices.end(), export_kind_) == choices.end()) export_kind_ = choices.front();
+    }
+    Wrapped(t.text_dim, std::string("Any model. Writes <id>,prediction: one line per test row, the tested table's ID "
+                                    "column and the model's prediction") +
+                            (m.time_to_event_mode ? "; for a time-to-event model the prediction is the risk score (higher = "
+                                                    "event expected sooner)."
+                                                  : "."));
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(t.text_dim, "ID column");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth((std::min)(280.0f, ImGui::GetContentRegionAvail().x * 0.6f));
+    const char* kRowNumber = "(dataset row)";
+    if (ImGui::BeginCombo("##export_id_column", export_id_column_.empty() ? kRowNumber : export_id_column_.c_str())) {
+        if (ImGui::Selectable(kRowNumber, export_id_column_.empty())) export_id_column_.clear();
+        for (const auto& c : export_columns_)
+            if (ImGui::Selectable(c.c_str(), c == export_id_column_)) export_id_column_ = c;
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ui::Tooltip("The tested table's column written first on each line. Starts on the column with the ID role "
+                    "(Data Studio > Profile), else one named id or ending in _id. (dataset row) writes each row's "
+                    "number in the table, from 1.");
+    if (export_columns_.empty() && !m.source_dataset.empty())
+        Wrapped(t.text_faint, "The tested table '" + m.source_dataset + "' is not loaded; load it (its Data Input) to pick an ID column.");
+    if (choices.size() > 1) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(t.text_dim, "Prediction");
+        ImGui::SameLine();
+        static const char* const kKinds[] = {"Class", "Probability"};
+        int kind = export_kind_ == RowPrediction::Probability ? 1 : 0;
+        if (ui::SegmentedControl("##export_kind", kKinds, 2, &kind))
+            export_kind_ = kind == 1 ? RowPrediction::Probability : RowPrediction::Class;
+        if (ImGui::IsItemHovered())
+            ui::Tooltip("Class: the predicted class. Probability: P(class 1) for two classes, one column per class for more.");
+    }
+    if (const std::string problem = RowPredictionsProblem(m, export_kind_); !problem.empty()) {
+        Wrapped(t.warning, "Cannot export: " + problem + ".");
+        return;
+    }
+    // The IDs, read from the tested table at the test rows.
+    const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
+    if (export_id_column_.empty()) {
+        export_ids_.Reset();
+    } else {
+        const std::string source = m.source_dataset, column = export_id_column_;
+        const std::vector<int64_t> row_ids = m.row_ids;
+        export_ids_.Ask("Export predictions: read " + column, key, [source, column, row_ids](LambdaTask& task) {
+            RowIds out;
+            studio::GatheredColumn values;
+            if (GatherTestedColumn(source, column, row_ids, task, values, out.error)) out.ids = studio::GatheredTexts(values);
+            return out;
+        });
+    }
+    std::vector<std::string> row_numbers;
+    const std::vector<std::string>* ids = nullptr;
+    if (export_id_column_.empty()) {
+        row_numbers.reserve(m.row_ids.size());
+        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
+        ids = &row_numbers;
+    } else if (const RowIds* read = export_ids_.Answer(key)) {
+        ids = &read->ids;
+    } else {
+        if (!export_ids_.Error().empty()) Wrapped(t.error, "Could not read '" + export_id_column_ + "': " + export_ids_.Error());
+        else Wrapped(t.text_dim, std::string(ICON_FA_SPINNER) + " Reading '" + export_id_column_ + "'...");
+        return;
+    }
+    const std::string id_header = export_id_column_.empty() ? std::string("row") : export_id_column_;
+    const std::string preview = RowPredictionsCsv(m, export_kind_, id_header, *ids, 6);
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_input);
+    const float lines = static_cast<float>(std::count(preview.begin(), preview.end(), '\n'));
+    ImGui::BeginChild("##export_preview", ImVec2(0.0f, ImGui::GetTextLineHeightWithSpacing() * (lines + 0.6f)),
+                      ImGuiChildFlags_AlwaysUseWindowPadding);
+    ImGui::TextUnformatted(preview.c_str());
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    Wrapped(t.text_faint, "The first lines of " + std::to_string(RowPredictionRows(m, export_kind_)) + " test rows.");
+    ImGui::Spacing();
+    if (ui::PrimaryButton("Export CSV...##export_predictions")) ExportPredictions(m);
+}
+
+void TestView::ExportPredictions(const TestingMetrics& m) {
+    std::vector<std::string> row_numbers;
+    const std::vector<std::string>* ids = nullptr;
+    const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
+    if (export_id_column_.empty()) {
+        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
+        ids = &row_numbers;
+    } else if (const RowIds* read = export_ids_.Answer(key)) {
+        ids = &read->ids;
+    }
+    if (!ids) return;
+    const std::string folder = ExportsFolder();
+    const auto path = FileDialogs::SaveFile("Export predictions", {{"CSV Files", "csv"}, {"All Files", "*"}},
+                                            folder.empty() ? nullptr : folder.c_str(), "predictions.csv");
+    if (!path) return;
+    std::string error;
+    const std::string id_header = export_id_column_.empty() ? std::string("row") : export_id_column_;
+    note_failed_ = !WriteRowPredictionsCsv(m, export_kind_, id_header, *ids, *path, &error);
     note_ = note_failed_ ? "Could not export: " + error : "Saved " + *path;
 }
 

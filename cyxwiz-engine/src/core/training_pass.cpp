@@ -348,7 +348,10 @@ PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingCo
         throw std::runtime_error(problem);
     }
     ReadTimesInFloat64(rows, batcher, time_column);
-    return ScorePassConcordance(rows, batcher, ConcordanceStrataColumn(config.loss_params));
+    PassConcordance out = ScorePassConcordance(rows, batcher, ConcordanceStrataColumn(config.loss_params));
+    out.risks = std::move(rows.risks);
+    out.row_ids = std::move(rows.row_ids);
+    return out;
 }
 
 float PassMetrics::Accuracy() {

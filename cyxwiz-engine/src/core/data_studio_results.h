@@ -66,6 +66,11 @@ private:
     bool typed_ = false;
 };
 
+// Each gathered value as text, for writing out (an ID column): a whole number
+// without decimals ("1042"), another number as the shortest text that reads
+// back the same, a missing value as "".
+std::vector<std::string> GatheredTexts(const GatheredColumn& column);
+
 struct ValueSlice {
     std::string value;  // the value, a range "a to b" for numbers, "(missing)", or "(other values)"
     int64_t rows = 0;

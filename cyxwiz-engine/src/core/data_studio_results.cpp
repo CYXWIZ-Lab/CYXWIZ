@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <iterator>
@@ -140,6 +141,29 @@ bool ColumnGatherer::Finish(GatheredColumn& out, std::string& error) {
 }
 
 // ---- SliceErrors ------------------------------------------------------------
+
+std::vector<std::string> GatheredTexts(const GatheredColumn& column) {
+    const size_t rows = column.numeric ? column.numbers.size() : column.labels.size();
+    std::vector<std::string> out(rows);
+    for (size_t i = 0; i < rows; ++i) {
+        if (i < column.valid.size() && !column.valid[i]) continue;
+        if (!column.numeric) {
+            out[i] = column.labels[i];
+            continue;
+        }
+        const double v = column.numbers[i];
+        if (!std::isfinite(v)) continue;
+        char buf[40];
+        if (v == std::floor(v) && std::abs(v) < 9.0e15) {
+            std::snprintf(buf, sizeof(buf), "%.0f", v);
+            out[i] = buf;
+        } else {
+            const auto end = std::to_chars(buf, buf + sizeof(buf), v);
+            out[i] = std::string(buf, end.ptr);
+        }
+    }
+    return out;
+}
 
 ErrorSlices SliceErrors(const GatheredColumn& column, const std::vector<double>& errors, size_t max_values, size_t bins) {
     ErrorSlices out;

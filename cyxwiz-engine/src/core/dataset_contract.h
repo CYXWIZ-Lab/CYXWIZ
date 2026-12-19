@@ -34,6 +34,8 @@ std::optional<ColumnRole> RoleFromId(const std::string& id);
 const char* RoleSourceLabel(RoleSource source); // "contract", "you", "inferred"
 // A feature for models and dashboards: not an ID, a group, the target, a weight or ignored.
 bool IsFeatureRole(ColumnRole role);
+// A name that reads as an ID: "id", or ending in "_id" or " id" (any case).
+bool IdColumnName(const std::string& name);
 
 // What the profiler knows about a column (the facts inference reads).
 struct ColumnFacts {

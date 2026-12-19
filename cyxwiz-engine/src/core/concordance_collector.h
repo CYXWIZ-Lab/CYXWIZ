@@ -60,6 +60,11 @@ struct PassConcordance {
     size_t batches = 0;
     size_t batches_without_event = 0;
     std::string note;
+    // Each row's log risk in batch order and its dataset row (empty when the
+    // batches did not report them): Run Test keeps them for the per-row
+    // export (TOFIX269 269.4). Set by ReadPassConcordance.
+    std::vector<double> risks;
+    std::vector<int64_t> row_ids;
 };
 PassConcordance ScorePassConcordance(const ConcordanceCollector::Rows& rows, const IBatcher* batcher,
                                      const std::string& strata_column);
