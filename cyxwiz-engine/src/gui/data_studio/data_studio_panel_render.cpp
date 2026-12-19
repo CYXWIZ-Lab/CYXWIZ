@@ -161,7 +161,11 @@ void DataStudioPanel::RenderRail(float height, float max_height) {
             ImGui::TextColored(t.text_faint, section.title == "Data Inputs" ? "None in this graph" : "None yet");
         }
         for (const auto& item : section.items) {
-            ImGui::PushID(item.node_id >= 0 ? item.node_id : static_cast<int>(std::hash<std::string>{}(item.dataset)));
+            // One ID per row: a node's row and its other output tables' rows
+            // (a Cox Model's Coefficients) share the node id, not the table.
+            ImGui::PushID((std::to_string(static_cast<int>(item.kind)) + "|" + std::to_string(item.node_id) + "|" +
+                           item.dataset + "|" + item.label)
+                              .c_str());
             const bool chosen = !item.dataset.empty() && item.dataset == active_dataset_;
             // An image input's index sits under it, indented.
             const float indent = item.kind == studio::RailItem::Kind::ImageIndex ? 14.0f : 0.0f;
