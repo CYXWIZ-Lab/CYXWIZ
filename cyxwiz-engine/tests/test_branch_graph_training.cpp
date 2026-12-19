@@ -1361,11 +1361,11 @@ void CheckRunObjective(const std::string& name, const json& c, const cyxwiz::Tra
         // With an L2 penalty Head B still decays, as torch's penalty over every
         // parameter decays it: SGD 0.1 and l2 0.5 leave w x (1 - 0.1 x 2 x 0.5).
         auto before = model.GetTrainableParameters();
-        auto gradients = model.GetGradients();
+        auto step_gradients = model.GetGradients();
         cyxwiz::SGDOptimizer sgd(0.1);
         cyxwiz::OptimizerStepSettings settings;
         settings.regularization_l2 = 0.5f;
-        cyxwiz::ApplyOptimizerStep(model, sgd, gradients, settings);
+        cyxwiz::ApplyOptimizerStep(model, sgd, step_gradients, settings);
         const auto after = model.GetTrainableParameters();
         size_t decayed = 0;
         for (const auto& [key, weight] : before) {

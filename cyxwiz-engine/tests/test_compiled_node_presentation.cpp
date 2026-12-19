@@ -216,11 +216,11 @@ void CheckPaddedTargetLossCard() {
         made.losses = {compiled};
         cyxwiz::CompiledNodeInputs made_inputs = inputs;
         made_inputs.config = &made;
-        const auto card = cyxwiz::BuildCompiledNodeCard({speech, duration_loss, aligner}, {}, 4, made_inputs);
-        Check(detail(card, "Reduction") == "mean over real tokens (the text lengths)",
-              "a made target's loss averages over real tokens: " + detail(card, "Reduction"));
-        Check(detail(card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
-              "it compares with the aligner's Durations: " + detail(card, "Target"));
+        const auto made_card = cyxwiz::BuildCompiledNodeCard({speech, duration_loss, aligner}, {}, 4, made_inputs);
+        Check(detail(made_card, "Reduction") == "mean over real tokens (the text lengths)",
+              "a made target's loss averages over real tokens: " + detail(made_card, "Reduction"));
+        Check(detail(made_card, "Target") == "Durations of 'Aligner', found while training, as log(1 + target)",
+              "it compares with the aligner's Durations: " + detail(made_card, "Target"));
     }
 
     config.fields.clear();
