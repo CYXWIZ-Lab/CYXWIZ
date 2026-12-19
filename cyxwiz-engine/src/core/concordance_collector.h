@@ -72,10 +72,11 @@ PassConcordance ScorePassConcordance(const ConcordanceCollector::Rows& rows, con
 std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const std::string& time_column,
                                    const std::string& event_column, const std::string& where);
 
-// Every row of `batcher`'s part, read by row before the first batch (any
-// table the batcher reads by row: in memory, a Parquet file, a pipeline's
-// output): a time not above 0, an event other than 0 and 1, or no event at
-// all, in words naming the columns and `where`; empty when nothing is, with
+// Every row of `batcher`'s part, read before the first batch a piece at a
+// time (any table the batcher reads by row: in memory, a Parquet file a row
+// group at a time, a pipeline's output): a time not above 0, an event other
+// than 0 and 1, or no event at all, in words naming the columns and `where`;
+// empty when nothing is, with
 // `summary` (when given) the counts ("640 events · 360 censored (36%) ·
 // time 1 to 2,400").
 std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,

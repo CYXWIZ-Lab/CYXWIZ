@@ -339,10 +339,16 @@ public:
         error = "this data is not read from a table by row";
         return false;
     }
-    // The source rows of this batcher's part of the split (Batch::row_ids
-    // numbers), before balancing or shuffling, in source order. False, with
-    // `error`, when the batcher cannot list them.
-    virtual bool PartRowIds(std::vector<int64_t>& /*rows*/, std::string& error) const {
+    // This batcher's part of the split, before balancing or shuffling, a
+    // piece at a time (a table in memory at once, a Parquet file a row group
+    // at a time): `visit` gets the piece's `columns` (in that order) and the
+    // part's rows within them, and returns false with `error` to stop.
+    // False, with `error`, when the batcher does not read a table by row or a
+    // column is missing (a time-to-event target's up-front check).
+    using PartColumnsVisitor = std::function<bool(const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns,
+                                                  const std::vector<int64_t>& rows, std::string& error)>;
+    virtual bool VisitPartColumns(const std::vector<std::string>& /*columns*/, const PartColumnsVisitor& /*visit*/,
+                                  std::string& error) const {
         error = "this data is not read from a table by row";
         return false;
     }
@@ -471,7 +477,8 @@ public:
                           std::vector<std::string>& values, std::string& error) const override;
     bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
                              std::vector<double>& values, std::string& error) const override;
-    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override;
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainSourceItems() const override;

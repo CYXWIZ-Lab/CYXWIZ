@@ -171,6 +171,55 @@ const cyxwiz::ValidationIssue* Find(const cyxwiz::TrainingConfiguration& config,
     return nullptr;
 }
 
+// The Parquet file of `table` in row groups of 7 rows, in the temp folder.
+std::filesystem::path WriteParquet(const std::shared_ptr<arrow::Table>& table, const std::string& name) {
+    const auto path = std::filesystem::temp_directory_path() / (name + ".parquet");
+    auto out = arrow::io::FileOutputStream::Open(path.string());
+    Check(out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 7).ok() &&
+              (*out)->Close().ok(),
+          "the Parquet file " + name + " is written");
+    return path;
+}
+
+// The times of the rows the batcher's part visits, in the order visited
+// (Times() are all different: a time names its row).
+std::vector<double> VisitedTimes(const cyxwiz::IBatcher& batcher, std::string& error) {
+    std::vector<double> times;
+    const bool read = batcher.VisitPartColumns(
+        {"time"},
+        [&times](const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns, const std::vector<int64_t>& rows,
+                 std::string&) {
+            std::vector<double> piece;
+            cyxwiz::ColumnNumbersAt(*columns[0], 0, rows, piece);
+            times.insert(times.end(), piece.begin(), piece.end());
+            return true;
+        },
+        error);
+    if (!read) times.clear();
+    return times;
+}
+
+// The rows a batcher serves over one epoch, sorted.
+std::vector<int64_t> ServedRows(cyxwiz::IBatcher& batcher) {
+    std::vector<int64_t> rows;
+    batcher.Reset();
+    while (!batcher.IsEpochComplete()) {
+        const cyxwiz::Batch batch = batcher.GetNextBatch();
+        if (batch.size == 0) break;
+        rows.insert(rows.end(), batch.row_ids.begin(), batch.row_ids.end());
+    }
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+// Row numbers of visited times (time = 1 + 2.5 row).
+std::vector<int64_t> RowsOfTimes(const std::vector<double>& times) {
+    std::vector<int64_t> rows;
+    for (const double t : times) rows.push_back(static_cast<int64_t>(std::llround((t - 1.0) / 2.5)));
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
 cyxwiz::TrainingConfiguration Compile(const std::string& name, const std::shared_ptr<arrow::Table>& table,
                                       const std::string& event, gui::NodeType loss, size_t outputs = 1,
                                       bool second = false, Graph* out = nullptr) {
@@ -407,10 +456,10 @@ void CheckParquet() {
             }
             Check(matches, "each Parquet row's targets are its time and its event");
         }
-        std::vector<int64_t> part;
         std::string error;
-        Check(batcher.PartRowIds(part, error) && part.size() == 40 && part.front() == 0 && part.back() == 39,
-              "the part's rows are every row: " + error);
+        const std::vector<double> part = VisitedTimes(batcher, error);
+        Check(part.size() == 40 && part.front() == Times().front() && part.back() == Times().back(),
+              "the part's rows are every row, a row group at a time: " + error);
         const std::vector<int64_t> scrambled = {39, 0, 22, 7, 13, 6, 30, 1};
         std::vector<double> times;
         std::vector<std::string> groups;
@@ -451,6 +500,112 @@ void CheckParquet() {
     dataset.reset();
     std::error_code ec;
     std::filesystem::remove(path, ec);
+}
+
+// A Parquet file split by rows (a row split) and by a partition column: the
+// up-front check visits the rows the batcher serves, and only those; a part
+// with a time that is not a number is refused by name.
+void CheckParquetParts() {
+    std::string error;
+    {
+        const auto table = Table(Times(), Events());
+        const auto config = Compile("tte_parquet_split", table, "event", gui::NodeType::CoxLoss);
+        const auto path = WriteParquet(table, "cyxwiz_time_to_event_split");
+        auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_parquet_split");
+        Check(dataset != nullptr, "the row-split Parquet file opens");
+        if (dataset) {
+            const auto split = cyxwiz::BuildParquetRowSplit(*dataset, "", {0.6, 0.2, 0.2}, true, 7, error);
+            Check(split != nullptr, "the row split is built: " + error);
+            if (split) {
+                cyxwiz::ParquetArrowBatcher batcher(dataset, "time", 5, true, 1.0f, true);
+                batcher.SetRowSplit(split);
+                batcher.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+                const auto visited = RowsOfTimes(VisitedTimes(batcher, error));
+                const auto items = batcher.TrainSourceItems();
+                const auto served = ServedRows(batcher);
+                Check(visited.size() == split->counts[0] && visited == served,
+                      "a row split: the check visits the Train rows served (" + std::to_string(visited.size()) +
+                          " visited, " + std::to_string(served.size()) + " served): " + error);
+                bool listed = items && items->size() == visited.size();
+                for (size_t i = 0; listed && i < visited.size(); ++i)
+                    listed = static_cast<int64_t>((*items)[i]) == visited[i];
+                Check(listed, "a row split: the Train items are the rows visited");
+                std::string summary;
+                const std::string problem =
+                    cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows", &summary);
+                Check(problem.empty() && summary.find("events") != std::string::npos,
+                      "a row split's Train part passes: " + problem + summary);
+            }
+        }
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    {
+        // part = row % 3: part 0 holds every censored row (Events()).
+        auto table = Table(Times(), Events());
+        arrow::Int8Builder part;
+        for (int i = 0; i < 40; ++i) (void)part.Append(static_cast<int8_t>(i % 3));
+        std::shared_ptr<arrow::Array> parts;
+        (void)part.Finish(&parts);
+        table = *table->AddColumn(table->num_columns(), arrow::field("part", arrow::int8()),
+                                  std::make_shared<arrow::ChunkedArray>(parts));
+        const auto config = Compile("tte_parquet_partition", table, "event", gui::NodeType::CoxLoss);
+        const auto path = WriteParquet(table, "cyxwiz_time_to_event_partition");
+        auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_parquet_partition");
+        Check(dataset != nullptr, "the partitioned Parquet file opens");
+        if (dataset) {
+            for (const int value : {0, 1}) {
+                cyxwiz::ParquetArrowBatcher batcher(dataset, "time", 5, false, 1.0f, true, "part", value);
+                batcher.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+                const auto visited = RowsOfTimes(VisitedTimes(batcher, error));
+                const auto served = ServedRows(batcher);
+                bool in_part = visited.size() == (value == 0 ? 14u : 13u) && visited == served;
+                for (const int64_t row : visited) in_part = in_part && row % 3 == value;
+                Check(in_part, "a partition column: the check visits the part's rows served (part " +
+                                   std::to_string(value) + ", " + std::to_string(visited.size()) + " rows): " + error);
+                std::string summary;
+                const std::string problem =
+                    cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows", &summary);
+                if (value == 0)
+                    Check(problem.find("holds no event (1) in the training rows") != std::string::npos,
+                          "a partition of censored rows is refused: " + problem);
+                else
+                    Check(problem.empty() && summary.find("13 events") != std::string::npos,
+                          "a partition with events passes: " + problem + summary);
+            }
+        }
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    {
+        // A time column of timestamps: not a number.
+        arrow::TimestampBuilder time(arrow::timestamp(arrow::TimeUnit::SECOND), arrow::default_memory_pool());
+        for (int i = 0; i < 40; ++i) (void)time.Append(1700000000 + i * 60);
+        std::shared_ptr<arrow::Array> times;
+        (void)time.Finish(&times);
+        auto table = Table(Times(), Events());
+        table = *table->SetColumn(table->schema()->GetFieldIndex("time"),
+                                  arrow::field("time", arrow::timestamp(arrow::TimeUnit::SECOND)),
+                                  std::make_shared<arrow::ChunkedArray>(times));
+        const auto path = WriteParquet(table, "cyxwiz_time_to_event_timestamp");
+        auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_parquet_timestamp");
+        if (dataset) {
+            std::string problem;
+            try {
+                cyxwiz::ParquetArrowBatcher batcher(dataset, "time", 5, false, 1.0f, true);
+                problem = cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows");
+            } catch (const std::exception& e) {
+                problem = std::string("the batcher refused it: ") + e.what();
+            }
+            Check(problem.find("the time column 'time' holds timestamp") != std::string::npos,
+                  "a time column that is not a number is refused by name: " + problem);
+        }
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
 }
 
 // Strata read by row id stay with their rows over several shuffled batches
@@ -757,6 +912,7 @@ int main() {
     CheckBatcher();
     CheckPassRows();
     CheckParquet();
+    CheckParquetParts();
     CheckStrataThroughPrefetch();
     CheckExample();
     CheckBestAcrossResume();

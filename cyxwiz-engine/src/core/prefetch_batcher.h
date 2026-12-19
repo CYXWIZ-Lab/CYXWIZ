@@ -142,9 +142,10 @@ public:
         std::lock_guard<std::mutex> lock(source_mutex_);
         return source_->ColumnNumbersAtRows(column, rows, values, error);
     }
-    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override {
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override {
         std::lock_guard<std::mutex> lock(source_mutex_);
-        return source_->PartRowIds(rows, error);
+        return source_->VisitPartColumns(columns, visit, error);
     }
     std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
     // Normalize from the training rows (TOFIX253 Part B) measures the

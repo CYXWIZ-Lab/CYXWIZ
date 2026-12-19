@@ -59,7 +59,8 @@ void CountRow(TimeToEventCounts& counts, double time, double event) {
 TimeToEventCheck::TimeToEventCheck(std::string time_column, std::string event_column)
     : time_column_(std::move(time_column)), event_column_(std::move(event_column)) {}
 
-bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error) {
+bool TimeToEventCheck::NumberColumns(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event,
+                                     std::string& error) const {
     if (!NumberColumn(time)) {
         error = "the time column '" + time_column_ + "' holds " + time.type()->ToString() + "; a time is a number";
         return false;
@@ -69,6 +70,11 @@ bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::Chunked
                 "; an event column holds 1 (the event happened) and 0 (censored)";
         return false;
     }
+    return true;
+}
+
+bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error) {
+    if (!NumberColumns(time, event, error)) return false;
     if (time.length() != event.length()) {
         error = "the time and event columns have different lengths";
         return false;
@@ -92,8 +98,14 @@ bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::Chunked
     return true;
 }
 
-void TimeToEventCheck::Add(const std::vector<double>& time, const std::vector<double>& event) {
-    for (size_t i = 0; i < time.size() && i < event.size(); ++i) CountRow(all_, time[i], event[i]);
+bool TimeToEventCheck::AddRows(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event,
+                               const std::vector<int64_t>& rows, std::string& error) {
+    if (!NumberColumns(time, event, error)) return false;
+    std::vector<double> times, events;
+    ColumnNumbersAt(time, 0, rows, times);
+    ColumnNumbersAt(event, 0, rows, events);
+    for (size_t i = 0; i < rows.size(); ++i) CountRow(all_, times[i], events[i]);
+    return true;
 }
 
 std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std::string& where) const {

@@ -163,15 +163,16 @@ std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const
 
 std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,
                                    const std::string& event_column, const std::string& where, std::string* summary) {
-    std::vector<int64_t> rows;
-    std::vector<double> times, events;
-    std::string error;
-    if (!batcher.PartRowIds(rows, error) || !batcher.ColumnNumbersAtRows(time_column, rows, times, error) ||
-        !batcher.ColumnNumbersAtRows(event_column, rows, events, error)) {
-        return "The time-to-event target of " + where + " cannot be read: " + error;
-    }
+    // A piece at a time (a Parquet file a row group at a time): only the
+    // counts are kept.
     TimeToEventCheck check(time_column, event_column);
-    check.Add(times, events);
+    std::string error;
+    const bool read = batcher.VisitPartColumns(
+        {time_column, event_column},
+        [&check](const std::vector<std::shared_ptr<arrow::ChunkedArray>>& columns, const std::vector<int64_t>& rows,
+                 std::string& visit_error) { return check.AddRows(*columns[0], *columns[1], rows, visit_error); },
+        error);
+    if (!read) return "The time-to-event target of " + where + " cannot be read: " + error;
     std::string problem = check.Problem(check.All(), where);
     if (!problem.empty()) {
         problem[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(problem[0])));

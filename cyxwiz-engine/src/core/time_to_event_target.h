@@ -5,8 +5,8 @@
 //
 // Read by the Data Input's summary line and by Compile (a table in memory,
 // every row), and before the first batch by TimeToEventPartProblem (every
-// Train row of any table: in memory, a Parquet file, a pipeline's output;
-// they must hold an event).
+// Train row of any table, a piece at a time: in memory, a Parquet file a row
+// group at a time, a pipeline's output; they must hold an event).
 
 #include <arrow/api.h>
 
@@ -39,8 +39,10 @@ public:
     // The next rows of both columns (the same rows, in order). False with
     // `error` when a column is not a number.
     bool Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error);
-    // The same from values already read (NaN: missing), of equal length.
-    void Add(const std::vector<double>& time, const std::vector<double>& event);
+    // Only `rows` of both columns (row numbers within them). False with
+    // `error` when a column is not a number.
+    bool AddRows(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, const std::vector<int64_t>& rows,
+                 std::string& error);
 
     const TimeToEventCounts& All() const { return all_; }
 
@@ -58,6 +60,8 @@ public:
     const std::string& EventColumn() const { return event_column_; }
 
 private:
+    // False with `error` when a column is not a number.
+    bool NumberColumns(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error) const;
     std::string time_column_;
     std::string event_column_;
     TimeToEventCounts all_;

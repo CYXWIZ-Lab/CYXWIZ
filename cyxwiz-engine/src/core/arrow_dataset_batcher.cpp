@@ -500,14 +500,25 @@ bool ArrowDatasetBatcher::ColumnNumbersAtRows(const std::string& column, const s
     return true;
 }
 
-bool ArrowDatasetBatcher::PartRowIds(std::vector<int64_t>& rows, std::string& error) const {
-    if (!dataset_) {
+bool ArrowDatasetBatcher::VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                                           std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    if (!table) {
         error = "the table is not loaded";
         return false;
     }
-    rows = base_indices_;
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> read;
+    for (const std::string& column : columns) {
+        read.push_back(table->GetColumnByName(column));
+        if (!read.back()) {
+            error = "the table has no column '" + column + "'";
+            return false;
+        }
+    }
+    // The table is in memory: the whole part in one piece, in row order.
+    std::vector<int64_t> rows = base_indices_;
     std::sort(rows.begin(), rows.end());
-    return true;
+    return visit(read, rows, error);
 }
 
 std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {

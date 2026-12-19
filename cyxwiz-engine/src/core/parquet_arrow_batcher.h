@@ -121,7 +121,8 @@ public:
                           std::vector<std::string>& values, std::string& error) const override;
     bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
                              std::vector<double>& values, std::string& error) const override;
-    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override;
+    bool VisitPartColumns(const std::vector<std::string>& columns, const PartColumnsVisitor& visit,
+                          std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     // Not with a partition column (its values are not read here).
@@ -259,6 +260,14 @@ private:
     void FillWindow();
     void WarnSingleClassGroups() const;
     size_t CountPartitionRowsInGroup(int row_group_idx) const;
+    // This part's rows of row group `group` (rows within it, in order): those
+    // whose `partition` value (the group's partition column, when the batcher
+    // has one) is this batcher's, else its row split's bucket, else every row.
+    // Empty with `problem` when the partition column is missing or not int8.
+    // What LoadNextRowGroup serves, TrainSourceItems lists and
+    // VisitPartColumns visits.
+    std::vector<size_t> PartRowsOfGroup(int group, int64_t rows_in_group, const arrow::ChunkedArray* partition,
+                                        std::string& problem) const;
     // The run's label policy (TOFIX242 2.4b): every label cell becomes its
     // class through it (a text label too, which needs one). Null: a number
     // label read as a whole class number.
