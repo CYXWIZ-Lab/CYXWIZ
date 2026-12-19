@@ -64,6 +64,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.channel_mean = config.preprocessing.norm_channel_mean;
         transform.channel_std = config.preprocessing.norm_channel_std;
         transform.per_column = config.preprocessing.norm_per_column;
+        if (transform.per_column) transform.norm_columns = config.preprocessing.norm_channel_names;
     }
     transform.excluded_columns = config.excluded_feature_columns;
     transform.token_padding = config.token_padding;

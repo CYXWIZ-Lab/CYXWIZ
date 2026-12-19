@@ -78,6 +78,9 @@ struct RoleTransform {
     std::vector<float> channel_mean;
     std::vector<float> channel_std;
     bool per_column = false;
+    // Each column: the feature columns the pairs were measured on, in order
+    // (empty when not known); a table batcher refuses other names.
+    std::vector<std::string> norm_columns;
     // Columns the Data Input's roles keep out of the features (ID, Group,
     // Weight, Ignore ...).
     std::vector<std::string> excluded_columns;

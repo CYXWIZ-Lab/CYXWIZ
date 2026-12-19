@@ -335,6 +335,21 @@ void CheckEachColumn() {
         refused = std::string(e.what()) == "Normalize has values for 2 columns, but the table has 3 feature columns";
     }
     Check(refused, "values for another number of columns are refused");
+    // The same width with the columns in another order: refused, naming the
+    // first column that differs.
+    GraphPreprocessingConfig reordered = pre;
+    reordered.norm_channel_names = {"flag", "constant", "count"};
+    std::string reorder_error;
+    try {
+        ApplyNormalization(reordered, *set.val);
+    } catch (const std::invalid_argument& e) {
+        reorder_error = e.what();
+    }
+    Check(reorder_error == "Normalize's values are for other columns: feature column 2 was 'constant' when they were "
+                           "measured, and is 'count' in this table. Use a table with the same feature columns in the "
+                           "same order",
+          "columns in another order are refused by name: " + reorder_error);
+    ApplyNormalization(pre, *set.val);
 
     // Channel values without Per: Each column never reach a table: the one
     // pair scales every column.

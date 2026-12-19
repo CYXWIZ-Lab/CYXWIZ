@@ -771,7 +771,7 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
     token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
     if (transform.normalize)
         normalize_.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
-                       transform.channel_std, num_features_);
+                       transform.channel_std, num_features_, transform.norm_columns, feature_names);
 }
 
 std::vector<std::string> ParquetArrowBatcher::ClassNames() const {

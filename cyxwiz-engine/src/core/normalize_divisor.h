@@ -40,14 +40,28 @@ struct TableNormalize {
     // batcher made before the run measures holds none yet), else the one
     // pair, whatever channel values the transform holds (an image's, never a
     // table's). Throws std::invalid_argument, in the user's words, when the
-    // column values are not one per column.
+    // column values are not one per column, or when both the names they were
+    // measured on (`measured_names`) and the table's (`names`) are known and
+    // differ: a table with the same width but other or reordered columns
+    // would take another column's pair.
     void Set(float one_mean, float one_std, bool per_column, const std::vector<float>& means,
-             const std::vector<float>& stds, size_t columns) {
+             const std::vector<float>& stds, size_t columns, const std::vector<std::string>& measured_names = {},
+             const std::vector<std::string>& names = {}) {
         per_column = per_column && !means.empty();
         if (per_column && (means.size() != columns || stds.size() != columns))
             throw std::invalid_argument("Normalize has values for " + std::to_string(means.size()) +
                                         " columns, but the table has " + std::to_string(columns) +
                                         " feature columns");
+        if (per_column && measured_names.size() == columns && names.size() == columns) {
+            for (size_t c = 0; c < columns; ++c) {
+                if (measured_names[c] == names[c]) continue;
+                throw std::invalid_argument("Normalize's values are for other columns: feature column " +
+                                            std::to_string(c + 1) + " was '" + measured_names[c] +
+                                            "' when they were measured, and is '" + names[c] +
+                                            "' in this table. Use a table with the same feature columns in the "
+                                            "same order");
+            }
+        }
         active = true;
         mean = one_mean;
         scale = NormalizeDivisor(one_std);
