@@ -32,7 +32,7 @@ FastSpeech's length regulator. Each row's characters in order, each repeated by 
 | --- | --- | --- | --- | --- |
 | **Encodings** | Tensor | Yes | 1 | One vector per character [characters, D], from a layer that keeps the characters (Transformer Encoder, Embedding, an Add of the speaker). |
 | **Durations** | Tensor | Yes | 1 | Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a column) or a Monotonic Alignment's Durations (Align mode). Read in training, Evaluate and Run Test. |
-| **Predicted durations** | Tensor | No | 1 | A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by Speak only; without it the model trains and cannot speak. |
+| **Predicted durations** | Tensor | No | 1 | A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by Speak only; without it the model trains and cannot speak. The aligner's prior (the Length Regulator of the Means a Monotonic Alignment reads) needs none while another Length Regulator has them. |
 
 ## Outputs
 
