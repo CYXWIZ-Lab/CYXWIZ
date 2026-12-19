@@ -1080,6 +1080,12 @@ void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguratio
 const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
                                          const std::vector<gui::NodeLink>& links);
 
+// A Text Tokenizer on the training path, as Compile reads it (what the
+// training Data Input reaches on the way to a loss; every node without a
+// Data Input): Compile then reads a table's rows as text, and a new
+// Normalize does not start at Per: Each column.
+bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 

@@ -32,10 +32,11 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
                             int upstream_node_id = -1);
 
 // Whether a new Normalize reads a table's feature columns, decided the same
-// way: a table Data Input (and no audio, image or text step) upstream of
-// `upstream_node_id`, a Data Input of another kind there means not; otherwise
-// the Data Input the run trains on is a table and no Text Tokenizer turns the
-// rows into tokens. False when nothing says (a Data Input not set up yet).
+// way: never with a Text Tokenizer on the training path (Compile's rule,
+// TextTokenizerOnTrainingPath); then a table Data Input (and no audio, image
+// or text step) upstream of `upstream_node_id`, a Data Input of another kind
+// there means not; otherwise the Data Input the run trains on is a table.
+// False when nothing says (a Data Input not set up yet).
 bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                             int upstream_node_id = -1);
 

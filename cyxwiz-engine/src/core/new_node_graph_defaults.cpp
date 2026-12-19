@@ -62,6 +62,9 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
 
 bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                             int upstream_node_id) {
+    // Compile's rule: a Text Tokenizer anywhere on the training path makes
+    // the rows text (graph_compiler.h), wherever the Normalize is added.
+    if (TextTokenizerOnTrainingPath(nodes, links)) return false;
     if (upstream_node_id >= 0 && FindNode(nodes, upstream_node_id)) {
         bool table = false, other_source = false;
         for (const int id : CollectAncestorNodeIds(upstream_node_id, links)) {
@@ -75,9 +78,7 @@ bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::ve
         if (table || other_source) return table && !other_source;
     }
     const gui::MLNode* source = FindTrainingDataInput(nodes, links);
-    if (!source || SourceModality(*source) != DatasetModality::Tabular) return false;
-    return std::none_of(nodes.begin(), nodes.end(),
-                        [](const gui::MLNode& node) { return node.type == gui::NodeType::TextTokenizer; });
+    return source && SourceModality(*source) == DatasetModality::Tabular;
 }
 
 void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>& nodes,

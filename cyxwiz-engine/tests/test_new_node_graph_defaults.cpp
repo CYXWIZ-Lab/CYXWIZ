@@ -248,10 +248,23 @@ int main() {
         const Graph unset = Chain(1, "", false);
         Check(PerOfNew(FreshNormalize(99), unset.nodes, unset.links).empty() && PerOfNew(FreshNormalize(99), {}, {}).empty(),
               "a Data Input not set up yet, or none, leaves Per alone");
+        // A Text Tokenizer, by Compile's rule (anywhere on the training path):
+        // off the path it reads nothing the model trains on.
+        Graph loose = Chain(1, "tabular", false);
+        loose.nodes.push_back(Node(50, gui::NodeType::TextTokenizer));
+        Check(PerOfNew(FreshNormalize(99), loose.nodes, loose.links) == "column" &&
+                  !cyxwiz::TextTokenizerOnTrainingPath(loose.nodes, loose.links),
+              "a Text Tokenizer off the training path leaves the table's Each column");
         Graph tokens = Chain(1, "tabular", false);
         tokens.nodes.push_back(Node(50, gui::NodeType::TextTokenizer));
-        Check(PerOfNew(FreshNormalize(99), tokens.nodes, tokens.links).empty(),
-              "a table read as tokens (a Text Tokenizer) leaves Per alone");
+        tokens.links.erase(tokens.links.begin());  // Data Input -> Data Loader becomes
+        tokens.links.push_back(Link(902, 1, 50));  // Data Input -> Text Tokenizer -> Data Loader
+        tokens.links.push_back(Link(903, 50, 2));
+        Check(cyxwiz::TextTokenizerOnTrainingPath(tokens.nodes, tokens.links) &&
+                  PerOfNew(FreshNormalize(99), tokens.nodes, tokens.links).empty(),
+              "a table read as tokens on the training path leaves Per alone");
+        Check(PerOfNew(FreshNormalize(99), tokens.nodes, tokens.links, 1).empty(),
+              "and after the Data Input itself, whose own upstream has no Text Tokenizer, as Compile reads it");
 
         Graph mixed = Chain(1, "audio", true);  // the audio trains; a table beside it
         mixed.nodes.push_back(Node(20, gui::NodeType::DataInput, "tabular"));

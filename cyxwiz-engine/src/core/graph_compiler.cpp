@@ -3222,6 +3222,36 @@ std::vector<const gui::MLNode*> LossNodesInSet(
     return losses;
 }
 
+// The losses a run trains on: every loss the training Data Input reaches
+// (`dataset_reachable`), else the graph's first loss, for the refusals that
+// name it.
+std::vector<const gui::MLNode*> TrainingLossNodes(const std::vector<gui::MLNode>& nodes,
+                                                  const std::unordered_set<int>& dataset_reachable) {
+    std::vector<const gui::MLNode*> losses = LossNodesInSet(nodes, dataset_reachable);
+    if (losses.empty()) {
+        const auto any = std::find_if(nodes.begin(), nodes.end(), [](const gui::MLNode& n) { return IsLossNode(n); });
+        if (any != nodes.end()) losses.push_back(&*any);
+    }
+    return losses;
+}
+
+// The training path: what the Data Input reaches on the way to any of the
+// losses. Empty without a Data Input (ContainsWhenFiltered then reads every
+// node as on it).
+std::unordered_set<int> TrainingPathIds(const gui::MLNode* dataset_node,
+                                        const std::unordered_set<int>& dataset_reachable,
+                                        const std::vector<const gui::MLNode*>& loss_nodes,
+                                        const std::vector<gui::NodeLink>& links) {
+    std::unordered_set<int> path;
+    if (!dataset_node) return path;
+    for (const gui::MLNode* loss : loss_nodes) {
+        const auto loss_ancestors = CollectAncestorNodeIds(loss->id, links);
+        for (const int node_id : dataset_reachable)
+            if (loss_ancestors.count(node_id) > 0) path.insert(node_id);
+    }
+    return path;
+}
+
 const gui::MLNode* FindFirstOptimizerNodeInSet(
     const std::vector<gui::MLNode>& nodes,
     const std::unordered_set<int>& node_ids) {
@@ -5162,24 +5192,10 @@ TrainingConfiguration GraphCompiler::Compile(
     // Every loss the Data Input reaches, in node id order (TOFIX251 251.15):
     // the graph trains on their weighted sum. With none, the graph's first
     // loss node, for the refusals that name it. `loss_node` is the first.
-    std::vector<const gui::MLNode*> loss_nodes = LossNodesInSet(nodes, dataset_reachable);
-    if (loss_nodes.empty()) {
-        if (const gui::MLNode* any_loss = FindLossNode(nodes)) loss_nodes.push_back(any_loss);
-    }
+    const std::vector<const gui::MLNode*> loss_nodes = TrainingLossNodes(nodes, dataset_reachable);
     const gui::MLNode* loss_node = loss_nodes.empty() ? nullptr : loss_nodes.front();
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
-    // The training path: what the Data Input reaches on the way to any loss.
-    std::unordered_set<int> training_path_ids;
-    if (dataset_node) {
-        for (const gui::MLNode* loss : loss_nodes) {
-            const auto loss_ancestors = CollectAncestorNodeIds(loss->id, links);
-            for (int node_id : dataset_reachable) {
-                if (loss_ancestors.count(node_id) > 0) {
-                    training_path_ids.insert(node_id);
-                }
-            }
-        }
-    }
+    const std::unordered_set<int> training_path_ids = TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
     timing("path_resolution");
     config.target = InferTargetContract(
         nodes, training_path_ids, loss_node);
@@ -8071,6 +8087,15 @@ GraphLoopSettings GraphCompiler::ReadLoopSettings(
     read("batch_size", settings.batch_size);
     read("epochs", settings.epochs);
     return settings;
+}
+
+bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
+    const std::unordered_set<int> reachable =
+        dataset_node ? CollectReachableNodeIds(dataset_node->id, links) : std::unordered_set<int>{};
+    const std::unordered_set<int> path =
+        TrainingPathIds(dataset_node, reachable, TrainingLossNodes(nodes, reachable), links);
+    return TableTokenizedOnTrainingPath(PreprocessingDomain::Tabular, nodes, path);
 }
 
 const gui::MLNode* FindTrainingDataInput(
