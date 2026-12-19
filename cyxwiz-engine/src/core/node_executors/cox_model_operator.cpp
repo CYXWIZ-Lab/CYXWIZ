@@ -149,8 +149,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
         parts += (parts.empty() ? "" : " \xC2\xB7 ") + label + DescribeConcordance(result) + " (" +
                  explore_view::Number(t.size()) + " rows)";
     }
-    outcome_ = parts + " \xC2\xB7 " + std::to_string(fit.iterations) + " iterations" +
-               (fit.converged ? "" : " \xC2\xB7 " + fit.not_converged);
+    // The count once: "5 iterations", or the words of a fit that stopped short.
+    outcome_ = parts + " \xC2\xB7 " + (fit.converged ? CoxIterations(fit.iterations) : fit.not_converged);
 
     // The coefficients table.
     arrow::StringBuilder names;
@@ -188,8 +188,8 @@ arrow::Result<std::shared_ptr<arrow::Table>> CoxModelOperator::Apply(const std::
         if (!SaveClassicModelArtifact(model_path_, GetName(), data, parameters, &error))
             return arrow::Status::IOError(GetName() + ": failed to save the model: " + error);
     }
-    spdlog::info("CoxModel: fit {} rows ({} events) x {} features, {} ties, penalizer {} in {} iterations: {}", fit.rows,
-                 fit.events, features.size(), CoxTiesName(options_.ties), options_.penalizer, fit.iterations, parts);
+    spdlog::info("CoxModel: fit {} rows ({} events) x {} features, {} ties, penalizer {} in {}: {}", fit.rows, fit.events,
+                 features.size(), CoxTiesName(options_.ties), options_.penalizer, CoxIterations(fit.iterations), parts);
     return AppendNumericPredictions(input, prediction_col_, risk, GetName());
 }
 

@@ -539,6 +539,11 @@ void CheckCoxNotConverged() {
     const auto many = cyxwiz::FitCoxModel(x, times, events, cyxwiz::CoxFitOptions{}, {"x"});
     Check(many.success ? !many.converged && !many.not_converged.empty() : many.error.find("separates") != std::string::npos,
           "separated rows with 100 steps: never converged: " + many.error + many.not_converged);
+    Check(cyxwiz::CoxIterations(1) == "1 iteration" && cyxwiz::CoxIterations(5) == "5 iterations", "iteration counts in words");
+    cyxwiz::CoxFitOptions one;
+    one.max_iter = 1;
+    const auto single = cyxwiz::FitCoxModel(x, times, events, one, {"x"});
+    Check(single.not_converged.find("in 1 iteration:") != std::string::npos, "one iteration, not '1 iterations': " + single.not_converged);
     // A fit that does converge says nothing.
     std::vector<double> mixed_events(events);
     for (size_t i = 0; i < mixed_events.size(); i += 3) mixed_events[i] = 0.0;
@@ -559,7 +564,8 @@ void CheckCoxNotConverged() {
                        error),
           "Cox configures with max_iter 5: " + error);
     const auto out = op.Apply(table);
-    Check(out.ok() && op.OutcomeSummary().find("did not converge in 5 iterations") != std::string::npos,
+    Check(out.ok() && op.OutcomeSummary().find("did not converge in 5 iterations") != std::string::npos &&
+              op.OutcomeSummary().find("5 iterations \xC2\xB7") == std::string::npos,
           "the outcome says the fit did not converge: " + (out.ok() ? op.OutcomeSummary() : out.status().ToString()));
 }
 

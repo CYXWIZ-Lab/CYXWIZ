@@ -236,9 +236,8 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
             // the fit converged; otherwise it stops short, and says so.
             fit.converged = largest < options.tol;
             if (!fit.converged)
-                fit.not_converged = "stopped after " + std::to_string(iteration) +
-                                    " iterations: no step raised the likelihood; scale the features or raise the "
-                                    "penalizer";
+                fit.not_converged = "stopped after " + CoxIterations(iteration) +
+                                    ": no step raised the likelihood; scale the features or raise the penalizer";
             break;
         }
         b = next;
@@ -250,8 +249,8 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
         }
     }
     if (!fit.converged && fit.not_converged.empty())
-        fit.not_converged = "did not converge in " + std::to_string(options.max_iter) +
-                            " iterations: a coefficient keeps growing, as when a feature separates the rows whose "
+        fit.not_converged = "did not converge in " + CoxIterations(options.max_iter) +
+                            ": a coefficient keeps growing, as when a feature separates the rows whose "
                             "event happened from the others; raise the penalizer or leave the feature out";
 
     // The variance from the penalised Hessian at the fit.
@@ -293,6 +292,8 @@ std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& 
     }
     return risk;
 }
+
+std::string CoxIterations(int n) { return std::to_string(n) + (n == 1 ? " iteration" : " iterations"); }
 
 bool ParseCoxTies(const std::string& text, CoxTies& out) {
     if (text == "efron") return out = CoxTies::Efron, true;

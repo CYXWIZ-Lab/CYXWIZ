@@ -84,6 +84,9 @@ std::vector<double> CoxLogPartialHazard(const std::vector<std::vector<double>>& 
                                         const std::vector<double>& mean);
 
 // "efron" / "breslow"; false for anything else.
+// "1 iteration", "5 iterations".
+std::string CoxIterations(int n);
+
 bool ParseCoxTies(const std::string& text, CoxTies& out);
 const char* CoxTiesName(CoxTies ties);
 
