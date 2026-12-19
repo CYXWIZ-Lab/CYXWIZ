@@ -135,6 +135,43 @@ private:
     std::vector<size_t> shape_;
 };
 
+// Rows of named feature columns, value by value (row-major), read back as
+// they are.
+class RowsBatcher : public IBatcher {
+public:
+    RowsBatcher(std::vector<float> values, std::vector<std::string> names)
+        : values_(std::move(values)), names_(std::move(names)) {}
+    Batch GetNextBatch() override { return {}; }
+    void Reset() override {}
+    bool IsEpochComplete() const override { return true; }
+    size_t GetNumBatches() const override { return 0; }
+    size_t GetNumSamples() const override { return Rows(); }
+    void SetRoleTransform(const RoleTransform&) override {}
+    void SetFlatten(bool) override {}
+    std::optional<std::vector<size_t>> TrainSourceItems() const override {
+        std::vector<size_t> items(Rows());
+        for (size_t i = 0; i < items.size(); ++i) items[i] = i;
+        return items;
+    }
+    size_t SourceSampleCount() const override { return Rows(); }
+    std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        std::vector<float> picked;
+        for (const size_t i : indices)
+            picked.insert(picked.end(), values_.begin() + static_cast<std::ptrdiff_t>(i * names_.size()),
+                          values_.begin() + static_cast<std::ptrdiff_t>((i + 1) * names_.size()));
+        Batch batch;
+        batch.data = Tensor({indices.size(), names_.size()}, picked.data());
+        batch.size = indices.size();
+        return batch;
+    }
+    std::vector<std::string> FeatureColumnNames() const override { return names_; }
+
+private:
+    size_t Rows() const { return values_.size() / names_.size(); }
+    std::vector<float> values_;
+    std::vector<std::string> names_;
+};
+
 // Missing values are named as such, and the spread is exact far from 0.
 void CheckMissingAndFarValues() {
     TrainingConfiguration config = TableConfig();
@@ -367,6 +404,46 @@ void CheckEachColumn() {
               "channel values without Each column are not read by a table: the one pair scales");
     }
     ApplyNormalization(pre, *set.val);
+
+    // A column one float step from constant is not constant (scikit-learn's
+    // rule): it keeps its own tiny std, not 1.
+    {
+        std::vector<float> values;
+        const float step_up = std::nextafter(1.0f, 2.0f);
+        for (int i = 0; i < 40; ++i) {
+            values.push_back(i % 2 ? 1.0f : step_up);
+            values.push_back(static_cast<float>(i));
+        }
+        RowsBatcher near_rows(values, {"near", "index"});
+        GraphPreprocessingConfig near = TableConfig().preprocessing;
+        near.norm_per_column = true;
+        const double half_step = (static_cast<double>(step_up) - 1.0) / 2.0;
+        Check(MeasureNormalizationOnTrain(near_rows, near, error) && near.norm_channel_std.size() == 2 &&
+                  Near(near.norm_channel_std[0], half_step, half_step * 1e-3),
+              "a column one float step from constant keeps its std " + std::to_string(half_step) + ": " + error);
+    }
+
+    // A checkpoint written before Each column (one value, no per) tested
+    // with Normalize now set to Each column: the model's one value wins.
+    {
+        GraphPreprocessingConfig old;
+        Check(RestoreNormalization(R"({"statistics":"training","per_channel":false,"mean":[5.0],"std":[2.0],)"
+                                   R"("measured_on":24,"of":40,"unit":"rows","measured_at":"2026-12-01 10:00"})",
+                                   old, &error) &&
+                  !old.norm_per_column,
+              "an older checkpoint's one value reads back: " + error);
+        GraphPreprocessingConfig now = TableConfig().preprocessing;
+        now.norm_per_column = true;
+        Check(TakeTrainedNormalization(old, now).empty() && !now.norm_per_column && now.norm_mean == 5.0f &&
+                  now.norm_std == 2.0f && now.norm_channel_mean.empty(),
+              "the older model's one value wins over the node's Each column");
+        ApplyNormalization(now, *set.val);
+        const auto batch = set.val->GetSourceSamples({row});
+        const float* values = batch ? batch->data.ReadData<float>() : nullptr;
+        Check(values && Near(values[1], (MixedValue(1, row) - 5.0) / 2.0, 1e-4),
+              "and the table is scaled by that one pair");
+        ApplyNormalization(pre, *set.val);
+    }
 
     // Items that are not rows of columns cannot be measured per column.
     ItemsBatcher images({0.1f, 0.2f, 0.3f}, {2, 2, 1});
