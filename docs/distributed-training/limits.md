@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: remote
-last_reviewed: 2026-11-25
+last_reviewed: 2026-12-19
 related:
   - index.md
   - run-a-remote-job.md
@@ -34,10 +34,9 @@ of these limits.
 
 ## One node per job
 
-A job sent from the Engine trains on one server node. Several nodes can
-train one model in rounds only when joined to a group by hand (see
-[Join a training group](join-a-training-group.md)); the Engine does not
-start a group. Splitting a large model across nodes is not in this build.
+A job trains on one server node. Training one model on several nodes
+together is not offered, and neither is splitting a model that does not fit
+one node's memory across several nodes.
 
 ## Graphs
 
