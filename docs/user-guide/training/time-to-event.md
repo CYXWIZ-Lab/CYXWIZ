@@ -114,10 +114,10 @@ unit. Set its **Units** to 1.
 
 **trains alone**: a Cox Loss cannot share a graph with another loss.
 
-**needs a table**: the Data Input holds images, audio clips, recordings or text
+**needs a table**: the Data Input holds images, audio clips, recordings or token
 sequences. Time-to-event training reads one time and one event per row of a
-table: put them in a table (CSV, Parquet or a pipeline's output) with the
-features as its other columns.
+table: put them in a table (CSV, JSON Lines, Parquet or a pipeline's output, a
+text vectorizer's columns included) with the features as its other columns.
 
 ## Limits
 

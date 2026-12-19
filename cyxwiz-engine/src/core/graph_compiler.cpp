@@ -5035,14 +5035,16 @@ static void ResolveTimeToEventTarget(const gui::MLNode* dataset_node, const gui:
                  "beside it",
                  loss_node->id, loss_node->name, errors::Compiler::GenericIssue);
     }
-    // Images, audio clips, text and recordings are read a file (or a
-    // sequence) at a time, not as a table's rows: no time and event per row.
+    // Images, audio clips, recordings and token sequences are read a file
+    // (or a sequence) at a time, not as a table's rows: no time and event per
+    // row. Text whose steps make a table (a vectorizer's columns) is read by
+    // row like any table.
     const DatasetModality modality = dataset_node ? DatasetModalityFromNode(*dataset_node) : DatasetModality::Unknown;
     const char* not_a_table = modality == DatasetModality::Image          ? "images"
                               : modality == DatasetModality::Audio        ? "audio clips"
                               : modality == DatasetModality::PairedSpeech ? "recordings with their text"
-                              : modality == DatasetModality::Text || config.sequence_batch.enabled ? "text sequences"
-                                                                                                  : nullptr;
+                              : config.sequence_batch.enabled             ? "token sequences"
+                                                                          : nullptr;
     if (not_a_table) {
         AddIssue(config, IssueLevel::Error,
                  loss_name + " needs a table: time-to-event training reads one time and one event per row of a "

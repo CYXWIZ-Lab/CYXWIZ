@@ -4331,7 +4331,7 @@ void NodeMetadataRegistry::InitializeTrainingNodes() {
         "times as 32-bit numbers: times within about 1 part in 16 million of each other (timestamps in seconds, say) "
         "count as tied; the C-index reads them in 64-bit", "", "",
         {{"Predictions", PinType::Tensor, true, "One value per row [N,1]: the log risk (higher = the event expected sooner), no activation"},
-         {"Targets", PinType::Labels, true, "Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored). A table's rows only (not images, audio or text), each with both values"}},
+         {"Targets", PinType::Labels, true, "Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored). A table's rows only (not images, audio, recordings or token sequences), each with both values"}},
         {{"Loss", PinType::Loss, true, "Loss value"}},
         {cox_ties, cox_strata},
         NodeImplementationStatus::Implemented});

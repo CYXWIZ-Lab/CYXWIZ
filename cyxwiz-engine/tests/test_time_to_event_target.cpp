@@ -337,12 +337,29 @@ void CheckCompile() {
     {
         // Images and audio are not a table's rows: refused by name at Compile.
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(Table(Times(), Events()), "tte_not_a_table");
-        for (const std::string category : {"image", "audio"}) {
+        for (const std::string category : {"image", "audio", "paired_speech"}) {
             Graph g = MakeGraph("tte_not_a_table", "event", gui::NodeType::CoxLoss, 1);
             g.Node(g.data).parameters["file_category"] = category;
             const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
             Check(!config.is_valid && Find(config, L::Error, "needs a table: time-to-event training reads one time"),
                   "a Cox Loss on " + category + " data is refused: it needs a table" + IssuesText(config));
+        }
+        {
+            // Token sequences (a sequence batch contract) are not rows either.
+            Graph g = MakeGraph("tte_not_a_table", "event", gui::NodeType::CoxLoss, 1);
+            g.Node(g.data).parameters["task_type"] = "sequence";
+            const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+            Check(config.sequence_batch.enabled && !config.is_valid &&
+                      Find(config, L::Error, "holds token sequences"),
+                  "a Cox Loss on token sequences is refused: it needs a table" + IssuesText(config));
+        }
+        {
+            // Text whose steps make a table is read by row: not refused for that.
+            Graph g = MakeGraph("tte_not_a_table", "event", gui::NodeType::CoxLoss, 1);
+            g.Node(g.data).parameters["file_category"] = "text";
+            const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+            Check(!config.sequence_batch.enabled && !Find(config, L::Error, "needs a table"),
+                  "a text Data Input without token sequences is not refused as not a table" + IssuesText(config));
         }
     }
     {
