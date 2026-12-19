@@ -16,6 +16,7 @@
 #include "../src/core/training_batcher_setup.h"
 
 #include <arrow/api.h>
+#include <arrow/util/float16.h>
 
 #include <cmath>
 #include <cstdlib>
@@ -594,6 +595,24 @@ void CheckColumnsOfOneKind() {
     Check(!unloaded_sample.expired(), "a sample stays until the next one is taken");
     (void)SampleTableColumns("pixels_table", table_of(PixelRows(30), 30), PixelNames());
     Check(unloaded_sample.expired(), "the sample of a table no longer loaded goes when the next sample is kept");
+
+    // Half floats are read from their bits, each value exact.
+    {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        const std::vector<double> halves = {0.5, 1.5, 2.25, -3.0};
+        arrow::HalfFloatBuilder builder;
+        for (const double v : halves) (void)builder.Append(arrow::util::Float16(v).bits());
+        (void)builder.AppendNull();
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        const auto half_table = arrow::Table::Make(arrow::schema({arrow::field("h", arrow::float16())}), {array});
+        const auto half = SampleTableColumns("half_table", half_table, {"h"});
+        Check(half && half->columns.size() == 1 && half->columns[0].count == 4.0 &&
+                  std::fabs(half->columns[0].mean - 0.3125) < 1e-12 && half->columns[0].low == -3.0 &&
+                  half->columns[0].high == 2.25 && !half->columns[0].whole,
+              "a half-float column is read value by value from its bits, the missing one skipped");
+    }
 }
 
 void CheckWhatCanBeMeasured() {
