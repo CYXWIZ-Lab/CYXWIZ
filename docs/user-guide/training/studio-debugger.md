@@ -54,7 +54,7 @@ shapes fit, the loss is computed and gradients flow back to every weight.
 | --- | --- |
 | **Full Workflow** | Compile, Preflight, Smoke Run and Local Debug in turn, and collects runtime evidence. Every required step must pass; a Smoke Run the graph does not support is skipped, not failed. |
 | **Preflight** | Compiles the graph and checks the dataset, preprocessing, shapes, loss and training readiness, without running the model. |
-| **Local Debug** | Compiles and checks the graph, then runs the picked sample through forward, loss, backward, gradient and optimizer checks. Timings are wall-clock times on the host, not device kernel times. |
+| **Local Debug** | Compiles and checks the graph, then uses the selected compute device to run the picked sample through forward, loss, backward, gradient and optimizer checks. Timings are wall-clock times on the host, not device kernel times. |
 | **Smoke Run** | Runs preprocessing and a short real-data training sample. Text graphs only; for other graphs the mode reads *(not for this graph)* and its tooltip says why. |
 | **Runtime Trace** | Reads the latest training trace (status, warnings, transfers, synchronisations, fallbacks) and crash evidence. It does not run the graph. |
 
@@ -75,6 +75,12 @@ tagging sequences and data loaded through the older dataset path run a
 synthetic sample instead; the Sample line then says *a synthetic sample
 (seed 1337)* and a warning gives the reason. Data that a reopened project
 has not loaded yet loads first, as for Train.
+
+For an in-memory Arrow table connected to **Data Split**, open **Debug** on
+the split node after **Local Debug**. The trace shows which part contains
+the selected row. Its training, validation and test counts cover the
+prepared table before class balancing. Changing **Sample** and running
+again changes the row you inspect without changing the split.
 
 For a paired speech graph with one loss, Local Debug takes a real sample
 and reads the parts wired to the model and the loss. It uses each part's

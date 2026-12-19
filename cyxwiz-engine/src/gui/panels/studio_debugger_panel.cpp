@@ -4554,7 +4554,9 @@ void StudioDebuggerPanel::RenderSelectedTraceDetails() {
         }
         const bool semantic_text_trace = trace.dtype == "text" &&
             JsonString(trace.payload, "backend") == "TextPreprocessing";
-        if (semantic_text_trace && trace.phase == "TextTokenizer") {
+        if (trace.phase == "DataSplit" && JsonHas(trace.payload, "selected_part")) {
+            ImGui::TextWrapped("%s", JsonString(trace.payload, "message").c_str());
+        } else if (semantic_text_trace && trace.phase == "TextTokenizer") {
             ImGui::Text("Input: raw text (tensor shape not applicable)");
             ImGui::Text("Output: %.0f tokens",
                         JsonNumber(trace.payload, "token_count"));

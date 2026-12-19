@@ -30,7 +30,8 @@ const char* PartName(const std::optional<BatcherPhase>& part) {
 // Items `index` .. `index + count - 1` from `source` (as validation sees
 // them), named with the part of the first of `parts` that holds the first.
 DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts, const DebugSampleRequest& request,
-                 const std::string& item, const std::string& dataset) {
+                 const std::string& item, const std::string& dataset,
+                 std::optional<DebugTableSplit> split = std::nullopt) {
     DebugSample sample;
     const size_t index = request.index;
     size_t count = request.count;
@@ -57,6 +58,10 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
     std::optional<BatcherPhase> part;
     for (const IBatcher* batcher : parts)
         if (batcher && !part) part = batcher->SourceSamplePart(index);
+    if (split) {
+        split->selected_part = PartName(part);
+        sample.table_split = std::move(split);
+    }
     if (batch->HasFields()) {
         sample.named_sample = std::make_shared<const Batch>(std::move(*batch));
     } else {
@@ -138,10 +143,16 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
         }
         set = std::move(built.batchers);
     }
-    if (set.arrow_val)
+    if (set.arrow_val) {
+        std::optional<DebugTableSplit> split;
+        if (config.has_data_split && set.arrow_train && set.arrow_test) {
+            split = DebugTableSplit{config.data_split_node_id, config.data_source_node_id, request.index,
+                                    set.arrow_train->PartitionRowCount(), set.arrow_val->PartitionRowCount(),
+                                    set.arrow_test->PartitionRowCount(), {}};
+        }
         sample = Take(*set.arrow_val, {set.arrow_train.get(), set.arrow_val.get(), set.arrow_test.get()}, request,
-                      "row", dataset);
-    else if (set.parquet_val)
+                      "row", dataset, std::move(split));
+    } else if (set.parquet_val)
         sample = Take(*set.parquet_val, {set.parquet_train.get(), set.parquet_val.get(), set.parquet_test.get()},
                       request, "row", dataset);
     else if (set.sparse_val)

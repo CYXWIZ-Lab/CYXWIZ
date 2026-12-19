@@ -899,6 +899,11 @@ void StudioDebuggerPanel::RenderCanvasFindings(int node_id, uint64_t graph_hash)
     int seen = 0;
     for (const auto& trace : session_.traces) {
         if (trace.node_id != node_id) continue;
+        if (trace.phase == "DataSplit" && trace.payload.contains("selected_part")) {
+            ImGui::TextWrapped("%s", trace.payload.value("message", "").c_str());
+            ++seen;
+            continue;
+        }
         if (++seen <= 3)
             ImGui::TextWrapped("%s  %s", trace.phase.c_str(), TraceStatusLabel(trace.status).c_str());
     }

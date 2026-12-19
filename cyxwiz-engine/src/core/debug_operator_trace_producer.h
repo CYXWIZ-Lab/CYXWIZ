@@ -10,6 +10,8 @@
 
 namespace cyxwiz {
 
+struct DebugTableSplit;
+
 class DebugOperatorTraceProducer {
 public:
     std::vector<DebugTraceRecord> TracePreprocessingGraph(
@@ -19,7 +21,8 @@ public:
         const std::shared_ptr<arrow::Table>& source_table,
         const std::string& source_dataset_name = {},
         size_t selected_sample_index = 0,
-        size_t max_debug_rows = 32) const;
+        size_t max_debug_rows = 32,
+        const DebugTableSplit* split = nullptr) const;
 
 private:
     std::vector<DebugTraceRecord> TraceTextTokenizer(

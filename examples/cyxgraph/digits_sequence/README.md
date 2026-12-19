@@ -73,7 +73,7 @@ Gradients** shows the parameter gradients from that snapshot's evaluation
 pass. These can differ from the gradients of the last training batch.
 
 The **Debug** button on a node shows findings from a separate **Local Debug**
-run. Press **F6** to collect that trace. A warning about TextTokenizer on
-**Data Split** refers to the limited tracing of data preparation. Use the
-training dashboard to verify the row counts and the saved training run to
-inspect the seven model layers.
+run. Press **F6**, then open **Debug** on **Data Split**. Check that the
+trace shows 256 training rows, 32 validation rows and 32 test rows. Change
+**Sample** and press **F6** again to check which part contains that row.
+Use the saved training run to inspect the seven model layers.

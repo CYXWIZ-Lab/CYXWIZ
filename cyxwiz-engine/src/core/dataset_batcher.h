@@ -464,6 +464,8 @@ public:
     void SetDropLast(bool drop_last) override { drop_last_ = drop_last; }
     // The feature columns a batch holds (the model's input width).
     size_t FeatureCount() const { return num_features_; }
+    // Original split membership, before class balancing repeats or drops rows.
+    size_t PartitionRowCount() const { return base_indices_.size(); }
 
     void SetBatchInspectionEnabled(bool enable) override {
         batch_inspection_enabled_ = enable;

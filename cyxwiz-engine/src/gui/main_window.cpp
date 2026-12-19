@@ -53,6 +53,7 @@
 #include "../core/compute_runtime_paths.h"
 #include "../core/user_folders.h"
 #include "../core/execution_device_preferences.h"
+#include <cyxwiz/device.h>
 #include <cyxwiz/gpu_execution_modes.h>
 #include "../core/keyboard_shortcuts.h"
 #include "../extension/python/python_node_factory.h"
@@ -1122,6 +1123,9 @@ MainWindow::MainWindow()
                     links = std::move(links),
                     inputs = std::move(inputs)](
                        const cyxwiz::StudioDebuggerRunControl& control) mutable {
+                // ArrayFire selects a backend per thread. Use the same device as
+                // Train before preparing the sample or constructing any layers.
+                cyxwiz::Device::ActivateProcessDeviceOnThisThread();
                 cyxwiz::StudioDebuggerSnapshot session;
                 this->BuildStudioDebuggerSessionFromSnapshot(
                     session, mode, sample_index, std::move(nodes), std::move(links),
@@ -5279,7 +5283,8 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
     if (stop_requested()) {
         return finish_stopped();
     }
-    if ((run_smoke || run_local_debug) && !config.dataset_name.empty()) {
+    const auto trace_preprocessing = [&](const cyxwiz::DebugTableSplit* split) {
+        if (config.dataset_name.empty()) return;
         auto arrow_dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset(
             config.dataset_name);
         if (arrow_dataset) {
@@ -5290,7 +5295,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 links,
                 arrow_dataset->GetArrowTable(),
                 config.dataset_name,
-                selected_sample_index);
+                selected_sample_index, 32, split);
             const bool has_operator_traces = !operator_traces.empty();
             session.traces.insert(
                 session.traces.end(),
@@ -5300,11 +5305,13 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
                 session.studio_events.push_back({
                     run_id, NowLocalTimestampForDebugStore(), session.graph_hash, -1,
                     "OperatorPreprocessingTrace", "captured",
-                    "Captured operator-backed Arrow preprocessing trace."
+                    "Captured Arrow preprocessing trace."
                 });
             }
         }
-    }
+    };
+    // Local Debug observes the split when it prepares the selected sample.
+    if (run_smoke && !run_local_debug) trace_preprocessing(nullptr);
     // The prepared-data cache and project folders Train uses: Smoke Run and
     // Local Debug's picked sample run the data steps with them.
     auto step_cache_config = GraphMaterializationCacheConfig(inputs ? inputs->project_root : std::filesystem::path{});
@@ -5404,6 +5411,7 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.cache_config = step_cache_config;
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
+        trace_preprocessing(sample.table_split ? &*sample.table_split : nullptr);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
         if (sample.ok() && sample.named_sample) {
             exe.SetNamedSample(sample.named_sample, sample.description);
