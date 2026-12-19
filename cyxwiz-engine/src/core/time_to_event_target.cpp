@@ -33,6 +33,8 @@ void CountRow(TimeToEventCounts& counts, double time, double event) {
     ++counts.rows;
     if (std::isnan(time) || std::isnan(event)) {
         ++counts.missing;
+        if (std::isnan(time)) ++counts.missing_times;
+        if (std::isnan(event)) ++counts.missing_events;
         return;
     }
     if (!std::isfinite(time) || time <= 0.0) {
@@ -110,6 +112,17 @@ bool TimeToEventCheck::AddRows(const arrow::ChunkedArray& time, const arrow::Chu
 
 std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std::string& where) const {
     const std::string in = where.empty() ? std::string() : " in " + where;
+    const auto rows_text = [](size_t n) { return Count(static_cast<double>(n)) + (n == 1 ? " row" : " rows"); };
+    if (counts.missing_times > 0 || counts.missing_events > 0) {
+        std::string columns;
+        if (counts.missing_times > 0)
+            columns = "the time column '" + time_column_ + "' has " + rows_text(counts.missing_times);
+        if (counts.missing_events > 0)
+            columns += (columns.empty() ? "the event column '" : " and the event column '") + event_column_ +
+                       "' has " + rows_text(counts.missing_events);
+        return columns + in + " with no value or one that is not a number: a time-to-event target needs both on "
+               "every row. Fill or drop those rows (Data Studio's missing-value steps) first";
+    }
     if (counts.bad_times > 0)
         return "the time column '" + time_column_ + "' has " + Count(static_cast<double>(counts.bad_times)) +
                " row(s)" + in + " that are not a number above 0 (a time to event is a positive duration)";

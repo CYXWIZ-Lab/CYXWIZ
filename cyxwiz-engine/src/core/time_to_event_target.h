@@ -22,7 +22,9 @@ struct TimeToEventCounts {
     size_t rows = 0;
     size_t events = 0;
     size_t censored = 0;
-    size_t missing = 0;     // a missing time or event
+    size_t missing = 0;          // rows with a missing time or event
+    size_t missing_times = 0;    // a time missing or not a number
+    size_t missing_events = 0;   // an event missing or not a number
     size_t bad_times = 0;   // a time that is not a finite number above 0
     // Event values other than 0 and 1, with their rows (the first 8 values).
     std::map<double, size_t> other_events;
@@ -47,10 +49,11 @@ public:
     const TimeToEventCounts& All() const { return all_; }
 
     // What is wrong with the counts, in words for any dataset; empty when
-    // nothing is. "the time column 'duration' has 3 rows that are not a
-    // number above 0", "the event column 'outcome' holds values other than
-    // 0 and 1: 2 (31 rows), 3 (12 rows)", "the event column 'event' holds
-    // no event (1)".
+    // nothing is. "the time column 'duration' has 3 rows with no value or
+    // one that is not a number", "the time column 'duration' has 3 rows that
+    // are not a number above 0", "the event column 'outcome' holds values
+    // other than 0 and 1: 2 (31 rows), 3 (12 rows)", "the event column
+    // 'event' holds no event (1)".
     std::string Problem(const TimeToEventCounts& counts, const std::string& where) const;
 
     // "640 events · 360 censored (36%) · time 1 to 2,400".

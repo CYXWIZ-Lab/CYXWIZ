@@ -92,8 +92,13 @@ graph has a Cox Loss and the Data Input has no event column. Set it (step 2).
 **holds values other than 0 and 1**: the event column has other codes. Map
 them with a Map Values or SQL step before the Data Split.
 
-**not a number above 0**: some times are 0, negative or missing. Filter or
-fix those rows first.
+**with no value or one that is not a number**: some rows have no time or no
+event (an empty cell, a Parquet null). Fill or drop those rows with Data
+Studio's missing-value steps before the Data Split. A time column that holds
+dates or timestamps is refused too: give the time as a number (a duration).
+
+**not a number above 0**: some times are 0 or negative. Filter or fix those
+rows first.
 
 **holds no event (1)**: every row (or every training row) is censored,
 so there is nothing to learn from. Check the event column and the split.

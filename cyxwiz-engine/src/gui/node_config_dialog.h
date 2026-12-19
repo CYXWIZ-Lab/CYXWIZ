@@ -523,6 +523,7 @@ private:
         std::string summary;  // "n events · m censored (p%) · time a to b"
         std::string problem;  // what is wrong with the values, when anything is
         bool checked = false;  // false: the table is not in memory (checked when training starts)
+        bool missing = false;  // rows with no time or no event
     };
     EventColumnSummary event_summary_;
 

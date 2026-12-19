@@ -504,7 +504,7 @@ void CheckParquet() {
 
 // A Parquet file split by rows (a row split) and by a partition column: the
 // up-front check visits the rows the batcher serves, and only those; a part
-// with a time that is not a number is refused by name.
+// with a missing time, or a time that is not a number, is refused by name.
 void CheckParquetParts() {
     std::string error;
     {
@@ -574,6 +574,28 @@ void CheckParquetParts() {
                     Check(problem.empty() && summary.find("13 events") != std::string::npos,
                           "a partition with events passes: " + problem + summary);
             }
+        }
+        dataset.reset();
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    {
+        // A time with no value (a Parquet null) in the Train part.
+        arrow::DoubleBuilder time;
+        for (int i = 0; i < 40; ++i) (void)(i == 9 ? time.AppendNull() : time.Append(Times()[static_cast<size_t>(i)]));
+        std::shared_ptr<arrow::Array> times;
+        (void)time.Finish(&times);
+        auto table = Table(Times(), Events());
+        table = *table->SetColumn(table->schema()->GetFieldIndex("time"), arrow::field("time", arrow::float64()),
+                                  std::make_shared<arrow::ChunkedArray>(times));
+        const auto path = WriteParquet(table, "cyxwiz_time_to_event_null_time");
+        auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_parquet_null_time");
+        if (dataset) {
+            cyxwiz::ParquetArrowBatcher batcher(dataset, "time", 5, false, 1.0f, true);
+            const std::string problem = cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows");
+            Check(problem.find("time column 'time' has 1 row in the training rows with no value") !=
+                      std::string::npos,
+                  "a missing time is refused before the first batch: " + problem);
         }
         dataset.reset();
         std::error_code ec;

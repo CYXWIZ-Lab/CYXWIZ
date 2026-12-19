@@ -530,6 +530,7 @@ void DataInputDialog::RenderEventColumn() {
         "Optional. 1 = the event happened, 0 = censored (followed up to this time, no event yet).\n"
         "With an event column the Label column is the time (a number above 0): a time-to-event target\n"
         "(also called survival analysis), used when the graph's loss is a time-to-event loss (Cox Loss).\n"
+        "Every row needs both a time and an event: rows with either missing are refused (fill or drop them first).\n"
         "It is not an input feature. The graph's Data Split can override both columns, as it does the label.");
     const std::string time = available_columns_[static_cast<size_t>(label_column_idx_)];
     ImGui::PushTextWrapPos(0.0f);
@@ -558,6 +559,7 @@ void DataInputDialog::RenderEventColumn() {
                     event_summary_.problem = error;
                 } else {
                     event_summary_.problem = cyxwiz::TimeToEventCheck(time, event).Problem(counts, "the table");
+                    event_summary_.missing = counts.missing > 0;
                     event_summary_.summary = cyxwiz::TimeToEventCheck::Summary(counts);
                 }
                 if (!event_summary_.problem.empty())
@@ -568,8 +570,12 @@ void DataInputDialog::RenderEventColumn() {
     }
     if (!event_summary_.problem.empty()) {
         ImGui::TextColored(t.warning, "%s", event_summary_.problem.c_str());
-        ImGui::TextColored(t.text_dim, "An event column takes 1 (event) and 0 (censored). Map the codes with a Map "
-                                       "Values or SQL step before this column is used. Training refuses until then.");
+        ImGui::TextColored(t.text_dim, "%s",
+                           event_summary_.missing
+                               ? "Every row needs a time and an event: fill or drop the rows without one in Data "
+                                 "Studio before this column is used. Training refuses until then."
+                               : "An event column takes 1 (event) and 0 (censored). Map the codes with a Map Values or "
+                                 "SQL step before this column is used. Training refuses until then.");
     } else {
         ImGui::TextColored(t.success, "Time-to-event target: %s is the time, %s marks whether the event happened.",
                            time.c_str(), event.c_str());
