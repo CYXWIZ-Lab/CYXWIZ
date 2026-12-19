@@ -10527,18 +10527,20 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
     // The aligner's prior (TOFIX251 251.16a): a regulator of the same Means a
     // Monotonic Alignment reads only trains the aligner and is never spoken,
     // so it needs no Predicted durations.
-    const bool aligner_prior = encodings && std::any_of(nodes.begin(), nodes.end(), [&](const gui::MLNode& other) {
-        if (other.type != gui::NodeType::MonotonicAlignment || other.inputs.empty()) return false;
+    const int encodings_pin = encodings ? encodings->from_pin : -1;
+    bool aligner_prior = false;
+    for (const gui::MLNode& other : nodes) {
+        if (encodings_pin < 0 || other.type != gui::NodeType::MonotonicAlignment || other.inputs.empty()) continue;
         const int means_pin = other.inputs.front().id;
-        return std::any_of(links.begin(), links.end(), [&](const gui::NodeLink& link) {
-            return link.to_pin == means_pin && link.from_pin == encodings->from_pin;
-        });
-    });
-    if (!predicted && !aligner_prior) {
-        AddIssue(config, IssueLevel::Warning,
-                 name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a duration "
-                        "head to Predicted durations to make it speak.",
-                 node.id, node.name, errors::Compiler::InvalidConnectivity);
+        for (const gui::NodeLink& link : links)
+            if (link.to_pin == means_pin && link.from_pin == encodings_pin) aligner_prior = true;
+    }
+    if (!predicted) {
+        if (!aligner_prior)
+            AddIssue(config, IssueLevel::Warning,
+                     name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a "
+                            "duration head to Predicted durations to make it speak.",
+                     node.id, node.name, errors::Compiler::InvalidConnectivity);
     } else {
         const std::vector<size_t>* head = shape_from(predicted);
         const bool characters_known = encoded && encoded->size() == 2;
