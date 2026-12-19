@@ -267,11 +267,12 @@ void CheckDurationsAndPaddedTarget() {
     std::cout << "durations in Align mode, and a padded target\n";
     Install(Manifest());
     const auto align = Compile(AcceptanceGraph("durations").g);
-    Check(ErrorNode(align, "Durations in Align mode come from the aligner, which this build does not have: choose "
-                           "From a column on 'Speech', or unwire the durations pin") == "Speech",
+    Check(ErrorNode(align, "In Align mode the durations come from a Monotonic Alignment node, not from 'Speech': "
+                           "wire the Monotonic Alignment node's Durations output where the durations pin goes, or "
+                           "choose From a column on 'Speech'.") == "Speech",
           "durations in Align mode refused on the Data Input: " + ErrorsOf(align));
     const auto column = Compile(AcceptanceGraph("durations", {{"audio_durations", "column"}}).g);
-    Check(!Has(ErrorsOf(column), "Durations in Align mode"), "from a column, durations are read");
+    Check(!Has(ErrorsOf(column), "In Align mode"), "from a column, durations are read");
     Check(ErrorNode(column, "'Loss' reads every position of its targets, and the durations target is padded after "
                             "each row's text. Losses that read each row's length: MSE, L1, Smooth L1 and Huber "
                             "Loss") == "Loss",

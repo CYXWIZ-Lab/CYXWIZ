@@ -6771,6 +6771,44 @@ set_target_properties(test_computation_truth_length_regulator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ===== Test: Monotonic Alignment (TOFIX251 251.16a) =====
+# MonotonicAlignmentModule (cyxwiz/sequential.h): monotonic alignment search on
+# the device, against the straight VITS loops in NumPy float32 fed the same
+# score, Grad-TTS's log prior for the score, and the templates case
+# (reference/generate_monotonic_alignment_fixtures.py).
+set(CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/computation_truth/fixtures/monotonic_alignment_reference.json"
+)
+add_executable(test_computation_truth_monotonic_alignment
+    tests/computation_truth/test_computation_truth_monotonic_alignment.cpp
+)
+target_include_directories(test_computation_truth_monotonic_alignment PRIVATE
+    ${CMAKE_SOURCE_DIR}/cyxwiz-backend/include
+)
+target_link_libraries(test_computation_truth_monotonic_alignment PRIVATE
+    nlohmann_json::nlohmann_json
+    cyxwiz-backend
+)
+target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE
+    CYXWIZ_MONOTONIC_ALIGNMENT_FIXTURE="${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+)
+add_custom_target(copy_test_computation_truth_monotonic_alignment_fixture
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+        "$<TARGET_FILE_DIR:test_computation_truth_monotonic_alignment>/computation_truth_fixtures/monotonic_alignment_reference.json"
+    SOURCES "${CYXWIZ_MONOTONIC_ALIGNMENT_REFERENCE_FIXTURE}"
+    VERBATIM
+)
+add_dependencies(test_computation_truth_monotonic_alignment copy_test_computation_truth_monotonic_alignment_fixture)
+if(WIN32)
+    target_compile_definitions(test_computation_truth_monotonic_alignment PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)
+endif()
+set_target_properties(test_computation_truth_monotonic_alignment PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # ===== Test: time to event, the Cox Loss and the C-index (TOFIX269 269.1) =====
 # CoxLoss (core/cox_loss.h): Breslow's partial likelihood over a batch and its
 # gradient against torch's autograd; ConcordanceIndex (core/concordance_index.h)
@@ -9625,6 +9663,15 @@ if(MSVC)
 endif()
 add_test(NAME length_regulator_compile COMMAND test_length_regulator_compile)
 
+# ===== Test: Monotonic Alignment at Compile: Align mode, the made target, the copy rule's exception, each refusal by its words (TOFIX251 251.16a) =====
+add_executable(test_monotonic_alignment_compile tests/test_monotonic_alignment_compile.cpp)
+target_link_libraries(test_monotonic_alignment_compile PRIVATE cyxwiz-training-core)
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_compile PRIVATE /STACK:4194304)
+endif()
+add_test(NAME monotonic_alignment_compile COMMAND test_monotonic_alignment_compile)
+
 # ===== Test: the Length Regulator on the graph runtime: made lengths, padded frames, a Speak-shaped forward (TOFIX251 251.16) =====
 add_executable(test_length_regulator_graph_training tests/test_length_regulator_graph_training.cpp)
 target_include_directories(test_length_regulator_graph_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
@@ -9634,6 +9681,21 @@ if(MSVC)
     target_link_options(test_length_regulator_graph_training PRIVATE /STACK:4194304)
 endif()
 add_test(NAME length_regulator_graph_training COMMAND test_length_regulator_graph_training)
+
+# ===== Test: Monotonic Alignment in the training step: the made target read after the forward, the aligner's lengths, Q3 on a synthetic corpus, A7 (TOFIX251 251.16a) =====
+# Trains through the training executor: an oracle test (BeginTrainingOracleTest
+# pins the run's device), registered per device in CYXWIZ_ORACLE_TESTS below.
+add_executable(test_monotonic_alignment_training tests/test_monotonic_alignment_training.cpp)
+target_link_libraries(test_monotonic_alignment_training PRIVATE cyxwiz-training-core cyxwiz-backend)
+target_compile_features(test_monotonic_alignment_training PRIVATE cxx_std_20)
+target_include_directories(test_monotonic_alignment_training PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+target_compile_definitions(test_monotonic_alignment_training PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+set_target_properties(test_monotonic_alignment_training PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# The node registry is built inside the first Compile (as above).
+if(MSVC)
+    target_link_options(test_monotonic_alignment_training PRIVATE /STACK:4194304)
+endif()
 
 # ===== Test: several losses in one graph at Compile, each refusal by its words (TOFIX251 251.15) =====
 add_executable(test_graph_compiler_multi_loss tests/test_graph_compiler_multi_loss.cpp)
@@ -9882,6 +9944,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_computation_truth_attention_padding
     test_computation_truth_sequence_pool
     test_computation_truth_length_regulator
+    test_computation_truth_monotonic_alignment
     test_computation_truth_time_to_event
     test_computation_truth_sequence_windows
     test_computation_truth_sequence_batchnorm
@@ -9919,6 +9982,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_engine_node_parity
     test_graph_training_job
     test_masked_regression_training
+    test_monotonic_alignment_training
     test_run_resolver
     test_prefetch_batcher_forwarding
     test_modality_batcher_drop_last

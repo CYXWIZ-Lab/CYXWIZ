@@ -1273,6 +1273,9 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         {gui::NodeType::LengthRegulator, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a three-input layer without weights (Encodings, Durations, Predicted durations) in the graph "
          "runtime"},
+        {gui::NodeType::MonotonicAlignment, PipelineTrainingSupportRole::ModelLayer,
+         "compiled as a two-input layer without weights or gradient (Means, Frames) in the graph runtime: it gives "
+         "each character's frames"},
         {gui::NodeType::MultiHeadAttention, PipelineTrainingSupportRole::ModelLayer,
          "compiled as a trainable CPU-backed self-attention layer"},
         {gui::NodeType::LinearAttention, PipelineTrainingSupportRole::ModelLayer,

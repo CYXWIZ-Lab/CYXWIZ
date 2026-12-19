@@ -2124,7 +2124,7 @@ void NodeEditor::RenderNodes(const cyxwiz::TrainingNodeProgress* active) {
 
             // The output pins' labels: against the box's right edge, each on
             // its pin's row, in the icon's colour: readable on the node's own
-            // (paler for a pin nothing gives in this build; the theme's dim
+            // (paler for a pin that gives nothing in the chosen mode; the theme's dim
             // text cannot be read on it). The dots keep the node's colour.
             const ImVec4 label_color = ui::ReadableOn(t, ImGui::ColorConvertU32ToFloat4(bg_color));
             for (size_t i = 0; i < pin_labels.size() && i < node.outputs.size(); ++i) {

@@ -260,7 +260,8 @@ MLNode CreateGraphNode(NodeType type,
 
         case NodeType::CrossAttention:
         case NodeType::LinearAttention:
-        case NodeType::LengthRegulator: {
+        case NodeType::LengthRegulator:
+        case NodeType::MonotonicAlignment: {
             PopulateStaticNodeContractFromMetadata(node, next_pin_id_);
             break;
         }
@@ -1580,7 +1581,8 @@ void AddPairedSpeechFieldPins(MLNode& node, int& next_pin_id) {
         "The speaker's number in the Train rows' map, Int64 [batch]",
         "The recording's features from the feature node, Float32 [batch, frames, bins], 0 after each row's "
         "frames, with each row's frames",
-        "Mel frames per character, Int32 [batch, tokens], from the durations column or, in Align mode, the aligner",
+        "Mel frames per character, Int32 [batch, tokens], from the durations column; nothing in Align mode, where "
+        "a Monotonic Alignment node finds them",
     };
     static_assert(std::size(kDescriptions) == std::size(kPairedSpeechFieldPins));
     for (size_t i = 0; i < std::size(kPairedSpeechFieldPins); ++i) {

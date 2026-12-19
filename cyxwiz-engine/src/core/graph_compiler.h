@@ -507,7 +507,18 @@ struct CompiledLoss {
     // The named part its targets read (a paired speech set's); empty: the
     // Data Input's labels.
     std::string target_part;
-    bool target_padded = false;   // that part is padded after each row's steps
+    bool target_padded = false;   // that part (or the made target) is padded after each row's steps
+    // Targets made inside the model (TOFIX251 251.16a): a Monotonic
+    // Alignment's Durations, read after each forward in place of a batch
+    // part (the one target that does not leave the Data Loader, design
+    // tofix251_s16 section 16). node_id -1: a batch part or the labels.
+    struct MadeTarget {
+        int node_id = -1;  // the node that makes it
+        int pin_id = -1;   // its output pin
+        explicit operator bool() const { return node_id >= 0; }
+        bool operator==(const MadeTarget&) const = default;
+    };
+    MadeTarget target_made_by;
     bool continuous = false;      // numeric targets (MAE, RMSE); else classes (accuracy)
     size_t output_size = 0;       // the prediction's values per sample (its last axis)
     // An extension loss (TOFIX125 P7): it trains alone.
@@ -1250,6 +1261,26 @@ private:
                                                const std::vector<gui::NodeLink>& links,
                                                const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
                                                TrainingConfiguration& config, CompiledLayer& layer) const;
+
+    // A Monotonic Alignment in the shape walk (TOFIX251 251.16a): its Frames
+    // from the audio through a feature node (A3), its Means as wide as the
+    // Mel bins (A4), a prior loss that trains its Means (A5: a Length
+    // Regulator of the same Means by these Durations into a loss on the
+    // audio). Returns its output's sample shape, [characters]. (A6, its
+    // Durations unread, is checked in Compile over every node: such an
+    // aligner is off the training path.)
+    std::vector<size_t> CompileMonotonicAlignment(const gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                                                  const std::vector<gui::NodeLink>& links,
+                                                  const std::unordered_map<int, std::vector<size_t>>& pin_shapes,
+                                                  TrainingConfiguration& config) const;
+
+    // Each loss whose Targets are a Monotonic Alignment's Durations
+    // (TOFIX251 251.16a): CompiledLoss::target_made_by, target_padded (0
+    // after each row's characters); a loss that does not read each row's
+    // length (LossReadsTargetLengths) is refused, as one whose prediction is
+    // made from that node too (it would learn to copy its target).
+    void BindMadeLossTargets(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                             TrainingConfiguration& config) const;
 
     // A Labels pin may reach a loss's targets or a metric, through data and
     // preprocessing steps; one that reaches a node of the model is refused.

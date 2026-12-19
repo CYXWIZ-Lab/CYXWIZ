@@ -73,6 +73,7 @@ inline const char* LayerTypeName(gui::NodeType type) {
         case gui::NodeType::MultiHeadAttention: return "MultiHeadAttention";
         case gui::NodeType::CrossAttention: return "CrossAttention";
         case gui::NodeType::LengthRegulator: return "LengthRegulator";
+        case gui::NodeType::MonotonicAlignment: return "MonotonicAlignment";
         case gui::NodeType::LinearAttention: return "LinearAttention";
         case gui::NodeType::ConvTranspose2D: return "ConvTranspose2D";
         case gui::NodeType::Upsample: return "Upsample";
@@ -136,6 +137,7 @@ inline std::optional<cyxwiz::GpuOperationFamily> OperationFamilyOfLayer(gui::Nod
             return ask == LayerProviderAsk::Never ? F::AttentionNormalization : F::FusedAttention;
         case gui::NodeType::Dense:
         case gui::NodeType::LengthRegulator:  // one batched matmul (alignment x encodings)
+        case gui::NodeType::MonotonicAlignment:  // the score's one batched matmul, then the search
             return F::DenseMatmul;
         case gui::NodeType::Embedding:
             return F::EmbeddingIndexing;
@@ -243,6 +245,7 @@ inline bool IsKnownArrayFireTensorLayer(gui::NodeType type) {
         case gui::NodeType::MultiHeadAttention:
         case gui::NodeType::CrossAttention:
         case gui::NodeType::LengthRegulator:
+        case gui::NodeType::MonotonicAlignment:  // BatchMatMul, sums, lookups
         case gui::NodeType::TransformerEncoder:
         case gui::NodeType::CyxTransformerDecoder:
         case gui::NodeType::TransformerDecoder:

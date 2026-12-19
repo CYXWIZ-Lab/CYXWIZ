@@ -17,7 +17,7 @@ related:
 
 Repeats each character's vector by its duration in frames: [characters, D] -> [frames, D].
 
-FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate and Run Test read Durations (the Data Loader's durations pin, durations From a column); Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the Encodings only.
+FastSpeech's length regulator. Each row's characters in order, each repeated by its duration, then zero frames up to the batch's frame count (while training, the recordings' padded length). Training, Evaluate and Run Test read Durations (the Data Loader's durations pin with durations From a column, or a Monotonic Alignment's Durations in Align mode); Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it read them, so the padded frames stay out. One alignment matrix and one batched matmul on the run's device; the gradient reaches the Encodings only.
 
 | | |
 | --- | --- |
@@ -31,8 +31,8 @@ FastSpeech's length regulator. Each row's characters in order, each repeated by 
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Encodings** | Tensor | Yes | 1 | One vector per character [characters, D], from a layer that keeps the characters (Transformer Encoder, Embedding, an Add of the speaker). |
-| **Durations** | Tensor | Yes | 1 | Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a column). Read in training, Evaluate and Run Test. |
-| **Predicted durations** | Tensor | No | 1 | A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by Speak only; without it the model trains and cannot speak. |
+| **Durations** | Tensor | Yes | 1 | Frames per character [characters], whole numbers: the Data Loader's durations pin (durations From a column) or a Monotonic Alignment's Durations (Align mode). Read in training, Evaluate and Run Test. |
+| **Predicted durations** | Tensor | No | 1 | A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by Speak only; without it the model trains and cannot speak. The aligner's prior (the Length Regulator of the Means a Monotonic Alignment reads) needs none while another Length Regulator has them. |
 
 ## Outputs
 
@@ -77,11 +77,11 @@ Text Embedding -> Transformer Encoder -> Length Regulator -> Transformer Encoder
 ```
 
 ```text
-Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read Durations (the Data Loader's durations pin, durations From a column), so the frames match the recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it (a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the gradient reaches the Encodings only.
+Encodings [characters, D] in, Frames [frames, D] out: each row's characters in order, each repeated by its duration, then zero frames up to the batch's frame count. Training, Evaluate and Run Test read Durations (the Data Loader's durations pin with durations From a column, or a Monotonic Alignment's Durations in Align mode), so the frames match the recordings; Speak reads Predicted durations: frames per character = max(1, round((e^p - 1) x duration scale)), 0 after the text. Each row's frames are the sum of its durations, and the layers after it (a Transformer Encoder, the pools, Conv1D) read them, so the padded frames stay out. No weights; the gradient reaches the Encodings only.
 ```
 
 ## Tips
 
 - Lead its output through the layers after it into a loss on the Data Loader's audio pin: that loss decides the frames.
 - Wire a Time Distributed head with 1 unit to Predicted durations, trained by an MSE Loss on the durations with targets log1p, so the model can speak.
-- Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins)
+- Both Encodings and Durations must come from the same text (the Data Loader's text and durations pins, or a Monotonic Alignment whose Means come from that text)

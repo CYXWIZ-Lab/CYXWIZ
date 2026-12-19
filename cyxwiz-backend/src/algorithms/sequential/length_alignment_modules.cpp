@@ -1,11 +1,17 @@
 // The Length Regulator (TOFIX251 251.16): token vectors repeated by their
 // durations in frames, as one alignment matrix and one batched matmul on the
 // device (FastSpeech's length regulator; design tofix251_s16 section 4).
+// Monotonic Alignment (TOFIX251 251.16a): monotonic alignment search on the
+// device, the durations the Length Regulator reads while training (design
+// tofix251_s16 sections 12 and 14).
 
 #include <cyxwiz/sequential.h>
 
+#include "../arrayfire_eval.h"
+
 #include <arrayfire.h>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -18,9 +24,11 @@ namespace cyxwiz {
 
 namespace {
 
-[[noreturn]] void DeviceFailure(const char* what, const af::exception& e) {
-    throw std::runtime_error(std::string("Length Regulator: ") + what + " failed on the ArrayFire device: " +
-                             e.what());
+constexpr const char* kLengthRegulator = "Length Regulator";
+constexpr const char* kMonotonicAlignment = "Monotonic Alignment";
+
+[[noreturn]] void ThrowDeviceError(const char* module, const char* what, const af::exception& e) {
+    throw std::runtime_error(std::string(module) + ": " + what + " failed on the ArrayFire device: " + e.what());
 }
 
 std::string ShapeText(const std::vector<size_t>& shape) {
@@ -127,7 +135,7 @@ Tensor LengthRegulatorModule::SpeakDurations(const Tensor& predicted, const Sequ
         durations.eval();
         return Tensor::FromSemanticArray(durations, {batch, tokens});
     } catch (const af::exception& e) {
-        DeviceFailure("the frames per token from the predicted durations", e);
+        ThrowDeviceError(kLengthRegulator, "the frames per token from the predicted durations", e);
     }
 }
 
@@ -210,7 +218,7 @@ Tensor LengthRegulatorModule::ForwardInputs(const std::vector<Tensor>& inputs) {
         encodings_shape_ = shape;
         return output;
     } catch (const af::exception& e) {
-        DeviceFailure("the frames from the durations", e);
+        ThrowDeviceError(kLengthRegulator, "the frames from the durations", e);
     }
 }
 
@@ -235,7 +243,7 @@ std::vector<Tensor> LengthRegulatorModule::BackwardInputs(const Tensor& grad_out
         transposed.eval();
         return {Tensor::FromArrayRowMajor3D(transposed).BatchMatMul(grad_output), Tensor(), Tensor()};
     } catch (const af::exception& e) {
-        DeviceFailure("the encodings' gradient", e);
+        ThrowDeviceError(kLengthRegulator, "the encodings' gradient", e);
     }
 }
 
@@ -245,5 +253,292 @@ std::string LengthRegulatorModule::GetName() const {
          << ", duration_scale=" << duration_scale_ << ")";
     return name.str();
 }
+
+// ---------------------------------------------------------------------------
+// Monotonic Alignment
+//
+// The recurrence is VITS's (monotonic_align/core.pyx), cell for cell, on the
+// layout [tokens, batch] per frame (ArrayFire's first axis is the tokens), so
+// one frame is one element-wise step over every token and row:
+//
+//   Q(j, t) = S(j, t) + max(Q(j-1, t), Q(j-1, t-1))     on the band 0 <= t <= j
+//   Q(j, t) = -1e9                                       off it
+//   Q(-1, 0) = 0, Q(-1, t > 0) = -1e9, Q(j-1, -1) = -1e9
+//
+// The cell t == j reads Q(j-1, j) = -1e9 (off the band at j-1): VITS's
+// v_cur = max_neg when x == y; token 0 reads Q(j-1, -1) = -1e9: VITS's v_prev.
+// The band's other side (tokens a row cannot finish from) is not masked: a
+// cell on the band reads only cells on the band, as in VITS, which leaves
+// them raw. Tokens past a row's own count are never read either. Each cell is
+// the one float32 add of VITS's value[y, x] += max(v_prev, v_cur), so the same
+// score gives the same path. The decision of frame j at token t is "move down
+// a token": Q(j-1, t-1) > Q(j-1, t), strict, so a tie stays on the token
+// (VITS's value[y-1, x] < value[y-1, x-1]).
+//
+// Several frames per evaluation. A frame needs its neighbour token from the
+// frame before, and ArrayFire's lazy (JIT) kernels are element-wise only, so
+// one frame at a time costs a shift kernel and an evaluation each frame. K
+// frames are evaluated together instead: one gather gives K + 1 copies of the
+// state, copy m holding Q(j-1, t-m); frame j+k's copy m comes element-wise from
+// frame j+k-1's copies m and m+1 and the score shifted by m tokens, the cone
+// narrowing by one copy a frame to Q(j+K-1, t). The K frames' decisions are
+// packed into one float32 word per cell (bit k: frame j+k), and the new state
+// and the word are evaluated in one kernel. The adds are the same adds in the
+// same order, so every K gives the same durations (the level-1 test holds K =
+// 1, 2, 3, 4 and 7 to one reference).
+//
+// K = 4 (kFramesPerEvaluation). One kernel reads the state, K gathered copies,
+// K (K + 1) / 2 shifted score slices and the token index: 16 buffers at K = 4
+// (46 at K = 8), each a pointer plus its dims and strides (about 72 to 80
+// bytes), plus about 40 scalars and two outputs: about 1.5 KB. That fits with
+// room the kernel parameter space of CUDA (4 KB) and of desktop OpenCL
+// (NVIDIA 4352 bytes, AMD about 3.5 KB), where K = 8 would be at the limit;
+// the JIT tree is about 3 K + 4 deep, far below ArrayFire's height limit (100;
+// 50 on macOS OpenCL). Intel integrated GPUs give OpenCL kernels 1 KB, which
+// holds K = 2: there ArrayFire's own JIT heuristic evaluates part of the tree
+// first (more launches, the same values). The CPU backend has no parameter
+// limit. Nothing here is timed: the bound for a faster path (pointer doubling
+// or a custom kernel) is measured at 251.20.
+//
+// The backtrack goes the other way, K frames a chunk: one gather reads the
+// chunk's decision words at the K tokens the path can be on (it moves down at
+// most one token a frame), the K steps are element-wise over the rows, and
+// each frame adds one to its token's count, only on a row's own frames.
+
+namespace {
+
+constexpr double kMaxNegative = -1e9;  // VITS's max_neg; float32 holds it exactly
+
+// Each row's length as float32 [1, batch]; `fallback` for every row when
+// there are no lengths.
+af::array RowLengths(const SequenceLengths* lengths, size_t fallback, dim_t batch) {
+    if (!lengths) return af::constant(static_cast<double>(fallback), 1, batch, f32);
+    return af::moddims(lengths->Lengths().GetArray().as(f32), 1, batch);
+}
+
+void CheckLengths(const SequenceLengths* lengths, const char* what, size_t batch, size_t steps) {
+    if (!lengths) return;
+    if (lengths->Batch() != batch || lengths->MaxLength() != steps) {
+        throw std::invalid_argument(std::string("Monotonic Alignment's ") + what + " lengths are for [" +
+                                    std::to_string(lengths->Batch()) + " rows, " +
+                                    std::to_string(lengths->MaxLength()) + " steps], its input has [" +
+                                    std::to_string(batch) + " rows, " + std::to_string(steps) + " steps]");
+    }
+}
+
+}  // namespace
+
+Tensor MonotonicAlignmentModule::Forward(const Tensor& /*input*/) {
+    throw std::invalid_argument("Monotonic Alignment needs its Means and Frames inputs (ForwardInputs)");
+}
+
+Tensor MonotonicAlignmentModule::Backward(const Tensor& /*grad_output*/) {
+    throw std::invalid_argument("Monotonic Alignment returns one gradient per input (BackwardInputs)");
+}
+
+void MonotonicAlignmentModule::SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) {
+    if (slot == kTokenLengthsSlot) {
+        token_lengths_ = std::move(lengths);
+    } else if (slot == kFrameLengthsSlot) {
+        frame_lengths_ = std::move(lengths);
+    } else {
+        throw std::out_of_range("Monotonic Alignment reads 2 lengths (tokens, frames), not slot " +
+                                std::to_string(slot));
+    }
+}
+
+Tensor MonotonicAlignmentModule::AlignmentScore(const Tensor& means, const Tensor& frames) {
+    const auto& mu_shape = means.Shape();
+    const auto& y_shape = frames.Shape();
+    if (mu_shape.size() != 3 || mu_shape[0] == 0 || mu_shape[1] == 0 || mu_shape[2] == 0 ||
+        !IsFloat(means.GetDataType())) {
+        throw std::invalid_argument("Monotonic Alignment's Means must be floating point [batch, tokens, features], "
+                                    "got " +
+                                    ShapeText(mu_shape) + " " + TypeName(means.GetDataType()));
+    }
+    if (y_shape.size() != 3 || y_shape[0] == 0 || y_shape[1] == 0 || y_shape[2] == 0 ||
+        !IsFloat(frames.GetDataType())) {
+        throw std::invalid_argument("Monotonic Alignment's Frames must be floating point [batch, frames, features], "
+                                    "got " +
+                                    ShapeText(y_shape) + " " + TypeName(frames.GetDataType()));
+    }
+    if (mu_shape[0] != y_shape[0] || mu_shape[2] != y_shape[2]) {
+        throw std::invalid_argument("Monotonic Alignment's Means " + ShapeText(mu_shape) + " and Frames " +
+                                    ShapeText(y_shape) + " need the same batch and the same features");
+    }
+    const size_t batch = mu_shape[0], tokens = mu_shape[1], features = mu_shape[2], frame_count = y_shape[1];
+    try {
+        // Grad-TTS's log prior: y_square - y_mu_double + mu_square + const,
+        // y_mu_double = -(y . mu) exactly.
+        const af::array mu = means.GetSemanticArray().as(f32);  // [batch, tokens, features]
+        const af::array y = frames.GetSemanticArray().as(f32);  // [batch, frames, features]
+        af::array mu_transposed = af::reorder(mu, 0, 2, 1);      // [batch, features, tokens]
+        mu_transposed.eval();
+        const Tensor y_mu = Tensor::FromArrayRowMajor3D(y).BatchMatMul(Tensor::FromArrayRowMajor3D(mu_transposed));
+        const af::array y_square = -0.5 * af::sum(y * y, 2);                           // [batch, frames, 1]
+        af::array mu_square = af::reorder(-0.5 * af::sum(mu * mu, 2), 0, 2, 1);        // [batch, 1, tokens]
+        mu_square.eval();
+        const double constant = -0.5 * static_cast<double>(features) * std::log(2.0 * std::acos(-1.0));
+        af::array score = af::tile(y_square, 1, 1, static_cast<unsigned>(tokens)) + y_mu.GetSemanticArray() +
+                          af::tile(mu_square, 1, static_cast<unsigned>(frame_count), 1) + constant;
+        score.eval();
+        return Tensor::FromSemanticArray(score, {batch, frame_count, tokens});
+    } catch (const af::exception& e) {
+        ThrowDeviceError(kMonotonicAlignment, "the score of the frames under the means", e);
+    }
+}
+
+Tensor MonotonicAlignmentModule::BestPathDurations(const Tensor& score, const SequenceLengths* token_lengths,
+                                                   const SequenceLengths* frame_lengths,
+                                                   size_t frames_per_evaluation) {
+    const auto& shape = score.Shape();
+    if (shape.size() != 3 || shape[0] == 0 || shape[1] == 0 || shape[2] == 0 ||
+        score.GetDataType() != DataType::Float32) {
+        throw std::invalid_argument("Monotonic Alignment's score must be float32 [batch, frames, tokens], got " +
+                                    ShapeText(shape) + " " + TypeName(score.GetDataType()));
+    }
+    if (frames_per_evaluation == 0 || frames_per_evaluation > kMaxFramesPerEvaluation) {
+        throw std::invalid_argument("Monotonic Alignment evaluates 1 to " + std::to_string(kMaxFramesPerEvaluation) +
+                                    " frames together, not " + std::to_string(frames_per_evaluation));
+    }
+    const size_t batch = shape[0], frames = shape[1], tokens = shape[2];
+    CheckLengths(token_lengths, "token", batch, tokens);
+    CheckLengths(frame_lengths, "frame", batch, frames);
+    try {
+        const dim_t rows = static_cast<dim_t>(batch), steps = static_cast<dim_t>(tokens);
+        const unsigned per = static_cast<unsigned>(frames_per_evaluation);
+        const unsigned copies = static_cast<unsigned>((std::min)(frames_per_evaluation, frames));
+
+        // The score as [tokens, batch, frames]: frame j is the slice
+        // (span, span, j), a scalar index. shifted[m](t, b, j) = S(t - m, b, j)
+        // (a circular shift: the tokens t < m are masked where it is read).
+        af::array by_frame = af::reorder(score.GetSemanticArray(), 2, 0, 1);
+        by_frame.eval();
+        std::vector<af::array> shifted(copies);
+        shifted[0] = by_frame;
+        for (unsigned m = 1; m < copies; ++m) {
+            shifted[m] = af::shift(by_frame, static_cast<int>(m));
+            shifted[m].eval();
+        }
+        af::array token = af::range(af::dim4(steps, rows), 0, f32);
+        token.eval();
+        // Where copy m of the state reads: Q(max(t - m, 0), b), flat.
+        af::array gather;
+        {
+            const af::dim4 dims(steps, rows, static_cast<dim_t>(per) + 1);
+            const af::array from = af::range(dims, 0, s32) - af::range(dims, 2, s32);
+            gather = af::flat(af::select(from < 0, 0.0, from) + af::range(dims, 1, s32) * static_cast<int>(tokens));
+            gather.eval();
+        }
+
+        // Forward: Q(-1, t) = 0 at token 0, -1e9 elsewhere.
+        af::array state = af::select(token > 0.5, af::constant(kMaxNegative, steps, rows, f32), 0.0);
+        state.eval();
+        std::vector<af::array> decisions;
+        decisions.reserve((frames + per - 1) / per);
+        for (size_t first = 0; first < frames; first += per) {
+            const size_t count = (std::min)(static_cast<size_t>(per), frames - first);
+            const af::array gathered =
+                af::moddims(af::lookup(af::flat(state), gather), steps, rows, static_cast<dim_t>(per) + 1);
+            // level[m](t) = Q(j-1, t-m), -1e9 for t < m.
+            std::vector<af::array> level;
+            level.reserve(count + 1);
+            level.push_back(state);
+            for (size_t m = 1; m <= count; ++m) {
+                const af::array copy = gathered(af::span, af::span, static_cast<int>(m));
+                level.push_back(af::select(token < static_cast<double>(m), kMaxNegative, copy));
+            }
+            af::array packed;
+            for (size_t k = 0; k < count; ++k) {
+                const double frame = static_cast<double>(first + k);
+                // Frame j moves down a token where Q(j-1, t-1) > Q(j-1, t).
+                const af::array moves = (level[1] > level[0]).as(f32) * std::ldexp(1.0, static_cast<int>(k));
+                packed = k == 0 ? moves : packed + moves;
+                std::vector<af::array> next;
+                next.reserve(count - k);
+                for (size_t m = 0; m + k < count; ++m) {
+                    const af::array frame_score = shifted[m](af::span, af::span, static_cast<int>(first + k));
+                    const af::array value = frame_score + (af::max)(level[m], level[m + 1]);
+                    const af::array on_band =
+                        token >= static_cast<double>(m) && token <= frame + static_cast<double>(m);
+                    next.push_back(af::select(on_band, value, kMaxNegative));
+                }
+                level = std::move(next);
+            }
+            state = level.front();  // Q(first + count - 1, t)
+            EvalArrays(state, packed);
+            decisions.push_back(packed);
+        }
+
+        // Backtrack: from each row's last token at its last frame.
+        const af::array row_frames = RowLengths(frame_lengths, frames, rows);
+        af::array index = RowLengths(token_lengths, tokens, rows) - 1.0;
+        index.eval();
+        af::array counts = af::constant(0.0, steps, rows, f32);
+        const af::array offset = af::range(af::dim4(static_cast<dim_t>(per), rows), 0, f32);
+        const af::array row_start =
+            af::range(af::dim4(static_cast<dim_t>(per), rows), 1, f32) * static_cast<double>(tokens);
+        for (size_t chunk = decisions.size(); chunk-- > 0;) {
+            const size_t first = chunk * per;
+            const size_t count = (std::min)(static_cast<size_t>(per), frames - first);
+            // The chunk's words at tokens index - m (m < K; clamped at token 0).
+            af::array at = af::tile(index, per) - offset;
+            at = (af::select(at < 0.0, 0.0, at) + row_start).as(s32);
+            at.eval();
+            const af::array window = af::moddims(af::lookup(af::flat(decisions[chunk]), af::flat(at)),
+                                                 static_cast<dim_t>(per), rows);
+            af::array moved = af::constant(0.0, 1, rows, f32);
+            for (size_t step = 0; step < count; ++step) {
+                const size_t k = count - 1 - step;
+                const double frame = static_cast<double>(first + k);
+                const af::array current = index - moved;
+                const af::array active = row_frames > frame;
+                counts = counts + (token == af::tile(current, static_cast<unsigned>(tokens)) &&
+                                   af::tile(active, static_cast<unsigned>(tokens)))
+                                      .as(f32);
+                af::array word = window.row(0);
+                for (size_t m = 1; m <= step; ++m) {
+                    const af::array row_word = window.row(static_cast<int>(m));
+                    word = af::select(moved == static_cast<double>(m), row_word, word);
+                }
+                // Bit k of the word, by exact float steps (a power-of-two
+                // scale and floors).
+                const af::array high = af::floor(word * std::ldexp(1.0, -static_cast<int>(k)));
+                const af::array bit = high - 2.0 * af::floor(high * 0.5);
+                moved = moved + (bit > 0.5 && current > 0.5 && active).as(f32);
+            }
+            index = index - moved;
+            counts.eval();
+            index.eval();
+        }
+        af::array durations = af::transpose(counts).as(s32);  // [batch, tokens]
+        durations.eval();
+        return Tensor::FromSemanticArray(durations, {batch, tokens});
+    } catch (const af::exception& e) {
+        ThrowDeviceError(kMonotonicAlignment, "the best path of tokens over frames", e);
+    }
+}
+
+Tensor MonotonicAlignmentModule::ForwardInputs(const std::vector<Tensor>& inputs) {
+    // The lengths serve this forward only.
+    const std::shared_ptr<const SequenceLengths> token_lengths = std::move(token_lengths_);
+    const std::shared_ptr<const SequenceLengths> frame_lengths = std::move(frame_lengths_);
+    token_lengths_.reset();
+    frame_lengths_.reset();
+    if (inputs.size() != 2) {
+        throw std::invalid_argument("Monotonic Alignment needs 2 inputs (Means, Frames), got " +
+                                    std::to_string(inputs.size()));
+    }
+    const Tensor score = AlignmentScore(inputs[0], inputs[1]);
+    return BestPathDurations(score, token_lengths.get(), frame_lengths.get(), kFramesPerEvaluation);
+}
+
+std::vector<Tensor> MonotonicAlignmentModule::BackwardInputs(const Tensor& /*grad_output*/) {
+    // An argmax: no gradient reaches the Means or the Frames (Grad-TTS runs it
+    // under no_grad). The Means learn through the prior loss.
+    return {Tensor(), Tensor()};
+}
+
+std::string MonotonicAlignmentModule::GetName() const { return "MonotonicAlignment"; }
 
 }  // namespace cyxwiz

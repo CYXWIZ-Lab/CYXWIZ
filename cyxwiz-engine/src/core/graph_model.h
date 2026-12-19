@@ -713,6 +713,9 @@ enum class NodeType {
     // ===== Appended time-to-event loss (TOFIX269 269.1) =====
     CoxLoss,            // Cox partial likelihood (Breslow ties) over the batch: time + event targets
 
+    // ===== Appended speech aligner (TOFIX251 251.16a) =====
+    MonotonicAlignment, // each token's frames along the most likely monotonic path (Glow-TTS / VITS MAS)
+
     // ===== Appended classic time-to-event model (TOFIX269 269.2) =====
     CoxModel,           // penalised Cox proportional hazards fit (Newton-Raphson): risk, coefficients, Model
 

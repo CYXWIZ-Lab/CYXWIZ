@@ -44,11 +44,6 @@ inline constexpr const char* kSpeakerMap = "speaker_map";
 // Mel frames a row's durations may be off from its clip's and still be read:
 // the difference goes to the last token (TOFIX251 251.11, the lead's ruling).
 inline constexpr int64_t kSpeechDurationsTolerance = 2;
-// Why the durations pin cannot be wired in Align mode (TOFIX251 251.13; the
-// aligner comes with 251.16a): Compile refuses the pin in these words, and
-// the Data Input dialog and Properties say it so.
-inline constexpr const char* kPairedDurationsNeedAligner =
-    "Durations in Align mode come from the aligner, which this build does not have";
 
 // The cell trimmed (spaces, tabs, line ends) and, with `lowercase`, lowered
 // one code point to one code point (TextProcessing::ToLowercase), so the
@@ -168,5 +163,13 @@ std::optional<std::vector<int32_t>> FitSpeechDurations(std::vector<int32_t> dura
 // empty when they can. Rows without durations are not checked.
 std::string SpeechDurationsRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
                                    const std::vector<int64_t>& frames, const audio::AudioFeatureSpec& spec, int rate);
+// Why `rows` cannot be aligned by a Monotonic Alignment node (TOFIX251
+// 251.16a, design tofix251_s16 A7): the first row whose text (read with
+// `lowercase`, as the vocabulary reads it) has more characters than its Mel
+// frames (`frames`, one per row: a batcher passes its prepared set's), by
+// line and path; empty when every row has a frame for each character. A
+// monotonic path gives every character at least one frame.
+std::string SpeechAlignRefusal(const AudioManifest& manifest, const std::vector<size_t>& rows,
+                               const std::vector<int64_t>& frames, bool lowercase);
 
 }  // namespace cyxwiz

@@ -111,8 +111,8 @@ bool ColumnCombo(const char* id, const view::PairedColumnRow& row, std::string& 
 }
 
 // The Output pins card (mockup M2): the four pins as the canvas has them,
-// each on its line (a pin nothing gives in this build in the disabled text
-// colour), and where they are: on the Data Loaders named in `loaders` (null:
+// each on its line (a pin that gives nothing in the chosen mode in the
+// disabled text colour), and where they are: on the Data Loaders named in `loaders` (null:
 // the canvas is not known).
 void OutputPinsCard(const view::PairedSpeechSettings& settings, const std::vector<std::string>* loaders) {
     const auto& t = cyxwiz::ui::CurrentTokens();
@@ -378,7 +378,8 @@ void DataInputDialog::RenderPairedSpeech() {
     if (paired_.durations == cyxwiz::AudioDurationsMode::Column)
         for (const auto& row : rows)
             if (row.role == cyxwiz::PairedSpeechRole::Durations) picker(row);
-    Under(t.warning, view::PairedDurationsText(paired_));
+    // What the chosen way gives: neither is a fault, so the dim text.
+    Under(t.text_dim, view::PairedDurationsText(paired_));
 
     // Text into tokens.
     Section("Text into tokens", view::PairedField::Tokenizer);

@@ -2831,7 +2831,7 @@
    "gap": "no multi-step training trajectory vs PyTorch; float32 only"
   },
   "LengthRegulatorModule": {
-   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",
+   "checks": "token vectors repeated by their durations vs torch.repeat_interleave per row padded with zero frames to the frame count and cut there, and dL/dx through autograd, within 1e-6 (float64 reference), 7 cases: padded tokens (0 frames), a real token of 0 frames, one token holding every frame, a single token, a row cut at the frame count, the frame count given (the recordings') or the longest row's, the regulator reading the Speak rule's durations; the lengths it makes (min(sum, frame count)) exactly; the Speak rule on a duration head's prediction exactly (log1p and frames forms, duration scale 0.25 to 4, [B,T] and [B,T,1], at least one frame on a real token, none on a padded one), 5 cases; engine vs engine: a padded token's gradient exactly 0, no gradient for Durations and Predicted, Durations read over Predicted, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: a Length Regulator graph (a text encoder, the regulator on the durations pin, a transformer encoder over the frames reading the lengths the regulator makes, an L1 loss on the audio's Mel bands and a log1p duration loss) trained 20 steps from the Engine's own PyTorch export: the running loss and every parameter within 1e-4, the first step's outputs, losses and gradients within 1e-5",
    "evidence": [
     {
      "test": "test_computation_truth_length_regulator",
@@ -2850,9 +2850,46 @@
       "speak_cases/frames",
       "speak_cases/frames_fast"
      ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/speech_length_regulator"
+     ]
     }
    ],
-   "gap": "level 1 only here; inside a graph and a training trajectory with the graph runtime's commits"
+   "gap": "float32 only; one 20-step trajectory (CPU fixture)"
+  },
+  "MonotonicAlignmentModule": {
+   "checks": "monotonic alignment search vs the straight VITS loops (monotonic_align/core.pyx) in NumPy float32 fed the same score: durations exactly equal for 1, 2, 3, 4 (the module's) and 7 frames evaluated together, 9 cases: random score, exact ties at the backtrack's decisions, every cell a tie, as many tokens as frames, one token, padding on both axes with large values in the padded cells, one row much shorter, frame counts past a multiple of the count, few frames; each row's durations sum to its frames, at least 1 on a real token, 0 on a padded one; the score from means and frames vs Grad-TTS's log prior (float64) within 1e-5; templates repeated by known durations plus noise give those durations exactly; engine vs engine: no gradient for Means and Frames, the lengths serve one forward, wrong inputs refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi); level 2: the aligner graph (the means and the audio's Mel bands searched, a prior regulator and a decoder regulator on the found durations, a duration loss whose target is those durations) trained 20 steps from the Engine's own PyTorch export: the durations exactly at every step (each search's nearest decision more than 0.1 from a tie), the running loss and every parameter within 1e-4, the first step within 1e-5",
+   "evidence": [
+    {
+     "test": "test_computation_truth_monotonic_alignment",
+     "fixture": "monotonic_alignment_reference.json",
+     "cases": [
+      "score_cases/random",
+      "score_cases/ties",
+      "score_cases/all_ties",
+      "score_cases/tokens_equal_frames",
+      "score_cases/one_token",
+      "score_cases/padding_both_axes",
+      "score_cases/one_row_much_shorter",
+      "score_cases/wide",
+      "score_cases/few_frames",
+      "score_from_means",
+      "templates"
+     ]
+    },
+    {
+     "test": "test_oracle_train",
+     "fixture": "train_trajectory_pytorch.json",
+     "cases": [
+      "models/speech_aligner"
+     ]
+    }
+   ],
+   "gap": "float32 only; one 20-step trajectory (CPU fixture)"
   },
   "CoxLoss": {
    "checks": "Breslow partial likelihood (mean over the batch's events) and dL/d(log risk) vs PyTorch autograd (float64 reference, [B,B] risk-set mask + logsumexp), within 2e-5 + 2e-4 |torch|, 8 cases: distinct times, tied times, one event, every row an event, no event (loss 0, gradient 0), large log risks (mean 90), one row, 600 rows; the mean denominator is the event count exactly; [B] and [B,1] predictions alike; a shift of every log risk leaves loss and gradient unchanged; [B,1] targets and [B,2] predictions refused; device-selectable (CYXWIZ_TEST_ARRAYFIRE_BACKEND cpu/cuda/opencl/oneapi)",

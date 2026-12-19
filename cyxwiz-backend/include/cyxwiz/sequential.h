@@ -1327,6 +1327,77 @@ private:
 };
 
 /**
+ * @brief Monotonic Alignment (monotonic alignment search, Glow-TTS / VITS /
+ * Grad-TTS): each token's frames along the most likely monotonic path of
+ * tokens over frames.
+ *
+ * Two inputs, in pin order: Means float [batch, tokens, F], each token's Mel
+ * mean made by the model; Frames float [batch, frames, F], the recordings'
+ * Mel frames. Returns Durations int32 [batch, tokens]: each row's real tokens
+ * get at least one frame each and sum to the row's frames; padded tokens get
+ * 0. No gradient flows through it (an argmax): BackwardInputs returns
+ * {empty, empty}. The Means learn through a loss on them (Grad-TTS's prior
+ * loss: a Length Regulator of the Means by these Durations into an MSE on the
+ * frames).
+ *
+ * The score of frame j under token t is Grad-TTS's unit-variance Gaussian
+ * log-likelihood, AlignmentScore. The path starts on the first token at the
+ * first frame, ends on the row's last token at its last frame, and moves on by
+ * at most one token a frame; it maximises the sum of its frames' scores
+ * (BestPathDurations: the VITS recurrence, the same float32 adds in the same
+ * order, so the same score gives the same durations).
+ *
+ * Lengths (SequenceLengthsBySlotReader, one forward each): slot
+ * kTokenLengthsSlot, the tokens' (the Means'); slot kFrameLengthsSlot, the
+ * frames'. Without them every token, or every frame, is real. A row with more
+ * tokens than frames has no monotonic path; its durations are not defined
+ * (the batcher refuses such rows before training).
+ */
+class CYXWIZ_API MonotonicAlignmentModule : public Module, public SequenceLengthsBySlotReader {
+public:
+    static constexpr size_t kTokenLengthsSlot = 0;
+    static constexpr size_t kFrameLengthsSlot = 1;
+    // Frames of the recurrence evaluated together on the device (one kernel
+    // where the device's kernel parameter space holds them; see the source).
+    static constexpr size_t kFramesPerEvaluation = 4;
+    static constexpr size_t kMaxFramesPerEvaluation = 16;
+
+    MonotonicAlignmentModule() = default;
+
+    Tensor Forward(const Tensor& input) override;
+    Tensor Backward(const Tensor& grad_output) override;
+    size_t InputCount() const override { return 2; }
+    Tensor ForwardInputs(const std::vector<Tensor>& inputs) override;
+    std::vector<Tensor> BackwardInputs(const Tensor& grad_output) override;
+    std::string GetName() const override;
+
+    size_t SequenceLengthSlots() const override { return 2; }
+    void SetSequenceLengthsAt(size_t slot, std::shared_ptr<const SequenceLengths> lengths) override;
+
+    // The score S float32 [batch, frames, tokens] of `frames` [batch, frames,
+    // F] under `means` [batch, tokens, F] (float32 or float64):
+    // S[b, j, t] = -0.5 |y_bj|^2 + y_bj . mu_bt - 0.5 |mu_bt|^2 - 0.5 F log(2 pi),
+    // y . mu by one batched matmul. Throws std::invalid_argument for other
+    // shapes or types.
+    static Tensor AlignmentScore(const Tensor& means, const Tensor& frames);
+
+    // The durations int32 [batch, tokens] along the best monotonic path
+    // through `score` float32 [batch, frames, tokens], each row cropped to its
+    // `token_lengths` and `frame_lengths` (null: all). On the device: one
+    // loop over frames, vectorised over tokens and rows, then one back over
+    // them; `frames_per_evaluation` frames of each loop (1 to
+    // kMaxFramesPerEvaluation) are evaluated together, with the same results
+    // for every count.
+    static Tensor BestPathDurations(const Tensor& score, const SequenceLengths* token_lengths,
+                                    const SequenceLengths* frame_lengths,
+                                    size_t frames_per_evaluation = kFramesPerEvaluation);
+
+private:
+    std::shared_ptr<const SequenceLengths> token_lengths_;  // for the next forward only
+    std::shared_ptr<const SequenceLengths> frame_lengths_;  // for the next forward only
+};
+
+/**
  * @brief Linear (kernel) self-attention (Katharopoulos et al. 2020, TOFIX140 Group C).
  *
  * Input and output [batch, seq_len, embed_dim]. Per head, with learned

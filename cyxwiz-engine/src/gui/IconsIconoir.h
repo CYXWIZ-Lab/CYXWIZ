@@ -59,3 +59,5 @@
 #define ICON_IO_TARGET       "\xee\x88\xbc"  // U+E23C gps
 #define ICON_IO_FLASH        "\xee\x87\xbb"  // U+E1FB flash
 #define ICON_IO_APPS         "\xee\x80\xab"  // U+E02B app-window
+#define ICON_IO_ARROW_SEPARATE "\xee\x81\x90"  // U+E050 arrow-separate
+#define ICON_IO_PATH_ARROW "\xee\x8e\x82"  // U+E382 path-arrow

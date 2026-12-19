@@ -3755,6 +3755,9 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
                 pair_margins.Add(pair_step->margins);
             } else {
                 predictions = StepForward(step);
+                // A loss target the model makes (a Monotonic Alignment's
+                // Durations, TOFIX251 251.16a), read after the forward.
+                batches.ReadMadeTargets(*model_, step);
             }
             TrainingProfileStageFence();
             const auto forward_ms =
@@ -4017,7 +4020,7 @@ ObjectiveEvaluationMetrics TrainingExecutor::Evaluate(TrainingPassBatches& batch
                 pair_margins.Add(pairs.margins);
                 last_predictions_ = std::move(pairs.chosen_logits);
             } else {
-                last_predictions_ = EvaluateStep(*model_, config_, step, pass);
+                last_predictions_ = EvaluateStep(*model_, config_, batches, step, pass);
             }
         } catch (...) {
             RethrowNamingBatch("Batch " + std::to_string(evaluation.batches) + " of the evaluation after epoch " +

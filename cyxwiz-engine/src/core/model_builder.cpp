@@ -948,6 +948,16 @@ bool BuildSequential(
                 break;
             }
 
+            case gui::NodeType::MonotonicAlignment: {
+                // Each character's frames along the best monotonic path
+                // (TOFIX251 251.16a); the graph runtime feeds its two inputs
+                // (MonotonicAlignmentModule::ForwardInputs). No weights, no
+                // gradient, no settings.
+                model.Add<MonotonicAlignmentModule>();
+                CYXWIZ_BUILDER_INFO("  [{}] MonotonicAlignment", i);
+                break;
+            }
+
             case gui::NodeType::LinearAttention: {
                 // Kernel self-attention over [batch, length, embed_dim] (TOFIX140 Group C).
                 const auto param = [&](const char* key, const char* fallback) {

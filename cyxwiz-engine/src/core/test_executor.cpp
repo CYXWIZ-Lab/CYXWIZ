@@ -494,7 +494,7 @@ void TestExecutor::TestImpl(int batch_size, TestBatchCallback batch_cb,
                 TestExecutor* executor;
                 ~StopWatching() { executor->WatchLayerFeatures(false); }
             } stop_watching{this};
-            const Tensor predictions = EvaluateStep(*model_, config_, step, pass);
+            const Tensor predictions = EvaluateStep(*model_, config_, batches, step, pass);
             KeepRowResults(*step.batch, predictions);
 
             const bool report = ReportsTestBatch(config_, batch_num, total, step.last);
@@ -851,7 +851,7 @@ void TestExecutor::TestMetricLearning(IBatcher& rows, int batch_size) {
     while (!ShouldStop() && !batches.Complete()) {
         if (batch_limit_ > 0 && loss_batches >= batch_limit_) break;
         if (!batches.Next(step)) break;
-        EvaluateStep(*model_, config_, step, pass);
+        EvaluateStep(*model_, config_, batches, step, pass);
         ++loss_batches;
     }
     float test_loss = 0.0f;

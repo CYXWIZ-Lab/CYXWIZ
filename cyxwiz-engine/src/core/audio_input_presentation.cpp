@@ -965,9 +965,8 @@ PairedSpeechSettings WithLjSpeechSettings(PairedSpeechSettings settings, size_t 
 
 std::string PairedDurationsText(const PairedSpeechSettings& settings) {
     if (settings.durations == AudioDurationsMode::Align)
-        return "Each character's Mel frames are to be found by alignment while training; nothing is read from the "
-               "file. " + std::string(kPairedDurationsNeedAligner) + ": Compile refuses the durations pin wired in "
-               "this mode.";
+        return "Align: a Monotonic Alignment node in the graph finds each character's frames while training; "
+               "nothing is read from the file, and the Data Loader's durations pin gives nothing in this mode.";
     const std::string column = settings.durations_column.empty() ? "durations" : settings.durations_column;
     return "Column " + Quoted(column) + ": one whole number of Mel frames per character, separated by spaces; a row's "
            "numbers must add up to its recording's Mel frames, within " + std::to_string(kSpeechDurationsTolerance) +
@@ -990,11 +989,11 @@ PairedOutputPinsView PairedOutputPins(const PairedSpeechSettings& settings, cons
             pin.contract = "Float32 [batch, frames, bins] + lengths, from the Mel node after it";
         } else {
             pin.contract = std::string("Int32 [batch, tokens]") + kDot +
-                           (align ? "from the aligner while training" : "from the column");
+                           (align ? "nothing in Align mode" : "from the column");
             if (align) {
                 pin.tone = PinLabelTone::Disabled;
-                pin.hover_note = "Align: from the aligner while training; Compile refuses it wired until the aligner "
-                                 "exists.";
+                pin.hover_note = "Align: a Monotonic Alignment node in the graph finds each character's frames while "
+                                 "training; this pin gives nothing in this mode.";
             } else {
                 pin.hover_note = "From the column " +
                                  Quoted(settings.durations_column.empty() ? "durations" : settings.durations_column) +

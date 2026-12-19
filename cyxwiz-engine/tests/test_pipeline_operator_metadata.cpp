@@ -1764,6 +1764,24 @@ void CheckLengthRegulatorContract(cyxwiz::NodeMetadataRegistry& metadata) {
           "Length Regulator settings: predicted_form (log1p), duration_scale (1.0)");
 }
 
+// Monotonic Alignment (TOFIX251 251.16a): two required inputs, Durations out
+// (not required: unread, Compile warns), no settings; it compiles and trains.
+void CheckMonotonicAlignmentContract(cyxwiz::NodeMetadataRegistry& metadata) {
+    const auto* aligner = metadata.GetMetadata(gui::NodeType::MonotonicAlignment);
+    Check(aligner && aligner->status == cyxwiz::NodeImplementationStatus::Implemented && aligner->badge.empty() &&
+              cyxwiz::CanAddNodeToGraph(*aligner),
+          "Monotonic Alignment is implemented and can be added");
+    if (!aligner) return;
+    Check(aligner->category == cyxwiz::NodeCategory::Layers, "Monotonic Alignment is a layer (a model node)");
+    CheckSupportAxis(aligner, "Compile", "supported", true, TypeId(gui::NodeType::MonotonicAlignment));
+    Check(aligner->inputs.size() == 2 && aligner->inputs[0].name == "Means" && aligner->inputs[0].required &&
+              aligner->inputs[1].name == "Frames" && aligner->inputs[1].required,
+          "Monotonic Alignment inputs: Means, Frames");
+    Check(aligner->outputs.size() == 1 && aligner->outputs[0].name == "Durations" && !aligner->outputs[0].required,
+          "Monotonic Alignment output: Durations (not required)");
+    Check(aligner->parameters.empty(), "Monotonic Alignment has no settings");
+}
+
 void CheckAttentionFamilyContract(
     cyxwiz::NodeMetadataRegistry& metadata) {
     // Cross Attention trains (TOFIX140 Group C): Query over Key / Value.
@@ -3708,6 +3726,7 @@ int main() {
     CheckBlockedNormalizationFamilyContract(metadata);
     CheckAttentionFamilyContract(metadata);
     CheckLengthRegulatorContract(metadata);
+    CheckMonotonicAlignmentContract(metadata);
     CheckImplementedRecurrentConfigurationContract(metadata);
     CheckDataValidatorReferenceContract(metadata);
     CheckDataValidatorOutputMigrationGuard();
