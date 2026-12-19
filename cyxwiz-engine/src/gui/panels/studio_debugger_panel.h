@@ -35,6 +35,7 @@
 namespace cyxwiz {
 
 class LiveGraphCompile;
+namespace studio_hover { struct Evidence; }
 struct StudioRestart;
 struct StudioOptimizerView;
 class DebugModelSession;
@@ -183,6 +184,7 @@ public:
     void Clear();
 
     bool HasSession() const { return has_session_; }
+    void ReadCanvasEvidence(int id, int pin, bool input, studio_hover::Evidence& out) const;
     std::string GetSelectedTraceIdForAssistant() const;
     std::string BuildAssistantDebuggerContextJson() const;
     std::string BuildAssistantTrainingContextJson() const;

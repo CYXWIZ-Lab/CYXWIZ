@@ -45,6 +45,7 @@ class PipelineExecutor;
 class PipelineExecutionTracker;
 struct TaskInfo;
 struct TrainingNodeProgress;
+namespace studio_hover { struct Evidence; }
 namespace guided { struct CheckNode; }
 }
 
@@ -307,6 +308,8 @@ public:
     NodeEditor();
     ~NodeEditor();
     StudioNavigation& Navigation() { return navigation_; }
+    using HoverEvidence = std::function<void(const MLNode&, const NodePin*, cyxwiz::studio_hover::Evidence&)>;
+    void SetHoverEvidence(HoverEvidence read) { hover_evidence_ = std::move(read); }
 
     // Cancels background work this editor owns (the data pipeline run) and
     // drops its pending UI delivery. Called on project close and destruction.
@@ -991,7 +994,8 @@ private:
     uint64_t graph_generation_ = 0;
     bool clear_confirm_requested_ = false;
     void RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::TrainingNodeProgress* active);
-    void RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active);
+    HoverEvidence hover_evidence_;
+    void RenderCanvasTooltip(const MLNode&, const NodePin*, const cyxwiz::TrainingNodeProgress*);
     void SyncPipelineExecutionVisualization();
     void RenderMinimap();
     // The strip along the canvas bottom: the counts, the selection and what

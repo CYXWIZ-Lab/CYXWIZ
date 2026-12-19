@@ -1254,6 +1254,12 @@ MainWindow::MainWindow()
                 return {};
             }
         });
+        node_editor_->SetHoverEvidence([this](const MLNode& node, const NodePin* pin,
+                                               cyxwiz::studio_hover::Evidence& evidence) {
+            if (studio_debugger_panel_)
+                studio_debugger_panel_->ReadCanvasEvidence(node.id, pin ? pin->id : -1,
+                                                          pin && pin->is_input, evidence);
+        });
         studio_debugger_panel_->current_graph = [this]() {
             if (!node_editor_) return cyxwiz::StudioRecording{};
             const auto& nodes = node_editor_->GetNodes();

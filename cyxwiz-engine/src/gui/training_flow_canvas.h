@@ -100,6 +100,10 @@ public:
 
     // The one line on what moves on a hovered wire (beside the canvas's own hover).
     void LinkHoverTooltip(int link_id) const;
+    std::string CompiledTag(int link_id) const {
+        const auto* link = Find(link_id);
+        return link ? link->tag : std::string{};
+    }
     const std::vector<studio::Rect>& MetricBounds() const { return metric_bounds_; }
 
 private:

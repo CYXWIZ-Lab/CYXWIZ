@@ -1,5 +1,4 @@
 #include "node_documentation.h"
-#include "../core/extension_node_metadata.h"
 #include "../core/node_metadata_registry.h"
 #include "ui_tokens.h"
 #include <imgui.h>
@@ -29,23 +28,9 @@ void NodeDocumentationManager::RenderTooltip(NodeType type) {
     RenderTooltip(registry.GetMetadata(type), GetDocumentation(type));
 }
 
-void NodeDocumentationManager::RenderTooltip(const MLNode& node) {
-    if (node.type != NodeType::PluginCustom) {
-        auto& registry = cyxwiz::NodeMetadataRegistry::Instance();
-        registry.Initialize();
-        RenderTooltip(registry.GetMetadata(node.type), GetDocumentation(node.type), &node);
-        return;
-    }
-    const auto metadata = cyxwiz::ResolveNodeMetadata(node);
-    RenderTooltip(metadata ? &*metadata : nullptr, nullptr, &node);
-}
-
 void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadata,
-                                             const NodeDocumentation* doc, const MLNode* instance) {
-    if (!metadata && !doc) {
-        if (instance) ImGui::SetTooltip("%s (#%d)\n%s", instance->name.c_str(), instance->id, instance->description.c_str());
-        return;
-    }
+                                             const NodeDocumentation* doc) {
+    if (!metadata && !doc) return;
 
     const std::string title = metadata ? metadata->name : doc->title;
     const std::string category = metadata
@@ -74,12 +59,6 @@ void NodeDocumentationManager::RenderTooltip(const cyxwiz::NodeMetadata* metadat
     // Every line wraps at one width, so a long parameter description or
     // usage line cannot stretch the tooltip across the screen.
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-
-    if (instance) {
-        ImGui::TextWrapped("%s (#%d)", instance->name.c_str(), instance->id);
-        if (!instance->description.empty()) ImGui::TextWrapped("%s", instance->description.c_str());
-        ImGui::Separator();
-    }
 
     // Description
     if (!brief.empty()) {

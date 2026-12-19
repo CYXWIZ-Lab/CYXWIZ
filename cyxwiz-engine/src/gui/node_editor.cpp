@@ -660,57 +660,17 @@ void NodeEditor::Render() {
             ImNodes::IsNodeHovered(&hovered_node_id);
         node_hovered_last_frame_ = is_node_hovered;
 
-        // Pin hover tooltip for all nodes (after EndNodeEditor)
         int hovered_pin_id = -1;
         const bool is_pin_hovered = ImNodes::IsPinHovered(&hovered_pin_id);
-        if (is_pin_hovered) {
-            const MLNode* hovered_node = nullptr;
-            const NodePin* hovered_pin = nullptr;
-            bool hovered_is_input = false;
-
-            // O(1) pin lookup using hash map
-            auto it = pin_lookup_.find(hovered_pin_id);
-            if (it != pin_lookup_.end()) {
-                hovered_node = it->second.first;
-                hovered_pin = it->second.second;
-                hovered_is_input = hovered_pin->is_input;
-            }
-
-            if (hovered_node && hovered_pin) {
-                ImGui::BeginTooltip();
-                ImGui::Text("%s - %s", hovered_node->name.c_str(),
-                            hovered_is_input ? "Input" : "Output");
-                ImGui::Separator();
-                ImGui::Text("Pin: %s", hovered_pin->name.c_str());
-                ImGui::Text("Type: %s", PinTypeName(hovered_pin->type));
-                int connections = GetConnectionCount(hovered_pin->id);
-                if (connections > 0) {
-                    ImGui::Text("Connections: %d", connections);
-                } else {
-                    ImGui::TextDisabled("Not connected");
-                }
-                // What the pin's hover adds for the settings upstream (a paired
-                // speech Data Loader's durations: where they come from).
-                std::string note;
-                if (!hovered_is_input) {
-                    const auto labels = cyxwiz::audio_input_view::CanvasPinLabels(*hovered_node, nodes_, links_);
-                    for (size_t i = 0; i < labels.size() && i < hovered_node->outputs.size(); ++i)
-                        if (hovered_node->outputs[i].id == hovered_pin->id) note = labels[i].hover_note;
-                }
-                if (!hovered_pin->description.empty() || !note.empty()) {
-                    ImGui::Separator();
-                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24.0f);
-                    if (!hovered_pin->description.empty()) ImGui::TextUnformatted(hovered_pin->description.c_str());
-                    if (!note.empty()) ImGui::TextUnformatted(note.c_str());
-                    ImGui::PopTextWrapPos();
-                }
-                ImGui::EndTooltip();
-            }
-        }
-
-        // A pin tooltip is more specific than its parent node tooltip.
-        if (is_node_hovered && !is_pin_hovered && !on_action) {
-            RenderHoveredNodeTooltip(hovered_node_id, active_node);
+        const bool allow_hover = !on_action && !mouse_in_minimap_bounds &&
+            !ImGui::IsAnyMouseDown() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+        if (allow_hover && is_pin_hovered) {
+            const auto it = pin_lookup_.find(hovered_pin_id);
+            if (it != pin_lookup_.end())
+                RenderCanvasTooltip(*it->second.first, it->second.second, active_node);
+        } else if (allow_hover && is_node_hovered) {
+            if (const auto* node = FindNodeById(hovered_node_id))
+                RenderCanvasTooltip(*node, nullptr, active_node);
         }
 
         // Use the same configuration path as the node context menu. Complex
@@ -747,7 +707,7 @@ void NodeEditor::Render() {
         // (TOFIX123): the compiler's own message, as in the Compile popup.
         // During a run, a line on what moves on it.
         int hovered_link_id = -1;
-        if (!on_action && ImNodes::IsLinkHovered(&hovered_link_id)) {
+        if (allow_hover && !is_pin_hovered && !is_node_hovered && ImNodes::IsLinkHovered(&hovered_link_id)) {
             for (const auto& link : links_) {
                 if (!live_compile_ || link.id != hovered_link_id) continue;
                 for (const int end : {link.to_node, link.from_node}) {
@@ -2734,83 +2694,6 @@ void NodeEditor::RenderNodes(cyxwiz::studio_canvas::Detail level, const cyxwiz::
     }
 }
 
-void NodeEditor::RenderHoveredNodeTooltip(int hovered_node_id, const cyxwiz::TrainingNodeProgress* active) {
-    const ui::Tokens& t = ui::CurrentTokens();
-    const auto node_it = std::find_if(
-        nodes_.begin(), nodes_.end(),
-        [hovered_node_id](const MLNode& node) {
-            return node.id == hovered_node_id;
-        });
-    if (node_it == nodes_.end()) {
-        return;
-    }
-
-    const MLNode& node = *node_it;
-    const auto exec_state_it = node_execution_states_.find(node.id);
-    const bool has_exec_state = exec_state_it != node_execution_states_.end();
-    const NodeExecutionState exec_state = has_exec_state
-        ? exec_state_it->second
-        : NodeExecutionState::Idle;
-
-    if (has_exec_state && exec_state != NodeExecutionState::Idle) {
-        ImGui::BeginTooltip();
-        if (exec_state == NodeExecutionState::Executing) {
-            ImGui::TextColored(t.running,
-                               ICON_FA_SPINNER " Executing...");
-        } else if (exec_state == NodeExecutionState::Completed) {
-            ImGui::TextColored(t.success,
-                               ICON_FA_CHECK " Completed");
-        } else if (exec_state == NodeExecutionState::Error) {
-            ImGui::TextColored(t.error,
-                               ICON_FA_TIMES " Error");
-            const auto error_it = node_execution_errors_.find(node.id);
-            if (error_it != node_execution_errors_.end()) {
-                ImGui::Separator();
-                ImGui::TextWrapped("%s", error_it->second.c_str());
-            }
-        } else if (exec_state == NodeExecutionState::Pending) {
-            ImGui::TextColored(t.pending,
-                               ICON_FA_CLOCK " Pending...");
-        }
-        ImGui::Separator();
-        ImGui::EndTooltip();
-    }
-
-    if (active && active->node_id == hovered_node_id) {
-        ImGui::BeginTooltip();
-        ImGui::TextColored(t.accent_text,
-                           "Active training node");
-        if (!active->task_name.empty()) {
-            ImGui::Text("Task: %s", active->task_name.c_str());
-        }
-        const auto& stage = active->stage;
-        if (!stage.empty()) {
-            ImGui::Text("Stage: %s", stage.c_str());
-        }
-        if (!active->message.empty()) {
-            ImGui::TextWrapped("%s", active->message.c_str());
-        }
-        if (active->task_progress > 0.0f) {
-            ImGui::ProgressBar(active->task_progress,
-                               ImVec2(220.0f, 0.0f));
-        }
-        if (active->total_items > 0) {
-            ImGui::Text(
-                "Items: %llu / %llu",
-                static_cast<unsigned long long>(active->processed_items),
-                static_cast<unsigned long long>(active->total_items));
-        }
-        if (active->estimated_memory_bytes > 0) {
-            const double mib =
-                static_cast<double>(active->estimated_memory_bytes) /
-                (1024.0 * 1024.0);
-            ImGui::Text("Estimated memory: %.1f MiB", mib);
-        }
-        ImGui::EndTooltip();
-    }
-
-    NodeDocumentationManager::Instance().RenderTooltip(node);
-}
 
 void NodeEditor::HandleInteractions() {
     // Handle new link creation

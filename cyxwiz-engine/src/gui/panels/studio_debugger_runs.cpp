@@ -12,6 +12,7 @@
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../../core/studio_recording.h"
+#include "../../core/studio_hover.h"
 #include "../../core/project_manager.h"
 
 #include <algorithm>
@@ -109,6 +110,82 @@ const StudioRecording& StudioDebuggerPanel::Recording() const {
 
 bool StudioDebuggerPanel::CanFocusRecorded(int id) const {
     return shown_training_run_.empty() && current_graph && MatchStudioGraph(Recording(), current_graph(), id).allowed;
+}
+
+void StudioDebuggerPanel::ReadCanvasEvidence(int id, int pin, bool input, studio_hover::Evidence& out) const {
+    const bool local = shown_training_run_.empty();
+    if (!current_graph || (local && !has_session_)) return;
+    const auto& run = local ? session_.run_id : shown_training_run_;
+    const auto* capture = local && session_.debug_result.layer_capture
+        ? session_.debug_result.layer_capture.get()
+        : (!layer_capture_loading_ && layer_capture_run_id_ == run ? layer_capture_.get() : nullptr);
+    if (run.empty() || (!capture && !local) || !Recording().Find(id)) return;
+    if (!MatchStudioGraph(Recording(), current_graph(), id).allowed) return;
+
+    if (local) {
+        for (const auto& trace : session_.traces) {
+            if (trace.node_id != id || trace.phase != "DataSplit") continue;
+            const auto& data = trace.payload;
+            if (!data.contains("selected_part") || !data["selected_part"].is_string()) continue;
+            studio_hover::Partition split;
+            size_t i = 0;
+            for (const auto* key : {"train_rows", "validation_rows", "test_rows"}) {
+                if (!data.contains(key) || !data[key].is_number_unsigned()) return;
+                split.rows[i++] = data[key].get<uint64_t>();
+            }
+            split.selection = data["selected_part"].get<std::string>();
+            if (data.contains("message") && data["message"].is_string()) {
+                const auto& text = data["message"].get_ref<const std::string&>();
+                const auto start = text.find("\nRow ");
+                if (start != std::string::npos) split.selection = text.substr(start + 1);
+            }
+            out.split = std::move(split);
+            return;
+        }
+    }
+    if (!capture) return;
+    const CapturedLayer* layer = nullptr;
+    for (const auto& entry : capture->Layers()) {
+        if (entry.node_id != id) continue;
+        if (layer) return; // Repeated calls need the debugger's call selector.
+        layer = &entry;
+    }
+    if (!layer) return;
+    const auto role = input ? CapturedTensorRole::Input : CapturedTensorRole::Output;
+    const CapturedTensor* tensor = nullptr;
+    if (pin >= 0 && std::any_of(layer->ports.begin(), layer->ports.end(),
+        [input](const auto& p) { return p.output != input && p.pin_id >= 0; })) {
+        for (const auto& port : layer->ports) {
+            if (port.output == input || port.pin_id != pin) continue;
+            if (tensor || !port.unavailable.empty() || port.tensor_name.empty()) return;
+            tensor = layer->Find(role, port.tensor_name);
+        }
+    } else {
+        if (pin >= 0 && !out.allow_unmapped) return;
+        for (const auto& item : layer->tensors) {
+            if (item.role != role) continue;
+            if (tensor) return;
+            tensor = &item;
+        }
+    }
+    if (!tensor) return;
+    out.source = local ? "Local Debug" : "Capture";
+    if (!local && layer_capture_label_.starts_with("epoch_")) {
+        const auto first = layer_capture_label_.find_first_not_of('0', 6);
+        if (first != std::string::npos) out.source += " · epoch " + layer_capture_label_.substr(first);
+    }
+    switch (tensor->tensor.GetDataType()) {
+        case DataType::Float32: out.dtype = "Float32"; break;
+        case DataType::Float64: out.dtype = "Float64"; break;
+        case DataType::Int32: out.dtype = "Int32"; break;
+        case DataType::Int64: out.dtype = "Int64"; break;
+        case DataType::UInt8: out.dtype = "UInt8"; break;
+        default: break;
+    }
+    for (auto dim : tensor->tensor.Shape()) {
+        if (!out.shape.empty()) out.shape += " × ";
+        out.shape += std::to_string(dim);
+    }
 }
 
 void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
