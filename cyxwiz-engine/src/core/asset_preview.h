@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,8 @@ struct PeekLimits {
     // A workbook is read whole by the Excel adapter, so only small ones are
     // peeked at.
     std::uintmax_t max_workbook_bytes = 8u << 20;
+    // Checked between input blocks by the delimited and plain text readers.
+    std::function<bool()> cancel_requested;
 };
 
 FilePeek PeekFile(const std::string& path, const PeekLimits& limits = {});

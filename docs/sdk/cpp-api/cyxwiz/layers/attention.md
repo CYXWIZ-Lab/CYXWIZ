@@ -26,7 +26,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout = 0.0f, bool use_bias = true)`
 - `MultiHeadAttentionLayer(int embed_dim, int num_heads, float dropout, bool use_bias, int num_kv_heads)`: Grouped-query attention (GQA; multi-query when num_kv_heads == 1): W_k/W_v are [num_kv_heads \* head_dim, embed_dim] and each key/value head serves num_heads / num_kv_heads consecutive query heads. num_kv_heads must divide num_heads. ArrayFire path only when num_kv_heads &lt; num_heads.
 - `Tensor Forward(const Tensor& input) override`
-- `Tensor Forward(const Tensor& query, const Tensor& key, const Tensor& value, const Tensor* attn_mask = nullptr)`: Float32 additive [query_length,key_length] mask. A row entirely -infinity contributes zero attention/context and zero Q/K/V gradient. Output bias still applies. Finite mask values remain additive score offsets.
+- `Tensor Forward(const Tensor& query, const Tensor& key, const Tensor& value, const Tensor* attn_mask = nullptr)`: Float32 additive [query_length,key_length] mask. If -infinity entries and padding together exclude every key, context and Q/K/V gradients are zero. Output bias and finite additive score offsets still apply.
 - `Tensor Backward(const Tensor& grad_output) override`
 - `std::map<std::string, Tensor> GetParameters() override`
 - `void SetParameters(const std::map<std::string, Tensor>& params) override`
@@ -45,7 +45,7 @@ Backend header of the plugin SDK; [every header](../../index.md).
 - `void SetLogitSoftcap(float cap)`: Logit soft-capping (Gemma 2): scores = cap \* tanh(scores / cap) before masks and ALiBi. 0 disables.
 - `float GetLogitSoftcap() const`
 - `int GetNumKvHeads() const`
-- `void DeclareStandardMask(bool causal, int sliding_window = 0)`: Fused (FlashAttention-style) provider dispatch. The caller declares what its `attn_mask` argument always is: the standard causal mask (with an optional sliding window), or no mask. Only then may the layer run the fused kernel, which builds the mask itself and never materializes [Sq, Sk] scores. Without a declaration, with attention dropout, or when no provider serves the device, the ArrayFire path runs. GetAttentionWeights() is empty after a fused pass.
+- `void DeclareStandardMask(bool causal, int sliding_window = 0)`: Fused (FlashAttention-style) provider dispatch. Declare the standard causal mask (optionally windowed) or no mask. A null attn_mask then uses this declaration on both execution routes. Clear the declaration before using a custom mask. The fused kernel builds its own mask without materializing scores, so GetAttentionWeights() is empty after a fused pass.
 - `void ClearStandardMaskDeclaration()`
 - `bool LastForwardUsedFusedAttention() const`
 - `void BeginIncremental(size_t position_offset, int sliding_window = 0)`: KV-cached causal decoding (inference). Between Begin/EndIncremental, Forward(q, k, v, mask) treats q as self-attention input for positions [position_offset, +seq_len), ignores `mask`, appends this call's keys and values to the cache and attends causally over the whole cache (sliding_window > 0 limits it). position_offset 0 starts a new cache.

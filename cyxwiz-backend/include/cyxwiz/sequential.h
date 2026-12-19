@@ -28,6 +28,19 @@
 
 namespace cyxwiz {
 
+// What a stored value of a model is to training (SequentialModel::GetState).
+enum class ModelStateRole {
+    Trainable,  // has a gradient; the optimizer updates it
+    Statistic,  // changes in training without a gradient (Module::GetStateNames)
+    Frozen      // belongs to a layer that is not trainable
+};
+
+struct ModelStateEntry {
+    std::string name;  // "layer<i>.<parameter>", as in GetParameters
+    Tensor value;
+    ModelStateRole role = ModelStateRole::Trainable;
+};
+
 /**
  * @brief Module types that can be added to a SequentialModel
  */
@@ -2188,6 +2201,13 @@ public:
      * @param params Map of "layer_idx.param_name" -> tensor
      */
     void SetParameters(const std::map<std::string, Tensor>& params);
+
+    /**
+     * @brief Every stored value of the model, as GetParameters, with its
+     * role to training. In layer order, then parameter name.
+     * SetParameters accepts all of these names.
+     */
+    std::vector<ModelStateEntry> GetState();
 
     /**
      * @brief Get all parameter gradients

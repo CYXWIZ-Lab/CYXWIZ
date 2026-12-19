@@ -6,7 +6,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
-| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
+| From the training rows (new nodes, except on audio) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |
@@ -57,6 +57,11 @@ Split only, so the validation and test rows never shape them.
 - Training again measures again: a change to the split or to the steps
   before Normalize changes the values at the next run. Typed values stay
   as they are until you type or measure new ones.
-- New Normalize nodes start with From the training rows. A graph saved
-  before keeps its typed mean and std (a saved Normalize without the
-  choice reads as Same for every channel).
+- New Normalize nodes start with From the training rows. On a graph that
+  reads audio they start with **Per bin, fitted on Train** instead: added
+  after a node, the data that feeds it decides (audio, or a feature node,
+  upstream: Per bin; a table or images: From the training rows); added from
+  the Nodes panel or a menu, the Data Input the run trains on decides. A
+  pasted or duplicated node keeps its copied choice. A graph saved before
+  keeps its typed mean and std (a saved Normalize without the choice reads
+  as Same for every channel).

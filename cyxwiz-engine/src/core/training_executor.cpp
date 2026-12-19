@@ -317,6 +317,17 @@ RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::strin
     return run;
 }
 
+RunBatchers RunBatchers::Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column,
+                               std::shared_ptr<const LabelPolicy> labels) {
+    RunBatchers run;
+    run.rows = [dataset = std::move(dataset), label_column = std::move(label_column), labels = std::move(labels)](
+                   const TrainingConfiguration& config, int batch_size) {
+        return TakeRoleBatchers(BuildArrowTrainingBatchers(config, dataset, label_column, batch_size, &labels));
+    };
+    run.split_table = true;
+    return run;
+}
+
 RunBatchers RunBatchers::Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column) {
     RunBatchers run;
     run.rows = [dataset = std::move(dataset), label_column = std::move(label_column)](
@@ -532,6 +543,74 @@ bool TrainingExecutor::Initialize(int /*batch_size*/) {
     return true;
 }
 
+TrainingExecutor::RoundRunResult TrainingExecutor::TrainRound(const RoundRun& round, int batch_size,
+                                                              RunBatchers batchers) {
+    // Rounds are the one way an executor trains more than once; an executor
+    // that ran Train is not given rounds, and every round reads the same kind
+    // of data as the first.
+    const bool sequences = batchers.sequences != nullptr;
+    std::string refusal;
+    if (train_started_.load() && !rounds_) refusal = "this executor has already trained a run";
+    else if (resume_enabled_ || !resume_from_.empty()) refusal = "a group's rounds save and resume no checkpoint";
+    else if (rounds_ && sequences != rounds_on_sequences_)
+        refusal = sequences ? "this executor trains rounds on rows, not token windows"
+                            : "this executor trains rounds on token windows, not rows";
+    if (!refusal.empty()) {
+        RoundRunResult result;
+        result.error = refusal;
+        return result;
+    }
+    rounds_ = true;
+    rounds_on_sequences_ = sequences;
+    batchers_ = std::move(batchers);
+    RoundRunResult result = RunRound(round, batch_size);
+    batchers_.rows = nullptr;
+    batchers_.sequences.reset();
+    return result;
+}
+
+TrainingExecutor::RoundRunResult TrainingExecutor::RunRound(const RoundRun& round, int batch_size) {
+    RoundRunResult result;
+    // A round's stop is its own (RoundRun::should_stop): the session goes on
+    // to the next round.
+    stop_requested_.store(false);
+    round_run_ = &round;
+    round_started_ = false;
+    round_steps_ = 0;
+    round_samples_ = 0;
+    round_seconds_ = 0.0;
+    // A round waiting for the GPU ends when the round is stopped: its stop
+    // flag was cleared above, and the batches that poll should_stop have
+    // not started.
+    const std::function<bool()> host_cancel = gpu_wait_hooks_.should_cancel;
+    if (round.should_stop) {
+        gpu_wait_hooks_.should_cancel = [host_cancel, &round] {
+            return (host_cancel && host_cancel()) || round.should_stop();
+        };
+    }
+    try {
+        Train(round.round, batch_size, [this, &round](int, int, int, float loss, float) {
+            if (round.on_progress) round.on_progress(round_steps_, round_samples_, loss);
+            if (round.should_stop && round.should_stop()) Stop();
+        });
+    } catch (const std::exception& e) {
+        result.error = e.what();
+    }
+    gpu_wait_hooks_.should_cancel = host_cancel;
+    round_run_ = nullptr;
+    round_started_ = false;
+
+    const TrainingMetrics metrics = GetMetrics();
+    result.cancelled = metrics.terminal_status == "cancelled";
+    result.ok = result.error.empty() && metrics.terminal_status == "completed";
+    if (!result.ok && !result.cancelled && result.error.empty()) result.error = metrics.terminal_reason;
+    result.steps = round_steps_;
+    result.samples = round_samples_;
+    result.last_loss = metrics.train_loss;
+    result.train_seconds = round_seconds_;
+    return result;
+}
+
 void TrainingExecutor::Train(
     int epochs,
     int batch_size,
@@ -541,7 +620,9 @@ void TrainingExecutor::Train(
 {
     // One run per executor (TOFIX242 2.6a): a second Train, while the first
     // runs or after it ended, is refused; callers make a new executor.
-    if (train_started_.exchange(true)) {
+    // A group session's rounds (TrainRound) are the exception: each is a Train
+    // on the model the first one built.
+    if (train_started_.exchange(true) && !(round_run_ && rounds_)) {
         spdlog::error("TrainingExecutor: this executor has already trained; a new run needs a new executor");
         return;
     }
@@ -807,7 +888,9 @@ void TrainingExecutor::Train(
         randomness.model_seed = ParseModelRandomSeed(std::to_string(config_.model_seed));
         randomness.dataloader_seed = config_.dataloader_seed;
         randomness.execution_device = execution_context.Describe();
-        if (randomness.model_seed >= 0) {
+        // A later round keeps the model the first one built.
+        const bool keep_model = round_run_ != nullptr && model_ != nullptr;
+        if (randomness.model_seed >= 0 && !keep_model) {
             randomness.generator = SeedCurrentArrayFireRandomEngine(
                 static_cast<uint64_t>(randomness.model_seed));
         }
@@ -818,7 +901,7 @@ void TrainingExecutor::Train(
         spdlog::info("TrainingExecutor: Model RNG provenance {}", seed_provenance);
 
         // Initialize
-        if (!Initialize(batch_size)) {
+        if (!keep_model && !Initialize(batch_size)) {
             spdlog::error("TrainingExecutor: {}",
                           errors::FormatError(
                               errors::Training::InvalidTrainingSetup,
@@ -1432,6 +1515,11 @@ void TrainingExecutor::Train(
         if (const auto summary = ReadCheckpointSummary(from, summary_error)) checkpoint_run_id = summary->run_id;
     } else if (!run_folder_override_.empty()) {
         run_folder_ = run_folder_override_;
+    } else if (round_run_) {
+        // A group session's round saves no checkpoint (the group's
+        // coordinator keeps the state): it has no run folder, and needs no
+        // user folder on a node that runs as a service.
+        run_folder_.clear();
     } else {
         run_folder_ = (config_.checkpoint_dir.empty() ? RequireNoProjectRunDir("checkpoints")
                                                       : std::filesystem::path(config_.checkpoint_dir)) /
@@ -1550,7 +1638,7 @@ void TrainingExecutor::Train(
 
     // Resume (TOFIX118 P4e): restore the checkpoint into the model and
     // optimizer just built, and continue at the epoch after it.
-    int start_epoch = 1;
+    int start_epoch = round_run_ ? round_run_->round : 1;
     int run_model_seed = GetLiveMetrics().randomness.model_seed;
     FillRunPlan(epochs, batch_size);
     resume_model_seed_ = run_model_seed;
@@ -1725,6 +1813,26 @@ void TrainingExecutor::Train(
         RunGenerationPreview(point);
     }
 
+    if (round_run_) {
+        const std::string device = execution_context.effective_backend + ":" + std::to_string(execution_context.effective_device_id);
+        if (round_device_.empty()) {
+            round_device_ = device;
+        } else if (round_device_ != device) {
+            fail_run("round_device_changed: the model was built on " + round_device_ + ", this round is on " + device);
+            return;
+        }
+        std::string round_error;
+        if (round_run_->on_ready && !round_run_->on_ready(*model_, round_error)) {
+            fail_run("round_setup_failed: " + round_error);
+            return;
+        }
+        // The budget counts training, not the setup above.
+        round_start_ = std::chrono::steady_clock::now();
+        round_deadline_ = round_start_ + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(round_run_->train_seconds));
+        round_started_ = true;
+    }
+
     // Training loop
     const bool regression_metrics = UsesRegressionMetrics(config_);
     for (int epoch = start_epoch; epoch <= epochs; ++epoch) {
@@ -1807,6 +1915,11 @@ void TrainingExecutor::Train(
         const float pass_seconds =
             std::chrono::duration<float>(std::chrono::steady_clock::now() - epoch_start).count();
 
+        if (round_run_) {
+            // A round is one pass over its own data at most.
+            round_seconds_ = std::chrono::duration<double>(std::chrono::steady_clock::now() - round_start_).count();
+            break;
+        }
         // A stop after the epoch's last batch, before or during its
         // validation (TOFIX242 2.6e, K6): with a checkpoint asked for, the
         // trained epoch is kept at its end (every batch), and the resumed run
@@ -2167,6 +2280,8 @@ void TrainingExecutor::Train(
 
     // A run stopped between reported batches ends with its last step's norm
     PublishGradNorm();
+    if (round_run_ && round_run_->on_done) round_run_->on_done(*model_);
+
     TrainingMetrics final_metrics = GetMetrics();
 
     // Mark complete. A range test that has its curve completed (TOFIX242
@@ -2714,6 +2829,7 @@ void TrainingExecutor::StepWith(std::map<std::string, Tensor> gradients, int epo
     UpdateMetrics([](TrainingMetrics& m) {
         ++m.optimizer_step_count;
     });
+    ++round_steps_;
     if (scheduler_controller_) {
         ApplySchedulerAdvance(
             scheduler_controller_->OnOptimizerStep());
@@ -2750,7 +2866,7 @@ void TrainingExecutor::ClearGradientWindow() {
 void TrainingExecutor::CloseGradientWindow(int epoch, int batch_num, int total_batches,
                                            float batch_loss, float current_acc) {
     if (gradient_accumulated_batches_ == 0) return;
-    if (ShouldStop()) {
+    if (EndsUnfinished()) {
         // The run ends here: a part window is not a step it took
         ClearGradientWindow();
         return;
@@ -3084,6 +3200,27 @@ void TrainingExecutor::SetResumeFrom(std::filesystem::path checkpoint) {
     resume_from_ = std::move(checkpoint);
 }
 
+TrainingSchedulerSpec OptimizerNodeScheduleSpec(const TrainingConfiguration& config, long long total_updates) {
+    if (config.lr_schedule == "one_cycle") {
+        // torch.optim.lr_scheduler.OneCycleLR (cos, two phases, cycle_momentum off): from
+        // learning_rate / 25 up to learning_rate over warmup_ratio of the updates, then
+        // down to learning_rate / 250,000.
+        OneCycleLRSchedulerSpec cycle;
+        cycle.max_lr = config.learning_rate;
+        cycle.total_steps = static_cast<int>(total_updates);
+        cycle.pct_start = config.warmup_ratio;
+        return cycle;
+    }
+    WarmupDecayLRSchedulerSpec spec;
+    spec.peak_lr = config.learning_rate;
+    spec.total_steps = static_cast<int>(total_updates);
+    spec.warmup_steps = static_cast<int>(std::llround(config.warmup_ratio * static_cast<double>(total_updates)));
+    spec.decay = config.lr_schedule == "warmup_linear" ? "linear"
+               : config.lr_schedule == "warmup_constant" ? "constant" : "cosine";
+    spec.min_lr_ratio = config.min_lr_ratio;
+    return spec;
+}
+
 void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     if (!graph_schedule_pending_) return;
     graph_schedule_pending_ = false;
@@ -3095,42 +3232,22 @@ void TrainingExecutor::AttachGraphScheduleIfPending(size_t batches_per_epoch) {
     }
     std::string error;
     const auto resume_state = std::exchange(graph_schedule_resume_, std::nullopt);
-    if (config_.lr_schedule == "one_cycle") {
-        // torch.optim.lr_scheduler.OneCycleLR (cos, two phases, cycle_momentum off): from
-        // learning_rate / 25 up to learning_rate over warmup_ratio of the updates, then
-        // down to learning_rate / 250,000.
-        OneCycleLRSchedulerSpec cycle;
-        cycle.max_lr = config_.learning_rate;
-        cycle.total_steps = static_cast<int>(total);
-        cycle.pct_start = config_.warmup_ratio;
-        scheduler_controller_ = std::make_unique<TrainingSchedulerController>(cycle);
-        if (!scheduler_controller_->Attach(*optimizer_, resume_state, error)) {
-            scheduler_controller_.reset();
-            throw std::runtime_error("TrainingExecutor: lr_schedule could not be attached: " + error);
-        }
-        const double first_lr = scheduler_controller_->GetScheduler()->GetLR();
-        spdlog::info("TrainingExecutor: lr_schedule=one_cycle max_lr={:.6g} rise={:.3g} of {} updates first_lr={:.6g}",
-                     cycle.max_lr, cycle.pct_start, cycle.total_steps, first_lr);
-        UpdateMetrics([first_lr](TrainingMetrics& m) { m.learning_rate = first_lr; });
-        return;
-    }
-    WarmupDecayLRSchedulerSpec spec;
-    spec.peak_lr = config_.learning_rate;
-    spec.total_steps = static_cast<int>(total);
-    spec.warmup_steps = static_cast<int>(std::llround(config_.warmup_ratio * static_cast<double>(total)));
-    spec.decay = config_.lr_schedule == "warmup_linear" ? "linear"
-               : config_.lr_schedule == "warmup_constant" ? "constant" : "cosine";
-    spec.min_lr_ratio = config_.min_lr_ratio;
+    const TrainingSchedulerSpec spec = OptimizerNodeScheduleSpec(config_, total);
     scheduler_controller_ = std::make_unique<TrainingSchedulerController>(spec);
     if (!scheduler_controller_->Attach(*optimizer_, resume_state, error)) {
         scheduler_controller_.reset();
         throw std::runtime_error("TrainingExecutor: lr_schedule could not be attached: " + error);
     }
-    spdlog::info("TrainingExecutor: lr_schedule={} peak_lr={:.6g} warmup_steps={} total_updates={} "
-                 "min_lr_ratio={:.3g} first_lr={:.6g}",
-                 config_.lr_schedule, spec.peak_lr, spec.warmup_steps, spec.total_steps,
-                 spec.min_lr_ratio, scheduler_controller_->GetScheduler()->GetLR());
     const double first_lr = scheduler_controller_->GetScheduler()->GetLR();
+    if (const auto* cycle = std::get_if<OneCycleLRSchedulerSpec>(&spec)) {
+        spdlog::info("TrainingExecutor: lr_schedule=one_cycle max_lr={:.6g} rise={:.3g} of {} updates first_lr={:.6g}",
+                     cycle->max_lr, cycle->pct_start, cycle->total_steps, first_lr);
+    } else if (const auto* decay = std::get_if<WarmupDecayLRSchedulerSpec>(&spec)) {
+        spdlog::info("TrainingExecutor: lr_schedule={} peak_lr={:.6g} warmup_steps={} total_updates={} "
+                     "min_lr_ratio={:.3g} first_lr={:.6g}",
+                     config_.lr_schedule, decay->peak_lr, decay->warmup_steps, decay->total_steps,
+                     decay->min_lr_ratio, first_lr);
+    }
     UpdateMetrics([first_lr](TrainingMetrics& m) { m.learning_rate = first_lr; });
 }
 
@@ -3478,6 +3595,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         ++batch_num;
         sample_count += step.size;
         pass_samples += step.size;
+        round_samples_ += step.size;
         fetch_total_ms += fetch_ms;
         fetch_max_ms = std::max(fetch_max_ms, fetch_ms);
         NotifyPluginBatch(true, epoch, batch_num, total, 0.0f, 0.0f);
@@ -3610,7 +3728,7 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         TrainingTraceCollector::Instance().RecordStageTiming(TrainingTraceStage::Metrics, metrics_ms);
 
         AccumulateGradientsAndMaybeStep(epoch, batch_num, total, current_loss, current_acc, loss_weight.host,
-                                        loss_weight.device, step.last, should_report,
+                                        loss_weight.device, step.last || RoundBudgetReached(), should_report,
                                         pair_step ? &pair_step->gradients : nullptr);
 
         UpdateMetrics([&](TrainingMetrics& m) {
@@ -3703,8 +3821,8 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         check_finite();
     }
     // A window still open when a stop came is dropped (CloseGradientWindow):
-    // the epoch is then not whole.
-    const bool window_dropped = gradient_accumulated_batches_ > 0 && ShouldStop();
+    // the epoch is then not whole. A round's budget steps it instead.
+    const bool window_dropped = gradient_accumulated_batches_ > 0 && EndsUnfinished();
     CloseGradientWindow(epoch, batch_num, total, current_loss, current_acc);
     // The epoch trained to its end (its sums read above or on its last
     // batch): what a stop that comes before its validation ends keeps (Train).

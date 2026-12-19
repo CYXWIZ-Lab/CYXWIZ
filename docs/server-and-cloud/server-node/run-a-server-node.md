@@ -85,6 +85,8 @@ server address and its own copy of the secret file.
 | `--http-port=PORT` | `8082` | The HTTP API for deployed models |
 | `--inference-addr=ADDR` | `0.0.0.0:50057` | The gRPC inference service |
 | `--tls`, `--tls-cert=`, `--tls-key=`, `--tls-ca=`, `--tls-auto` | off | TLS for the node service (port 50055) only; see [Security notes](../security.md#what-is-not-protected-yet) |
+| `--group-coordinator=ADDR`, `--group-ticket-file=PATH` | | Join a training group (both or neither); see [Join a training group](../../distributed-training/join-a-training-group.md) |
+| `--verify-devices` | | Check which devices train correctly, save the result, exit |
 | `--doctor` | | Check whether the node can take jobs, then exit |
 | `--benchmark` | | Measure training throughput on each verified route, save it, exit |
 | `--help` | | Print the options |
@@ -126,7 +128,10 @@ that one, whichever is asked for.
    a token naming the reservation, this node and when the reservation ends.
 2. The Engine connects to the node's P2P port (50052) with that token. The
    node checks the token's signature with the P2P secret and refuses an
-   invalid or expired one ("Invalid or expired auth token").
+   invalid or expired one ("Invalid or expired auth token"). Logs carry no
+   token text: the node logs the job id, the Engine's version and address,
+   and whether the token was accepted; the Engine logs the node and when the
+   token ends. A log file can be shared without a credential in it.
 3. The Engine sends the graph. The node fetches the job's dataset files,
    whole, from the Engine or from CyxCloud, and trains them with the same
    training code as the Engine. See
@@ -150,7 +155,7 @@ disk and is read one row group at a time, as in the Engine. See
 | --- | --- |
 | Engine: "Invalid or expired auth token" | The node's secret differs from the central server's, or the reservation is over. Check the secret file; if the node registered under another id, restart the GUI and **Apply** again. |
 | The node is not in the Engine's list | Not registered yet (**Apply** in the GUI), or the node cannot reach the central server. |
-| `--doctor` FAIL on **Verified routes** | Verify this machine's devices (Engine **Preferences > Devices**, or the installer). |
+| `--doctor` FAIL on **Verified routes** | Verify this machine's devices: `cyxwiz-server-daemon --verify-devices` (or Engine **Preferences > Devices**, or the installer). After a graphics driver update the evidence is out of date: verify again. |
 | A job is refused "Device problem" or "Out of memory" | The node's admission check: the job does not fit, or its route is not verified. |
 | A deployed model is not loaded: "the Server Node cannot run extension nodes yet" | The model uses a plugin or Python node the node does not have. Serve it from the Engine instead. |
 | The daemon exits: "No P2P secret", or "... can be read by other users; run chmod 600 on it" | Give it the secret file, readable by its owner only. |

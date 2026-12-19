@@ -339,6 +339,8 @@ bool SplitReachesLoss(
     return false;
 }
 
+}  // namespace
+
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     const auto category = node.parameters.find("file_category");
     if (category == node.parameters.end()) return DatasetModality::Unknown;
@@ -350,6 +352,8 @@ DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     if (category->second == "tabular") return DatasetModality::Tabular;
     return DatasetModality::Unknown;
 }
+
+namespace {
 
 DatasetStorageKind DatasetStorageKindFromRegistry(
     const std::string& dataset_name) {
@@ -5021,7 +5025,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // Collect all structural errors at once (the old ValidateGraph stopped
     // at the first one). is_valid is determined at the end of Compile by
     // checking whether config.issues contains any Error-level entries.
-    const gui::MLNode* dataset_node = FindDataInputNode(nodes, links);
+    const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
     timing("dataset_topology");
     const std::unordered_set<int> dataset_reachable =
         dataset_node
@@ -7759,7 +7763,7 @@ bool GraphCompiler::ValidateGraph(
     }
 
     // Check for dataset input
-    if (!FindDataInputNode(nodes, links)) {
+    if (!FindTrainingDataInput(nodes, links)) {
         error = "Graph must have a DataInput node";
         return false;
     }
@@ -7874,9 +7878,32 @@ std::vector<int> GraphCompiler::GetInputNodes(
     return inputs;
 }
 
-const gui::MLNode* GraphCompiler::FindDataInputNode(
+GraphLoopSettings GraphCompiler::ReadLoopSettings(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links) const {
+    GraphLoopSettings settings;
+    const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
+    if (!dataset_node) return settings;
+    const gui::MLNode* loader = FindFirstReachableNodeOfType(
+        nodes, CollectReachableNodeIds(dataset_node->id, links), gui::NodeType::DataLoader);
+    if (!loader) return settings;
+    settings.from_data_loader = true;
+    const auto read = [&](const char* key, int& value) {
+        const auto it = loader->parameters.find(key);
+        if (it == loader->parameters.end()) return;
+        try {
+            value = std::stoi(it->second);
+        } catch (const std::exception&) {
+        }
+    };
+    read("batch_size", settings.batch_size);
+    read("epochs", settings.epochs);
+    return settings;
+}
+
+const gui::MLNode* FindTrainingDataInput(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links) {
     // Modern graphs assign the Training role exclusively through the named
     // Data Split input. Prefer that topology before any legacy fallback so a
     // stale Data Input `dataset_role` parameter cannot select the run source.

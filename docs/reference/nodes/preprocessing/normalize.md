@@ -41,7 +41,7 @@ Each value becomes (x - mean) / std. Statistics: from the training rows (tables 
 
 | Setting | Key | Type | Default | Allowed values | Read by | Meaning |
 | --- | --- | --- | --- | --- | --- | --- |
-| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_bin` (Per bin, fitted on Train), `per_clip` (Per clip), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (tables and images; not for audio, sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one mean and std typed here for every value (tables, audio, images); per_bin: audio features, one mean and std per feature row (mel bin, frequency bin or coefficient), fitted on the Train clips' real frames when training starts (each clip as Validation reads it: with Random (Train), its middle window) and kept with the model and its checkpoints, not for the raw waveform (no feature node: no bins); per_clip: audio, each clip by the mean and std of its own real frames (with a feature node's deltas, the values, the deltas and the delta-deltas each by their own), or of its own samples on the raw waveform, nothing kept; per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. |
+| Statistics | `statistics` | Choice | `training` | `same` (Same for every channel), `per_bin` (Per bin, fitted on Train), `per_clip` (Per clip), `per_channel` (Per channel), `imagenet` (ImageNet), `training` (From the training rows) | The run | training: measured at the start of every run on the training part of the split only, then used unchanged for validation, test and the trained model (tables and images; not for audio, sparse features or sequence batches: Compile refuses them; batches that cannot be read back row by row stop the run before the first epoch); same: one mean and std typed here for every value (tables, audio, images); per_bin: audio features, one mean and std per feature row (mel bin, frequency bin or coefficient), fitted on the Train clips' real frames when training starts (each clip as Validation reads it: with Random (Train), its middle window) and kept with the model and its checkpoints, not for the raw waveform (no feature node: no bins); per_clip: audio, each clip by the mean and std of its own real frames (with a feature node's deltas, the values, the deltas and the delta-deltas each by their own), or of its own samples on the raw waveform, nothing kept; per_channel: one typed pair per image channel; imagenet: torchvision's ImageNet values. A new node starts at training, or at per_bin when it reads audio: added after audio or a feature node, or added to a graph whose training Data Input is audio. |
 | Per | `per` | Choice | `one` | `one` (One value), `channel` (Each channel) | The run | From the training rows: one mean and std over every value, or one pair for each image channel. |
 | Mean | `mean` | Number | `0.0` |   | The run | Mean subtracted from each feature. |
 | Std | `std` | Number | `1.0` | `>0` | The run | Standard deviation each value is divided by, above 0; Compile refuses 0 or below. |
@@ -89,7 +89,7 @@ Statistics: from the training rows (tables and images: measured at the start of 
 ## Tips
 
 - Tables and images: From the training rows needs nothing typed and never sees the validation or test rows.
-- Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once did without a node.
+- Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts there); Per clip keeps the scaling the loader once did without a node.
 - ImageNet statistics for models pretrained on ImageNet.
 - Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize.
 
@@ -123,7 +123,7 @@ numbers:
 
 | Statistics | Numbers | For |
 | --- | --- | --- |
-| From the training rows (new nodes) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
+| From the training rows (new nodes, except on audio) | Measured at the start of every run on the training part of the split only; **Per**: *One value* or *Each channel* | Tables and images (not audio: it would count each clip's padding); *Each channel* for images |
 | Same for every channel | `mean`, `std` | Tables, audio, text features, and images when one pair is enough |
 | Per channel | `channel_mean`, `channel_std`: one typed row per channel (R, G, B, or grey) | Images, with each channel's own statistics |
 | ImageNet | 0.485, 0.456, 0.406 and 0.229, 0.224, 0.225 (torchvision), read-only | Models pretrained on ImageNet; pick Per channel to change a value, and the numbers carry over |
@@ -174,6 +174,11 @@ Split only, so the validation and test rows never shape them.
 - Training again measures again: a change to the split or to the steps
   before Normalize changes the values at the next run. Typed values stay
   as they are until you type or measure new ones.
-- New Normalize nodes start with From the training rows. A graph saved
-  before keeps its typed mean and std (a saved Normalize without the
-  choice reads as Same for every channel).
+- New Normalize nodes start with From the training rows. On a graph that
+  reads audio they start with **Per bin, fitted on Train** instead: added
+  after a node, the data that feeds it decides (audio, or a feature node,
+  upstream: Per bin; a table or images: From the training rows); added from
+  the Nodes panel or a menu, the Data Input the run trains on decides. A
+  pasted or duplicated node keeps its copied choice. A graph saved before
+  keeps its typed mean and std (a saved Normalize without the choice reads
+  as Same for every channel).

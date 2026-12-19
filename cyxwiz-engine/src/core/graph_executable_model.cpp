@@ -1025,6 +1025,10 @@ void GraphExecutableModel::SetParameters(const std::map<std::string, Tensor>& pa
     model_->SetParameters(params);
 }
 
+std::vector<ModelStateEntry> GraphExecutableModel::GetState() {
+    return model_->GetState();
+}
+
 std::map<std::string, Tensor> GraphExecutableModel::GetGradients() {
     std::map<std::string, Tensor> gradients = model_->GetGradients();
     if (!backward_ran_) return gradients;

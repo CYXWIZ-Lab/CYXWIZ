@@ -64,6 +64,7 @@ public:
     std::map<std::string, Tensor> GetTrainableParameters() override { return model_->GetTrainableParameters(); }
     std::set<std::string> GetFrozenParameterNames() const override { return model_->GetFrozenParameterNames(); }
     void UpdateParameters(Optimizer* optimizer) override;
+    std::vector<ModelStateEntry> GetState() override;
     size_t LayerCount() const override { return layer_node_ids_.size(); }
     Module* LayerModule(size_t module_index) override { return model_->GetModule(module_index); }
 

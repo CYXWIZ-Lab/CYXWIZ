@@ -1,0 +1,38 @@
+#pragma once
+
+// What a node starts with when it is added to a graph, where the graph
+// changes the answer (owner decision 2026-12-18, option A). The node's own
+// defaults come from the node registry (graph_node_factory.h); this only
+// changes the ones that depend on the graph it joins. Saved, pasted and
+// duplicated nodes keep their values: only a freshly created node goes
+// through here.
+//
+//   Normalize  - Statistics starts at Per bin when the node reads audio, since
+//                Compile refuses From the training rows on audio (it would
+//                count each clip's padding); everywhere else it keeps the
+//                registry's From the training rows.
+
+#include "graph_model.h"
+
+#include <vector>
+
+namespace cyxwiz {
+
+// Whether a new Normalize reads audio. When `upstream_node_id` names the node
+// that feeds it (a step added after a node), what is upstream of that node
+// decides: an audio feature node (Spectrogram, Mel Spectrogram, MFCC, Audio
+// Augmentation) or an audio Data Input (audio or paired speech) there means
+// audio; a Data Input of another kind there, and none of audio, means not.
+// Otherwise (no upstream given, or nothing upstream says) the graph decides
+// as Compile does: the Data Input the run trains on (FindTrainingDataInput)
+// is audio; with none of known kind, the graph has an audio feature node.
+bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int upstream_node_id = -1);
+
+// Applies the graph-dependent defaults above to `node`, just created and not
+// yet in `nodes` (or just linked after `upstream_node_id`). Values the caller
+// sets afterwards (a request's own parameters, a dialog's choice) still win.
+void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
+                               const std::vector<gui::NodeLink>& links, int upstream_node_id = -1);
+
+}  // namespace cyxwiz

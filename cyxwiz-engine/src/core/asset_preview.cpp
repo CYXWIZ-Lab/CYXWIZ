@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <string_view>
 
 namespace cyxwiz::assets {
 
@@ -77,20 +78,17 @@ void StripLineEnd(std::string& line) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
 }
 
-// Newlines in the whole file (small files only).
-int64_t CountLines(const std::string& path, bool& ends_with_newline) {
-    std::ifstream in(path, std::ios::binary);
-    char buffer[1 << 16];
-    int64_t lines = 0;
-    char last = '\n';
-    while (in) {
-        in.read(buffer, sizeof(buffer));
-        const std::streamsize n = in.gcount();
-        lines += std::count(buffer, buffer + n, '\n');
-        if (n > 0) last = buffer[n - 1];
+// Count logical records, including quoted newlines and quotes crossing blocks.
+// A doubled quote flips the state twice. Unquoted blocks use a bulk count.
+void CountRecords(std::string_view block, bool& quoted, int64_t& records) {
+    while (!block.empty()) {
+        const auto quote = block.find('"');
+        const auto span = block.substr(0, quote);
+        if (!quoted) records += std::count(span.begin(), span.end(), '\n');
+        if (quote == std::string_view::npos) break;
+        quoted = !quoted;
+        block.remove_prefix(quote + 1);
     }
-    ends_with_newline = last == '\n';
-    return lines;
 }
 
 FilePeek PeekDelimited(const std::string& path, char delimiter, const PeekLimits& limits) {
@@ -100,26 +98,76 @@ FilePeek PeekDelimited(const std::string& path, char delimiter, const PeekLimits
         peek.error = "Could not open the file.";
         return peek;
     }
-    std::uintmax_t bytes_read = 0;
-    std::string line;
-    int data_lines = 0;
-    while (std::getline(in, line) && bytes_read < limits.head_bytes) {
-        bytes_read += line.size() + 1;
-        StripLineEnd(line);
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    const bool exact = !ec && size <= limits.exact_count_bytes;
+    const auto budget = exact ? size : limits.head_bytes;
+    const auto row_limit = static_cast<size_t>(std::max(0, limits.max_rows));
+    std::uintmax_t bytes = 0;
+    int64_t records = 0;
+    int64_t skipped = 0;
+    bool quoted = false;
+    char last = '\n';
+    std::string record;
+    char buffer[1 << 16];
+    auto accept = [&] {
+        StripLineEnd(record);
         if (peek.columns.empty()) {
-            if (line.empty()) continue;
-            peek.columns = SplitDelimited(line, delimiter);
-            continue;
-        }
-        ++data_lines;
-        if (static_cast<int>(peek.rows.size()) < limits.max_rows) {
-            auto fields = SplitDelimited(line, delimiter);
+            if (record.empty()) ++skipped;
+            else {
+                if (record.compare(0, 3, "\xEF\xBB\xBF") == 0) record.erase(0, 3);
+                peek.columns = SplitDelimited(record, delimiter);
+            }
+        } else {
+            auto fields = SplitDelimited(record, delimiter);
             fields.resize(peek.columns.size());
             peek.rows.push_back(std::move(fields));
         }
+        record.clear();
+    };
+    while (bytes < budget) {
+        if (limits.cancel_requested && limits.cancel_requested()) return {};
+        in.read(buffer, static_cast<std::streamsize>(std::min<std::uintmax_t>(sizeof(buffer), budget - bytes)));
+        if (in.bad()) {
+            peek.error = "Could not read the file.";
+            return peek;
+        }
+        if (!in.gcount()) break;
+        std::string_view block(buffer, static_cast<size_t>(in.gcount()));
+        last = block.back();
+        const auto sample = bytes < limits.head_bytes ? limits.head_bytes - bytes : 0;
+        bytes += block.size();
+        // Only assemble the displayed rows. Count the rest in the same pass.
+        auto head = block.substr(0, static_cast<size_t>(std::min<std::uintmax_t>(sample, block.size())));
+        while (!head.empty() && (peek.columns.empty() || peek.rows.size() < row_limit)) {
+            const auto newline = head.find('\n');
+            const auto part = head.substr(0, newline == std::string_view::npos ? head.size() : newline + 1);
+            head.remove_prefix(part.size());
+            block.remove_prefix(part.size());
+            quoted ^= (std::count(part.begin(), part.end(), '"') % 2 != 0);
+            if (newline != std::string_view::npos && !quoted) {
+                record.append(part.data(), part.size() - 1);
+                accept();
+                ++records;
+            } else {
+                record.append(part);
+            }
+        }
+        CountRecords(block, quoted, records);
+        if (in.eof()) break;
+    }
+    const bool complete = in.eof() || (!ec && bytes == size);
+    if (complete && quoted) {
+        peek.error = "The file ends inside a quoted field.";
+        return peek;
+    }
+    if (complete && last != '\n') {
+        ++records;
+        if (!record.empty() && bytes <= limits.head_bytes) accept();
     }
     if (peek.columns.empty()) {
-        peek.error = "The file is empty.";
+        peek.error = bytes && (!complete || bytes > limits.head_bytes)
+            ? "The header exceeds the preview limit." : "The file is empty.";
         return peek;
     }
     peek.table = true;
@@ -128,18 +176,15 @@ FilePeek PeekDelimited(const std::string& path, char delimiter, const PeekLimits
         for (size_t c = 0; c < row.size(); ++c)
             if (!IsNumber(row[c])) peek.numeric[c] = false;
 
-    std::error_code ec;
-    const std::uintmax_t size = std::filesystem::file_size(path, ec);
-    if (!ec && size <= limits.exact_count_bytes) {
-        bool ends_with_newline = true;
-        const int64_t newlines = CountLines(path, ends_with_newline);
-        peek.total_rows = std::max<int64_t>(0, newlines + (ends_with_newline ? 0 : 1) - 1);
-    } else if (!ec && bytes_read > 0 && data_lines > 0) {
-        // A large file: estimate from the head's average line length.
-        const double per_line = static_cast<double>(bytes_read) / (data_lines + 1);
-        peek.total_rows = static_cast<int64_t>(static_cast<double>(size) / per_line) - 1;
+    const auto rows = std::max<int64_t>(0, records - skipped - 1);
+    if (complete) {
+        peek.total_rows = rows;
+    } else if (!ec && bytes && rows > 0) {
+        peek.total_rows = static_cast<int64_t>(static_cast<double>(size) * records / bytes) - skipped - 1;
         peek.rows_estimated = true;
     }
+    if (!record.empty() && (!complete || bytes > limits.head_bytes))
+        peek.note = "Only complete rows within the preview limit are shown.";
     peek.ok = true;
     return peek;
 }
@@ -153,6 +198,7 @@ void FillTablePeek(const arrow::Table& table, const PeekLimits& limits, FilePeek
     const int64_t n = std::min<int64_t>(table.num_rows(), limits.max_rows);
     for (int64_t r = 0; r < n; ++r) {
         std::vector<std::string> row;
+        row.reserve(table.num_columns());
         for (int c = 0; c < table.num_columns(); ++c) {
             auto cell = table.column(c)->GetScalar(r);
             row.push_back(!cell.ok() || !(*cell)->is_valid ? std::string() : (*cell)->ToString());
@@ -191,24 +237,28 @@ FilePeek PeekParquet(const std::string& path, const PeekLimits& limits) {
             peek.error = "Not a readable Parquet file: no schema";
             return peek;
         }
-        std::shared_ptr<arrow::Table> head = arrow::Table::MakeEmpty(schema).ValueOr(nullptr);
-        // One small batch from the first row group.
-        if (reader->num_row_groups() > 0 && peek.total_rows > 0) {
+        auto head = arrow::Table::MakeEmpty(schema);
+        // Read one small batch. Report a failed read instead of showing an empty file.
+        if (reader->num_row_groups() > 0 && peek.total_rows > 0 && limits.max_rows > 0) {
             const std::vector<int> first_group{0};
             auto batches = reader->GetRecordBatchReader(first_group);
-            if (batches.ok()) {
-                std::shared_ptr<arrow::RecordBatch> batch;
-                if ((*batches)->ReadNext(&batch).ok() && batch) {
-                    auto table = arrow::Table::FromRecordBatches({batch});
-                    if (table.ok()) head = *table;
-                }
+            if (!batches.ok()) {
+                peek.error = "Could not open Parquet rows: " + batches.status().message();
+                return peek;
             }
+            std::shared_ptr<arrow::RecordBatch> batch;
+            status = (*batches)->ReadNext(&batch);
+            if (!status.ok()) {
+                peek.error = "Could not read Parquet rows: " + status.message();
+                return peek;
+            }
+            if (batch) head = arrow::Table::FromRecordBatches({batch});
         }
-        if (!head) {
-            peek.error = "Not a readable Parquet file";
+        if (!head.ok()) {
+            peek.error = "Could not preview Parquet rows: " + head.status().message();
             return peek;
         }
-        FillTablePeek(*head, limits, peek);
+        FillTablePeek(**head, limits, peek);
     } catch (const std::exception& e) {
         peek.error = std::string("Not a readable Parquet file: ") + e.what();
         peek.ok = false;
@@ -234,7 +284,11 @@ FilePeek PeekArrowIpc(const std::string& path, const PeekLimits& limits) {
         if (rows.ok()) peek.total_rows = *rows;
         if ((*file_reader)->num_record_batches() > 0) {
             auto batch = (*file_reader)->ReadRecordBatch(0);
-            if (batch.ok()) first = *batch;
+            if (!batch.ok()) {
+                peek.error = "Could not read Arrow rows: " + batch.status().message();
+                return peek;
+            }
+            first = *batch;
         }
     } else {
         auto reopened = arrow::io::ReadableFile::Open(path);
@@ -246,7 +300,11 @@ FilePeek PeekArrowIpc(const std::string& path, const PeekLimits& limits) {
             return peek;
         }
         schema = (*stream)->schema();
-        (void)(*stream)->ReadNext(&first);
+        const auto status = (*stream)->ReadNext(&first);
+        if (!status.ok()) {
+            peek.error = "Could not read Arrow stream rows: " + status.message();
+            return peek;
+        }
     }
     auto head = first ? arrow::Table::FromRecordBatches({first}) : arrow::Table::MakeEmpty(schema);
     if (!head.ok()) {
@@ -315,16 +373,45 @@ FilePeek PeekText(const std::string& path, const PeekLimits& limits) {
         return peek;
     }
     std::string line;
-    std::uintmax_t bytes_read = 0;
-    while (std::getline(in, line) && bytes_read < limits.head_bytes) {
-        bytes_read += line.size() + 1;
-        if (static_cast<int>(peek.lines.size()) == limits.max_lines) {
-            peek.more_lines = true;
-            break;
-        }
+    char block[4096];
+    std::uintmax_t remaining = limits.head_bytes;
+    const auto limit = static_cast<size_t>(std::max(0, limits.max_lines));
+    auto append_line = [&] {
         StripLineEnd(line);
-        if (line.size() > 400) line = line.substr(0, 400) + "...";
+        if (line.size() > 400) line.replace(400, std::string::npos, "...");
         peek.lines.push_back(std::move(line));
+        line.clear();
+    };
+    while (remaining && !peek.more_lines) {
+        if (limits.cancel_requested && limits.cancel_requested()) return {};
+        in.read(block, static_cast<std::streamsize>(std::min<std::uintmax_t>(remaining, sizeof(block))));
+        if (in.bad()) {
+            peek.error = "Could not read the file.";
+            return peek;
+        }
+        std::string_view data(block, static_cast<size_t>(in.gcount()));
+        remaining -= data.size();
+        while (!data.empty()) {
+            if (peek.lines.size() == limit) {
+                peek.more_lines = true;
+                break;
+            }
+            const auto end = data.find('\n');
+            const auto part = data.substr(0, end);
+            line.append(part.substr(0, 402 - line.size()));
+            if (end == std::string_view::npos) break;
+            append_line();
+            data.remove_prefix(end + 1);
+        }
+        if (in.eof()) break;
+    }
+    if (!remaining && !peek.more_lines) {
+        std::error_code ec;
+        peek.more_lines = std::filesystem::file_size(path, ec) > limits.head_bytes || ec;
+    }
+    if (!line.empty()) {
+        if (peek.more_lines && line.size() <= 400) line += "...";
+        append_line();
     }
     peek.ok = true;
     return peek;
@@ -341,9 +428,9 @@ std::string WithThousands(int64_t value) {
 FileKind KindOfPath(const std::string& path, bool is_directory) {
     if (is_directory) return FileKind::Folder;
     const std::string ext = Extension(path);
-    if (OneOf(ext, {".csv", ".tsv"})) return FileKind::Table;
+    if (OneOf(ext, {".csv", ".tsv", ".tab"})) return FileKind::Table;
     if (OneOf(ext, {".xlsx", ".xls"})) return FileKind::Spreadsheet;
-    if (OneOf(ext, {".parquet", ".arrow", ".feather", ".h5", ".hdf5", ".hdf"})) return FileKind::Columnar;
+    if (OneOf(ext, {".parquet", ".pq", ".arrow", ".feather", ".fea", ".ipc", ".h5", ".hdf5", ".hdf"})) return FileKind::Columnar;
     if (OneOf(ext, {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf"})) return FileKind::Config;
     if (OneOf(ext, {".py", ".pyw", ".cyx"})) return FileKind::Python;
     if (ext == ".ipynb") return FileKind::Notebook;
@@ -368,7 +455,7 @@ std::string TypeLabel(const std::string& path, bool is_directory) {
 }
 
 bool PeeksAsTable(const std::string& path) {
-    return OneOf(Extension(path), {".csv", ".tsv", ".parquet", ".arrow", ".feather", ".ipc", ".xlsx"});
+    return OneOf(Extension(path), {".csv", ".tsv", ".tab", ".parquet", ".pq", ".arrow", ".feather", ".fea", ".ipc", ".xlsx"});
 }
 
 bool PeeksAsText(FileKind kind) {
@@ -383,9 +470,9 @@ bool OpensInScriptEditor(const std::string& path) {
 FilePeek PeekFile(const std::string& path, const PeekLimits& limits) {
     const std::string ext = Extension(path);
     if (ext == ".csv") return PeekDelimited(path, ',', limits);
-    if (ext == ".tsv") return PeekDelimited(path, '\t', limits);
-    if (ext == ".parquet") return PeekParquet(path, limits);
-    if (OneOf(ext, {".arrow", ".feather", ".ipc"})) return PeekArrowIpc(path, limits);
+    if (OneOf(ext, {".tsv", ".tab"})) return PeekDelimited(path, '\t', limits);
+    if (OneOf(ext, {".parquet", ".pq"})) return PeekParquet(path, limits);
+    if (OneOf(ext, {".arrow", ".feather", ".fea", ".ipc"})) return PeekArrowIpc(path, limits);
     if (ext == ".xlsx") return PeekWorkbook(path, limits);
     if (OneOf(ext, {".h5", ".hdf5", ".hdf"})) return PeekHdf5(path, limits);
     if (ext == ".xls") {
