@@ -21,8 +21,13 @@ QueryResult RunNow(const QueryRequest& r) { return SessionQueryService::Instance
 
 bool Measurable(const ProfiledColumn& c) { return c.numeric && std::isfinite(c.min) && std::isfinite(c.max) && c.max > c.min; }
 
-// A column holding only 0 and 1 (an event column).
-bool ZeroOne(const ProfiledColumn& c) { return c.numeric && c.facts.distinct == 2 && c.min == 0.0 && c.max == 1.0; }
+// A column holding only 0 and 1 (an event column), or only one of them (every
+// row an event, or every row censored).
+bool ZeroOne(const ProfiledColumn& c) {
+    if (!c.numeric) return false;
+    if (c.facts.distinct == 2) return c.min == 0.0 && c.max == 1.0;
+    return c.facts.distinct == 1 && c.min == c.max && (c.min == 0.0 || c.min == 1.0);
+}
 
 // A column that can split the rows into groups: up to kMaxGroups values, or numbers (cut into groups).
 bool Groupable(const ProfiledColumn& c) {
