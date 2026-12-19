@@ -80,6 +80,23 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
     return h;
 }
 
+uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {
+    if (std::none_of(nodes.begin(), nodes.end(), [node_id](const gui::MLNode& n) { return n.id == node_id; })) return 0;
+    std::set<int> upstream = {node_id};
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const auto& l : links)
+            if (upstream.count(l.to_node) && upstream.insert(l.from_node).second) grew = true;
+    }
+    std::vector<gui::MLNode> part;
+    for (const auto& n : nodes)
+        if (upstream.count(n.id) || n.type == gui::NodeType::DataSplit) part.push_back(n);
+    std::vector<gui::NodeLink> part_links;
+    for (const auto& l : links)
+        if (upstream.count(l.from_node) && upstream.count(l.to_node)) part_links.push_back(l);
+    return ModelGraphHash(part, part_links);
+}
+
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
     std::ostringstream out;
     out << std::hex << ModelGraphHash(nodes, links);

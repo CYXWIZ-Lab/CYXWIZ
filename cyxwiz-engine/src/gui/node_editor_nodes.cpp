@@ -125,7 +125,10 @@ void NodeEditor::ReleaseRunData(const std::set<int>& node_ids) {
     if (plot_lane_) plot_lane_->ReleaseNodes(node_ids);  // what plots' runs read for them
     // Their run facts go too: a later node can take the same id (undo, then
     // a new node) and must not show this run's outcome and tables.
-    for (const int id : node_ids) node_run_facts_.erase(id);
+    for (const int id : node_ids) {
+        node_run_facts_.erase(id);
+        run_settings_hash_.erase(id);
+    }
     pending_run_release_.insert(node_ids.begin(), node_ids.end());
     ApplyPendingRunRelease();
 }
@@ -133,6 +136,7 @@ void NodeEditor::ReleaseRunData(const std::set<int>& node_ids) {
 void NodeEditor::ReleaseAllRunData() {
     if (plot_lane_) plot_lane_->ReleaseAll();
     node_run_facts_.clear();
+    run_settings_hash_.clear();
     pending_run_release_all_ = true;
     ApplyPendingRunRelease();
 }
@@ -256,6 +260,7 @@ void NodeEditor::ResetGraphContents() {
     // 1 again, so an old run's copy would read as the new node's.
     ReleaseAllRunData();  // their run facts too: the next graph's ids start at 1
     node_run_facts_.clear();
+    run_settings_hash_.clear();
     cyxwiz::ForgetLatestFittedStates();  // the fitted values those runs saved, too
     subgraphs_.clear();
     nodes_.clear();

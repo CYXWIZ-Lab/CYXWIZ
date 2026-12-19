@@ -66,7 +66,9 @@ For a network that learns its own features, see
 
 After the run, select the Cox Model node: **Properties > Last run** shows
 the C-index of each part, the iterations, and **Open Coefficients table**,
-which opens the coefficients in the Table Viewer. In Data Studio, **Node
+which opens the coefficients in the Table Viewer. When the node's settings,
+its inputs or the Data Split change after the run, the section dims and says
+so: run the step again for current figures. In Data Studio, **Node
 results** lists the node (hover it for the same summary) and, under it,
 **Cox Model · Coefficients**.
 

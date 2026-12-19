@@ -26,4 +26,11 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
 // The same, as kept with a model (lower-case hex, no leading zeros).
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
+// What one pipeline step's run depends on: ModelGraphHash over the node, every
+// node upstream of it and their links, and the graph's Data Splits (their
+// ratios and seed pick a step's Train rows). A node's last run is out of date
+// when this differs from its value when the run was asked. 0 for a node not in
+// the graph.
+uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id);
+
 }  // namespace cyxwiz

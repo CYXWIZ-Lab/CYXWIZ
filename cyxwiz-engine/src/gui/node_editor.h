@@ -588,6 +588,9 @@ public:
     // Each node's latest run facts (rows, columns, time, outcome), kept
     // across runs in this session.
     const std::map<int, cyxwiz::PipelineNodeRunFacts>& GetNodeRunFacts() const { return node_run_facts_; }
+    // The node, its inputs or a Data Split changed since its last run was
+    // asked (NodeRunSettingsHash): its run facts describe older settings.
+    bool NodeRunOutOfDate(int node_id) const;
 
     // Unified Canvas Phase 6: Execution visualization
     void SetNodeExecutionState(int node_id, NodeExecutionState state);
@@ -1740,6 +1743,7 @@ private:
     bool figures_ended_ = false;
     void FeedWordVectorRuns(const cyxwiz::TaskInfo& task_info);
     std::map<int, cyxwiz::PipelineNodeRunFacts> node_run_facts_;
+    std::map<int, uint64_t> run_settings_hash_;  // each run node's NodeRunSettingsHash when its run was asked
     // Lifetime token for background work this editor owns; destroying the
     // editor cancels that work and discards its pending UI delivery.
     std::shared_ptr<const void> task_owner_token_ = std::make_shared<int>(0);

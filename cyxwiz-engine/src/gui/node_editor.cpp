@@ -1,6 +1,7 @@
 #include "ui_buttons.h"
 #include "ui_tokens.h"
 #include "ui_widgets.h"
+#include "../core/graph_fingerprint.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
 #include "node_editor_task_nodes.h"
@@ -5120,6 +5121,11 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
     return context;
 }
 
+bool NodeEditor::NodeRunOutOfDate(int node_id) const {
+    const auto it = run_settings_hash_.find(node_id);
+    return it != run_settings_hash_.end() && it->second != cyxwiz::NodeRunSettingsHash(nodes_, links_, node_id);
+}
+
 bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std::set<int>* only) {
     // Snapshot the graph on the UI thread, then execute through the shared
     // task system. The worker owns its PipelineExecutor, so it never reads
@@ -5159,7 +5165,11 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
             spdlog::info("Pipeline: the data steps run; {} training node(s) are left to training", training_only.size());
         }
     }
-    for (const auto& node : pipeline_json.at("nodes")) node_run_facts_.erase(node.at("id").get<int>());
+    for (const auto& node : pipeline_json.at("nodes")) {
+        const int id = node.at("id").get<int>();
+        node_run_facts_.erase(id);
+        run_settings_hash_[id] = cyxwiz::NodeRunSettingsHash(nodes_, links_, id);
+    }
     std::string pipeline_str = pipeline_json.dump(2);
     // One line: Debug is recorded in every build, and the indented form was
     // about 140 lines per run.

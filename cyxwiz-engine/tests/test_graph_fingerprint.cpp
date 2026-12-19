@@ -146,6 +146,31 @@ int main() {
     Check(IsVisualizationNode(NodeType::Plot) && IsVisualizationNode(NodeType::Dashboard) &&
               !IsVisualizationNode(NodeType::Dense),
           "Plot and Dashboard are the visualization nodes");
+    {
+        // A step's run settings: its own and upstream settings, links and the
+        // Data Split; not a node downstream or beside it.
+        std::vector<MLNode> g = {Node(1, NodeType::DataInput, "Rows", {{"file_path", "a.csv"}}),
+                                 Node(2, NodeType::CoxModel, "Cox", {{"penalizer", "0"}}),
+                                 Node(3, NodeType::DataSplit, "Split", {{"seed", "7"}}),
+                                 Node(4, NodeType::FilterRows, "Elsewhere", {{"filter", "x > 1"}})};
+        const std::vector<NodeLink> wires = {Link(1, 1, 0, 2, 0), Link(2, 2, 0, 3, 0)};
+        const uint64_t base = NodeRunSettingsHash(g, wires, 2);
+        Check(base != 0 && NodeRunSettingsHash(g, wires, 99) == 0, "a step's settings hash; 0 for no such node");
+        auto edited = g;
+        edited[3].parameters["filter"] = "x > 2";
+        Check(NodeRunSettingsHash(edited, wires, 2) == base, "a node beside it changes nothing");
+        edited = g;
+        edited[1].parameters["penalizer"] = "0.1";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "its own setting changes it");
+        edited = g;
+        edited[0].parameters["file_path"] = "b.csv";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "an upstream setting changes it");
+        edited = g;
+        edited[2].parameters["seed"] = "8";
+        Check(NodeRunSettingsHash(edited, wires, 2) != base, "the Data Split's seed changes it");
+        Check(NodeRunSettingsHash(g, {Link(2, 2, 0, 3, 0)}, 2) != base, "an input unlinked changes it");
+    }
+
     std::cout << "test_graph_fingerprint: all checks passed\n";
     return 0;
 }

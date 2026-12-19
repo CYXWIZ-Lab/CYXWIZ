@@ -738,13 +738,20 @@ void Properties::RenderLastRun(const MLNode& node) {
     if (!facts.error.empty() || (facts.outcome.empty() && facts.pin_outputs.empty())) return;
     if (!Section("Last run", section_last_run_open_)) return;
     const auto& t = cyxwiz::ui::CurrentTokens();
+    // Settings, inputs or a Data Split changed since: the figures are older.
+    const bool out_of_date = node_editor_->NodeRunOutOfDate(node.id);
+    if (out_of_date) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(t.warning, "Settings changed since this run: run the step again for current figures.");
+        ImGui::PopTextWrapPos();
+    }
     // One part of the summary a line ("Train C-index 0.732 (1,050 rows)").
     static const std::string kDot = " \xC2\xB7 ";
     ImGui::PushTextWrapPos(0.0f);
     for (size_t start = 0; start < facts.outcome.size();) {
         const size_t end = facts.outcome.find(kDot, start);
         const std::string part = facts.outcome.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        ImGui::TextColored(t.text, "%s", part.c_str());
+        ImGui::TextColored(out_of_date ? t.text_dim : t.text, "%s", part.c_str());
         if (end == std::string::npos) break;
         start = end + kDot.size();
     }
