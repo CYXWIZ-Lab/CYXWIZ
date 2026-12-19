@@ -10697,18 +10697,26 @@ std::vector<size_t> GraphCompiler::CompileLengthRegulator(
         }
     }
     // The aligner's prior (TOFIX251 251.16a): a regulator of the same Means a
-    // Monotonic Alignment reads only trains the aligner and is never spoken,
-    // so it needs no Predicted durations.
-    const int encodings_pin = encodings ? encodings->from_pin : -1;
-    bool aligner_prior = false;
-    for (const gui::MLNode& other : nodes) {
-        if (encodings_pin < 0 || other.type != gui::NodeType::MonotonicAlignment || other.inputs.empty()) continue;
-        const int means_pin = other.inputs.front().id;
-        for (const gui::NodeLink& link : links)
-            if (link.to_pin == means_pin && link.from_pin == encodings_pin) aligner_prior = true;
-    }
+    // Monotonic Alignment reads only trains the aligner and is never spoken.
+    // It needs no Predicted durations while another Length Regulator has
+    // them (the one Speak runs); with none, every regulator keeps the warning.
+    const auto aligner_prior = [&]() {
+        if (!encodings) return false;
+        bool reads_aligner_means = false, another_speaks = false;
+        for (const gui::MLNode& other : nodes) {
+            const bool aligner = other.type == gui::NodeType::MonotonicAlignment && !other.inputs.empty();
+            const bool speaking = other.id != node.id && other.type == gui::NodeType::LengthRegulator &&
+                                  other.inputs.size() > 2;
+            for (const gui::NodeLink& link : links) {
+                if (aligner && link.to_pin == other.inputs.front().id && link.from_pin == encodings->from_pin)
+                    reads_aligner_means = true;
+                if (speaking && link.to_pin == other.inputs[2].id) another_speaks = true;
+            }
+        }
+        return reads_aligner_means && another_speaks;
+    };
     if (!predicted) {
-        if (!aligner_prior)
+        if (!aligner_prior())
             AddIssue(config, IssueLevel::Warning,
                      name + " has no Predicted durations: the model trains, and Speak cannot run it. Wire a "
                             "duration head to Predicted durations to make it speak.",

@@ -411,7 +411,9 @@ to **Align in the Engine**, then wire:
 4. The prior loss: a **Length Regulator** with the same means on
    **Encodings** and the Monotonic Alignment's **Durations** on
    **Durations**, into an **MSE Loss** whose **Targets** are the Mel
-   Spectrogram's output.
+   Spectrogram's output. It is never spoken, so leave its **Predicted
+   durations** empty: Properties shows *not needed* once the decoder in
+   step 6 has them.
 5. The decoder: a second **Length Regulator** with the encodings and the
    same **Durations**, then the layers that make the Mel bins, into an
    **L1 Loss** on the Mel Spectrogram's output.

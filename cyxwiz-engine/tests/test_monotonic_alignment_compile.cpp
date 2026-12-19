@@ -140,15 +140,21 @@ void CheckGraphCompiles() {
     Check(IssueNode(config, cyxwiz::IssueLevel::Warning, "finds durations that nothing reads").empty(),
           "read Durations give no warning");
     // The prior regulator trains the aligner and is never spoken: no Speak
-    // warning for its unwired Predicted durations; the decoder, unwired, still warns.
+    // warning for its unwired Predicted durations while the decoder has them.
     Check(IssueNode(config, cyxwiz::IssueLevel::Warning, "has no Predicted durations").empty(),
           "the prior regulator gives no Speak warning");
     {
         Aligner unwired = AlignerGraph();
         const int predicted_pin = unwired.g.Node(unwired.decoder).inputs.at(2).id;
         std::erase_if(unwired.g.links, [&](const gui::NodeLink& link) { return link.to_pin == predicted_pin; });
-        Check(IssueNode(Compile(unwired.g), cyxwiz::IssueLevel::Warning, "has no Predicted durations") == "Decoder",
-              "the decoder without Predicted durations still warns");
+        // No regulator can speak now: the prior warns too.
+        std::vector<std::string> warned;
+        for (const auto& issue : Compile(unwired.g).issues)
+            if (issue.level == cyxwiz::IssueLevel::Warning && Has(issue.message, "has no Predicted durations"))
+                warned.push_back(issue.node_name);
+        std::sort(warned.begin(), warned.end());
+        Check(warned == std::vector<std::string>{"Decoder", "Prior"},
+              "with no regulator that can speak, the decoder and the prior both warn");
     }
 }
 

@@ -2258,12 +2258,39 @@ int main() {
                                            "Alignment's Durations, found while training).",
               "Length Regulator: Durations from a Monotonic Alignment, named so: " +
                   (from_aligner ? from_aligner->message : std::string("(no row)")));
-        // The aligner's prior needs no Predicted durations (never spoken).
-        const auto* prior_predicted = FindProperty(regulated, "pin.predicted_durations");
-        Check(prior_predicted && prior_predicted->effective_value == "not needed" &&
-                  HasStatus(*prior_predicted, gui::properties_truth::TruthStatus::OK),
-              "Length Regulator: the aligner's prior needs no Predicted durations: " +
-                  (prior_predicted ? prior_predicted->effective_value : std::string("(no row)")));
+        // With no regulator that can speak, the prior's Predicted durations
+        // are missing (Speak cannot run the model).
+        const auto* alone = FindProperty(regulated, "pin.predicted_durations");
+        Check(alone && alone->effective_value == "Not wired" &&
+                  HasStatus(*alone, gui::properties_truth::TruthStatus::Missing),
+              "Length Regulator: the prior with nothing that speaks is missing Predicted durations: " +
+                  (alone ? alone->effective_value : std::string("(no row)")));
+        // With a decoder that has Predicted durations, the aligner's prior
+        // needs none (never spoken).
+        {
+            auto head = MakeNode(9, gui::NodeType::TimeDistributed, "Duration head");
+            AddInput(head, 91, "Input");
+            AddOutput(head, 92, "Output");
+            auto decoder = MakeNode(10, gui::NodeType::LengthRegulator, "Decoder");
+            AddInput(decoder, 101, "Encodings");
+            AddInput(decoder, 102, "Durations");
+            AddInput(decoder, 103, "Predicted durations");
+            AddOutput(decoder, 104, "Frames");
+            std::vector<gui::MLNode> speaking_nodes = nodes;
+            speaking_nodes.push_back(head);
+            speaking_nodes.push_back(decoder);
+            std::vector<gui::NodeLink> speaking_links = links;
+            speaking_links.push_back(make_link(20, 9, 92, 10, 103));
+            gui::properties_truth::NodeTruthContext speaking;
+            speaking.nodes = &speaking_nodes;
+            speaking.links = &speaking_links;
+            const auto prior_report = gui::properties_truth::ResolveNodeTruth(prior, speaking);
+            const auto* prior_predicted = FindProperty(prior_report, "pin.predicted_durations");
+            Check(prior_predicted && prior_predicted->effective_value == "not needed" &&
+                      HasStatus(*prior_predicted, gui::properties_truth::TruthStatus::OK),
+                  "Length Regulator: the aligner's prior needs no Predicted durations: " +
+                      (prior_predicted ? prior_predicted->effective_value : std::string("(no row)")));
+        }
 
         // Broken: the Frames straight from the audio pin (A3), the Durations
         // read by nothing (A6), so no prior loss trains the Means (A5).

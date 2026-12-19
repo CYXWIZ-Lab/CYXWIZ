@@ -3494,7 +3494,8 @@ void NodeMetadataRegistry::InitializeLayerNodes() {
           "column) or a Monotonic Alignment's Durations (Align mode). Read in training, Evaluate and Run Test."},
          {"Predicted durations", PinType::Tensor, false,
           "A duration head's prediction [characters] or [characters, 1] (Time Distributed, 1 unit). Read by "
-          "Speak only; without it the model trains and cannot speak."}},
+          "Speak only; without it the model trains and cannot speak. The aligner's prior (the Length Regulator "
+          "of the Means a Monotonic Alignment reads) needs none while another Length Regulator has them."}},
         {{"Frames", PinType::Tensor, true,
           "[frames, D]: each row's characters repeated by their frames, zero frames after them."}},
         {{"predicted_form", "enum", "log1p",
