@@ -576,7 +576,11 @@ void CheckColumnsOfOneKind() {
           "the same table and columns are not read again");
     std::vector<std::string> fewer = PixelNames();
     fewer.pop_back();
-    Check(SampleTableColumns("pixels_table", small, fewer) != sample, "other columns are read again");
+    const auto fewer_sample = SampleTableColumns("pixels_table", small, fewer);
+    Check(fewer_sample && fewer_sample != sample, "other columns are read again");
+    Check(SampleTableColumns("pixels_table", small, PixelNames()) == sample &&
+              SampleTableColumns("pixels_table", small, fewer) == fewer_sample,
+          "two Data Inputs on one dataset with other feature columns each keep their sample");
     const int many = static_cast<int>(kColumnSampleValues / 20) * 2 + 3;
     const auto large = table_of(PixelRows(many), many);
     const auto bounded = SampleTableColumns("pixels_table", large, PixelNames());

@@ -16,6 +16,9 @@
 #include <map>
 #include <mutex>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace cyxwiz {
 
@@ -212,8 +215,13 @@ struct SampleEntry {
     std::weak_ptr<arrow::Table> table;
     std::shared_ptr<const TableColumnSample> sample;
 };
+// By dataset and feature columns: two Data Inputs on one dataset with other
+// labels or roles each keep theirs. At most kKeptSamples while their tables
+// are loaded.
+using SampleKey = std::pair<std::string, std::vector<std::string>>;
+constexpr size_t kKeptSamples = 16;
 std::mutex g_sample_mutex;
-std::map<std::string, SampleEntry> g_samples;  // by dataset name
+std::map<SampleKey, SampleEntry> g_samples;
 
 }  // namespace
 
@@ -223,9 +231,8 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
     if (!table || features.empty() || table->num_rows() <= 0) return nullptr;
     {
         std::lock_guard<std::mutex> lock(g_sample_mutex);
-        const auto it = g_samples.find(dataset);
-        if (it != g_samples.end() && it->second.table.lock() == table && it->second.sample->names == features)
-            return it->second.sample;
+        const auto it = g_samples.find(SampleKey{dataset, features});
+        if (it != g_samples.end() && it->second.table.lock() == table) return it->second.sample;
     }
     std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
     for (const auto& name : features) {
@@ -269,9 +276,11 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
     }
     std::lock_guard<std::mutex> lock(g_sample_mutex);
     // The samples of tables no longer loaded go: a dataset unloaded or
-    // renamed leaves no sample behind.
+    // renamed leaves no sample behind. Past kKeptSamples the rest go too and
+    // are taken again when asked for.
     std::erase_if(g_samples, [](const auto& entry) { return entry.second.table.expired(); });
-    g_samples[dataset] = SampleEntry{table, sample};
+    if (g_samples.size() >= kKeptSamples) g_samples.clear();
+    g_samples[SampleKey{dataset, features}] = SampleEntry{table, sample};
     return sample;
 }
 
