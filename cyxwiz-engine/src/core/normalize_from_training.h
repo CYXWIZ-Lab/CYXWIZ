@@ -23,10 +23,16 @@
 #include "graph_compiler.h"
 
 #include <array>
+#include <cstddef>
+#include <memory>
 #include <optional>
 #include <functional>
 #include <string>
 #include <vector>
+
+namespace arrow {
+class Table;
+}  // namespace arrow
 
 namespace cyxwiz {
 
@@ -48,6 +54,56 @@ std::string NormalizeEachColumnNeedsTableWords(const std::string& data, bool ima
 // of magnitude) gets a note that points to Each column
 // (GraphPreprocessingConfig::norm_scale_note).
 inline constexpr double kNormalizeColumnSpreadRatio = 100.0;
+
+// One feature column of a table over the values read: their mean and
+// population std, the smallest and largest, whether every one is a whole
+// number, and how many there were.
+struct ColumnSpread {
+    double mean = 0.0, std = 0.0, low = 0.0, high = 0.0;
+    bool whole = true;
+    double count = 0.0;
+};
+
+// Columns of one kind (owner 2026-12-19, TOFIX270 gap 20 A): an image kept
+// as a table, one column per pixel. At least kOneKindMinColumns feature
+// columns, and every one holds values from 0 to 1 (pixels scaled to 0..1),
+// or every one whole numbers from 0 to 255 (8-bit pixels). One mean and std
+// fits them all; Each column would give a border pixel that is almost always
+// 0 a tiny std, so a rare value there becomes very large. A new Normalize on
+// such a table stays at One value, and the spread note stays quiet. Fewer
+// columns are not taken for pixels: a small table of whole numbers (an age
+// beside 0/1 flags) is columns in other units.
+enum class ColumnsKind { Mixed, UnitRange, Bytes };
+inline constexpr size_t kOneKindMinColumns = 16;
+ColumnsKind ColumnsOfOneKind(const std::vector<ColumnSpread>& columns);
+
+// What to say about a table's feature columns, the same at the run start
+// (the Train rows) and at Compile (a sample of the table): with One value,
+// that the spreads differ past kNormalizeColumnSpreadRatio (constant columns
+// left out; never on columns of one kind); with Each column (`per_column`),
+// on columns of one kind, that One value fits them. "" when there is nothing
+// to say. `names` name the columns ("column N" past them).
+std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const std::vector<std::string>& names,
+                                 bool per_column);
+
+// Compile's look at a table's feature columns before training (owner
+// 2026-12-19, TOFIX270 gap 20 B): at most kColumnSampleValues values, rows
+// spread evenly over the table (every k-th row), missing values skipped.
+// Kept per dataset: the same table and columns are not read again, and the
+// new-node default reads the last sample (LastTableColumnSample).
+inline constexpr size_t kColumnSampleValues = 1000000;
+struct TableColumnSample {
+    std::vector<std::string> names;
+    std::vector<ColumnSpread> columns;
+    size_t rows = 0;  // rows read
+    size_t of = 0;    // rows in the table
+};
+// nullptr without a table, without columns, or when a column is not numbers.
+std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
+                                                            const std::shared_ptr<arrow::Table>& table,
+                                                            const std::vector<std::string>& features);
+// The last sample of `dataset` while it is still `table`; nullptr when none.
+std::shared_ptr<const TableColumnSample> LastTableColumnSample(const std::string& dataset, const arrow::Table* table);
 
 // Whether the data can be measured from its training rows: the one check
 // Compile and the run start share. Images and tables (in memory or on disk)

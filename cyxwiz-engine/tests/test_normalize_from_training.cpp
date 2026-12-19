@@ -482,6 +482,109 @@ void CheckEachColumn() {
 }
 
 // The one check Compile and the run start share: which data can be measured.
+// Pixels kept as a table: 20 columns of whole numbers 0..255, 4 border
+// columns always 0, a faint one 1 in a single row, one 255 in a single row,
+// the rest spread over 0..255. Row-major, `rows` rows.
+std::vector<float> PixelRows(int rows) {
+    std::vector<float> values;
+    for (int row = 0; row < rows; ++row) {
+        for (int c = 0; c < 20; ++c) {
+            float v = static_cast<float>((row * 37 + c * 11) % 256);
+            if (c < 4) v = 0.0f;
+            if (c == 4) v = row == 7 ? 1.0f : 0.0f;
+            if (c == 5) v = row == 11 ? 255.0f : 0.0f;
+            values.push_back(v);
+        }
+    }
+    return values;
+}
+
+std::vector<std::string> PixelNames() {
+    std::vector<std::string> names;
+    for (int c = 0; c < 20; ++c) names.push_back("p" + std::to_string(c));
+    return names;
+}
+
+// Columns of one kind (pixels kept as a table): the rule, the run start's
+// note, and Compile's sample of a table.
+void CheckColumnsOfOneKind() {
+    const auto columns = [](size_t count, double low, double high, bool whole) {
+        return std::vector<ColumnSpread>(count, ColumnSpread{(low + high) / 2, (high - low) / 4, low, high, whole, 50});
+    };
+    Check(ColumnsOfOneKind(columns(kOneKindMinColumns, 0, 255, true)) == ColumnsKind::Bytes,
+          "16 columns of whole numbers 0..255 are 8-bit pixels");
+    Check(ColumnsOfOneKind(columns(kOneKindMinColumns - 1, 0, 255, true)) == ColumnsKind::Mixed,
+          "15 columns are not taken for pixels");
+    Check(ColumnsOfOneKind(columns(20, 0, 1, false)) == ColumnsKind::UnitRange, "columns within 0..1");
+    auto past = columns(20, 0, 255, true);
+    past[3].high = 256;
+    Check(ColumnsOfOneKind(past) == ColumnsKind::Mixed, "one column past 255 is not of the kind");
+    auto fraction = columns(20, 0, 255, true);
+    fraction[3].whole = false;
+    Check(ColumnsOfOneKind(fraction) == ColumnsKind::Mixed, "one column of fractions past 1 is not of the kind");
+    auto negative = columns(20, 0, 1, false);
+    negative[0].low = -0.5;
+    Check(ColumnsOfOneKind(negative) == ColumnsKind::Mixed, "a value below 0 is not of the kind");
+
+    // The run start: One value says nothing on pixels although a faint
+    // column's spread is far below the widest; Each column says One value fits.
+    std::string error;
+    TrainingConfiguration config = TableConfig();
+    RowsBatcher pixels(PixelRows(60), PixelNames());
+    GraphPreprocessingConfig one = config.preprocessing;
+    Check(MeasureNormalizationOnTrain(pixels, one, error), "pixels measured with One value: " + error);
+    Check(one.norm_scale_note.empty(), "One value on pixels kept as a table: no spread note: " + one.norm_scale_note);
+    GraphPreprocessingConfig each = config.preprocessing;
+    each.norm_per_column = true;
+    Check(MeasureNormalizationOnTrain(pixels, each, error), "pixels measured with Each column: " + error);
+    Check(each.norm_scale_note.find("Every feature column holds whole numbers from 0 to 255") == 0 &&
+              each.norm_scale_note.find("Per: One value") != std::string::npos,
+          "Each column on pixels notes that One value fits them: " + each.norm_scale_note);
+    std::vector<float> scaled;
+    for (const float v : PixelRows(60)) scaled.push_back(v / 255.0f);
+    RowsBatcher unit(scaled, PixelNames());
+    GraphPreprocessingConfig unit_each = config.preprocessing;
+    unit_each.norm_per_column = true;
+    Check(MeasureNormalizationOnTrain(unit, unit_each, error) &&
+              unit_each.norm_scale_note.find("values from 0 to 1") != std::string::npos,
+          "pixels scaled to 0..1 too: " + unit_each.norm_scale_note);
+
+    // Compile's sample: a bounded read, kept for the table and its columns.
+    const auto table_of = [](const std::vector<float>& values, int rows) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < rows; ++row) (void)builder.Append(static_cast<int64_t>(values[row * 20 + c]));
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        return arrow::Table::Make(arrow::schema(fields), arrays);
+    };
+    const auto small = table_of(PixelRows(60), 60);
+    const auto sample = SampleTableColumns("pixels_table", small, PixelNames());
+    Check(sample && sample->rows == 60 && sample->of == 60 && ColumnsOfOneKind(sample->columns) == ColumnsKind::Bytes &&
+              NormalizeColumnsNote(sample->columns, sample->names, false).empty(),
+          "the sample of a small table reads every row and finds pixels");
+    Check(SampleTableColumns("pixels_table", small, PixelNames()) == sample &&
+              LastTableColumnSample("pixels_table", small.get()) == sample,
+          "the same table and columns are not read again, and the default finds the sample");
+    std::vector<std::string> fewer = PixelNames();
+    fewer.pop_back();
+    Check(SampleTableColumns("pixels_table", small, fewer) != sample, "other columns are read again");
+    const int many = static_cast<int>(kColumnSampleValues / 20) * 2 + 3;
+    const auto large = table_of(PixelRows(many), many);
+    const auto bounded = SampleTableColumns("pixels_table", large, PixelNames());
+    Check(bounded && bounded->of == static_cast<size_t>(many) && bounded->rows * 20 <= kColumnSampleValues &&
+              bounded->rows * 20 > kColumnSampleValues / 2,
+          "a large table is read at most " + std::to_string(kColumnSampleValues) + " values, rows spread evenly: " +
+              std::to_string(bounded ? bounded->rows : 0) + " rows");
+    Check(LastTableColumnSample("pixels_table", small.get()) == nullptr,
+          "a sample of another table is not served for this one");
+}
+
 void CheckWhatCanBeMeasured() {
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
@@ -616,6 +719,7 @@ int main() {
     try {
         CheckTables();
         CheckEachColumn();
+        CheckColumnsOfOneKind();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();

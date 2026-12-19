@@ -1086,6 +1086,9 @@ const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
 // Normalize does not start at Per: Each column.
 bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
 
+// The dataset a Data Input names (dataset_name, else dataset; "" without).
+std::string DatasetNameFromNode(const gui::MLNode& node);
+
 // A Data Input's data kind from its file_category (Unknown without one).
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
 

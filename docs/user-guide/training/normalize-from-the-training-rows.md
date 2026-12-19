@@ -81,9 +81,37 @@ column** gives every column its own mean and std, so each one is centred at
   by 1 and becomes 0, the `StandardScaler` rule.
 - With **One value** on a table whose column spreads differ more than 100
   times (the largest column std over the smallest, constant columns left
-  out), the run start logs a note naming the narrowest and widest columns
-  and pointing to **Each column**, and Properties shows it under the
-  values. The run goes on; it is a note, not an error.
+  out), a note names the narrowest and widest columns and points to
+  **Each column**. The run start logs it and Properties shows it under
+  the values; **Compile** shows it too when the table is in memory and no
+  step before the Data Split makes it (from a sample of at most 1,000,000
+  values, rows spread evenly over the table). The run goes on; it is a
+  note, not an error.
+- On a table of more than 12 columns, Properties lists the first 12 with
+  *and K more columns*; **Show all** opens every column in a scrolled
+  list.
+- **Each column** needs the same feature columns, in the same order, when
+  the model is tested or trained further: a table whose columns are
+  renamed or reordered is refused, naming the first column that differs.
+
+### Images kept as a table
+
+Some tables hold an image, one column per pixel (a CSV of handwritten
+digits, for example). There **One value** is the right choice: a border
+pixel that is almost always 0 has a tiny std, so **Each column** would turn
+a rare value there into a very large one. The Engine treats a table as
+pixels when it has at least 16 feature columns and every one holds whole
+numbers from 0 to 255 (8-bit pixels), or every one holds values from 0 to
+1 (pixels scaled to 0..1):
+
+- A new Normalize on such a table stays at **One value**, when the table
+  is known (loaded, and the graph compiled once); otherwise it starts at
+  **Each column** like any table.
+- **One value** on such a table gets no spread note.
+- **Each column** on such a table gets a note, at the run start and in
+  **Compile**, that **One value** scales them all by one mean and std.
+- Fewer than 16 columns are never taken for pixels: a small table of whole
+  numbers (an age beside 0/1 flags) is columns in other units.
 - The [Standard Scaler](../../reference/nodes/preprocessing/standard-scaler.md) node does the same scaling as a table step,
   fitted on the training rows; **Each column** does it inside Normalize,
   measured on the training part at every run and kept with the model.

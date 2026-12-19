@@ -4,15 +4,20 @@
 // table, Per starts at Each column (owner decision 2026-12-19, TOFIX270 gap
 // 20), which Compile takes on a table and refuses on text.
 
+#include "core/arrow_dataset.h"
 #include "core/graph_compiler.h"
+#include "core/graph_compiler_dataset_hooks.h"
 #include "core/graph_node_factory.h"
 #include "core/new_node_graph_defaults.h"
 #include "core/normalize_from_training.h"
+
+#include <arrow/api.h>
 
 #include <algorithm>
 #include <map>
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -120,6 +125,51 @@ PinnedGraph TableGraph(bool tokenized) {
     g.Connect(loader, loss, 1, 1);
     g.Connect(loss, adam, 0, 0);
     return g;
+}
+
+// 60 rows for the table graph's Data Input ("y" the label): pixels kept as
+// a table (20 columns of whole numbers 0..255: 4 border columns always 0, a
+// faint one 1 in a single row, one 255 in a single row, the rest spread over
+// 0..255), or columns in other units (a 0/1 flag beside counts in the
+// thousands).
+std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels) {
+    std::vector<std::shared_ptr<arrow::Field>> fields;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    const auto add = [&](const std::string& name, const std::function<int64_t(int)>& value) {
+        arrow::Int64Builder builder;
+        for (int row = 0; row < 60; ++row) (void)builder.Append(value(row));
+        std::shared_ptr<arrow::Array> array;
+        (void)builder.Finish(&array);
+        fields.push_back(arrow::field(name, arrow::int64()));
+        arrays.push_back(array);
+    };
+    if (pixels) {
+        for (int c = 0; c < 20; ++c) {
+            add("p" + std::to_string(c), [c](int row) -> int64_t {
+                if (c < 4) return 0;
+                if (c == 4) return row == 7 ? 1 : 0;
+                if (c == 5) return row == 11 ? 255 : 0;
+                return (row * 37 + c * 11) % 256;
+            });
+        }
+    } else {
+        add("flag", [](int row) -> int64_t { return row % 3 == 0 ? 1 : 0; });
+        add("count", [](int row) -> int64_t { return 1000 + 250 * row; });
+    }
+    add("y", [](int row) -> int64_t { return row % 2; });
+    return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays),
+                                                  "normalize_default_rows");
+}
+
+std::vector<std::string> NormalizeWarnings(const cyxwiz::TrainingConfiguration& config, int normalize) {
+    std::vector<std::string> warnings;
+    for (const auto& issue : config.issues)
+        if (issue.node_id == normalize && issue.level == cyxwiz::IssueLevel::Warning) warnings.push_back(issue.message);
+    return warnings;
+}
+
+bool AnyHas(const std::vector<std::string>& texts, const std::string& part) {
+    return std::any_of(texts.begin(), texts.end(), [&](const std::string& t) { return t.find(part) != std::string::npos; });
 }
 
 std::vector<std::string> NormalizeErrors(const cyxwiz::TrainingConfiguration& config, int normalize) {
@@ -280,8 +330,8 @@ int main() {
         Check(PerOfNew(FreshNormalize(99), flipped.nodes, flipped.links) == "column", "the training input is a table");
         Check(PerOfNew(FreshNormalize(99), flipped.nodes, flipped.links, 31).empty(),
               "after the image branch's Resize, not");
-        Check(cyxwiz::NewNormalizeReadsTable(table.nodes, table.links) &&
-                  !cyxwiz::NewNormalizeReadsTable(audio.nodes, audio.links),
+        Check(cyxwiz::NewNormalizeTableSource(table.nodes, table.links) &&
+                  !cyxwiz::NewNormalizeTableSource(audio.nodes, audio.links),
               "the predicate agrees with the default");
     }
 
@@ -313,6 +363,43 @@ int main() {
         const auto unknown = NormalizeErrors(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
         Check(std::find(unknown.begin(), unknown.end(), "per must be one, channel or column") != unknown.end(),
               "an unknown Per is refused");
+    }
+
+    // A table in memory: Compile looks at its columns (a bounded sample) and
+    // gives the run start's note; the next new Normalize reads what it found.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        for (const bool pixels : {true, false}) {
+            const auto rows = RowsTable(pixels);
+            auto installed = catalog;
+            installed.arrow_dataset = [rows, base = catalog.arrow_dataset](const std::string& name) {
+                if (name == "normalize_default_rows") return rows;
+                return base ? base(name) : std::shared_ptr<cyxwiz::ArrowDataset>();
+            };
+            cyxwiz::SetGraphDatasetCatalog(installed);
+            PinnedGraph table = TableGraph(false);
+            const auto each = cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true);
+            const auto each_notes = NormalizeWarnings(each, table.normalize);
+            for (auto& node : table.nodes)
+                if (node.id == table.normalize) node.parameters["per"] = "one";
+            const auto one_notes =
+                NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
+            const std::string per_new = PerOfNew(FreshNormalize(99), table.nodes, table.links);
+            if (pixels) {
+                Check(each.is_valid && AnyHas(each_notes, "whole numbers from 0 to 255") &&
+                          AnyHas(each_notes, "Per: One value"),
+                      "Compile: Each column on pixels kept as a table notes that One value fits them");
+                Check(one_notes.empty(), "Compile: One value on pixels says nothing (their spreads are one kind's)");
+                Check(per_new.empty(), "a new Normalize on pixels kept as a table stays at One value");
+            } else {
+                Check(each.is_valid && each_notes.empty(), "Compile: Each column on columns in other units says nothing");
+                Check(AnyHas(one_notes, "spreads differ by more than 100 times") && AnyHas(one_notes, "'flag'") &&
+                          AnyHas(one_notes, "'count'"),
+                      "Compile: One value on columns in other units notes their spreads, as the run start does");
+                Check(per_new == "column", "a new Normalize on columns in other units starts at Each column");
+            }
+        }
+        cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 
     // Only Normalize changes; its other values and other nodes stay.

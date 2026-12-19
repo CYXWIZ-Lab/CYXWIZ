@@ -1745,11 +1745,16 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                 "each centred at 0 with spread 1 instead of the widest columns setting one scale for "
                                 "all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's "
                                 "StandardScaler does. Every choice is kept with the trained model and its "
-                                "checkpoints, so Run Test, a warm start and a resume use the same values. A new "
-                                "Normalize on a graph whose training Data Input is a table starts at column; with one "
-                                "value on a table whose columns' stds differ more than 100 times, the run start notes "
-                                "it. Compile refuses column on images, audio, text and time series, and channel on "
-                                "data that is not images",
+                                "checkpoints, so Run Test, a warm start and a resume use the same values; column "
+                                "refuses a table whose columns are renamed or reordered since. A new Normalize on a "
+                                "graph whose training Data Input is a table starts at column, except on an image kept "
+                                "as a table (at least 16 feature columns, every one whole numbers 0 to 255 or every "
+                                "one values 0 to 1), which stays at one: there a border pixel that is almost always 0 "
+                                "would get a tiny std and a rare value a very large result. With one on a table "
+                                "whose columns' stds differ more than 100 times (not such an image), and with column "
+                                "on such an image, a note says so at the run start and, for a table in memory, in "
+                                "Compile. Compile refuses column on images, audio, text and time series, and channel "
+                                "on data that is not images",
                                 {"one", "channel", "column"}, "", "Per"};
         per.enum_labels = {"One value", "Each channel", "Each column"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,

@@ -149,15 +149,6 @@ bool IsDatasetSourceType(gui::NodeType type) {
     return type == gui::NodeType::DataInput;
 }
 
-std::string DatasetNameFromNode(const gui::MLNode& node) {
-    auto it = node.parameters.find("dataset_name");
-    if (it != node.parameters.end() && !it->second.empty()) {
-        return it->second;
-    }
-    it = node.parameters.find("dataset");
-    return it != node.parameters.end() ? it->second : std::string{};
-}
-
 std::string DatasetRoleFromNode(const gui::MLNode& node) {
     auto it = node.parameters.find("dataset_role");
     return it == node.parameters.end() ? std::string{} : it->second;
@@ -7872,6 +7863,30 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
+    // A table's columns before training (owner 2026-12-19, TOFIX270 gap 20
+    // B): the run start's note on their spreads, or on columns of one kind
+    // with Each column, said here from a bounded sample of a table in memory
+    // (SampleTableColumns, kept per dataset). Not said when the steps before
+    // the Split make the training table, or the table is not in memory: the
+    // run start still says it.
+    if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training" &&
+        config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
+        !config.training_data_needs_pipeline_run && !config.HasErrors()) {
+        if (const auto dataset = GraphArrowDataset(config.dataset_name); dataset && dataset->GetArrowTable()) {
+            const auto features =
+                TrainingFeatureColumnNames(config, dataset->GetSchema(), config.dataset_roles.train.label_column);
+            if (const auto sample = SampleTableColumns(config.dataset_name, dataset->GetArrowTable(), features)) {
+                const std::string note =
+                    NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
+                if (!note.empty()) {
+                    const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
+                    AddIssue(config, IssueLevel::Warning, note, config.preprocessing.norm_node_id,
+                             normalize ? normalize->name : std::string("Normalize"), errors::Compiler::GenericIssue);
+                }
+            }
+        }
+    }
+
     // Final verdict: is_valid is the absence of any Error-level issue.
     // Warnings and Info don't block training.
     config.is_valid = !config.HasErrors();
@@ -8087,6 +8102,15 @@ GraphLoopSettings GraphCompiler::ReadLoopSettings(
     read("batch_size", settings.batch_size);
     read("epochs", settings.epochs);
     return settings;
+}
+
+std::string DatasetNameFromNode(const gui::MLNode& node) {
+    auto it = node.parameters.find("dataset_name");
+    if (it != node.parameters.end() && !it->second.empty()) {
+        return it->second;
+    }
+    it = node.parameters.find("dataset");
+    return it != node.parameters.end() ? it->second : std::string{};
 }
 
 bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {

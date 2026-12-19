@@ -1978,8 +1978,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
             "rows",
             "Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column "
-            "(a new Normalize on a table starts there); with One value the run start notes columns whose spreads "
-            "differ more than 100 times",
+            "(a new Normalize on a table starts there); with One value the run start and Compile note columns "
+            "whose spreads differ more than 100 times",
+            "An image kept as a table (one column per pixel, 0 to 255 or 0 to 1): Per: One value (a new Normalize "
+            "there stays at it); Each column would turn a rare value at a border pixel into a very large one",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
             "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

@@ -47,8 +47,13 @@ Split only, so the validation and test rows never shape them.
   scikit-learn's `StandardScaler`), so columns in different units each get
   a spread of 1. A column that holds one value in the training rows is
   divided by 1 and becomes 0. With *One value* on a table whose column
-  stds differ more than 100 times, the run start logs a note naming the
-  narrowest and widest columns, and Properties shows it.
+  stds differ more than 100 times, a note names the narrowest and widest
+  columns: in the run log, in Properties and, for a table in memory, in
+  Compile (a sample of at most 1,000,000 values). An image kept as a table
+  (at least 16 feature columns, every one whole numbers 0 to 255, or every
+  one values 0 to 1) is the exception: a new Normalize on it stays at *One
+  value*, *One value* gets no spread note there, and *Each column* gets a
+  note that *One value* fits it.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).
   **Run Test**, a supplied test file and a loaded checkpoint use the

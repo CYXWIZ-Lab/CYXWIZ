@@ -1,7 +1,10 @@
 #include "new_node_graph_defaults.h"
 
+#include "arrow_dataset.h"
 #include "graph_compiler.h"
+#include "graph_compiler_dataset_hooks.h"
 #include "graph_topology_utils.h"
+#include "normalize_from_training.h"
 
 #include <algorithm>
 
@@ -60,32 +63,45 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
     return std::any_of(nodes.begin(), nodes.end(), IsAudioStep);
 }
 
-bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
-                            int upstream_node_id) {
+const gui::MLNode* NewNormalizeTableSource(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links, int upstream_node_id) {
     // Compile's rule: a Text Tokenizer anywhere on the training path makes
     // the rows text (graph_compiler.h), wherever the Normalize is added.
-    if (TextTokenizerOnTrainingPath(nodes, links)) return false;
+    if (TextTokenizerOnTrainingPath(nodes, links)) return nullptr;
     if (upstream_node_id >= 0 && FindNode(nodes, upstream_node_id)) {
-        bool table = false, other_source = false;
+        const gui::MLNode* table = nullptr;
+        bool other_source = false;
         for (const int id : CollectAncestorNodeIds(upstream_node_id, links)) {
             const gui::MLNode* node = FindNode(nodes, id);
             if (!node) continue;
-            if (TurnsRowsAway(*node)) return false;
+            if (TurnsRowsAway(*node)) return nullptr;
             const DatasetModality modality = SourceModality(*node);
-            if (modality == DatasetModality::Tabular) table = true;
+            if (modality == DatasetModality::Tabular) table = table ? table : node;
             else if (modality != DatasetModality::Unknown) other_source = true;
         }
-        if (table || other_source) return table && !other_source;
+        if (table || other_source) return other_source ? nullptr : table;
     }
     const gui::MLNode* source = FindTrainingDataInput(nodes, links);
-    return source && SourceModality(*source) == DatasetModality::Tabular;
+    return source && SourceModality(*source) == DatasetModality::Tabular ? source : nullptr;
+}
+
+bool TableColumnsOfOneKind(const gui::MLNode& data_input) {
+    const std::string name = DatasetNameFromNode(data_input);
+    const auto dataset = GraphArrowDataset(name);
+    const auto table = dataset ? dataset->GetArrowTable() : nullptr;
+    const auto sample = table ? LastTableColumnSample(name, table.get()) : nullptr;
+    return sample && ColumnsOfOneKind(sample->columns) != ColumnsKind::Mixed;
 }
 
 void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                const std::vector<gui::NodeLink>& links, int upstream_node_id) {
     if (node.type != gui::NodeType::Normalize) return;
-    if (NewNormalizeReadsAudio(nodes, links, upstream_node_id)) node.parameters["statistics"] = "per_bin";
-    else if (NewNormalizeReadsTable(nodes, links, upstream_node_id)) node.parameters["per"] = "column";
+    if (NewNormalizeReadsAudio(nodes, links, upstream_node_id)) {
+        node.parameters["statistics"] = "per_bin";
+    } else if (const gui::MLNode* table = NewNormalizeTableSource(nodes, links, upstream_node_id)) {
+        // Pixels kept as a table stay at One value (ColumnsOfOneKind).
+        if (!TableColumnsOfOneKind(*table)) node.parameters["per"] = "column";
+    }
 }
 
 }  // namespace cyxwiz
