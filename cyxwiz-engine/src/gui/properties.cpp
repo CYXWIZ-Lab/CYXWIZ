@@ -1264,16 +1264,64 @@ void Properties::RenderNormalizeRun(const MLNode& node) {
     properties_rows::Note(cyxwiz::kNormalizeFromTrainingNote);
     const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     const bool images = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Image;
-    const auto last = cyxwiz::TrainingManager::Instance().GetActiveModelPreprocessing();
-    const auto view = cyxwiz::BuildNormalizeRunView(last ? &*last : nullptr, node.id, images);
+    // The active model's information is replaced, never changed, when a model
+    // becomes active or its decision is edited: its pointer says when to build.
+    auto model = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
+    if (!normalize_run_.view || normalize_run_.model != model || normalize_run_.node != node.id ||
+        normalize_run_.images != images) {
+        const cyxwiz::GraphPreprocessingConfig* last =
+            model && model->evaluation_config ? &model->evaluation_config->preprocessing : nullptr;
+        normalize_run_.view =
+            std::make_shared<const cyxwiz::NormalizeRunView>(cyxwiz::BuildNormalizeRunView(last, node.id, images));
+        normalize_run_.model = std::move(model);
+        normalize_run_.node = node.id;
+        normalize_run_.images = images;
+    }
+    const cyxwiz::NormalizeRunView& view = *normalize_run_.view;
     if (!view.measured) {
         properties_rows::Note(view.card.c_str());
         return;
     }
     properties_rows::Section("USED BY THE LAST RUN");
-    for (const auto& row : view.rows) {
-        properties_rows::Label(row[0].c_str());
-        properties_rows::Value("mean " + row[1] + " \xC2\xB7 std " + row[2], t.text);
+    const auto row_text = [](const std::array<std::string, 3>& row) {
+        return "mean " + row[1] + " \xC2\xB7 std " + row[2];
+    };
+    const size_t listed = std::min(view.rows.size(), cyxwiz::kNormalizeRunRowsShown);
+    for (size_t r = 0; r < listed; ++r) {
+        properties_rows::Label(view.rows[r][0].c_str());
+        properties_rows::Value(row_text(view.rows[r]), t.text);
+    }
+    if (!view.more.empty()) {
+        // The rest in a scrolled list that draws only the rows in sight.
+        const bool open = normalize_rows_open_.count(node.id) > 0;
+        properties_rows::Label("");
+        ImGui::TextColored(t.text_dim, "%s", view.more.c_str());
+        ImGui::SameLine(0.0f, t.space_sm);
+        if (cyxwiz::ui::LinkButton(open ? "Show fewer##normalize_rows" : "Show all##normalize_rows")) {
+            if (open) {
+                normalize_rows_open_.erase(node.id);
+            } else {
+                normalize_rows_open_.insert(node.id);
+            }
+        }
+        if (open) {
+            properties_rows::Label("All");
+            const float line = ImGui::GetTextLineHeightWithSpacing();
+            const size_t lines = std::min<size_t>(view.rows.size(), 14);
+            if (ImGui::BeginChild("##normalize_all_rows", ImVec2(0.0f, line * static_cast<float>(lines) + line * 0.5f))) {
+                ImGuiListClipper clipper;
+                clipper.Begin(static_cast<int>(view.rows.size()), line);
+                while (clipper.Step()) {
+                    for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+                        const auto& row = view.rows[static_cast<size_t>(r)];
+                        ImGui::TextColored(t.text_dim, "%s", row[0].c_str());
+                        ImGui::SameLine(0.0f, t.space_sm);
+                        ImGui::TextColored(t.text, "mean %s \xC2\xB7 std %s", row[1].c_str(), row[2].c_str());
+                    }
+                }
+            }
+            ImGui::EndChild();
+        }
     }
     properties_rows::Note(view.footer.c_str());
     // One value on columns of very different spreads: a note, not an error.

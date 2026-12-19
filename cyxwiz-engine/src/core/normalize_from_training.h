@@ -97,9 +97,13 @@ std::string TakeTrainedNormalization(const GraphPreprocessingConfig& trained, Gr
 
 // What Properties shows for a Normalize node that measures from the training
 // rows: the values the last run used, or the card before the first run.
+// Properties lists this many of the last run's rows; a table with more
+// columns says how many more and opens the rest in a scrolled list.
+inline constexpr size_t kNormalizeRunRowsShown = 12;
 struct NormalizeRunView {
     bool measured = false;
     std::vector<std::array<std::string, 3>> rows;  // channel or column, mean, std ("All values" for one pair)
+    std::string more;    // "and 772 more columns" past kNormalizeRunRowsShown rows; "" when all are listed
     std::string footer;  // "from 20,000 training images of 25,000 · run of 2026-12-10 14:02"
     std::string note;    // the run's norm_scale_note (One value on columns of other spreads)
     std::string card;    // before the first run

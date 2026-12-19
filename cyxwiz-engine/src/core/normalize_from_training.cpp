@@ -487,6 +487,11 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
                   CountText(last_run->norm_measured_total);
     if (!last_run->norm_measured_at.empty()) view.footer += " \xC2\xB7 run of " + last_run->norm_measured_at;
     view.note = last_run->norm_scale_note;
+    if (view.rows.size() > kNormalizeRunRowsShown) {
+        const size_t hidden = view.rows.size() - kNormalizeRunRowsShown;
+        view.more = "and " + CountText(hidden) + " more " + (last_run->norm_per_column ? "column" : "channel") +
+                    (hidden == 1 ? "" : "s");
+    }
     return view;
 }
 

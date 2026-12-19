@@ -369,12 +369,6 @@ ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
     return *GetActiveModelSnapshot().info;
 }
 
-std::optional<GraphPreprocessingConfig> TrainingManager::GetActiveModelPreprocessing() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!active_model_info_->evaluation_config) return std::nullopt;
-    return active_model_info_->evaluation_config->preprocessing;
-}
-
 bool TrainingManager::HasTrainedModel() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_trained_model_ != nullptr;

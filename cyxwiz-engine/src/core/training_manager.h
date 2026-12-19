@@ -231,9 +231,6 @@ public:
 
     ActiveModelSnapshot GetActiveModelSnapshot() const;
     ActiveModelInfo GetActiveModelInfo() const;
-    // The active model's preprocessing (the Normalize values it trained
-    // with), without copying its whole configuration; nullopt with no model.
-    std::optional<GraphPreprocessingConfig> GetActiveModelPreprocessing() const;
 
     // The last learning rate range test (a run with
     // config.learning_rate_range): its points and why it stopped. A range

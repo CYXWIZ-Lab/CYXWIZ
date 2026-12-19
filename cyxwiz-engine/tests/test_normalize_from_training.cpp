@@ -306,6 +306,22 @@ void CheckEachColumn() {
     Check(view.measured && view.rows.size() == 3 && view.rows[1][0] == "count" && view.rows[2][2] == "1.0000" &&
               view.note.empty(),
           "one row per column, named");
+    Check(view.more.empty(), "three columns are all listed");
+    {
+        // A wide table: Properties lists the first rows and says how many more.
+        GraphPreprocessingConfig wide = pre;
+        wide.norm_channel_mean.assign(784, 0.5f);
+        wide.norm_channel_std.assign(784, 0.25f);
+        wide.norm_channel_names.clear();
+        const auto many = BuildNormalizeRunView(&wide, 4, false);
+        Check(many.rows.size() == 784 && many.rows[783][0] == "column 784" &&
+                  many.more == "and " + std::to_string(784 - kNormalizeRunRowsShown) + " more columns",
+              "a wide table lists " + std::to_string(kNormalizeRunRowsShown) + " rows and the count of the rest: " +
+                  many.more);
+        wide.norm_channel_mean.resize(kNormalizeRunRowsShown + 1);
+        wide.norm_channel_std.resize(kNormalizeRunRowsShown + 1);
+        Check(BuildNormalizeRunView(&wide, 4, false).more == "and 1 more column", "one more column, in the singular");
+    }
 
     // A batcher with other columns refuses them, in words.
     GraphPreprocessingConfig two = pre;
