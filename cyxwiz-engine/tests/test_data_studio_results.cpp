@@ -125,7 +125,7 @@ int main() {
         (void)big.Finish(&big_array);
         std::string why;
         cyxwiz::studio::GatheredColumn gathered, gathered_big;
-        cyxwiz::studio::ColumnGatherer by_id({3, 0, 1, 2}), by_big({0, 3});
+        cyxwiz::studio::ColumnGatherer by_id({3, 0, 1, 2}, true), by_big({0, 3}, true), by_value({0, 2});
         Check(by_id.Add(std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{id_array}), why) &&
                   by_id.Finish(gathered, why),
               "gather int64 IDs: " + why);
@@ -137,6 +137,12 @@ int main() {
                   cyxwiz::studio::GatheredTexts(gathered_big) ==
                       std::vector<std::string>({"18446744073709551615", "9007199254740993"}),
               "uint64 IDs exactly: " + why);
+        // Slicing by value reads the numbers only: no digit strings kept.
+        cyxwiz::studio::GatheredColumn numbers_only;
+        Check(by_value.Add(std::make_shared<arrow::ChunkedArray>(arrow::ArrayVector{id_array}), why) &&
+                  by_value.Finish(numbers_only, why) && !numbers_only.integer && numbers_only.labels.empty() &&
+                  numbers_only.numbers.size() == 2,
+              "without exact integers, numbers only: " + why);
     }
 
     // A regression test.

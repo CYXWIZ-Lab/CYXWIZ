@@ -49,8 +49,8 @@ std::vector<std::string> TestedTableColumns(const std::string& source) {
 }
 
 bool GatherTestedColumn(const std::string& source, const std::string& column, const std::vector<int64_t>& row_ids,
-                        LambdaTask& task, studio::GatheredColumn& out, std::string& error) {
-    studio::ColumnGatherer gatherer(row_ids);
+                        LambdaTask& task, studio::GatheredColumn& out, std::string& error, bool exact_integers) {
+    studio::ColumnGatherer gatherer(row_ids, exact_integers);
     bool ok = true;
     if (const auto memory = DataRegistry::Instance().GetArrowDataset(source)) {
         const auto table = memory->GetArrowTable();

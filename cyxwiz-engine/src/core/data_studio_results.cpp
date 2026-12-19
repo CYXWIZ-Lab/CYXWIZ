@@ -116,7 +116,8 @@ std::string IntegerDigits(const arrow::Array& array, int64_t i) {
 
 }  // namespace
 
-ColumnGatherer::ColumnGatherer(const std::vector<int64_t>& row_ids) : row_ids_(row_ids), order_(row_ids.size()) {
+ColumnGatherer::ColumnGatherer(const std::vector<int64_t>& row_ids, bool exact_integers)
+    : row_ids_(row_ids), order_(row_ids.size()), exact_integers_(exact_integers) {
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = i;
     std::stable_sort(order_.begin(), order_.end(), [&](size_t a, size_t b) { return row_ids_[a] < row_ids_[b]; });
     column_.valid.assign(row_ids_.size(), 0);
@@ -134,7 +135,7 @@ bool ColumnGatherer::Add(const std::shared_ptr<arrow::ChunkedArray>& piece, std:
             return false;
         }
         column_.numeric = IsArrowNumber(type->id());
-        column_.integer = column_.numeric && IsArrowInteger(type->id());
+        column_.integer = exact_integers_ && column_.numeric && IsArrowInteger(type->id());
         if (column_.numeric) column_.numbers.assign(row_ids_.size(), 0.0);
         if (!column_.numeric || column_.integer) column_.labels.assign(row_ids_.size(), std::string());
         typed_ = true;

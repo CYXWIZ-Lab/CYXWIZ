@@ -1288,7 +1288,7 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
         export_ids_.Ask("Export predictions: read " + column, key, [source, column, row_ids](LambdaTask& task) {
             RowIds out;
             studio::GatheredColumn values;
-            if (GatherTestedColumn(source, column, row_ids, task, values, out.error)) {
+            if (GatherTestedColumn(source, column, row_ids, task, values, out.error, /*exact_integers=*/true)) {
                 out.ids = studio::GatheredTexts(values);
                 out.missing = MissingRowIds(out.ids);
             }
