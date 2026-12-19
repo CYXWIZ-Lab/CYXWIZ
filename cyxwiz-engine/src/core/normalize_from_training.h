@@ -89,8 +89,9 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 // Compile's look at a table's feature columns before training (owner
 // 2026-12-19, TOFIX270 gap 20 B): at most kColumnSampleValues values, rows
 // spread evenly over the table (every k-th row), missing values skipped.
-// Kept per dataset: the same table and columns are not read again (by
-// Compile, or by the new-node default: TableColumnSampleOf).
+// Kept per dataset while its table is loaded: the same table and columns are
+// not read again (by Compile, or by the new-node default:
+// TableColumnSampleOf).
 inline constexpr size_t kColumnSampleValues = 1000000;
 struct TableColumnSample {
     std::vector<std::string> names;

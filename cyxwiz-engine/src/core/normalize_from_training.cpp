@@ -268,6 +268,9 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
         sample->columns.push_back(spread);
     }
     std::lock_guard<std::mutex> lock(g_sample_mutex);
+    // The samples of tables no longer loaded go: a dataset unloaded or
+    // renamed leaves no sample behind.
+    std::erase_if(g_samples, [](const auto& entry) { return entry.second.table.expired(); });
     g_samples[dataset] = SampleEntry{table, sample};
     return sample;
 }

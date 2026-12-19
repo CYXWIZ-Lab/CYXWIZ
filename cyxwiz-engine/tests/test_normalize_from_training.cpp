@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -582,6 +583,17 @@ void CheckColumnsOfOneKind() {
               std::to_string(bounded ? bounded->rows : 0) + " rows");
     Check(SampleTableColumns("pixels_table", small, PixelNames()) != bounded,
           "a sample of another table is not served for this one");
+
+    // A table no longer loaded leaves no sample behind: it goes at the next
+    // sample of any dataset.
+    std::weak_ptr<const TableColumnSample> unloaded_sample;
+    {
+        const auto unloaded = table_of(PixelRows(30), 30);
+        unloaded_sample = SampleTableColumns("unloaded_table", unloaded, PixelNames());
+    }
+    Check(!unloaded_sample.expired(), "a sample stays until the next one is taken");
+    (void)SampleTableColumns("pixels_table", table_of(PixelRows(30), 30), PixelNames());
+    Check(unloaded_sample.expired(), "the sample of a table no longer loaded goes when the next sample is kept");
 }
 
 void CheckWhatCanBeMeasured() {
