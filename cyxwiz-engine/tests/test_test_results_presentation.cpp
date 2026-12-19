@@ -642,6 +642,13 @@ void CheckRowPredictions() {
     Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", ids, 2) == "id,prediction\nr0005,0.5\nr0001,-1.25\n",
           "the preview keeps the first lines");
     Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", {"a", "b"}).empty(), "an ID per row, or nothing");
+    {
+        // The risk is a 32-bit number: its shortest float text, not the double's.
+        TestingMetrics noisy = tte;
+        noisy.risks = {static_cast<double>(0.29340887f), 0.5, 2.0, 0.1};
+        Check(RowPredictionsCsv(noisy, RowPrediction::Value, "id", ids, 1) == "id,prediction\nr0005,0.29340887\n",
+              "a float risk as float text: " + RowPredictionsCsv(noisy, RowPrediction::Value, "id", ids, 1));
+    }
     Check(RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5", "1"}, 2) == "row,prediction\n5,0.5\n1,-1.25\n" &&
               RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5"}, 2).empty(),
           "a preview needs only its shown rows' IDs");
@@ -675,6 +682,14 @@ void CheckRowPredictions() {
         Check(j["objective"] == "time_to_event" && j["rows"].size() == 4 && j["rows"][2]["risk"] == 2.0 &&
                   j["rows"][2]["dataset_row"] == 10 && !j.contains("accuracy"),
               "time-to-event results json");
+        TestingMetrics noisy = tte;
+        noisy.risks[0] = static_cast<double>(0.29340887f);
+        Check(WriteTestResultsCsv(noisy, (dir / "noisy.csv").string(), &error) &&
+                  WriteTestResultsJson(noisy, (dir / "noisy.json").string(), &error),
+              "float risks export: " + error);
+        Check(Contains(Slurp(dir / "noisy.csv"), "0,5,0.29340887\n") && Contains(Slurp(dir / "noisy.json"), "0.29340887") &&
+                  !Contains(Slurp(dir / "noisy.json"), "0.2934088706970215"),
+              "results csv and json write a float risk as float text");
     }
 
     // A regression: the value; several targets, one column each.

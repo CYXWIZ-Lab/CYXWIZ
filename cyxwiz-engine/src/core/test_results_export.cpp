@@ -59,6 +59,18 @@ std::string Shortest(T value) {
     return std::string(buf, end.ptr);
 }
 
+// A risk as written: the model computes it in 32-bit, so its shortest float
+// text ("0.29340887", not the double's "0.2934088706970215").
+std::string RiskText(double risk) { return Shortest(static_cast<float>(risk)); }
+
+// The same for JSON, whose numbers are doubles: the double nearest that text.
+double RiskNumber(double risk) {
+    const std::string text = RiskText(risk);
+    double value = risk;
+    std::from_chars(text.data(), text.data() + text.size(), value);
+    return value;
+}
+
 }  // namespace
 
 bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::string* error) {
@@ -153,7 +165,7 @@ bool WriteTestResultsCsv(const TestingMetrics& m, const std::string& path, std::
         for (size_t i = 0; i < m.risks.size(); ++i) {
             out << i;
             if (by_dataset) out << "," << m.row_ids[i] + 1;
-            out << "," << Shortest(m.risks[i]) << "\n";
+            out << "," << RiskText(m.risks[i]) << "\n";
         }
     }
     return WriteFile(path, out.str(), error);
@@ -186,7 +198,7 @@ bool WriteTestResultsJson(const TestingMetrics& m, const std::string& path, std:
         if (!m.c_index_note.empty()) j["c_index_note"] = m.c_index_note;
         nlohmann::json out_rows = nlohmann::json::array();
         for (size_t i = 0; i < m.risks.size(); ++i) {
-            nlohmann::json row = {{"risk", m.risks[i]}};
+            nlohmann::json row = {{"risk", RiskNumber(m.risks[i])}};
             if (m.row_ids.size() == m.risks.size()) row["dataset_row"] = m.row_ids[i] + 1;
             out_rows.push_back(std::move(row));
         }
@@ -371,7 +383,7 @@ std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const
         out += Field(ids[i]);
         switch (kind) {
             case RowPrediction::Value:
-                if (m.time_to_event_mode) out += "," + Shortest(m.risks[i]);
+                if (m.time_to_event_mode) out += "," + RiskText(m.risks[i]);
                 else
                     for (size_t k = 0; k < width; ++k) out += "," + Shortest(m.regression_predictions[i * width + k]);
                 break;
