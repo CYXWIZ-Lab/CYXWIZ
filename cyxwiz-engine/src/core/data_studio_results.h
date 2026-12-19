@@ -45,8 +45,9 @@ TestRowErrors RowErrorsFromPredictions(const std::shared_ptr<arrow::Table>& tabl
 // table order (the whole column in memory, or one row group of a file).
 struct GatheredColumn {
     bool numeric = false;
+    bool integer = false;             // an integer column: labels also hold each value exactly
     std::vector<double> numbers;      // numeric: per test row
-    std::vector<std::string> labels;  // otherwise: per test row
+    std::vector<std::string> labels;  // text: per test row; an integer column: its exact digits
     std::vector<uint8_t> valid;       // 0 missing
 };
 class ColumnGatherer {
@@ -66,9 +67,10 @@ private:
     bool typed_ = false;
 };
 
-// Each gathered value as text, for writing out (an ID column): a whole number
-// without decimals ("1042"), another number as the shortest text that reads
-// back the same, a missing value as "".
+// Each gathered value as text, for writing out (an ID column): an integer
+// column's values exactly ("1234567890123456789"), a whole number without
+// decimals ("1042"), another number as the shortest text that reads back the
+// same, a missing value as "".
 std::vector<std::string> GatheredTexts(const GatheredColumn& column);
 
 struct ValueSlice {
