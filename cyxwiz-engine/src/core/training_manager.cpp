@@ -992,13 +992,13 @@ void TrainingManager::TrainingThreadFunc(
                     return out;
                 };
                 facts.train_c_index = series(run.c_index_history, 1);
-                // Validated epochs only: their epochs are the validation loss's.
-                const size_t validation_freq = static_cast<size_t>(std::max(1, exec->GetConfig().validation_freq));
+                // Validated epochs only: their epochs are the validation history's.
+                const TrainingConfiguration& run_config = exec->GetConfig();
                 for (size_t i = 0; i < run.val_c_index_history.size(); ++i) {
-                    facts.val_c_index.x.push_back(static_cast<double>((i + 1) * validation_freq));
+                    facts.val_c_index.x.push_back(
+                        static_cast<double>(TrainingRunComparisonValidationHistoryEpoch(run_config, i)));
                     facts.val_c_index.y.push_back(run.val_c_index_history[i]);
                 }
-                if (!facts.val_c_index.Empty()) facts.val_c_index.x.back() = epoch;
                 facts.val_text = run.val_c_index_text;
                 facts.strata = run.val_strata;
                 facts.batches = run.train_batches;
