@@ -1221,16 +1221,22 @@ void TestView::Export(bool json) {
 void TestView::RenderExportPredictions(const TestingMetrics& m) {
     const ui::Tokens& t = ui::CurrentTokens();
     const std::vector<RowPrediction> choices = RowPredictionChoices(m);
-    if (export_version_ != shown_version_) {
-        // Another run: its tested table's columns, starting on its ID column.
+    if (export_version_ != shown_version_ || export_columns_.empty()) {
+        // Another run, or a tested table not loaded yet (read again each
+        // frame until it is): its columns, starting on its ID column. A
+        // failed ID read is forgotten when the table comes back.
+        const bool new_run = export_version_ != shown_version_;
         export_version_ = shown_version_;
-        export_ids_.Reset();
         export_columns_ = TestedTableColumns(m.source_dataset);
-        std::map<std::string, ColumnRole> roles;
-        if (const auto entry = DatasetCatalog::Instance().Resolve(m.source_dataset))
-            roles = ProjectColumnRoles().RolesFor(RoleSourceKey(entry->source_path, entry->Shown()));
-        export_id_column_ = DefaultRowIdColumn(export_columns_, roles);
-        if (std::find(choices.begin(), choices.end(), export_kind_) == choices.end()) export_kind_ = choices.front();
+        if (new_run || !export_columns_.empty()) {
+            export_ids_.Reset();
+            std::map<std::string, ColumnRole> roles;
+            if (const auto entry = DatasetCatalog::Instance().Resolve(m.source_dataset))
+                roles = ProjectColumnRoles().RolesFor(RoleSourceKey(entry->source_path, entry->Shown()));
+            export_id_column_ = DefaultRowIdColumn(export_columns_, roles);
+        }
+        if (new_run && std::find(choices.begin(), choices.end(), export_kind_) == choices.end())
+            export_kind_ = choices.front();
     }
     Wrapped(t.text_dim, std::string("Any model. Writes <id>,prediction: one line per test row, the tested table's ID "
                                     "column and the model's prediction") +
@@ -1293,8 +1299,12 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;
     } else {
-        if (!export_ids_.Error().empty()) Wrapped(t.error, "Could not read '" + export_id_column_ + "': " + export_ids_.Error());
-        else Wrapped(t.text_dim, std::string(ICON_FA_SPINNER) + " Reading '" + export_id_column_ + "'...");
+        if (!export_ids_.Error().empty()) {
+            Wrapped(t.error, "Could not read '" + export_id_column_ + "': " + export_ids_.Error());
+            if (ui::SecondaryButton("Try again##export_ids")) export_ids_.Reset();
+        } else {
+            Wrapped(t.text_dim, std::string(ICON_FA_SPINNER) + " Reading '" + export_id_column_ + "'...");
+        }
         return;
     }
     const std::string id_header = export_id_column_.empty() ? std::string("row") : export_id_column_;
