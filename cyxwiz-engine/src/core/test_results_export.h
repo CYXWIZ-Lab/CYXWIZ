@@ -59,7 +59,12 @@ std::string DefaultRowIdColumn(const std::vector<std::string>& columns,
 // per shown row, so a preview needs only its rows' IDs).
 std::string RowPredictionsCsv(const TestingMetrics& results, RowPrediction kind, const std::string& id_column,
                               const std::vector<std::string>& ids, size_t max_rows = 0);
+// Refuses, in words, IDs that are missing (empty): a line with no ID cannot be
+// matched to its row. MissingRowIds counts them, and MissingRowIdsProblem is
+// the refusal ("" when every row has an ID).
 bool WriteRowPredictionsCsv(const TestingMetrics& results, RowPrediction kind, const std::string& id_column,
                             const std::vector<std::string>& ids, const std::string& path, std::string* error = nullptr);
+size_t MissingRowIds(const std::vector<std::string>& ids);
+std::string MissingRowIdsProblem(const std::vector<std::string>& ids, const std::string& id_column);
 
 }  // namespace cyxwiz

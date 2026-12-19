@@ -739,6 +739,18 @@ void CheckRowPredictions() {
               "id,0,1,2,3\nx,0.25,0.25,0.25,0.25\ny,0.5,0.5,0,0\n",
           "more classes: one column per class");
 
+    // A missing ID is counted and refused: its line could not be matched.
+    {
+        const std::vector<std::string> gappy = {"r0005", "", "r0010", ""};
+        Check(MissingRowIds(gappy) == 2 && MissingRowIds(ids) == 0, "missing IDs counted");
+        Check(Contains(MissingRowIdsProblem(gappy, "id"), "2 test rows have no value in 'id'") &&
+                  MissingRowIdsProblem(ids, "id").empty(),
+              "missing IDs in words: " + MissingRowIdsProblem(gappy, "id"));
+        Check(!WriteRowPredictionsCsv(tte, RowPrediction::Value, "id", gappy, (dir / "gappy.csv").string(), &error) &&
+                  Contains(error, "no value in 'id'") && !std::filesystem::exists(dir / "gappy.csv"),
+              "an export with missing IDs is refused: " + error);
+    }
+
     // The ID column to start with: the ID role, else a name like an ID.
     const std::vector<std::string> columns = {"x1", "row_key", "customer_id", "id"};
     Check(DefaultRowIdColumn(columns, {}) == "customer_id", "a name ending in _id");

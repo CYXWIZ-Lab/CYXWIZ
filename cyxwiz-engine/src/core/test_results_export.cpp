@@ -399,12 +399,25 @@ std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const
     return out;
 }
 
+size_t MissingRowIds(const std::vector<std::string>& ids) {
+    return static_cast<size_t>(std::count_if(ids.begin(), ids.end(), [](const std::string& id) { return id.empty(); }));
+}
+
+std::string MissingRowIdsProblem(const std::vector<std::string>& ids, const std::string& id_column) {
+    const size_t missing = MissingRowIds(ids);
+    if (missing == 0) return {};
+    return std::to_string(missing) + (missing == 1 ? " test row has" : " test rows have") + " no value in '" + id_column +
+           "': a line with no ID cannot be matched to its row. Fill the column, or pick another ID column or the "
+           "dataset row";
+}
+
 bool WriteRowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const std::string& id_column,
                             const std::vector<std::string>& ids, const std::string& path, std::string* error) {
     if (std::string problem = RowPredictionsProblem(m, kind); !problem.empty()) return Fail(error, problem);
     if (ids.size() != RowPredictionRows(m, kind))
         return Fail(error, "the ID column gave " + std::to_string(ids.size()) + " values for " +
                                std::to_string(RowPredictionRows(m, kind)) + " test rows");
+    if (std::string problem = MissingRowIdsProblem(ids, id_column); !problem.empty()) return Fail(error, problem);
     return WriteFile(path, RowPredictionsCsv(m, kind, id_column, ids), error);
 }
 

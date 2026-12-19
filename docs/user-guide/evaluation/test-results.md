@@ -141,10 +141,16 @@ for any model: the file a scoring site or another tool reads.
 | Regression | The predicted value; with several targets, `prediction_1`, `prediction_2`, ... |
 | Classifier | The class, or the probabilities |
 
-The tested table must be loaded to read its ID column. The tab says why it
-cannot export when the test kept no per-row results (a graph that reads
-several inputs, a regression too large to keep) or did not record each row's
-table row, and when a classifier's probabilities were not kept.
+The tested table must be loaded to read its ID column; the list fills when it
+is. An ID column with empty values is counted under the preview and the
+export is refused (a line with no ID cannot be matched to its row): fill the
+column, or pick another ID column or **(dataset row)**. Integer IDs are
+written exactly, however long. The tab says why it cannot export when the test
+kept no per-row results (a graph that reads several inputs, a regression too
+large to keep) or did not record each row's table row, and when a
+classifier's probabilities were not kept. A time-to-event model's risks come
+from its C-index pass, so they export from a graph that reads several inputs
+too.
 
 ## The test_predictions table
 

@@ -1321,8 +1321,12 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     ImGui::EndChild();
     ImGui::PopStyleColor();
     Wrapped(t.text_faint, "The first lines of " + std::to_string(RowPredictionRows(m, export_kind_)) + " test rows.");
+    // IDs missing in the column: counted here, and the export refused.
+    const std::string missing = export_id_column_.empty() ? std::string() : MissingRowIdsProblem(*ids, export_id_column_);
+    if (!missing.empty()) Wrapped(t.warning, missing + ".");
     ImGui::Spacing();
-    if (ui::PrimaryButton("Export CSV...##export_predictions")) ExportPredictions(m);
+    if (ui::PrimaryButton("Export CSV...##export_predictions", missing.empty(), "Some test rows have no ID"))
+        ExportPredictions(m);
 }
 
 void TestView::ResetExportIds() {
