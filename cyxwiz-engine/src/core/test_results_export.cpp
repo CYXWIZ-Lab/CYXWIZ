@@ -340,7 +340,9 @@ std::string RowPredictionsProblem(const TestingMetrics& m, RowPrediction kind) {
                    ? "this model gives no one prediction per row"
                    : std::string("a ") + (m.time_to_event_mode ? "time-to-event model" : m.regression_mode ? "regression" : "classifier") +
                          " has no " + RowPredictionLabel(m, kind) + " prediction";
-    if (!m.rows_note.empty()) return m.rows_note;
+    // A graph that reads several inputs keeps no per-row results, but a
+    // time-to-event model's risks and rows come from its C-index pass.
+    if (!m.rows_note.empty() && !m.time_to_event_mode) return m.rows_note;
     const size_t rows = RowPredictionRows(m, kind);
     if (rows == 0) {
         if (kind == RowPrediction::Probability)

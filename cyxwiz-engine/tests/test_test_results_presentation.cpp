@@ -739,6 +739,23 @@ void CheckRowPredictions() {
               "id,0,1,2,3\nx,0.25,0.25,0.25,0.25\ny,0.5,0.5,0,0\n",
           "more classes: one column per class");
 
+    // A graph that reads several inputs keeps no per-row results, but a
+    // time-to-event model's risks come from its C-index pass: still exported.
+    {
+        TestingMetrics several = tte;
+        several.rows_note = kTestRowsNotKept;
+        Check(RowPredictionsProblem(several, RowPrediction::Value).empty(), "time to event with several inputs: exported");
+        TestingMetrics regression_several;
+        regression_several.is_complete = true;
+        regression_several.regression_mode = true;
+        regression_several.regression_width = 1;
+        regression_several.regression_predictions = {1.0f};
+        regression_several.row_ids = {0};
+        regression_several.rows_note = kTestRowsNotKept;
+        Check(RowPredictionsProblem(regression_several, RowPrediction::Value) == kTestRowsNotKept,
+              "a regression with several inputs: refused with the note");
+    }
+
     // A missing ID is counted and refused: its line could not be matched.
     {
         const std::vector<std::string> gappy = {"r0005", "", "r0010", ""};
