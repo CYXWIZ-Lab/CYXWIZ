@@ -45,6 +45,7 @@ struct GraphNode {
     double seconds = 0.0;
     std::string outcome, error, output_dataset, finished_at;
     std::string written_path;  // the file an output node wrote (Publish)
+    std::string fitted_state;  // the fitted values a fitting node saved or applied
 };
 
 struct Dataset {

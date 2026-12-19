@@ -130,6 +130,20 @@ struct GraphPreprocessingConfig {
     size_t norm_channels = 0;  // the images' channels where Normalize sits (image graphs)
     std::vector<std::string> norm_channel_names;  // what they are: R, G, B, edges, ...
     int norm_node_id = -1;
+    // "training" (TOFIX253 Part B): measured at the start of each run on the
+    // Train part (normalize_from_training.h) into norm_mean / norm_std, or per
+    // channel (norm_per_channel) into norm_channel_mean / norm_channel_std,
+    // and kept with the trained model. Until measured: 0 / 1.
+    bool norm_per_channel = false;
+    bool norm_measured = false;
+    size_t norm_measured_samples = 0;  // the Train items measured
+    size_t norm_measured_total = 0;    // of the items of every part
+    std::string norm_measured_unit;    // images, rows, clips
+    std::string norm_measured_at;      // "2026-12-10 14:02"
+    // The values are not known yet: they are measured when a run starts.
+    bool NormalizeMeasuresAtRunStart() const {
+        return has_normalization && norm_statistics == "training" && !norm_measured;
+    }
 
     bool has_onehot = false;
     size_t num_classes = 0;
@@ -555,6 +569,10 @@ struct TrainingConfiguration {
 
     // Dataset configuration
     std::string dataset_name;           // Name of dataset in DataRegistry
+    // The graph it was compiled from (ModelGraphFingerprint, graph_fingerprint.h;
+    // "" when not known): kept with the trained model, so a later edit of the
+    // model or its data shows the model as out of date.
+    std::string graph_fingerprint;
     int data_source_node_id = -1;       // Selected DataInput node
     ResolvedDatasetPartitions dataset_roles;  // Typed partition resolution
     // Columns the Data Input's column roles keep out of the features (TOFIX129
@@ -966,6 +984,14 @@ inline size_t RegressionTargetWidth(const TrainingConfiguration& config) {
                                                             : std::max<size_t>(1, config.output_size));
 }
 
+// The label column the training batchers read: the target's own column, "y"
+// for a time series (TimeSeriesWindow's target), else `label_column` (the
+// Data Input's).
+inline std::string TrainingLabelColumn(const TrainingConfiguration& config, const std::string& label_column) {
+    if (!config.target.primary_column.empty()) return config.target.primary_column;
+    return config.is_time_series ? "y" : label_column;
+}
+
 // The target columns a batcher reads for `label_column`: the label itself,
 // and for a continuous target of width > 1 the ordered <label>_1 ... columns.
 inline std::vector<std::string> TrainingTargetColumns(const TrainingConfiguration& config,
@@ -1000,6 +1026,17 @@ void ResolveProjectRelativePaths(TrainingConfiguration& config, const std::strin
 // Data Input dialog reads a linked split the same way to show its parts.
 void ReadDataSplitParameters(const gui::MLNode& split_node, TrainingConfiguration& config);
 
+// The Data Input a run trains on, as Compile picks it: the one on a Data
+// Split's Training Dataset input that reaches the loss, else the first Data
+// Input that reaches a loss, else the first connected one, else the first
+// (nullptr: the graph has none). The data's domain (audio, images, a table)
+// is this node's.
+const gui::MLNode* FindTrainingDataInput(const std::vector<gui::MLNode>& nodes,
+                                         const std::vector<gui::NodeLink>& links);
+
+// A Data Input's data kind from its file_category (Unknown without one).
+DatasetModality DatasetModalityFromNode(const gui::MLNode& node);
+
 // The Data Split's settings for the training dataset's audio rows: what the
 // audio and speech batchers split by (AudioEpochOrder), and what Compile
 // splits a paired speech set by to check its Train rows (TOFIX251 251.13).
@@ -1007,6 +1044,13 @@ inline SampleSplitSettings AudioTrainingSplit(const TrainingConfiguration& confi
     return {config.train_ratio, config.val_ratio, config.test_ratio, config.stratified,
             static_cast<uint32_t>(config.split_seed), config.dataset_roles.policy.shuffle};
 }
+
+// How a graph iterates its training data (see GraphCompiler::ReadLoopSettings).
+struct GraphLoopSettings {
+    int batch_size = TrainingConfiguration{}.batch_size;
+    int epochs = TrainingConfiguration{}.epochs;
+    bool from_data_loader = false;  // false: the graph has no Data Loader node, these are the defaults
+};
 
 class GraphCompiler {
 public:
@@ -1046,6 +1090,13 @@ public:
     // Check if node is a model layer (trainable); also read by code export,
     // which refuses a model layer it does not write.
     bool IsModelLayer(gui::NodeType type) const;
+    // The batch size and epochs Compile takes for this graph, without
+    // compiling it: the values of the Data Loader node Compile reads, else
+    // the defaults. A value that is not a number keeps its default (Compile
+    // reports it).
+    GraphLoopSettings ReadLoopSettings(
+        const std::vector<gui::MLNode>& nodes,
+        const std::vector<gui::NodeLink>& links) const;
 
 private:
     // An RL graph: Environment -> layers -> Policy Head / Value Head -> PPO (rl_graph_compile.cpp)
@@ -1074,9 +1125,6 @@ private:
     ) const;
 
     // Find specific node types
-    const gui::MLNode* FindDataInputNode(
-        const std::vector<gui::MLNode>& nodes,
-        const std::vector<gui::NodeLink>& links) const;
     const gui::MLNode* FindLossNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOptimizerNode(const std::vector<gui::MLNode>& nodes) const;
     const gui::MLNode* FindOutputNode(const std::vector<gui::MLNode>& nodes) const;

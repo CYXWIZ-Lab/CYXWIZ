@@ -122,11 +122,17 @@ Input dialog's Profile tab shows the same. Nothing is decoded for it.
 ### Set Normalize from the channel statistics
 
 **Channel statistics** are the mean and standard deviation of each colour
-channel over every pixel of the prepared set this graph trains from (after
-the Resize and the transforms done once), measured on the ArrayFire device,
-with what the graph's Normalize makes of them (*Normalize uses mean 0.5, std
-0.5: the model's inputs centre at -0.02 (R), -0.09 (G), -0.17 (B) with
-spread 0.51, 0.50, 0.50*).
+channel over every pixel of the training images of this graph's Data Split
+(the prepared set, after the Resize and the transforms done once), measured
+on the ArrayFire device, with what the graph's Normalize makes of them
+(*Normalize uses mean 0.5, std 0.5: the model's inputs centre at -0.02 (R),
+-0.09 (G), -0.17 (B) with spread 0.51, 0.50, 0.50*).
+
+The validation and test images of the split are left out, so the model
+never sees their statistics: *Measured on the 20,000 training images of
+25,000: the 2,500 validation and 2,500 test images of this graph's split
+are left out*. The next line gives what all the images give, for
+comparison (a tiny change on a large set, larger on small sets).
 
 Measurement skips unreadable images. When a batch has no unreadable images,
 the Engine uploads its pixels directly from the prepared set. Cancelling
@@ -138,9 +144,17 @@ measurement discards the result even during the last batch.
 2. Click **Use in Normalize**. The graph's Normalize is set to Per channel
    with these numbers (Undo takes it back), and the line reads *Normalize
    uses these statistics: the model's inputs centre at 0.00 (R, G, B) with
-   spread 1.00*.
+   spread 1.00*. Properties names where they came from (*cat_dog, the 64 ×
+   64 set this graph trains from, 20,000 training images, measured
+   2026-12-10*).
 
-The figures clear when the graph's image steps change. See
+Typed numbers stay fixed: when the split or the steps before Normalize
+change, measure again. A Normalize set to **From the training rows**
+measures them itself at the start of every run (*Normalize measures these
+from the training rows at the start of every run*), and Use in Normalize is
+not offered.
+
+The figures clear when the graph's image steps or Data Split change. See
 [Normalize per channel](../../reference/nodes/preprocessing/normalize.md#per-channel-statistics).
 
 ### Measure image quality

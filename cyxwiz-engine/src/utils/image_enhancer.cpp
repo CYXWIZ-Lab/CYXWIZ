@@ -295,7 +295,8 @@ bool ImageEnhancer::ApplyEdgeDetection(
     int width, int height, int channels,
     EdgeDetectorType detector_type,
     float threshold1, float threshold2, int kernel_size,
-    EdgeDirection direction, float sigma, float sigma2
+    EdgeDirection direction, float sigma, float sigma2,
+    const EdgeKernel* custom
 ) {
     if (!ValidateInput(image_data, width, height, channels)) {
         return false;
@@ -387,6 +388,27 @@ bool ImageEnhancer::ApplyEdgeDetection(
                 cv::GaussianBlur(grey_float, near_blur, cv::Size(0, 0), sigma);
                 cv::GaussianBlur(grey_float, far_blur, cv::Size(0, 0), sigma2);
                 cv::convertScaleAbs(near_blur - far_blur, edges);
+                break;
+            }
+
+            case EdgeDetectorType::Custom: {
+                // Float, so neither answer is clipped before the two are joined.
+                if (!custom || custom->rows <= 0 || custom->cols <= 0 ||
+                    custom->values.size() != static_cast<size_t>(custom->rows) * static_cast<size_t>(custom->cols)) {
+                    spdlog::error("ImageEnhancer: the custom edge kernel is missing or its size is wrong");
+                    return false;
+                }
+                cv::Mat grey_float, grad_x;
+                gray.convertTo(grey_float, CV_32F);
+                const cv::Mat k(custom->rows, custom->cols, CV_32F, const_cast<float*>(custom->values.data()));
+                cv::filter2D(grey_float, grad_x, CV_32F, k, cv::Point(-1, -1), 0.0, cv::BORDER_REFLECT_101);
+                if (custom->pair) {
+                    cv::Mat grad_y;
+                    cv::filter2D(grey_float, grad_y, CV_32F, k.t(), cv::Point(-1, -1), 0.0, cv::BORDER_REFLECT_101);
+                    from_gradient(grad_x, grad_y, edges);
+                } else {
+                    cv::convertScaleAbs(grad_x, edges);
+                }
                 break;
             }
 

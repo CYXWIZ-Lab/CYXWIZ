@@ -14,6 +14,7 @@
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
 #include "../model_images.h"
+#include "../plot/plot_window.h"
 
 #include <cyxwiz/device.h>
 #include <stb_image_write.h>
@@ -29,6 +30,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <utility>
 
 namespace cyxwiz {
 
@@ -132,7 +134,10 @@ void ModelPanel::Refresh() {
 }
 
 void ModelPanel::Render() {
-    if (!visible_) return;
+    if (!visible_) {
+        boundary_plot_.reset();  // a drawing in flight stops; the destructor waits for it
+        return;
+    }
     // 1180 x 760, or 90 % of a smaller screen, centred (it covered the menu
     // bar on a 1280 x 720 window).
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -158,8 +163,12 @@ void ModelPanel::Render() {
     }
 
     if (ImGui::BeginTabBar("##model_tabs")) {
-        const auto flags = [this](const char* id) {
-            return open_tab_ == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
+        // The tab asked for, taken now: one asked while a tab draws below
+        // (Open the Projector tab, a Projector point opened in Explain) stays
+        // in open_tab_ and is selected on the next frame.
+        const std::string open = std::exchange(open_tab_, std::string());
+        const auto flags = [&open](const char* id) {
+            return open == id ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None;
         };
         if (ImGui::BeginTabItem("Summary", nullptr, flags("summary"))) {
             RenderSummary();
@@ -181,7 +190,10 @@ void ModelPanel::Render() {
             RenderProjector();
             ImGui::EndTabItem();
         }
-        open_tab_.clear();
+        if (ImGui::BeginTabItem("Decision boundary", nullptr, flags("decision_boundary"))) {
+            RenderDecisionBoundary();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
     }
     ImGui::End();

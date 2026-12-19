@@ -10,6 +10,7 @@
 #include "../ui_buttons.h"
 #include "../ui_widgets.h"
 #include "../python_bundle_ui.h"
+#include "../plugin_permission_request.h"
 #include "../../core/installer_catalog_arguments.h"
 #include "../../core/user_folders.h"
 #include "../../core/window_manager.h"
@@ -222,6 +223,10 @@ std::vector<PluginPermissionFacts> PermissionFactsOf(const plugin::LoadedPlugin&
         PluginPermissionFacts f;
         f.name = PermissionStore::PermissionDisplayName(perm);
         f.description = PermissionStore::PermissionDescription(perm);
+        f.help = PermissionStore::PermissionHelp(perm);
+        if (perm == plugin::PluginPermission::SystemCommands) {
+            f.help += "\n\n" + ::gui::ProgramsToStart(p);
+        }
         f.needs_answer = PermissionStore::IsDangerousPermission(perm);
         const auto decision = store.GetDecision(p.manifest.id, version, perm);
         f.answer = decision == plugin::security::PermissionDecision::Allowed  ? PermissionAnswer::Allowed
@@ -684,10 +689,13 @@ void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p, bool a
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
+            ImGui::BeginGroup();
             ImGui::TextUnformatted(rows[i].name.c_str());
             ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(t.text_dim, "%s", rows[i].description.c_str());
             ImGui::PopTextWrapPos();
+            ImGui::EndGroup();
+            ui::Tooltip(rows[i].help.c_str());
             ImGui::TableNextColumn();
             if (!rows[i].can_change) {
                 ImGui::TextColored(t.text_dim, "%s", rows[i].answer.c_str());
@@ -715,7 +723,9 @@ void PluginManagerPanel::RenderPermissions(const plugin::LoadedPlugin& p, bool a
     }
     if (std::any_of(rows.begin(), rows.end(), [](const PluginPermissionRow& r) { return r.can_change; })) {
         ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(t.text_dim, "A change takes effect the next time the plugin starts (Disable, then Enable).");
+        ImGui::TextColored(t.text_dim, "A change takes effect the next time the plugin starts (Disable, then Enable)%s.",
+                           plugin::HasPermission(p.manifest.permissions, plugin::PluginPermission::SystemCommands)
+                               ? "; Start Programs counts at once" : "");
         ImGui::PopTextWrapPos();
     }
 }

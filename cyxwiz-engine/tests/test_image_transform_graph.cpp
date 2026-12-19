@@ -19,6 +19,7 @@
 #include "../src/core/image_index.h"
 #include "../src/core/image_split_counts.h"
 #include "../src/core/image_quality_analysis.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/normalize_statistics.h"
 #include "../src/gui/loaders/data_loader.h"
 
@@ -436,6 +437,22 @@ void CheckCompiler() {
                  "LoG 4", "kernel size must be odd, at most 31, for LoG", "an even LoG kernel");
     CheckRefused({kResize, {gui::NodeType::ImageEdges, "Sideways", {{"method", "sobel"}, {"direction", "diagonal"}}}},
                  "Sideways", "direction must be", "an unknown direction");
+    // A custom kernel (owner 2026-12-09): the typed grid and how it is used.
+    const auto mine = Compile({kResize, {gui::NodeType::ImageEdges, "Mine",
+                                         {{"method", "custom"}, {"custom_kernel", "1 0; 0 -1"}, {"custom_use", "single"}}}});
+    Check(mine.is_valid && mine.image_cv_steps.size() == 1 &&
+              mine.image_cv_steps[0].edge_method == cyxwiz::CvEdgeMethod::Custom &&
+              mine.image_cv_steps[0].edge_custom_kernel == "1 0; 0 -1" && !mine.image_cv_steps[0].edge_custom_pair &&
+              mine.input_shape == std::vector<size_t>({8, 8, 1}),
+          "a custom kernel compiles with its numbers, used on its own; errors:\n" + Errors(mine));
+    const auto pair = Compile({kResize, {gui::NodeType::ImageEdges, "Pair", {{"method", "custom"}}}});
+    Check(pair.is_valid && pair.image_cv_steps.size() == 1 && pair.image_cv_steps[0].edge_custom_pair &&
+              pair.image_cv_steps[0].edge_custom_kernel == "-1 0 1; -2 0 2; -1 0 1",
+          "custom starts as Sobel x used as x and y; errors:\n" + Errors(pair));
+    CheckRefused({kResize, {gui::NodeType::ImageEdges, "Ragged", {{"method", "custom"}, {"custom_kernel", "1 2; 3"}}}},
+                 "Ragged", "rows differ in length", "a ragged custom kernel");
+    CheckRefused({kResize, {gui::NodeType::ImageEdges, "Both", {{"method", "custom"}, {"custom_use", "both"}}}},
+                 "Both", "custom_use must be pair or single", "an unknown custom use");
 
     // Image Edges with the image kept: four channels into the model, named.
     const auto kept = Compile({kResize,
@@ -519,11 +536,43 @@ void CheckCompiler() {
     CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "per_channel"},
                                                                     {"channel_mean", "0.5,0.5,0.5"}, {"channel_std", "0.2,0,0.2"}}}},
                  "Normalize", "Std G is 0", "a std of 0");
+    // A typed std of 0 or below: every value is divided by it.
+    CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"mean", "0.5"}, {"std", "0"}}}},
+                 "Normalize", "Std is 0: Normalize divides every value by the std", "a typed std of 0");
+    CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "same"}, {"std", "-0.5"}}}},
+                 "Normalize", "Std is -0.5", "a typed std below 0");
     CheckRefused({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "per_channel"}}}},
                  "Normalize", "a mean and a std for each channel", "per channel without values");
     CheckRefused({kResize, {gui::NodeType::Grayscale, "Gray", {}},
                   {gui::NodeType::Normalize, "Normalize", {{"statistics", "imagenet"}}}},
                  "Normalize", "ImageNet statistics are for RGB images", "ImageNet on one channel");
+    // From the training rows (TOFIX253 Part B): nothing typed; one value, or
+    // one pair per channel after the image steps, measured when a run starts.
+    const auto measured = Compile({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}}}});
+    Check(measured.is_valid && measured.preprocessing.norm_statistics == "training" &&
+              !measured.preprocessing.norm_per_channel && measured.preprocessing.norm_mean == 0.0f &&
+              measured.preprocessing.norm_std == 1.0f && !measured.preprocessing.norm_measured &&
+              measured.preprocessing.NormalizeMeasuresAtRunStart(),
+          "from the training rows, one value: measured at the run's start; errors:\n" + Errors(measured));
+    const auto each = Compile({kResize, {gui::NodeType::Grayscale, "Gray", {}},
+                               {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}, {"per", "channel"}}}});
+    Check(each.is_valid && each.preprocessing.norm_per_channel && each.preprocessing.norm_channels == 1 &&
+              each.preprocessing.norm_channel_mean.empty(),
+          "from the training rows, each channel: the channels after Grayscale, nothing typed; errors:\n" +
+              Errors(each));
+    // Data it cannot measure (sparse features): Compile says so with the run
+    // start's words, before any run.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        auto sparse = catalog;
+        sparse.storage_kind = [](const std::string&) { return cyxwiz::DatasetStorageKind::SparseFeatureCSR; };
+        cyxwiz::SetGraphDatasetCatalog(sparse);
+        const auto refused = Compile({kResize, {gui::NodeType::Normalize, "Normalize", {{"statistics", "training"}}}});
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+        const std::string words = cyxwiz::NormalizeCannotMeasureWords("sparse features");
+        Check(!refused.is_valid && Errors(refused).find("Normalize: " + words) != std::string::npos,
+              "sparse features cannot be measured: refused at Compile; errors:\n" + Errors(refused));
+    }
 }
 
 void WriteLe(std::ofstream& out, uint32_t value, int bytes) {

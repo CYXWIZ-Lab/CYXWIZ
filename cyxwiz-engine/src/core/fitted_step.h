@@ -7,8 +7,10 @@
 // Train view, keep the state, Apply on every batch.
 //
 // Kinds: Normalize's statistics per feature bin over the real frames of the
-// Train clips (kAudioBinStatistics); a paired speech source's character
-// vocabulary and speaker map (paired_speech_text.h, TOFIX251 251.11).
+// Train clips (kAudioBinStatistics); Normalize's values measured from the
+// training rows (kNormalizeTrainingStatistics, normalize_from_training.h); a
+// paired speech source's character vocabulary and speaker map
+// (paired_speech_text.h, TOFIX251 251.11).
 
 #include <nlohmann/json_fwd.hpp>
 
@@ -30,6 +32,7 @@ struct FittedStep {
 };
 
 inline constexpr const char* kAudioBinStatistics = "audio_bin_statistics";
+inline constexpr const char* kNormalizeTrainingStatistics = "normalize_training_statistics";
 
 // Normalize's statistics of each feature bin: the population mean and standard
 // deviation over the real frames of the Train clips, computed in float64 where

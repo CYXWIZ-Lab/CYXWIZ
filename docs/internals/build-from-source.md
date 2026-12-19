@@ -86,7 +86,8 @@ way:
   logical processors minus 4 on a machine with more than 8, every processor on
   a smaller one. The rest of the machine stays usable while it builds. Visual
   Studio builds share that pool across the whole solution, however many
-  projects MSBuild builds at once; Ninja builds also run at most
+  projects MSBuild builds at once; two builds at the same time each have their
+  own pool, so a stopped build never holds up another. Ninja builds also run at most
   `CYXWIZ_LINK_JOBS` (2) links at once. Configure with
   `-DCYXWIZ_COMPILE_JOBS=<n>` to give the build more or fewer processors.
 

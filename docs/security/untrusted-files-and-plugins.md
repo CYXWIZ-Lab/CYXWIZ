@@ -63,7 +63,7 @@ loaded.
 | --- | --- | --- |
 | `FileSystem` | File System: "Read and write files on your computer" | Asks you |
 | `Network` | Network Access: "Make network connections to remote servers" | Asks you |
-| `SystemCommands` | System Commands: "Execute system commands and processes" | Asks you |
+| `SystemCommands` | Start Programs: "Start other programs on your computer, such as the ones it brings" | Asks you |
 | `Python` | Python Execution: "Run arbitrary Python code in the embedded interpreter" | Asks you |
 | `GPU` | GPU Compute | Granted |
 | `DataRegistry` | Dataset Access | Granted |
@@ -73,7 +73,8 @@ loaded.
 A permission decides which **Engine services** the plugin may register with:
 without `UIModify` it cannot add panels or nodes, without `DataRegistry` it
 cannot add dataset formats or analyses, without `Training` it cannot add
-training hooks or trainable layers.
+training hooks or trainable layers, and without `SystemCommands` the Engine
+starts no program for it.
 
 What permissions do not do: they do not limit the plugin's own native code.
 A loaded plugin can open files and sockets through the operating system
@@ -149,7 +150,7 @@ files hold no code at all. See
 
 - Install plugins and Python bundles only from people you trust; read
   `node.py` before you approve it.
-- Approve plugin permissions you understand. Deny **System Commands** and
+- Approve plugin permissions you understand. Deny **Start Programs** and
   **Python Execution** unless the plugin's purpose needs them.
 - Try unknown code under a separate user account or in a virtual machine.
 - To withdraw your choices, close the Engine and remove the plugin's or

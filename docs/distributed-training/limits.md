@@ -34,8 +34,10 @@ of these limits.
 
 ## One node per job
 
-A job trains on one server node. Training one model on several nodes at
-once, or splitting a large model across nodes, is not in this build.
+A job sent from the Engine trains on one server node. Several nodes can
+train one model in rounds only when joined to a group by hand (see
+[Join a training group](join-a-training-group.md)); the Engine does not
+start a group. Splitting a large model across nodes is not in this build.
 
 ## Graphs
 

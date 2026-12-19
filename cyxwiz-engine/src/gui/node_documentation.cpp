@@ -1919,19 +1919,24 @@ void NodeDocumentationManager::InitializeDocumentation() {
     docs_[NodeType::Normalize] = {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
-        "Statistics: same for every channel (one mean and std: tables, audio, images), per bin (audio features: one "
+        "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
+        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
         "batch on the GPU after the image steps) or ImageNet (torchvision's values). On audio features the padding "
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
-            {"statistics", "same, per_bin, per_clip, per_channel or imagenet"},
+            {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
+            {"per", "From the training rows: one value, or one pair for each image channel"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
-            "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC; Per clip keeps the scaling the loader once "
-            "did without a node",
+            "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
+            "rows",
+            "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
+            "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",
             "Your data's own: Data Studio > Explore > Profile > Channel statistics > Use in Normalize"
         },
@@ -2210,12 +2215,15 @@ void NodeDocumentationManager::InitializeDocumentation() {
 
     docs_[NodeType::ImageEdges] = {
         "Image Edges",
-        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG or DoG. The output has one channel.",
+        "An edge map instead of the photo: Canny, Sobel, Laplacian, Scharr, LoG, DoG or your own kernel. The output "
+        "has one channel.",
         "Done once when the images are prepared (OpenCV, CPU), in canvas order before the first random step. "
         "Runs in training, validation and test.",
         {
-            {"method", "canny, sobel, laplacian, scharr, log or dog"},
-            {"direction", "Sobel and Scharr: magnitude, x, y or angle"},
+            {"method", "canny, sobel, laplacian, scharr, log, dog or custom"},
+            {"custom_kernel", "Custom: the kernel, typed in a grid (rows split by ';' when stored)"},
+            {"custom_use", "Custom: pair (x, and the kernel transposed for y) or single"},
+            {"direction", "Sobel, Scharr and a custom pair: magnitude, x, y or angle"},
             {"threshold1", "Canny: weak edge threshold (0 to 255 scale)"},
             {"threshold2", "Canny: strong edge threshold"},
             {"kernel_size", "Sobel: 1, 3, 5 or 7; Laplacian and LoG: odd up to 31"},
@@ -2392,6 +2400,25 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Changing a check re-judges the saved measurements at once",
         },
         "Data Pipeline"
+    };
+
+    docs_[NodeType::Plot] = {
+        "Plot",
+        "A chart of the data at this point, or on images the pictures: a gallery on an image-folder Data "
+        "Input, a few samples before and after on an image step.",
+        "Double-click to open the Plot window. Only the nodes above the plot run, in the background; "
+        "training skips the node. On an image step the samples go through the graph's own steps up to "
+        "the node; a graph edit reads them again while the window is open.",
+        {
+            {"plot_spec", "The plot type, columns, labels and the image settings (set in the Plot window)"}
+        },
+        {
+            "On an image step: 8 samples, each before beside after; Other samples reads the next ones",
+            "On the image folder: a gallery with a class filter, file order or random",
+            "File list (table) gives the images' list with every table plot",
+            "Defaults for images in Preferences > Studio > Plot node pictures",
+        },
+        "Visualization"
     };
 
     docs_[NodeType::OneHotEncode] = {

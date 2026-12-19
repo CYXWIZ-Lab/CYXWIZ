@@ -34,12 +34,82 @@ bool IsLoadState(const std::string& key) {
            key.rfind("audit_", 0) == 0;
 }
 
+// Which data boundary a Data Input, Data Split or Data Loader uses: the
+// Engine writes it when it opens a graph (RebuildDataBoundaryPins), and the
+// pins it gives are in the links.
+bool IsBoundaryContract(const gui::MLNode& node, const std::string& key) {
+    const bool data_node = node.type == gui::NodeType::DataInput || node.type == gui::NodeType::DataSplit ||
+                           node.type == gui::NodeType::DataLoader;
+    return data_node && (key == "data_boundary_pin_contract" || key == "data_boundary_migration_required");
+}
+
 // A Data Input setting at the value its absence means: a graph saved before
 // the setting existed, or before its Data Input was applied, is the same graph
 // (the audio clip mode, TOFIX251 251.7; no group column, 251.11; the rest of
-// the settings Apply writes are TOFIX251 F24).
+// the settings Apply writes are TOFIX251 F24). The CSV reader's settings are
+// here only where the dialog's default is the reader's.
 bool IsAbsentDefault(const std::string& key, const std::string& value) {
-    return (key == "audio_clip_mode" && value == "head") || (key == "audio_group_col" && value.empty());
+    static const std::map<std::string, std::set<std::string>> kDefaults = {
+        {"audio_clip_mode", {"head"}},  {"audio_group_col", {""}},  {"audio_layout", {"0"}},
+        {"audio_labels_csv", {""}},     {"audio_filename_col", {""}}, {"audio_label_col", {""}},
+        {"selected_columns", {"", "[]"}}, {"force_disk_backed", {"false"}}, {"folder_path", {""}},
+        {"archive_member", {""}},       {"json_path", {""}},          {"label_column", {""}},
+        {"source_type", {"file"}},      {"skip_rows", {"0"}},         {"max_rows", {"0"}},
+        {"decimal_point", {"."}}};
+    const auto it = kDefaults.find(key);
+    return it != kDefaults.end() && it->second.count(value) > 0;
+}
+
+std::string Parameter(const gui::MLNode& node, const char* key) {
+    const auto it = node.parameters.find(key);
+    return it == node.parameters.end() ? std::string() : it->second;
+}
+
+// A Data Input setting its data is not read by: Apply keeps only the
+// settings of the node's kind of data (it drops another kind's, such as a
+// text column on a table), and a JSON or Parquet file has no header,
+// delimiter or rows to skip. A .jsonl file reads as JSON Lines whatever
+// json_lines says (the executor and the dialog's loader both).
+bool IsUnreadDataInputSetting(const gui::MLNode& node, const std::string& key) {
+    static const std::set<std::string> kText = {"text_layout", "text_column", "text_label_column"};
+    static const std::set<std::string> kImage = {"image_layout", "labels_csv"};
+    static const std::set<std::string> kAudio = {"audio_layout",    "audio_labels_csv", "audio_filename_col",
+                                                 "audio_label_col", "audio_group_col",  "sample_rate",
+                                                 "max_duration",    "audio_clip_mode"};
+    static const std::set<std::string> kCsvReader = {"has_header",           "delimiter", "decimal_point", "quote_char",
+                                                     "missing_value_tokens", "skip_rows", "max_rows"};
+    const std::string category = Parameter(node, "file_category");
+    const bool tabular = category == "tabular" || category == "timeseries";
+    if (tabular || category == "image" || category == "audio" || category == "text") {
+        if (category != "text" && kText.count(key) > 0) return true;
+        if (category != "image" && kImage.count(key) > 0) return true;
+        if (category != "audio" && kAudio.count(key) > 0) return true;
+    }
+    const std::string file_type = Parameter(node, "file_type");
+    if ((file_type == "json" || file_type == "parquet") && kCsvReader.count(key) > 0) return true;
+    if (key == "json_lines" && std::filesystem::path(Parameter(node, "file_path")).extension() == ".jsonl") return true;
+    return false;
+}
+
+// Which rule a fingerprint is made by: the Data Input settings Apply writes
+// or drops are not the graph (kAfterApply); before 2026-12 they were
+// (kBeforeApply), so a graph opened from its file and the same graph after
+// its data loaded were two graphs.
+enum class FingerprintRule { kAfterApply, kBeforeApply };
+
+bool CountsInFingerprint(const gui::MLNode& node, const std::string& key, const std::string& value,
+                         FingerprintRule rule) {
+    if (IsLoadState(key) || (node.type == gui::NodeType::DataLoader && IsRunControl(key))) return false;
+    if (rule == FingerprintRule::kBeforeApply) {
+        return !(node.type == gui::NodeType::DataInput &&
+                 ((key == "audio_clip_mode" && value == "head") || (key == "audio_group_col" && value.empty())));
+    }
+    if (IsBoundaryContract(node, key)) return false;
+    if (node.type != gui::NodeType::DataInput) return true;
+    // The name the loaded data has in this session's registry: Apply names
+    // it after the file (GenerateDatasetName), whatever the graph said.
+    if (key == "dataset_name") return false;
+    return !IsAbsentDefault(key, value) && !IsUnreadDataInputSetting(node, key);
 }
 
 std::string Sha256Text(const std::string& text) {
@@ -49,20 +119,16 @@ std::string Sha256Text(const std::string& text) {
     return digest;
 }
 
-}  // namespace
-
-std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+std::string FingerprintBy(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                          FingerprintRule rule) {
     std::vector<const gui::MLNode*> sorted;
     for (const auto& node : nodes) sorted.push_back(&node);
     std::sort(sorted.begin(), sorted.end(), [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
     nlohmann::json graph = {{"nodes", nlohmann::json::array()}, {"links", nlohmann::json::array()}};
     for (const gui::MLNode* node : sorted) {
         std::map<std::string, std::string> parameters;
-        for (const auto& [key, value] : node->parameters) {
-            if (IsLoadState(key) || (node->type == gui::NodeType::DataLoader && IsRunControl(key))) continue;
-            if (node->type == gui::NodeType::DataInput && IsAbsentDefault(key, value)) continue;
-            parameters[key] = value;
-        }
+        for (const auto& [key, value] : node->parameters)
+            if (CountsInFingerprint(*node, key, value, rule)) parameters[key] = value;
         nlohmann::json entry = {{"id", node->id},
                                 {"type", static_cast<int>(node->type)},
                                 {"name", node->name},
@@ -78,6 +144,72 @@ std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, cons
     std::sort(sorted_links.begin(), sorted_links.end());
     for (const auto& link : sorted_links) graph["links"].push_back(link);
     return Sha256Text(graph.dump());
+}
+
+// The nodes and links a graph.cyxgraph holds, as the canvas held them when
+// it was written (NodeEditor::GetGraphJson): its top level and each expanded
+// subgraph's nodes, which are on the canvas too. False when it cannot be read.
+bool ReadGraphSnapshot(const std::string& graph_json, std::vector<gui::MLNode>& nodes,
+                       std::vector<gui::NodeLink>& links) {
+    try {
+        const nlohmann::json document = nlohmann::json::parse(graph_json);
+        const auto read = [&nodes, &links](const nlohmann::json& content) {
+            for (const auto& entry : content.at("nodes")) {
+                gui::MLNode node{};
+                node.id = entry.at("id").get<int>();
+                node.type = static_cast<gui::NodeType>(entry.at("type").get<int>());
+                node.name = entry.value("name", std::string());
+                if (entry.contains("parameters"))
+                    node.parameters = entry.at("parameters").get<std::map<std::string, std::string>>();
+                if (entry.contains("extension") && entry.at("extension").is_object()) {
+                    const auto& block = entry.at("extension");
+                    node.extension_type_id = block.value("type_id", std::string());
+                    node.extension_version = block.value("version", std::string());
+                    node.extension_content_hash = block.value("content_hash", std::string());
+                }
+                nodes.push_back(std::move(node));
+            }
+            for (const auto& entry : content.at("links")) {
+                gui::NodeLink link{};
+                link.id = entry.value("id", 0);
+                link.from_node = entry.at("from_node").get<int>();
+                link.from_pin = entry.at("from_pin").get<int>();
+                link.to_node = entry.at("to_node").get<int>();
+                link.to_pin = entry.at("to_pin").get<int>();
+                link.type = static_cast<gui::LinkType>(entry.value("link_type", 0));
+                links.push_back(link);
+            }
+        };
+        read(document);
+        if (document.contains("subgraphs"))
+            for (const auto& record : document.at("subgraphs"))
+                if (record.value("expanded", false)) read(record);
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+}  // namespace
+
+std::string TrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
+    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
+}
+
+std::string EarlierTrainingGraphFingerprint(const std::vector<gui::MLNode>& nodes,
+                                           const std::vector<gui::NodeLink>& links) {
+    return FingerprintBy(nodes, links, FingerprintRule::kBeforeApply);
+}
+
+std::string SavedGraphFingerprint(const std::string& recorded, const std::string& graph_json) {
+    if (recorded.empty() || graph_json.empty()) return recorded;
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    if (!ReadGraphSnapshot(graph_json, nodes, links) || nodes.empty()) return recorded;
+    // Only when the recorded fingerprint is the earlier rule's of this very
+    // graph: then the graph kept is the one it stands for.
+    if (FingerprintBy(nodes, links, FingerprintRule::kBeforeApply) != recorded) return recorded;
+    return FingerprintBy(nodes, links, FingerprintRule::kAfterApply);
 }
 
 RunIdentity GraphRunIdentity(const std::string& graph_json, const std::vector<gui::MLNode>& nodes,

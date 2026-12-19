@@ -302,6 +302,11 @@ struct RunBatchers {
     // BuildParquetTrainingBatchers) with its label column.
     static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column);
     static RunBatchers Table(std::shared_ptr<ParquetBackedDataset> dataset, std::string label_column);
+    // A table whose label policy was decided before (a group's rounds, whose
+    // parts must all number the classes alike): every label cell is read
+    // through `labels` and checked against it; null reads no class label.
+    static RunBatchers Table(std::shared_ptr<ArrowDataset> dataset, std::string label_column,
+                             std::shared_ptr<const LabelPolicy> labels);
     // Token / tag windows and their labels.
     static RunBatchers Sequence(std::unique_ptr<IBatcher> batcher, std::vector<std::string> labels);
 };
@@ -317,6 +322,10 @@ struct RunBatchers {
  * - Updates weights
  * - Reports progress via callbacks
  */
+// The schedule an optimizer node asks for (lr_schedule: one cycle, or warm-up then cosine,
+// linear or constant decay) over `total_updates` optimizer updates.
+TrainingSchedulerSpec OptimizerNodeScheduleSpec(const TrainingConfiguration& config, long long total_updates);
+
 class TrainingExecutor {
 public:
     // The run's configuration and the data it reads (RunBatchers: rows by
@@ -324,6 +333,40 @@ public:
     TrainingExecutor(TrainingConfiguration config, RunBatchers batchers);
 
     ~TrainingExecutor();
+
+    // ---- Rounds (group training) ----
+    // One round trains the model this executor already holds (it is built on
+    // the first round and kept, with its optimizer state) on the round's own
+    // data, until the budget is reached or the data is used up. A round runs
+    // no validation, saves no checkpoint and evaluates no test split: the
+    // group's coordinator owns those. Every round must run on the same thread.
+    struct RoundRun {
+        int round = 1;               // seeds and logs use it as the epoch number
+        double train_seconds = 0.0;  // 0: no time limit
+        uint64_t max_steps = 0;      // optimizer steps; 0: no limit
+        bool setup_only = false;     // build the model, call on_ready and on_done, train nothing
+        // Polled after every batch; true ends the round as cancelled.
+        std::function<bool()> should_stop;
+        std::function<void(uint64_t steps, uint64_t samples, double loss)> on_progress;
+        // The model is built and its device is bound: the place to put the
+        // round's starting values in. False (with a reason) fails the round.
+        std::function<bool(IExecutableModel&, std::string&)> on_ready;
+        // Training is over and the device is still bound: the place to read
+        // the values back.
+        std::function<void(IExecutableModel&)> on_done;
+    };
+    struct RoundRunResult {
+        bool ok = false;
+        bool cancelled = false;      // Stop() ended it
+        std::string error;
+        uint64_t steps = 0;          // optimizer steps taken
+        uint64_t samples = 0;        // samples trained
+        double last_loss = 0.0;
+        double train_seconds = 0.0;  // from the first batch to the last
+    };
+    // The round reads `batchers` (rows, or token windows as every round of
+    // this executor). An executor that ran Train takes no rounds.
+    RoundRunResult TrainRound(const RoundRun& round, int batch_size, RunBatchers batchers);
 
     /**
      * Start training (blocking - should be called from a background thread)
@@ -344,7 +387,8 @@ public:
     /**
      * Stop training (thread-safe, cooperative cancellation). The flag is
      * never cleared: a Stop before Train ends the run before its first
-     * epoch, as "cancelled". An executor trains once.
+     * epoch, as "cancelled". An executor trains once, or in rounds
+     * (TrainRound: each round's stop ends that round only).
      */
     void Stop();
     // True once Stop was asked for; long setup work (a batcher factory
@@ -539,7 +583,7 @@ private:
 
     // Thread safety
     std::atomic<bool> is_training_{false};
-    std::atomic<bool> train_started_{false};  // set by the first Train, never cleared
+    std::atomic<bool> train_started_{false};  // set by the first Train, never cleared (rounds: TrainRound)
     std::atomic<bool> stop_requested_{false};
     GpuWaitHooks gpu_wait_hooks_;
     std::atomic<bool> checkpoint_on_stop_{false};
@@ -715,8 +759,33 @@ private:
      * Check if we should stop (for cooperative cancellation)
      */
     // A stop asked for, or a learning rate range test that has its curve (the
-    // run's own end, not a stop: TOFIX242 2.2e).
-    bool ShouldStop() const { return stop_requested_.load() || range_test_done_; }
+    // run's own end, not a stop: TOFIX242 2.2e), or a round that reached its
+    // budget.
+    bool ShouldStop() const { return EndsUnfinished() || RoundBudgetReached(); }
+    // A stop asked for or a range test's end: an open gradient-accumulation
+    // window is dropped. A round's budget is not one of these: its window is
+    // stepped, as the rows in it are counted as trained.
+    bool EndsUnfinished() const { return stop_requested_.load() || range_test_done_; }
+
+    // The round in progress, if Train was entered through TrainRound.
+    RoundRunResult RunRound(const RoundRun& round, int batch_size);
+    bool RoundBudgetReached() const {
+        if (!round_run_ || !round_started_) return false;
+        if (round_run_->setup_only) return true;
+        if (round_run_->max_steps > 0 && round_steps_ >= round_run_->max_steps) return true;
+        return round_run_->train_seconds > 0.0 && std::chrono::steady_clock::now() >= round_deadline_;
+    }
+    const RoundRun* round_run_ = nullptr;
+    bool round_started_ = false;
+    uint64_t round_steps_ = 0;
+    uint64_t round_samples_ = 0;
+    std::chrono::steady_clock::time_point round_start_;
+    std::chrono::steady_clock::time_point round_deadline_;
+    double round_seconds_ = 0.0;
+    // The device the kept model lives on: every later round must bind it again.
+    std::string round_device_;
+    bool rounds_ = false;               // this executor trains in rounds (TrainRound)
+    bool rounds_on_sequences_ = false;  // its rounds read token windows
 
     /**
      * Wait while paused and report whether execution may continue.

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "plugin_pack.h"
+#include "plugin_programs.h"
 #include "plugin_types.h"
 #include <chrono>
 #include <cstddef>
@@ -25,6 +26,9 @@ struct LoadedPlugin {
     CreatePluginFunc create_func = nullptr;
     DestroyPluginFunc destroy_func = nullptr;
     PluginManifest manifest;
+    // plugin.json's "programs". Not in PluginManifest: a plugin hands that
+    // struct to the Engine, so its shape cannot change.
+    std::vector<PluginProgram> programs;
     PluginState state = PluginState::Unloaded;
     std::string error_message;
     // Why nodes the plugin offered were not added (wrong pins, bad ids);

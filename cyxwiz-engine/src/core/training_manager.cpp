@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include "../plugin/registries/plugin_training_hook_manager.h"
+#include "normalize_from_training.h"
 #include "sequence_arrow_batcher.h"
 #include "classification_decision.h"
 #include "model_builder.h"
@@ -232,8 +233,7 @@ bool TrainingManager::StartTrainingCommon(
     const auto now = std::chrono::system_clock::now().time_since_epoch();
     const auto run_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-    const auto trace_snapshot = TrainingTraceCollector::Instance().Snapshot();
-    if (!trace_snapshot.available || trace_snapshot.status != "running") {
+    if (!TrainingTraceCollector::Instance().IsRunning()) {
         TrainingTraceCollector::Instance().StartRun(
             "train-" + std::to_string(run_ms));
     } else {
@@ -387,6 +387,12 @@ ActiveModelInfo TrainingManager::GetActiveModelInfo() const {
     return *GetActiveModelSnapshot().info;
 }
 
+std::optional<GraphPreprocessingConfig> TrainingManager::GetActiveModelPreprocessing() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!active_model_info_->evaluation_config) return std::nullopt;
+    return active_model_info_->evaluation_config->preprocessing;
+}
+
 bool TrainingManager::HasTrainedModel() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return last_trained_model_ != nullptr;
@@ -486,6 +492,15 @@ CheckpointModel BuildModelFromCheckpoint(const TrainingConfiguration& config,
     }
     // What the run fitted on its Train rows: Run Test scales by the model's.
     result.prepared.fitted_steps = preparation.fitted_steps;
+    // Normalize's values measured on the Train part (TOFIX253 Part B), one of
+    // those steps: Run Test uses them, never values measured again.
+    if (const FittedStep* step = FindFittedStep(preparation.fitted_steps, kNormalizeTrainingStatistics)) {
+        std::string error;
+        if (!RestoreNormalization(*step, result.prepared.preprocessing, &error)) {
+            result.error_message = "The checkpoint's Normalize values cannot be read: " + error;
+            return result;
+        }
+    }
 
     // The graph's own model: a layer stack, or a graph with branches
     // (TOFIX157; its layers alone were tested as a stack before).
@@ -594,6 +609,7 @@ CheckpointEvaluationLoadResult TrainingManager::LoadCheckpointForEvaluation(
 
         auto info = std::make_shared<ActiveModelInfo>();
         info->origin = ActiveModelOrigin::LoadedCheckpoint;
+        info->serial = ++model_serial_;
         // The model was built on this thread's active backend.
         info->model_device = CurrentThreadModelDevice();
         info->checkpoint_path = resolved.string();
@@ -1590,11 +1606,13 @@ void TrainingManager::TrainingThreadFunc(
             auto metrics = std::make_shared<TrainingMetrics>(final_metrics);
             auto info = std::make_shared<ActiveModelInfo>();
             info->origin = ActiveModelOrigin::TrainedInSession;
+            info->serial = ++model_serial_;
             // Training worker thread: its active backend holds the weights.
             info->model_device = CurrentThreadModelDevice();
             info->checkpoint_path = final_metrics.checkpoint_used;
             const auto& completed_config = current_executor_->GetConfig();
             info->evaluation_config = completed_config;
+            info->graph_fingerprint = completed_config.graph_fingerprint;
             info->label_policy = current_executor_->GetLabelPolicy();
             info->effective_dataset_name =
                 completed_config.dataset_name;

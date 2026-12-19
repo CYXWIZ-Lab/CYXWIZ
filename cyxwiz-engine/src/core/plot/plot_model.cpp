@@ -40,7 +40,7 @@ const std::vector<KindInfo>& Kinds() {
          "Y values", "Z (optional: density of rows)"},
         {Kind::Quiver, "quiver", "Quiver", Group::VectorFields, kEncX | kEncY | kEncVector, 0, false, "X values", "Y values"},
         {Kind::Stream, "stream", "Stream", Group::VectorFields, kEncX | kEncY | kEncVector, 0, false, "X values", "Y values"},
-        {Kind::Image, "image", "Image", Group::Images, kEncY, kEncColor, true, "", "Pixel columns"},
+        {Kind::Image, "image", "Image (pixel columns)", Group::Images, kEncY, kEncColor, true, "", "Pixel columns"},
         {Kind::Confusion, "confusion_matrix", "Confusion matrix", Group::ModelResults, kEncX | kEncY, 0, false, "Actual", "Predicted"},
         {Kind::Roc, "roc_curve", "ROC curve", Group::ModelResults, kEncX | kEncY, 0, false, "Actual", "Score (of the positive class)"},
         {Kind::PrCurve, "pr_curve", "Precision-recall curve", Group::ModelResults, kEncX | kEncY, 0, false, "Actual",
@@ -52,6 +52,7 @@ const std::vector<KindInfo>& Kinds() {
          "X (training rows or epoch)", "Curves (train, validation)"},
         {Kind::Importance, "feature_importance", "Feature importance", Group::ModelResults, kEncX | kEncY, 0, false, "Feature",
          "Importance"},
+        {Kind::DecisionBoundary, "decision_boundary", "Decision boundary", Group::ModelResults, 0, 0, false, "", ""},
         {Kind::Sankey, "sankey", "Sankey", Group::FlowsHierarchies, kEncY, kEncValue, true, "", "Steps (two or more, left to right)",
          "Value (summed; empty: count rows)"},
         {Kind::Treemap, "treemap", "Treemap", Group::FlowsHierarchies, kEncY, kEncValue | kEncColor, true, "",
@@ -107,10 +108,105 @@ const std::vector<std::string>& ConditionOps() {
     return ops;
 }
 
-std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s) {
+ImageSettings ResolveImageSettings(const PlotSpec& spec, const ImageDefaults& defaults) {
+    const auto pick = [](int own, int fallback, int lo, int hi) { return std::clamp(own > 0 ? own : fallback, lo, hi); };
+    ImageSettings s;
+    s.samples = pick(spec.image_samples, defaults.samples, kImageSamplesMin, kImageSamplesMax);
+    s.size = pick(spec.image_size, defaults.size, kImageSizeMin, kImageSizeMax);
+    s.per_page = pick(spec.image_per_page, defaults.per_page, kImagePerPageMin, kImagePerPageMax);
+    s.tile = pick(spec.image_tile, defaults.tile, kImageTileMin, kImageTileMax);
+    s.random = spec.image_order == PlotSpec::ImageOrder::Default ? defaults.random
+                                                                 : spec.image_order == PlotSpec::ImageOrder::Random;
+    return s;
+}
+
+BoundarySettings ResolveBoundarySettings(const PlotSpec& spec, const BoundaryDefaults& defaults) {
+    BoundarySettings s;
+    s.view = spec.boundary_view == 2   ? BoundaryView::PcaMap
+             : spec.boundary_view == 1 ? BoundaryView::Slice
+             : defaults.pca_map        ? BoundaryView::PcaMap
+                                       : BoundaryView::Slice;
+    s.shading = spec.boundary_shading == 1   ? BoundaryShading::Class
+                : spec.boundary_shading == 2 ? BoundaryShading::Probability
+                : defaults.probability       ? BoundaryShading::Probability
+                                             : BoundaryShading::Class;
+    s.grid = std::clamp(spec.boundary_grid > 0 ? spec.boundary_grid : defaults.grid, kBoundaryGridMin, kBoundaryGridMax);
+    s.rows = spec.boundary_rows == 1   ? BoundaryRowsOnTop::Test
+             : spec.boundary_rows == 2 ? BoundaryRowsOnTop::Training
+             : defaults.test_rows      ? BoundaryRowsOnTop::Test
+                                       : BoundaryRowsOnTop::Training;
+    s.x_feature = spec.x_column;
+    s.y_feature = spec.y_columns.empty() ? std::string() : spec.y_columns.front();
+    s.held = spec.boundary_held == 2   ? BoundaryHeld::Row
+             : spec.boundary_held == 1 ? BoundaryHeld::Median
+             : defaults.held_row       ? BoundaryHeld::Row
+                                       : BoundaryHeld::Median;
+    s.held_row = std::max<size_t>(1, spec.boundary_held_row);
+    s.held_values = spec.boundary_held_values;
+    s.only_wrong = spec.boundary_only_wrong == 2 || (spec.boundary_only_wrong == 0 && defaults.only_wrong);
+    return s;
+}
+
+std::vector<std::pair<std::string, std::string>> ImageSpecSummary(const PlotSpec& spec, bool gallery,
+                                                                  const ImageDefaults& defaults,
+                                                                  const std::vector<std::string>& class_names) {
+    std::vector<std::pair<std::string, std::string>> rows;
+    if (spec.image_file_list) {
+        rows.push_back({"Shows", "the images' file list as a table"});
+        for (auto& row : SpecSummary(spec)) rows.push_back(std::move(row));
+        return rows;
+    }
+    const ImageSettings s = ResolveImageSettings(spec, defaults);
+    const auto note = [](int own) { return own > 0 ? std::string() : std::string(" (default)"); };
+    rows.push_back({"Type", gallery ? "Gallery (images)" : "Before and after (images)"});
+    if (gallery) {
+        rows.push_back({"Images", std::to_string(s.per_page) + " a page" + note(spec.image_per_page)});
+        rows.push_back({"Size", std::to_string(s.tile) + " px" + note(spec.image_tile)});
+    } else {
+        rows.push_back({"Images", std::to_string(s.samples) + (s.samples == 1 ? " sample" : " samples") + note(spec.image_samples)});
+        rows.push_back({"Size", std::to_string(s.size) + " px" + note(spec.image_size)});
+    }
+    rows.push_back({"Which", std::string(s.random ? "Random (seeded)" : "In file order") +
+                                 (spec.image_order == PlotSpec::ImageOrder::Default ? " (default)" : "")});
+    std::string cls = "All";
+    if (spec.image_class >= 0)
+        cls = static_cast<size_t>(spec.image_class) < class_names.size() ? class_names[static_cast<size_t>(spec.image_class)]
+                                                                         : "class " + std::to_string(spec.image_class);
+    rows.push_back({"Class", cls});
+    return rows;
+}
+
+std::vector<std::pair<std::string, std::string>> SpecSummary(const PlotSpec& s, const BoundaryDefaults& boundary_defaults) {
     std::vector<std::pair<std::string, std::string>> rows;
     const KindInfo& k = Info(s.kind);
     rows.push_back({"Type", std::string(k.label) + " (" + GroupLabel(k.group) + ")"});
+    if (s.kind == Kind::DecisionBoundary) {
+        // The model's settings in words: the value in use, "(default)" when it
+        // is the user's default rather than the node's own.
+        const BoundarySettings r = ResolveBoundarySettings(s, boundary_defaults);
+        const auto note = [](bool own) { return own ? std::string() : std::string(" (default)"); };
+        const bool pca = r.view == BoundaryView::PcaMap;
+        rows.push_back({"View", (pca ? "PCA map of the rows" : "Slice") + note(s.boundary_view != 0)});
+        if (!pca) {
+            const std::string y = s.y_columns.empty() ? std::string() : s.y_columns.front();
+            rows.push_back({"Features", s.x_column.empty() && y.empty() ? std::string("the model's first two")
+                                                                        : (s.x_column.empty() ? "first" : s.x_column) + " and " +
+                                                                              (y.empty() ? "second" : y)});
+            rows.push_back({"Shading", std::string(r.shading == BoundaryShading::Probability ? "Probability" : "Class") +
+                                           note(s.boundary_shading != 0)});
+            rows.push_back({"Others held at", (r.held == BoundaryHeld::Median
+                                                   ? std::string("their training median")
+                                                   : "training row " + Thousands(static_cast<long long>(s.boundary_held_row)) +
+                                                         (s.boundary_held_values.empty() ? "" : ", with typed values")) +
+                                                  note(s.boundary_held != 0)});
+            rows.push_back({"Grid", std::to_string(r.grid) + " a side" + note(s.boundary_grid > 0)});
+        }
+        rows.push_back({"Rows on top", std::string(r.rows == BoundaryRowsOnTop::Training ? "Training sample" : "Test rows") +
+                                           note(s.boundary_rows != 0) +
+                                           (r.only_wrong ? ", only the wrong ones" + note(s.boundary_only_wrong != 0) : "")});
+        if (!s.title.empty()) rows.push_back({"Title", s.title});
+        return rows;
+    }
     // Columns: up to four by name, a long list as first .. last (count).
     const auto list = [](const std::vector<std::string>& cols) {
         if (cols.size() > 4) return cols.front() + " .. " + cols.back() + " (" + std::to_string(cols.size()) + ")";
@@ -292,10 +388,35 @@ std::string SpecToJson(const PlotSpec& s) {
     for (const auto& c : s.conditions) rows["conditions"].push_back({{"column", c.column}, {"op", c.op}, {"value", c.value}});
     j["rows"] = rows;
     j["color_mode"] = ColourModeId(s.color_mode);
+    if (s.kind == Kind::DecisionBoundary) {
+        nlohmann::json held = nlohmann::json::object();
+        for (const auto& [name, value] : s.boundary_held_values) held[name] = value;
+        j["boundary"] = {{"view", s.boundary_view == 1 ? "slice" : s.boundary_view == 2 ? "pca" : "default"},
+                         {"shading", s.boundary_shading == 1 ? "class" : s.boundary_shading == 2 ? "probability" : "default"},
+                         {"grid", s.boundary_grid},
+                         {"rows", s.boundary_rows == 1 ? "test" : s.boundary_rows == 2 ? "training" : "default"},
+                         {"held", s.boundary_held == 1 ? "median" : s.boundary_held == 2 ? "row" : "default"},
+                         {"held_row", s.boundary_held_row},
+                         {"held_values", held},
+                         {"only_wrong", s.boundary_only_wrong == 1 ? "all" : s.boundary_only_wrong == 2 ? "wrong" : "default"}};
+    }
+    j["images"] = {{"file_list", s.image_file_list},
+                   {"samples", s.image_samples},
+                   {"size", s.image_size},
+                   {"per_page", s.image_per_page},
+                   {"tile", s.image_tile},
+                   {"class", s.image_class},
+                   {"order", s.image_order == PlotSpec::ImageOrder::FileOrder ? "file"
+                             : s.image_order == PlotSpec::ImageOrder::Random  ? "random"
+                                                                               : "default"},
+                   {"page", s.image_page}};
     return j.dump();
 }
 
-bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
+namespace {
+
+// SpecFromJson without its guard: a value of the wrong type throws.
+bool ReadSpec(const std::string& text, PlotSpec& s, std::string* problem) {
     const auto j = nlohmann::json::parse(text, nullptr, false);
     const auto fail = [&](const std::string& why) {
         if (problem) *problem = why;
@@ -481,8 +602,80 @@ bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
     else if (colour_mode == "groups") out.color_mode = ColourMode::Groups;
     else if (colour_mode == "scale") out.color_mode = ColourMode::Scale;
     else return fail("unknown colour mode '" + colour_mode + "'");
+    // A Plot on images (TOFIX137); 0 keeps the user's default.
+    if (j.contains("images") && j["images"].is_object()) {
+        const auto& im = j["images"];
+        const auto number = [&](const char* key, int lo, int hi) {
+            const int v = im.value(key, 0);
+            return v <= 0 ? 0 : std::clamp(v, lo, hi);
+        };
+        out.image_file_list = im.value("file_list", false);
+        out.image_samples = number("samples", kImageSamplesMin, kImageSamplesMax);
+        out.image_size = number("size", kImageSizeMin, kImageSizeMax);
+        out.image_per_page = number("per_page", kImagePerPageMin, kImagePerPageMax);
+        out.image_tile = number("tile", kImageTileMin, kImageTileMax);
+        out.image_class = std::max(-1, im.value("class", -1));
+        const std::string order = im.value("order", std::string("default"));
+        if (order == "default") out.image_order = PlotSpec::ImageOrder::Default;
+        else if (order == "file") out.image_order = PlotSpec::ImageOrder::FileOrder;
+        else if (order == "random") out.image_order = PlotSpec::ImageOrder::Random;
+        else return fail("unknown image order '" + order + "'");
+        out.image_page = std::max(0, im.value("page", 0));
+    }
+    // Decision boundary (TOFIX134 decision boundary S1); "default" and 0 keep the user's default.
+    if (j.contains("boundary") && j["boundary"].is_object()) {
+        const auto& b = j["boundary"];
+        // A value that is not a string (a spec saved before the choice had
+        // a default) is refused like an unknown one, never thrown.
+        const auto one_of = [&](const char* key, std::initializer_list<const char*> ids, int& index) {
+            std::string v = *ids.begin();
+            if (const auto found = b.find(key); found != b.end()) {
+                if (!found->is_string()) return false;
+                v = found->get<std::string>();
+            }
+            int i = 0;
+            for (const char* id : ids) {
+                if (v == id) {
+                    index = i;
+                    return true;
+                }
+                ++i;
+            }
+            return false;
+        };
+        int at = 0;
+        if (!one_of("view", {"default", "slice", "pca"}, at)) return fail("unknown decision boundary view");
+        out.boundary_view = at;
+        if (!one_of("shading", {"default", "class", "probability"}, at)) return fail("unknown decision boundary shading");
+        out.boundary_shading = at;
+        if (!one_of("rows", {"default", "test", "training"}, at)) return fail("unknown decision boundary rows");
+        out.boundary_rows = at;
+        if (!one_of("held", {"default", "median", "row"}, at)) return fail("unknown decision boundary held values");
+        out.boundary_held = at;
+        const int grid = b.value("grid", 0);
+        out.boundary_grid = grid <= 0 ? 0 : std::clamp(grid, kBoundaryGridMin, kBoundaryGridMax);
+        out.boundary_held_row = std::max<size_t>(1, b.value("held_row", size_t{1}));
+        if (b.contains("held_values") && b["held_values"].is_object())
+            for (const auto& [name, value] : b["held_values"].items())
+                if (value.is_number()) out.boundary_held_values.push_back({name, value.get<double>()});
+        if (!one_of("only_wrong", {"default", "all", "wrong"}, at)) return fail("unknown decision boundary rows on top");
+        out.boundary_only_wrong = at;
+    }
     s = std::move(out);
     return true;
+}
+
+}  // namespace
+
+bool SpecFromJson(const std::string& text, PlotSpec& s, std::string* problem) {
+    // A spec from a script or an older build may hold a value of another
+    // type: refused in words, never thrown.
+    try {
+        return ReadSpec(text, s, problem);
+    } catch (const nlohmann::json::exception&) {
+        if (problem) *problem = "a setting in the plot spec has a value of the wrong type";
+        return false;
+    }
 }
 
 std::string MissingEncoding(const PlotSpec& s) {

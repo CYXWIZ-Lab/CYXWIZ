@@ -181,7 +181,9 @@ Each item opens a tool window or a Data Studio tab on the right view:
 
 - **Model** (the Model window: summary, learning rate finder, explanations,
   training health, embedding projector, and **Neural Architecture
-  Search**), **Evaluation**, **Clustering and Projection**, **Statistics**.
+  Search**), **Evaluation** (its **Decision Boundary** opens the Model
+  window's Decision boundary tab), **Clustering and Projection**,
+  **Statistics**.
 - **Linear Algebra**, **Signal Processing**, **Optimization and
   Calculus**, **Time Series**, **Text** (including **Language Model
   Generation**), **Utilities** (calculator, unit converter, random, hash,

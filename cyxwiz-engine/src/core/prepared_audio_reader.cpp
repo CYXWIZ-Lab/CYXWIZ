@@ -4,6 +4,7 @@
 #include "audio_clip_policy.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
+#include "normalize_divisor.h"
 #include "path_text.h"
 #include "training_trace_collector.h"
 #include "cyxwiz/neural_provider.h"
@@ -453,7 +454,7 @@ void PreparedAudioReader::SetNormalize(const RoleTransform& transform) {
     statistics_ = transform.normalize ? transform.statistics : "none";
     if (statistics_ != "per_bin") bin_statistics_.reset();
     norm_mean_ = transform.norm_mean;
-    norm_std_ = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
+    norm_std_ = NormalizeDivisor(transform.norm_std);
 }
 
 AudioEpochOrder::AudioEpochOrder(const AudioManifest& manifest, const SampleSplitSettings& split, int batch_size,

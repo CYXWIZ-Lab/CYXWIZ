@@ -82,6 +82,31 @@ int main() {
         next.parameters["units"] = "8";
         Check(original != LiveGraphCompile::HashGraph({next, dense}, {second, first}),
               "editing parameters on a reordered graph invalidates the hash");
+
+        auto custom = dense;
+        custom.type = gui::NodeType::PluginCustom;
+        custom.extension_type_id = "test:one";
+        custom.inputs.push_back({17, gui::PinType::Tensor, "Predictions", true});
+        const auto key = LiveGraphCompile::HashGraph({custom}, {});
+        auto changed = custom;
+        changed.inputs.front().name = "Targets";
+        Check(key != LiveGraphCompile::HashGraph({changed}, {}), "pin roles affect compile results");
+        changed = custom;
+        changed.inputs.front().type = gui::PinType::Labels;
+        Check(key != LiveGraphCompile::HashGraph({changed}, {}), "pin type changes invalidate compile results");
+        changed = custom;
+        changed.outputs = std::move(changed.inputs);
+        Check(key != LiveGraphCompile::HashGraph({changed}, {}), "pin direction has a separate boundary");
+        changed = custom;
+        changed.extension_type_id = "test:two";
+        Check(key != LiveGraphCompile::HashGraph({changed}, {}), "extension identity matters with the same title");
+        changed = custom;
+        changed.extension_load_note = "incompatible";
+        Check(key != LiveGraphCompile::HashGraph({changed}, {}), "extension load errors invalidate the compile");
+        changed = custom;
+        changed.initial_pos_x += 25.0f;
+        changed.inputs.front().description = "tooltip";
+        Check(key == LiveGraphCompile::HashGraph({changed}, {}), "visual edits leave compile results current");
     }
 
     cyxwiz::LiveGraphCompile live;

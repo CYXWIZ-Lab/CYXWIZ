@@ -133,6 +133,11 @@ public:
     }
     std::string SourceSampleName(size_t index) const override { return source_->SourceSampleName(index); }
     std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
+    // Normalize from the training rows (TOFIX253 Part B) measures the
+    // source's Train part before the first epoch, before the worker starts.
+    std::optional<std::vector<size_t>> TrainSourceItems() const override { return source_->TrainSourceItems(); }
+    std::optional<TrainChannelMoments> MeasureTrainChannels() const override { return source_->MeasureTrainChannels(); }
+    std::string SourceItemWord() const override { return source_->SourceItemWord(); }
 
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();

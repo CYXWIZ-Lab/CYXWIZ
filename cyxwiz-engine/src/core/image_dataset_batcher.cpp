@@ -1,10 +1,13 @@
 #include "image_dataset_batcher.h"
 #include "batch_uploads.h"
 #include "device_data_budget.h"
+#include "image_channel_stats.h"
+#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include <arrayfire.h>
 #include <spdlog/spdlog.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <numeric>
@@ -199,6 +202,19 @@ std::vector<int> ImageDatasetBatcher::ClassesOf(BatcherPhase phase) const {
     return classes;
 }
 
+std::optional<TrainChannelMoments> ImageDatasetBatcher::MeasureTrainChannels() const {
+    // The prepared pixels are what Normalize receives only when no image
+    // step runs on each batch; otherwise it measures the batches themselves.
+    if (!images_ || !augmentation_.ops.empty()) return std::nullopt;
+    const ImageChannelStats stats = MeasureImageChannelStats(*images_, train_indices_);
+    TrainChannelMoments moments;
+    moments.mean = stats.mean;
+    moments.std_dev = stats.std_dev;
+    moments.items = stats.images;
+    moments.total = train_indices_.size() + val_indices_.size() + test_indices_.size();
+    return moments;
+}
+
 std::optional<BatcherPhase> ImageDatasetBatcher::SourceSamplePart(size_t index) const {
     for (BatcherPhase phase : {BatcherPhase::Train, BatcherPhase::Val, BatcherPhase::Test}) {
         const auto& part = Part(phase);
@@ -283,11 +299,11 @@ void ImageDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     if (!transform.normalize) return;
     augmentation_.normalize = true;
     augmentation_.mean = transform.norm_mean;
-    augmentation_.std_dev = (transform.norm_std > 0.0f) ? transform.norm_std : 1.0f;
-    if (!transform.channel_mean.empty()) {
-        augmentation_.channel_mean = transform.channel_mean;
-        augmentation_.channel_std = transform.channel_std;
-    }
+    augmentation_.std_dev = NormalizeDivisor(transform.norm_std);
+    // One pair per channel (TOFIX178 1.4), or none: the transform's alone.
+    augmentation_.channel_mean = transform.channel_mean;
+    augmentation_.channel_std = transform.channel_std;
+    for (float& s : augmentation_.channel_std) s = NormalizeDivisor(s);
 }
 
 std::vector<std::string> ImageDatasetBatcher::ClassNames() const { return images_->ClassNames(); }

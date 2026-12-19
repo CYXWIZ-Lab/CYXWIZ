@@ -1,0 +1,28 @@
+{
+    "id": "com.cyxwiz.examples.program",
+    "name": "Example Program",
+    "version": "1.0.0",
+    "api_version": "1.8.0",
+    "description": "A plugin that brings a program of its own and starts it: a panel that counts primes in a second process",
+    "author": "CyxWiz Lab",
+    "license": "MIT",
+    "homepage": "https://github.com/CYXWIZ-Lab/CYXWIZ",
+    "capabilities": ["ProvidesPanels"],
+    "permissions": ["UIModify", "SystemCommands"],
+    "programs": [
+        {
+            "id": "count-primes",
+            "name": "Prime Counter",
+            "entry": {
+                "windows": "programs/count-primes/count_primes.exe",
+                "linux": "programs/count-primes/count_primes",
+                "macos": "programs/count-primes/count_primes"
+            }
+        }
+    ],
+    "platforms": {
+        "windows": { "library": "bin/program_example.dll" },
+        "linux": { "library": "bin/libprogram_example.so" },
+        "macos": { "library": "bin/libprogram_example.dylib" }
+    }
+}

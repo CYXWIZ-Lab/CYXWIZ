@@ -187,6 +187,7 @@ Every command is also in the **Command Palette** (**Ctrl+P**), with its key and 
   - **Precision-Recall Curve**: Opens Results > Test: Curves and Threshold, the positive class picked by name.
   - **Learning Curves**: Opens Results > Learning curve: the graph trained on shares of its rows, training against validation.
   - **Feature Importance**: Opens the Feature Importance tool.
+  - **Decision Boundary**: Opens the Model window on Decision boundary: the trained network's classes over two of its input columns, with its test rows on top.
 - **Clustering and Projection**: Group rows and reduce dimensions.
   - **K-Means Clustering**: Opens Data Studio's Groups tab on K-Means: groups, scores, what each group is, how many groups.
   - **DBSCAN**: Opens the Groups tab on DBSCAN: dense groups and noise; the k-distance knee suggests eps.

@@ -428,6 +428,10 @@ int main() {
           "a graph without its learner yet names none");
 
     // The run's line, full and shortened.
+    Check(TrainingRunText(0, 4, false, false, false) == "Epoch 1 / 4" &&
+              TrainingRunText(0, 4, true, false, true) == "Paused 1 / 4" &&
+              TrainingRunText(0, 0, false, false, true) == "Epoch 1",
+          "before the first metrics update the toolbar agrees with the dashboard");
     Check(TrainingRunText(3, 10, false, false, false) == "Epoch 3 / 10" &&
               TrainingRunText(3, 10, false, false, true) == "Epoch 3 / 10",
           "a running epoch");

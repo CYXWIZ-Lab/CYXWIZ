@@ -16,6 +16,7 @@
 #include "../src/core/audio_preparation.h"
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_run_identity.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/test_executor.h"
 #include "../src/core/training_checkpoint.h"
@@ -459,6 +460,15 @@ void TestRecordAndRefusals() {
                                                   T::MelSpectrogram, "per_channel"));
     Check(!audio_channel.is_valid && Has(issues(audio_channel), "Use Per clip or Same for every channel (or Per bin after a feature node)"),
           "Per channel on audio is refused, naming what fits: " + issues(audio_channel));
+    // From the training rows is refused on audio once: where the node is read,
+    // not again by the check of what a run can measure.
+    const auto audio_training = Compile(AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {},
+                                                   T::MelSpectrogram, "training"));
+    const std::string training_errors = issues(audio_training);
+    const size_t first = training_errors.find(cyxwiz::kNormalizeTrainingNotForAudio);
+    Check(!audio_training.is_valid && first != std::string::npos &&
+              training_errors.find(cyxwiz::kNormalizeTrainingNotForAudio, first + 1) == std::string::npos,
+          "From the training rows on audio is refused once: " + training_errors);
     Graph before = AudioGraph("audio_normalize", {{T::Flatten, {}}, {T::Dense, kScores}}, {}, T::MelSpectrogram, "");
     int loader = 0, features = 0;
     for (const auto& node : before.nodes) {

@@ -4,8 +4,11 @@
 #include "core/data_registry.h"
 #include "core/data_budget.h"
 #include "core/pipeline_executor.h"
+#include "core/fitted_state_path.h"
+#include "core/preprocessing_state.h"
 
 #include <arrow/memory_pool.h>
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -41,7 +44,31 @@ int main() try {
     struct Cleanup {
         fs::path path;
         ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); }
-    } cleanup{work_dir};
+    } cleanup{cyxwiz::FittedStateIoPath(work_dir)};
+#ifdef _WIN32
+    // Both the directory and the unique staging file can exceed MAX_PATH.
+    auto deep = work_dir;
+    while (deep.native().size() < 270) deep /= "nested-preprocessing-artifacts";
+    const auto artifact = (deep / "scale.cyxstate.json").string();
+    cyxwiz::FittedPreprocessingState fitted;
+    fitted.operator_name = "StandardScaler";
+    fitted.fit_rows = 3;
+    fitted.input_schema_fingerprint = "fixture";
+    fitted.features.push_back({"value", "double", {{"mean", 2.0}}, {}});
+    std::string io_error;
+    if (!cyxwiz::SaveFittedPreprocessingState(artifact, fitted, io_error))
+        throw std::runtime_error("deep save: " + io_error);
+    cyxwiz::FittedPreprocessingState reloaded_state;
+    if (!cyxwiz::LoadFittedPreprocessingState(artifact, fitted.operator_name, reloaded_state, io_error))
+        throw std::runtime_error("deep load: " + io_error);
+    Check(reloaded_state.features.at(0).numeric_values.at("mean") == 2.0, "deep fitted state must round trip");
+    Check(!cyxwiz::SaveFittedPreprocessingState(artifact, fitted, io_error),
+          "deep fitted state must not be overwritten");
+    while (deep != work_dir) {
+        fs::remove_all(cyxwiz::FittedStateIoPath(deep));
+        deep = deep.parent_path();
+    }
+#endif
     const fs::path csv_path = work_dir / "input.csv";
     const fs::path parquet_path = work_dir / "converted.parquet";
     {
@@ -197,6 +224,25 @@ int main() try {
         Check(downstream_edit && *downstream_edit == scaled, "an edit after the step keeps it current");
         Check(!canvas.CurrentNodeResult(graph("false", "1"), 12), "an edit of the step makes it stale");
         Check(!canvas.CurrentNodeResult(graph("false", "1"), 13), "an edit before a step makes it stale");
+        auto rewired = graph("true", "1");
+        const std::string end = R"("end_node":12)";
+        rewired.insert(rewired.find(end) + end.size(), R"(,"end_pin_index":1)");
+        Check(!canvas.CurrentNodeResult(rewired, 12), "a different destination pin makes the result stale");
+        Check(!canvas.CurrentNodeResult(rewired, 13), "a changed pin invalidates descendants");
+        auto reverse = nlohmann::json::parse(graph("true", "1"));
+        auto& list = reverse.at("nodes");
+        list.at(0).swap(list.at(2));
+        Check(canvas.CurrentNodeResult(reverse.dump(), 13).has_value(), "storage order preserves the cache");
+        reverse.at("nodes").at(2).at("parameters")["has_header"] = "false";
+        Check(!canvas.CurrentNodeResult(reverse.dump(), 13), "propagate changes through a reverse-ordered chain");
+        auto merged = graph("true", "1");
+        const std::string boundary = R"(true","with_std":"true)";
+        merged.replace(merged.find(boundary), boundary.size(), "truewith_stdtrue");
+        Check(!canvas.CurrentNodeResult(merged, 12), "parameter field boundaries matter to the cache");
+        auto duplicate = graph("true", "1");
+        duplicate.replace(duplicate.find(R"("id":13)"), 7, R"("id":12)");
+        Check(!canvas.CurrentNodeResult(duplicate, 12), "ambiguous duplicate IDs cannot select cached output");
+        Check(canvas.CurrentNodeResult(graph("true", "1"), 12) == scaled, "probing edits keeps the old result");
         Check(Held(scaled), "asking ran nothing and released nothing");
         cyxwiz::DataRegistry::Instance().UnloadDataset(scaled);
         Check(!canvas.CurrentNodeResult(graph("true", "1"), 12), "an unloaded result is not current");

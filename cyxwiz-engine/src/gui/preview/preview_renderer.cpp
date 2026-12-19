@@ -14,20 +14,13 @@
 #include <filesystem>
 #include <fstream>
 #include <algorithm>
+#include <cctype>
 
 namespace fs = std::filesystem;
 
 namespace gui {
 
-PreviewRenderer::PreviewRenderer()
-    : text_renderer_(std::make_unique<TextPreviewRenderer>())
-    , json_renderer_(std::make_unique<JSONTreeRenderer>())
-    , table_renderer_(std::make_unique<TablePreviewRenderer>())
-    , image_renderer_(std::make_unique<ImagePreviewRenderer>())
-    , markdown_renderer_(std::make_unique<MarkdownPreviewRenderer>())
-    , hex_renderer_(std::make_unique<HexPreviewRenderer>())
-    , hdf5_renderer_(std::make_unique<HDF5PreviewRenderer>())
-{}
+PreviewRenderer::PreviewRenderer() = default;
 
 PreviewRenderer::~PreviewRenderer() = default;
 
@@ -35,7 +28,8 @@ PreviewContentType PreviewRenderer::DetectFileType(const std::string& filepath) 
     if (filepath.empty()) return PreviewContentType::Unknown;
 
     std::string ext = fs::path(filepath).extension().string();
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
 
     // Images
     if (cyxwiz::image_formats::IsImageExtension(ext)) return PreviewContentType::Image;
@@ -96,128 +90,131 @@ const char* PreviewRenderer::GetTypeName(PreviewContentType type) {
 }
 
 void PreviewRenderer::RenderHDF5Preview(const std::string& filepath) {
-    if (!filepath.empty()) {
-        hdf5_renderer_->LoadFile(filepath);
-        hdf5_renderer_->Render();
-    }
+    if (filepath.empty()) return;
+    if (!hdf5_renderer_) hdf5_renderer_ = std::make_unique<HDF5PreviewRenderer>();
+    hdf5_renderer_->LoadFile(filepath);
+    hdf5_renderer_->Render();
+}
+
+void PreviewRenderer::Invalidate() {
+    content_loaded_ = false;
+    load_error_.clear();
+    file_size_ = 0;
+    image_renderer_.reset();
+    table_renderer_.reset();
+    text_renderer_.reset();
+    json_renderer_.reset();
+    markdown_renderer_.reset();
+    hex_renderer_.reset();
+    hdf5_renderer_.reset();
 }
 
 void PreviewRenderer::SetFilePath(const std::string& path) {
-    if (path != current_path_) {
-        current_path_ = path;
-        content_loaded_ = false;
-        current_type_ = DetectFileType(path);
-        if (current_type_ != PreviewContentType::Image) image_renderer_->ClearFile();
-    }
+    if (path == current_path_) return;
+    Invalidate();
+    current_path_ = path;
+    current_type_ = DetectFileType(path);
 }
 
+// Decode once per file revision. Structured and binary readers own their I/O,
+// so only text-based formats need the bounded source buffer.
 void PreviewRenderer::LoadFileContent(const std::string& filepath) {
-    cached_content_.clear();
-
-    if (!fs::exists(filepath)) {
-        cached_content_ = "File not found: " + filepath;
+    std::error_code ec;
+    file_size_ = fs::file_size(filepath, ec);
+    if (ec) {
+        load_error_ = "Cannot preview file: " + ec.message();
         return;
     }
-
-    auto file_size = fs::file_size(filepath);
-
-    // For text files, read content (limit to 2MB)
-    if (current_type_ != PreviewContentType::Image &&
-        current_type_ != PreviewContentType::HexDump) {
-        size_t max_read = std::min(file_size, static_cast<uintmax_t>(2 * 1024 * 1024));
-        std::ifstream f(filepath, std::ios::binary);
-        if (f) {
-            cached_content_.resize(max_read);
-            f.read(cached_content_.data(), max_read);
-            cached_content_.resize(f.gcount());
-            if (file_size > max_read) {
-                cached_content_ += "\n\n--- Truncated (showing first 2 MB of "
-                    + std::to_string(file_size / 1024 / 1024) + " MB) ---";
+    switch (current_type_) {
+        case PreviewContentType::Image:
+            image_renderer_ = std::make_unique<ImagePreviewRenderer>();
+            return;
+        case PreviewContentType::TableCSV:
+            table_renderer_ = std::make_unique<TablePreviewRenderer>();
+            {
+                auto ext = fs::path(filepath).extension().string();
+                std::transform(ext.begin(), ext.end(), ext.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                table_renderer_->LoadFromFile(filepath, ext == ".tsv" ? '\t' : ',');
             }
-        }
+            return;
+        case PreviewContentType::HexDump:
+            hex_renderer_ = std::make_unique<HexPreviewRenderer>();
+            hex_renderer_->LoadFile(filepath);
+            return;
+        case PreviewContentType::HDF5:
+            hdf5_renderer_ = std::make_unique<HDF5PreviewRenderer>();
+            hdf5_renderer_->LoadFile(filepath);
+            return;
+        default: break;
     }
 
-    content_loaded_ = true;
-}
-
-void PreviewRenderer::EnsureContent(const std::string& filepath) {
-    if (!content_loaded_ || filepath != current_path_) {
-        SetFilePath(filepath);
-        LoadFileContent(filepath);
+    std::ifstream file(filepath, std::ios::binary);
+    if (!file) {
+        load_error_ = "Cannot open the file for preview.";
+        return;
+    }
+    const auto limit = std::min<std::uintmax_t>(file_size_, 2 * 1024 * 1024);
+    std::string content(static_cast<size_t>(limit), '\0');
+    file.read(content.data(), static_cast<std::streamsize>(limit));
+    content.resize(static_cast<size_t>(file.gcount()));
+    if (file_size_ > limit)
+        content += "\n\n--- Truncated (showing first 2 MB of " +
+                   std::to_string(file_size_ / 1024 / 1024) + " MB) ---";
+    switch (current_type_) {
+        case PreviewContentType::JSONTree:
+            json_renderer_ = std::make_unique<JSONTreeRenderer>();
+            json_renderer_->SetContent(content);
+            break;
+        case PreviewContentType::Markdown:
+            markdown_renderer_ = std::make_unique<MarkdownPreviewRenderer>();
+            markdown_renderer_->SetContent(content);
+            break;
+        default:
+            text_renderer_ = std::make_unique<TextPreviewRenderer>();
+            text_renderer_->SetContent(content, current_type_ == PreviewContentType::SyntaxText
+                ? TextPreviewRenderer::DetectLanguage(filepath) : SyntaxLanguage::None);
+            break;
     }
 }
 
 void PreviewRenderer::RenderFilePreview(const std::string& filepath) {
-    EnsureContent(filepath);
-    const cyxwiz::ui::Tokens& t = cyxwiz::ui::CurrentTokens();
-
-    // Info bar
-    auto fname = fs::path(filepath).filename().string();
-    ImGui::TextColored(t.accent_text, "%s", fname.c_str());
+    SetFilePath(filepath);
+    if (!content_loaded_) {
+        try {
+            LoadFileContent(filepath);
+        } catch (const fs::filesystem_error& e) {
+            load_error_ = e.what();
+        }
+        content_loaded_ = true;
+    }
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    ImGui::TextColored(t.accent_text, "%s", fs::path(filepath).filename().string().c_str());
     ImGui::SameLine();
     ImGui::TextColored(t.text_dim, "(%s)", GetTypeName(current_type_));
-
-    if (fs::exists(filepath)) {
-        auto fsize = fs::file_size(filepath);
-        ImGui::SameLine();
-        if (fsize < 1024)
-            ImGui::TextColored(t.text_dim, "- %zu B", fsize);
-        else if (fsize < 1024 * 1024)
-            ImGui::TextColored(t.text_dim, "- %.1f KB", fsize / 1024.0f);
-        else
-            ImGui::TextColored(t.text_dim, "- %.1f MB", fsize / 1024.0f / 1024.0f);
+    if (!load_error_.empty()) {
+        ImGui::TextWrapped("%s", load_error_.c_str());
+        return;
     }
-
+    ImGui::SameLine();
+    if (file_size_ < 1024)
+        ImGui::TextColored(t.text_dim, "- %llu B", static_cast<unsigned long long>(file_size_));
+    else if (file_size_ < 1024 * 1024)
+        ImGui::TextColored(t.text_dim, "- %.1f KB", file_size_ / 1024.0);
+    else
+        ImGui::TextColored(t.text_dim, "- %.1f MB", file_size_ / (1024.0 * 1024.0));
     ImGui::Separator();
 
-    // Dispatch to sub-renderer
     switch (current_type_) {
-        case PreviewContentType::Image:
-            image_renderer_->RenderFile(filepath);
-            break;
-
-        case PreviewContentType::TableCSV: {
-            char delim = (fs::path(filepath).extension() == ".tsv") ? '\t' : ',';
-            table_renderer_->LoadFromFile(filepath, delim);
-            table_renderer_->Render();
-            break;
-        }
-
-        case PreviewContentType::JSONTree:
-            json_renderer_->SetContent(cached_content_);
-            json_renderer_->Render();
-            break;
-
-        case PreviewContentType::Markdown:
-            markdown_renderer_->SetContent(cached_content_);
-            markdown_renderer_->Render();
-            break;
-
-        case PreviewContentType::SyntaxText: {
-            auto lang = TextPreviewRenderer::DetectLanguage(filepath);
-            text_renderer_->SetContent(cached_content_, lang);
-            text_renderer_->Render();
-            break;
-        }
-
-        case PreviewContentType::PlainText:
-            text_renderer_->SetContent(cached_content_, SyntaxLanguage::None);
-            text_renderer_->Render();
-            break;
-
-        case PreviewContentType::HexDump:
-            hex_renderer_->LoadFile(filepath);
-            hex_renderer_->Render();
-            break;
-
-        case PreviewContentType::HDF5:
-            hdf5_renderer_->LoadFile(filepath);
-            hdf5_renderer_->Render();
-            break;
-
-        default:
-            ImGui::TextWrapped("No preview available for this file type.");
-            break;
+        case PreviewContentType::Image: image_renderer_->RenderFile(filepath); break;
+        case PreviewContentType::TableCSV: table_renderer_->Render(); break;
+        case PreviewContentType::JSONTree: json_renderer_->Render(); break;
+        case PreviewContentType::Markdown: markdown_renderer_->Render(); break;
+        case PreviewContentType::SyntaxText:
+        case PreviewContentType::PlainText: text_renderer_->Render(); break;
+        case PreviewContentType::HexDump: hex_renderer_->Render(); break;
+        case PreviewContentType::HDF5: hdf5_renderer_->Render(); break;
+        default: ImGui::TextWrapped("No preview available for this file type."); break;
     }
 }
 

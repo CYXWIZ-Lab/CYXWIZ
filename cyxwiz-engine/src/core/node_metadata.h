@@ -97,6 +97,7 @@ struct ParameterDefinition {
     std::string name;
     std::string type;           // "string", "multiline", "password", "int", "float", "enum", "bool", "file", "directory",
                                 // "channels" (one number per image channel, "0.53,0.49,0.45": a typed row each),
+                                // "kernel" (a typed kernel, "-1 0 1; -2 0 2; -1 0 1": size, a grid of cells),
                                 // "fixed" (set by the engine, read-only in Properties, must equal default_value)
                                 // "column" (a column of the data reaching the node, picked from a list)
     std::string default_value;
@@ -109,6 +110,10 @@ struct ParameterDefinition {
     bool required = false;
     bool advanced = false;
     ParameterConsumption consumption = ParameterConsumption::Runtime;
+    // What a saved node without this parameter means, when that differs from
+    // the default new nodes get (a choice whose default changed): Properties
+    // shows it for such a node, as the compiler reads it. Empty: the default.
+    std::string absent_value;
 };
 
 /**

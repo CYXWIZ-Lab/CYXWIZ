@@ -7,7 +7,7 @@ audience: user
 status: experimental
 since: 1.0.8
 owner: main-window
-last_reviewed: 2026-11-24
+last_reviewed: 2026-12-16
 related:
   - ../user-guide/graph-editor/node-properties.md
   - ./properties.md
@@ -100,13 +100,12 @@ A file or folder setting has a path field and a folder button.
 2. In the system dialog, select the file or folder.
 3. Hover the path to read all of it when it is wider than the field.
 
-A setting that writes a file, such as a fitted-state file, opens a **Save**
-dialog instead of an **Open** dialog. In the **Data Input** dialog the
-buttons are labelled **Browse file...** and **Browse folder...**.
+In the **Data Input** dialog the buttons are labelled **Browse file...** and
+**Browse folder...**.
 
-When saving fitted state, choose a file name inside the destination folder.
-The Engine finishes writing the new file before replacing earlier fitted
-values. If writing or replacing the file fails, the previous state stays available.
+A step that fits saves its state in the project at each run, at a new
+path: a saved state is never replaced. The Engine finishes writing the file
+before it appears, so a failed save leaves no partial file.
 
 ## Column pickers
 

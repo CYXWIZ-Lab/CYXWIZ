@@ -1,0 +1,249 @@
+{
+  "version": "2.1",
+  "data_boundary_version": 2,
+  "data_validator_contract_version": 2,
+  "evaluation_table_contract_version": 2,
+  "classical_tree_table_contract_version": 2,
+  "framework": 0,
+  "execution_mode": 1,
+  "workflow_description": "Decision boundary of a trained network: a Dense 16 - ReLU - Dense 16 - ReLU - Dense 2 network trained on two moons with Normalize \"From the training rows\", cross-entropy and Adam, seeded. The moons test rows are supplied to the Data Split's Test Dataset input. Train, then Run Test, then double-click the Plot node on the output layer: it draws where the network's decision changes, with the test rows on top and the wrong ones ringed.",
+  "groups": [],
+  "annotations": [],
+  "nodes": [
+    {
+      "id": 1,
+      "type": 157,
+      "name": "Moons, training rows",
+      "pos_x": 0,
+      "pos_y": 0,
+      "parameters": {
+        "source_type": "file",
+        "file_path": "moons_train.csv",
+        "file_type": "csv",
+        "file_category": "tabular",
+        "has_header": "true",
+        "label_column": "label"
+      }
+    },
+    {
+      "id": 2,
+      "type": 157,
+      "name": "Moons, test rows",
+      "pos_x": 0,
+      "pos_y": 220,
+      "parameters": {
+        "source_type": "file",
+        "file_path": "moons_test.csv",
+        "file_type": "csv",
+        "file_category": "tabular",
+        "has_header": "true",
+        "label_column": "label"
+      }
+    },
+    {
+      "id": 3,
+      "type": 106,
+      "name": "Data Split",
+      "pos_x": 300,
+      "pos_y": 60,
+      "parameters": {
+        "train_ratio": "0.875",
+        "val_ratio": "0.125",
+        "test_ratio": "0",
+        "stratified": "true",
+        "seed": "7"
+      }
+    },
+    {
+      "id": 4,
+      "type": 104,
+      "name": "Data Loader",
+      "pos_x": 560,
+      "pos_y": 60,
+      "parameters": {
+        "epochs": "60",
+        "batch_size": "32",
+        "shuffle": "true",
+        "seed": "7",
+        "model_seed": "7"
+      }
+    },
+    {
+      "id": 5,
+      "type": 108,
+      "name": "Normalize",
+      "pos_x": 820,
+      "pos_y": 0,
+      "parameters": {
+        "statistics": "training"
+      }
+    },
+    {
+      "id": 6,
+      "type": 0,
+      "name": "Dense 16",
+      "pos_x": 1060,
+      "pos_y": 0,
+      "parameters": {
+        "units": "16"
+      }
+    },
+    {
+      "id": 7,
+      "type": 29,
+      "name": "ReLU",
+      "pos_x": 1280,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 8,
+      "type": 0,
+      "name": "Dense 16 (second)",
+      "pos_x": 1480,
+      "pos_y": 0,
+      "parameters": {
+        "units": "16"
+      }
+    },
+    {
+      "id": 9,
+      "type": 29,
+      "name": "ReLU (second)",
+      "pos_x": 1700,
+      "pos_y": 0,
+      "parameters": {}
+    },
+    {
+      "id": 10,
+      "type": 0,
+      "name": "Output layer",
+      "pos_x": 1900,
+      "pos_y": 0,
+      "parameters": {
+        "units": "2"
+      }
+    },
+    {
+      "id": 11,
+      "type": 73,
+      "name": "Cross Entropy",
+      "pos_x": 2140,
+      "pos_y": 80,
+      "parameters": {}
+    },
+    {
+      "id": 12,
+      "type": 81,
+      "name": "Adam",
+      "pos_x": 2380,
+      "pos_y": 80,
+      "parameters": {
+        "learning_rate": "0.01"
+      }
+    },
+    {
+      "id": 13,
+      "type": 348,
+      "name": "Network boundary",
+      "pos_x": 2140,
+      "pos_y": -180,
+      "parameters": {
+        "plot_spec": "{\"version\":1,\"kind\":\"decision_boundary\",\"x\":\"x1\",\"y\":[\"x2\"],\"title\":\"Decision boundary\",\"boundary\":{\"view\":\"default\",\"shading\":\"default\",\"grid\":0,\"rows\":\"default\",\"held\":\"default\",\"held_row\":1,\"held_values\":{},\"only_wrong\":\"default\"}}"
+      }
+    }
+  ],
+  "links": [
+    {
+      "id": 1,
+      "from_node": 1,
+      "to_node": 3,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 2,
+      "from_node": 2,
+      "to_node": 3,
+      "from_pin_index": 0,
+      "to_pin_index": 2
+    },
+    {
+      "id": 3,
+      "from_node": 3,
+      "to_node": 4,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 4,
+      "from_node": 4,
+      "to_node": 5,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 5,
+      "from_node": 5,
+      "to_node": 6,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 6,
+      "from_node": 6,
+      "to_node": 7,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 7,
+      "from_node": 7,
+      "to_node": 8,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 8,
+      "from_node": 8,
+      "to_node": 9,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 9,
+      "from_node": 9,
+      "to_node": 10,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 10,
+      "from_node": 10,
+      "to_node": 11,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 11,
+      "from_node": 4,
+      "to_node": 11,
+      "from_pin_index": 1,
+      "to_pin_index": 1
+    },
+    {
+      "id": 12,
+      "from_node": 11,
+      "to_node": 12,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    },
+    {
+      "id": 13,
+      "from_node": 10,
+      "to_node": 13,
+      "from_pin_index": 0,
+      "to_pin_index": 0
+    }
+  ]
+}

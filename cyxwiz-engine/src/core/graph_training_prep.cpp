@@ -12,6 +12,7 @@
 #include "parquet_backed_dataset.h"
 #include "sparse_feature_dataset.h"
 #include "split_partitioning.h"
+#include "training_batcher_setup.h"
 
 #include <spdlog/spdlog.h>
 
@@ -211,18 +212,11 @@ void ReconcileRuntimeTabularFeatureWidth(
         return;
     }
 
-    std::shared_ptr<arrow::Schema> schema;
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        schema = arrow_ds->GetSchema();
-    } else if (auto parquet_ds =
-                   GraphParquetDataset(dataset_name)) {
-        schema = parquet_ds->GetSchema();
-    }
-    const int label_index = schema && !label_column.empty() ? schema->GetFieldIndex(label_column) : -1;
-    if (label_index < 0) return;
+    // No label, or one the table lacks: nothing to reconcile (no label is guessed).
+    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
+    if (!schema || label_column.empty() || schema->GetFieldIndex(label_column) < 0) return;
 
-    const size_t feature_count = cyxwiz::CountNumericBatchFeatureColumns(
-        schema, label_index, {}, config.excluded_feature_columns);
+    const size_t feature_count = TabularModelInputNames(dataset_name, label_column, config).size();
     if (feature_count == 0 || config.input_size == feature_count) return;
 
     spdlog::warn(
@@ -233,6 +227,19 @@ void ReconcileRuntimeTabularFeatureWidth(
     config.input_size = feature_count;
 }
 
+std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_name) {
+    if (auto arrow_ds = GraphArrowDataset(dataset_name)) return arrow_ds->GetSchema();
+    if (auto parquet_ds = GraphParquetDataset(dataset_name)) return parquet_ds->GetSchema();
+    return nullptr;
+}
+
+std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
+                                                const TrainingConfiguration& config) {
+    const std::shared_ptr<arrow::Schema> schema = TabularDatasetSchema(dataset_name);
+    if (!schema) return {};
+    return TrainingFeatureColumnNames(config, schema, label_column);
+}
+
 std::string DefaultSequenceColumn(const std::string& value,
                                   const char* fallback) {
     return value.empty() ? std::string(fallback) : value;
@@ -240,12 +247,7 @@ std::string DefaultSequenceColumn(const std::string& value,
 
 std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(
     const std::string& dataset_name) {
-    if (auto arrow_ds = GraphArrowDataset(dataset_name)) {
-        return arrow_ds->GetSchema();
-    }
-    if (auto parquet_ds = GraphParquetDataset(dataset_name)) {
-        return parquet_ds->GetSchema();
-    }
+    if (auto schema = TabularDatasetSchema(dataset_name)) return schema;
     if (auto sparse_ds = GraphSparseDataset(dataset_name)) {
         std::vector<std::shared_ptr<arrow::Field>> fields;
         fields.reserve(static_cast<size_t>(sparse_ds->GetNumFeatures()) + 1);

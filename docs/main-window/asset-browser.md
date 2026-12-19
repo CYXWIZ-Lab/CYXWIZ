@@ -19,7 +19,18 @@ redirect_from:
 The **Asset Browser** (left dock) shows the open project's folders and
 files as a tree. The **Search...** field above the tree filters it by name,
 ignoring case, and opens every folder that holds a match. Click a file to
-preview it in the pane under the tree.
+preview it in the pane under the tree. Clear the search to restore the folders
+you had open. During a search, **Ctrl+A** selects names that match. A folder
+shown only because a file inside it matches stays out of the selection.
+**Shift-click** also skips those folders between the two items you click.
+
+While the tree is visible, the browser checks for changes about every two
+seconds. During project Python setup it waits for setup to finish before
+checking inside the project's `python` folder. It continues to check the
+rest of the project. Changes inside the root `cache` folder and writes to
+`.tmp` files do not trigger a refresh on their own. Use **Refresh** or
+**F5** to read the tree immediately. Directory links appear as folders
+without expanding the linked tree.
 
 ## Toolbar
 
@@ -32,7 +43,7 @@ The buttons above the search field, from the left (hover one for its name):
 | **Expand All** / **Collapse All** | Opens or closes every folder in the tree |
 | **Show hidden files** / **Hide hidden files** (eye) | Shows or hides files and folders whose name starts with a dot, and reads the tree again |
 | **Show the file preview** / **Hide the file preview** (columns) | Shows or hides the preview pane under the tree |
-| **Sort by** (`Name`, `Date`, `Size`, `Type`) | Sorts every folder: by name, newest first, largest first, or by kind of file then name. Folders always come before files. |
+| **Sort by** (`Name`, `Date`, `Size`, `Type`) | Sorts by name, newest first, largest first, or by file type. Folders come first. Ties use the name. Closed folders take the new order when you open them. |
 
 ## Double-click
 
@@ -49,9 +60,31 @@ The Script Editor opens `.py`, `.pyw`, `.cyx`, `.ipynb`, `.csv`, `.tsv`,
 
 ## The preview pane
 
+Text and table previews load in the background. You can keep browsing while
+**Reading preview...** is visible. Selecting a different file replaces the
+pending preview. When you select several files, the pane follows the file
+you clicked if it remains selected.
+
+The CSV and TSV previews keep quoted line breaks inside their cells. If a
+row crosses the preview limit, the pane shows only the complete rows that
+fit. The preview also recognizes `.tab`, `.pq`, `.fea` and `.ipc` files.
+
 The preview pane and **Quick Preview** can show different images at the same
 time. Each keeps its own image on the GPU and releases it when you switch
 that preview to a different image.
+
+When the Asset Browser detects a change in a file's size or modification
+time, it refreshes the open preview. **Date** sorting and change detection
+use the full timestamp, even when two files show the same minute. Press
+**F5** in the Asset Browser if an edit preserved both size and timestamp.
+
+For a dataset already loaded by **Data Input**, the pane shows the loaded
+rows. Reload the dataset to pick up edits on disk. For tables with more than
+511 columns, use **Next columns** and **Previous columns** to step through
+128 columns at a time.
+
+In a narrow pane, the loaded dataset name wraps to fit. If the status line
+is cut off, hover over it to see the project name and any action message.
 
 Under a file's preview, buttons take it further:
 
@@ -135,7 +168,7 @@ While the Asset Browser has focus:
 | Del | Delete the selection (asks first) |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy, cut, paste |
 | Ctrl+N | New script |
-| Ctrl+A | Select everything |
+| Ctrl+A | Select all visible items, or all matching names during a search |
 | F5 | Refresh |
 | Esc | Clear the selection |
 

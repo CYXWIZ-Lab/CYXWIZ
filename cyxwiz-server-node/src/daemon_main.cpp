@@ -43,6 +43,8 @@
 #include "core/route_qualification_snapshot.h"
 #include "core/machine_compute_preference.h"
 #include "core/training_benchmark.h"
+#include "group_worker.h"
+#include "device_verification.h"
 #include "node_doctor.h"
 #include "node_service.h"
 #include "job_execution_service.h"
@@ -80,12 +82,18 @@ void PrintUsage(const char* program) {
               << "                       %APPDATA%/CyxWiz or ~/.config/cyxwiz/server_config.yaml)\n"
               << "  --p2p-secret-file=PATH File holding the secret the central server signs Engine\n"
               << "                       tokens with ([jwt].p2p_secret); keep it to its owner (chmod 600)\n"
+              << "  --group-coordinator=ADDR Join the training group this coordinator runs (HOST:PORT or\n"
+              << "                       https://HOST:PORT); with --group-ticket-file\n"
+              << "  --group-ticket-file=PATH File holding this node's ticket for that group; keep it to its\n"
+              << "                       owner (chmod 600)\n"
               << "  --tls                Enable TLS for gRPC servers\n"
               << "  --tls-cert=PATH      Path to TLS certificate file\n"
               << "  --tls-key=PATH       Path to TLS private key file\n"
               << "  --tls-ca=PATH        Path to CA certificate (enables mutual TLS)\n"
               << "  --tls-auto           Auto-generate self-signed certificate if none exists\n"
               << "  --benchmark          Measure training throughput on each verified route, save it, exit\n"
+              << "  --verify-devices     Check which devices train correctly, save the result, exit\n"
+              << "                       (needed once, and again after a graphics driver update)\n"
               << "  --doctor             Check whether this node can take training jobs, then exit\n"
               << "  --help               Show this help message\n"
               << "\nThe daemon provides:\n"
@@ -101,6 +109,7 @@ void PrintUsage(const char* program) {
 struct DaemonConfig {
     bool run_benchmark = false;  // one-shot: measure, save, exit
     bool run_doctor = false;     // one-shot: readiness report, exit
+    bool verify_devices = false;  // one-shot: verify the devices, save, exit
     std::string benchmark_route;  // child of --benchmark: one route
     std::string benchmark_out;
     std::string ipc_address;
@@ -114,6 +123,9 @@ struct DaemonConfig {
     std::string server;        // --server: the one server address
     std::string config_path;
     int http_port = 0;
+    std::string group_coordinator;            // join this coordinator's training group
+    std::string group_ticket_file;
+    bool group_ticket_on_command_line = false;  // --group-ticket=: refused
     std::string p2p_secret_file;
     bool p2p_secret_on_command_line = false;  // --p2p-secret=: refused
     std::string p2p_secret;                   // read from p2p_secret_file
@@ -237,7 +249,7 @@ bool LoadVerifiedRoutes(cyxwiz::RouteQualificationSnapshot& snapshot) {
     const auto installed = cyxwiz::GetRouteQualificationSnapshot();
     if (!qualification.loaded || !installed) {
         std::cerr << "No verified routes: " << qualification.message
-                  << "\nVerify this machine's devices first (Engine Preferences > Devices, or the installer).\n";
+                  << "\nVerify this machine's devices first: cyxwiz-server-daemon --verify-devices\n";
         return false;
     }
     snapshot = *installed;
@@ -387,6 +399,12 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.p2p_secret_file = argv[i] + 18;
         } else if (std::strncmp(argv[i], "--p2p-secret=", 13) == 0) {
             config.p2p_secret_on_command_line = true;
+        } else if (std::strncmp(argv[i], "--group-coordinator=", 20) == 0) {
+            config.group_coordinator = argv[i] + 20;
+        } else if (std::strncmp(argv[i], "--group-ticket-file=", 20) == 0) {
+            config.group_ticket_file = argv[i] + 20;
+        } else if (std::strncmp(argv[i], "--group-ticket=", 15) == 0) {
+            config.group_ticket_on_command_line = true;
         } else if (std::strcmp(argv[i], "--tls") == 0) {
             config.enable_tls = true;
         } else if (std::strncmp(argv[i], "--tls-cert=", 11) == 0) {
@@ -401,6 +419,8 @@ DaemonConfig ParseArgs(int argc, char** argv) {
             config.run_benchmark = true;
         } else if (std::strcmp(argv[i], "--doctor") == 0) {
             config.run_doctor = true;
+        } else if (std::strcmp(argv[i], "--verify-devices") == 0) {
+            config.verify_devices = true;
         } else if (std::strncmp(argv[i], "--benchmark-route=", 18) == 0) {
             config.benchmark_route = argv[i] + 18;
         } else if (std::strncmp(argv[i], "--benchmark-out=", 16) == 0) {
@@ -425,6 +445,17 @@ int main(int argc, char** argv) {
         std::cerr << "--p2p-secret= puts the secret where every user of this machine can read it "
                      "(the process list). Write it to a file only you can read and pass "
                      "--p2p-secret-file=PATH" << std::endl;
+        return 1;
+    }
+
+    if (cli_config.group_ticket_on_command_line) {
+        std::cerr << "--group-ticket= puts the ticket where every user of this machine can read it "
+                     "(the process list). Write it to a file only you can read and pass "
+                     "--group-ticket-file=PATH" << std::endl;
+        return 1;
+    }
+    if (cli_config.group_coordinator.empty() != cli_config.group_ticket_file.empty()) {
+        std::cerr << "--group-coordinator and --group-ticket-file go together" << std::endl;
         return 1;
     }
 
@@ -473,6 +504,7 @@ int main(int argc, char** argv) {
     if (cli_config.tls_auto) daemon_config.tls_auto = true;
     daemon_config.run_benchmark = cli_config.run_benchmark;
     daemon_config.run_doctor = cli_config.run_doctor;
+    daemon_config.verify_devices = cli_config.verify_devices;
     daemon_config.benchmark_route = cli_config.benchmark_route;
     daemon_config.benchmark_out = cli_config.benchmark_out;
 
@@ -488,6 +520,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (daemon_config.verify_devices) {
+        const int code = cyxwiz::servernode::VerifyDevices(CurrentExecutablePath(argv[0]).parent_path(), std::cout,
+                                                           [] { return g_shutdown.load(); });
+        cyxwiz::Shutdown();
+        return code;
+    }
     if (daemon_config.run_doctor) {
         const int code = RunDoctorCommand(daemon_config);
         cyxwiz::Shutdown();
@@ -878,6 +916,24 @@ int main(int argc, char** argv) {
         spdlog::info("  Inference gRPC:       {}", daemon_config.inference_address);
         spdlog::info("  TLS encryption:       {}", tls_manager.IsEnabled() ? "ENABLED" : "DISABLED");
         spdlog::info("========================================");
+
+        // A training group, when the operator named one. The node's device is
+        // the group's until the group ends; the node then serves as before.
+        std::unique_ptr<cyxwiz::servernode::GroupWorker> group_worker;
+        if (!cli_config.group_coordinator.empty()) {
+            const auto ticket = cyxwiz::servernode::core::ReadSecretFile(cli_config.group_ticket_file);
+            if (!ticket.error.empty()) {
+                spdlog::error("Group ticket: {}", ticket.error);
+            } else {
+                cyxwiz::servernode::GroupWorkerOptions group_options;
+                group_options.coordinator_address = cli_config.group_coordinator;
+                group_options.ticket = ticket.secret;
+                group_options.node_version = cyxwiz::GetVersionString();
+                group_worker = std::make_unique<cyxwiz::servernode::GroupWorker>(std::move(group_options));
+                group_worker->Start();
+            }
+        }
+
         spdlog::info("Press Ctrl+C to shutdown");
 
         // Main loop - wait for shutdown signal
@@ -886,6 +942,11 @@ int main(int argc, char** argv) {
         }
 
         spdlog::info("Shutting down gracefully...");
+
+        if (group_worker) {
+            spdlog::info("Leaving the training group...");
+            group_worker->Stop();
+        }
 
         // Stop services in reverse order
         spdlog::info("Stopping IPC daemon service...");

@@ -79,8 +79,15 @@ std::pair<std::string, std::string> Setting(const MLNode& n) {
         return {"Batch", Value(n, "batch_size")};
     case NodeType::DataSplit:
         return {"Train", Value(n, "train_ratio")};
-    case NodeType::Normalize:
+    case NodeType::Normalize: {
+        const auto statistics = Value(n, "statistics");
+        if (statistics == "training") return {"Stats", "Training rows"};
+        if (statistics == "imagenet") return {"Stats", "ImageNet"};
+        if (statistics == "per_channel") return {"Stats", "Per channel"};
+        if (statistics == "per_bin") return {"Stats", "Per bin"};
+        if (statistics == "per_clip") return {"Stats", "Per clip"};
         return {"Std dev", Value(n, "std")};
+    }
     case NodeType::CrossEntropyLoss:
         return {"Reduce", Value(n, "reduction")};
     case NodeType::Adam:

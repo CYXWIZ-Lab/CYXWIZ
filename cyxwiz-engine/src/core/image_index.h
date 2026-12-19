@@ -11,6 +11,7 @@
 // brightness, contrast, verdict and duplicate_of from a measured analysis.
 
 #include "data_registry.h"
+#include "image_gallery_presentation.h"
 #include "prepared_image_set.h"
 
 #include <atomic>
@@ -64,5 +65,10 @@ std::shared_ptr<arrow::Table> BuildImageIndex(const ImageSetListing& listing,
 std::shared_ptr<arrow::Table> AddImageQualityColumns(const std::shared_ptr<arrow::Table>& index,
                                                      const ImageQualityAnalysis& analysis,
                                                      const ImageQualityVerdict& verdict);
+
+// The index's rows as the image views read them (Explore > Images, a Plot
+// node's images): file, class, size and, once measured, the quality
+// columns. Empty when a column the index always has is missing.
+std::vector<image_gallery::Row> ImageGalleryRows(const std::shared_ptr<arrow::Table>& index);
 
 }  // namespace cyxwiz

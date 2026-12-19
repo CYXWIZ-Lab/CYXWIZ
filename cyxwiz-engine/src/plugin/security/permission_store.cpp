@@ -26,21 +26,27 @@ void PermissionStore::Load() {
     auto path = GetStorePath();
     if (!std::filesystem::exists(path)) return;
 
+    // A broken entry is skipped with a warning and the others are kept: they
+    // are what the next Save writes back.
     try {
         std::ifstream f(path);
         nlohmann::json j;
         f >> j;
 
         for (auto& [key, record_json] : j.items()) {
-            PermissionRecord rec;
-            for (auto& [perm_str, decision_str] : record_json.items()) {
-                uint32_t perm_flag = std::stoul(perm_str);
-                PermissionDecision decision = PermissionDecision::Undecided;
-                if (decision_str == "allowed") decision = PermissionDecision::Allowed;
-                else if (decision_str == "denied") decision = PermissionDecision::Denied;
-                rec.decisions[perm_flag] = decision;
+            try {
+                PermissionRecord rec;
+                for (auto& [perm_str, decision_str] : record_json.items()) {
+                    uint32_t perm_flag = std::stoul(perm_str);
+                    PermissionDecision decision = PermissionDecision::Undecided;
+                    if (decision_str == "allowed") decision = PermissionDecision::Allowed;
+                    else if (decision_str == "denied") decision = PermissionDecision::Denied;
+                    rec.decisions[perm_flag] = decision;
+                }
+                records_[key] = std::move(rec);
+            } catch (const std::exception& e) {
+                spdlog::warn("PermissionStore: Skipped the answers for {} in {}: {}", key, path.string(), e.what());
             }
-            records_[key] = std::move(rec);
         }
         spdlog::info("PermissionStore: Loaded {} plugin permission records", records_.size());
     } catch (const std::exception& e) {
@@ -187,7 +193,7 @@ const char* PermissionStore::PermissionDisplayName(PluginPermission perm) {
     switch (perm) {
         case PluginPermission::FileSystem:      return "File System";
         case PluginPermission::Network:         return "Network Access";
-        case PluginPermission::SystemCommands:  return "System Commands";
+        case PluginPermission::SystemCommands:  return "Start Programs";
         case PluginPermission::Python:          return "Python Execution";
         case PluginPermission::GPU:             return "GPU Compute";
         case PluginPermission::DataRegistry:    return "Dataset Access";
@@ -204,7 +210,7 @@ const char* PermissionStore::PermissionDescription(PluginPermission perm) {
         case PluginPermission::Network:
             return "Make network connections to remote servers";
         case PluginPermission::SystemCommands:
-            return "Execute system commands and processes";
+            return "Start other programs on your computer, such as the ones it brings";
         case PluginPermission::Python:
             return "Run arbitrary Python code in the embedded interpreter";
         case PluginPermission::GPU:
@@ -215,6 +221,36 @@ const char* PermissionStore::PermissionDescription(PluginPermission perm) {
             return "Hook into the training pipeline";
         case PluginPermission::UIModify:
             return "Add custom panels and nodes to the UI";
+        default:
+            return "";
+    }
+}
+
+const char* PermissionStore::PermissionHelp(PluginPermission perm) {
+    // The Engine does not sandbox a plugin's own code: the first three are
+    // the plugin's statement, and say so.
+    switch (perm) {
+        case PluginPermission::FileSystem:
+            return "The plugin says it reads or writes files. The Engine passes on your answer but cannot stop a "
+                   "plugin's own code from using files: install only plugins you trust.";
+        case PluginPermission::Network:
+            return "The plugin says it connects to other computers. The Engine passes on your answer but cannot stop "
+                   "a plugin's own code from using the network: install only plugins you trust.";
+        case PluginPermission::Python:
+            return "The plugin says it runs Python code. The Engine passes on your answer but cannot stop a plugin's "
+                   "own code from doing so: install only plugins you trust.";
+        case PluginPermission::SystemCommands:
+            return "Lets the Engine start the programs this plugin lists, such as an editor with its own window. Each "
+                   "start is in the log. Without it the Engine starts none for the plugin, and the rest of the plugin "
+                   "still works.";
+        case PluginPermission::GPU:
+            return "The plugin says it computes on your graphics card. Allowed without asking.";
+        case PluginPermission::DataRegistry:
+            return "Lets the plugin add dataset formats and analyses. Allowed without asking.";
+        case PluginPermission::Training:
+            return "Lets the plugin add trainable layers, environments and training hooks. Allowed without asking.";
+        case PluginPermission::UIModify:
+            return "Lets the plugin add its own panels, nodes, menu commands and preferences. Allowed without asking.";
         default:
             return "";
     }

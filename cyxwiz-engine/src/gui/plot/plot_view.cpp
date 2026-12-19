@@ -382,6 +382,7 @@ void PlotView::ExportMenu(const Options& o) {
             st.grid = HexColour(grid.x, grid.y, grid.z);
             st.text = HexColour(t.text.x, t.text.y, t.text.z);
             st.text_dim = HexColour(t.text_dim.x, t.text_dim.y, t.text_dim.z);
+            st.error = HexColour(t.error.x, t.error.y, t.error.z);
             for (int i = 0; i < 6; ++i) st.series[i] = HexColour(t.series[i].x, t.series[i].y, t.series[i].z);
             st.scale_low = HexColour(t.scale_sequential[0].x, t.scale_sequential[0].y, t.scale_sequential[0].z);
             st.scale_high = HexColour(t.scale_sequential[3].x, t.scale_sequential[3].y, t.scale_sequential[3].z);
@@ -425,18 +426,22 @@ void PlotView::DrawToolbar(const Options& o) {
     // The row's own bounds (window-local): a chart may sit in a table cell.
     const float row_left = ImGui::GetCursorPosX();
     const float row_right = row_left + ImGui::GetContentRegionAvail().x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
     bool any_left = false;  // something drawn before the actions
-    const auto next_left = [&any_left]() {
-        if (any_left) ImGui::SameLine();
+    // Beside what is drawn when `width` fits in the row, else on a new line
+    // (a narrow plot cut the label off at its edge).
+    const auto next_left = [&](float width) {
+        const float last_end = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + ImGui::GetScrollX();
+        if (any_left && last_end + gap + width <= row_right) ImGui::SameLine();
         any_left = true;
     };
     if (o.toolbar_left) {
-        next_left();
+        next_left(0.0f);
         o.toolbar_left();
     }
     if (has_data_ && data_.problem.empty()) {
-        next_left();
         const std::string label = data_.label.Text();
+        next_left(ui::StatusPillWidth(label.c_str()));
         ui::StatusPill(("##label" + id_).c_str(), label.c_str(), LabelColour(data_.label.state));
         if (ImGui::IsItemHovered()) {
             switch (data_.label.state) {
@@ -455,13 +460,12 @@ void PlotView::DrawToolbar(const Options& o) {
         }
     }
     if (ImGui::GetTime() < note_until_) {
-        next_left();
+        next_left(ImGui::CalcTextSize(note_.c_str()).x);
         ImGui::TextColored(t.text_dim, "%s", note_.c_str());
     }
     // The actions at the right of the row; under the label when they do not
     // fit beside it, wrapping when the place is narrower than all of them.
     const char* own = ICON_FA_WINDOW_RESTORE;
-    const float gap = ImGui::GetStyle().ItemSpacing.x;
     const bool three_d = has_data_ && Info(data_.spec.kind).group == Group::ThreeD;
     const bool graph = has_data_ && (data_.spec.kind == Kind::Network || data_.spec.kind == Kind::Tree);
     const char* views[] = {"Turn", "Top", "Front", "Side"};
@@ -558,11 +562,15 @@ void PlotView::Draw(ImVec2 size, const Options& o) {
     if (!has_data_) {
         ImGui::Dummy(ImVec2(size.x, std::min(size.y, 40.0f)));
     } else if (!data_.problem.empty()) {
+        // Centred, wrapped to the plot's width (a long reason is never cut).
         const ImVec2 at = ImGui::GetCursorPos();
         ImGui::Dummy(size);
-        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str());
+        const float wrap = std::max(80.0f, size.x - 24.0f);
+        const ImVec2 ts = ImGui::CalcTextSize(data_.problem.c_str(), nullptr, false, wrap);
         ImGui::SetCursorPos(ImVec2(at.x + std::max(0.0f, (size.x - ts.x) * 0.5f), at.y + size.y * 0.4f));
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ts.x + 1.0f);
         ImGui::TextDisabled("%s", data_.problem.c_str());
+        ImGui::PopTextWrapPos();
     } else {
         DrawPlot(size);
         if (pending_->action != Pending::Action::None && capture_frame_ > 0 && ImGui::GetFrameCount() >= capture_frame_) {
@@ -754,6 +762,10 @@ void PlotView::DrawPlot(ImVec2 size) {
     }
     if (kind == Kind::Network || kind == Kind::Tree) {
         DrawGraph(size);
+        return;
+    }
+    if (kind == Kind::DecisionBoundary) {
+        DrawBoundary(size);
         return;
     }
     const ui::Tokens& t = ui::CurrentTokens();

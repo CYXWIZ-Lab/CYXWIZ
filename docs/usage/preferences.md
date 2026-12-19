@@ -68,6 +68,14 @@ every start uses.
   up a Save dialog by itself).
 - **Show the canvas minimap** (on by default): View > Minimaps > Studio
   Minimap (M) still shows or hides it for the session.
+- **Plot node decision boundary**: what a new Decision boundary plot draws.
+  **Grid points a side** (200 by default, 50 to 300), **Shading** (**Class**
+  or **Probability**, the default), **Rows on top** (**Test rows**, the
+  default, or **Training sample**) with **Only the wrong rows** (off by
+  default), **View** with three or more features (**Slice**, the default,
+  or **PCA map**) and **Others held at** (**Median**, the default, or **A
+  row**: the first training row). Each node's Plot window can change its
+  own; see [Draw a classifier's decision boundary](../user-guide/evaluation/decision-boundary.md).
 - **Animate the canvas while training** (on by default): lights run along the
   training path, the data forward and the gradients back. Off, the path's
   links take the running colour and hold still. See

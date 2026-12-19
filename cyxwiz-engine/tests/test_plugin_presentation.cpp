@@ -242,6 +242,19 @@ int main() {
         Check(rows[2].answer == "Allowed (low risk, not asked)" && !rows[2].can_change,
               "a low-risk one is allowed without a question and has nothing to change");
         Check(cyxwiz::PluginPermissionsLink({}).empty(), "no permissions: no link");
+        perms[0].help = "What it lets through";
+        Equal(cyxwiz::PluginPermissionRows(perms)[0].help, "What it lets through", "the hover text reaches the row");
+        Equal(cyxwiz::PluginProgramsSentence({}),
+              "It has none to start now; another add-on can offer one for it when that add-on runs.",
+              "no programs yet: says another add-on can offer one");
+        Equal(cyxwiz::PluginProgramsSentence({{"Scan Viewer", true}}),
+              "It brings Scan Viewer, which stays open when the Engine closes.", "an application");
+        Equal(cyxwiz::PluginProgramsSentence({{"A", false}, {"B", false}, {"Scan Viewer", true}}),
+              "It brings Scan Viewer, which stays open when the Engine closes. It also brings A, B, which all close with "
+              "the Engine.", "an application and two helpers");
+        Equal(cyxwiz::PluginProgramsSentence({{"Scan Viewer", true, true}}),
+              "It can start Scan Viewer from another add-on, which stays open when the Engine closes.",
+              "another add-on's program is named too");
     }
     // The Unload question names what goes
     {

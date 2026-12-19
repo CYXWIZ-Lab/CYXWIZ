@@ -1,4 +1,6 @@
 #include "gui/subgraph_document.h"
+#include "core/graph_fingerprint.h"
+#include "core/preparation_recipe.h"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -80,11 +82,46 @@ void ReadFresh(const json& doc) {
     Check(links.size() == (restored[0].expanded ? 3u : 2u), "correct visible links");
 }
 }
+// A graph with a Preparation Recipe (TOFIX134 S3 item ii): the fingerprint
+// training keeps with the model and the one the Plot node and the Model
+// window compare it with are of the same graph, the recipe's steps included.
+void CheckRecipeFingerprint() {
+    Fixture f;
+    f.wrapper.parameters[cyxwiz::kRecipeRoleParameter] = cyxwiz::kPreparationRecipeRole;
+    f.wrapper.parameters[cyxwiz::kRecipeContractParameter] = cyxwiz::kPreparationRecipeContractVersion;
+    f.nodes[2] = f.wrapper;
+    std::string error;
+    const RunGraph run = LowerEditorGraph(f.nodes, f.links, {f.group}, &error);
+    Check(error.empty(), "the recipe lowers");
+    Check(run.nodes.size() == 4 && run.links.size() == 3, "the recipe's steps take its place");
+    // What training keeps (EditorModelFingerprint, through NodeEditor) is
+    // what the Plot node compares: the lowered graph it reads. The graph as
+    // drawn (what training kept before) never matched it.
+    const std::string kept = EditorModelFingerprint(f.nodes, f.links, {f.group});
+    Check(kept == cyxwiz::ModelGraphFingerprint(run.nodes, run.links), "training and the plot fingerprint the same graph");
+    Check(cyxwiz::ModelGraphFingerprint(f.nodes, f.links) != kept, "the graph as drawn is not the graph that runs");
+    // A recipe step's edit changes it (the drawn graph does not hold the steps).
+    auto edited = f.group;
+    edited.internal_nodes[0].parameters["text"] = "changed";
+    Check(EditorModelFingerprint(f.nodes, f.links, {edited}) != kept, "a recipe step's edit counts");
+    // The lowered links keep their type, so a link-type change counts.
+    auto typed = f.links;
+    typed[1].type = LinkType::ResidualSkip;  // the recipe's output into the sink
+    const RunGraph typed_run = LowerEditorGraph(f.nodes, typed, {f.group});
+    bool kept_type = false;
+    for (const auto& link : typed_run.links) kept_type = kept_type || (link.to_node == 4 && link.type == LinkType::ResidualSkip);
+    Check(kept_type, "the lowered graph keeps a link's type");
+    Check(EditorModelFingerprint(f.nodes, typed, {f.group}) != kept, "a link-type change counts with a subgraph");
+    // Without subgraphs it is the graph's own fingerprint (checkpoints kept before still match).
+    Check(EditorModelFingerprint({f.source, f.sink}, {}, {}) == cyxwiz::ModelGraphFingerprint({f.source, f.sink}, {}),
+          "a graph without subgraphs keeps its fingerprint");
+}
 int main(int argc, char** argv) {
     try {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckRecipeFingerprint();
             Fixture f;
             const json original = f.Save();
             Check(original["nodes"].size() == 3, "collapsed root contains wrapper and external nodes");

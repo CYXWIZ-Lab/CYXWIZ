@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -110,15 +111,19 @@ std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
         null_counts.emplace_back(metadata->schema()->Column(c)->name(), nulls);
         one_value_groups.emplace_back(metadata->schema()->Column(c)->name(), std::move(one_value));
     }
-    std::vector<int64_t> row_group_sizes;
-    row_group_sizes.reserve(num_row_groups);
+    std::vector<int64_t> row_group_ends;
+    row_group_ends.reserve(num_row_groups);
     int64_t total_rows = 0;
     uint64_t uncompressed_bytes = 0;
     for (int i = 0; i < num_row_groups; ++i) {
         auto rg_metadata = metadata->RowGroup(i);
         int64_t rg_rows = rg_metadata ? rg_metadata->num_rows() : 0;
-        row_group_sizes.push_back(rg_rows);
+        if (rg_rows < 0 || rg_rows > (std::numeric_limits<int64_t>::max)() - total_rows) {
+            spdlog::error("Invalid Parquet row group size at group {}", i);
+            return nullptr;
+        }
         total_rows += rg_rows;
+        row_group_ends.push_back(total_rows);
         if (rg_metadata && rg_metadata->total_byte_size() > 0)
             uncompressed_bytes += static_cast<uint64_t>(rg_metadata->total_byte_size());
     }
@@ -138,7 +143,7 @@ std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
     ds->schema_ = schema;
     ds->num_rows_ = total_rows;
     ds->num_columns_ = metadata->num_columns();
-    ds->row_group_sizes_ = std::move(row_group_sizes);
+    ds->row_group_ends_ = std::move(row_group_ends);
     ds->null_counts_ = std::move(null_counts);
     ds->one_value_groups_ = std::move(one_value_groups);
     ds->file_size_ = file_size;
@@ -154,9 +159,9 @@ std::shared_ptr<ParquetBackedDataset> ParquetBackedDataset::Open(
 
 std::shared_ptr<arrow::Table> ParquetBackedDataset::ReadRowGroup(int row_group_idx) const {
     if (!reader_) return nullptr;
-    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_sizes_.size())) {
+    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_ends_.size())) {
         spdlog::warn("ParquetBackedDataset::ReadRowGroup: out of range idx={}, num={}",
-                     row_group_idx, row_group_sizes_.size());
+                     row_group_idx, row_group_ends_.size());
         return nullptr;
     }
 
@@ -185,7 +190,7 @@ std::shared_ptr<arrow::Table> ParquetBackedDataset::ReadRowGroups(
 }
 
 std::shared_ptr<arrow::Table> ParquetBackedDataset::ReadAll() const {
-    std::vector<int> all(row_group_sizes_.size());
+    std::vector<int> all(row_group_ends_.size());
     for (size_t i = 0; i < all.size(); ++i) all[i] = static_cast<int>(i);
     if (all.empty()) return arrow::Table::MakeEmpty(schema_).ValueOr(nullptr);
     return ReadRowGroups(all);
@@ -281,7 +286,7 @@ std::shared_ptr<arrow::ChunkedArray> ParquetBackedDataset::ReadColumn(const std:
 std::shared_ptr<arrow::ChunkedArray> ParquetBackedDataset::ReadRowGroupColumn(int row_group_idx,
                                                                              const std::string& name) const {
     if (!reader_ || !schema_) return nullptr;
-    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_sizes_.size())) return nullptr;
+    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_ends_.size())) return nullptr;
     const int index = schema_->GetFieldIndex(name);
     if (index < 0) return nullptr;
     std::shared_ptr<arrow::ChunkedArray> column;
@@ -338,10 +343,21 @@ bool ParquetBackedDataset::RowGroupHoldsOneValue(int row_group_idx, const std::s
 }
 
 int64_t ParquetBackedDataset::GetRowGroupSize(int row_group_idx) const {
-    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_sizes_.size())) {
+    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_ends_.size())) {
         return 0;
     }
-    return row_group_sizes_[row_group_idx];
+    return row_group_ends_[row_group_idx] - GetRowGroupFirstRow(row_group_idx);
+}
+
+int64_t ParquetBackedDataset::GetRowGroupFirstRow(int row_group_idx) const {
+    if (row_group_idx <= 0 || row_group_idx >= GetNumRowGroups()) return 0;
+    return row_group_ends_[row_group_idx - 1];
+}
+
+int ParquetBackedDataset::RowGroupForRow(int64_t row) const {
+    if (row < 0 || row >= num_rows_) return -1;
+    const auto group = std::upper_bound(row_group_ends_.begin(), row_group_ends_.end(), row);
+    return static_cast<int>(group - row_group_ends_.begin());
 }
 
 // -----------------------------------------------------------------------------

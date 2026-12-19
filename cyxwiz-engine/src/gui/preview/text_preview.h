@@ -50,6 +50,7 @@ private:
     bool is_initialized_ = false;
     SyntaxLanguage current_lang_ = SyntaxLanguage::None;
     std::string current_content_;
+    std::vector<std::size_t> line_starts_;
     bool use_syntax_ = false;  // true = TextEditor, false = plain line numbers
 
     // Language definitions

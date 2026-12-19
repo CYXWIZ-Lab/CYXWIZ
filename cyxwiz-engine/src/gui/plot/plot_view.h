@@ -132,6 +132,7 @@ private:
     void DrawPlot(ImVec2 size);
     void Draw3D(ImVec2 size);         // Scatter 3D, Line 3D, Surface, Mesh (plot_view3d.cpp)
     void DrawGraph(ImVec2 size);      // Network, Tree (plot_view_graph.cpp)
+    void DrawBoundary(ImVec2 size);   // Decision boundary (plot_view_boundary.cpp)
     void DrawImages(ImVec2 size);     // Image: a grid of pictures (ImGui, not ImPlot)
     void DrawPairPlot(ImVec2 size);   // Pair plot: an ImPlot subplot grid
     void DrawSankey();                // Sankey, Treemap: drawn in pixels inside the plot

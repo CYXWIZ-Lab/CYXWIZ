@@ -282,12 +282,36 @@ std::vector<std::string> PluginListSummary(const std::vector<PluginCardFacts>& c
     return lines;
 }
 
+std::string PluginProgramsSentence(const std::vector<PluginProgramFacts>& programs) {
+    std::string text;
+    for (const int group : {0, 1, 2, 3}) {
+        const bool of_another = group >= 2;
+        const bool stays_open = group % 2 == 0;
+        std::string names;
+        size_t count = 0;
+        for (const PluginProgramFacts& program : programs) {
+            if (program.stays_open != stays_open || program.of_another != of_another) continue;
+            names += (count++ ? ", " : "") + program.name;
+        }
+        if (!count) continue;
+        text += std::string(text.empty() ? "It " : " It also ") + (of_another ? "can start " : "brings ") + names +
+                (!of_another ? "" : count == 1 ? " from another add-on" : " from other add-ons") +
+                (count == 1 ? ", which " : ", which all ") +
+                (stays_open ? (count == 1 ? "stays open when the Engine closes." : "stay open when the Engine closes.")
+                            : (count == 1 ? "closes with the Engine." : "close with the Engine."));
+    }
+    // Asked for with nothing to start yet: say so, so the question is not a puzzle
+    if (text.empty()) text = "It has none to start now; another add-on can offer one for it when that add-on runs.";
+    return text;
+}
+
 std::vector<PluginPermissionRow> PluginPermissionRows(const std::vector<PluginPermissionFacts>& permissions) {
     std::vector<PluginPermissionRow> rows;
     for (const PluginPermissionFacts& p : permissions) {
         PluginPermissionRow row;
         row.name = p.name;
         row.description = p.description;
+        row.help = p.help;
         row.can_change = p.needs_answer;
         if (!p.needs_answer) {
             row.answer = "Allowed (low risk, not asked)";

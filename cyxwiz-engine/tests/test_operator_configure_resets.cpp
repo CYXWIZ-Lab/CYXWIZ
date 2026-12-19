@@ -392,7 +392,7 @@ void TestPcaRejectsInvalidCountsAndPreservesSavedState() {
     const auto input = MakeTimeSeriesTable();
     std::map<std::string, std::string> params = {
         {"feature_cols", "value,extra"}, {"n_components", " 1 "}, {"label_col", "absent"},
-        {"save_state", "true"}, {"state_path", path.string()}};
+        {"state_path", path.string()}};
     Check(op.Configure(params, error), error);
     const auto missing = op.Apply(input);
     Check(!missing.ok() && missing.status().ToString().find("label column 'absent'") != std::string::npos,
@@ -405,7 +405,6 @@ void TestPcaRejectsInvalidCountsAndPreservesSavedState() {
     Check(valid.ok() && fs::exists(path), "a valid PCA output should save fitted state");
 
     params["keep_columns"] = "true";
-    params["state_overwrite"] = "true";
     params["n_components"] = "2";
     Check(op.Configure(params, error), error);
     const auto occupied = input->RenameColumns({"value", "extra", "pc_0"});
@@ -416,7 +415,7 @@ void TestPcaRejectsInvalidCountsAndPreservesSavedState() {
     cyxwiz::FittedPreprocessingState saved;
     Check(cyxwiz::LoadFittedPreprocessingState(path.string(), "PCA", saved, error), error);
     Check(saved.configuration.at("n_components") == "1" && saved.configuration.at("outputs") == "pc_0",
-          "PCA output failure must preserve the previous fitted map even when overwrite is enabled");
+          "PCA output failure must preserve the previous fitted map");
     fs::remove(path);
 }
 

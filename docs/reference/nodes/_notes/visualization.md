@@ -32,7 +32,7 @@ connect a table to it, and double-click it (or right-click it and choose
 ### Data
 
 The line at the top says where the data comes from ("Data at Spotify ·
-8,582 rows × 15 columns · read 15:53"), with **Refresh** (**Cancel** while
+8,582 rows × 15 columns · read 15:53:08"), with **Refresh** (**Cancel** while
 reading). Only the nodes above the dashboard run, in the background
 (**Background Tasks** shows them). A loaded Data Input is read directly; a
 Preparation Recipe runs as its steps and the dashboard reads the recipe's

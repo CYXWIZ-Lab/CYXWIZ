@@ -157,6 +157,11 @@ int main() {
     studio.node_detail = {70, 105};
     studio.auto_save_at_start = true;
     studio.minimap = false;
+    studio.plot_image_samples = 12;  // a Plot node's image defaults
+    studio.plot_image_size = 160;
+    studio.plot_gallery_per_page = 48;
+    studio.plot_gallery_tile = 128;
+    studio.plot_image_random = true;
     studio.animate_training = false;
     studio.wire_values = false;
     config.SetStudio(studio);

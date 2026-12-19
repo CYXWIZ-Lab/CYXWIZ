@@ -94,6 +94,7 @@ bool IsSupportedParameterType(const std::string& type) {
         "float",
         "folder",
         "int",
+        "kernel",
         "multiline",
         "password",
         "string",

@@ -1429,12 +1429,34 @@ void TrainingTraceCollector::Configure(const TrainingTraceSettings& settings) {
     while (events_.size() > settings_.max_recent_events) {
         events_.pop_front();
     }
+    while (materialization_events_.size() > settings_.max_recent_events) {
+        materialization_events_.pop_front();
+    }
     MaybePersistLocked(true);
 }
 
 TrainingTraceSettings TrainingTraceCollector::GetSettings() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return settings_;
+}
+
+bool TrainingTraceCollector::IsRunning() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !run_id_.empty() && status_ == "running";
+}
+
+std::optional<TrainingNodeProgress> TrainingTraceCollector::LatestNodeProgress() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (run_id_.empty() || status_ != "running") return std::nullopt;
+    // The separately retained materialization history may contain older nodes
+    // that have already aged out of the canvas's recent-event window.
+    for (auto it = events_.rbegin(); it != events_.rend(); ++it) {
+        if (it->node_id < 0) continue;
+        return TrainingNodeProgress{it->node_id, it->task_name, it->task_stage.empty() ? it->stage : it->task_stage,
+                                    it->message, it->task_progress, it->processed_items, it->total_items,
+                                    it->estimated_memory_bytes};
+    }
+    return std::nullopt;
 }
 
 TrainingTraceSummary TrainingTraceCollector::Snapshot() const {

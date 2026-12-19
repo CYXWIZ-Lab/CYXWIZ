@@ -4,6 +4,7 @@
 
 #include "../src/core/image_gallery_presentation.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -153,6 +154,42 @@ int main() {
         list.selected = 1;  // first by name
         lv = Build(list);
         Check(lv.previous == -1 && lv.next == 3 && lv.strip == std::vector<size_t>({1, 3}), "the first has no previous");
+    }
+
+    {
+        // A Plot node's samples (TOFIX137): a class, file order, a seeded
+        // random order, pages of the asked count ("Other samples").
+        Input pick;
+        pick.class_names = {"0", "1"};
+        pick.rows = in.rows;
+        pick.per_page = 2;
+        pick.filter = "class:0";
+        View pv = Build(pick);
+        Check(pv.shown == std::vector<size_t>({1, 2}) && pv.matching == 3 && pv.has_next, "class 0 in file order");
+        pick.page = 1;
+        pv = Build(pick);
+        Check(pv.shown == std::vector<size_t>({3}) && !pv.has_next, "the next samples of class 0");
+        pick.filter = "all";
+        pick.page = 0;
+        pick.per_page = 6;
+        pick.sort = Sort::Random;
+        pick.seed = 42;
+        const View once = Build(pick);
+        Check(once.shown.size() == 6 && Build(pick).shown == once.shown, "random: the same order for the same seed");
+        std::vector<size_t> sorted = once.shown;
+        std::sort(sorted.begin(), sorted.end());
+        Check(sorted == std::vector<size_t>({0, 1, 2, 3, 4, 5}), "random: every image once");
+        Check(once.shown != std::vector<size_t>({0, 1, 2, 3, 4, 5}), "random: not the file order");
+        pick.seed = 7;
+        Check(Build(pick).shown != once.shown, "another seed, another order");
+        pick.seed = 42;
+        pick.per_page = 2;
+        std::vector<size_t> paged;
+        for (pick.page = 0; pick.page < 3; ++pick.page)
+            for (size_t row : Build(pick).shown) paged.push_back(row);
+        Check(paged == once.shown, "random pages follow one shuffle");
+        pick.filter = "class:1";
+        for (size_t row : Build(pick).shown) Check(pick.rows[row].label == 1, "random within the class");
     }
 
     in.rows.clear();

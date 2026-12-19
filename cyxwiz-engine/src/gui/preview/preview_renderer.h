@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <memory>
 
@@ -51,6 +52,7 @@ public:
 
     // State for file preview
     void SetFilePath(const std::string& path);
+    void Invalidate();  // Call before drawing a changed file at the same path.
     const std::string& GetCurrentPath() const { return current_path_; }
 
 private:
@@ -66,11 +68,11 @@ private:
     // File cache
     std::string current_path_;
     PreviewContentType current_type_ = PreviewContentType::Unknown;
-    std::string cached_content_;
+    std::string load_error_;
+    std::uintmax_t file_size_ = 0;
     bool content_loaded_ = false;
 
     void LoadFileContent(const std::string& filepath);
-    void EnsureContent(const std::string& filepath);
 };
 
 } // namespace gui

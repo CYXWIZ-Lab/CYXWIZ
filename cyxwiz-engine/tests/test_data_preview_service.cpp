@@ -1,4 +1,6 @@
 #include "../src/core/arrow_dataset.h"
+#include "../src/core/asset_preview_task.h"
+#include "../src/core/async_task_manager.h"
 #include "../src/core/data_input_formats.h"
 #include "../src/core/data_preview_service.h"
 #include "../src/core/data_registry.h"
@@ -10,7 +12,10 @@
 
 #include <arrow/api.h>
 
+#include <chrono>
 #include <cstdlib>
+#include <future>
+#include <thread>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -524,6 +529,56 @@ int main() {
     Check(parquet_page.rows[0][0] == "40" &&
               parquet_page.rows[1][0] == "50",
           "Parquet preview should read only requested tail rows");
+
+    // Exercise the same worker and main-thread delivery path as the Asset Browser.
+    {
+        using namespace std::chrono_literals;
+        auto& manager = cyxwiz::AsyncTaskManager::Instance();
+        manager.Initialize(1);
+        cyxwiz::assets::PreviewTask preview;
+        const auto receive = [&]() {
+            const auto deadline = std::chrono::steady_clock::now() + 10s;
+            while (std::chrono::steady_clock::now() < deadline) {
+                manager.ProcessCompletedCallbacks();
+                if (auto result = preview.TakeReady()) return std::move(*result);
+                std::this_thread::sleep_for(1ms);
+            }
+            Check(false, "asset preview worker timed out");
+            return cyxwiz::assets::PreviewResult{};
+        };
+        std::promise<void> release;
+        auto gate = release.get_future().share();
+        manager.RunAsync("preview test barrier", [gate](cyxwiz::LambdaTask&) { gate.wait(); });
+        preview.Start(parquet_path.string(), "preview_parquet");
+        Check(preview.Pending() && !preview.TakeReady(), "start returns before a worker is available");
+        preview.Start("missing.csv", "preview_arrow");
+        release.set_value();
+        auto first = receive();
+        Check(first.dataset_name == "preview_arrow" && first.source.lock() == arrow_dataset &&
+                  first.peek.rows.size() == 5 && first.column_types.size() == 3,
+              "latest selected registration supplies the rows without a disk read");
+        preview.Start(parquet_path.string(), "preview_parquet");
+        auto second = receive();
+        Check(second.source.lock() == parquet_dataset && second.peek.rows.size() == 5,
+              "registered Parquet preview reads on a worker");
+        preview.Start(parquet_path.string(), "");
+        auto disk = receive();
+        Check(disk.dataset_name.empty() && disk.peek.ok && disk.peek.rows.size() == 5,
+              "unregistered file preview from disk");
+        preview.Start(parquet_path.string(), "");
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (manager.HasActiveTasks() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(1ms);
+        Check(!manager.HasActiveTasks(), "old read retired before delivery");
+        preview.Start("missing.csv", "");
+        auto missing_file = receive();
+        Check(!missing_file.peek.ok && !missing_file.peek.error.empty() && !preview.Pending(),
+              "retired results cannot overwrite a new selection");
+        preview.Start(parquet_path.string(), "");
+        preview.Cancel();
+        Check(!preview.Pending() && !preview.TakeReady(), "closing a preview retires its mailbox");
+        Check(manager.Shutdown().drained, "preview worker drained");
+    }
 
     // Sorted labels deliberately place every second class beyond the old 24-row preview.
     arrow::StringBuilder text_builder;

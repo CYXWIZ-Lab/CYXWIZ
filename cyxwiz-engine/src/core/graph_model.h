@@ -742,6 +742,7 @@ enum class PinType {
     Optimizer,   // Optimizer state
     Dataset,     // Dataset handle reference
     Environment, // Environment copies (RL Environment -> PPO)
+    State,       // Fitted values (a scaler's mean and scale) from a node that fits to a copy that applies them
     Task         // A task node's terms (Observations, Rewards ... -> RL Environment)
     // Note: Shape is metadata (node parameter), not a data flow type
 };
@@ -761,6 +762,7 @@ inline const char* PinTypeName(PinType type) {
     case PinType::Optimizer: return "Optimizer";
     case PinType::Dataset: return "Dataset";
     case PinType::Environment: return "Environment";
+    case PinType::State: return "State";
     case PinType::Task: return "Task terms";
     }
     return "Unknown";

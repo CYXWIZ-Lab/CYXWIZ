@@ -18,4 +18,10 @@ constexpr size_t kMaxValues = 100000;
 std::string MatplotlibScript(Kind kind, const std::string& title, const std::vector<double>& x,
                              const std::vector<double>& y = {});
 
+// A Plot node's images (TOFIX137): the image files in a grid, each with its
+// caption (class and file), as they are on disk; the graph's steps are not
+// in it, and the script says so. `paths` and `captions` pair by index.
+std::string ImageGridScript(const std::string& title, const std::vector<std::string>& paths,
+                            const std::vector<std::string>& captions);
+
 }  // namespace cyxwiz::plotscript

@@ -1,6 +1,7 @@
 #include "image_recipe_view.h"
 
 #include "../icons.h"
+#include "../image_thumbnails.h"
 #include "../node_editor.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
@@ -42,10 +43,6 @@ const NodeType kPerBatchSteps[] = {NodeType::RandomCrop,        NodeType::Random
                                    NodeType::VerticalFlip,      NodeType::ImageRotate,       NodeType::RandomAffine,
                                    NodeType::RandomPerspective, NodeType::ColorJitter,       NodeType::RandomGrayscale,
                                    NodeType::GaussianNoise,     NodeType::AdvancedAugment,   NodeType::AugmentationPreset};
-
-uint32_t Upload(const PreviewPicture& p) {
-    return p.rgba.empty() ? 0u : TextureManager::Instance().CreateTextureFromUint8Data(p.rgba.data(), p.width, p.height, 4);
-}
 
 const char* GroupTitle(ir::Group g) {
     return g == ir::Group::Once ? "Once, before training" : g == ir::Group::PerBatch ? "Per batch, training images only" : "";
@@ -125,14 +122,16 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
     const std::string key = path + "|" + ImageStepsKey(spec, config.image_augmentation, config.image_cv_steps);
     if (key == preview_key_ || task_) return;
     preview_key_ = key;
-    // Each per-batch row's draws come from the device steps up to it.
+    // Each row's picture done once (its number in the full preview), and each
+    // per-batch row's draws from the device steps up to it (ir::CutAt).
+    std::vector<std::pair<int, size_t>> once_pictures;
     std::vector<std::pair<int, image::ImageAugmentation>> cuts;
     for (const auto& row : view.rows) {
-        if (row.group != ir::Group::PerBatch || row.node_id < 0) continue;
-        image::ImageAugmentation up_to = config.image_augmentation;
-        up_to.ops.resize(std::min(up_to.ops.size(), row.ops_through));
-        if (row.node_id != config.image_mix_node_id) up_to.mix = image::BatchMix::None;
-        cuts.emplace_back(row.node_id, up_to);
+        if (row.node_id < 0 || (row.group != ir::Group::Once && row.group != ir::Group::PerBatch)) continue;
+        ir::StepCut cut = ir::CutAt(view, config, row.node_id);
+        if (!cut.found) continue;
+        if (cut.per_batch) cuts.emplace_back(row.node_id, std::move(cut.augmentation));
+        else once_pictures.emplace_back(row.node_id, cut.picture_after);
     }
     auto result = std::make_shared<Previews>();
     const image::ImageAugmentation steps = config.image_augmentation;
@@ -147,45 +146,28 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
                 result->per_row.emplace_back(node, PreviewImagePipeline(path, spec, up_to, cv_steps, kDraws, seed));
         },
         nullptr,
-        [this, alive, result, view](bool, const std::string&) {
+        [this, alive, result, view, once_pictures](bool, const std::string&) {
             if (alive.expired()) return;
             task_ = 0;
             ReleaseTextures();
             previews_ = std::make_unique<Previews>(std::move(*result));
-            const auto keep = [&](uint32_t id) {
-                if (id) textures_.push_back(id);
-                return id;
+            sample_texture_ = ::gui::UploadPreviewPicture(previews_->full.decoded, textures_, false).first;
+            // A sheet's tiles keep the picture's shape.
+            const auto aspect_of = [](const PreviewPicture& p) {
+                return p.width > 0 ? static_cast<float>(p.height) / static_cast<float>(p.width) : 1.0f;
             };
-            sample_texture_ = keep(Upload(previews_->full.decoded));
-            // A picture's whole sheet: its texture first, then its further channels.
-            const auto sheet_of = [&](const PreviewPicture& p, uint32_t first) {
-                std::vector<ui::SheetTile> tiles;
-                if (p.more.empty()) return tiles;
-                tiles.push_back({static_cast<ImTextureID>(first), p.first_name});
-                for (const auto& tile : p.more)
-                    tiles.push_back({static_cast<ImTextureID>(keep(TextureManager::Instance().CreateTextureFromUint8Data(
-                                         tile.rgba.data(), static_cast<int>(tile.width), static_cast<int>(tile.height), 4))),
-                                     tile.name});
-                sheet_aspect_[first] = p.width > 0 ? static_cast<float>(p.height) / static_cast<float>(p.width) : 1.0f;
-                return tiles;
-            };
-            // Pictures done once: one per merged step, in order; a row takes
-            // the last of its steps (a preset's ops share a row).
-            size_t picture = 0, ops_seen = 0;
-            for (const auto& row : view.rows) {
-                if (row.group == ir::Group::Resize) {
-                    if (row.node_id >= 0) row_texture_[row.node_id] = sample_texture_;
-                    continue;
-                }
-                if (row.group != ir::Group::Once) continue;
-                const size_t steps_in_row = row.opencv ? 1 : row.ops_through - ops_seen;
-                if (!row.opencv) ops_seen = row.ops_through;
-                picture += steps_in_row;
-                if (picture >= 1 && picture <= previews_->full.fixed.size() && row.node_id >= 0) {
-                    const PreviewPicture& p = previews_->full.fixed[picture - 1];
-                    const uint32_t first = keep(Upload(p));
-                    row_texture_[row.node_id] = first;
-                    if (auto tiles = sheet_of(p, first); !tiles.empty()) row_sheet_[row.node_id] = std::move(tiles);
+            // Pictures done once: a row takes the last of its steps (a
+            // preset's ops share a row).
+            for (const auto& row : view.rows)
+                if (row.group == ir::Group::Resize && row.node_id >= 0) row_texture_[row.node_id] = sample_texture_;
+            for (const auto& [node, picture] : once_pictures) {
+                if (picture < 1 || picture > previews_->full.fixed.size()) continue;
+                const PreviewPicture& p = previews_->full.fixed[picture - 1];
+                auto uploaded = ::gui::UploadPreviewPicture(p, textures_);
+                row_texture_[node] = uploaded.first;
+                if (!uploaded.sheet.empty()) {
+                    sheet_aspect_[uploaded.first] = aspect_of(p);
+                    row_sheet_[node] = std::move(uploaded.sheet);
                 }
             }
             uint32_t model_input = sample_texture_;
@@ -199,11 +181,17 @@ void ImageRecipeView::UpdatePreviews(const TrainingConfiguration& config, const 
                     }
             for (const auto& [node, preview] : previews_->per_row) {
                 auto& draws = row_draws_[node];
-                for (const auto& p : preview.draws) draws.push_back(keep(Upload(p)));
-                if (!draws.empty() && draws.front()) {
-                    model_input = draws.front();
-                    model_sheet = sheet_of(preview.draws.front(), draws.front());
-                    if (!model_sheet.empty()) row_sheet_[node] = model_sheet;
+                for (size_t d = 0; d < preview.draws.size(); ++d) {
+                    // The first draw is what the model gets: its sheet too.
+                    auto uploaded = ::gui::UploadPreviewPicture(preview.draws[d], textures_, d == 0);
+                    draws.push_back(uploaded.first);
+                    if (d > 0 || !uploaded.first) continue;
+                    model_input = uploaded.first;
+                    model_sheet = std::move(uploaded.sheet);
+                    if (!model_sheet.empty()) {
+                        sheet_aspect_[uploaded.first] = aspect_of(preview.draws[d]);
+                        row_sheet_[node] = model_sheet;
+                    }
                 }
             }
             // Normalize: the picture the model gets (it scales values, not pixels).

@@ -875,7 +875,9 @@ void DataInputDialog::RenderPreprocessingNodes() {
                 if (!image) {
                     facts = cyxwiz::audio_input_view::ScalingFacts(param(*n, "statistics").empty() ? "same"
                                                                                                    : param(*n, "statistics"));
-                } else if (const std::string statistics = param(*n, "statistics"); statistics == "imagenet") {
+                } else if (const std::string statistics = param(*n, "statistics"); statistics == "training") {
+                    facts = "from the training images, measured at each run's start";
+                } else if (statistics == "imagenet") {
                     facts = cyxwiz::ChannelSummary("ImageNet", cyxwiz::ImageNetChannelMean(),
                                                    cyxwiz::ImageNetChannelStd());
                 } else if (std::vector<float> mean, std_dev; statistics == "per_channel" &&

@@ -8,6 +8,7 @@
 
 #include "../src/core/audio_input_presentation.h"
 #include "../src/core/graph_node_factory.h"
+#include "../src/core/normalize_from_training.h"
 #include "../src/core/paired_speech_text.h"
 #include "../src/core/sample_split.h"
 #include "../src/gui/node_editor.h"
@@ -196,8 +197,37 @@ void TestWaveformNormalize() {
 void TestNormalize() {
     std::cout << "Normalize's statistics\n";
     const auto& choices = view::StatisticsChoices();
-    Check(choices.size() == 5 && choices[0].word == "per_bin" && choices[1].word == "per_clip" && choices[2].word == "same",
+    Check(choices.size() == 6 && choices[0].word == "per_bin" && choices[1].word == "per_clip" && choices[2].word == "same",
           "the audio choices first, as M1 lists them");
+    Check(choices.back().word == "training" && choices.back().label == "From the training rows" &&
+              Has(choices.back().hint, "not for audio"),
+          "From the training rows can be chosen, and says it is not for audio");
+    const std::string measured = view::StatisticsState("training", nullptr, 0);
+    Check(Has(measured, "Measured at the start of every run on the Train part only") && !Has(measured, "typed") &&
+              Has(measured, cyxwiz::kNormalizeTrainingNotForAudio),
+          "From the training rows says it is measured, not typed: " + measured);
+    Check(Has(view::ScalingFacts("training"), "measured at each run's start") &&
+              !Has(view::ScalingFacts("training"), "typed"),
+          "the Data Input's scaling line for it: " + view::ScalingFacts("training"));
+    ::gui::MLNode from_rows;
+    from_rows.type = ::gui::NodeType::Normalize;
+    from_rows.parameters = {{"statistics", "training"}};
+    const auto computes_of = [&from_rows](const cyxwiz::TrainingConfiguration* compiled) {
+        for (const auto& row : view::WhatItDoes(from_rows, compiled))
+            if (row.label == "Computes") return row.value;
+        return std::string();
+    };
+    cyxwiz::TrainingConfiguration table;
+    table.preprocessing_domain = cyxwiz::PreprocessingDomain::Tabular;
+    Check(Has(computes_of(&table), "measured at the start of every run on the Train part only") &&
+              !Has(computes_of(&table), "typed"),
+          "What it does, on a table: " + computes_of(&table));
+    cyxwiz::TrainingConfiguration clips;
+    clips.preprocessing_domain = cyxwiz::PreprocessingDomain::Audio;
+    clips.audio_preprocessing.has_feature_node = true;
+    Check(Has(computes_of(&clips), "Compile refuses it") && Has(computes_of(&clips), "is not for audio") &&
+              !Has(computes_of(&clips), "padding after each clip's own frames is 0"),
+          "What it does, on audio: " + computes_of(&clips));
     Check(Has(view::StatisticsState("per_bin", nullptr, 40), "Not fitted yet") &&
               Has(view::StatisticsState("per_bin", nullptr, 40), "40 means and 40 standard deviations") &&
               Has(view::StatisticsState("per_bin", nullptr, 40), "its middle window"),

@@ -8,6 +8,7 @@
 #include "node_metadata_registry.h"
 #include "sql_step_contract.h"
 #include "extension_node_registry.h"
+#include "fitted_state_link.h"
 
 #include <spdlog/spdlog.h>
 
@@ -1820,6 +1821,18 @@ PinSyncResult SyncParameterDrivenPins(std::vector<MLNode>& nodes, std::vector<No
         for (auto& pin : SyncSqlStepInputPins(node, next_pin_id))
             gone.push_back({node.id, pin, "the query of '" + node.name + "' no longer reads table '" + pin.name + "'"});
         result.pins_changed = result.pins_changed || node.inputs.size() != inputs;
+        // A fitting node's State pin follows its Mode: an output in Fit +
+        // Transform, an input in Transform Only (fitted_state_link.h).
+        const int pins_before = next_pin_id;
+        const std::vector<int> state_gone = cyxwiz::SyncFittedStatePins(node, next_pin_id);
+        if (!state_gone.empty() || next_pin_id != pins_before) {
+            result.pins_changed = true;
+            const bool state_out = std::any_of(node.outputs.begin(), node.outputs.end(),
+                                               [](const NodePin& pin) { return pin.type == PinType::State; });
+            for (const int id : state_gone)
+                gone.push_back({node.id, {id, "State", state_out},
+                                "the Mode of '" + node.name + "' moved its State pin"});
+        }
         if (IsDatasetContractDataLoader(node)) loaders.push_back(&node);
     }
     // A Data Loader's parts follow the Data Input upstream (TOFIX251 251.13b,

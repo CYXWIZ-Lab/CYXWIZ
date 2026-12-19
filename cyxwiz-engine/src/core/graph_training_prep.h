@@ -29,6 +29,8 @@ std::string FindGraphDatasetName(const std::vector<gui::MLNode>& nodes);
 std::string FindGraphLabelColumn(const std::vector<gui::MLNode>& nodes, const std::string& dataset_name,
                                  int data_source_node_id);
 
+// Schema of a catalog table the Arrow or Parquet batchers read, or null.
+std::shared_ptr<arrow::Schema> TabularDatasetSchema(const std::string& dataset_name);
 // Schema of a catalog dataset (Arrow, Parquet or sparse CSR), or null.
 std::shared_ptr<arrow::Schema> FindGraphDatasetSchema(const std::string& dataset_name);
 
@@ -56,6 +58,12 @@ void ReconcileRuntimeDatasetTarget(TrainingConfiguration& config, const std::str
                                    const std::string& dataset_name);
 void ReconcileRuntimeTabularFeatureWidth(const std::string& dataset_name, const std::string& label_column,
                                          TrainingConfiguration& config);
+// A table model's inputs by name, in training order: the numeric columns the
+// Arrow or Parquet training batchers of `config` read from the loaded dataset
+// (TrainingFeatureColumnNames); empty when the dataset is not loaded or has no
+// such label.
+std::vector<std::string> TabularModelInputNames(const std::string& dataset_name, const std::string& label_column,
+                                                const TrainingConfiguration& config);
 
 // Supplied Dev/Test roles: schema compatibility and bounded leakage checks
 // (tabular), or required sequence columns (sequence graphs). False = refuse.

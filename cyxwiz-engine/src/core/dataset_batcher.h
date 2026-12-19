@@ -220,6 +220,13 @@ inline const char* BatcherPhaseName(BatcherPhase phase) {
     return phase == BatcherPhase::Val ? "Validation" : phase == BatcherPhase::Test ? "Test" : "Train";
 }
 
+// The Train part's per-channel moments (IBatcher::MeasureTrainChannels).
+struct TrainChannelMoments {
+    std::vector<double> mean, std_dev;
+    size_t items = 0;  // the Train items measured
+    size_t total = 0;  // the items of every part
+};
+
 class IBatcher {
 public:
     virtual ~IBatcher() = default;
@@ -316,6 +323,18 @@ public:
     virtual std::string SourceSampleName(size_t /*index*/) const { return {}; }
     // The classes in label order, when the batcher knows them.
     virtual std::vector<std::string> ClassNames() const { return {}; }
+
+    // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
+    // The numbers (as GetSourceSamples takes them) of the Train part's items,
+    // before any class-balanced resampling; nullopt when this batcher serves
+    // no Train part or cannot tell.
+    virtual std::optional<std::vector<size_t>> TrainSourceItems() const { return std::nullopt; }
+    // Per-channel mean and std of the Train part as Normalize receives it,
+    // when this batcher measures them itself (images, from their prepared
+    // pixels); nullopt: measure from TrainSourceItems.
+    virtual std::optional<TrainChannelMoments> MeasureTrainChannels() const { return std::nullopt; }
+    // What its items are called, plural: "rows", "images", "clips".
+    virtual std::string SourceItemWord() const { return "rows"; }
 };
 
 // `count` items spread evenly over `total` items from `index` (Top images,
@@ -404,6 +423,10 @@ public:
         std::shared_ptr<const LabelPolicy> label_policy = nullptr
     );
 
+    // The feature columns read, in order: the trained model's inputs by name
+    // (their count is the input width).
+    std::vector<std::string> FeatureColumnNames() const;
+
     // IBatcher interface
     Batch GetNextBatch() override;
     void Reset() override;
@@ -423,6 +446,7 @@ public:
     size_t SourceSampleCount() const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
+    std::optional<std::vector<size_t>> TrainSourceItems() const override;
 
     // The role transform: the target form (a continuous target's ordered
     // columns, <label>, <label>_1 ..., taken out of the features), the
@@ -492,6 +516,7 @@ private:
     std::vector<int> feature_cols_;
     int label_col_idx_ = -1;
     std::vector<int> label_col_indices_;
+    std::vector<std::string> excluded_columns_;  // kept out by their roles (ExcludeColumns)
     size_t num_features_ = 0;
 
     // Preprocessing
@@ -521,6 +546,9 @@ private:
 
     void ShuffleIndices();
     void InitializeColumns();
+    // feature_cols_ from the one selection (NumericBatchFeatureColumns): the
+    // labels, the partition column and the excluded columns out.
+    void SelectFeatureColumns();
     void RebuildBalancedIndices();
     void GatherFeatures(const std::shared_ptr<arrow::Table>& table, const int64_t* rows, size_t count,
                         float* out) const;

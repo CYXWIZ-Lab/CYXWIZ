@@ -131,6 +131,11 @@ rows](../../concepts/padded-token-rows.md#batch-length).
   `__rejected_valid_targets`. The loader refuses any of these columns in
   plain or response-only windows. To train on the chosen answers alone,
   clear **Rejected column** and rebuild the windows.
+- When streaming Parquet windows with **Drop Last** enabled, training
+  combines rows across groups to fill each batch. Only an incomplete batch
+  at the end of the epoch is dropped. For example, four one-row groups
+  with a batch size of three give one training batch. Validation and test
+  keep every row.
 - If the loader cannot read the first Parquet row group, check that the
   file is accessible and that the export finished before starting training.
 

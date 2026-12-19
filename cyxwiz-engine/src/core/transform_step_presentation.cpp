@@ -100,7 +100,7 @@ std::string Formula(NodeType type, const std::map<std::string, std::string>& par
 
 std::map<std::string, std::string> CarriedParameters(const std::map<std::string, std::string>& from) {
     std::map<std::string, std::string> out;
-    for (const char* key : {"columns", "label_col", "exclude_columns", "save_state", "state_overwrite"})
+    for (const char* key : {"columns", "label_col", "exclude_columns"})
         if (const auto it = from.find(key); it != from.end()) out[key] = it->second;
     out["operation_mode"] = "fit_transform";  // the saved values were another method's
     return out;

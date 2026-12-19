@@ -2,7 +2,9 @@
 #include "loss_node_types.h"
 #include "rl_graph_compile.h"
 #include "column_list.h"
+#include "fitted_state_link.h"
 #include <tuple>
+#include "normalize_from_training.h"
 #include "normalize_statistics.h"
 #include "sample_split.h"
 #include "count_text.h"
@@ -337,6 +339,8 @@ bool SplitReachesLoss(
     return false;
 }
 
+}  // namespace
+
 DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     const auto category = node.parameters.find("file_category");
     if (category == node.parameters.end()) return DatasetModality::Unknown;
@@ -348,6 +352,8 @@ DatasetModality DatasetModalityFromNode(const gui::MLNode& node) {
     if (category->second == "tabular") return DatasetModality::Tabular;
     return DatasetModality::Unknown;
 }
+
+namespace {
 
 DatasetStorageKind DatasetStorageKindFromRegistry(
     const std::string& dataset_name) {
@@ -741,7 +747,9 @@ bool IsTrainingModelLayerType(gui::NodeType type) {
            PipelineTrainingBackendSupportMode::UnsupportedSequentialModelLayer;
 }
 
-void ValidateSparseFeatureTrainingContract(
+// True when sparse features reach training (one vectorizer's sparse output,
+// not densified by a Truncated SVD).
+bool ValidateSparseFeatureTrainingContract(
     TrainingConfiguration& config,
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links,
@@ -768,7 +776,7 @@ void ValidateSparseFeatureTrainingContract(
         densified = densified && !other;
         if (!densified) sparse_vectorizers.push_back(node);
     }
-    if (sparse_vectorizers.empty()) return;
+    if (sparse_vectorizers.empty()) return false;
 
     const auto* vectorizer = sparse_vectorizers.front();
     const size_t sparse_width = ParsePositiveSizeParam(
@@ -851,6 +859,7 @@ void ValidateSparseFeatureTrainingContract(
                  role.source_node_id, role.dataset_name,
                  errors::Compiler::UnsupportedTrainingNode);
     }
+    return true;
 }
 
 // TextVocabulary and TextPadding linked from a tokenizer are legacy: their
@@ -3727,6 +3736,7 @@ std::vector<std::string> ExpectedTargetColumns(
 
 void ExtractRegressionTargetTransform(
     const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links,
     const std::unordered_set<int>& training_path_ids,
     TrainingConfiguration& config) {
     const gui::MLNode* selected = nullptr;
@@ -3787,6 +3797,16 @@ void ExtractRegressionTargetTransform(
         AddIssue(config, IssueLevel::Error,
                  "Regression target scaling must use Transform Only with "
                  "statistics fitted on Train data.",
+                 selected->id, selected->name,
+                 errors::Data::ColumnTypeMismatch);
+        return;
+    }
+    // Training reads the target's scale from a file before any step runs;
+    // a State link exists only in a run of the steps (TOFIX253).
+    if (StateInputLinked(*selected, links)) {
+        AddIssue(config, IssueLevel::Error,
+                 "Regression target scaling reads its fitted values from a "
+                 "state file: unlink the State and pick the Train state file.",
                  selected->id, selected->name,
                  errors::Data::ColumnTypeMismatch);
         return;
@@ -5002,7 +5022,7 @@ TrainingConfiguration GraphCompiler::Compile(
     // Collect all structural errors at once (the old ValidateGraph stopped
     // at the first one). is_valid is determined at the end of Compile by
     // checking whether config.issues contains any Error-level entries.
-    const gui::MLNode* dataset_node = FindDataInputNode(nodes, links);
+    const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
     timing("dataset_topology");
     const std::unordered_set<int> dataset_reachable =
         dataset_node
@@ -5103,6 +5123,12 @@ TrainingConfiguration GraphCompiler::Compile(
         ValidateOptimizerReachesLoss(nodes, links, config);
         for (const gui::MLNode* loss : loss_nodes) ValidateSingleDatasetSourceForSelectedLoss(nodes, loss, links, config);
         ValidateExtensionNodes(nodes, training_path_ids, config);
+        // Fitted values reach only the State input of the same kind of node
+        // (TOFIX253); the canvas refuses such a link, a saved file may hold one.
+        for (const auto& issue : CheckFittedStateLinks(nodes, links)) {
+            AddIssue(config, IssueLevel::Error, issue.message, issue.node_id, issue.node_name,
+                     errors::Compiler::InvalidConnectivity);
+        }
 
         // A note, not a warning: Data Studio (Explore, Validate) checks the
         // data without a node; a reachable inspection node also counts.
@@ -5571,8 +5597,8 @@ TrainingConfiguration GraphCompiler::Compile(
         // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
             resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
-            const size_t feature_count = CountNumericBatchFeatureColumns(
-                tabular_schema, resolved_label_index, {}, config.excluded_feature_columns);
+            const size_t feature_count = NumericBatchFeatureColumnNames(
+                tabular_schema, {resolved_label_index}, {}, config.excluded_feature_columns).size();
             if (feature_count == 0) {
                 AddIssue(config, IssueLevel::Error,
                          "Registered dataset '" + config.dataset_name +
@@ -5982,7 +6008,7 @@ TrainingConfiguration GraphCompiler::Compile(
     std::vector<int> sorted_ids = TopologicalSort(nodes, links);
     SuggestSparseFeatureOutput(config, nodes, links, training_path_ids, sorted_ids);
     ReportLegacyTextConfigNodes(config, nodes, links);
-    ValidateSparseFeatureTrainingContract(
+    const bool sparse_features = ValidateSparseFeatureTrainingContract(
         config, nodes, links, training_path_ids, sorted_ids);
     const auto sequence_fusion =
         DetectSequenceFeatureFusion(nodes, links, training_path_ids, config);
@@ -6813,7 +6839,7 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
-    ExtractRegressionTargetTransform(nodes, training_path_ids, config);
+    ExtractRegressionTargetTransform(nodes, links, training_path_ids, config);
 
     // Extract optimizer configuration
     if (optimizer_node) {
@@ -7615,6 +7641,23 @@ TrainingConfiguration GraphCompiler::Compile(
         }
     }
 
+    // Normalize from the training rows on data it cannot measure: refused
+    // here, with the words the run start would give (normalize_from_training.h).
+    // Audio is refused already where the node is read (ExtractImageNormalize):
+    // the same words are not given twice.
+    if (config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
+        const std::string refusal = NormalizeMeasureRefusal(config.dataset_roles.train.storage_kind,
+                                                            config.sequence_batch.enabled, sparse_features);
+        const bool said = std::any_of(config.issues.begin(), config.issues.end(), [&](const ValidationIssue& i) {
+            return i.node_id == config.preprocessing.norm_node_id && i.message == refusal;
+        });
+        if (!refusal.empty() && !said) {
+            const auto* normalize = FindNodeById(config.preprocessing.norm_node_id, nodes);
+            AddIssue(config, IssueLevel::Error, refusal, config.preprocessing.norm_node_id,
+                     normalize ? normalize->name : std::string("Normalize"), errors::Compiler::InvalidParameter);
+        }
+    }
+
     // Final verdict: is_valid is the absence of any Error-level issue.
     // Warnings and Info don't block training.
     config.is_valid = !config.HasErrors();
@@ -7694,7 +7737,7 @@ bool GraphCompiler::ValidateGraph(
     }
 
     // Check for dataset input
-    if (!FindDataInputNode(nodes, links)) {
+    if (!FindTrainingDataInput(nodes, links)) {
         error = "Graph must have a DataInput node";
         return false;
     }
@@ -7809,9 +7852,32 @@ std::vector<int> GraphCompiler::GetInputNodes(
     return inputs;
 }
 
-const gui::MLNode* GraphCompiler::FindDataInputNode(
+GraphLoopSettings GraphCompiler::ReadLoopSettings(
     const std::vector<gui::MLNode>& nodes,
     const std::vector<gui::NodeLink>& links) const {
+    GraphLoopSettings settings;
+    const gui::MLNode* dataset_node = FindTrainingDataInput(nodes, links);
+    if (!dataset_node) return settings;
+    const gui::MLNode* loader = FindFirstReachableNodeOfType(
+        nodes, CollectReachableNodeIds(dataset_node->id, links), gui::NodeType::DataLoader);
+    if (!loader) return settings;
+    settings.from_data_loader = true;
+    const auto read = [&](const char* key, int& value) {
+        const auto it = loader->parameters.find(key);
+        if (it == loader->parameters.end()) return;
+        try {
+            value = std::stoi(it->second);
+        } catch (const std::exception&) {
+        }
+    };
+    read("batch_size", settings.batch_size);
+    read("epochs", settings.epochs);
+    return settings;
+}
+
+const gui::MLNode* FindTrainingDataInput(
+    const std::vector<gui::MLNode>& nodes,
+    const std::vector<gui::NodeLink>& links) {
     // Modern graphs assign the Training role exclusively through the named
     // Data Split input. Prefer that topology before any legacy fallback so a
     // stale Data Input `dataset_role` parameter cannot select the run source.
@@ -8259,9 +8325,13 @@ cyxwiz::image::ImageShape CurrentImageShape(const TrainingConfiguration& config)
 std::vector<std::string> CurrentImageChannelNames(const TrainingConfiguration& config);
 
 static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration& config) {
-    // Every batcher takes mean / std through SetNormalization; the image
-    // batcher applies them, or one pair per channel (TOFIX178 1.4), on the
-    // device after the image steps.
+    // What this reads into config.preprocessing reaches every batcher through
+    // the run's role transform (BuildRoleTransform, role_transform.h): one
+    // mean / std, or one pair per image channel (TOFIX178 1.4) that the image
+    // batcher applies on the device after the image steps. "training" values
+    // are measured at the run's start and put on the same transform
+    // (normalize_from_training.h); audio's per bin / per clip are the audio
+    // batcher's own.
     auto& pre = config.preprocessing;
     pre.has_normalization = true;
     pre.norm_node_id = node.id;
@@ -8275,7 +8345,16 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     const auto it = node.parameters.find("statistics");
     pre.norm_statistics = it == node.parameters.end() || it->second.empty() ? "same" : it->second;
     pre.norm_node_name = node.name;
-    if (pre.norm_statistics == "same") return;
+    if (pre.norm_statistics == "same") {
+        // Every value is divided by the std (PyTorch's Normalize refuses a 0 too).
+        if (!(pre.norm_std > 0.0f)) {
+            char value[32];
+            std::snprintf(value, sizeof(value), "%g", pre.norm_std);
+            issue(IssueLevel::Error, std::string("Std is ") + value +
+                                         ": Normalize divides every value by the std, so it must be greater than 0.");
+        }
+        return;
+    }
     const char* data = config.preprocessing_domain == PreprocessingDomain::Tabular ? "a table"
                        : config.preprocessing_domain == PreprocessingDomain::Audio ? "audio"
                        : config.preprocessing_domain == PreprocessingDomain::Image ? "images"
@@ -8293,8 +8372,24 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
                              " is for audio: this graph's data is " + data + ". Use Same for every channel.");
         return;
     }
-    if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet")
-        return issue(IssueLevel::Error, "statistics must be same, per_bin, per_clip, per_channel or imagenet");
+    if (pre.norm_statistics != "per_channel" && pre.norm_statistics != "imagenet" && pre.norm_statistics != "training")
+        return issue(IssueLevel::Error,
+                     "statistics must be same, per_bin, per_clip, per_channel, imagenet or training");
+    if (pre.norm_statistics == "training") {
+        // Measured at the start of the run on the Train part (TOFIX253 Part B).
+        // Audio has its own statistics fitted on the Train clips' real frames
+        // (Per bin, TOFIX251).
+        if (config.preprocessing_domain == PreprocessingDomain::Audio)
+            return issue(IssueLevel::Error, kNormalizeTrainingNotForAudio);
+        pre.norm_mean = 0.0f;
+        pre.norm_std = 1.0f;
+        const auto per = node.parameters.find("per");
+        pre.norm_per_channel = per != node.parameters.end() && per->second == "channel";
+        if (!pre.norm_per_channel) return;
+        if (config.preprocessing_domain != PreprocessingDomain::Image)
+            return issue(IssueLevel::Error, std::string("Per: Each channel needs images: this graph's data is ") +
+                                                data + ". Choose Per: One value.");
+    }
     if (config.preprocessing_domain != PreprocessingDomain::Image) {
         return issue(IssueLevel::Error, std::string("Per channel needs images: this graph's data is ") + data +
                                             (config.preprocessing_domain == PreprocessingDomain::Audio
@@ -8305,6 +8400,7 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
     const size_t channels = CurrentImageShape(config).channels;
     pre.norm_channels = channels;
     pre.norm_channel_names = CurrentImageChannelNames(config);
+    if (pre.norm_statistics == "training") return;  // one per channel, measured at the run's start
     if (pre.norm_statistics == "imagenet") {
         if (channels != 3)
             return issue(IssueLevel::Error, "ImageNet statistics are for RGB images: the images have " +
@@ -8748,7 +8844,8 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
                                                     {"laplacian", cyxwiz::CvEdgeMethod::Laplacian},
                                                     {"scharr", cyxwiz::CvEdgeMethod::Scharr},
                                                     {"log", cyxwiz::CvEdgeMethod::LoG},
-                                                    {"dog", cyxwiz::CvEdgeMethod::DoG}},
+                                                    {"dog", cyxwiz::CvEdgeMethod::DoG},
+                                                    {"custom", cyxwiz::CvEdgeMethod::Custom}},
                                                    s.edge_method, error) &&
                 ParseChoiceParam<cyxwiz::CvEdgeDirection>(p, "direction", "magnitude",
                                                    {{"magnitude", cyxwiz::CvEdgeDirection::Magnitude},
@@ -8760,7 +8857,10 @@ static void ExtractImageCvStep(const gui::MLNode& node, TrainingConfiguration& c
                 ParseFloatParam(p, "sigma2", 1.6f, s.edge_sigma2, error) &&
                 ParseFloatParam(p, "threshold1", 50.0f, s.threshold1, error) &&
                 ParseFloatParam(p, "threshold2", 150.0f, s.threshold2, error) &&
-                ParseIntParam(p, "kernel_size", 3, s.edge_kernel, error));
+                ParseIntParam(p, "kernel_size", 3, s.edge_kernel, error) &&
+                ParseChoiceParam<bool>(p, "custom_use", "pair", {{"pair", true}, {"single", false}},
+                                       s.edge_custom_pair, error));
+            if (const auto typed = p.find("custom_kernel"); typed != p.end()) s.edge_custom_kernel = typed->second;
             s.edge_keep_image = ParseBoolParam(p, "keep_image", false);
             break;
         case gui::NodeType::ImageSmooth:
@@ -8991,7 +9091,7 @@ static void ExtractTextVectorizerShape(
 // --- The table ---
 
 static const PreprocessingNodeSpec kPreprocessingSpecs[] = {
-    // Normalize works on every batcher (SetNormalization), tabular or image.
+    // Normalize works on every batcher (its role transform), tabular, image or audio.
     // Tabular (existing, migrated from switch)
     {gui::NodeType::Normalize,          PreprocessingDomain::General,     ExtractImageNormalize},
     {gui::NodeType::OneHotEncode,       PreprocessingDomain::Tabular,     ExtractOneHot},

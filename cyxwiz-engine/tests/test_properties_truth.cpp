@@ -89,46 +89,20 @@ void AddOutput(gui::MLNode& node, int pin_id, std::string name) {
 
 int main() {
     {
-        auto missing = MakeNode(
-            100, gui::NodeType::FillMissingValues, "Missing Value");
-        missing.parameters["operation_mode"] = "fit_transform";
-        missing.parameters["save_state"] = "true";
-
+        // A node that fits saves its values itself (TOFIX253): the state
+        // file is for Transform Only, every fitting node alike.
         cyxwiz::ParameterDefinition state_path;
         state_path.name = "state_path";
-        cyxwiz::ParameterDefinition save_state;
-        save_state.name = "save_state";
-        cyxwiz::ParameterDefinition state_overwrite;
-        state_overwrite.name = "state_overwrite";
-
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Fit + Transform should expose state path when saving is enabled");
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Fit + Transform should expose Save fitted state");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "overwrite should stay hidden until a state path is selected");
-        Check(gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Fit + Transform should browse for a fitted-state destination");
-
-        missing.parameters["state_path"] = "training.cyxstate.json";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_overwrite),
-              "selected fit-state path should expose overwrite control");
-
-        missing.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  missing, state_path),
-              "Transform Only should expose the training state picker");
-        Check(gui::properties_rules::ShouldHideGenericParameter(
-                  missing, save_state),
-              "Transform Only should hide the inapplicable save toggle");
-        Check(!gui::properties_rules::ShouldUseSaveFileDialog(
-                  missing, state_path),
-              "Transform Only should browse for an existing fitted state");
+        for (const auto type : {gui::NodeType::FillMissingValues, gui::NodeType::StandardScaler,
+                                gui::NodeType::PCANode, gui::NodeType::TFIDFVectorizer}) {
+            auto node = MakeNode(100, type, "fitting node");
+            node.parameters["operation_mode"] = "fit_transform";
+            Check(gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Fit + Transform saves its values itself: no state file to pick");
+            node.parameters["operation_mode"] = "transform_only";
+            Check(!gui::properties_rules::ShouldHideGenericParameter(node, state_path),
+                  "Transform Only shows the state file for values from elsewhere");
+        }
 
         // Normalize: the typed values its statistics read, and no others.
         auto normalize = MakeNode(102, gui::NodeType::Normalize, "Normalize");
@@ -145,21 +119,11 @@ int main() {
         Check(!shown("per_clip", mean) && !shown("per_clip", channel_mean), "Normalize, per clip: no typed values");
         Check(!shown("per_channel", mean) && shown("per_channel", channel_mean), "Normalize, per channel: the channel rows");
         Check(shown("imagenet", channel_mean), "Normalize, ImageNet: the channel rows it fills");
-
-        auto scaler = MakeNode(
-            101, gui::NodeType::StandardScaler, "Standard Scaler");
-        scaler.parameters["operation_mode"] = "transform_only";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  scaler, state_path),
-              "Standard Scaler should share the Transform Only state picker contract");
-
-        auto vectorizer = MakeNode(
-            102, gui::NodeType::TFIDFVectorizer, "TF-IDF");
-        vectorizer.parameters["operation_mode"] = "fit_transform";
-        vectorizer.parameters["save_state"] = "true";
-        Check(!gui::properties_rules::ShouldHideGenericParameter(
-                  vectorizer, state_path),
-              "TF-IDF should share the fitted-state save path contract");
+        cyxwiz::ParameterDefinition per;
+        per.name = "per";
+        Check(!shown("training", mean) && !shown("training", channel_mean) && shown("training", per),
+              "Normalize, from the training rows: no typed values, one value or one per channel");
+        Check(!shown("same", per), "Normalize, same: no choice of one value or per channel");
     }
 
     {
@@ -2060,6 +2024,38 @@ int main() {
         const auto* leftover = FindRaw(report, "leftover");
         Check(leftover && HasStatus(*leftover, gui::properties_truth::TruthStatus::Stale),
               "undeclared parameter stays stale");
+    }
+    {
+        // Image Edges shows only the rows its method reads (owner 2026-12-09).
+        auto edges = MakeNode(110, gui::NodeType::ImageEdges, "Image Edges");
+        const auto hidden = [&edges](const char* name) {
+            cyxwiz::ParameterDefinition param;
+            param.name = name;
+            return gui::properties_rules::ShouldHideGenericParameter(edges, param);
+        };
+        Check(!hidden("threshold1") && hidden("custom_kernel") && hidden("direction") && hidden("sigma"),
+              "Canny (the default) shows its thresholds, not the kernel, direction or sigma");
+        edges.parameters["method"] = "custom";
+        Check(!hidden("custom_kernel") && !hidden("custom_use") && !hidden("direction") && hidden("threshold1") &&
+                  hidden("kernel_size") && !hidden("keep_image"),
+              "a custom kernel shows its grid, how it is used and Direction");
+        edges.parameters["custom_use"] = "single";
+        Check(hidden("direction") && !hidden("custom_kernel"), "a kernel on its own reads no Direction");
+        edges.parameters["method"] = "dog";
+        Check(!hidden("sigma") && !hidden("sigma2") && hidden("kernel_size") && hidden("custom_use"),
+              "DoG shows its two sigmas");
+        edges.parameters["method"] = "sobel";
+        Check(!hidden("direction") && !hidden("kernel_size") && hidden("sigma"), "Sobel shows direction and size");
+
+        cyxwiz::ParameterDefinition kernel;
+        kernel.name = "custom_kernel";
+        kernel.type = "kernel";
+        std::string error;
+        Check(gui::properties_rules::ValidateParameter("-1 0 1; -2 0 2; -1 0 1", kernel, error),
+              "a typed kernel is valid");
+        Check(!gui::properties_rules::ValidateParameter("1 2; 3", kernel, error) &&
+                  error.find("rows differ") != std::string::npos,
+              "a ragged kernel names the row");
     }
     {
         // A Length Regulator's pins (TOFIX251 251.16): Durations from the

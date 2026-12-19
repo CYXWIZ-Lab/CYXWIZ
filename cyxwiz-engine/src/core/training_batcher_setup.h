@@ -115,10 +115,20 @@ struct ResolvedTabularDatasets {
     std::shared_ptr<const SparseFeatureDataset> test_sparse;
 };
 
+// The model's inputs by name, in training order: the feature columns the
+// Arrow and Parquet training batchers of `config` read from `schema`
+// (NumericBatchFeatureColumns with the run's label set - TrainingLabelColumn
+// and a continuous target's ordered columns -, its partition column and the
+// roles' excluded columns). Empty when the label is not in `schema`.
+std::vector<std::string> TrainingFeatureColumnNames(const TrainingConfiguration& config,
+                                                    const std::shared_ptr<arrow::Schema>& schema,
+                                                    const std::string& label_column);
+
 // The model's input width: the numeric feature columns the batcher reads
-// (every numeric column but the label and the run's own "__" columns, such
-// as the rows' partition); a time series keeps the compiler's width. The
-// label is `label_column` and nothing else: empty is no label.
+// (TrainingFeatureColumnNames; without a label column every numeric column
+// but the run's own "__" columns); a time series keeps the compiler's width.
+// The label is `label_column` (or the run's target column) and nothing else:
+// empty is no label.
 TrainingInputSizeResolution ResolveTabularTrainingInputSize(
     const TrainingConfiguration& config,
     const std::shared_ptr<arrow::Schema>& schema,

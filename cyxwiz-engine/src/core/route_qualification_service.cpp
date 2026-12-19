@@ -1,6 +1,7 @@
 #include "route_qualification_service.h"
 
 #include <cyxwiz/backend_fallback_reason.h>
+#include "compute_runtime_paths.h"
 
 #ifdef CYXWIZ_HAS_ARRAYFIRE
 #include <af/version.h>
@@ -852,6 +853,38 @@ void DrainPipe(HANDLE pipe, std::string& output, size_t limit) {
 #endif
 
 }  // namespace
+
+std::optional<RouteQualificationOptions> InstalledRouteQualificationOptions(
+    const std::filesystem::path& program_dir,
+    std::string& error) {
+    RouteQualificationOptions options;
+#ifdef _WIN32
+    options.probe_executable = program_dir / "cyxwiz-route-probe.exe";
+#else
+    options.probe_executable = program_dir / "cyxwiz-route-probe";
+#endif
+    std::error_code ignored;
+    if (!std::filesystem::is_regular_file(options.probe_executable, ignored)) {
+        error = "Qualification helper is missing: " +
+                options.probe_executable.string();
+        return std::nullopt;
+    }
+    options.cache_path = GetRouteQualificationCachePath();
+    options.matrix_id = kRouteQualificationMatrixId;
+    std::string identity_error;
+    options.runtime_identity =
+        ReadActiveRuntimeQualificationIdentity(identity_error);
+    if (!identity_error.empty()) {
+        error = identity_error;
+        return std::nullopt;
+    }
+    if (!options.runtime_identity) {
+        options.pack_id = "local-arrayfire-installation";
+    }
+    // One isolated process per route (the backend loads once).
+    options.batch_operations = true;
+    return options;
+}
 
 std::span<const std::string_view> RequiredRouteQualificationOperations() {
     return kOperations;

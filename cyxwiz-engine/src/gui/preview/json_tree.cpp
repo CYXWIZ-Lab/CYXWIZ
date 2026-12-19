@@ -11,7 +11,7 @@ bool JSONTreeRenderer::SetContent(const std::string& json_str) {
         is_valid_ = true;
         error_.clear();
         return true;
-    } catch (const nlohmann::json::parse_error& e) {
+    } catch (const nlohmann::json::exception& e) {
         is_valid_ = false;
         error_ = e.what();
         return false;

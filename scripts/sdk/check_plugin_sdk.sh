@@ -80,7 +80,7 @@ build_plugin() {
     step "build $name ($config) out of tree"
     mkdir -p "$copy"
     cp -r "$source"/. "$copy"/
-    rm -rf "$copy/bin" "$copy/built"
+    rm -rf "$copy/bin" "$copy/built" "$copy/programs"
     if ! cmake -S "$copy" -B "$work/build/$name" -DCMAKE_PREFIX_PATH="$work/sdk" \
             -DCMAKE_BUILD_TYPE="$config" > "$work/$name.configure.log" 2>&1; then
         cat "$work/$name.configure.log"; fail "$name configure"; return
@@ -97,6 +97,7 @@ build_plugin my_nodes_debug "$source_root/plugins/template" Debug
 build_plugin activation_nodes "$source_root/plugins/examples/activation_nodes"
 build_plugin data_formats "$data_example"
 build_plugin panel_example "$source_root/plugins/examples/panel_example"
+build_plugin program_example "$source_root/plugins/examples/program_example"
 
 step "load and check with cyxwiz-plugin-check"
 check="$bin/cyxwiz-plugin-check"
@@ -104,7 +105,8 @@ export PATH="$bin:$PATH"
 folders=()
 for folder in "$work/build/my_nodes/my_nodes" "$work/build/my_nodes_debug/my_nodes" \
               "$work/build/activation_nodes/activation_nodes" "$work/build/data_formats/data_formats" \
-              "$work/build/panel_example/panel_example" "$data_example/built"; do
+              "$work/build/panel_example/panel_example" "$work/build/program_example/program_example" \
+              "$data_example/built"; do
     if [ -f "$folder/plugin.json" ]; then folders+=("$folder"); else fail "no plugin folder $folder"; fi
 done
 if [ ${#folders[@]} -gt 0 ]; then

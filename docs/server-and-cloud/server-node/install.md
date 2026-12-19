@@ -76,17 +76,26 @@ contain the Engine only; a server node is built from the source tree.
 From the folder that holds the programs:
 
 ```powershell
+.\cyxwiz-server-daemon.exe --verify-devices
 .\cyxwiz-server-daemon.exe --doctor
 ```
+
+`--verify-devices` checks which of the machine's devices train correctly
+and saves the result, the same evidence as the Engine's
+**Preferences > Devices > Verify all**, without a window. It takes a few
+minutes and needs `cyxwiz-route-probe` in the same folder as the daemon. Run
+it once on a new machine and again after every graphics driver update: jobs
+on a device whose driver changed since it was verified are refused until
+then.
 
 `--doctor` prints **OK**, **WARN** or **FAIL** per check and exits 0 when
 the node can take training jobs:
 
 | Check | FAIL or WARN means |
 | --- | --- |
-| **Verified routes** | No device route passed verification here: verify the devices first. |
+| **Verified routes** | No device route passed verification here, or a verified device has changed since (a new driver, another card): run `--verify-devices`. FAIL when no verified route is still current, WARN when some are. |
 | **Training benchmark** | No measurement yet; the node reports a compute score of 0. Run `--benchmark`. |
-| **Compute preference** | The preferred device saved on this machine is not a verified route. |
+| **Compute preference** | The preferred device saved on this machine is not a currently verified route. |
 | **Job data folder** | The folder is not writable, or has little free space. |
 | **Central server** | The central server address does not answer. |
 

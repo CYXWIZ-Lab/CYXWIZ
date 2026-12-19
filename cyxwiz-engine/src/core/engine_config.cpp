@@ -302,6 +302,18 @@ bool EngineConfig::Load(const std::filesystem::path& config_path) {
             const auto& s = config["studio"];
             studio_.auto_save_at_start = s.value("auto_save_at_start", false);
             studio_.minimap = s.value("minimap", true);
+            const StudioConfig defaults;
+            studio_.plot_image_samples = s.value("plot_image_samples", defaults.plot_image_samples);
+            studio_.plot_image_size = s.value("plot_image_size", defaults.plot_image_size);
+            studio_.plot_gallery_per_page = s.value("plot_gallery_per_page", defaults.plot_gallery_per_page);
+            studio_.plot_gallery_tile = s.value("plot_gallery_tile", defaults.plot_gallery_tile);
+            studio_.plot_image_random = s.value("plot_image_random", defaults.plot_image_random);
+            studio_.plot_boundary_grid = s.value("plot_boundary_grid", defaults.plot_boundary_grid);
+            studio_.plot_boundary_probability = s.value("plot_boundary_probability", defaults.plot_boundary_probability);
+            studio_.plot_boundary_test_rows = s.value("plot_boundary_test_rows", defaults.plot_boundary_test_rows);
+            studio_.plot_boundary_pca_map = s.value("plot_boundary_pca_map", defaults.plot_boundary_pca_map);
+            studio_.plot_boundary_held_row = s.value("plot_boundary_held_row", defaults.plot_boundary_held_row);
+            studio_.plot_boundary_only_wrong = s.value("plot_boundary_only_wrong", defaults.plot_boundary_only_wrong);
             studio_.animate_training = s.value("animate_training", true);
             studio_.wire_values = s.value("wire_values", true);
             // Read both percentages together. A malformed pair must not invalidate other preferences.
@@ -714,6 +726,17 @@ bool EngineConfig::Save(const std::filesystem::path& config_path) {
         };
         config["studio"] = {{"auto_save_at_start", studio_.auto_save_at_start},
                             {"minimap", studio_.minimap},
+                            {"plot_image_samples", studio_.plot_image_samples},
+                            {"plot_image_size", studio_.plot_image_size},
+                            {"plot_gallery_per_page", studio_.plot_gallery_per_page},
+                            {"plot_gallery_tile", studio_.plot_gallery_tile},
+                            {"plot_image_random", studio_.plot_image_random},
+                            {"plot_boundary_grid", studio_.plot_boundary_grid},
+                            {"plot_boundary_probability", studio_.plot_boundary_probability},
+                            {"plot_boundary_test_rows", studio_.plot_boundary_test_rows},
+                            {"plot_boundary_pca_map", studio_.plot_boundary_pca_map},
+                            {"plot_boundary_held_row", studio_.plot_boundary_held_row},
+                            {"plot_boundary_only_wrong", studio_.plot_boundary_only_wrong},
                             {"animate_training", studio_.animate_training},
                             {"wire_values", studio_.wire_values},
                             {"node_preview_percent", studio_.node_detail.preview},
