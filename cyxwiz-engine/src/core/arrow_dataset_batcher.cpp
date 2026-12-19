@@ -518,6 +518,10 @@ bool ArrowDatasetBatcher::VisitPartColumns(const std::vector<std::string>& colum
     // The table is in memory: the whole part in one piece, in row order.
     std::vector<int64_t> rows = base_indices_;
     std::sort(rows.begin(), rows.end());
+    if (!rows.empty() && (rows.front() < 0 || rows.back() >= table->num_rows())) {
+        error = "row " + std::to_string(rows.front() < 0 ? rows.front() : rows.back()) + " is outside the table";
+        return false;
+    }
     return visit(read, rows, error);
 }
 
