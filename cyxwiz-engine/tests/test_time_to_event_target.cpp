@@ -317,6 +317,22 @@ void CheckCompile() {
         Check(config.is_valid && Find(config, L::Warning, "read only by a time-to-event loss") &&
                   config.target.event_column.empty(),
               "an event column with MSE is a warning and is dropped" + IssuesText(config));
+        // The event stays an input feature: the widths are those of no event column.
+        const auto plain = Compile("tte_ignored_plain", Table(Times(), Events()), "", T::MSELoss);
+        Check(config.input_size == 3 && config.input_size == plain.input_size && config.target.width == 1 &&
+                  config.target.width == plain.target.width,
+              "with MSE the event stays a feature (3 inputs: x0, x1, event; 1 target): inputs " +
+                  std::to_string(config.input_size) + ", target " + std::to_string(config.target.width));
+        auto dataset = cyxwiz::DataRegistry::Instance().GetArrowDataset("tte_ignored");
+        if (dataset) {
+            cyxwiz::ArrowDatasetBatcher batcher(dataset, "time", 8, false);
+            batcher.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+            batcher.Reset();
+            const cyxwiz::Batch batch = batcher.GetNextBatch();
+            Check(batch.data.Shape().size() == 2 && batch.data.Shape()[1] == 3 && batch.labels.Shape().size() >= 1 &&
+                      (batch.labels.Shape().size() == 1 || batch.labels.Shape()[1] == 1),
+                  "with MSE the batches carry the event among the features and the time alone as the target");
+        }
     }
     {
         // Images and audio are not a table's rows: refused by name at Compile.
@@ -908,6 +924,58 @@ void CheckFloat64Times() {
     Check(kept.times == rows.times, "a time read again that is not a number keeps the batches' times");
 }
 
+// A run resumed in the middle of an epoch whose remaining batches hold no
+// event: the rest of that pass is scored (no comparable pair), not refused,
+// and the run ends as the straight run does.
+void CheckMidEpochResume() {
+    std::vector<double> events = Events();
+    for (size_t i = 16; i < 28; ++i) events[i] = 0.0;  // the Train part's second batch: all censored
+    const auto table = Table(Times(), events);
+    auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, "tte_mid_epoch");
+    Graph g = MakeGraph("tte_mid_epoch", "event", gui::NodeType::CoxLoss, 1);
+    auto& split = g.Node(g.split).parameters;
+    split["train_ratio"] = "0.7";
+    split["val_ratio"] = "0.3";
+    split["test_ratio"] = "0";
+    split["shuffle"] = "false";
+    split["stratified"] = "false";
+    for (auto& node : g.nodes)
+        if (node.type == gui::NodeType::DataLoader) node.parameters["shuffle"] = "false";
+    auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+    Check(config.is_valid, "the mid-epoch table compiles" + IssuesText(config));
+    if (!config.is_valid) return;
+    config.epochs = 3;
+    config.shuffle = false;
+    const auto work = std::filesystem::temp_directory_path() / "cyxwiz_time_to_event_mid_epoch";
+    std::error_code ec;
+    std::filesystem::remove_all(work, ec);
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(dataset, "time"));
+    straight.SetRunFolder(work);
+    straight.EnableResumeCheckpoints({"tte-mid-epoch"}, 100, 1);
+    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
+    const auto s = straight.GetMetrics();
+    Check(s.terminal_status != "failed" && s.last_executed_epoch == 3,
+          "the straight run trains: " + s.terminal_status + ": " + s.terminal_reason);
+    const auto resume_point = work / cyxwiz::TrainingResumeCheckpointName(2, 1);
+    Check(std::filesystem::exists(resume_point), "a checkpoint after the first batch of epoch 2 is kept");
+    if (!std::filesystem::exists(resume_point)) return;
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(dataset, "time"));
+    resumed.EnableResumeCheckpoints({"tte-mid-epoch"}, 100, 1);
+    resumed.SetResumeFrom(resume_point);
+    resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
+    const auto r = resumed.GetMetrics();
+    Check(r.terminal_status == s.terminal_status && r.last_executed_epoch == 3 &&
+              r.val_c_index_history.size() == s.val_c_index_history.size() && !r.val_c_index_history.empty() &&
+              r.val_c_index_history.back() == s.val_c_index_history.back() &&
+              r.c_index_history.size() == s.c_index_history.size(),
+          "the resumed run's last batches of epoch 2 hold no event and are scored, not refused (" + r.terminal_status +
+              ": " + r.terminal_reason + "; validations " + std::to_string(r.val_c_index_history.size()) + " vs " +
+              std::to_string(s.val_c_index_history.size()) + ", train C-index epochs " +
+              std::to_string(r.c_index_history.size()) + " vs " + std::to_string(s.c_index_history.size()) + ")");
+    Check(Weights(resumed.GetModel()) == Weights(straight.GetModel()), "the resumed run ends on the straight run's weights");
+    std::filesystem::remove_all(work, ec);
+}
+
 // A regression and a classification run keep choosing their best epoch by
 // the lowest validation loss, with no C-index.
 void CheckOtherRunsUnchanged() {
@@ -995,6 +1063,7 @@ int main() {
     CheckExample();
     CheckBestAcrossResume();
     CheckFloat64Times();
+    CheckMidEpochResume();
     CheckOtherRunsUnchanged();
     CheckTrainingRefusedUpFront();
     if (failures > 0) {
