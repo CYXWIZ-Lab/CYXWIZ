@@ -169,7 +169,8 @@ std::shared_ptr<cyxwiz::ArrowDataset> ColumnsDataset(const json& fixture) {
     arrays.push_back(l);
     fields.push_back(arrow::field(cyxwiz::kSplitPartitionColumn, arrow::int8()));
     arrays.push_back(p);
-    return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays), "normalize_columns");
+    return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays),
+                                                  "normalize_columns");
 }
 
 cyxwiz::TrainingConfiguration ColumnsConfig(const std::string& dataset_name, size_t features) {
@@ -484,11 +485,12 @@ int main() {
     }
     // Column 1 (the count) moved by 1000 in the checkpoint.
     const fs::path columns_moved =
-        WithPreparation(columns_checkpoint, root / "columns_moved" / columns_checkpoint.filename(), [](json& preparation) {
-            for (auto& step : preparation.at("fitted_steps"))
-                if (step.at("kind") == cyxwiz::kNormalizeTrainingStatistics)
-                    step["state"]["mean"][1] = step["state"]["mean"][1].get<double>() + 1000.0;
-        });
+        WithPreparation(columns_checkpoint, root / "columns_moved" / columns_checkpoint.filename(),
+                        [](json& preparation) {
+                            for (auto& step : preparation.at("fitted_steps"))
+                                if (step.at("kind") == cyxwiz::kNormalizeTrainingStatistics)
+                                    step["state"]["mean"][1] = step["state"]["mean"][1].get<double>() + 1000.0;
+                        });
     const double moved_count = each_pre.norm_channel_mean[1] + 1000.0;
     const Run each_resumed = Train(columns_config, columns, 3, [&](cyxwiz::TrainingExecutor& run) {
         run.SetRunFolder(root / "columns_resumed");

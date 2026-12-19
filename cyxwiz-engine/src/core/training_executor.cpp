@@ -1205,7 +1205,8 @@ void TrainingExecutor::Train(
         const auto& pre = config_.preprocessing;
         std::string values;
         if (pre.norm_per_column && !pre.norm_channel_std.empty()) {
-            const auto [narrowest, widest] = std::minmax_element(pre.norm_channel_std.begin(), pre.norm_channel_std.end());
+            const auto [narrowest, widest] =
+                std::minmax_element(pre.norm_channel_std.begin(), pre.norm_channel_std.end());
             values = fmt::format("each column ({} columns), std from {:.4g} to {:.4g}", pre.norm_channel_std.size(),
                                  *narrowest, *widest);
         } else {

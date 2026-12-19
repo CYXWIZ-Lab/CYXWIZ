@@ -1754,8 +1754,9 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                 "large result. One other column (an id or index without a role) makes the table "
                                 "mixed: give it a role to leave it out. With one on a table whose columns' stds "
                                 "differ more than 100 times, and with column on columns that share one range, a "
-                                "note says so at the run start and, for a table in memory, in Compile. Compile refuses column on images, audio, text and time series, and channel "
-                                "on data that is not images",
+                                "note says so at the run start and, for a table in memory, in Compile. Compile "
+                                "refuses column on images, audio, text and time series, and channel on data that is "
+                                "not images",
                                 {"one", "channel", "column"}, "", "Per"};
         per.enum_labels = {"One value", "Each channel", "Each column"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,

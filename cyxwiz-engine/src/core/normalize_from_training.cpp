@@ -373,7 +373,8 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             return false;
         }
     }
-    const std::vector<std::string> names = values_per_column > 0.0 ? train.FeatureColumnNames() : std::vector<std::string>{};
+    const std::vector<std::string> names =
+        values_per_column > 0.0 ? train.FeatureColumnNames() : std::vector<std::string>{};
     // Only on a table's named columns: a flattened image's pixels are not
     // feature columns.
     if (!pre.norm_per_channel && mean.size() > 1 && names.size() == mean.size() && spreads.size() == mean.size())
@@ -398,7 +399,8 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
     if (pre.norm_per_channel || pre.norm_per_column) {
         pre.norm_channel_mean = ToFloats(mean);
         pre.norm_channel_std = ToFloats(std_dev);
-        if (pre.norm_per_column) pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
+        if (pre.norm_per_column)
+            pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
     } else {
         pre.norm_mean = static_cast<float>(mean.front());
         pre.norm_std = static_cast<float>(std_dev.front());

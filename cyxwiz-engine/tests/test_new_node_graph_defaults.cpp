@@ -175,7 +175,8 @@ std::vector<std::string> NormalizeWarnings(const cyxwiz::TrainingConfiguration& 
 }
 
 bool AnyHas(const std::vector<std::string>& texts, const std::string& part) {
-    return std::any_of(texts.begin(), texts.end(), [&](const std::string& t) { return t.find(part) != std::string::npos; });
+    return std::any_of(texts.begin(), texts.end(),
+                       [&](const std::string& t) { return t.find(part) != std::string::npos; });
 }
 
 std::vector<std::string> NormalizeErrors(const cyxwiz::TrainingConfiguration& config, int normalize) {
@@ -302,7 +303,8 @@ int main() {
         const Graph images = Chain(1, "image", false);
         Check(PerOfNew(FreshNormalize(99), images.nodes, images.links).empty(), "an image graph leaves Per alone");
         const Graph unset = Chain(1, "", false);
-        Check(PerOfNew(FreshNormalize(99), unset.nodes, unset.links).empty() && PerOfNew(FreshNormalize(99), {}, {}).empty(),
+        Check(PerOfNew(FreshNormalize(99), unset.nodes, unset.links).empty() &&
+                  PerOfNew(FreshNormalize(99), {}, {}).empty(),
               "a Data Input not set up yet, or none, leaves Per alone");
         // A Text Tokenizer, by Compile's rule (anywhere on the training path):
         // off the path it reads nothing the model trains on.
@@ -366,7 +368,8 @@ int main() {
 
         for (auto& node : table.nodes)
             if (node.id == table.normalize) node.parameters["per"] = "row";
-        const auto unknown = NormalizeErrors(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
+        const auto unknown =
+            NormalizeErrors(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
         Check(std::find(unknown.begin(), unknown.end(), "per must be one, channel or column") != unknown.end(),
               "an unknown Per is refused");
     }
@@ -386,7 +389,8 @@ int main() {
             const PinnedGraph first = TableGraph(false);
             const std::string per = first.Find(first.normalize).parameters.at("per");
             Check(loaded ? per == "one" : per == "column",
-                  loaded ? "the first Normalize on pixels kept as a table stays at One value, before any Compile: " + per
+                  loaded ? "the first Normalize on pixels kept as a table stays at One value, before any Compile: " +
+                               per
                          : "the first Normalize on a table not loaded yet starts at Each column: " + per);
         }
         cyxwiz::SetGraphDatasetCatalog(catalog);
@@ -479,7 +483,8 @@ int main() {
                 Check(one_notes.empty(), "Compile: One value on pixels says nothing (their spreads are one kind's)");
                 Check(per_new.empty(), "a new Normalize on pixels kept as a table stays at One value");
             } else {
-                Check(each.is_valid && each_notes.empty(), "Compile: Each column on columns in other units says nothing");
+                Check(each.is_valid && each_notes.empty(),
+                      "Compile: Each column on columns in other units says nothing");
                 Check(AnyHas(one_notes, "spreads differ by more than 100 times") && AnyHas(one_notes, "'flag'") &&
                           AnyHas(one_notes, "'count'"),
                       "Compile: One value on columns in other units notes their spreads, as the run start does");

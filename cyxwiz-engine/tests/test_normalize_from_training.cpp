@@ -318,7 +318,8 @@ void CheckEachColumn() {
     const auto step = NormalizationStep(pre);
     GraphPreprocessingConfig from_step;
     Check(step && RestoreNormalization(*step, from_step, &error) && from_step.norm_per_column &&
-              from_step.norm_channel_mean == pre.norm_channel_mean && from_step.norm_channel_names == pre.norm_channel_names,
+              from_step.norm_channel_mean == pre.norm_channel_mean &&
+              from_step.norm_channel_names == pre.norm_channel_names,
           "so does the fitted step: " + error);
     Check(!RestoreNormalization("{\"statistics\":\"training\",\"per\":\"column\",\"columns\":[\"a\"],\"mean\":[1,2],"
                                 "\"std\":[1,1]}",

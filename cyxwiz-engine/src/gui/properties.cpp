@@ -1312,7 +1312,8 @@ void Properties::RenderNormalizeRun(const MLNode& node) {
             properties_rows::Label("All");
             const float line = ImGui::GetTextLineHeightWithSpacing();
             const size_t lines = std::min<size_t>(view.rows.size(), 14);
-            if (ImGui::BeginChild("##normalize_all_rows", ImVec2(0.0f, line * static_cast<float>(lines) + line * 0.5f))) {
+            const ImVec2 size(0.0f, line * static_cast<float>(lines) + line * 0.5f);
+            if (ImGui::BeginChild("##normalize_all_rows", size)) {
                 ImGuiListClipper clipper;
                 clipper.Begin(static_cast<int>(view.rows.size()), line);
                 while (clipper.Step()) {

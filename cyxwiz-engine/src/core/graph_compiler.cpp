@@ -5248,7 +5248,8 @@ TrainingConfiguration GraphCompiler::Compile(
     const std::vector<const gui::MLNode*> loss_nodes = TrainingLossNodes(nodes, dataset_reachable);
     const gui::MLNode* loss_node = loss_nodes.empty() ? nullptr : loss_nodes.front();
     const gui::MLNode* optimizer_node = FindOptimizerNode(nodes);
-    const std::unordered_set<int> training_path_ids = TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
+    const std::unordered_set<int> training_path_ids =
+        TrainingPathIds(dataset_node, dataset_reachable, loss_nodes, links);
     timing("path_resolution");
     config.target = InferTargetContract(
         nodes, training_path_ids, loss_node);
