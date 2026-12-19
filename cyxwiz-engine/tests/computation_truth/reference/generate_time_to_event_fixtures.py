@@ -9,8 +9,9 @@ gradient by autograd:
 
 A batch with no event gives 0 and a zero gradient. Cases: distinct times, tied
 times (events and censored rows sharing a time), one event, every row an
-event, no event, large log risks (exp would overflow float32 without the max
-shift), a single row.
+event, no event, large log risks (exp would overflow float32 without a
+shift), log risks spread over 160 and over 600 (one shift for the batch would
+underflow the late rows' risk sets), log risks near 1000, a single row.
 
 C-index (core/concordance_index.h): lifelines.utils.concordance_index(T,
 -risk, E), Harrell's C-index with lifelines' rules for tied times and tied
@@ -86,6 +87,20 @@ def cox_cases():
     event = (rng.random(20) < 0.7).astype(float)
     cases.append(cox_case("large log risks", time, event, rng.normal(90.0, 8.0, 20)))
     cases.append(cox_case("one row", np.array([5.0]), np.array([1.0]), np.array([0.3])))
+    # Log risks spread over more than 100 (late rows far below the largest):
+    # one shift for the whole batch would underflow their risk sets to 0.
+    time = rng.exponential(50.0, 30).round(1) + 0.5
+    event = (rng.random(30) < 0.7).astype(float)
+    eta = np.linspace(80.0, -80.0, 30) + rng.normal(0.0, 2.0, 30)
+    cases.append(cox_case("log risks spread over 160", np.sort(time), event, eta))
+    time = rng.integers(1, 10, 40).astype(float)
+    event = (rng.random(40) < 0.6).astype(float)
+    eta = np.where(rng.random(40) < 0.5, rng.normal(300.0, 50.0, 40), rng.normal(-300.0, 50.0, 40))
+    cases.append(cox_case("log risks spread over 600, tied times", time, event, eta))
+    # Very large positive log risks: exp would overflow even in float64.
+    time = rng.exponential(30.0, 20).round(1) + 0.5
+    event = (rng.random(20) < 0.6).astype(float)
+    cases.append(cox_case("log risks near 1000", time, event, rng.normal(1000.0, 5.0, 20)))
     # A larger batch, with ties, as a whole-training-set batch would be.
     time = rng.integers(1, 400, 600).astype(float)
     event = (rng.random(600) < 0.45).astype(float)

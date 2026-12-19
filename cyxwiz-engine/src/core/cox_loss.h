@@ -15,12 +15,13 @@
 // tables) give the likelihood of the data.
 //
 // - A batch with no event gives loss 0, gradient 0 and a count of 0, so it
-//   weighs nothing in its pass (GetLastMeanReductionDenominator) and nothing
-//   is read back from the device.
+//   weighs nothing in its pass (GetLastMeanReductionDenominator).
 // - Everything runs on the ArrayFire device: the rows sorted by time once, the
-//   risk sets as suffix sums of exp(eta - max eta) (so no exponent
-//   overflows), tied times through each tie group's first and last row; the
-//   backward is written out:
+//   log risk-set sums as banded cumulative log-sum-exps (stable in Float32
+//   for any spread of the log risks, large or far apart: no exponent
+//   overflows or underflows to a zero risk), tied times through each tie
+//   group's first and last row; only the short list of bands present is read
+//   back (one value for a usual batch). The backward is written out:
 //     dL/deta_k = -(1 / E) * ( e_k - exp(eta_k) * sum over events i with
 //                              t_i <= t_k of 1 / R_i ),   R_i the risk-set sum.
 // - The model's output must be [B] or [B, 1] and the targets [B, 2] Float32.

@@ -37,15 +37,55 @@ size_t CheckedRows(const Tensor& predictions, const Tensor& targets) {
     return rows;
 }
 
+// The log of an empty sum (no row in the range): exp of it is 0.
+constexpr float kEmptyLog = -1.0e30f;
+// Width of a band of log values. A band's terms are summed with its top as
+// the shift, so a term is at least exp(-2 x 40) (well inside Float32), and a
+// term more than 40 below a range's largest is below 4e-18 of it (dropped).
+constexpr float kBandWidth = 40.0f;
+
+af::array Cumulative(const af::array& x, af_binary_op op, bool suffix) {
+    return suffix ? af::flip(af::scan(af::flip(x, 0), 0, op, true), 0) : af::scan(x, 0, op, true);
+}
+
+// log of the sum of exp(v_j) over the included j in each position's range
+// (j >= k when `suffix`, else j <= k), kEmptyLog where the range includes
+// nothing; stable for any spread of v in Float32. The values fall in bands of
+// kBandWidth below the largest included value; a position whose range's
+// largest value is in band L sums the range's terms of bands L and L + 1,
+// shifted by band L's top (every other term of its range is lower and
+// negligible). Usually there is one band, and this is the plain sum of
+// exp(v - max v); the bands present are read back once (a short list).
+af::array CumulativeLogSumExp(const af::array& v, const af::array& include, bool suffix) {
+    const dim_t n = v.dims(0);
+    const af::array masked = af::select(include, v, static_cast<double>(kEmptyLog));
+    const af::array range_max = Cumulative(masked, AF_BINARY_MAX, suffix);
+    const af::array has = range_max > static_cast<double>(kEmptyLog / 2.0f);
+    const af::array top = af::tile(af::max(masked), static_cast<unsigned>(n));  // a reduction: one value
+    const af::array value_band = af::floor((top - masked) / kBandWidth);
+    const af::array position_band = af::select(has, af::floor((top - range_max) / kBandWidth), -1.0);
+    const af::array present = af::setUnique(position_band);
+    std::vector<float> bands(static_cast<size_t>(present.elements()));
+    present.host(bands.data());
+    af::array out = af::constant(kEmptyLog, n, f32);
+    for (const float band : bands) {
+        if (band < 0.0f) continue;  // positions whose range includes nothing
+        const af::array shift = top - band * kBandWidth;
+        const af::array in_band = include && (value_band == band || value_band == band + 1.0f);
+        const af::array terms = af::select(in_band, af::exp(masked - shift), 0.0);
+        const af::array sums = Cumulative(terms, AF_BINARY_ADD, suffix);
+        out = af::select(position_band == band, af::log(sums) + shift, out);
+    }
+    return out;
+}
+
 // What the forward and the backward share, in time order (ascending).
 struct SortedBatch {
     af::array order;     // u32 [B]: the batch row of each sorted position
     af::array eta;       // f32 [B]
     af::array event;     // f32 [B], 0 / 1
-    af::array weight;    // exp(eta - max eta)
-    af::array risk;      // the risk-set sum of each row (scaled by exp(-max eta))
+    af::array log_risk;  // log of each row's risk-set sum (rows with t_j >= its time)
     af::array last;      // u32 [B]: the last sorted position of each row's tie group
-    af::array max_eta;   // f32 [1]
     af::array events;    // f32 [1]
 };
 
@@ -62,11 +102,9 @@ SortedBatch Sort(const Tensor& predictions, const Tensor& targets, size_t rows) 
     af::sort(sorted_time, s.order, time, 0, true);
     s.eta = af::lookup(eta, s.order);
     s.event = af::lookup(event, s.order);
-    s.max_eta = af::max(eta);  // a reduction: one value
-    s.weight = af::exp(s.eta - af::tile(s.max_eta, static_cast<unsigned>(n)));
     // Rows with t_j >= t_i are i's position and every later one, plus the
     // earlier rows of its tie group: the suffix sum at the group's first row.
-    const af::array suffix = af::flip(af::accum(af::flip(s.weight, 0), 0), 0);
+    const af::array suffix = CumulativeLogSumExp(s.eta, af::constant(1, n, b8), true);
 
     // Tie groups: a group starts where the time changes, ends before the next
     // change.
@@ -81,7 +119,7 @@ SortedBatch Sort(const Tensor& predictions, const Tensor& targets, size_t rows) 
     const af::array group = (af::accum(starts.as(s32), 0) - 1).as(u32);
     const af::array first = af::lookup(af::where(starts), group);
     s.last = af::lookup(af::where(ends), group);
-    s.risk = af::lookup(suffix, first);
+    s.log_risk = af::lookup(suffix, first);
     s.events = af::sum(s.event);
     return s;
 }
@@ -102,8 +140,7 @@ Tensor CoxLoss::Forward(const Tensor& predictions, const Tensor& targets) {
     const size_t rows = CheckedRows(predictions, targets);
     try {
         const SortedBatch s = Sort(predictions, targets, rows);
-        const af::array log_risk = af::log(s.risk) + af::tile(s.max_eta, static_cast<unsigned>(rows));
-        const af::array partial = af::sum(s.event * (s.eta - log_risk));
+        const af::array partial = af::sum(s.event * (s.eta - s.log_risk));
         af::array loss = -partial / SafeEvents(s.events);
         loss.eval();
         events_ = Tensor::FromRowMajorFlatArray(s.events, {1});
@@ -118,12 +155,14 @@ Tensor CoxLoss::Backward(const Tensor& predictions, const Tensor& targets) {
     const size_t rows = CheckedRows(predictions, targets);
     try {
         const SortedBatch s = Sort(predictions, targets, rows);
-        // Sum over events i with t_i <= t_k of 1 / R_i: the prefix sum at the
-        // last row of k's tie group.
-        const af::array prefix = af::accum(s.event / s.risk, 0);
-        const af::array reach = af::lookup(prefix, s.last);
-        const af::array sorted_gradient =
-            -(s.event - s.weight * reach) / af::tile(SafeEvents(s.events), static_cast<unsigned>(rows));
+        // exp(eta_k) times the sum over events i with t_i <= t_k of 1 / R_i:
+        // the log of that sum is the prefix log-sum of -log R_i over events,
+        // at the last row of k's tie group; eta_k + it is at most log E (k is
+        // in each such i's risk set), so its exp neither overflows nor is lost.
+        const af::array log_reach =
+            af::lookup(CumulativeLogSumExp(-s.log_risk, s.event > 0.5f, false), s.last);
+        const af::array sorted_gradient = -(s.event - af::exp(s.eta + log_reach)) /
+                                          af::tile(SafeEvents(s.events), static_cast<unsigned>(rows));
         // Back to the batch's row order: the inverse of the sort's order.
         af::array unused;
         af::array inverse;

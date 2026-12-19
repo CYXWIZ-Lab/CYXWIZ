@@ -9,7 +9,9 @@
 //     (Float32 on the device); its mean denominator is the event count,
 //     exactly. Distinct and tied times, one event, every row an event, no
 //     event (0 and a zero gradient), log risks near 90 (exp overflows Float32
-//     without the shift), one row, 600 rows.
+//     without a shift), log risks spread over 160 and over 600 (one shift for
+//     the batch would underflow the late rows' risk sets to 0: loss inf, NaN
+//     gradient), log risks near 1000, one row, 600 rows.
 //   - ConcordanceIndex (core/concordance_index.h): lifelines'
 //     concordance_index(T, -risk, E) within 1e-12: tied times and risks, heavy
 //     censoring, equal risks, an event and a censored row at one time, two
