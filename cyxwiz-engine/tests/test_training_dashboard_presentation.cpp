@@ -381,13 +381,15 @@ int main() {
     td::HeaderFacts tte = h;
     tte.time_to_event = true;
     tte.test_c_index_text = "0.718 (A 0.733, B 0.703)";
+    tte.test_loss = 4.4761;  // a Cox loss: about the log of the risk sets' size
+    tte.checkpoint_val_loss = 4.3125;
     head = td::BuildHeader(done, tte);
-    Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 0.2220" &&
-              head.active_model_detail == "(validation loss 0.2554)",
+    Check(head.test == "Held-out test: C-index 0.718 (A 0.733, B 0.703), loss 4.4761" &&
+              head.active_model_detail == "(validation loss 4.3125)",
           "time to event: " + head.test + " " + head.active_model_detail);
     tte.test_c_index_text.clear();
     head = td::BuildHeader(done, tte);
-    Check(head.test == "Held-out test: C-index (no comparable pair), loss 0.2220", "time to event, no pair: " + head.test);
+    Check(head.test == "Held-out test: C-index (no comparable pair), loss 4.4761", "time to event, no pair: " + head.test);
     {
         // The latest batches of the first epoch (a time-to-event run's batches report accuracy 0).
         td::RunFacts plain_run;

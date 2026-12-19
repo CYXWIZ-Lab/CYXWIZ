@@ -122,6 +122,8 @@ features as its other columns.
 ## Limits
 
 - Risk sets are the batch: a small batch compares each row with few others.
+- Cox loss values depend on the size of the batch's risk sets, so compare losses
+  only between runs with the same batch size; compare models by their C-index.
 - The Cox Loss reads times as 32-bit numbers: times within about 1 part in
   16 million of each other (timestamps in seconds, for example) count as tied
   in the loss. Give such times as durations from a start. The C-index reads
