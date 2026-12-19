@@ -1980,8 +1980,10 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column "
             "(a new Normalize on a table starts there); with One value the run start and Compile note columns "
             "whose spreads differ more than 100 times",
-            "An image kept as a table (one column per pixel, 0 to 255 or 0 to 1): Per: One value (a new Normalize "
-            "there stays at it); Each column would turn a rare value at a border pixel into a very large one",
+            "Columns that share one range (16 or more, all whole numbers 0 to 255 or all within 0..1, such as an "
+            "image kept as a table): Per: One value (a new Normalize there stays at it); Each column would turn a "
+            "rare value in a column that is almost always the same into a very large one. An id column without a "
+            "role makes the table mixed: give it a role",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
             "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

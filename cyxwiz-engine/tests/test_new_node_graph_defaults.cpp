@@ -100,11 +100,12 @@ struct PinnedGraph {
     }
 };
 
-PinnedGraph TableGraph(bool tokenized) {
+PinnedGraph TableGraph(bool tokenized, const std::string& column_roles = {}) {
     PinnedGraph g;
-    const int data = g.Add(gui::NodeType::DataInput, "Rows",
-                           {{"dataset_name", "normalize_default_rows"}, {"label_column", "y"},
-                            {"file_category", "tabular"}});
+    std::map<std::string, std::string> rows = {
+        {"dataset_name", "normalize_default_rows"}, {"label_column", "y"}, {"file_category", "tabular"}};
+    if (!column_roles.empty()) rows["column_roles"] = column_roles;
+    const int data = g.Add(gui::NodeType::DataInput, "Rows", rows);
     const int split = g.Add(gui::NodeType::DataSplit, "Split");
     const int loader = g.Add(gui::NodeType::DataLoader, "Loader", {{"batch_size", "4"}});
     g.Connect(data, split);
@@ -131,8 +132,9 @@ PinnedGraph TableGraph(bool tokenized) {
 // a table (20 columns of whole numbers 0..255: 4 border columns always 0, a
 // faint one 1 in a single row, one 255 in a single row, the rest spread over
 // 0..255), or columns in other units (a 0/1 flag beside counts in the
-// thousands).
-std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels) {
+// thousands). `row_id`: a row number column too (1000 onwards), as a table
+// keeps an id it was never told is one.
+std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels, bool row_id = false) {
     std::vector<std::shared_ptr<arrow::Field>> fields;
     std::vector<std::shared_ptr<arrow::Array>> arrays;
     const auto add = [&](const std::string& name, const std::function<int64_t(int)>& value) {
@@ -156,6 +158,7 @@ std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels) {
         add("flag", [](int row) -> int64_t { return row % 3 == 0 ? 1 : 0; });
         add("count", [](int row) -> int64_t { return 1000 + 250 * row; });
     }
+    if (row_id) add("row_id", [](int row) -> int64_t { return 1000 + row; });
     add("y", [](int row) -> int64_t { return row % 2; });
     return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays),
                                                   "normalize_default_rows");
@@ -383,6 +386,26 @@ int main() {
                   loaded ? "the first Normalize on pixels kept as a table stays at One value, before any Compile: " + per
                          : "the first Normalize on a table not loaded yet starts at Each column: " + per);
         }
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
+    // All or nothing: a row id beside the pixels, not marked, makes the table
+    // mixed (Each column); given the id role, it is left out of the features
+    // and the pixels stay at One value.
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        const auto rows = RowsTable(true, true);
+        auto installed = catalog;
+        installed.arrow_dataset = [rows](const std::string& name) {
+            return name == "normalize_default_rows" ? rows : std::shared_ptr<cyxwiz::ArrowDataset>();
+        };
+        cyxwiz::SetGraphDatasetCatalog(installed);
+        const PinnedGraph unmarked = TableGraph(false);
+        const std::string per_unmarked = unmarked.Find(unmarked.normalize).parameters.at("per");
+        Check(per_unmarked == "column", "pixels beside an unmarked row id are a mixed table: " + per_unmarked);
+        const PinnedGraph marked = TableGraph(false, R"({"row_id": "id"})");
+        const std::string per_marked = marked.Find(marked.normalize).parameters.at("per");
+        Check(per_marked == "one", "the row id given the id role leaves the pixels at One value: " + per_marked);
         cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 

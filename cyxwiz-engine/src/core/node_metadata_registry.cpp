@@ -1747,13 +1747,14 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                 "StandardScaler does. Every choice is kept with the trained model and its "
                                 "checkpoints, so Run Test, a warm start and a resume use the same values; column "
                                 "refuses a table whose columns are renamed or reordered since. A new Normalize on a "
-                                "graph whose training Data Input is a table starts at column, except on an image kept "
-                                "as a table (at least 16 feature columns, every one whole numbers 0 to 255 or every "
-                                "one values 0 to 1), which stays at one: there a border pixel that is almost always 0 "
-                                "would get a tiny std and a rare value a very large result. With one on a table "
-                                "whose columns' stds differ more than 100 times (not such an image), and with column "
-                                "on such an image, a note says so at the run start and, for a table in memory, in "
-                                "Compile. Compile refuses column on images, audio, text and time series, and channel "
+                                "graph whose training Data Input is a table starts at column, except on a table whose "
+                                "feature columns share one range (at least 16, every one whole numbers 0 to 255 or "
+                                "every one within 0..1, such as an image kept as a table), which stays at one: there "
+                                "a column that is almost always the same would get a tiny std and a rare value a very "
+                                "large result. One other column (an id or index without a role) makes the table "
+                                "mixed: give it a role to leave it out. With one on a table whose columns' stds "
+                                "differ more than 100 times, and with column on columns that share one range, a "
+                                "note says so at the run start and, for a table in memory, in Compile. Compile refuses column on images, audio, text and time series, and channel "
                                 "on data that is not images",
                                 {"one", "channel", "column"}, "", "Per"};
         per.enum_labels = {"One value", "Each channel", "Each column"};

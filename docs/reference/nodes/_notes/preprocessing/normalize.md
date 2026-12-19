@@ -49,11 +49,13 @@ Split only, so the validation and test rows never shape them.
   divided by 1 and becomes 0. With *One value* on a table whose column
   stds differ more than 100 times, a note names the narrowest and widest
   columns: in the run log, in Properties and, for a table in memory, in
-  Compile (a sample of at most 1,000,000 values). An image kept as a table
-  (at least 16 feature columns, every one whole numbers 0 to 255, or every
-  one values 0 to 1) is the exception: a new Normalize on it stays at *One
-  value*, *One value* gets no spread note there, and *Each column* gets a
-  note that *One value* fits it.
+  Compile (a sample of at most 1,000,000 values). A table whose feature
+  columns share one range (at least 16, every one whole numbers 0 to 255,
+  or every one within 0..1, such as an image kept as a table) is the
+  exception: a new Normalize on it stays at *One value*, *One value* gets
+  no spread note there, and *Each column* gets a note that *One value*
+  fits it. One other column (an id or index without a role) makes the
+  table mixed: give it a role to leave it out of the features.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).
   **Run Test**, a supplied test file and a loaded checkpoint use the

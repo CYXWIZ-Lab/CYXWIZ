@@ -539,7 +539,8 @@ void CheckColumnsOfOneKind() {
     GraphPreprocessingConfig each = config.preprocessing;
     each.norm_per_column = true;
     Check(MeasureNormalizationOnTrain(pixels, each, error), "pixels measured with Each column: " + error);
-    Check(each.norm_scale_note.find("Every feature column holds whole numbers from 0 to 255") == 0 &&
+    Check(each.norm_scale_note.find("Every feature column holds whole numbers from 0 to 255, so one mean and std "
+                                    "fits them all") == 0 &&
               each.norm_scale_note.find("Per: One value") != std::string::npos,
           "Each column on pixels notes that One value fits them: " + each.norm_scale_note);
     std::vector<float> scaled;
@@ -548,8 +549,9 @@ void CheckColumnsOfOneKind() {
     GraphPreprocessingConfig unit_each = config.preprocessing;
     unit_each.norm_per_column = true;
     Check(MeasureNormalizationOnTrain(unit, unit_each, error) &&
-              unit_each.norm_scale_note.find("values from 0 to 1") != std::string::npos,
-          "pixels scaled to 0..1 too: " + unit_each.norm_scale_note);
+              unit_each.norm_scale_note.find("Every feature column already lies within 0..1, so one mean and std "
+                                             "fits them all") == 0,
+          "columns within 0..1 too: " + unit_each.norm_scale_note);
 
     // Compile's sample: a bounded read, kept for the table and its columns.
     const auto table_of = [](const std::vector<float>& values, int rows) {

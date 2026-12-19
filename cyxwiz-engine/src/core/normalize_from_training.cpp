@@ -199,11 +199,11 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
     const ColumnsKind kind = ColumnsOfOneKind(columns);
     if (!per_column) return kind == ColumnsKind::Mixed ? SpreadNote(columns, names) : std::string();
     if (kind == ColumnsKind::Mixed) return {};
-    return std::string("Every feature column holds ") +
-           (kind == ColumnsKind::Bytes ? "whole numbers from 0 to 255, like 8-bit pixels"
-                                       : "values from 0 to 1, like pixels scaled to 0..1") +
-           ": Each column gives a column that is almost always the same (a border pixel) a tiny std, so a rare "
-           "value there becomes very large. Per: One value scales them all by one mean and std.";
+    return std::string("Every feature column ") +
+           (kind == ColumnsKind::Bytes ? "holds whole numbers from 0 to 255" : "already lies within 0..1") +
+           ", so one mean and std fits them all: Each column gives a column that is almost always the same (an "
+           "image's border pixel, a flag rarely set) a tiny std, so a rare value there becomes very large. Per: One "
+           "value scales them all by one mean and std.";
 }
 
 namespace {

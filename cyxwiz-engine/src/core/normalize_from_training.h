@@ -64,15 +64,17 @@ struct ColumnSpread {
     double count = 0.0;
 };
 
-// Columns of one kind (owner 2026-12-19, TOFIX270 gap 20 A): an image kept
-// as a table, one column per pixel. At least kOneKindMinColumns feature
-// columns, and every one holds values from 0 to 1 (pixels scaled to 0..1),
-// or every one whole numbers from 0 to 255 (8-bit pixels). One mean and std
-// fits them all; Each column would give a border pixel that is almost always
-// 0 a tiny std, so a rare value there becomes very large. A new Normalize on
-// such a table stays at One value, and the spread note stays quiet. Fewer
-// columns are not taken for pixels: a small table of whole numbers (an age
-// beside 0/1 flags) is columns in other units.
+// Columns of one kind (owner 2026-12-19, TOFIX270 gap 20 A): feature
+// columns that share one range, such as an image kept as a table, one
+// column per pixel. At least kOneKindMinColumns feature columns, and every
+// one lies within 0..1, or every one holds whole numbers from 0 to 255. One
+// mean and std fits them all; Each column would give a column that is almost
+// always the same (a border pixel) a tiny std, so a rare value there becomes
+// very large. A new Normalize on such a table stays at One value, and the
+// spread note stays quiet. All or nothing: one other column (an id without
+// a role) makes the table Mixed. Fewer columns are never one kind: a small
+// table of whole numbers (an age beside 0/1 flags) is columns in other
+// units.
 enum class ColumnsKind { Mixed, UnitRange, Bytes };
 inline constexpr size_t kOneKindMinColumns = 16;
 ColumnsKind ColumnsOfOneKind(const std::vector<ColumnSpread>& columns);

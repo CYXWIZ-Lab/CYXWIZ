@@ -94,15 +94,17 @@ column** gives every column its own mean and std, so each one is centred at
   the model is tested or trained further: a table whose columns are
   renamed or reordered is refused, naming the first column that differs.
 
-### Images kept as a table
+### Columns that share one range
 
-Some tables hold an image, one column per pixel (a CSV of handwritten
-digits, for example). There **One value** is the right choice: a border
-pixel that is almost always 0 has a tiny std, so **Each column** would turn
-a rare value there into a very large one. The Engine treats a table as
-pixels when it has at least 16 feature columns and every one holds whole
-numbers from 0 to 255 (8-bit pixels), or every one holds values from 0 to
-1 (pixels scaled to 0..1):
+Some tables hold many columns in one range: an image kept as a table, one
+column per pixel (a CSV of handwritten digits, for example), or many
+scores that already lie within 0..1. There **One value** is the right
+choice: one mean and std fits them all, while a column that is almost
+always the same (a border pixel that is almost always 0) has a tiny std,
+so **Each column** would turn a rare value there into a very large one.
+The Engine treats a table this way when it has at least 16 feature columns
+and every one holds whole numbers from 0 to 255, or every one lies within
+0..1:
 
 - A new Normalize on such a table stays at **One value** when the table
   is loaded and no step before the Data Split makes it (the Engine reads
@@ -112,8 +114,12 @@ numbers from 0 to 255 (8-bit pixels), or every one holds values from 0 to
 - **One value** on such a table gets no spread note.
 - **Each column** on such a table gets a note, at the run start and in
   **Compile**, that **One value** scales them all by one mean and std.
-- Fewer than 16 columns are never taken for pixels: a small table of whole
-  numbers (an age beside 0/1 flags) is columns in other units.
+- It is all or nothing: one other feature column makes the table mixed.
+  An id or row index left in the table without a role (1, 2, 3, ... past
+  255) is such a column. Give it a role (**id**, or **ignore**) in the
+  Data Input's column roles, or remove it, so it is not a feature.
+- Fewer than 16 columns never count: a small table of whole numbers (an
+  age beside 0/1 flags) is columns in other units.
 - The [Standard Scaler](../../reference/nodes/preprocessing/standard-scaler.md) node does the same scaling as a table step,
   fitted on the training rows; **Each column** does it inside Normalize,
   measured on the training part at every run and kept with the model.

@@ -95,7 +95,8 @@ void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>
     if (NewNormalizeReadsAudio(nodes, links, upstream_node_id)) {
         node.parameters["statistics"] = "per_bin";
     } else if (const gui::MLNode* table = NewNormalizeTableSource(nodes, links, upstream_node_id)) {
-        // Pixels kept as a table stay at One value (ColumnsOfOneKind).
+        // Columns that share one range (an image kept as a table) stay at
+        // One value (ColumnsOfOneKind).
         if (!TableColumnsOfOneKind(nodes, links, *table)) node.parameters["per"] = "column";
     }
 }
