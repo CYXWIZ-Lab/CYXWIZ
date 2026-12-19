@@ -97,6 +97,63 @@ KaplanMeierCurve KaplanMeier(const std::vector<double>& times, const std::vector
 
 // ---- Log-rank -----------------------------------------------------------------
 
+namespace {
+
+// z' pinv(V) z for a symmetric m x m V, as numpy's pinv (lifelines'
+// multivariate_logrank_test): V = Q diag(w) Q' by cyclic Jacobi rotations,
+// then the sum of (q_i . z)^2 / w_i over the eigenvalues above 1e-12 x the
+// largest (a group never at risk at an event time gives V a zero row: that
+// direction is left out, as numpy's cutoff leaves it out).
+double PseudoInverseForm(std::vector<double> a, const std::vector<double>& z, size_t m) {
+    std::vector<double> q(m * m, 0.0);
+    for (size_t i = 0; i < m; ++i) q[i * m + i] = 1.0;
+    double total = 0.0;
+    for (const double x : a) total += x * x;
+    for (int sweep = 0; sweep < 64; ++sweep) {
+        double off = 0.0;
+        for (size_t p = 0; p < m; ++p)
+            for (size_t r = p + 1; r < m; ++r) off += a[p * m + r] * a[p * m + r];
+        if (off <= 1e-32 * total) break;
+        for (size_t p = 0; p < m; ++p) {
+            for (size_t r = p + 1; r < m; ++r) {
+                const double apr = a[p * m + r];
+                if (apr == 0.0) continue;
+                const double theta = (a[r * m + r] - a[p * m + p]) / (2.0 * apr);
+                const double t = (theta >= 0.0 ? 1.0 : -1.0) / (std::abs(theta) + std::sqrt(theta * theta + 1.0));
+                const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+                for (size_t k = 0; k < m; ++k) {  // A J
+                    const double akp = a[k * m + p], akr = a[k * m + r];
+                    a[k * m + p] = c * akp - s * akr;
+                    a[k * m + r] = s * akp + c * akr;
+                }
+                for (size_t k = 0; k < m; ++k) {  // J' (A J)
+                    const double apk = a[p * m + k], ark = a[r * m + k];
+                    a[p * m + k] = c * apk - s * ark;
+                    a[r * m + k] = s * apk + c * ark;
+                }
+                for (size_t k = 0; k < m; ++k) {  // Q J
+                    const double qkp = q[k * m + p], qkr = q[k * m + r];
+                    q[k * m + p] = c * qkp - s * qkr;
+                    q[k * m + r] = s * qkp + c * qkr;
+                }
+            }
+        }
+    }
+    double largest = 0.0;
+    for (size_t i = 0; i < m; ++i) largest = std::max(largest, std::abs(a[i * m + i]));
+    double form = 0.0;
+    for (size_t i = 0; i < m; ++i) {
+        const double w = a[i * m + i];
+        if (!(std::abs(w) > 1e-12 * largest)) continue;
+        double proj = 0.0;
+        for (size_t k = 0; k < m; ++k) proj += q[k * m + i] * z[k];
+        form += proj * proj / w;
+    }
+    return form;
+}
+
+}  // namespace
+
 LogRankResult LogRank(const std::vector<double>& times, const std::vector<double>& events,
                       const std::vector<int>& group, int groups) {
     LogRankResult r;
@@ -143,37 +200,16 @@ LogRankResult LogRank(const std::vector<double>& times, const std::vector<double
     }
     if (total_events <= 0.0) return r;
 
-    // (O - E)' V^-1 (O - E) over the first k - 1 groups (Gaussian elimination
-    // with partial pivoting; a singular V leaves the test not computed).
+    // (O - E)' pinv(V) (O - E) over the first k - 1 groups, on k - 1 df, as
+    // lifelines (a singular V, from a group never at risk at an event time,
+    // is answered by the pseudo-inverse, not refused).
     const size_t m = k - 1;
-    std::vector<double> a(m * (m + 1));
+    std::vector<double> a(m * m), z(m);
     for (size_t g = 0; g < m; ++g) {
-        for (size_t h = 0; h < m; ++h) a[g * (m + 1) + h] = v[g * k + h];
-        a[g * (m + 1) + m] = r.observed[g] - r.expected[g];
+        for (size_t h = 0; h < m; ++h) a[g * m + h] = v[g * k + h];
+        z[g] = r.observed[g] - r.expected[g];
     }
-    double scale = 0.0;
-    for (size_t g = 0; g < m; ++g) scale = std::max(scale, std::abs(v[g * k + g]));
-    for (size_t p = 0; p < m; ++p) {
-        size_t pivot = p;
-        for (size_t q = p + 1; q < m; ++q)
-            if (std::abs(a[q * (m + 1) + p]) > std::abs(a[pivot * (m + 1) + p])) pivot = q;
-        if (!(std::abs(a[pivot * (m + 1) + p]) > 1e-12 * std::max(scale, 1e-300))) return r;
-        if (pivot != p)
-            for (size_t j = 0; j <= m; ++j) std::swap(a[p * (m + 1) + j], a[pivot * (m + 1) + j]);
-        for (size_t q = p + 1; q < m; ++q) {
-            const double f = a[q * (m + 1) + p] / a[p * (m + 1) + p];
-            for (size_t j = p; j <= m; ++j) a[q * (m + 1) + j] -= f * a[p * (m + 1) + j];
-        }
-    }
-    std::vector<double> x(m, 0.0);
-    for (size_t p = m; p-- > 0;) {
-        double value = a[p * (m + 1) + m];
-        for (size_t j = p + 1; j < m; ++j) value -= a[p * (m + 1) + j] * x[j];
-        x[p] = value / a[p * (m + 1) + p];
-    }
-    double chi = 0.0;
-    for (size_t g = 0; g < m; ++g) chi += (r.observed[g] - r.expected[g]) * x[g];
-    r.chi_square = std::max(0.0, chi);
+    r.chi_square = std::max(0.0, PseudoInverseForm(std::move(a), z, m));
     r.df = static_cast<int>(m);
     r.p_value = StatisticalTests::ChiSquareSf(r.chi_square, static_cast<double>(m));
     r.computed = true;

@@ -37,7 +37,8 @@ lifelines' KaplanMeierFitter (each observed time's survival, number at risk,
 events and censored rows; the median survival time, inf when not reached) and
 multivariate_logrank_test (chi-square, degrees of freedom, p-value). Cases with
 tied times shared by events and censored rows, heavy censoring, a curve that
-never reaches 0.5, two groups and four groups.
+never reaches 0.5, two groups and four groups, and a group with no row at risk
+at any event time (a singular variance: lifelines' pseudo-inverse).
 
 All data is synthetic (columns time, event, risk, stratum, group, x1..x4),
 drawn from fixed seeds.
@@ -339,6 +340,15 @@ def log_rank_cases():
     time = rng.integers(1, 30, 90).astype(float)
     event = (rng.random(90) < 0.5).astype(float)
     cases.append(log_rank_case("three groups, no difference", time, event, group))
+    # A group with no row at risk at any event time (every row censored before
+    # the first event): V is singular and lifelines answers with its
+    # pseudo-inverse, on groups - 1 df.
+    g0 = rng.exponential(20.0, 40).round(1) + 5.0
+    g2 = rng.exponential(12.0, 40).round(1) + 5.0
+    time = np.concatenate([g0, [1.0, 1.5, 2.0, 2.5, 3.0, 4.0], g2])
+    event = np.concatenate([(rng.random(40) < 0.8), np.zeros(6), (rng.random(40) < 0.8)]).astype(float)
+    group = np.array([0] * 40 + [1] * 6 + [2] * 40)
+    cases.append(log_rank_case("three groups, one never at risk at an event", time, event, group))
     return cases
 
 

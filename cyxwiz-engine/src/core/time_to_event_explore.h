@@ -49,8 +49,10 @@ KaplanMeierCurve KaplanMeier(const std::vector<double>& times, const std::vector
 
 // The log-rank test that the groups share one survival curve: at each event
 // time the events of each group against those expected from its rows at risk,
-// with the hypergeometric variance; chi-square = (O - E)' V^-1 (O - E) over
-// all but the last group, on groups - 1 degrees of freedom.
+// with the hypergeometric variance; chi-square = (O - E)' pinv(V) (O - E) over
+// all but the last group, on groups - 1 degrees of freedom (lifelines'
+// multivariate_logrank_test: a group never at risk at an event time makes V
+// singular, and the pseudo-inverse leaves it out).
 struct LogRankResult {
     bool computed = false;
     double chi_square = NAN;
