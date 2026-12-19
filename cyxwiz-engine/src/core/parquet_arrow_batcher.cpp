@@ -6,6 +6,7 @@
 #include "label_vocabulary.h"
 #include "class_label_range.h"
 #include "missing_values.h"
+#include "time_to_event_target.h"
 #include "normalize_divisor.h"
 #include "feature_column_gather.h"
 #include "class_balance.h"
@@ -166,7 +167,7 @@ void ParquetArrowBatcher::ExcludeColumns(const std::vector<std::string>& names) 
                  removed.size(), list, num_features_);
 }
 
-void ParquetArrowBatcher::SetTargetColumns(size_t width) {
+void ParquetArrowBatcher::SetTargetColumns(size_t width, const std::string& event_column) {
     if (width < 1) {
         throw std::invalid_argument(
             "ParquetArrowBatcher regression target width must be at least 1");
@@ -180,12 +181,14 @@ void ParquetArrowBatcher::SetTargetColumns(size_t width) {
     label_col_indices_.clear();
     label_col_indices_.push_back(label_col_idx_);
     for (size_t target = 1; target < width; ++target) {
-        const std::string name = label_column_ + "_" + std::to_string(target);
+        // A time-to-event target's second column is its event column.
+        const bool event = target == 1 && !event_column.empty();
+        const std::string name = event ? event_column : label_column_ + "_" + std::to_string(target);
         const int index = schema->GetFieldIndex(name);
         if (index < 0) {
             throw std::invalid_argument(
-                "ParquetArrowBatcher missing ordered regression target column '" +
-                name + "'");
+                event ? "ParquetArrowBatcher: the event column '" + name + "' is not in the table"
+                      : "ParquetArrowBatcher missing ordered regression target column '" + name + "'");
         }
         label_col_indices_.push_back(index);
     }
@@ -782,7 +785,8 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
         throw std::logic_error("ParquetArrowBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");
     ExcludeColumns(transform.excluded_columns);
-    if (transform.form == TargetForm::Float && transform.target_width > 0) SetTargetColumns(transform.target_width);
+    if (transform.form == TargetForm::Float && transform.target_width > 0)
+        SetTargetColumns(transform.target_width, transform.event_column);
     const size_t width = std::max<size_t>(1, label_col_indices_.size());
     if (!transform.target_scales.empty() &&
         (transform.target_scales.size() != width || transform.target_offsets.size() != width))
@@ -1125,6 +1129,38 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
 
 size_t ParquetArrowBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
+}
+
+bool ParquetArrowBatcher::ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                           std::vector<std::string>& values, std::string& error) const {
+    if (!dataset_) {
+        error = "the file is not open";
+        return false;
+    }
+    const int64_t total = dataset_->GetNumRows();
+    for (const int64_t row : rows) {
+        if (row < 0 || row >= total) {
+            error = "row " + std::to_string(row) + " is outside the file";
+            return false;
+        }
+    }
+    values.assign(rows.size(), std::string());
+    // Only the row groups that hold a wanted row are read.
+    std::vector<int64_t> sorted = rows;
+    std::sort(sorted.begin(), sorted.end());
+    for (int g = 0; g < dataset_->GetNumRowGroups(); ++g) {
+        const int64_t first = dataset_->GetRowGroupFirstRow(g);
+        const int64_t end = first + dataset_->GetRowGroupSize(g);
+        const auto wanted = std::lower_bound(sorted.begin(), sorted.end(), first);
+        if (wanted == sorted.end() || *wanted >= end) continue;
+        const auto chunked = dataset_->ReadRowGroupColumn(g, column);
+        if (!chunked) {
+            error = "the file has no column '" + column + "'";
+            return false;
+        }
+        ColumnTextAt(*chunked, first, rows, values);
+    }
+    return true;
 }
 
 std::optional<Batch> ParquetArrowBatcher::GetSourceSamples(const std::vector<size_t>& indices) {

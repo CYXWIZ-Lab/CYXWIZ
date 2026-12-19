@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <numeric>
 #include <stdexcept>
-#include <unordered_map>
+#include <map>
 
 namespace cyxwiz {
 
@@ -107,15 +107,13 @@ ConcordanceResult ConcordanceIndex(const std::vector<double>& times, const std::
         return result;
     }
     result.stratified = true;
-    std::unordered_map<std::string, size_t> slot;
+    // By name, so the order does not follow the rows' (shuffled) order.
+    std::map<std::string, std::vector<size_t>> by_name;
+    for (size_t i = 0; i < strata.size(); ++i) by_name[strata[i]].push_back(i);
     std::vector<std::vector<size_t>> members;
-    for (size_t i = 0; i < strata.size(); ++i) {
-        const auto [it, added] = slot.emplace(strata[i], members.size());
-        if (added) {
-            members.emplace_back();
-            result.strata.push_back(StratumConcordance{strata[i], 0, std::nullopt});
-        }
-        members[it->second].push_back(i);
+    for (auto& [name, rows] : by_name) {
+        result.strata.push_back(StratumConcordance{name, 0, std::nullopt});
+        members.push_back(std::move(rows));
     }
     double sum = 0.0;
     size_t scored = 0;

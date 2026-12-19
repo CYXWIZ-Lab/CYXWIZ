@@ -271,6 +271,7 @@ const char* NodeDocumentationManager::GetCategoryName(NodeType type) {
         case NodeType::HuberLoss:
         case NodeType::NLLLoss:
         case NodeType::PreferencePairLoss:
+        case NodeType::CoxLoss:
         case NodeType::SoftDiceLoss:
         case NodeType::TverskyLoss:
         case NodeType::JaccardLoss:
@@ -1497,6 +1498,27 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Use after supervised fine-tuning, on prompts with a chosen and a rejected answer",
             "Takes raw token scores [N,T,C], as Cross Entropy does",
             "Start the run from the SFT checkpoint: by default it is also the reference model"
+        },
+        "Loss Functions"
+    };
+
+    docs_[NodeType::CoxLoss] = {
+        "Cox Loss",
+        "Time to event (also called survival analysis): for a table with a time column and an event column (1 = the "
+        "event happened, 0 = censored, followed up to that time with no event yet). The model gives one log risk per "
+        "row; rows whose event comes sooner should get a higher risk.",
+        "Computes the negative Cox partial log-likelihood with Breslow ties, the mean over the batch's events: "
+        "-(1/E) sum over events i of (eta_i - log sum over rows j with t_j >= t_i of exp(eta_j)).",
+        {
+            {"ties", "Breslow: every row still at risk at a tied time is in the risk set (lifelines, PyTorch reference)"},
+            {"strata_column", "Optional. The C-index is scored inside each group of this column, then averaged; the "
+                              "loss is unchanged"}
+        },
+        {
+            "Set the Data Input's Label column to the time and its Event column to the event",
+            "Risk sets are the batch: use large batches (the whole training set for a few thousand rows)",
+            "The model's last layer has 1 unit and no activation",
+            "The best epoch is the one with the highest validation C-index"
         },
         "Loss Functions"
     };

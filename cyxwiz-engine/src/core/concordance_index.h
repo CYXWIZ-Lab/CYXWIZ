@@ -54,7 +54,7 @@ struct ConcordanceResult {
     size_t rows = 0;
     size_t events = 0;
     bool stratified = false;
-    std::vector<StratumConcordance> strata;  // stratified: in order of first appearance
+    std::vector<StratumConcordance> strata;  // stratified: by name
 };
 
 // `strata` empty: every row together; else one label per row.

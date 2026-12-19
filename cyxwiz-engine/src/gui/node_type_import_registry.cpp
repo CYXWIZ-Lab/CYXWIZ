@@ -95,6 +95,7 @@ constexpr auto kNodeTypeImportNames = std::to_array<NodeTypeImportName>({
         {"HuberLoss", NodeType::HuberLoss},
         {"NLLLoss", NodeType::NLLLoss},
         {"PreferencePairLoss", NodeType::PreferencePairLoss},
+        {"CoxLoss", NodeType::CoxLoss},
         {"SoftDiceLoss", NodeType::SoftDiceLoss},
         {"TverskyLoss", NodeType::TverskyLoss},
         {"JaccardLoss", NodeType::JaccardLoss},

@@ -117,6 +117,8 @@ public:
     // each read from its row group.
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override;
     size_t SourceSampleCount() const override;
+    bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                          std::vector<std::string>& values, std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     // Not with a partition column (its values are not read here).
@@ -244,8 +246,9 @@ private:
     // Helpers
     void InitializeColumns();
     // The continuous target's `width` ordered columns (the label,
-    // <label>_1 ...), none a feature; throws when one is missing.
-    void SetTargetColumns(size_t width);
+    // <label>_1 ...), or a time-to-event target's two (the label, the time,
+    // and `event_column`), none a feature; throws when one is missing.
+    void SetTargetColumns(size_t width, const std::string& event_column);
     void ExcludeColumns(const std::vector<std::string>& names);
     void AssignRowGroups();
     void ShuffleEpochGroupOrder();

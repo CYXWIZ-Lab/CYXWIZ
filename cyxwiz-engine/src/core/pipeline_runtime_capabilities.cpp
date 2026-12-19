@@ -480,6 +480,8 @@ GetPipelineFailClosedRuntimeCapabilities() {
          gui::NodeType::NLLLoss, std::nullopt, false},
         {"PreferencePairLoss", "PreferencePairLoss is a training loss node; PipelineExecutor loss execution is not implemented",
          gui::NodeType::PreferencePairLoss, std::nullopt, false},
+        {"CoxLoss", "CoxLoss is a training loss node; PipelineExecutor loss execution is not implemented",
+         gui::NodeType::CoxLoss, std::nullopt, false},
         {"SGD", "SGD is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
          gui::NodeType::SGD, std::nullopt, false},
         {"Adam", "Adam is a training optimizer node; PipelineExecutor optimizer execution is not implemented",
@@ -1409,6 +1411,10 @@ GetPipelineSupportedTrainingRoleCapabilities() {
         // reference model.
         {gui::NodeType::PreferencePairLoss, PipelineTrainingSupportRole::Loss,
          "compiled into training loss configuration over the chosen and rejected token windows"},
+        // Time to event (TOFIX269 269.1): the batch's risk sets, a time and an
+        // event column as the target.
+        {gui::NodeType::CoxLoss, PipelineTrainingSupportRole::Loss,
+         "compiled into training loss configuration over the batch's time and event targets"},
         // Metric learning (TOFIX140 A5): the loss splits the stacked
         // [anchors; positives; negatives] embeddings of one model pass.
         {gui::NodeType::TripletLoss, PipelineTrainingSupportRole::Loss,

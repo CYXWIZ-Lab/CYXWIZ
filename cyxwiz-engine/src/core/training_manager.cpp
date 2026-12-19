@@ -802,6 +802,8 @@ void TrainingManager::TrainingThreadFunc(
         restored.reward_accuracy_history = run.reward_accuracy_history;
         restored.val_margin_history = run.val_margin_history;
         restored.val_reward_accuracy_history = run.val_reward_accuracy_history;
+        restored.c_index_history = run.c_index_history;
+        restored.val_c_index_history = run.val_c_index_history;
         const auto epochs_done = ResumedEpochs(restored);
         const bool regression = UsesRegressionMetrics(exec->GetConfig());
         {
@@ -870,6 +872,21 @@ void TrainingManager::TrainingThreadFunc(
                     objective_metrics.train_mae);
                 cached_metrics_.rmse_history.push_back(
                     objective_metrics.train_rmse);
+            } else if (objective_metrics.time_to_event_metrics) {
+                // Time to event: the C-index, never an accuracy.
+                cached_metrics_.time_to_event_metrics = true;
+                cached_metrics_.train_c_index = objective_metrics.train_c_index;
+                cached_metrics_.train_c_index_text = objective_metrics.train_c_index_text;
+                cached_metrics_.c_index_history.push_back(objective_metrics.train_c_index);
+                if (val_loss >= 0.0f) {
+                    cached_metrics_.val_c_index = objective_metrics.val_c_index;
+                    cached_metrics_.val_c_index_text = objective_metrics.val_c_index_text;
+                    cached_metrics_.val_c_index_history.push_back(objective_metrics.val_c_index);
+                }
+                cached_metrics_.best_val_c_index = objective_metrics.best_val_c_index;
+                cached_metrics_.best_c_index_epoch = objective_metrics.best_c_index_epoch;
+                cached_metrics_.train_batches = objective_metrics.train_batches;
+                cached_metrics_.train_batches_without_event = objective_metrics.train_batches_without_event;
             } else {
                 cached_metrics_.train_accuracy = train_acc;
                 cached_metrics_.accuracy_history.push_back(train_acc);
@@ -889,7 +906,7 @@ void TrainingManager::TrainingThreadFunc(
                         objective_metrics.val_mae);
                     cached_metrics_.val_rmse_history.push_back(
                         objective_metrics.val_rmse);
-                } else {
+                } else if (!objective_metrics.time_to_event_metrics) {
                     cached_metrics_.val_accuracy = val_acc;
                     cached_metrics_.val_accuracy_history.push_back(val_acc);
                 }
@@ -949,12 +966,46 @@ void TrainingManager::TrainingThreadFunc(
                     panel->AddCustomMetric("Val RMSE", epoch,
                         objective_metrics.val_rmse);
                 }
-            } else {
+            } else if (!objective_metrics.time_to_event_metrics) {
                 panel->ShowAccuracyPlot(true);
                 // Convert accuracy from fraction (0-1) to percentage (0-100).
                 panel->AddEpochAccuracy(epoch,
                     static_cast<double>(train_acc) * 100.0,
                     static_cast<double>(val_acc) * 100.0);
+            }
+            // Time to event (TOFIX269 269.1): the C-index curves and cards;
+            // the best epoch is the highest validation C-index.
+            if (objective_metrics.time_to_event_metrics) {
+                panel->ShowAccuracyPlot(false);
+                if (objective_metrics.train_c_index >= 0.0f)
+                    panel->AddCustomMetric("Train C-index", epoch, objective_metrics.train_c_index);
+                if (val_loss >= 0.0f && objective_metrics.val_c_index >= 0.0f)
+                    panel->AddCustomMetric("Val C-index", epoch, objective_metrics.val_c_index);
+                const TrainingMetrics run = exec->GetMetrics();
+                training_dashboard::RunFacts::TimeToEvent facts;
+                const auto series = [](const std::vector<float>& values, size_t first_epoch) {
+                    training_dashboard::Series out;
+                    for (size_t i = 0; i < values.size(); ++i) {
+                        out.x.push_back(static_cast<double>(first_epoch + i));
+                        out.y.push_back(values[i]);
+                    }
+                    return out;
+                };
+                facts.train_c_index = series(run.c_index_history, 1);
+                // Validated epochs only: their epochs are the validation loss's.
+                const size_t validation_freq = static_cast<size_t>(std::max(1, exec->GetConfig().validation_freq));
+                for (size_t i = 0; i < run.val_c_index_history.size(); ++i) {
+                    facts.val_c_index.x.push_back(static_cast<double>((i + 1) * validation_freq));
+                    facts.val_c_index.y.push_back(run.val_c_index_history[i]);
+                }
+                if (!facts.val_c_index.Empty()) facts.val_c_index.x.back() = epoch;
+                facts.val_text = run.val_c_index_text;
+                facts.strata = run.val_strata;
+                facts.batches = run.train_batches;
+                facts.batches_without_event = run.train_batches_without_event;
+                facts.best_epoch = run.best_c_index_epoch;
+                facts.best_c_index = run.best_val_c_index;
+                panel->SetTimeToEventFacts(std::move(facts));
             }
             // Pair / Retrieval Metrics (TOFIX140 A5), in percent like accuracy.
             {

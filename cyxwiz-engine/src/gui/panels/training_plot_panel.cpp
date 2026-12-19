@@ -809,6 +809,7 @@ training_dashboard::RunFacts TrainingPlotPanel::DashboardFacts() const {
         loss.val = series(part.val);
         f.losses.push_back(std::move(loss));
     }
+    f.time_to_event = time_to_event_;
     return f;
 }
 
@@ -1017,6 +1018,7 @@ void TrainingPlotPanel::ClearLocked() {
     val_accuracy_.values.clear();
     custom_metrics_.clear();
     loss_parts_.clear();
+    time_to_event_.reset();
     total_shown_ = true;
     materialization_events_.clear();
     materialization_output_dataset_.clear();

@@ -710,6 +710,9 @@ enum class NodeType {
     // ===== Appended speech layer (TOFIX251 251.16) =====
     LengthRegulator,    // token vectors repeated by their durations in frames (FastSpeech)
 
+    // ===== Appended time-to-event loss (TOFIX269 269.1) =====
+    CoxLoss,            // Cox partial likelihood (Breslow ties) over the batch: time + event targets
+
     // Special sentinel value
     Unknown
 };

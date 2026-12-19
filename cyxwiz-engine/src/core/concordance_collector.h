@@ -1,0 +1,78 @@
+#pragma once
+
+// A pass's rows for the C-index of a time-to-event run (TOFIX269 269.1): each
+// batch's log risks and (time, event) targets kept on the device as the pass
+// goes, read to the host once at the pass's end and scored there
+// (concordance_index.h). The count of batches without an event is summed on
+// the device too: a Cox Loss batch with no event adds nothing to the loss.
+
+#include "concordance_index.h"
+
+#include <cyxwiz/tensor.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cyxwiz {
+
+class IBatcher;
+
+class ConcordanceCollector {
+public:
+    ConcordanceCollector();
+    ~ConcordanceCollector();
+    ConcordanceCollector(ConcordanceCollector&&) noexcept;
+    ConcordanceCollector& operator=(ConcordanceCollector&&) noexcept;
+
+    // One batch: predictions [B] or [B, 1] (the log risk), targets [B, 2]
+    // (time, event), and the batch's dataset rows (Batch::row_ids; empty when
+    // the batcher does not report them). Nothing is read to the host.
+    void Add(const Tensor& predictions, const Tensor& targets, const std::vector<int64_t>& row_ids);
+    void Clear();
+    size_t Batches() const;
+
+    struct Rows {
+        std::vector<double> times;
+        std::vector<double> events;
+        std::vector<double> risks;
+        std::vector<int64_t> row_ids;  // one per row when every batch reported them, else empty
+        size_t batches = 0;
+        size_t batches_without_event = 0;
+    };
+    // Every batch's rows, in one read to the host.
+    Rows Read(std::string_view operation) const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+// A pass's C-index: of every row, or inside each group of `strata_column`
+// (read by row id from `batcher`, ColumnTextAtRows), then their mean. When the
+// strata cannot be read, the C-index of every row with `note` saying why.
+struct PassConcordance {
+    ConcordanceResult result;
+    size_t batches = 0;
+    size_t batches_without_event = 0;
+    std::string note;
+};
+PassConcordance ScorePassConcordance(const ConcordanceCollector::Rows& rows, const IBatcher* batcher,
+                                     const std::string& strata_column);
+
+// What is wrong with a pass's time-to-event rows, in words naming the
+// columns: a time that is not a number above 0, an event other than 0 and 1,
+// or (`need_event`: the training rows) no event at all. Empty when nothing is.
+// Every source is checked here, as its rows were batched, whatever made the
+// columns (a file, a pipeline step).
+std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const std::string& time_column,
+                                   const std::string& event_column, const std::string& where, bool need_event);
+
+// The strata column a run's Cox Loss names (empty: none).
+std::string ConcordanceStrataColumn(const std::map<std::string, std::string>& loss_params);
+
+}  // namespace cyxwiz

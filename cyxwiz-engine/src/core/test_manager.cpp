@@ -7,6 +7,7 @@ namespace cyxwiz {
 namespace {
 
 std::string TestingTaskMetricSummary(const TestingMetrics& metrics) {
+    if (metrics.time_to_event_mode) return " - C-index: " + metrics.test_c_index_text;
     if (metrics.regression_mode) {
         return " - MAE: " + std::to_string(metrics.test_mae) +
                " - RMSE: " + std::to_string(metrics.test_rmse);
@@ -246,7 +247,9 @@ void TestManager::TestingThreadFunc(
     }
 
     if (success) {
-        if (final_metrics.regression_mode) {
+        if (final_metrics.time_to_event_mode) {
+            spdlog::info("TestManager: Testing completed! C-index: {}", final_metrics.test_c_index_text);
+        } else if (final_metrics.regression_mode) {
             spdlog::info(
                 "TestManager: Regression testing completed! "
                 "MAE: {:.4f}, RMSE: {:.4f}",

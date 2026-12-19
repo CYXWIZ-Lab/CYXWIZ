@@ -26,6 +26,11 @@ void ValidateSparseTrainingContract(
         throw std::invalid_argument(
             "Sparse text feature training requires labels");
     }
+    if (UsesTimeToEventTargets(config)) {
+        throw std::invalid_argument(
+            "Sparse text feature training reads one target column; a time-to-event target (a time and an event "
+            "column) trains on table rows");
+    }
     if (UsesContinuousTargetMetrics(config) && config.target.width > 1) {
         throw std::invalid_argument(
             "Sparse text feature training currently supports one target "
@@ -149,9 +154,9 @@ TrainingBatcherSet BuildSparseTrainingBatchers(
             MaterializationMemoryContext{}, config.stratified, false, true,
             SparseSplitRule{true, config.dataset_roles.policy.shuffle,
                             static_cast<uint32_t>(std::max(0, config.split_seed)),
-                            config.test_ratio, UsesContinuousTargetMetrics(config)});
+                            config.test_ratio, UsesValueTargets(config)});
     };
-    const bool continuous_target = UsesContinuousTargetMetrics(config);
+    const bool continuous_target = UsesValueTargets(config);
     result.sparse_train = make(
         config.shuffle, true, BatcherPhase::Train,
         config.balance_classes && !continuous_target);

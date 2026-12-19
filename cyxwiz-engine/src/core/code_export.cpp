@@ -256,6 +256,13 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
                         ": preference tuning (DPO) is not exported; it scores the chosen answer against the "
                         "rejected one, each relative to a frozen reference model. Write it here\n";
             break;
+        // The Cox partial likelihood reads a time and an event per row, and
+        // the export reads one label column: not exported (TOFIX269 269.1).
+        case NodeType::CoxLoss:
+            out.setup = "    criterion = None  # " + EffectiveNodeName(*node) +
+                        ": time to event (Cox partial likelihood, Breslow ties, mean over the batch's events) is not "
+                        "exported; it reads a time and an event column per row. Write it here\n";
+            break;
         default:
             out.setup = "    criterion = None  # " + EffectiveNodeName(*node) +
                         ": PyTorch has no built-in loss for it; write it here\n";
@@ -264,18 +271,19 @@ PyTorchCriterion PyTorchCriterionFor(const MLNode* node, bool per_token, bool ma
     return out;
 }
 
-// The Preference Loss has no export: a template that always compiles a
-// cross-entropy says so, so the example does not train another loss unseen.
-// The graph's losses (GraphCodeExporter::ExportLosses): a Preference Loss
-// among them is named.
-std::string PreferenceLossNote(const std::vector<const MLNode*>& losses, const std::string& indent) {
-    const auto found = std::find_if(losses.begin(), losses.end(),
-                                    [](const MLNode* n) { return n && n->type == NodeType::PreferencePairLoss; });
+// The Preference Loss and the Cox Loss have no export: a template that always
+// compiles a cross-entropy says so, so the example does not train another loss
+// unseen. The graph's losses (GraphCodeExporter::ExportLosses): the first such
+// loss among them is named.
+std::string UnexportedLossNote(const std::vector<const MLNode*>& losses, const std::string& indent) {
+    const auto found = std::find_if(losses.begin(), losses.end(), [](const MLNode* n) {
+        return n && (n->type == NodeType::PreferencePairLoss || n->type == NodeType::CoxLoss);
+    });
     if (found == losses.end()) return {};
     const MLNode* node = *found;
-    return indent + "# " + EffectiveNodeName(*node) +
-           ": preference tuning (DPO) is not exported; the cross-entropy below is a placeholder, "
-           "not the graph's loss\n";
+    const char* what = node->type == NodeType::CoxLoss ? "time to event (Cox Loss)" : "preference tuning (DPO)";
+    return indent + "# " + EffectiveNodeName(*node) + ": " + what +
+           " is not exported; the cross-entropy below is a placeholder, not the graph's loss\n";
 }
 
 
@@ -2591,7 +2599,7 @@ std::string GraphCodeExporter::GenerateTensorFlowCode(const std::vector<int>& so
     code += "    model.summary()\n\n";
 
     code += "    # Compile model\n";
-    code += PreferenceLossNote(ExportLosses(), "    ");
+    code += UnexportedLossNote(ExportLosses(), "    ");
     code += "    model.compile(\n";
     code += "        optimizer='adam',\n";
     // The model ends in raw scores, as the Engine trains it: a last Softmax
@@ -2697,7 +2705,7 @@ std::string GraphCodeExporter::GenerateKerasCode(const std::vector<int>& sorted_
     code += "model.summary()\n\n";
 
     code += "# Compile model\n";
-    code += PreferenceLossNote(ExportLosses(), "");
+    code += UnexportedLossNote(ExportLosses(), "");
     code += "model.compile(\n";
     code += "    optimizer='adam',\n";
     code += "    loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),\n";
@@ -3162,7 +3170,7 @@ std::string GraphCodeExporter::GeneratePyCyxWizCode(const std::vector<int>& sort
     code += "    def train(self, x_train, y_train, epochs=10, learning_rate=0.001):\n";
     code += "        \"\"\"Training loop using CyxWiz backend\"\"\"\n";
     code += "        optimizer = cx.Adam(learning_rate=learning_rate)\n";
-    code += PreferenceLossNote(ExportLosses(), "        ");
+    code += UnexportedLossNote(ExportLosses(), "        ");
     code += "        loss_fn = cx.CrossEntropyLoss()\n\n";
     code += "        for epoch in range(epochs):\n";
     code += "            # Forward pass\n";

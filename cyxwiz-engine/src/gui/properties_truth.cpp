@@ -1169,6 +1169,7 @@ bool IsLossNode(NodeType type) {
            type == NodeType::HuberLoss ||
            type == NodeType::NLLLoss ||
            type == NodeType::PreferencePairLoss ||
+           type == NodeType::CoxLoss ||
            type == NodeType::SoftDiceLoss ||
            type == NodeType::TverskyLoss ||
            type == NodeType::JaccardLoss;
@@ -1204,6 +1205,29 @@ void AddLossTruth(NodeTruthReport& report, const MLNode& node) {
             false,
             false,
             "Empty: the Data Loader's Initialize from checkpoint is the reference model."));
+        return;
+    }
+
+    // Time to event (TOFIX269 269.1): Breslow ties, the mean over the batch's
+    // events, no reduction to choose; the strata column is the C-index's.
+    if (node.type == NodeType::CoxLoss) {
+        auto ties = ResolveStringProperty(node, "Ties", "ties", "breslow", TruthOwner::Runtime, true, false, false);
+        if (ties.effective_value != "breslow") {
+            ties.statuses.clear();
+            AddStatus(ties, TruthStatus::Unsupported);
+            ties.message = "Ties must be breslow (Breslow's approximation).";
+        } else {
+            ties.message = "Breslow's approximation for tied times, as lifelines and the PyTorch reference use. The "
+                           "loss is the mean over the batch's events. Risk sets are the batch: each row is compared "
+                           "only with rows in its own batch, so use large batches (the whole training set for a few "
+                           "thousand rows). A batch with no event adds nothing; the Training Dashboard counts them.";
+        }
+        report.properties.push_back(std::move(ties));
+        report.properties.push_back(ResolveStringProperty(
+            node, "Strata column", "strata_column", "", TruthOwner::Runtime, true, false, false,
+            "Optional. The C-index is scored inside each group of this column, then averaged (for example a site, "
+            "region or cohort column). The loss itself is unchanged. The best epoch is the one with the highest "
+            "validation C-index."));
         return;
     }
 
@@ -2960,6 +2984,7 @@ const std::vector<NodeType>& SpecializedTruthCoverageNodeTypes() {
         NodeType::HuberLoss,
         NodeType::NLLLoss,
         NodeType::PreferencePairLoss,
+        NodeType::CoxLoss,
         NodeType::SoftDiceLoss,
         NodeType::TverskyLoss,
         NodeType::JaccardLoss,
@@ -3275,6 +3300,20 @@ NodeTruthReport ResolveNodeTruth(const MLNode& node,
         }
 
         report.properties.push_back(std::move(label_truth));
+
+        // The time-to-event target's event column (TOFIX269 269.1): set in
+        // the dialog beside the label; read only by a Cox Loss.
+        if (const auto event = node.parameters.find("event_column");
+            event != node.parameters.end() && !event->second.empty()) {
+            auto event_truth = ResolveAliasedStringProperty(
+                node, "Event column", "event_column", {"event_column"}, TruthOwner::Loader, false, true);
+            if (fact && fact->found && !fact->columns.empty() &&
+                !ContainsColumn(fact->columns, event_truth.effective_value)) {
+                AddStatus(event_truth, TruthStatus::Missing);
+                event_truth.message = "Event column was not found in loaded dataset columns.";
+            }
+            report.properties.push_back(std::move(event_truth));
+        }
     }
 
     if (node.type == NodeType::DataOutput) {

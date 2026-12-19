@@ -132,6 +132,11 @@ public:
         return source_->SourceSamplePart(index);
     }
     std::string SourceSampleName(size_t index) const override { return source_->SourceSampleName(index); }
+    bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                          std::vector<std::string>& values, std::string& error) const override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->ColumnTextAtRows(column, rows, values, error);
+    }
     std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
     // Normalize from the training rows (TOFIX253 Part B) measures the
     // source's Train part before the first epoch, before the worker starts.
@@ -311,7 +316,7 @@ private:
 
     mutable std::mutex mutex_;
     // Held while the source makes a batch or looks items up by number.
-    std::mutex source_mutex_;
+    mutable std::mutex source_mutex_;
     std::condition_variable not_empty_cv_;
     std::condition_variable not_full_cv_;
     std::queue<Batch> queue_;

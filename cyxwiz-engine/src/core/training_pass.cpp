@@ -295,12 +295,15 @@ PassMetrics::PassMetrics(const TrainingConfiguration& config, const std::vector<
       tag_labels_(tag_labels),
       sequences_(sequences),
       regression_(!sequences && UsesContinuousTargetMetrics(config)),
+      time_to_event_(!sequences && UsesTimeToEventTargets(config)),
       language_model_(sequences && config.sequence_batch.create_causal_lm_targets),
       ignore_index_(ClassificationMetricIgnoreIndex(config)) {}
 
 void PassMetrics::Add(const TrainingStepInput& step, const Tensor& predictions, bool counts) {
     if (step.Rows()) {
-        if (regression_ && step.target_lengths) {
+        if (time_to_event_) {
+            concordance.Add(predictions, *step.targets, step.batch ? step.batch->row_ids : std::vector<int64_t>{});
+        } else if (regression_ && step.target_lengths) {
             // A padded target: only each row's real steps count (251.14).
             sums.AddMaskedRegression(predictions, *step.targets, *step.target_lengths);
         } else if (regression_) {
@@ -333,6 +336,19 @@ void PassMetrics::Read(std::string_view sums_operation, std::string_view counts_
         tags.correct_tokens = totals.correct;
         tags.total_tokens = totals.total;
     }
+}
+
+PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
+                                    const IBatcher* batcher, std::string_view operation, const std::string& where,
+                                    bool need_event) {
+    const ConcordanceCollector::Rows rows = metrics.concordance.Read(operation);
+    const std::vector<std::string> columns = TrainingTargetColumns(config, TrainingLabelColumn(config, ""));
+    if (std::string problem = TimeToEventRowsProblem(rows, columns.empty() ? std::string() : columns.front(),
+                                                     config.target.event_column, where, need_event);
+        !problem.empty()) {
+        throw std::runtime_error(problem);
+    }
+    return ScorePassConcordance(rows, batcher, ConcordanceStrataColumn(config.loss_params));
 }
 
 float PassMetrics::Accuracy() {

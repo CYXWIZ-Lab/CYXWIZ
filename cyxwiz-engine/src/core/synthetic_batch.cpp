@@ -128,6 +128,12 @@ Tensor MakeLabels(const TrainingConfiguration& config, uint32_t seed) {
         case gui::NodeType::HuberLoss:
             return MakeFloatRandom({1, num_classes}, seed + 1);
 
+        // A time above 0 and an event (1): [1, 2].
+        case gui::NodeType::CoxLoss: {
+            const float values[2] = {1.0f + static_cast<float>(seed % 97u), 1.0f};
+            return Tensor({1, 2}, values, DataType::Float32);
+        }
+
         default:
             return MakeInt64Random({1}, 0,
                                    static_cast<int64_t>(num_classes),

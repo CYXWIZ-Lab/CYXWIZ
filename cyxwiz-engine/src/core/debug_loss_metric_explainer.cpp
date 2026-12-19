@@ -50,6 +50,7 @@ const char* NodeTypeName(gui::NodeType type) {
         case gui::NodeType::HuberLoss: return "Huber Loss";
         case gui::NodeType::NLLLoss: return "NLL Loss";
         case gui::NodeType::PreferencePairLoss: return "Preference Loss (DPO)";
+        case gui::NodeType::CoxLoss: return "Cox Loss";
         case gui::NodeType::FocalLoss: return "Focal Loss";
         case gui::NodeType::SoftDiceLoss: return "Soft Dice Loss";
         case gui::NodeType::TverskyLoss: return "Tversky Loss";
@@ -121,6 +122,9 @@ std::vector<size_t> ExpectedTargetShape(
         case gui::NodeType::NLLLoss:
         case gui::NodeType::PreferencePairLoss:
             return {1};
+        // A time and an event per row.
+        case gui::NodeType::CoxLoss:
+            return {2};
         default:
             return prediction_shape;
     }
@@ -169,7 +173,8 @@ nlohmann::json SelectedLossRow(
             ? "one scalar probability/logit per sample"
             : (UsesContinuousTargetMetrics(config)
                 ? "prediction shape must match the continuous target shape"
-                : "one score per class; class-index targets")},
+                : (UsesTimeToEventTargets(config) ? "one log risk per sample; a time and an event target"
+                                                  : "one score per class; class-index targets"))},
         {"class_count", ClassCount(config)},
         {"output_width", config.output_size},
         {"reduction", ReductionName(resolved.reduction)},
@@ -275,6 +280,13 @@ nlohmann::json RuntimeMetricRow(const TrainingConfiguration& config) {
             "Accuracy can hide minority-class failures; inspect class-wise metrics and the confusion matrix for imbalanced data."
         })},
     };
+    if (UsesTimeToEventTargets(config)) {
+        row["metrics"] = nlohmann::json::array({"c_index"});
+        row["decision_rule"] = "ranking: the earlier event should have the higher risk";
+        row["why_misleading"][1] =
+            "The C-index is a ranking over the whole validation pass; one batch's loss says little about it.";
+        return row;
+    }
     if (UsesContinuousTargetMetrics(config)) {
         row["metrics"] = nlohmann::json::array({"mae", "rmse"});
         row["decision_rule"] = "continuous prediction/target comparison";

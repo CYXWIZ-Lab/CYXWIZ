@@ -72,6 +72,22 @@ struct RunFacts {
     // loss values above are then their total); empty with one loss, whose
     // Dashboard is as before.
     std::vector<LossFacts> losses;
+    // A time-to-event run (Cox Loss, TOFIX269 269.1): Harrell's C-index an
+    // epoch (validation: an epoch that validated; a value below 0 had no
+    // comparable pair), the latest validation's text (its strata named), the
+    // latest epoch's batches without an event, and the best epoch, chosen by
+    // the highest validation C-index.
+    struct TimeToEvent {
+        Series train_c_index;
+        Series val_c_index;
+        std::string val_text;  // "0.641 (A 0.652, B 0.630)"
+        size_t strata = 0;     // > 0: the C-index is the mean over these strata
+        size_t batches = 0;
+        size_t batches_without_event = 0;
+        int best_epoch = 0;
+        double best_c_index = -1.0;
+    };
+    std::optional<TimeToEvent> time_to_event;
 };
 
 enum class Tone { Good, Bad, Error, Plain, Faint };

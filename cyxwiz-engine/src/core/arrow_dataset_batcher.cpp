@@ -7,6 +7,7 @@
 #include "split_partitioning.h"
 #include "class_label_range.h"
 #include "missing_values.h"
+#include "time_to_event_target.h"
 #include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
@@ -355,7 +356,7 @@ void ArrowDatasetBatcher::ExcludeColumns(const std::vector<std::string>& names) 
                  removed.size(), list, num_features_);
 }
 
-void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
+void ArrowDatasetBatcher::SetTargetColumns(size_t width, const std::string& event_column) {
     if (width < 1) {
         throw std::invalid_argument(
             "ArrowDatasetBatcher regression target width must be at least 1");
@@ -369,12 +370,14 @@ void ArrowDatasetBatcher::SetTargetColumns(size_t width) {
     label_col_indices_.clear();
     label_col_indices_.push_back(label_col_idx_);
     for (size_t target = 1; target < width; ++target) {
-        const std::string name = label_column_ + "_" + std::to_string(target);
+        // A time-to-event target's second column is its event column.
+        const bool event = target == 1 && !event_column.empty();
+        const std::string name = event ? event_column : label_column_ + "_" + std::to_string(target);
         const int index = schema->GetFieldIndex(name);
         if (index < 0) {
             throw std::invalid_argument(
-                "ArrowDatasetBatcher missing ordered regression target column '" +
-                name + "'");
+                event ? "ArrowDatasetBatcher: the event column '" + name + "' is not in the table"
+                      : "ArrowDatasetBatcher missing ordered regression target column '" + name + "'");
         }
         label_col_indices_.push_back(index);
     }
@@ -391,7 +394,8 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
         throw std::logic_error("ArrowDatasetBatcher: the role transform's label policy is not the run's policy "
                                "this batcher was made with");
     ExcludeColumns(transform.excluded_columns);
-    if (transform.form == TargetForm::Float && transform.target_width > 0) SetTargetColumns(transform.target_width);
+    if (transform.form == TargetForm::Float && transform.target_width > 0)
+        SetTargetColumns(transform.target_width, transform.event_column);
     const size_t width = std::max<size_t>(1, label_col_indices_.size());
     if (!transform.target_scales.empty() &&
         (transform.target_scales.size() != width || transform.target_offsets.size() != width))
@@ -457,6 +461,24 @@ void ArrowDatasetBatcher::SkipBatches(size_t batches) {
 
 size_t ArrowDatasetBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
+}
+
+bool ArrowDatasetBatcher::ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                           std::vector<std::string>& values, std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    const auto chunked = table ? table->GetColumnByName(column) : nullptr;
+    if (!chunked) {
+        error = "the table has no column '" + column + "'";
+        return false;
+    }
+    for (const int64_t row : rows) {
+        if (row < 0 || row >= chunked->length()) {
+            error = "row " + std::to_string(row) + " is outside the table";
+            return false;
+        }
+    }
+    ColumnTextAt(*chunked, 0, rows, values);
+    return true;
 }
 
 std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {

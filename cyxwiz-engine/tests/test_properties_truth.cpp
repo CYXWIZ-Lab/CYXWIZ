@@ -166,9 +166,12 @@ int main() {
         // 76 tofix48 baseline nodes + RNN (tofix68 Studio RNN wiring) +
         // WordEmbeddings (TOFIX152) + Max-Abs Scaler, Quantile Transform and
         // Power Transform (TOFIX129 D2) + Hardswish and Hardsigmoid (TOFIX178 1.7) + ReLU6 (TOFIX178 1.9)
-        // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16).
-        Check(covered.size() == 87,
+        // + Cyx Transformer Decoder (TOFIX124) + Preference Loss (DPO) + Length Regulator (TOFIX251 251.16)
+        // + Cox Loss (TOFIX269 269.1).
+        Check(covered.size() == 88,
               "the baseline should record each specialized truth-covered node");
+        Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::CoxLoss),
+              "Cox Loss should be in specialized truth coverage");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::RNN),
               "RNN should be in specialized truth coverage");
         Check(gui::properties_truth::HasSpecializedTruthCoverage(gui::NodeType::DataInput),
@@ -563,6 +566,44 @@ int main() {
               "labeled dataset with zero classes should be a truth issue");
         Check(report.has_issue,
               "zero-class labeled dataset should mark report as issue");
+    }
+
+    {
+        // A time-to-event table: the Event column beside the Label column,
+        // Missing when the loaded table lacks it.
+        auto input = MakeNode(1, gui::NodeType::DataInput, "Rows");
+        input.parameters["file_category"] = "tabular";
+        input.parameters["dataset_name"] = "rows";
+        input.parameters["label_column"] = "duration";
+        input.parameters["event_column"] = "event";
+        gui::properties_truth::DatasetTruthFact fact;
+        fact.dataset_name = "rows";
+        fact.backing_store = "ArrowDataset";
+        fact.found = true;
+        fact.rows = 40;
+        fact.columns = {"x1", "duration", "event"};
+        std::vector<gui::properties_truth::DatasetTruthFact> facts = {fact};
+        auto report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        const auto event_row = [](const gui::properties_truth::NodeTruthReport& r) {
+            for (const auto& p : r.properties)
+                if (p.canonical_key == "event_column") return &p;
+            return static_cast<const gui::properties_truth::PropertyTruth*>(nullptr);
+        };
+        const auto* row = event_row(report);
+        Check(row && row->label == "Event column" && row->effective_value == "event" &&
+                  !HasStatus(*row, gui::properties_truth::TruthStatus::Missing),
+              "the Event column shows beside the label");
+        facts[0].columns = {"x1", "duration"};
+        report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        row = event_row(report);
+        Check(row && HasStatus(*row, gui::properties_truth::TruthStatus::Missing),
+              "an Event column the table lacks is Missing");
+        input.parameters.erase("event_column");
+        report = gui::properties_truth::ResolveNodeTruth(
+            input, gui::properties_truth::NodeTruthContext{nullptr, nullptr, &facts});
+        Check(!event_row(report), "no Event column row without one");
     }
 
     {
