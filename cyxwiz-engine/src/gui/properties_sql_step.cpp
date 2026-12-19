@@ -52,13 +52,6 @@ std::string SpacedType(const std::string& type) {
     return out;
 }
 
-// The dataset's columns (no rows; cheap enough for every frame), in memory
-// or on disk (TOFIX154); null when it is not registered.
-std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset) {
-    if (dataset.empty()) return nullptr;
-    return cyxwiz::DataRegistry::Instance().ReadTablePreview(dataset, 0);
-}
-
 const cyxwiz::PipelineNodeRunFacts* FactsFor(const NodeEditor* editor, int node_id) {
     if (!editor) return nullptr;
     const auto& facts = editor->GetNodeRunFacts();
@@ -629,6 +622,11 @@ void Properties::RenderSqlStepDetails(MLNode& node, const cyxwiz::NodeMetadata* 
     // fusion, Advanced and executor.
     ImGui::Dummy(ImVec2(0.0f, t.space_sm));
     RenderGenericSections(node);
+}
+
+std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset) {
+    if (dataset.empty()) return nullptr;
+    return cyxwiz::DataRegistry::Instance().ReadTablePreview(dataset, 0);
 }
 
 }  // namespace gui

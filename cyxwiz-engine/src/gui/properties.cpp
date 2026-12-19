@@ -755,9 +755,12 @@ void Properties::RenderLastRun(const MLNode& node) {
                            !node.outputs[static_cast<size_t>(pin)].name.empty();
         const std::string name = named ? node.outputs[static_cast<size_t>(pin)].name : "output " + std::to_string(pin + 1);
         ImGui::PushID(pin);
-        if (cyxwiz::ui::LinkButton(("Open " + name + " table").c_str(), static_cast<bool>(open_table_)))
-            open_table_(table, node.name + " \xC2\xB7 " + name);
-        if (ImGui::IsItemHovered()) cyxwiz::ui::Tooltip(("The '" + name + "' output of this run, in the Table Viewer").c_str());
+        // Off when the table is gone (released since the run).
+        const bool open = open_table_ && RegisteredTable(table) != nullptr;
+        if (cyxwiz::ui::LinkButton(("Open " + name + " table").c_str(), open)) open_table_(table, node.name + " \xC2\xB7 " + name);
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            cyxwiz::ui::Tooltip(open ? ("The '" + name + "' output of this run, in the Table Viewer").c_str()
+                                     : "The table is no longer held: run the step again");
         ImGui::PopID();
     }
     ImGui::Spacing();

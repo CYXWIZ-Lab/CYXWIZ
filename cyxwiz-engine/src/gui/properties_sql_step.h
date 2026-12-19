@@ -36,4 +36,9 @@ struct Properties::SqlStepView {
     std::string input_columns_key;
 };
 
+// The dataset's columns (no rows; cheap enough for every frame), in memory
+// or on disk (TOFIX154); null when it is not registered. Also the Last run
+// section's check that a run's table is still there to open.
+std::shared_ptr<arrow::Table> RegisteredTable(const std::string& dataset);
+
 }  // namespace gui
