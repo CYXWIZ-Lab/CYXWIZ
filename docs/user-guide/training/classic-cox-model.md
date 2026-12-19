@@ -64,6 +64,12 @@ For a network that learns its own features, see
 | **Model** | The fitted model: feed it to a **Classic Model Predictor** to score other rows. It is also saved in the project's artifacts (`.cyxclassic.json`), or at **Save model path** |
 | **Coefficients** | One row per feature: `coefficient`, `hazard_ratio` (exp of the coefficient: the risk multiplied per unit of the feature), `standard_error`, `z`, `p_value` |
 
+After the run, select the Cox Model node: **Properties > Last run** shows
+the C-index of each part, the iterations, and **Open Coefficients table**,
+which opens the coefficients in the Table Viewer. In Data Studio, **Node
+results** lists the node (hover it for the same summary) and, under it,
+**Cox Model · Coefficients**.
+
 The C-index is Harrell's, as for the Cox Loss: the share of comparable pairs
 ordered right (0.5 is chance). With a Data Split in the graph, the Train rows
 are the fitted rows; a graph without one fits every row and gives one

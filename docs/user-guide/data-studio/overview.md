@@ -42,7 +42,7 @@ the canvas, and runs go through the Data Pipeline executor.
 | List | Entries |
 | --- | --- |
 | **Data Inputs** | The graph's Data Input nodes with their rows, or *not loaded* (open the node's dialog and **Apply**, or run the graph) |
-| **Node results** | What the last run made: a step's rows, a Row Count Check's *pass* or *fail*, *failed* with the error on hover |
+| **Node results** | What the last run made: a step's rows (a fitting step's summary, such as a Cox Model's C-index, on hover), its other output tables under it (a Cox Model's *Coefficients*), a Row Count Check's *pass* or *fail*, *failed* with the error on hover |
 | **Published** | The files the export nodes write, with the rows written or *not written* |
 | **Other datasets** | Loaded tables no node of this graph made (a query saved as a dataset, another graph's results) |
 

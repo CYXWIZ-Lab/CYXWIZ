@@ -207,6 +207,26 @@ int main() {
           "last run: " + v.last_run);
     Check(v.last_run_tone == Tone::Ok, "last run fine");
 
+    {
+        // A fitting node's summary on hover, and its other output tables
+        // listed under it (a Cox Model's Coefficients), not under Other.
+        Input fitted = in;
+        auto cox = Ran(Node(500, NodeType::CoxModel, "Cox Model"), 1500, 9, 0.2, "12:40:00", "ds_operator_cox",
+                       "Train C-index 0.732 (1,050 rows) \xC2\xB7 validation 0.735 (225 rows)");
+        cox.pin_tables = {{"Coefficients", "ds_operator_cox_pin2"}, {"Gone", "not_in_the_registry"}};
+        fitted.nodes.push_back(cox);
+        fitted.datasets.push_back({"ds_operator_cox", "", 1500, 9, true});
+        fitted.datasets.push_back({"ds_operator_cox_pin2", "", 3, 6, true});
+        const View fv = Build(fitted);
+        const auto& items = fv.rail[1].items;
+        Check(items.size() == 7 && items[5].label == "Cox Model" &&
+                  items[5].tip.rfind("Train C-index 0.732", 0) == 0 && items[6].label == "Cox Model \xC2\xB7 Coefficients" &&
+                  items[6].dataset == "ds_operator_cox_pin2" && items[6].meta == "3" && items[6].node_id == 500,
+              "a fitting node: its summary on hover, its Coefficients table under it");
+        for (const auto& item : fv.rail.back().items)
+            Check(item.dataset != "ds_operator_cox_pin2", "the Coefficients table is not listed again under Other");
+    }
+
     // A failing check and a failing step.
     in.nodes[3].outcome = "";
     in.nodes[3].error = "expected 15,349 rows, found 15,348";

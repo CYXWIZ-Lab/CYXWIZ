@@ -3276,7 +3276,8 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
                                           const std::string& outcome,
                                           const std::string& error,
                                           const std::string& written_path,
-    const std::string& fitted_state) {
+    const std::string& fitted_state,
+    const std::map<int, std::string>& pin_outputs) {
     const double now = std::chrono::duration<double>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     std::lock_guard<std::mutex> lock(node_run_facts_mutex_);
@@ -3294,6 +3295,7 @@ void PipelineExecutor::RecordNodeRunFacts(const Node& node,
     facts.error = error;
     facts.written_path = written_path;
     facts.fitted_state = fitted_state;
+    facts.pin_outputs = pin_outputs;
     // Properties shows the latest values of any run, this one's included.
     if (!fitted_state.empty() && node.runtime_type)
         NoteLatestFittedState(node.id, *node.runtime_type, fitted_state);
@@ -7843,11 +7845,14 @@ bool PipelineExecutor::ExecuteParallel(std::vector<Node>& nodes) {
                 const auto outcome = result.ctx.node_outcomes.find(node_id);
                 const auto written = result.ctx.node_written.find(node_id);
                 const auto fitted = result.ctx.fitted_states.find(node_id);
+                std::map<int, std::string> pins;
+                for (const auto& [key, pin_dataset] : result.ctx.node_pin_results)
+                    if (key.first == node_id && !pin_dataset.empty()) pins[key.second] = pin_dataset;
                 RecordNodeRunFacts(*node, PipelineNodeExecutionEvent::Completed,
                                    dataset == result.ctx.node_results.end() ? "" : dataset->second,
                                    outcome == result.ctx.node_outcomes.end() ? "" : outcome->second, "",
                                    written == result.ctx.node_written.end() ? "" : written->second,
-                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second);
+                                   fitted == result.ctx.fitted_states.end() ? "" : fitted->second, pins);
             }
 
             // What it registered, released when it leaves the graph.

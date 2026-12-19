@@ -46,6 +46,9 @@ struct GraphNode {
     std::string outcome, error, output_dataset, finished_at;
     std::string written_path;  // the file an output node wrote (Publish)
     std::string fitted_state;  // the fitted values a fitting node saved or applied
+    // Its other output pins' tables: (pin name, registry table), e.g. a Cox
+    // Model's ("Coefficients", "ds_operator_..._pin2").
+    std::vector<std::pair<std::string, std::string>> pin_tables;
 };
 
 struct Dataset {

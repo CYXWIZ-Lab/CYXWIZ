@@ -396,6 +396,7 @@ void Properties::RenderGenericSections(MLNode& node) {
     RenderHeader(node);
     RenderSettings(node);
     RenderInsideLayer();
+    RenderLastRun(node);
     RenderWhatItDoes(node);
     RenderCompiledCard(node);
     RenderFusionCard(node);
@@ -725,6 +726,40 @@ void Properties::RenderWhatItDoes(MLNode& node) {
     std::vector<cyxwiz::ui::KeyValue> facts;
     for (const auto& row : rows) facts.push_back({row.label, row.value});
     cyxwiz::ui::FactsTable("##what_it_does", facts);
+    ImGui::Spacing();
+}
+
+void Properties::RenderLastRun(const MLNode& node) {
+    if (!node_editor_) return;
+    const auto& all = node_editor_->GetNodeRunFacts();
+    const auto it = all.find(node.id);
+    if (it == all.end()) return;
+    const auto& facts = it->second;
+    if (!facts.error.empty() || (facts.outcome.empty() && facts.pin_outputs.empty())) return;
+    if (!Section("Last run", section_last_run_open_)) return;
+    const auto& t = cyxwiz::ui::CurrentTokens();
+    // One part of the summary a line ("Train C-index 0.732 (1,050 rows)").
+    static const std::string kDot = " \xC2\xB7 ";
+    ImGui::PushTextWrapPos(0.0f);
+    for (size_t start = 0; start < facts.outcome.size();) {
+        const size_t end = facts.outcome.find(kDot, start);
+        const std::string part = facts.outcome.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        ImGui::TextColored(t.text, "%s", part.c_str());
+        if (end == std::string::npos) break;
+        start = end + kDot.size();
+    }
+    if (!facts.finished_at.empty()) ImGui::TextColored(t.text_dim, "at %s", facts.finished_at.c_str());
+    ImGui::PopTextWrapPos();
+    for (const auto& [pin, table] : facts.pin_outputs) {
+        const bool named = pin >= 0 && static_cast<size_t>(pin) < node.outputs.size() &&
+                           !node.outputs[static_cast<size_t>(pin)].name.empty();
+        const std::string name = named ? node.outputs[static_cast<size_t>(pin)].name : "output " + std::to_string(pin + 1);
+        ImGui::PushID(pin);
+        if (cyxwiz::ui::LinkButton(("Open " + name + " table").c_str(), static_cast<bool>(open_table_)))
+            open_table_(table, node.name + " \xC2\xB7 " + name);
+        if (ImGui::IsItemHovered()) cyxwiz::ui::Tooltip(("The '" + name + "' output of this run, in the Table Viewer").c_str());
+        ImGui::PopID();
+    }
     ImGui::Spacing();
 }
 

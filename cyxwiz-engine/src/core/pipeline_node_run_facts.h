@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace cyxwiz {
@@ -17,6 +18,9 @@ struct PipelineNodeRunFacts {
     std::string finished_at;      // local time "HH:MM:SS"
     std::string written_path;     // the file an export node wrote ("" for other nodes)
     std::string fitted_state;     // the fitted values a fitting node saved or applied ("" for other nodes)
+    // The tables of its other output pins, by pin index (a Cox Model's
+    // Coefficients on pin 2: "ds_operator_..._pin2").
+    std::map<int, std::string> pin_outputs;
 };
 
 }  // namespace cyxwiz

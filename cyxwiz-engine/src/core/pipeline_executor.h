@@ -360,7 +360,8 @@ private:
                             const std::string& output_dataset, const std::string& outcome,
                             const std::string& error,
                             const std::string& written_path = {},
-                            const std::string& fitted_state = {});
+                            const std::string& fitted_state = {},
+                            const std::map<int, std::string>& pin_outputs = {});
 
     // SQL steps running now (sibling branches run at once), so RequestCancel
     // can interrupt each DuckDB.

@@ -533,6 +533,7 @@ View Build(const Input& in) {
             item.tip = n.outcome;
         } else if (n.rows >= 0) {
             item.meta = Thousands(n.rows);
+            item.tip = n.outcome;  // a fitting node's summary (a Cox Model's C-index), "" for most
         } else {
             continue;  // ran, but made no table
         }
@@ -543,6 +544,21 @@ View Build(const Input& in) {
         if (item.training)
             item.tip += (item.tip.empty() ? "" : "\n") + std::string("Training reads this table: the steps before it have run on the data.");
         results.items.push_back(std::move(item));
+        // Its other output tables (a Cox Model's Coefficients), under it.
+        if (!n.error.empty()) continue;
+        for (const auto& [pin, table] : n.pin_tables) {
+            const Dataset* d = DatasetNamed(in, table);
+            if (!d) continue;
+            RailItem extra;
+            extra.kind = RailItem::Kind::NodeResult;
+            extra.label = n.name + " \xC2\xB7 " + pin;
+            extra.node_id = n.id;
+            extra.meta = Thousands(static_cast<int64_t>(d->rows));
+            extra.dataset = table;
+            extra.tip = "The '" + pin + "' output of " + n.name;
+            shown.insert(table);
+            results.items.push_back(std::move(extra));
+        }
     }
     RailSection published{"Published", {}};
     for (const auto& n : in.nodes) {

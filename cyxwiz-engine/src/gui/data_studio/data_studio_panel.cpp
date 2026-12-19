@@ -429,6 +429,19 @@ void DataStudioPanel::RefreshView() {
                 n.finished_at = f->second.finished_at;
                 n.written_path = f->second.written_path;
                 n.fitted_state = f->second.fitted_state;
+                const auto& editor_nodes = node_editor_->GetNodes();
+                const auto editor_node_it = std::find_if(editor_nodes.begin(), editor_nodes.end(),
+                                                         [id](const ::gui::MLNode& e) { return e.id == id; });
+                if (editor_node_it != editor_nodes.end()) {
+                    const ::gui::MLNode* editor_node = &*editor_node_it;
+                    for (const auto& [pin, table] : f->second.pin_outputs) {
+                        const bool named = pin >= 0 && static_cast<size_t>(pin) < editor_node->outputs.size() &&
+                                           !editor_node->outputs[static_cast<size_t>(pin)].name.empty();
+                        n.pin_tables.emplace_back(named ? editor_node->outputs[static_cast<size_t>(pin)].name
+                                                        : "output " + std::to_string(pin + 1),
+                                                  table);
+                    }
+                }
             }
             in.nodes.push_back(std::move(n));
             return true;
