@@ -568,6 +568,8 @@ json RoleTransformToJson(const RoleTransform& t) {
                           {"std", t.norm_std},
                           {"channel_mean", t.channel_mean},
                           {"channel_std", t.channel_std}};
+        // Only when set: one pair or one per channel write what they always wrote.
+        if (t.per_column) j["normalize"]["per_column"] = true;
     } else {
         j["normalize"] = nullptr;
     }
@@ -595,6 +597,7 @@ RoleTransform RoleTransformFromJson(const json& j, std::shared_ptr<const LabelPo
         t.norm_std = n.at("std").get<float>();
         t.channel_mean = n.at("channel_mean").get<std::vector<float>>();
         t.channel_std = n.at("channel_std").get<std::vector<float>>();
+        t.per_column = n.value("per_column", false);
     }
     return t;
 }

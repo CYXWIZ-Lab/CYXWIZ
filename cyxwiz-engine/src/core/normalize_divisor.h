@@ -35,20 +35,26 @@ struct TableNormalize {
     float scale = 1.0f;
     std::vector<float> column_mean, column_scale;  // empty: the one pair
 
-    // The role transform's values (`means` / `stds` one per column, or empty)
-    // for rows of `columns` feature columns. Throws std::invalid_argument,
-    // naming `batcher`, when there are column values but not one per column.
-    void Set(float one_mean, float one_std, const std::vector<float>& means, const std::vector<float>& stds,
-             size_t columns, const char* batcher) {
-        if (!means.empty() && (means.size() != columns || stds.size() != columns))
+    // The role transform's values for rows of `columns` feature columns: one
+    // pair per column when `per_column` and measured (`means` / `stds`; a
+    // batcher made before the run measures holds none yet), else the one
+    // pair, whatever channel values the transform holds (an image's, never a
+    // table's). Throws std::invalid_argument, naming `batcher`, when the
+    // column values are not one per column.
+    void Set(float one_mean, float one_std, bool per_column, const std::vector<float>& means,
+             const std::vector<float>& stds, size_t columns, const char* batcher) {
+        per_column = per_column && !means.empty();
+        if (per_column && (means.size() != columns || stds.size() != columns))
             throw std::invalid_argument(std::string(batcher) + ": Normalize has values for " +
                                         std::to_string(means.size()) + " columns, but the rows have " +
                                         std::to_string(columns) + " feature columns");
         active = true;
         mean = one_mean;
         scale = NormalizeDivisor(one_std);
-        column_mean = means;
+        column_mean.clear();
         column_scale.clear();
+        if (!per_column) return;
+        column_mean = means;
         for (const float s : stds) column_scale.push_back(NormalizeDivisor(s));
     }
 

@@ -303,6 +303,7 @@ void ApplyNormalization(const GraphPreprocessingConfig& pre, IBatcher& batcher) 
     transform.norm_std = pre.norm_std;
     transform.channel_mean = pre.norm_channel_mean;
     transform.channel_std = pre.norm_channel_std;
+    transform.per_column = pre.norm_per_column;
     batcher.SetRoleTransform(transform);
 }
 

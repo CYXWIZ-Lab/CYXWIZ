@@ -336,6 +336,23 @@ void CheckEachColumn() {
     }
     Check(refused, "values for another number of columns are refused");
 
+    // Channel values without Per: Each column never reach a table: the one
+    // pair scales every column.
+    GraphPreprocessingConfig typed = pre;
+    typed.norm_per_column = false;
+    typed.norm_mean = 1.0f;
+    typed.norm_std = 2.0f;
+    ApplyNormalization(typed, *set.val);
+    {
+        const auto batch = set.val->GetSourceSamples({row});
+        const float* values = batch ? batch->data.ReadData<float>() : nullptr;
+        Check(values && Near(values[0], (MixedValue(0, row) - 1.0) / 2.0, 1e-4) &&
+                  Near(values[1], (MixedValue(1, row) - 1.0) / 2.0, 1e-4) &&
+                  Near(values[2], (MixedValue(2, row) - 1.0) / 2.0, 1e-4),
+              "channel values without Each column are not read by a table: the one pair scales");
+    }
+    ApplyNormalization(pre, *set.val);
+
     // Items that are not rows of columns cannot be measured per column.
     ItemsBatcher images({0.1f, 0.2f, 0.3f}, {2, 2, 1});
     GraphPreprocessingConfig image_pre = pre;

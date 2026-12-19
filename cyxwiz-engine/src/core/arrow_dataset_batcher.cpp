@@ -413,8 +413,8 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
         feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
     token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
     if (transform.normalize)
-        normalize_.Set(transform.norm_mean, transform.norm_std, transform.channel_mean, transform.channel_std,
-                       num_features_, "ArrowDatasetBatcher");
+        normalize_.Set(transform.norm_mean, transform.norm_std, transform.per_column, transform.channel_mean,
+                       transform.channel_std, num_features_, "ArrowDatasetBatcher");
     // The resident rows are prepared with the role's normalisation and lengths.
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
 }

@@ -63,6 +63,7 @@ RoleTransform BuildRoleTransform(const TrainingConfiguration& config, std::share
         transform.norm_std = config.preprocessing.norm_std;
         transform.channel_mean = config.preprocessing.norm_channel_mean;
         transform.channel_std = config.preprocessing.norm_channel_std;
+        transform.per_column = config.preprocessing.norm_per_column;
     }
     transform.excluded_columns = config.excluded_feature_columns;
     transform.token_padding = config.token_padding;
@@ -82,7 +83,8 @@ std::string RoleTransformChange(const RoleTransform& trained, const RoleTransfor
         return "the event column is now '" + now.event_column + "'; the model trained with '" + trained.event_column +
                "'";
     if (trained.normalize != now.normalize || trained.norm_mean != now.norm_mean || trained.norm_std != now.norm_std ||
-        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std)
+        trained.channel_mean != now.channel_mean || trained.channel_std != now.channel_std ||
+        trained.per_column != now.per_column)
         return "the Normalize node's settings changed";
     if (trained.normalize && trained.statistics != now.statistics)
         return "the Normalize node's statistics are now " + now.statistics + "; the model trained with " +
