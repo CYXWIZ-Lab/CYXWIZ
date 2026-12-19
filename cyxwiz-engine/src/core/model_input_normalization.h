@@ -31,10 +31,13 @@ namespace cyxwiz {
 std::string ModelInputNormalizationRefusal(const GraphPreprocessingConfig& trained);
 
 // `raw` rows [N, features] (row-major, the model's feature order) scaled by
-// the model's Normalize, on the device. Throws std::invalid_argument with the
-// refusal when ModelInputNormalizationRefusal is not empty, or when the model
-// keeps a pair per column for another number of features.
+// the model's Normalize, on the device. `feature_names`: the columns the
+// rows were read from, in order, when the caller read them from a table
+// (empty: rows the caller built in the model's own order). Throws
+// std::invalid_argument with the refusal when ModelInputNormalizationRefusal
+// is not empty, or when the model keeps a pair per column for another number
+// of features or for other columns (ColumnNamesChange, normalize_divisor.h).
 Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& trained,
-                           const std::vector<size_t>& input_shape);
+                           const std::vector<size_t>& input_shape, const std::vector<std::string>& feature_names = {});
 
 }  // namespace cyxwiz

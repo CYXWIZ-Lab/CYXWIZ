@@ -25,6 +25,23 @@ inline float NormalizeDivisor(float std_dev) {
     return std::isfinite(std_dev) && std_dev > 0.0f ? std_dev : 1.0f;
 }
 
+// Why Each column's values do not fit rows whose feature columns are
+// `names`: they were measured on `measured`, and the first column that
+// differs is named. "" when they match, or when either side is not known or
+// the widths differ (the count is checked on its own). The one name check
+// for the table batchers (TableNormalize) and the model's own scaling of raw
+// rows (NormalizeModelInput).
+inline std::string ColumnNamesChange(const std::vector<std::string>& measured, const std::vector<std::string>& names) {
+    if (measured.empty() || measured.size() != names.size()) return {};
+    for (size_t c = 0; c < names.size(); ++c) {
+        if (measured[c] == names[c]) continue;
+        return "Normalize's values are for other columns: feature column " + std::to_string(c + 1) + " was '" +
+               measured[c] + "' when they were measured, and is '" + names[c] +
+               "' in this table. Use a table with the same feature columns in the same order";
+    }
+    return {};
+}
+
 // A table's Normalize as both table batchers apply it to their row-major
 // [rows, columns] values: one pair for every value, or one pair per feature
 // column (Per: Each column, gap 20 of TOFIX270), each divisor by the rule
@@ -52,16 +69,9 @@ struct TableNormalize {
             throw std::invalid_argument("Normalize has values for " + std::to_string(means.size()) +
                                         " columns, but the table has " + std::to_string(columns) +
                                         " feature columns");
-        if (per_column && measured_names.size() == columns && names.size() == columns) {
-            for (size_t c = 0; c < columns; ++c) {
-                if (measured_names[c] == names[c]) continue;
-                throw std::invalid_argument("Normalize's values are for other columns: feature column " +
-                                            std::to_string(c + 1) + " was '" + measured_names[c] +
-                                            "' when they were measured, and is '" + names[c] +
-                                            "' in this table. Use a table with the same feature columns in the "
-                                            "same order");
-            }
-        }
+        if (per_column)
+            if (const std::string change = ColumnNamesChange(measured_names, names); !change.empty())
+                throw std::invalid_argument(change);
         active = true;
         mean = one_mean;
         scale = NormalizeDivisor(one_std);

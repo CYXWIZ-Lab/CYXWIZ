@@ -16,7 +16,7 @@ std::string ModelInputNormalizationRefusal(const GraphPreprocessingConfig& train
 }
 
 Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& trained,
-                           const std::vector<size_t>& input_shape) {
+                           const std::vector<size_t>& input_shape, const std::vector<std::string>& feature_names) {
     if (const std::string refusal = ModelInputNormalizationRefusal(trained); !refusal.empty())
         throw std::invalid_argument(refusal);
     if (!trained.has_normalization) return raw;
@@ -33,6 +33,8 @@ Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& tr
             throw std::invalid_argument("This model's Normalize keeps values for " +
                                         std::to_string(trained.norm_channel_mean.size()) + " columns, but the rows "
                                         "have " + std::to_string(features) + " features");
+        if (const std::string change = ColumnNamesChange(trained.norm_channel_names, feature_names); !change.empty())
+            throw std::invalid_argument(change);
         mean = trained.norm_channel_mean;
         for (const float sd : trained.norm_channel_std) scale.push_back(NormalizeDivisor(sd));
     } else {

@@ -19,6 +19,7 @@
 
 #include "../src/core/fitted_step.h"
 #include "../src/core/model_input_normalization.h"
+#include "../src/core/normalize_divisor.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/sha256_digest.h"
 #include "../src/core/split_partitioning.h"
@@ -278,6 +279,30 @@ void CheckColumnsAgainstPyTorch(const json& fixture, const std::shared_ptr<cyxwi
         refused = Has(e.what(), "keeps values for 5 columns, but the rows have 2 features");
     }
     Check(refused, "rows of another width are refused");
+
+    // Rows read from a table whose columns are in another order: refused by
+    // the same name check as the batchers' (ColumnNamesChange), and the same
+    // columns in the same order pass.
+    std::vector<std::string> columns_read = pre.norm_channel_names;
+    bool same_columns_pass = true;
+    try {
+        (void)cyxwiz::NormalizeModelInput(cyxwiz::Tensor({scaled.size(), features}, raw.data()), pre, {features},
+                                          columns_read);
+    } catch (const std::invalid_argument&) {
+        same_columns_pass = false;
+    }
+    Check(same_columns_pass, "rows read from the measured columns in the same order are scaled");
+    std::swap(columns_read[0], columns_read[1]);
+    const std::string expected = cyxwiz::ColumnNamesChange(pre.norm_channel_names, columns_read);
+    bool reordered_refused = false;
+    try {
+        (void)cyxwiz::NormalizeModelInput(cyxwiz::Tensor({scaled.size(), features}, raw.data()), pre, {features},
+                                          columns_read);
+    } catch (const std::invalid_argument& e) {
+        reordered_refused = !expected.empty() && e.what() == expected &&
+                            Has(e.what(), "feature column 1 was '" + pre.norm_channel_names[0] + "'");
+    }
+    Check(reordered_refused, "rows read from reordered columns are refused, naming the first column that moved");
 
     // One value: the pooled pair, and the note on the columns' spreads.
     auto fresh = cyxwiz::BuildArrowTrainingBatchers(config, dataset, "label", 8);

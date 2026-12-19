@@ -573,7 +573,8 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                         total_features_ = total;
                     };
                     const FeatureImportanceAnalyzer::ModelForward forward =
-                        ImportanceForward(model, trained, input.rows, input.scored, scoring == "accuracy");
+                        ImportanceForward(model, trained, input.rows, input.scored, scoring == "accuracy",
+                                          input.all_inputs);
                     result = FeatureImportanceAnalyzer::ComputePermutationImportance(
                         forward, ScoredColumns(input.rows, input.scored), input.targets, input.names, repeats,
                         scoring, callback);
@@ -584,7 +585,8 @@ void FeatureImportancePanel::RunImportanceAnalysis() {
                     // Drop-column importance
                     spdlog::info("Computing drop-column importance");
                     const FeatureImportanceAnalyzer::ModelForward forward =
-                        ImportanceForward(model, trained, input.rows, input.scored, scoring == "accuracy");
+                        ImportanceForward(model, trained, input.rows, input.scored, scoring == "accuracy",
+                                          input.all_inputs);
                     result = FeatureImportanceAnalyzer::ComputeDropColumnImportance(
                         forward, ScoredColumns(input.rows, input.scored), input.targets, input.names, scoring);
                     break;
