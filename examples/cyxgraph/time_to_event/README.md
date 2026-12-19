@@ -1,6 +1,10 @@
 # Time to event (Cox Loss and the C-index)
 
-**Graph:** `time_to_event.cyxgraph`. **Guide:** [Train a time-to-event model](../../../docs/user-guide/training/time-to-event.md).
+**Graphs:** `time_to_event.cyxgraph` (a network and the Cox Loss) and
+`time_to_event_cox_model.cyxgraph` (the classic Cox model). **Guides:**
+[Train a time-to-event model](../../../docs/user-guide/training/time-to-event.md),
+[Fit a classic Cox model](../../../docs/user-guide/training/classic-cox-model.md),
+[Compare time to event in Explore](../../../docs/user-guide/data-studio/time-to-event.md).
 
 A network gives each row one number, its log risk (higher: the event is
 expected sooner), trained with the **Cox Loss** on a time column and an event
@@ -64,3 +68,42 @@ Things to try:
   the rows of its batch, and the C-index learns more slowly.
 - Clear the Data Input's **Event column**: Compile refuses the graph and
   names the field.
+
+## The classic Cox model
+
+`time_to_event_cox_model.cyxgraph` fits the Cox proportional hazards model on
+the same rows, with no training loop:
+
+```
+Rows -> Cox Model (time duration, event event, features x1, x2, x3) -> Data Split
+```
+
+As any data step before a Data Split, the **Cox Model** learns from the
+Split's Train rows (70%, seed 7).
+
+1. Open the graph and click **Execute Pipeline** (Studio bar, Data Pipeline
+   mode).
+2. The Cox Model's outcome line reads *Train C-index 0.732 (1,050 rows) ·
+   validation 0.735 (225 rows) · test 0.727 (225 rows) · 5 iterations*.
+3. Open its **Coefficients** output: x1 0.822 (p about 1e-71), x2 -0.536
+   (p about 1e-37), x3 0.057 (p 0.17): x1 raises the risk, x2 lowers it, x3
+   is noise, as the data was made. **Predictions** holds each row's `risk`.
+
+Fitted on every row (delete the Data Split), it gives lifelines'
+`CoxPHFitter` figures above: coefficients 0.850, -0.520 and 0.038, C-index
+0.732.
+
+## Look at the rows first
+
+In Data Studio, pick the rows and open **Explore > Time to event**: **Time
+column** `duration` and **Event column** `event` come from the Data Input.
+Compare groups by `group`: `group` was drawn at random, so the curves overlap
+and the log-rank test finds no clear difference (chi-square 0.57 on 1 df,
+p 0.45). Compare by `x1`: the number column is cut into four groups of about
+375 rows, the curves part widely and p is below 0.0001.
+
+## Export the test predictions
+
+After **Run Test** on the network graph, **Results > Test > Export
+predictions** starts on the `id` column and writes `id,prediction` with each
+test row's risk.

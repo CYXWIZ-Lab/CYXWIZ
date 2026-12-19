@@ -96,6 +96,8 @@ Search and special kinds of training:
   CSV.
 - [Train a time-to-event model](time-to-event.md): a time column and an event
   column, the Cox Loss and the C-index.
+- [Fit a classic Cox model](classic-cox-model.md): coefficients, hazard ratios
+  and p-values of the Cox proportional hazards model, and each row's risk.
 - [Metric learning](metric-learning.md): pairs, triplets and embeddings.
 - [Fine-tune language models](fine-tune-language-models.md)
 - [Generation previews](generation-previews.md): prompt a language model

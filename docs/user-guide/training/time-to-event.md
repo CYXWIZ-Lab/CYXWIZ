@@ -9,6 +9,8 @@ since: 1.0.8
 owner: training
 last_reviewed: 2026-12-19
 related:
+  - classic-cox-model.md
+  - ../data-studio/time-to-event.md
   - losses-and-optimizers.md
   - labels-and-targets.md
   - checkpoints-and-early-stopping.md
@@ -59,6 +61,14 @@ is expected sooner. Training ranks the rows; the Training Dashboard and
    **Batches with no event**, and the C-index curves.
 8. Click **Run Test**: the headline reads **Test C-index**, with each
    stratum's value when the loss has a strata column.
+9. Optional: in **Results > Test > Export predictions**, pick the **ID
+   column** and click **Export CSV...** for one `<id>,prediction` line per
+   test row, the prediction being the risk.
+
+To look at the table first (Kaplan-Meier curves by group, the log-rank test),
+see [Compare time to event in Explore](../data-studio/time-to-event.md). For the
+classic baseline with hazard ratios, see
+[Fit a classic Cox model](classic-cox-model.md).
 
 The graph's **Data Split** can set its own **Event column** (and Label
 column) when a step before the split makes or renames them.
@@ -138,6 +148,8 @@ text vectorizer's columns included) with the features as its other columns.
 
 ## Related
 
+- [Fit a classic Cox model](classic-cox-model.md)
+- [Compare time to event in Explore](../data-studio/time-to-event.md)
 - [Losses and optimizers](losses-and-optimizers.md)
 - [How training reads the label](labels-and-targets.md)
 - [Checkpoints, early stopping and resume](checkpoints-and-early-stopping.md)
