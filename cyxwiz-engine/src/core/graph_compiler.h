@@ -1093,8 +1093,8 @@ std::string DatasetNameFromNode(const gui::MLNode& node);
 // training reads them (the label, a time-to-event loss's event column, the
 // partition column and the columns its roles keep out left out;
 // SampleTableColumns, normalize_from_training.h); with no label named, every
-// numeric column but those. nullptr when it is not a table in memory, names
-// a label the table lacks, or the
+// numeric column but those. nullptr when it is not a table in memory (its
+// file_category another kind of data), names a label the table lacks, or the
 // steps before the Data Split make the training table. Compile takes it for the training Data
 // Input; the new Normalize default reads it (TableColumnsOfOneKind).
 struct TableColumnSample;

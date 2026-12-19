@@ -8153,7 +8153,10 @@ bool TextTokenizerOnTrainingPath(const std::vector<gui::MLNode>& nodes, const st
 std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<gui::MLNode>& nodes,
                                                              const std::vector<gui::NodeLink>& links,
                                                              const gui::MLNode& data_input) {
-    if (DatasetModalityFromNode(data_input) != DatasetModality::Tabular) return nullptr;
+    // A Data Input with no or an unknown file_category reads as a table, as
+    // Compile's domain does.
+    const DatasetModality modality = DatasetModalityFromNode(data_input);
+    if (modality != DatasetModality::Tabular && modality != DatasetModality::Unknown) return nullptr;
     const std::unordered_set<int> reachable = CollectReachableNodeIds(data_input.id, links);
     if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
         bool needs_pipeline_run = false;
