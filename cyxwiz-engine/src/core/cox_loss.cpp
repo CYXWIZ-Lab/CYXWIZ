@@ -163,7 +163,8 @@ Tensor CoxLoss::Backward(const Tensor& predictions, const Tensor& targets) {
         // Back to the batch's row order: the inverse of the sort's order.
         af::array unused;
         af::array inverse;
-        af::sort(unused, inverse, s.order, 0, true);
+        // Sort-by-key (as in Sort): the positions keyed by the order.
+        af::sort(unused, inverse, s.order, af::range(af::dim4(static_cast<dim_t>(rows)), 0, u32), 0, true);
         af::array gradient = af::lookup(sorted_gradient, inverse);
         gradient.eval();
         return Tensor::FromRowMajorFlatArray(gradient, predictions.Shape());
