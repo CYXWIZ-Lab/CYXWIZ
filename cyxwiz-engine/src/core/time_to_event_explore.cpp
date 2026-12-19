@@ -99,11 +99,13 @@ KaplanMeierCurve KaplanMeier(const std::vector<double>& times, const std::vector
 
 namespace {
 
-// z' pinv(V) z for a symmetric m x m V, as numpy's pinv (lifelines'
-// multivariate_logrank_test): V = Q diag(w) Q' by cyclic Jacobi rotations,
-// then the sum of (q_i . z)^2 / w_i over the eigenvalues above 1e-12 x the
-// largest (a group never at risk at an event time gives V a zero row: that
-// direction is left out, as numpy's cutoff leaves it out).
+// z' pinv(V) z for a symmetric m x m V, as lifelines' multivariate_logrank_test
+// takes it (numpy's pinv): V = Q diag(w) Q' by cyclic Jacobi rotations, then
+// the sum of (q_i . z)^2 / w_i over the eigenvalues above 1e-12 x the largest.
+// numpy's default cutoff is 1e-15 x the largest singular value; 1e-12 is a
+// deliberate, more robust choice: a group never at risk at an event time gives
+// V an exactly zero row, which both leave out, while rounding noise (about
+// 1e-16 x the largest) stays out here, where numpy could invert it.
 double PseudoInverseForm(std::vector<double> a, const std::vector<double>& z, size_t m) {
     std::vector<double> q(m * m, 0.0);
     for (size_t i = 0; i < m; ++i) q[i * m + i] = 1.0;

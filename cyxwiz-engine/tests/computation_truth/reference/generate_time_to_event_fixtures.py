@@ -38,7 +38,8 @@ events and censored rows; the median survival time, inf when not reached) and
 multivariate_logrank_test (chi-square, degrees of freedom, p-value). Cases with
 tied times shared by events and censored rows, heavy censoring, a curve that
 never reaches 0.5, two groups and four groups, and a group with no row at risk
-at any event time (a singular variance: lifelines' pseudo-inverse).
+at any event time, in the middle (a singular variance: lifelines'
+pseudo-inverse) and last (left out of the variance, so not singular).
 
 All data is synthetic (columns time, event, risk, stratum, group, x1..x4),
 drawn from fixed seeds.
@@ -349,6 +350,13 @@ def log_rank_cases():
     event = np.concatenate([(rng.random(40) < 0.8), np.zeros(6), (rng.random(40) < 0.8)]).astype(float)
     group = np.array([0] * 40 + [1] * 6 + [2] * 40)
     cases.append(log_rank_case("three groups, one never at risk at an event", time, event, group))
+    # The same with the LAST group never at risk at an event: lifelines leaves
+    # the last group out of V, so V is not singular there and the answer is
+    # the plain inverse's (the pseudo-inverse is not needed).
+    time = np.concatenate([g0, g2, [1.0, 1.5, 2.0, 2.5, 3.0, 4.0]])
+    event = np.concatenate([event[:40], event[46:], np.zeros(6)])
+    group = np.array([0] * 40 + [1] * 40 + [2] * 6)
+    cases.append(log_rank_case("three groups, the last never at risk at an event", time, event, group))
     return cases
 
 
