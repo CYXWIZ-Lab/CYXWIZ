@@ -22,7 +22,10 @@ namespace cyxwiz {
 
 struct LabelPolicy;  // label_policy.h
 
+struct Batch;
+
 struct DebugSample {
+    std::shared_ptr<const Batch> named_sample;
     Tensor features;
     Tensor labels;
     // "row 120 of reviews, validation"; empty when unavailable.

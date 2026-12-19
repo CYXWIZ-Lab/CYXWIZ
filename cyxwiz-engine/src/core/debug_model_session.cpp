@@ -83,7 +83,8 @@ std::unique_ptr<DebugModelSession> DebugModelSession::FromCapture(const Training
         if (wanted.empty()) continue;
         const CapturedLayer* layer = nullptr;
         for (const auto& l : capture.Layers())
-            if (l.module_index == i) layer = &l;
+            // Shared module parameters are stored once, on its first call.
+            if (l.module_index == i) { layer = &l; break; }
         const std::string name = layer && !layer->node_name.empty() ? layer->node_name
                                                                     : "layer " + std::to_string(i);
         std::map<std::string, Tensor> weights;

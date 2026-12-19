@@ -3254,17 +3254,18 @@ void StudioDebuggerPanel::RenderGradientHealth() {
                           ImGuiTableFlags_BordersInnerV |
                           ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_Resizable |
-                          ImGuiTableFlags_ScrollY |
+                          ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 260))) {
+                          ImVec2(0, 260), std::max(1040.f, ImGui::GetContentRegionAvail().x - 2.f))) {
+        ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Health", ImGuiTableColumnFlags_WidthFixed, 115.0f);
         ImGui::TableSetupColumn("Coverage", ImGuiTableColumnFlags_WidthFixed, 105.0f);
-        ImGui::TableSetupColumn("||p||", ImGuiTableColumnFlags_WidthFixed, 84.0f);
-        ImGui::TableSetupColumn("||g||", ImGuiTableColumnFlags_WidthFixed, 84.0f);
-        ImGui::TableSetupColumn("g / p", ImGuiTableColumnFlags_WidthFixed, 84.0f);
-        ImGui::TableSetupColumn("||update||", ImGuiTableColumnFlags_WidthFixed, 88.0f);
-        ImGui::TableSetupColumn("update / p", ImGuiTableColumnFlags_WidthFixed, 88.0f);
+        ImGui::TableSetupColumn("Parameter L2", ImGuiTableColumnFlags_WidthFixed, 94.0f);
+        ImGui::TableSetupColumn("Gradient L2", ImGuiTableColumnFlags_WidthFixed, 90.0f);
+        ImGui::TableSetupColumn("Grad / param", ImGuiTableColumnFlags_WidthFixed, 94.0f);
+        ImGui::TableSetupColumn("Update L2", ImGuiTableColumnFlags_WidthFixed, 88.0f);
+        ImGui::TableSetupColumn("Update / param", ImGuiTableColumnFlags_WidthFixed, 104.0f);
         ImGui::TableSetupColumn("Explanation", ImGuiTableColumnFlags_WidthStretch, 2.0f);
         ImGui::TableHeadersRow();
 
@@ -3421,9 +3422,10 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                           ImGuiTableFlags_BordersInnerV |
                           ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_Resizable |
-                          ImGuiTableFlags_ScrollY |
+                          ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 270))) {
+                          ImVec2(0, 270), std::max(1040.f, ImGui::GetContentRegionAvail().x - 2.f))) {
+        ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("Loss / metric",
             ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Evidence",
@@ -3458,10 +3460,15 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                     : "");
 
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextWrapped("%s", JsonString(
-                row, "evidence_state", "unobserved").c_str());
-            ImGui::TextDisabled("%s", JsonString(
-                row, "source", "unknown").c_str());
+            const auto readable = [](std::string text) {
+                std::replace(text.begin(), text.end(), '_', ' ');
+                if (!text.empty()) text.front() = static_cast<char>(std::toupper(static_cast<unsigned char>(text.front())));
+                return text;
+            };
+            ImGui::TextWrapped("%s", readable(JsonString(row, "evidence_state", "unobserved")).c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, DebuggerMuted());
+            ImGui::TextWrapped("%s", readable(JsonString(row, "source", "unknown")).c_str());
+            ImGui::PopStyleColor();
 
             auto shape_text = [&row](const char* key) {
                 return JsonHas(row, key) ? row.at(key).dump() : std::string("unobserved");
@@ -3529,7 +3536,10 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                     row, "top_k_configured").c_str());
             }
             if (JsonHas(row, "metrics")) {
-                ImGui::TextWrapped("metrics %s", row.at("metrics").dump().c_str());
+                const auto& metrics = row.at("metrics");
+                const auto label = metrics.is_array() ? JsonArrayPreview(row, "metrics", metrics.size()) :
+                                                       JsonString(row, "metrics");
+                ImGui::TextWrapped("Metrics  %s", label.empty() ? "None" : label.c_str());
             }
 
             ImGui::TableSetColumnIndex(6);
@@ -3538,8 +3548,8 @@ void StudioDebuggerPanel::RenderLossMetricExplainer() {
                 !row.at("why_misleading").empty()) {
                 for (const auto& note : row.at("why_misleading")) {
                     if (note.is_string()) {
-                        ImGui::BulletText("%s", note.get_ref<
-                            const std::string&>().c_str());
+                        ImGui::TextWrapped("%s", note.get_ref<const std::string&>().c_str());
+                        ImGui::Spacing();
                     }
                 }
             } else {
@@ -3717,7 +3727,7 @@ void StudioDebuggerPanel::RenderModelConstructionTrace() {
 }
 
 void StudioDebuggerPanel::RenderShapeProphecyTrace() {
-    ImGui::Text("Shape Prophecy vs Reality");
+    ImGui::TextColored(DebuggerBright(), "Predicted and recorded shapes");
     ImGui::BeginChild("StudioDebuggerShapeProphecy", ImVec2(0, 0), false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
@@ -3756,8 +3766,10 @@ void StudioDebuggerPanel::RenderShapeProphecyTrace() {
         return;
     }
 
-    ImGui::Text("Compared layers: %zu  matches: %zu  divergences: %zu",
-                rows.size(), rows.size() - mismatch_count, mismatch_count);
+    ImGui::TextColored(DebuggerSuccess(), "%zu matched", rows.size() - mismatch_count);
+    ImGui::SameLine();
+    ImGui::TextColored(mismatch_count ? DebuggerWarning() : DebuggerMuted(), "%zu diverged", mismatch_count);
+    ImGui::TextWrapped("A match can show different axis orders. Image traces accept the batch axis first or last.");
     if (first_divergence) {
         if (first_divergence->node_id >= 0) {
             ImGui::TextColored(

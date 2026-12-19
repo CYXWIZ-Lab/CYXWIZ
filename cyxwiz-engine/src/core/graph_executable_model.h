@@ -67,6 +67,15 @@ public:
     const std::vector<int>& GraphOpNodeIds() const { return graph_op_node_ids_; }
     const Tensor* FindCachedTensor(int node_id, int pin_id) const;
 
+    // Scoped to a debug forward. The module observer above the graph executor
+    // must never receive a made-up module id for a merge or split.
+    using CaptureObserver = std::function<void(const CompiledGraphNode&, std::optional<size_t>,
+                                               const std::vector<CompiledGraphEdge>&, int,
+                                               const Tensor*, size_t)>;
+    const CaptureObserver* ExchangeCaptureObserver(const CaptureObserver* observer) {
+        return std::exchange(capture_observer_, observer);
+    }
+
 private:
     // The forward over the plan, once the input pins hold their tensors.
     Tensor RunPlan();
@@ -98,6 +107,7 @@ private:
     std::vector<int> layer_node_ids_;
     std::vector<int> graph_op_node_ids_;
     std::map<std::pair<int, int>, CachedTensor> tensor_cache_;
+    const CaptureObserver* capture_observer_ = nullptr;
 };
 
 } // namespace cyxwiz

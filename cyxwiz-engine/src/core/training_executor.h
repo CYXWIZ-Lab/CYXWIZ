@@ -418,6 +418,7 @@ public:
         int every_epochs = 5;
         Tensor features;
         Tensor labels;
+        std::shared_ptr<const Batch> named_sample;
         size_t source_index = 0;
         size_t source_count = 0;
         bool save = true;

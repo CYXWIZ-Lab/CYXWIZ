@@ -1107,13 +1107,6 @@ void TrainingExecutor::Train(
     // Layer snapshots on items by number (6.1c): from the batchers built
     // here, before any metric sampler wraps them.
     snapshot_run_record_ = {};
-    // A graph on named parts (a paired speech set, TOFIX251 251.13) has no one
-    // input to snapshot the layers on.
-    if (layer_snapshot_schedule_ && config_.HasFields()) {
-        spdlog::info("TrainingExecutor: layer snapshots are off: this graph reads several inputs, and snapshots "
-                     "follow one");
-        layer_snapshot_schedule_.reset();
-    }
     if (layer_snapshot_schedule_ && layer_snapshot_schedule_->source_count > 0) {
         auto& schedule = *layer_snapshot_schedule_;
         std::string off;
@@ -1124,12 +1117,20 @@ void TrainingExecutor::Train(
                 size_t taken = 0;
                 auto items = GetSourceSampleRange(*source, schedule.source_index, schedule.source_count, &taken);
                 if (!items) continue;
-                if (!TensorHasValues(items->data)) {
-                    off = "this data's batches carry sparse (CSR) features";
-                    break;
+                if (config_.HasFields()) {
+                    if (!items->HasFields()) {
+                        off = "the selected sample has no named inputs";
+                        break;
+                    }
+                    schedule.named_sample = std::make_shared<const Batch>(std::move(*items));
+                } else {
+                    if (!TensorHasValues(items->data)) {
+                        off = "this data's batches carry sparse (CSR) features";
+                        break;
+                    }
+                    schedule.features = std::move(items->data);
+                    schedule.labels = std::move(items->labels);
                 }
-                schedule.features = std::move(items->data);
-                schedule.labels = std::move(items->labels);
                 // Use only the rows returned, and the source that actually supplied them.
                 auto& names = snapshot_run_record_.item_names;
                 for (size_t i = 0; i < taken; ++i)
@@ -2728,7 +2729,8 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
     const auto& schedule = *layer_snapshot_schedule_;
     try {
         std::optional<Tensor> spatial;
-        if (UsesSpatialSequentialInput(config_)) spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
+        if (!schedule.named_sample && UsesSpatialSequentialInput(config_))
+            spatial = SpatialBatchFromRows(schedule.features, config_.input_shape);
         const Tensor& input = spatial ? *spatial : schedule.features;
         LayerCaptureOptions options = schedule.options;
         options.images_batch_first = !spatial;  // TOFIX207
@@ -2737,7 +2739,14 @@ void TrainingExecutor::TakeLayerSnapshot(int epoch, const std::string& run_id) {
         // One backward here is one loss's: with several the step's gradients
         // are not these, so none are kept.
         if (objective_->Count() > 1) options.gradients = false;
-        auto capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
+        std::shared_ptr<LayerCapture> capture;
+        if (schedule.named_sample) {
+            Tensor storage;
+            auto step = TrainingPassBatches::SampleStep(*schedule.named_sample, config_, storage);
+            capture = CaptureStep(*model_, *loss_, config_, step, options, module_provenance_);
+        } else {
+            capture = CaptureStep(*model_, *loss_, input, schedule.labels, options, module_provenance_);
+        }
         spdlog::info("TrainingExecutor: layer snapshot after epoch {} ({} layers, {:.1f} MB{})", epoch,
                      capture->Layers().size(), capture->BytesHeld() / 1048576.0,
                      capture->Truncated() ? ", over the budget: some tensors left out" : "");

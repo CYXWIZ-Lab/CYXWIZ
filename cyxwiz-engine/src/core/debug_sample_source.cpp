@@ -3,6 +3,7 @@
 #include "audio_dataset_batcher.h"
 #include "data_registry.h"
 #include "debug_executor.h"
+#include "speech_batcher.h"
 #include "graph_training_prep.h"
 #include "image_batchers.h"
 #include "sparse_feature_dataset.h"
@@ -49,15 +50,19 @@ DebugSample Take(IBatcher& source, std::initializer_list<const IBatcher*> parts,
     }
     // No values (a default data tensor counts one element, so its count
     // alone took it for a sample).
-    if (!TensorHasValues(batch->data)) {
+    if (!batch->HasFields() && !TensorHasValues(batch->data)) {
         sample.unavailable = "this data's batches carry sparse (CSR) features, which Local Debug does not feed yet";
         return sample;
     }
     std::optional<BatcherPhase> part;
     for (const IBatcher* batcher : parts)
         if (batcher && !part) part = batcher->SourceSamplePart(index);
-    sample.features = std::move(batch->data);
-    sample.labels = std::move(batch->labels);
+    if (batch->HasFields()) {
+        sample.named_sample = std::make_shared<const Batch>(std::move(*batch));
+    } else {
+        sample.features = std::move(batch->data);
+        sample.labels = std::move(batch->labels);
+    }
     for (size_t i = 0; i < taken; ++i) {
         sample.item_indices.push_back(index + i * stride);
         sample.item_names.push_back(source.SourceSampleName(index + i * stride));
@@ -152,15 +157,20 @@ DebugSample TableSample(TrainingConfiguration& config, const DebugSampleRequest&
 
 DebugSample MakeDebugSample(TrainingConfiguration& config, const DebugSampleRequest& request) {
     DebugSample sample;
-    // The compiled graph reads named pins (a paired speech set's parts,
-    // TOFIX251 251.13). Where only the dataset is seen (below), a paired set
-    // keeps its own refusal.
-    if (config.HasFields()) {
-        sample.unavailable = kLocalDebugOneInput;
-        return sample;
-    }
     try {
         auto& registry = DataRegistry::Instance();
+        if (config.HasFields()) {
+            const auto entry = registry.CopyAudioDatasetEntry(config.dataset_name);
+            if (!entry || !entry->paired || RunLosses(config).at(0).target_part.empty()) {
+                sample.unavailable = kMissingDebugFields;
+                return sample;
+            }
+            auto source = MakeSpeechTrainingBatcher(*entry, config, 1, AudioTrainingSplit(config));
+            ApplyAudioInputShape(source->FeatureShape(), config);
+            source->PrepareData(request.stop);
+            config.fitted_steps = source->PrepareFittedSteps(config.fitted_steps, config.fitted_steps.empty(), request.stop);
+            return Take(*source, {source.get()}, request, "recording", config.dataset_name);
+        }
         if (const auto found = registry.CopyImageDatasetEntry(config.dataset_name)) {
             const auto& entry = *found;
             // The batcher training and Run Test make (MakeImageBatcher), one image per batch.

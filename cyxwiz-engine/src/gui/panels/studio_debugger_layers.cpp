@@ -366,7 +366,8 @@ void StudioDebuggerPanel::RefreshLayerCaptureSource() {
                 const auto& layers = layer_capture_->Layers();
                 replay_.missing = true;
                 for (size_t i = 0; i < layers.size(); ++i) {
-                    if (layers[i].module_index == layer_keep_node_->first && layers[i].node_id == layer_keep_node_->second) {
+                    if (layers[i].module_index == layer_keep_node_->module && layers[i].node_id == layer_keep_node_->node &&
+                        layers[i].invocation == layer_keep_node_->invocation) {
                         selected_layer_ = i;
                         replay_.missing = false;
                         break;
@@ -396,7 +397,7 @@ void StudioDebuggerPanel::ShowLayerSnapshot(const std::string& label) {
     if (label == layer_capture_label_ && layer_capture_) return;
     if (!replay_.missing && layer_capture_ && selected_layer_ < layer_capture_->Layers().size()) {
         const auto& current = layer_capture_->Layers()[selected_layer_];
-        layer_keep_node_ = std::make_pair(current.module_index, current.node_id);
+        layer_keep_node_ = CallKey{current.module_index, current.node_id, current.invocation};
     }
     replay_.epoch = 0;
     replay_.missing = false;
@@ -550,7 +551,8 @@ void StudioDebuggerPanel::RenderLayersView() {
 
     const auto& captured = layer_capture_->Layers();
     const auto layer_label = [&](size_t i) {
-        return cache.rows[i].name + " #" + std::to_string(captured[i].node_id);
+        return cache.rows[i].name + " #" + std::to_string(captured[i].node_id) +
+            (captured[i].invocation ? "   Call " + std::to_string(captured[i].invocation + 1) : "");
     };
     float needed = 132.f;
     for (size_t i = 0; i < captured.size(); ++i)
@@ -590,6 +592,14 @@ void StudioDebuggerPanel::RenderLayersView() {
         ImGui::TextWrapped("No captured activation for this selection. Choose a recorded layer above.");
         return;
     }
+    const auto& selected = captured[selected_layer_];
+    SameLineIfFits(144.f);
+    if (ui::SecondaryButton(ICON_FA_BUG " Node Debug", !selected.tensors.empty())) {
+        cache.FocusOutput(replay_, selected, selected_layer_, selected_channel_rank_);
+        SelectSection(StudioDebuggerSection::Replay);
+        replay_.detail = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Step through this evaluation from the selected call and item");
     ImGui::PushStyleColor(ImGuiCol_ChildBg, DebuggerPanelBg());
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 8.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f, 12.0f));
@@ -624,8 +634,8 @@ void StudioDebuggerPanel::RenderLayersView() {
             cache.views = lv::PlanLayerViews(info, output ? &output_numerics : nullptr,
                                              selected_layer_ == cache.first_spatial,
                                              selected_layer_ == 0 && layer.module_index == 0,
-                                             picture.has_value(),
-                                             !UnitWeightsImage(selected_layer_).empty());
+                                             layer.HasModule() && picture.has_value(),
+                                             layer.HasModule() && !UnitWeightsImage(selected_layer_).empty());
         } catch (const std::exception& e) {
             cache.error = e.what();
         }
@@ -670,13 +680,33 @@ void StudioDebuggerPanel::RenderLayersView() {
         const int before = selected_layer_tab_;
         SubViewSelector("StudioDebuggerLayerTabs", labels.data(), static_cast<int>(labels.size()),
                         &selected_layer_tab_);
-        if (before != selected_layer_tab_) heatmap_row_begin_ = 0;
+        if (before != selected_layer_tab_ && views.tabs[before].tensor != views.tabs[selected_layer_tab_].tensor &&
+            !views.tabs[selected_layer_tab_].tensor.empty()) {
+            heatmap_row_begin_ = 0;
+            heatmap_kernel_position_ = -1;
+            selected_weight_ = 0;
+        }
     }
     ImGui::Spacing();
 
     const lv::ViewTab& tab = views.tabs[static_cast<size_t>(selected_layer_tab_)];
     const bool weight_view = tab.view == lv::View::Weights || tab.view == lv::View::Gradients;
     const bool parameter_view = weight_view || tab.view == lv::View::Filters;
+    const auto* focus = parameter_view ? layer.Find(tab.view == lv::View::Gradients ? CapturedTensorRole::Gradient
+                                                                                  : CapturedTensorRole::Parameter, tab.tensor)
+                                      : layer.Find(CapturedTensorRole::Output);
+    if (!shown_training_run_.empty() && focus) {
+        if (ui::SecondaryButton("Recorded tensor")) {
+            if (!parameter_view) cache.FocusOutput(replay_, layer, selected_layer_, selected_channel_rank_);
+            InspectTensor(selected_layer_, static_cast<size_t>(focus - layer.tensors.data()),
+                          parameter_view ? static_cast<int>(selected_weight_) : -1);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Inspect exact values for this tensor, including the selected cell");
+        if (parameter_view && selected_weight_ < focus->tensor.NumElements()) {
+            SameLineIfFits(170.f);
+            ImGui::TextDisabled("Offset %zu", selected_weight_);
+        }
+    }
     const size_t channel_cap = layer_all_channels_ ? kAllChannelsCap : kStrongestShown;
     const std::string view_key = layer_key + "|" + std::to_string(selected_layer_tab_) + "/" +
                                  std::to_string(colour) + "/" + std::to_string(static_cast<int>(settings.channel_sort)) +
@@ -827,7 +857,7 @@ void StudioDebuggerPanel::RenderLayersView() {
     const CapturedLayer* compared = nullptr;
     if (comparing) {
         for (const auto& l : compare_capture_->Layers())
-            if (l.node_id == layer.node_id && l.module_index == layer.module_index) compared = &l;
+            if (l.SameCall(layer)) compared = &l;
     }
     if (compared && cache.error.empty()) {
         if (!compare_view_cache_) compare_view_cache_ = std::make_shared<LayerViewCache>();
@@ -908,8 +938,15 @@ void StudioDebuggerPanel::RenderLayersView() {
             const float w = ImGui::CalcTextSize(norm.c_str()).x;
             dl->AddText(ImVec2(at.x + (tile - w) * 0.5f, at.y + tile + 3.0f), DebuggerU32(DebuggerMuted(), 1.0f),
                         norm.c_str());
+            if (ImGui::IsItemClicked()) {
+                selected_weight_ = k;
+                NoteClickedChannel(selected_layer_, k);
+            }
+            if (focus && focus->tensor.Shape().size() == 4 && focus->tensor.Shape().back() &&
+                selected_weight_ % focus->tensor.Shape().back() == k)
+                dl->AddRect(at, ImVec2(at.x + tile, at.y + tile), DebuggerU32(DebuggerAccentText()), 3.f, 0, 2.f);
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Filter %zu \xC2\xB7 weight norm %s", k, norm.c_str());
+                ImGui::SetTooltip("Filter %zu   Norm %s\nClick to inspect this output channel", k, norm.c_str());
             ImGui::PopID();
         }
         ImGui::Spacing();
@@ -972,7 +1009,8 @@ void StudioDebuggerPanel::RenderLayersView() {
                                         static_cast<size_t>(std::max(0.0f, (m.y - at.y) / height) * c.row_count));
             const float value = c.matrix[row * c.layout.columns + col];
             const size_t flat = lv::MatrixFlatIndex(c.matrix_info, c.row_begin + row, col, c.kernel_position);
-            ImGui::SetTooltip("%s", lv::ElementText(c.matrix_info, flat, value).c_str());
+            if (ImGui::IsItemClicked()) selected_weight_ = flat;
+            ImGui::SetTooltip("%s\nClick to select this cell", lv::ElementText(c.matrix_info, flat, value).c_str());
         }
         DrawLegend(Scale::Diverging, "-" + Number(c.limit), "+" + Number(c.limit));
     };
@@ -1051,7 +1089,9 @@ void StudioDebuggerPanel::RenderLayersView() {
                         const std::string text = lv::KernelPositionText(cache.matrix_info, k);
                         if (ImGui::Selectable(text.c_str(), heatmap_kernel_position_ == static_cast<int>(k))) {
                             heatmap_kernel_position_ = static_cast<int>(k);
-                            heatmap_row_begin_ = 0;
+                            const auto& dims = cache.matrix_info.shape;
+                            if (dims.size() == 4 && dims[3] && dims[2])
+                                selected_weight_ = k * dims[2] * dims[3] + selected_weight_ % (dims[2] * dims[3]);
                         }
                     }
                     ImGui::EndCombo();

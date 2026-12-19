@@ -28,7 +28,11 @@ TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const LabelPolicy& t
     : batcher_(&batcher), kind_(StepKindOf(tokens)), ignore_index_(tokens.ignore_index) {}
 
 TrainingPassBatches::TrainingPassBatches(IBatcher& batcher, const TrainingConfiguration& config)
-    : batcher_(&batcher) {
+    : TrainingPassBatches(config) {
+    batcher_ = &batcher;
+}
+
+TrainingPassBatches::TrainingPassBatches(const TrainingConfiguration& config) {
     const std::vector<CompiledLoss> losses = RunLosses(config);
     reads_.assign(losses.size(), TargetRead{});
     if (!config.HasFields()) return;
@@ -53,17 +57,18 @@ TrainingStepInput TrainingStepInput::ForLoss(size_t loss) const {
     return step;
 }
 
-const Tensor* TrainingPassBatches::ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths) {
+const Tensor* TrainingPassBatches::ReadTargets(const Batch& batch, TargetRead& read,
+                                               std::shared_ptr<const SequenceLengths>& lengths) {
     lengths = nullptr;
-    if (!read.part) return &batch_.labels;
+    if (!read.part) return &batch.labels;
     // The part bound to the loss's targets, found by its compiled name.
-    const BatchField* part = batch_.FindField(*read.part);
+    const BatchField* part = batch.FindField(*read.part);
     if (!part) {
         throw std::runtime_error(
             read.part->empty()
-                ? "the batch has named parts (" + BatchShapesText(batch_) + "), and none is the loss's targets"
+                ? "the batch has named parts (" + BatchShapesText(batch) + "), and none is the loss's targets"
                 : "the batch has no '" + *read.part + "' part, which the loss's targets read (the batch has " +
-                      BatchShapesText(batch_) + ")");
+                      BatchShapesText(batch) + ")");
     }
     // A padded part's lengths, one object for the step's loss forward and
     // backward and its metrics (the mask made once, on the device).
@@ -83,6 +88,22 @@ const Tensor* TrainingPassBatches::ReadTargets(TargetRead& read, std::shared_ptr
     return &part->values;
 }
 
+TrainingStepInput TrainingPassBatches::SampleStep(const Batch& batch, const TrainingConfiguration& config,
+                                                   Tensor& storage) {
+    TrainingPassBatches binding(config);
+    TrainingStepInput step;
+    step.batch = &batch;
+    step.size = batch.size;
+    step.last = true;
+    auto& read = binding.reads_.at(0);
+    step.targets = ReadTargets(batch, read, step.target_lengths);
+    if (step.targets == &read.cast) {
+        storage = std::move(read.cast);
+        step.targets = &storage;
+    }
+    return step;
+}
+
 bool TrainingPassBatches::Next(TrainingStepInput& step) {
     step = TrainingStepInput{};
     batch_ = batcher_->GetNextBatch();
@@ -92,10 +113,10 @@ bool TrainingPassBatches::Next(TrainingStepInput& step) {
     }
     step.batch = &batch_;
     step.kind = kind_;
-    step.targets = ReadTargets(reads_.front(), step.target_lengths);
+    step.targets = ReadTargets(batch_, reads_.front(), step.target_lengths);
     for (size_t i = 1; i < reads_.size(); ++i) {
         TrainingStepInput::LossTarget target;
-        target.targets = ReadTargets(reads_[i], target.lengths);
+        target.targets = ReadTargets(batch_, reads_[i], target.lengths);
         step.more_targets.push_back(std::move(target));
     }
     step.ignore_index = ignore_index_;

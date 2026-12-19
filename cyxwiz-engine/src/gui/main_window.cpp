@@ -1223,6 +1223,10 @@ MainWindow::MainWindow()
                     items.why = sample.unavailable;
                     return items;
                 }
+                if (sample.named_sample) {
+                    items.why = "This tool takes one input. Use Local Debug or a training snapshot for named inputs.";
+                    return items;
+                }
                 // The debugger's layout, as a capture keeps it: images
                 // [H, W, C, N] for every model (DebugModelSession hands a
                 // Flatten-first model its own batch-first layout; TOFIX207).
@@ -5452,7 +5456,10 @@ bool MainWindow::BuildStudioDebuggerSessionFromSnapshot(
         sample_request.stop = [&stop_requested]() { return stop_requested(); };
         const auto sample = cyxwiz::MakeDebugSample(debug_config, sample_request);
         cyxwiz::DebugExecutor exe(sample.ok() ? debug_config : config);
-        if (sample.ok()) {
+        if (sample.ok() && sample.named_sample) {
+            exe.SetNamedSample(sample.named_sample, sample.description);
+            session.sample_facts.item_names = sample.item_names;
+        } else if (sample.ok()) {
             exe.SetInputSample(sample.features, sample.labels, sample.description, sample.label_policy);
             loss_metric_labels = sample.label_policy;
             // The items' names, labels and classes, and how the output reads,

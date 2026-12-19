@@ -703,7 +703,8 @@ Tensor GraphExecutableModel::RunPlan() {
         Tensor output;
         bool executed = false;
 
-        if (IsLayerNode(node.node_id, &module_index)) {
+        const bool has_module = IsLayerNode(node.node_id, &module_index);
+        if (has_module) {
             Module* module = model_->GetModule(module_index);
             if (!module) {
                 throw std::runtime_error("GraphExecutableModel missing module for node " +
@@ -764,6 +765,8 @@ Tensor GraphExecutableModel::RunPlan() {
             if (node.type == gui::NodeType::Split) {
                 const auto pieces = inputs.front()->Split(
                     SplitSizes(node, *inputs.front()), SplitAxis(node, *inputs.front()));
+                if (capture_observer_)
+                    (*capture_observer_)(node, std::nullopt, incoming, -1, pieces.data(), pieces.size());
                 for (size_t i = 0; i < pieces.size(); ++i) {
                     CacheTensor(node.node_id, node.output_pin_ids[i], pieces[i]);
                 }
@@ -803,6 +806,9 @@ Tensor GraphExecutableModel::RunPlan() {
         }
 
         const int output_pin_id = node_edges_[pos].output_pin;
+        if (capture_observer_)
+            (*capture_observer_)(node, has_module ? std::optional<size_t>(module_index) : std::nullopt,
+                                 incoming, output_pin_id, &output, 1);
         if (output_pin_id >= 0) {
             CacheTensor(node.node_id, output_pin_id, output);
         }

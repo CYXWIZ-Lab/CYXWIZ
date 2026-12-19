@@ -210,6 +210,11 @@ private:
     void RenderReplay(bool inspector);
     bool ViewingCaptureHistory() const;
     void RenderTrainingHistory(bool gradients);
+    void RenderSavedPath();
+    void RenderRecordedPreview(size_t index);
+    void InspectTensor(size_t layer, size_t tensor, int offset = -1);
+    int local_training_view_ = 0;
+    size_t selected_weight_ = 0;
     void PickLayer(size_t index);
     void MatchTraceLayer();
     void SeekReplayEpoch(int epoch);
@@ -418,8 +423,8 @@ private:
     std::string layer_capture_run_id_;   // the run the capture belongs to
     std::string layer_capture_label_;    // "local_debug", "epoch_0005"
     std::vector<std::string> layer_capture_labels_;
-    // Match by module and node, since the graph can have repeated layer names.
-    std::optional<std::pair<size_t, int>> layer_keep_node_;
+    struct CallKey { size_t module; int node; size_t invocation; };
+    std::optional<CallKey> layer_keep_node_;
     // Reads another snapshot of the shown run, keeping the layer, tab and channel.
     void ShowLayerSnapshot(const std::string& label);
     // Compare with (6.3d): another snapshot of the same run, read in the

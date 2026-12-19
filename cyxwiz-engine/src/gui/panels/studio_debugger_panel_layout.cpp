@@ -140,7 +140,8 @@ void StudioDebuggerPanel::SelectSection(StudioDebuggerSection section) {
             active_lens_ = StudioDebuggerLens::Shapes;
             break;
         case StudioDebuggerSection::Training:
-            active_lens_ = StudioDebuggerLens::Gradients;
+            if (shown_training_run_.empty()) section_view_[static_cast<int>(section)] = 2;
+            active_lens_ = StudioDebuggerLens::Values;
             break;
         case StudioDebuggerSection::Runtime:
             active_lens_ = StudioDebuggerLens::Runtime;
@@ -407,7 +408,7 @@ void StudioDebuggerPanel::RenderToolbar() {
 
 void StudioDebuggerPanel::RenderSessionStatusStrip() {
     if (ViewingCaptureHistory()) {
-        ImGui::TextWrapped("Training history   %s   |   Evaluation snapshots are separate from optimizer batches.",
+        ImGui::TextWrapped("Training history    %s",
                            shown_training_run_.c_str());
         SameLineIfFits(155.f);
         if (ui::LinkButton("Return to debug run")) {
@@ -616,17 +617,29 @@ void StudioDebuggerPanel::RenderDebuggerOutline() {
             const auto& layers = layer_capture_->Layers();
             for (size_t i = 0; i < layers.size(); ++i) {
                 ImGui::PushID(static_cast<int>(i));
-                const auto label = layers[i].node_name + "  #" + std::to_string(layers[i].node_id);
+                const auto& layer = layers[i];
+                const auto label = std::to_string(i + 1) + "   " + layer.node_name + "  #" + std::to_string(layer.node_id)
+                    + (layer.invocation ? "   Call " + std::to_string(layer.invocation + 1) : "");
                 if (ImGui::Selectable(label.c_str(), !replay_.missing && i == selected_layer_)) {
                     replay_.playing = false;
                     PickLayer(i);
                     compact_pane_ = CompactPane::Workspace;
-                    if (active_section_ != StudioDebuggerSection::Replay) {
+                    if (active_section_ == StudioDebuggerSection::Overview) {
                         SelectSection(StudioDebuggerSection::Model);
                         section_view_[static_cast<int>(active_section_)] = 0;
                     }
                 }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  |  Module %zu", label.c_str(), layers[i].module_index);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s   %zu recorded tensors", label.c_str(),
+                    layer.HasModule() ? "Module" : "Graph operation", layer.tensors.size());
+                if (active_section_ == StudioDebuggerSection::Model || active_section_ == StudioDebuggerSection::Training) {
+                    RenderRecordedPreview(i);
+                    if (const auto* out = layer.Find(CapturedTensorRole::Output)) {
+                        std::string shape;
+                        for (auto dim : out->tensor.Shape()) shape += (shape.empty() ? "" : " x ") + std::to_string(dim);
+                        ImGui::TextDisabled("     %s", shape.empty() ? "Scalar" : shape.c_str());
+                    } else ImGui::TextDisabled("     No output saved");
+                    ImGui::Spacing();
+                }
                 ImGui::PopID();
             }
         } else ImGui::TextWrapped("No layers loaded for this snapshot.");
@@ -792,28 +805,47 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             selector("StudioDebuggerModelViews", kViews, shown_training_run_.empty() ? 4 : 5);
             active_lens_ = StudioDebuggerLens::Shapes;
             if (view == studio_optimizer::kRecordedTensorView) {
-                ImGui::TextWrapped("Saved evaluation at epoch %d. Optimizer moments are available in Replay.", replay_.epoch);
+                if (ui::SecondaryButton("Back to layers")) view = 0;
+                SameLineIfFits(160.f);
+                if (ui::SecondaryButton("Back to gradients")) {
+                    SelectSection(StudioDebuggerSection::Training);
+                    section_view_[static_cast<int>(active_section_)] = 1;
+                }
+                ImGui::TextWrapped("Saved evaluation at epoch %d", replay_.epoch);
                 if (layer_capture_ && layer_capture_labels_.size() > 1) RenderSnapshotComparison();
                 RenderReplay(true);
             } else if (view == 0) {
                 RenderLayersView();
             } else if (view == 1) {
+                if (!shown_training_run_.empty()) ImGui::TextDisabled("Local debug trace");
                 RenderModelConstructionTrace();
             } else if (view == 2) {
+                if (!shown_training_run_.empty()) ImGui::TextDisabled("Local debug trace");
                 RenderShapeProphecyTrace();
+            } else if (!shown_training_run_.empty()) {
+                RenderSavedPath();
             } else {
                 RenderGraphTraceView();
             }
             return;
         }
         case StudioDebuggerSection::Training: {
-            static const char* const kViews[] = {"Gradients", "Loss & metrics"};
-            selector("StudioDebuggerTrainingViews", kViews, 2);
-            if (ViewingCaptureHistory()) {
-                RenderTrainingHistory(view == 0);
+            static const char* const kViews[] = {"Loss & metrics", "Gradients", "Local debug"};
+            selector("StudioDebuggerTrainingViews", kViews, 3);
+            if (view != 2) {
+                if (!shown_training_run_.empty()) RenderTrainingHistory(view == 1);
+                else {
+                    ImGui::TextWrapped("Choose a saved training run to see epoch metrics and recorded gradients.");
+                    if (ui::SecondaryButton("Saved runs")) { SelectSection(StudioDebuggerSection::Overview); section_view_[0] = 1; }
+                    SameLineIfFits(150.f);
+                    if (ui::SecondaryButton("Local debug")) view = 2;
+                }
                 return;
             }
-            if (view == 0) {
+            ImGui::TextWrapped("Local debug   %s", session_.run_id.empty() ? "No trace selected" : session_.run_id.c_str());
+            static const char* const local[] = {"Gradient health", "Loss and metrics"};
+            SubViewSelector("LocalTrainingViews", local, 2, &local_training_view_);
+            if (local_training_view_ == 0) {
                 active_lens_ = StudioDebuggerLens::Gradients;
                 RenderGradientHealth();
             } else {
@@ -971,6 +1003,12 @@ void StudioDebuggerPanel::RenderInspectorPane() {
             ImGui::TextWrapped("Training history   %s", shown_training_run_.c_str());
             ImGui::TextDisabled("%zu snapshots", shown_training_captures_.size());
             if (ui::SecondaryButton("Open replay")) SelectSection(StudioDebuggerSection::Replay);
+        } else if (active_section_ == StudioDebuggerSection::Training &&
+                   section_view_[static_cast<int>(active_section_)] == 0) {
+            ImGui::TextWrapped("Epoch %d", replay_.epoch);
+            ImGui::TextWrapped("%s", layer_capture_ ? "Saved evaluation available" : "Metrics only");
+            if (ui::SecondaryButton("Open replay")) SelectSection(StudioDebuggerSection::Replay);
+            if (ui::SecondaryButton("Inspect gradients", bool(layer_capture_))) section_view_[static_cast<int>(active_section_)] = 1;
         } else RenderReplay(true);
         return;
     }

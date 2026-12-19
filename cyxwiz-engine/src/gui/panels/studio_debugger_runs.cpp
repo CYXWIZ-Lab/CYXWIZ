@@ -49,6 +49,7 @@ const std::optional<TrainingRunRecord>& StudioDebuggerPanel::ShownTrainingRecord
 
 void StudioDebuggerPanel::ShowTrainingRun(const std::string& run_id) {
     ResetReplay();
+    section_view_[static_cast<int>(StudioDebuggerSection::Training)] = 0;
     shown_training_run_ = run_id;
     recording_.reset();
     recorded_node_ = -1;
@@ -124,7 +125,7 @@ void StudioDebuggerPanel::RenderRecordedGraph(bool replay) {
     if (!graph.Find(recorded_node_)) recorded_node_ = graph.nodes.front().id;
     const auto match = MatchStudioGraph(graph, current_graph ? current_graph() : StudioRecording{}, recorded_node_);
     Wrapped(match.allowed ? DebuggerSuccess() : DebuggerWarning(),
-            (match.allowed ? "Link available  |  " : "Reference only  |  ") + match.reason);
+            (match.allowed ? "Link available    " : "Reference only    ") + match.reason);
     const auto label = [](const RecordedNode& n) { return n.name + " #" + std::to_string(n.id); };
     const auto select = [&](int id) {
         recorded_node_ = id;

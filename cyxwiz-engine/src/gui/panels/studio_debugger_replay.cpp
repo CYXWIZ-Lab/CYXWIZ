@@ -131,7 +131,7 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss) {
     if (hover) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         ImGui::BeginTooltip();
-        ImGui::Text("Epoch %d  |  Click to inspect", near_epoch);
+        ImGui::Text("Epoch %d    Click to inspect", near_epoch);
         for (const auto& row : run.epochs) {
             if (row.epoch != near_epoch) continue;
             if (const auto v = value(row, false)) ImGui::Text("Train  %s", metric(*v).c_str());
@@ -143,10 +143,106 @@ int Curve(const TrainingRunRecord& run, int epoch, bool loss) {
     return picked;
 }
 
+std::string TensorKey(const CapturedTensor& tensor) {
+    const std::string role = CapturedTensorRoleName(tensor.role);
+    if (tensor.role == Role::Input || tensor.role == Role::Output)
+        return tensor.name.empty() ? role : tensor.name;
+    const bool weight = (tensor.role == Role::Gradient || tensor.role == Role::Parameter) && tensor.name == "weights";
+    return role + "/" + (weight ? "weight" : tensor.name);
+}
+
+bool ComparableGradients(const CapturedLayer& current, const CapturedLayer& other) {
+    if (!current.SameCall(other)) return false;
+    size_t count = 0;
+    for (const auto& t : current.tensors) {
+        if (t.role != Role::Gradient) continue;
+        const auto* prior = other.Find(t.role, t.name);
+        if (!prior || prior->tensor.Shape() != t.tensor.Shape() ||
+            prior->tensor.GetDataType() != t.tensor.GetDataType()) return false;
+        ++count;
+    }
+    const auto other_count = std::count_if(other.tensors.begin(), other.tensors.end(),
+                                            [](const auto& t) { return t.role == Role::Gradient; });
+    return count && count == static_cast<size_t>(other_count);
+}
+
 }  // namespace
 
+void StudioDebuggerPanel::InspectTensor(size_t layer, size_t tensor, int offset) {
+    if (!layer_capture_ || layer >= layer_capture_->Layers().size()) return;
+    const auto& tensors = layer_capture_->Layers()[layer].tensors;
+    if (tensor >= tensors.size()) return;
+    PickLayer(layer);
+    replay_.preference = TensorKey(tensors[tensor]);
+    replay_.tensor = static_cast<int>(tensor);
+    if (offset >= 0) {
+        replay_.offset = offset;
+        replay_.offsets[{replay_.preference, tensors[tensor].tensor.Shape()}] = offset;
+    }
+    SelectSection(StudioDebuggerSection::Model);
+    section_view_[static_cast<int>(active_section_)] = studio_optimizer::kRecordedTensorView;
+}
+
+void StudioDebuggerPanel::RenderSavedPath() {
+    RefreshLayerCaptureSource();
+    const auto& graph = Recording();
+    if (graph.nodes.empty()) {
+        ImGui::TextWrapped("This run has no saved graph. Use Layers to inspect the calls that were recorded.");
+        return;
+    }
+    size_t covered = 0;
+    if (layer_capture_) for (const auto& node : graph.nodes)
+        covered += std::any_of(layer_capture_->Layers().begin(), layer_capture_->Layers().end(),
+                               [&](const auto& layer) { return layer.node_id == node.id; });
+    ImGui::TextColored(DebuggerBright(), "Saved graph     %zu nodes     %zu links", graph.nodes.size(), graph.edges.size());
+    if (layer_capture_) ImGui::TextWrapped("%zu nodes with layer records     %zu with graph links only",
+                                           covered, graph.nodes.size() - covered);
+    else ImGui::TextDisabled("No evaluation snapshot loaded");
+    RenderRecordedGraph(true);
+    const auto* selected = graph.Find(recorded_node_);
+    if (!selected) return;
+    ImGui::Spacing();
+    ImGui::TextColored(DebuggerBright(), "%s  #%d", selected->name.c_str(), selected->id);
+    bool found = false;
+    if (layer_capture_) for (size_t i = 0; i < layer_capture_->Layers().size(); ++i) {
+        const auto& layer = layer_capture_->Layers()[i];
+        if (layer.node_id != selected->id) continue;
+        found = true;
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::Text("Step %zu    %zu tensors", i + 1, layer.tensors.size());
+        SameLineIfFits(140.f);
+        if (ui::SecondaryButton("Node Debug", !layer.tensors.empty())) {
+            PickLayer(i);
+            SelectSection(StudioDebuggerSection::Replay);
+            replay_.detail = true;
+        }
+        Tip("Open the saved call without running the graph");
+        ImGui::PopID();
+    }
+    if (!found) ImGui::TextWrapped("Graph links only. No layer record for this node in the selected snapshot.");
+    int index = 0;
+    for (const auto& edge : graph.edges) {
+        const bool input = edge[2] == selected->id;
+        if (!input && edge[0] != selected->id) continue;
+        const auto* peer = graph.Find(input ? edge[0] : edge[2]);
+        if (!peer) continue;
+        ImGui::PushID(index++);
+        ImGui::TextDisabled("%s %d", input ? "From pin" : "To pin", input ? edge[1] : edge[3]);
+        SameLineIfFits(140.f);
+        if (ui::LinkButton((peer->name + " #" + std::to_string(peer->id)).c_str())) {
+            recorded_node_ = peer->id;
+            center_recording_ = true;
+            replay_.missing = true;
+            if (layer_capture_) for (size_t i = 0; i < layer_capture_->Layers().size(); ++i)
+                if (layer_capture_->Layers()[i].node_id == peer->id) { PickLayer(i); break; }
+        }
+        ImGui::PopID();
+    }
+}
+
 struct StudioDebuggerPanel::ReplayPreviews {
-    struct Norms { std::optional<double> grad, weight; std::string error; };
+    struct Norms { std::optional<double> grad, weight, delta; std::string error; };
+    std::shared_ptr<const LayerCapture> norm_reference;
     uint64_t norms_id = 0;
     std::vector<Norms> norms;
     uint64_t tiles_id = 0;
@@ -155,11 +251,48 @@ struct StudioDebuggerPanel::ReplayPreviews {
     float scale = 1.f;
 };
 
+void StudioDebuggerPanel::RenderRecordedPreview(size_t index) {
+    if (!replay_.previews) replay_.previews = std::make_shared<ReplayPreviews>();
+    auto& cache = *replay_.previews;
+    const auto& layers = layer_capture_->Layers();
+    if (cache.tiles_id != layer_capture_id_ || cache.tiles_item != selected_layer_sample_ || cache.tiles.size() != layers.size()) {
+        cache.tiles_id = layer_capture_id_;
+        cache.tiles_item = selected_layer_sample_;
+        cache.tiles.assign(layers.size(), PreviewTile{});
+    }
+    const auto origin = ImGui::GetCursorScreenPos();
+    const float size = 1.5f * ImGui::GetTextLineHeight();
+    ImGui::InvisibleButton("##preview", ImVec2(size, size));
+    if (ImGui::IsItemVisible()) {
+        auto& tile = cache.tiles[index];
+        if (!tile.loaded) {
+            tile = Thumbnail(layers[index], cache.tiles_item);
+            tile.loaded = true;
+        }
+        if (ImGui::IsItemClicked()) PickLayer(index);
+        Tip(tile.cells.empty() ? "No small output preview. Open the layer to inspect its tensors."
+                               : "Sampled output for this item. Spatial maps show channel zero.");
+        auto* draw = ImGui::GetWindowDrawList();
+        const float cell = size / 8.f;
+        for (int k = 0; k < static_cast<int>(tile.cells.size()); ++k) {
+            const float v = tile.cells[k];
+            const float x = origin.x + (k % tile.columns) * cell;
+            const float y = origin.y + (k / tile.columns) * cell;
+            const float alpha = std::isfinite(v) ? .13f + .87f * std::abs(v) / tile.peak : .4f;
+            draw->AddRectFilled(ImVec2(x, y), ImVec2(x + cell, y + cell),
+                                DebuggerU32(v < 0 ? DebuggerWarning() : DebuggerSuccess(), alpha));
+        }
+    }
+    ImGui::SameLine();
+}
+
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
-    return active_section_ == StudioDebuggerSection::Replay || active_section_ == StudioDebuggerSection::Training ||
+    return active_section_ == StudioDebuggerSection::Replay ||
+           (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
            (active_section_ == StudioDebuggerSection::Model &&
             (section_view_[static_cast<int>(active_section_)] == 0 ||
+             section_view_[static_cast<int>(active_section_)] == 3 ||
              section_view_[static_cast<int>(active_section_)] == studio_optimizer::kRecordedTensorView)) ||
            (active_section_ == StudioDebuggerSection::Overview && section_view_[0] != 0);
 }
@@ -176,32 +309,79 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
             if (row.label == layer_capture_label_) replay_.epoch = row.epoch;
     if (!replay_.epoch && run && !run->epochs.empty() && shown_training_captures_.empty())
         replay_.epoch = run->epochs.back().epoch;
+    ImGui::TextColored(DebuggerBright(), "Epoch %d", replay_.epoch);
+    SameLineIfFits(180.f);
+    ImGui::TextDisabled("%s", layer_capture_ ? "Recorded evaluation" : "Metrics only");
+    SameLineIfFits(125.f);
     if (ui::SecondaryButton(ICON_FA_PLAY " Replay")) SelectSection(StudioDebuggerSection::Replay);
-    SameLineIfFits(230.f);
-    ImGui::TextDisabled("Epoch %d   |   %s", replay_.epoch, layer_capture_ ? "Recorded evaluation" : "Training metrics");
+    Tip("Follow the selected epoch in the recorded pass");
+    if (!shown_training_captures_.empty()) {
+        SameLineIfFits(182.f);
+        ImGui::SetNextItemWidth(std::min(ImGui::GetContentRegionAvail().x, 185.f));
+        const auto preview = layer_capture_ ? "Epoch " + std::to_string(replay_.epoch) : std::string("Go to capture");
+        if (ImGui::BeginCombo("##trainingCapture", preview.c_str())) {
+            for (const auto& row : shown_training_captures_) {
+                const auto label = "Epoch " + std::to_string(row.epoch);
+                if (ImGui::Selectable(label.c_str(), row.epoch == replay_.epoch)) SeekReplayEpoch(row.epoch);
+            }
+            ImGui::EndCombo();
+        }
+        Tip("Jump directly to an epoch with saved layer tensors");
+    }
+    SameLineIfFits(160.f);
+    if (ui::SecondaryButton(gradients ? "View curves" : "Compare gradients", gradients || bool(layer_capture_)))
+        section_view_[static_cast<int>(StudioDebuggerSection::Training)] = gradients ? 0 : 1;
     if (!gradients) {
         if (!run || run->epochs.empty()) {
             ImGui::TextWrapped("No epoch metrics were saved with this capture.");
             return;
         }
-        ImGui::TextColored(DebuggerSuccess(), "Train");
+        ImGui::Spacing();
+        ImGui::TextColored(DebuggerSuccess(), "Training");
         ImGui::SameLine();
         ImGui::TextColored(DebuggerAccentText(), "Validation");
-        for (bool loss : {true, false}) {
-            const int epoch = Curve(*run, replay_.epoch, loss);
-            if (epoch > 0) SeekReplayEpoch(epoch);
+        SameLineIfFits(230.f);
+        ImGui::TextDisabled("Select an epoch on either curve");
+        const int columns = ImGui::GetContentRegionAvail().x >= 36 * ImGui::GetFontSize() ? 2 : 1;
+        if (ImGui::BeginTable("##metrics", columns, ImGuiTableFlags_SizingStretchSame)) {
+            for (bool loss : {true, false}) {
+                ImGui::TableNextColumn();
+                const int epoch = Curve(*run, replay_.epoch, loss);
+                if (epoch > 0) SeekReplayEpoch(epoch);
+                for (const auto& row : run->epochs) {
+                    if (row.epoch != replay_.epoch) continue;
+                    const auto train = loss ? row.train_loss : row.train_metric;
+                    const auto val = loss ? row.val_loss : row.val_metric;
+                    const bool percent = !loss && !run->regression;
+                    const float scale = percent ? 100.f : 1.f;
+                    const auto show = [&](const char* title, std::optional<float> v, bool gap) {
+                        ImGui::TextDisabled("%s", title);
+                        SameLineIfFits(92.f);
+                        if (v && std::isfinite(*v)) ImGui::Text("%.5g%s", *v * scale, percent ? (gap ? " pp" : "%") : "");
+                        else ImGui::TextDisabled("Unavailable");
+                    };
+                    show("Training", train, false);
+                    show("Validation", val, false);
+                    show("Gap", val ? std::optional<float>(*val - train) : std::nullopt, true);
+                    Tip("Validation minus training. Accuracy gaps are percentage points.");
+                }
+            }
+            ImGui::EndTable();
         }
+        if (!layer_capture_) ImGui::TextWrapped("This epoch has metrics only. Select a saved evaluation to inspect tensors.");
         return;
     }
-    if (!layer_capture_ || replay_.missing) {
-        ImGui::TextWrapped("No layer snapshot for this selection. Choose another epoch in Replay.");
+    if (!layer_capture_) {
+        ImGui::TextWrapped("No layer snapshot at this epoch. Choose a recorded evaluation in Replay.");
         return;
     }
     if (!replay_.previews) replay_.previews = std::make_shared<ReplayPreviews>();
     auto& cache = *replay_.previews;
     const auto& layers = layer_capture_->Layers();
-    if (cache.norms_id != layer_capture_id_) {
+    if (layer_capture_labels_.size() > 1) RenderSnapshotComparison();
+    if (cache.norms_id != layer_capture_id_ || cache.norm_reference != compare_capture_ || cache.norms.size() != layers.size()) {
         cache.norms_id = layer_capture_id_;
+        cache.norm_reference = compare_capture_;
         cache.norms.clear();
         for (const auto& layer : layers) {
             ReplayPreviews::Norms values;
@@ -212,13 +392,42 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
                     const auto summary = ScanDebugTensorNumerics(t.tensor, gui::NodeType::Dense);
                     norm = std::hypot(norm.value_or(0.), summary.l2_norm);
                 }
+                if (values.grad && compare_capture_) {
+                    for (const auto& other : compare_capture_->Layers()) {
+                        if (!ComparableGradients(layer, other)) continue;
+                        double norm = 0.;
+                        for (const auto& t : other.tensors)
+                            if (t.role == Role::Gradient)
+                                norm = std::hypot(norm, ScanDebugTensorNumerics(t.tensor, gui::NodeType::Dense).l2_norm);
+                        values.delta = *values.grad - norm;
+                        break;
+                    }
+                }
             } catch (const std::exception& e) { values.error = e.what(); }
             cache.norms.push_back(std::move(values));
         }
     }
-    ImGui::TextWrapped("Gradient health for the saved evaluation. These are independent of live optimizer updates.");
-    if (ImGui::BeginTable("##capturedNorms", 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
-        for (const char* name : {"Layer", "Gradient L2", "Parameter L2", "Ratio"}) ImGui::TableSetupColumn(name);
+    ImGui::TextWrapped("Evaluation gradients    Ratio divides gradient L2 by parameter L2.");
+    if (run) {
+        ImGui::PushID("trainingOptimizer");
+        if (ImGui::CollapsingHeader("Optimizer checkpoint")) RenderOptimizer();
+        ImGui::PopID();
+    }
+    double largest_ratio = 0.;
+    for (const auto& v : cache.norms) {
+        if (!v.error.empty() || !v.grad || !v.weight || *v.weight <= 0) continue;
+        const double ratio = *v.grad / *v.weight;
+        if (std::isfinite(ratio)) largest_ratio = std::max(largest_ratio, ratio);
+    }
+    const bool compare = !compare_label_.empty();
+    if (compare) ImGui::TextWrapped("Change in gradient L2 from %s. Only matching calls, names and shapes are compared.", compare_label_.c_str());
+    const bool compact = ImGui::GetContentRegionAvail().x < 34.f * ImGui::GetFontSize();
+    if (ImGui::BeginTable("##capturedNorms", compact ? 1 : compare ? 5 : 4, ImGuiTableFlags_SizingStretchSame | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Layer", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        if (!compact) {
+            for (const char* name : {"Gradient L2", "Parameter L2", "Ratio"}) ImGui::TableSetupColumn(name);
+            if (compare) ImGui::TableSetupColumn("Change");
+        }
         ImGui::TableHeadersRow();
         for (size_t i = 0; i < cache.norms.size(); ++i) {
             const auto& v = cache.norms[i];
@@ -226,28 +435,65 @@ void StudioDebuggerPanel::RenderTrainingHistory(bool gradients) {
             ImGui::TableNextColumn();
             ImGui::PushID(static_cast<int>(i));
             const auto name = layers[i].node_name + " #" + std::to_string(layers[i].node_id);
-            if (ui::LinkButton(name.c_str())) {
-                PickLayer(i);
-                SelectSection(StudioDebuggerSection::Model);
-                section_view_[static_cast<int>(active_section_)] = 0;
+            if (ImGui::Selectable(name.c_str(), selected_layer_ == i && !replay_.missing)) PickLayer(i);
+            Tip("Select this layer to inspect its parameter gradients below");
+            if (!v.error.empty()) {
+                ImGui::TextWrapped("Could not read this snapshot.");
+                if (ImGui::TreeNode("Details")) { ImGui::TextWrapped("%s", v.error.c_str()); ImGui::TreePop(); }
             }
+            const auto cell = [&](const char* label, const std::optional<double>& value) {
+                if (compact) { ImGui::TextDisabled("%s", label); SameLineIfFits(102.f); }
+                else ImGui::TableNextColumn();
+                if (value && v.error.empty()) ImGui::Text("%.5g", *value);
+                else ImGui::TextDisabled("-");
+            };
+            cell("Gradient L2", v.grad);
+            cell("Parameter L2", v.weight);
+            cell("Ratio", v.grad && v.weight && *v.weight > 0 ? std::optional<double>(*v.grad / *v.weight) : std::nullopt);
+            if (v.error.empty() && v.grad && v.weight && *v.weight > 0 && largest_ratio > 0) {
+                const auto fraction = static_cast<float>(*v.grad / *v.weight / largest_ratio);
+                if (std::isfinite(fraction)) {
+                    ImGui::ProgressBar(fraction, ImVec2(-1.f, 4.f), "");
+                    Tip("Relative to the largest finite ratio in this evaluation");
+                }
+            }
+            if (compare) cell("Change", v.delta);
             ImGui::PopID();
-            for (const auto& norm : {v.grad, v.weight}) {
-                ImGui::TableNextColumn();
-                if (!v.error.empty()) ImGui::TextWrapped("%s", v.error.c_str());
-                else if (norm) ImGui::Text("%.6g", *norm);
-                else ImGui::TextDisabled("Not captured");
-            }
-            ImGui::TableNextColumn();
-            if (v.error.empty() && v.grad && v.weight && *v.weight > 0) ImGui::Text("%.6g", *v.grad / *v.weight);
-            else ImGui::TextDisabled("-");
         }
         ImGui::EndTable();
     }
+    if (replay_.missing || selected_layer_ >= layers.size()) return;
+    const auto& layer = layers[selected_layer_];
+    ImGui::Spacing();
+    ImGui::TextColored(DebuggerBright(), "%s  #%d", layer.node_name.c_str(), layer.node_id);
+    if (ui::SecondaryButton("Open layer")) {
+        SelectSection(StudioDebuggerSection::Model);
+        section_view_[static_cast<int>(active_section_)] = 0;
+    }
+    SameLineIfFits(120.f);
+    if (ui::SecondaryButton("Node Debug", !layer.tensors.empty())) {
+        SelectSection(StudioDebuggerSection::Replay);
+        replay_.detail = true;
+    }
+    bool any = false;
+    for (size_t i = 0; i < layer.tensors.size(); ++i) {
+        const auto& tensor = layer.tensors[i];
+        if (tensor.role != Role::Gradient) continue;
+        any = true;
+        ImGui::PushID(static_cast<int>(i));
+        ImGui::TextWrapped("%s    %s", tensor.name.c_str(), layer_view::ShapeText(tensor.tensor.Shape()).c_str());
+        SameLineIfFits(168.f);
+        if (ui::SecondaryButton("Inspect gradient")) InspectTensor(selected_layer_, i);
+        Tip("Read this parameter gradient in the recorded tensor viewer");
+        ImGui::PopID();
+    }
+    if (!any) ImGui::TextWrapped("No parameter gradient was recorded for this call.");
+    if (layer_capture_->Truncated()) ImGui::TextWrapped("The capture budget was reached. Norms cover retained tensors only.");
 }
 
 void StudioDebuggerPanel::ResetReplay() {
     replay_ = {};
+    selected_weight_ = 0;
     clicked_channel_layer_ = std::numeric_limits<size_t>::max();
     layer_keep_node_.reset();
     selected_layer_sample_ = 0;
@@ -265,7 +511,7 @@ void StudioDebuggerPanel::PickLayer(size_t index) {
         selected_channel_rank_ = 0;
         heatmap_row_begin_ = 0;
         heatmap_kernel_position_ = -1;
-
+        selected_weight_ = 0;
     }
     selected_layer_ = index;
     layer_keep_node_.reset();
@@ -588,8 +834,11 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
     if (inspector) ImGui::BeginChild("##nodeReplay");
     ImGui::TextColored(DebuggerBright(), "%s  %s #%d", inspector ? "Node Debug" : "Recorded layer",
                        layer.node_name.c_str(), layer.node_id);
-    ImGui::TextWrapped("Module %zu     Item %zu     Layer %zu of %d", layer.module_index, selected_layer_sample_ + 1,
-                        selected_layer_ + 1, count);
+    ImGui::TextWrapped("%s    Call %zu    Item %zu    Step %zu of %d",
+                       layer.HasModule() ? "Module" : "Graph operation", layer.invocation + 1,
+                       selected_layer_sample_ + 1, selected_layer_ + 1, count);
+    for (const auto& port : layer.ports)
+        if (!port.unavailable.empty()) ImGui::TextWrapped("%s    %s", port.tensor_name.c_str(), port.unavailable.c_str());
     const auto* in = layer.Find(Role::Input);
     const auto* out = layer.Find(Role::Output);
     if (in) ImGui::TextWrapped("Input     %s", layer_view::ShapeText(in->tensor.Shape()).c_str());
@@ -599,12 +848,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (inspector) ImGui::EndChild();
         return;
     }
-    const auto key = [](const CapturedTensor& t) {
-        std::string role = CapturedTensorRoleName(t.role);
-        if (t.role == Role::Input || t.role == Role::Output) return role;
-        const bool weight = (t.role == Role::Gradient || t.role == Role::Parameter) && t.name == "weights";
-        return role + "/" + (weight ? "weight" : t.name);
-    };
+    const auto key = TensorKey;
     if (cursor.cache_id != layer_capture_id_ || cursor.layer != selected_layer_ ||
         cursor.tensor >= static_cast<int>(layer.tensors.size())) {
         cursor.tensor = out ? int(out - layer.tensors.data()) : 0;
@@ -616,10 +860,22 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         }
         if (found >= 0) cursor.tensor = found;
     }
-    const auto tensor_name = [](const CapturedTensor& t) {
+    const auto tensor_name = [&layer](const CapturedTensor& t) {
         std::string name = CapturedTensorRoleName(t.role);
-        if (name != t.name) name += " " + t.name;
-        return name + "   " + layer_view::ShapeText(t.tensor.Shape());
+        if (t.role == Role::Input || t.role == Role::Output) {
+            name = TensorKey(t);
+            for (const auto& port : layer.ports)
+                if (port.tensor_name == t.name && port.pin_id >= 0) name += "   pin " + std::to_string(port.pin_id);
+        } else if (name != t.name) name += " " + t.name;
+        const char* type = "Unknown type";
+        switch (t.tensor.GetDataType()) {
+            case DataType::Float32: type = "float32"; break;
+            case DataType::Float64: type = "float64"; break;
+            case DataType::Int32: type = "int32"; break;
+            case DataType::Int64: type = "int64"; break;
+            case DataType::UInt8: type = "uint8"; break;
+        }
+        return name + "   " + layer_view::ShapeText(t.tensor.Shape()) + "   " + type;
     };
     const bool detail = !inspector && cursor.detail;
     if (detail) {
@@ -708,15 +964,19 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
             if (in && tensor.role == Role::Output && in->tensor.Shape() == tensor.tensor.Shape())
                 cursor.input = read(*in);
             if (cursor.compared) for (const auto& l : cursor.compared->Layers()) {
-                if (l.node_id != layer.node_id || l.module_index != layer.module_index) continue;
+                if (!l.SameCall(layer)) continue;
                 const auto* t = l.Find(tensor.role, tensor.name);
-                if (t && t->tensor.Shape() == tensor.tensor.Shape()) cursor.comparison = read(*t);
+                if (t && t->tensor.Shape() == tensor.tensor.Shape() &&
+                    t->tensor.GetDataType() == tensor.tensor.GetDataType()) cursor.comparison = read(*t);
             }
         } catch (const std::exception& e) { cursor.error = e.what(); }
     }
     const int n = int(cursor.values.size());
     int local = cursor.offset - base;
-    if (!cursor.error.empty()) ImGui::TextWrapped("%s", cursor.error.c_str());
+    if (!cursor.error.empty()) {
+        ImGui::TextWrapped("Could not read the selected tensor.");
+        if (ImGui::TreeNode("Details")) { ImGui::TextWrapped("%s", cursor.error.c_str()); ImGui::TreePop(); }
+    }
     if (n > local) {
         if (summary) ImGui::TextWrapped("%s", tensor_name(tensor).c_str());
         ImGui::TextWrapped("Offset %d  %s   %.9g", cursor.offset, studio_page::Coordinates(axes,cursor.offset).c_str(),
@@ -724,8 +984,9 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
         if (!compare_label_.empty() && compare_label_ != layer_capture_label_) {
             if (cursor.comparison.size() == cursor.values.size()) {
                 ImGui::TextWrapped("%s  %.9g", compare_label_.c_str(), cursor.comparison[local]);
-                SameLineIfFits(178.f);
-                ImGui::TextWrapped("Current minus comparison  %+.9g", double(cursor.values[local])-cursor.comparison[local]);
+                SameLineIfFits(ImGui::CalcTextSize("Difference  -0.123456789e-10").x);
+                ImGui::Text("Difference  %+.9g", double(cursor.values[local])-cursor.comparison[local]);
+                Tip("Selected value minus the value at the comparison epoch");
             }
             else ImGui::TextDisabled("No matching comparison loaded");
         }
@@ -775,7 +1036,7 @@ void StudioDebuggerPanel::RenderReplay(bool inspector) {
                 if (std::isfinite(cursor.values[i])) peak = std::max(peak, std::abs(cursor.values[i]));
                 if (paired && std::isfinite(cursor.input[i])) peak = std::max(peak, std::abs(cursor.input[i]));
             }
-            if (paired) ImGui::TextDisabled("Input   " ICON_FA_ARROW_RIGHT "   Output   |   Shared scale");
+            if (paired) ImGui::TextDisabled("Input   " ICON_FA_ARROW_RIGHT "   Output    Shared scale");
             if (detail) {
                 ImGui::TextColored(DebuggerWarning(), "Negative");
                 ImGui::SameLine();

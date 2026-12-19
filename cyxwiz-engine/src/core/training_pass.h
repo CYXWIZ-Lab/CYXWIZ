@@ -98,6 +98,10 @@ public:
     // The next batch into step; false at the pass's end.
     bool Next(TrainingStepInput& step);
 
+    // Debug and snapshot evaluation of the primary loss. The returned step
+    // borrows the selected source batch and any converted targets in storage.
+    static TrainingStepInput SampleStep(const Batch& batch, const TrainingConfiguration& config, Tensor& storage);
+
 private:
     // How one loss reads its targets. A source with named parts: the target
     // part's name (empty: none is bound), whether the loss is a regression,
@@ -109,7 +113,9 @@ private:
         Tensor cast;
     };
     // `read`'s targets of the current batch, and their lengths when padded.
-    const Tensor* ReadTargets(TargetRead& read, std::shared_ptr<const SequenceLengths>& lengths);
+    static const Tensor* ReadTargets(const Batch& batch, TargetRead& read,
+                                     std::shared_ptr<const SequenceLengths>& lengths);
+    explicit TrainingPassBatches(const TrainingConfiguration& config);
 
     IBatcher* batcher_ = nullptr;
     StepKind kind_ = StepKind::Rows;
