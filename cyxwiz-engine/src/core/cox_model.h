@@ -56,7 +56,6 @@ struct CoxFit {
     // (lifelines' log_likelihood_ is the penalised one).
     double log_likelihood = 0.0;
     double penalised_log_likelihood = 0.0;
-    double null_log_likelihood = 0.0;  // at b = 0
 
     size_t rows = 0;
     size_t events = 0;

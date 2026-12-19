@@ -200,7 +200,6 @@ CoxFit FitCoxModel(const std::vector<std::vector<double>>& x, const std::vector<
 
     std::vector<double> b(d, 0.0), l;
     CoxTerms terms = Evaluate(z, n, d, t, e, b, options.ties);
-    fit.null_log_likelihood = terms.ll;
     double value = penalised(terms, b);
     const std::string not_invertible =
         "the fit cannot go on: some features are collinear (one is a mix of others) or a feature separates the "
