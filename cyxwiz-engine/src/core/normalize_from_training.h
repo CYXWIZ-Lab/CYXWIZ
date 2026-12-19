@@ -10,7 +10,7 @@
 //
 //   images  - from the prepared images (Resize and the fixed steps done), as
 //             Data Studio's Channel statistics measure them: one value or one
-//             per channel;
+//             per channel (never per column: Compile refuses it);
 //   tables  - from the Train rows as validation sees them before Normalize:
 //             one value over every feature value, or one per feature column
 //             (Each column, gap 20 of TOFIX270: columns in other units do not

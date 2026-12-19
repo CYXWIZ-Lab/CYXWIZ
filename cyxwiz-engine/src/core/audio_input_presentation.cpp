@@ -382,8 +382,8 @@ std::string StatisticsState(const std::string& statistics, const FittedStep* fit
     if (statistics == "training")
         return std::string("Measured at the start of every run on the Train part only, and kept with the model and "
                            "its checkpoints: Run Test, a warm start and a resume use those values, never measured "
-                           "again. Per, below, picks one value or one pair per image channel and shows what the last "
-                           "run measured.\n") +
+                           "again. Per, below, picks one value, one pair per image channel or one pair per table "
+                           "column, and shows what the last run measured.\n") +
                kNormalizeTrainingNotForAudio;
     return "The mean and std typed here, the same for every value.";
 }

@@ -122,8 +122,8 @@ int main() {
         cyxwiz::ParameterDefinition per;
         per.name = "per";
         Check(!shown("training", mean) && !shown("training", channel_mean) && shown("training", per),
-              "Normalize, from the training rows: no typed values, one value or one per channel");
-        Check(!shown("same", per), "Normalize, same: no choice of one value or per channel");
+              "Normalize, from the training rows: no typed values, one value, one per channel or one per column");
+        Check(!shown("same", per), "Normalize, same: no choice of Per");
     }
 
     {
