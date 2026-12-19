@@ -86,7 +86,9 @@ SortedBatch Sort(const Tensor& predictions, const Tensor& targets, size_t rows) 
     const af::array event = af::flat(pairs.row(1));
 
     af::array sorted_time;
-    af::sort(sorted_time, s.order, time, 0, true);
+    // Sort-by-key with a 0..n-1 payload, not af::sort with indices (it did
+    // not return on oneAPI; the backend's SortWithIndex does the same).
+    af::sort(sorted_time, s.order, time, af::range(af::dim4(n), 0, u32), 0, true);
     s.eta = af::lookup(eta, s.order);
     s.event = af::lookup(event, s.order);
     // Rows with t_j >= t_i are i's position and every later one, plus the
