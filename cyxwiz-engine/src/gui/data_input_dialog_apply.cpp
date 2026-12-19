@@ -771,6 +771,9 @@ void DataInputDialog::PollAsyncLoadResult() {
     // Loaded, failed or stopped: what the paired view shows is read again (a
     // second Apply can finish before a frame shows the node unloaded).
     ForgetPairedView();
+    // The Event column's summary is read again from the table now loaded
+    // (it was worked out while the table was not in memory yet).
+    event_summary_ = {};
 
     if (!node_) return;
 
