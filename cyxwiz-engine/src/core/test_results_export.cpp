@@ -353,8 +353,9 @@ std::string RowPredictionsCsv(const TestingMetrics& m, RowPrediction kind, const
                               const std::vector<std::string>& ids, size_t max_rows) {
     if (!RowPredictionsProblem(m, kind).empty()) return {};
     const size_t rows = RowPredictionRows(m, kind);
-    if (ids.size() != rows) return {};
     const size_t shown = max_rows == 0 ? rows : std::min(rows, max_rows);
+    // Every row's ID, or (a preview) at least the shown rows'.
+    if (max_rows == 0 ? ids.size() != rows : ids.size() < shown) return {};
     std::string out = Field(id_column.empty() ? std::string("id") : id_column);
     const size_t width = kind == RowPrediction::Value && m.regression_mode ? static_cast<size_t>(m.regression_width) : 1;
     const size_t classes = static_cast<size_t>(std::max(m.probability_classes, 0));

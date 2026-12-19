@@ -1229,7 +1229,7 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
         export_version_ = shown_version_;
         export_columns_ = TestedTableColumns(m.source_dataset);
         if (new_run || !export_columns_.empty()) {
-            export_ids_.Reset();
+            ResetExportIds();
             std::map<std::string, ColumnRole> roles;
             if (const auto entry = DatasetCatalog::Instance().Resolve(m.source_dataset))
                 roles = ProjectColumnRoles().RolesFor(RoleSourceKey(entry->source_path, entry->Shown()));
@@ -1276,11 +1276,13 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
         Wrapped(t.warning, "Cannot export: " + problem + ".");
         return;
     }
-    // The IDs, read from the tested table at the test rows.
+    // The IDs, read from the tested table at the test rows (the rows are
+    // copied for the task only when the key changes, not each frame).
     const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
     if (export_id_column_.empty()) {
-        export_ids_.Reset();
-    } else {
+        if (!export_ids_key_.empty()) ResetExportIds();
+    } else if (key != export_ids_key_) {
+        export_ids_key_ = key;
         const std::string source = m.source_dataset, column = export_id_column_;
         const std::vector<int64_t> row_ids = m.row_ids;
         export_ids_.Ask("Export predictions: read " + column, key, [source, column, row_ids](LambdaTask& task) {
@@ -1290,25 +1292,26 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
             return out;
         });
     }
+    // The dataset row (from 1): the preview's rows only; Export writes all.
+    constexpr size_t kPreviewRows = 6;
     std::vector<std::string> row_numbers;
     const std::vector<std::string>* ids = nullptr;
     if (export_id_column_.empty()) {
-        row_numbers.reserve(m.row_ids.size());
-        for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
+        for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(m.row_ids[i] + 1));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;
     } else {
         if (!export_ids_.Error().empty()) {
             Wrapped(t.error, "Could not read '" + export_id_column_ + "': " + export_ids_.Error());
-            if (ui::SecondaryButton("Try again##export_ids")) export_ids_.Reset();
+            if (ui::SecondaryButton("Try again##export_ids")) ResetExportIds();
         } else {
             Wrapped(t.text_dim, std::string(ICON_FA_SPINNER) + " Reading '" + export_id_column_ + "'...");
         }
         return;
     }
     const std::string id_header = export_id_column_.empty() ? std::string("row") : export_id_column_;
-    const std::string preview = RowPredictionsCsv(m, export_kind_, id_header, *ids, 6);
+    const std::string preview = RowPredictionsCsv(m, export_kind_, id_header, *ids, kPreviewRows);
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_ChildBg, t.bg_input);
     const float lines = static_cast<float>(std::count(preview.begin(), preview.end(), '\n'));
@@ -1322,11 +1325,17 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     if (ui::PrimaryButton("Export CSV...##export_predictions")) ExportPredictions(m);
 }
 
+void TestView::ResetExportIds() {
+    export_ids_.Reset();
+    export_ids_key_.clear();
+}
+
 void TestView::ExportPredictions(const TestingMetrics& m) {
     std::vector<std::string> row_numbers;
     const std::vector<std::string>* ids = nullptr;
     const std::string key = std::to_string(shown_version_) + "|" + export_id_column_;
     if (export_id_column_.empty()) {
+        row_numbers.reserve(m.row_ids.size());
         for (const int64_t row : m.row_ids) row_numbers.push_back(std::to_string(row + 1));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {

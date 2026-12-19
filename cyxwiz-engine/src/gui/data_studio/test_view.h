@@ -122,6 +122,8 @@ private:
     void Export(bool json);
     void RenderExportPredictions(const TestingMetrics& m);
     void ExportPredictions(const TestingMetrics& m);
+    // Forgets the read IDs, so the next frame reads them again.
+    void ResetExportIds();
 
     mutable std::mutex mutex_;  // results_ / previous_ / failure_ (SetResults may come from another thread)
     TestingMetrics results_;
@@ -194,6 +196,7 @@ private:
     std::string export_id_column_;           // "": the dataset row (from 1)
     RowPrediction export_kind_ = RowPrediction::Value;
     ExploreJob<RowIds> export_ids_;
+    std::string export_ids_key_;             // the key export_ids_ was last asked for ("" after a Reset)
 
     // Errors.
     int errors_pair_ = -1;                  // a (true, predicted) pair picked, or -1 for all

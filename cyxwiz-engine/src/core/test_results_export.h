@@ -55,7 +55,8 @@ std::string DefaultRowIdColumn(const std::vector<std::string>& columns,
 // name, and one "prediction" column, P(class 1), for two classes), then one
 // line per test row, `ids` holding each row's ID in row_ids order. At most
 // `max_rows` rows (0: every row). Empty when RowPredictionsProblem is not, or
-// `ids` does not hold one ID per row.
+// `ids` does not hold one ID per row (a preview, max_rows > 0: at least one
+// per shown row, so a preview needs only its rows' IDs).
 std::string RowPredictionsCsv(const TestingMetrics& results, RowPrediction kind, const std::string& id_column,
                               const std::vector<std::string>& ids, size_t max_rows = 0);
 bool WriteRowPredictionsCsv(const TestingMetrics& results, RowPrediction kind, const std::string& id_column,

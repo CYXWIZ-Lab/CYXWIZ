@@ -642,6 +642,9 @@ void CheckRowPredictions() {
     Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", ids, 2) == "id,prediction\nr0005,0.5\nr0001,-1.25\n",
           "the preview keeps the first lines");
     Check(RowPredictionsCsv(tte, RowPrediction::Value, "id", {"a", "b"}).empty(), "an ID per row, or nothing");
+    Check(RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5", "1"}, 2) == "row,prediction\n5,0.5\n1,-1.25\n" &&
+              RowPredictionsCsv(tte, RowPrediction::Value, "row", {"5"}, 2).empty(),
+          "a preview needs only its shown rows' IDs");
     Check(!RowPredictionsProblem(tte, RowPrediction::Class).empty(), "a time-to-event model has no class");
     const auto dir = std::filesystem::temp_directory_path() / "cyxwiz_row_predictions";
     std::filesystem::create_directories(dir);
