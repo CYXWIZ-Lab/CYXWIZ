@@ -852,6 +852,51 @@ void CheckBestAcrossResume() {
     std::filesystem::remove_all(work, ec);
 }
 
+// Times far from 0 (timestamps in seconds): the batches carry Float32, which
+// ties 1e9 + 1 and 1e9 + 2; the C-index reads them again in float64 and
+// matches lifelines (19/21 here). A time read again that is not a finite
+// number keeps the batches' times.
+void CheckFloat64Times() {
+    std::vector<double> times, events = {1, 1, 0, 1, 1, 0, 1, 1};
+    const std::vector<float> risks = {5.0f, 3.0f, 4.0f, 1.0f, 2.0f, 0.5f, 0.7f, 0.1f};
+    for (int k = 1; k <= 8; ++k) times.push_back(1.0e9 + k);
+    const auto table = Table(times, events);
+    auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, "tte_large_times");
+    const auto config = Compile("tte_large_times", table, "event", gui::NodeType::CoxLoss);
+    cyxwiz::ArrowDatasetBatcher batcher(dataset, "time", 8, false, 1.0f, true);
+    batcher.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+    batcher.Reset();
+    const cyxwiz::Batch batch = batcher.GetNextBatch();
+    Check(batch.size == 8, "the 8 rows are one batch");
+    if (batch.size != 8) return;
+    std::vector<float> batch_risks;
+    for (const int64_t row : batch.row_ids) batch_risks.push_back(risks[static_cast<size_t>(row)]);
+    cyxwiz::ConcordanceCollector collector;
+    collector.Add(cyxwiz::Tensor({8, 1}, batch_risks.data(), cyxwiz::DataType::Float32), batch.labels, batch.row_ids);
+    const auto rows = collector.Read("test_time_to_event_target");
+    const auto in_float32 = cyxwiz::ScorePassConcordance(rows, &batcher, "");
+    auto again = rows;
+    cyxwiz::ReadTimesInFloat64(again, &batcher, "time");
+    const auto in_float64 = cyxwiz::ScorePassConcordance(again, &batcher, "");
+    Check(in_float64.result.index && std::abs(*in_float64.result.index - 19.0 / 21.0) < 1e-12,
+          "times read in float64 give lifelines' C-index 19/21: " + cyxwiz::DescribeConcordance(in_float64.result));
+    Check(!in_float32.result.index || std::abs(*in_float32.result.index - 19.0 / 21.0) > 1e-3,
+          "in Float32 the times tie (the re-read matters): " + cyxwiz::DescribeConcordance(in_float32.result));
+
+    // A table whose row 3 has no time: the re-read is refused whole.
+    arrow::DoubleBuilder time;
+    for (int i = 0; i < 8; ++i) (void)(i == 3 ? time.AppendNull() : time.Append(times[static_cast<size_t>(i)]));
+    std::shared_ptr<arrow::Array> holes;
+    (void)time.Finish(&holes);
+    auto broken = *table->SetColumn(table->schema()->GetFieldIndex("time"), arrow::field("time", arrow::float64()),
+                                    std::make_shared<arrow::ChunkedArray>(holes));
+    auto broken_set = cyxwiz::DataRegistry::Instance().RegisterArrowTable(broken, "tte_large_times_hole");
+    cyxwiz::ArrowDatasetBatcher broken_batcher(broken_set, "time", 8, false, 1.0f, true);
+    auto kept = rows;
+    cyxwiz::ReadTimesInFloat64(kept, &broken_batcher, "time");
+    Check(kept.times == rows.times, "a time read again that is not a number keeps the batches' times");
+}
+
 // A regression and a classification run keep choosing their best epoch by
 // the lowest validation loss, with no C-index.
 void CheckOtherRunsUnchanged() {
@@ -938,6 +983,7 @@ int main() {
     CheckStrataThroughPrefetch();
     CheckExample();
     CheckBestAcrossResume();
+    CheckFloat64Times();
     CheckOtherRunsUnchanged();
     CheckTrainingRefusedUpFront();
     if (failures > 0) {

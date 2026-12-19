@@ -186,8 +186,13 @@ void ReadTimesInFloat64(ConcordanceCollector::Rows& rows, const IBatcher* batche
     if (!batcher || rows.row_ids.empty() || rows.row_ids.size() != rows.times.size()) return;
     std::vector<double> times;
     std::string error;
-    if (batcher->ColumnNumbersAtRows(time_column, rows.row_ids, times, error) && times.size() == rows.times.size())
-        rows.times = std::move(times);
+    if (!batcher->ColumnNumbersAtRows(time_column, rows.row_ids, times, error) || times.size() != rows.times.size())
+        return;
+    // Every value read again must be a finite number (the batches' times
+    // were checked; a row read wrong is not): else the batches' times stay.
+    for (const double time : times)
+        if (!std::isfinite(time)) return;
+    rows.times = std::move(times);
 }
 
 std::string ConcordanceStrataColumn(const std::map<std::string, std::string>& loss_params) {

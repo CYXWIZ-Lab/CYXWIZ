@@ -85,7 +85,8 @@ std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& t
 
 // The pass's times read again from `batcher`'s table by row id, in float64
 // (the batches carry Float32: large times would tie falsely in the C-index).
-// Left as they are when the batcher cannot read them.
+// Left as they are when the batcher cannot read them, or any value read is
+// not a finite number.
 void ReadTimesInFloat64(ConcordanceCollector::Rows& rows, const IBatcher* batcher, const std::string& time_column);
 
 // The strata column a run's Cox Loss names (empty: none).
