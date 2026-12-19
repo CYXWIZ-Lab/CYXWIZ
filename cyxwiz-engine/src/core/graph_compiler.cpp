@@ -5724,12 +5724,10 @@ TrainingConfiguration GraphCompiler::Compile(
         // text label fix, TOFIX242 2.7c).
         if (tabular_schema && config.input_shape.empty() &&
             resolved_label_index >= 0 && !windowed_series && cat_str != "text") {
-            // A time-to-event loss reads the event column as a target, not
-            // a feature, as the batchers do (TrainingTargetColumns).
+            // The run's time-to-event loss reads the event column as a
+            // target, not a feature, as the batchers do (TrainingTargetColumns).
             std::vector<int> target_indices{resolved_label_index};
-            if (!config.target.event_column.empty() &&
-                std::any_of(nodes.begin(), nodes.end(),
-                            [](const gui::MLNode& node) { return IsTimeToEventLossType(node.type); })) {
+            if (!config.target.event_column.empty() && loss_node && IsTimeToEventLossType(loss_node->type)) {
                 const int event_index = tabular_schema->GetFieldIndex(config.target.event_column);
                 if (event_index >= 0 && event_index != resolved_label_index) target_indices.push_back(event_index);
             }
