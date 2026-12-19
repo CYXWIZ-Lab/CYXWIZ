@@ -97,6 +97,12 @@ fix those rows first.
 
 **holds no event (1)**: every row (or every training row) is censored,
 so there is nothing to learn from. Check the event column and the split.
+Training checks every training row before the first batch, whatever made
+the columns (a file, a Parquet file, a pipeline step), so it stops at once.
+
+**log risk(s) that are not a finite number**: the model's outputs became NaN
+or infinite, so training stopped. Lower the learning rate or normalize the
+inputs.
 
 **reads one value per row from the model**: the last layer has more than one
 unit. Set its **Units** to 1.
@@ -106,6 +112,10 @@ unit. Set its **Units** to 1.
 ## Limits
 
 - Risk sets are the batch: a small batch compares each row with few others.
+- The Cox Loss reads times as 32-bit numbers: times within about 1 part in
+  16 million of each other (timestamps in seconds, for example) count as tied
+  in the loss. Give such times as durations from a start. The C-index reads
+  the times from the table in 64-bit.
 - The strata column scores the C-index only; the loss has no strata.
 - Cross-validation does not report a C-index yet: it refuses a time-to-event
   graph. Use a Data Split and the validation C-index.

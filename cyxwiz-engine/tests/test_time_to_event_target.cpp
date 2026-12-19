@@ -9,7 +9,13 @@
 #include "../src/core/data_registry.h"
 #include "../src/core/dataset_batcher.h"
 #include "../src/core/graph_compiler.h"
+#include "../src/core/checkpoint_manifest.h"
 #include "../src/core/graph_document.h"
+#include "../src/core/parquet_arrow_batcher.h"
+#include "../src/core/parquet_backed_dataset.h"
+#include "../src/core/prefetch_batcher.h"
+#include "../src/core/sha256_digest.h"
+#include "../src/core/training_checkpoint.h"
 #include "../src/core/training_executor.h"
 #include "../src/core/graph_node_factory.h"
 #include "../src/core/role_transform.h"
@@ -20,14 +26,19 @@
 #include <arrow/api.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
+#include <nlohmann/json.hpp>
+#include <parquet/arrow/writer.h>
 #include <cyxwiz/tensor.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <map>
 #include <string>
 #include <vector>
@@ -76,10 +87,10 @@ struct Graph {
 // Data Input (label `time`, event `event`) -> Data Split -> Data Loader ->
 // Dense 8 -> ReLU -> Dense `outputs` -> loss -> Adam; `second`: a second loss.
 Graph MakeGraph(const std::string& dataset, const std::string& event, gui::NodeType loss, size_t outputs,
-                bool second = false) {
+                bool second = false, const std::string& label = "time") {
     Graph g;
     std::map<std::string, std::string> params{
-        {"dataset_name", dataset}, {"label_column", "time"}, {"file_category", "tabular"}};
+        {"dataset_name", dataset}, {"label_column", label}, {"file_category", "tabular"}};
     if (!event.empty()) params["event_column"] = event;
     g.data = g.Add(gui::NodeType::DataInput, "Rows", params);
     g.split = g.Add(gui::NodeType::DataSplit, "Split");
@@ -323,7 +334,7 @@ void CheckPassRows() {
     Check(rows.times.size() == 6 && rows.batches == 2 && rows.batches_without_event == 1,
           "6 rows in 2 batches, one batch without an event");
     Check(rows.row_ids == std::vector<int64_t>({0, 1, 2, 3, 4, 5}), "the rows' ids are kept");
-    Check(cyxwiz::TimeToEventRowsProblem(rows, "time", "event", "the training rows", true).empty(),
+    Check(cyxwiz::TimeToEventRowsProblem(rows, "time", "event", "the training rows").empty(),
           "good rows have no problem");
     const auto scored = cyxwiz::ScorePassConcordance(rows, nullptr, "");
     Check(scored.result.index.has_value() && std::abs(*scored.result.index - 1.0) < 1e-12,
@@ -334,26 +345,173 @@ void CheckPassRows() {
 
     cyxwiz::ConcordanceCollector::Rows bad = rows;
     bad.times[2] = 0.0;
-    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows", true)
+    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows")
                   .find("not a number above 0") != std::string::npos,
           "a time of 0 is a problem");
     bad = rows;
     bad.events[1] = 2.0;
-    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows", true)
+    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows")
                   .find("other than 0 and 1") != std::string::npos,
           "an event of 2 is a problem");
     bad = rows;
     for (auto& e : bad.events) e = 0.0;
-    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows", true)
-                  .find("no event (1)") != std::string::npos,
-          "training rows without an event are a problem");
-    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the evaluated rows", false).empty(),
-          "evaluated rows without an event are not");
+    Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows").empty(),
+          "a pass without an event is not a problem (the rest of an epoch after a resume may hold none)");
+    for (const double risk : {std::nan(""), std::numeric_limits<double>::infinity()}) {
+        bad = rows;
+        bad.risks[3] = risk;
+        Check(cyxwiz::TimeToEventRowsProblem(bad, "time", "event", "the training rows")
+                      .find("not a finite number") != std::string::npos,
+              "a NaN or infinite log risk is refused, in words");
+        bool threw = false;
+        try {
+            (void)cyxwiz::ConcordanceIndex(bad.times, bad.events, bad.risks);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        Check(threw, "the C-index never sorts a non-finite risk");
+    }
 }
 
-// The committed example trained end to end (examples/cyxgraph/time_to_event):
-// its README's figures.
-void CheckExample() {
+// The time-to-event target from a Parquet file read a row group at a time:
+// [B, 2] targets, the part's rows, numbers and text by row in any order, the
+// up-front check of the Train part.
+void CheckParquet() {
+    const auto table = Table(Times(), Events());
+    const auto config = Compile("tte_parquet_source", table, "event", gui::NodeType::CoxLoss);
+    const auto path = std::filesystem::temp_directory_path() / "cyxwiz_time_to_event_rows.parquet";
+    {
+        auto out = arrow::io::FileOutputStream::Open(path.string());
+        Check(out.ok() && parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), *out, 7).ok() &&
+                  (*out)->Close().ok(),
+              "the Parquet file (row groups of 7) is written");
+    }
+    auto dataset = cyxwiz::ParquetBackedDataset::Open(path.string(), "tte_parquet");
+    Check(dataset && dataset->GetNumRowGroups() == 6, "the Parquet file opens with 6 row groups");
+    if (!dataset) return;
+    {
+        cyxwiz::ParquetArrowBatcher batcher(dataset, "time", 8, false, 1.0f, true);
+        batcher.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+        batcher.Reset();
+        const cyxwiz::Batch batch = batcher.GetNextBatch();
+        const auto& shape = batch.labels.Shape();
+        Check(batch.size > 0 && shape.size() == 2 && shape[1] == 2 && batch.row_ids.size() == batch.size,
+              "Parquet targets are [B, 2]");
+        if (batch.size > 0 && shape.size() == 2) {
+            const float* labels = batch.labels.ReadData<float>();
+            bool matches = true;
+            for (size_t i = 0; matches && i < batch.size; ++i) {
+                const auto row = static_cast<size_t>(batch.row_ids[i]);
+                matches = std::abs(labels[2 * i] - static_cast<float>(Times()[row])) < 1e-5f &&
+                          labels[2 * i + 1] == static_cast<float>(Events()[row]);
+            }
+            Check(matches, "each Parquet row's targets are its time and its event");
+        }
+        std::vector<int64_t> part;
+        std::string error;
+        Check(batcher.PartRowIds(part, error) && part.size() == 40 && part.front() == 0 && part.back() == 39,
+              "the part's rows are every row: " + error);
+        const std::vector<int64_t> scrambled = {39, 0, 22, 7, 13, 6, 30, 1};
+        std::vector<double> times;
+        std::vector<std::string> groups;
+        Check(batcher.ColumnNumbersAtRows("time", scrambled, times, error) &&
+                  batcher.ColumnTextAtRows("group", scrambled, groups, error),
+              "numbers and text are read by row: " + error);
+        bool right = times.size() == scrambled.size() && groups.size() == scrambled.size();
+        for (size_t i = 0; right && i < scrambled.size(); ++i)
+            right = times[i] == Times()[static_cast<size_t>(scrambled[i])] &&
+                    groups[i] == (scrambled[i] % 2 == 0 ? "A" : "B");
+        Check(right, "each row read is its own, across row groups, in the order asked");
+        std::string summary;
+        Check(cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows", &summary).empty() &&
+                  summary.find("26 events") != std::string::npos,
+              "the Train part's rows are checked by row: " + summary);
+    }
+    {
+        // The first 70% of the rows (its Train part) all censored.
+        std::vector<double> events = Events();
+        for (size_t i = 0; i < 28; ++i) events[i] = 0.0;
+        const auto censored = Table(Times(), events);
+        const auto censored_path = std::filesystem::temp_directory_path() / "cyxwiz_time_to_event_censored.parquet";
+        auto out = arrow::io::FileOutputStream::Open(censored_path.string());
+        Check(out.ok() && parquet::arrow::WriteTable(*censored, arrow::default_memory_pool(), *out, 7).ok() &&
+                  (*out)->Close().ok(),
+              "the censored Parquet file is written");
+        auto censored_set = cyxwiz::ParquetBackedDataset::Open(censored_path.string(), "tte_parquet_censored");
+        if (censored_set) {
+            cyxwiz::ParquetArrowBatcher batcher(censored_set, "time", 8, false, 4.0f / 6.0f, true);
+            const std::string problem = cyxwiz::TimeToEventPartProblem(batcher, "time", "event", "the training rows");
+            Check(problem.find("holds no event (1) in the training rows") != std::string::npos,
+                  "a Train part without an event is refused before the first batch: " + problem);
+        }
+        censored_set.reset();
+        std::error_code ec;
+        std::filesystem::remove(censored_path, ec);
+    }
+    dataset.reset();
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+
+// Strata read by row id stay with their rows over several shuffled batches
+// through a prefetch worker: the pass's stratified C-index is the one of the
+// rows in row order.
+void CheckStrataThroughPrefetch() {
+    const auto table = Table(Times(), Events());
+    auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, "tte_prefetch");
+    const auto config = Compile("tte_prefetch", table, "event", gui::NodeType::CoxLoss);
+    cyxwiz::ArrowDatasetBatcher source(dataset, "time", 7, true, 1.0f, true);
+    source.SetRoleTransform(cyxwiz::BuildRoleTransform(config, nullptr));
+    cyxwiz::PrefetchBatcher prefetch(source, 2, "tte_prefetch");
+    const auto risk_of = [](int64_t row) { return std::sin(static_cast<double>(row) * 1.7) - 0.01 * row; };
+    cyxwiz::ConcordanceCollector collector;
+    prefetch.BeginEpoch(11);
+    size_t batches = 0;
+    bool first_in_order = true;
+    while (!prefetch.IsEpochComplete()) {
+        const cyxwiz::Batch batch = prefetch.GetNextBatch();
+        if (!batch.IsValid()) break;
+        std::vector<float> risks;
+        for (const int64_t row : batch.row_ids) risks.push_back(static_cast<float>(risk_of(row)));
+        if (batches == 0)
+            for (size_t i = 0; i < batch.row_ids.size(); ++i)
+                first_in_order = first_in_order && batch.row_ids[i] == static_cast<int64_t>(i);
+        collector.Add(cyxwiz::Tensor({risks.size(), 1}, risks.data(), cyxwiz::DataType::Float32), batch.labels,
+                      batch.row_ids);
+        ++batches;
+    }
+    Check(batches == 6 && !first_in_order, "40 rows in 6 shuffled batches");
+    const auto rows = collector.Read("test_time_to_event_target");
+    const auto scored = cyxwiz::ScorePassConcordance(rows, &prefetch, "group");
+    std::vector<double> risks;
+    std::vector<std::string> strata;
+    for (int64_t row = 0; row < 40; ++row) {
+        risks.push_back(static_cast<double>(static_cast<float>(risk_of(row))));
+        strata.push_back(row % 2 == 0 ? "A" : "B");
+    }
+    const auto expected = cyxwiz::ConcordanceIndex(Times(), Events(), risks, strata);
+    Check(scored.note.empty() && scored.result.stratified && scored.result.index && expected.index &&
+              std::abs(*scored.result.index - *expected.index) < 1e-12 && scored.result.strata.size() == 2 &&
+              scored.result.strata[0].stratum == "A" && scored.result.strata[0].rows == 20,
+          "the strata follow their rows through shuffled, prefetched batches: " +
+              cyxwiz::DescribeConcordance(scored.result) + " vs " + cyxwiz::DescribeConcordance(expected));
+    // The times come back in float64 from the table.
+    auto copy = rows;
+    copy.times.assign(copy.times.size(), 0.0);
+    cyxwiz::ReadTimesInFloat64(copy, &prefetch, "time");
+    bool same = copy.times.size() == 40;
+    for (size_t i = 0; same && i < copy.times.size(); ++i)
+        same = copy.times[i] == Times()[static_cast<size_t>(copy.row_ids[i])];
+    Check(same, "the pass's times are read again from the table by row id");
+}
+
+struct Example {
+    cyxwiz::TrainingConfiguration config;
+    std::shared_ptr<cyxwiz::ArrowDataset> dataset;
+};
+
+// The committed example (examples/cyxgraph/time_to_event) compiled.
+std::optional<Example> LoadExample() {
     const std::filesystem::path folder = std::filesystem::path(CYXWIZ_EXAMPLES_DIR) / "cyxgraph" / "time_to_event";
     std::ifstream in(folder / "time_to_event.cyxgraph");
     std::stringstream text;
@@ -363,20 +521,30 @@ void CheckExample() {
     Check(cyxwiz::ParseGraphDocument(text.str(), document, error), "the example parses: " + error);
     auto file = arrow::io::ReadableFile::Open((folder / "time_to_event.csv").string());
     Check(file.ok(), "the example's rows open");
-    if (!file.ok()) return;
+    if (!file.ok()) return std::nullopt;
     auto reader = arrow::csv::TableReader::Make(arrow::io::default_io_context(), *file,
                                                 arrow::csv::ReadOptions::Defaults(),
                                                 arrow::csv::ParseOptions::Defaults(),
                                                 arrow::csv::ConvertOptions::Defaults());
     Check(reader.ok(), "the example's rows parse");
-    if (!reader.ok()) return;
+    if (!reader.ok()) return std::nullopt;
     auto table = (*reader)->Read();
     Check(table.ok(), "the example's rows read");
-    if (!table.ok()) return;
-    auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(*table, "time_to_event_rows");
-    const auto config = cyxwiz::GraphCompiler{}.Compile(document.nodes, document.links, true);
-    Check(config.is_valid, "the example compiles" + IssuesText(config));
-    if (!config.is_valid) return;
+    if (!table.ok()) return std::nullopt;
+    Example example;
+    example.dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(*table, "time_to_event_rows");
+    example.config = cyxwiz::GraphCompiler{}.Compile(document.nodes, document.links, true);
+    Check(example.config.is_valid, "the example compiles" + IssuesText(example.config));
+    if (!example.config.is_valid) return std::nullopt;
+    return example;
+}
+
+// The committed example trained end to end: its README's figures.
+void CheckExample() {
+    const auto example = LoadExample();
+    if (!example) return;
+    const auto& config = example->config;
+    const auto& dataset = example->dataset;
     const auto* summary = Find(config, cyxwiz::IssueLevel::Info, "Time-to-event target");
     Check(summary && summary->message.find("919 events") != std::string::npos &&
               summary->message.find("581 censored (39%)") != std::string::npos,
@@ -405,6 +573,182 @@ void CheckExample() {
     Check(m.accuracy_history.empty(), "no accuracy for a time-to-event run");
 }
 
+std::map<std::string, std::vector<float>> Weights(cyxwiz::SequentialModel* model) {
+    std::map<std::string, std::vector<float>> out;
+    if (!model) return out;
+    for (const auto& [name, tensor] : model->GetParameters()) {
+        const float* values = tensor.ReadData<float>();
+        out[name] = std::vector<float>(values, values + tensor.NumElements());
+    }
+    return out;
+}
+
+// The best epoch by validation C-index through checkpoints: the straight run
+// restores the epoch of its highest validation C-index; a run stopped after
+// that epoch and resumed finds the same best (best_val_c_index in the resume
+// state) and ends on the same weights; a resume checkpoint written without
+// best_val_c_index (an older Engine) still resumes.
+void CheckBestAcrossResume() {
+    auto example = LoadExample();
+    if (!example) return;
+    auto config = example->config;
+    // A fast learning rate: the validation C-index peaks, then falls, and
+    // early stopping ends the run after it.
+    config.epochs = 30;
+    config.learning_rate = 0.05f;
+    config.save_best_checkpoint = true;
+    config.early_stopping_patience = 4;
+    const auto work = std::filesystem::temp_directory_path() / "cyxwiz_time_to_event_resume";
+    std::error_code ec;
+    std::filesystem::remove_all(work, ec);
+    cyxwiz::TrainingExecutor straight(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
+    straight.SetRunFolder(work / "straight");
+    straight.EnableResumeCheckpoints({"tte-straight"}, 100);
+    cyxwiz::TrainingMetrics c;
+    straight.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { c = m; });
+    const int best = c.restored_checkpoint_epoch;
+    size_t argmax = 0;
+    for (size_t i = 1; i < c.val_c_index_history.size(); ++i)
+        if (c.val_c_index_history[i] > c.val_c_index_history[argmax]) argmax = i;
+    Check(best >= 1 && best == c.best_c_index_epoch && best == static_cast<int>(argmax) + 1 &&
+              c.best_val_c_index == c.val_c_index_history[argmax],
+          "the straight run restores its highest validation C-index (restored " + std::to_string(best) + ", best " +
+              std::to_string(c.best_c_index_epoch) + ", " + c.terminal_status + ")");
+    // Stopped after the epoch past the best (or before the last epoch when
+    // the best is the last): the resumed epochs are judged against the best
+    // the resume state carries.
+    const int split_after = std::min(best + 1, c.last_executed_epoch - 1);
+    std::cout << "best across resume: best epoch " << best << " of " << c.last_executed_epoch << " ("
+              << c.terminal_status << "), stopped after " << split_after << "\n";
+    if (best < 1 || split_after < 1) return;
+    const auto straight_weights = Weights(straight.GetModel());
+    {
+        cyxwiz::TrainingExecutor first(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
+        first.SetRunFolder(work / "split");
+        first.EnableResumeCheckpoints({"tte-split"}, 100);
+        first.Train(split_after, config.batch_size, nullptr, nullptr, nullptr);
+    }
+    const auto resume_point = work / "split" / cyxwiz::TrainingResumeCheckpointName(split_after + 1, 0);
+    cyxwiz::TrainingExecutor resumed(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
+    resumed.EnableResumeCheckpoints({"tte-split"}, 100);
+    resumed.SetResumeFrom(resume_point);
+    cyxwiz::TrainingMetrics b;
+    resumed.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { b = m; });
+    Check(b.restored_checkpoint_epoch == best && b.best_c_index_epoch == best &&
+              b.best_val_c_index == c.best_val_c_index && b.terminal_status == c.terminal_status,
+          "the resumed run keeps the first part's best C-index and restores it (restored " +
+              std::to_string(b.restored_checkpoint_epoch) + ", " + b.terminal_status + ": " + b.terminal_reason + ")");
+    Check(Weights(resumed.GetModel()) == straight_weights, "the resumed run ends on the straight run's weights");
+
+    // The resume checkpoint as an older Engine wrote it: no best_val_c_index.
+    const auto runtime_path = resume_point / "runtime.json";
+    std::ifstream in(runtime_path, std::ios::binary);
+    std::stringstream text;
+    text << in.rdbuf();
+    in.close();
+    auto runtime = nlohmann::json::parse(text.str(), nullptr, false);
+    Check(runtime.is_object() && runtime["early_stopping"].contains("best_val_c_index"),
+          "the resume state holds best_val_c_index");
+    if (!runtime.is_object()) return;
+    runtime["early_stopping"].erase("best_val_c_index");
+    std::ofstream(runtime_path, std::ios::binary | std::ios::trunc) << runtime.dump(2);
+    std::string error;
+    auto manifest = cyxwiz::LoadCheckpointManifestV2(resume_point, error);
+    Check(manifest.has_value(), "the manifest loads: " + error);
+    if (!manifest) return;
+    for (auto& payload : manifest->payloads) {
+        if (payload.kind != cyxwiz::CheckpointPayloadKind::RuntimeState) continue;
+        payload.byte_size = std::filesystem::file_size(resume_point / payload.relative_path);
+        (void)cyxwiz::Sha256File(resume_point / payload.relative_path, payload.sha256, error);
+    }
+    std::filesystem::remove(resume_point / "manifest.json", ec);
+    Check(cyxwiz::SaveCheckpointManifestV2Atomic(resume_point, *manifest, error), "the manifest is written: " + error);
+    cyxwiz::TrainingExecutor older(config, cyxwiz::RunBatchers::Table(example->dataset, "duration"));
+    older.EnableResumeCheckpoints({"tte-split"}, 100);
+    older.SetResumeFrom(resume_point);
+    cyxwiz::TrainingMetrics o;
+    older.Train(config.epochs, config.batch_size, nullptr, nullptr, [&](const cyxwiz::TrainingMetrics& m) { o = m; });
+    o = older.GetMetrics();
+    Check(o.terminal_status != "failed" && o.best_c_index_epoch >= split_after + 1,
+          "a resume state without best_val_c_index resumes, judging from its next validation (" + o.terminal_status +
+              ": " + o.terminal_reason + ")");
+    std::filesystem::remove_all(work, ec);
+}
+
+// A regression and a classification run keep choosing their best epoch by
+// the lowest validation loss, with no C-index.
+void CheckOtherRunsUnchanged() {
+    std::vector<double> classes;
+    for (int i = 0; i < 40; ++i) classes.push_back(static_cast<double>(i % 2));
+    auto table = Table(Times(), Events());
+    auto cls = std::make_shared<arrow::DoubleBuilder>();
+    (void)cls->AppendValues(classes);
+    std::shared_ptr<arrow::Array> cls_array;
+    (void)cls->Finish(&cls_array);
+    table = *table->AddColumn(table->num_columns(), arrow::field("cls", arrow::float64()),
+                              std::make_shared<arrow::ChunkedArray>(cls_array));
+    struct Case {
+        const char* name;
+        gui::NodeType loss;
+        size_t outputs;
+        const char* label;
+    };
+    for (const Case& run : {Case{"regression", gui::NodeType::MSELoss, 1, "time"},
+                            Case{"classification", gui::NodeType::CrossEntropyLoss, 2, "cls"}}) {
+        const std::string name = std::string("tte_unchanged_") + run.name;
+        auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, name);
+        Graph g = MakeGraph(name, "", run.loss, run.outputs, false, run.label);
+        auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+        Check(config.is_valid, std::string(run.name) + " compiles" + IssuesText(config));
+        if (!config.is_valid) continue;
+        config.epochs = 8;
+        config.save_best_checkpoint = true;
+        config.early_stopping_patience = 0;
+        const auto work = std::filesystem::temp_directory_path() / ("cyxwiz_" + name);
+        std::error_code ec;
+        std::filesystem::remove_all(work, ec);
+        cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, run.label));
+        executor.SetRunFolder(work);
+        executor.EnableResumeCheckpoints({name}, 100);
+        cyxwiz::TrainingMetrics m;
+        executor.Train(config.epochs, config.batch_size, nullptr, nullptr,
+                       [&](const cyxwiz::TrainingMetrics& done) { m = done; });
+        size_t argmin = 0;
+        for (size_t i = 1; i < m.val_loss_history.size(); ++i)
+            if (m.val_loss_history[i] < m.val_loss_history[argmin]) argmin = i;
+        Check(m.is_complete && !m.time_to_event_metrics && m.best_c_index_epoch == 0 && m.c_index_history.empty() &&
+                  m.val_c_index_history.empty() && m.val_loss_history.size() == 8 &&
+                  m.restored_checkpoint_epoch == static_cast<int>(argmin) + 1,
+              std::string(run.name) + ": the best is the lowest validation loss, epoch " + std::to_string(argmin + 1) +
+                  " (restored " + std::to_string(m.restored_checkpoint_epoch) + ", " + m.status_message + ")");
+        std::filesystem::remove_all(work, ec);
+    }
+}
+
+// A Train part without an event stops the run before its first batch.
+void CheckTrainingRefusedUpFront() {
+    std::vector<double> events = Events();
+    for (size_t i = 0; i < 28; ++i) events[i] = 0.0;
+    const auto table = Table(Times(), events);
+    auto dataset = cyxwiz::DataRegistry::Instance().RegisterArrowTable(table, "tte_train_censored");
+    Graph g = MakeGraph("tte_train_censored", "event", gui::NodeType::CoxLoss, 1);
+    auto& split = g.Node(g.split).parameters;
+    split["train_ratio"] = "0.7";
+    split["val_ratio"] = "0.3";
+    split["test_ratio"] = "0";
+    split["shuffle"] = "false";
+    split["stratified"] = "false";
+    const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+    Check(config.is_valid, "the table as a whole holds events: it compiles" + IssuesText(config));
+    if (!config.is_valid) return;
+    cyxwiz::TrainingExecutor executor(config, cyxwiz::RunBatchers::Table(dataset, "time"));
+    executor.Train(config.epochs, config.batch_size, nullptr, nullptr, nullptr);
+    const auto m = executor.GetMetrics();
+    Check(m.terminal_status == "failed" && m.loss_history.empty() && m.last_executed_epoch == 0 &&
+              m.terminal_reason.find("holds no event (1) in the training rows") != std::string::npos,
+          "a Train part with no event stops before the first batch: " + m.terminal_status + ": " + m.terminal_reason);
+}
+
 }  // namespace
 
 int main() {
@@ -412,7 +756,12 @@ int main() {
     CheckCompile();
     CheckBatcher();
     CheckPassRows();
+    CheckParquet();
+    CheckStrataThroughPrefetch();
     CheckExample();
+    CheckBestAcrossResume();
+    CheckOtherRunsUnchanged();
+    CheckTrainingRefusedUpFront();
     if (failures > 0) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

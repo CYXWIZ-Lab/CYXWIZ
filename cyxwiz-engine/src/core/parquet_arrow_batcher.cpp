@@ -1131,34 +1131,123 @@ size_t ParquetArrowBatcher::SourceSampleCount() const {
     return dataset_ ? static_cast<size_t>(dataset_->GetNumRows()) : 0;
 }
 
-bool ParquetArrowBatcher::ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
-                                           std::vector<std::string>& values, std::string& error) const {
-    if (!dataset_) {
-        error = "the file is not open";
-        return false;
-    }
-    const int64_t total = dataset_->GetNumRows();
+namespace {
+
+// A column's values at `rows` (source row numbers) read a row group at a
+// time: only the groups that hold a wanted row are read, and each is given
+// only its own rows (linear in the rows). `read` takes the group's column,
+// its first row, the group's rows and their slots in `rows`.
+template <typename Read>
+bool ReadRowsByGroup(const ParquetBackedDataset& dataset, const std::string& column, const std::vector<int64_t>& rows,
+                     std::string& error, Read read) {
+    const int64_t total = dataset.GetNumRows();
     for (const int64_t row : rows) {
         if (row < 0 || row >= total) {
             error = "row " + std::to_string(row) + " is outside the file";
             return false;
         }
     }
-    values.assign(rows.size(), std::string());
-    // Only the row groups that hold a wanted row are read.
-    std::vector<int64_t> sorted = rows;
-    std::sort(sorted.begin(), sorted.end());
-    for (int g = 0; g < dataset_->GetNumRowGroups(); ++g) {
-        const int64_t first = dataset_->GetRowGroupFirstRow(g);
-        const int64_t end = first + dataset_->GetRowGroupSize(g);
-        const auto wanted = std::lower_bound(sorted.begin(), sorted.end(), first);
-        if (wanted == sorted.end() || *wanted >= end) continue;
-        const auto chunked = dataset_->ReadRowGroupColumn(g, column);
+    std::vector<size_t> order(rows.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return rows[a] < rows[b]; });
+    size_t next = 0;
+    std::vector<int64_t> group_rows;
+    std::vector<size_t> slots;
+    while (next < order.size()) {
+        const int group = dataset.RowGroupForRow(rows[order[next]]);
+        const int64_t first = dataset.GetRowGroupFirstRow(group);
+        const int64_t end = first + dataset.GetRowGroupSize(group);
+        group_rows.clear();
+        slots.clear();
+        for (; next < order.size() && rows[order[next]] < end; ++next) {
+            group_rows.push_back(rows[order[next]]);
+            slots.push_back(order[next]);
+        }
+        const auto chunked = dataset.ReadRowGroupColumn(group, column);
         if (!chunked) {
             error = "the file has no column '" + column + "'";
             return false;
         }
-        ColumnTextAt(*chunked, first, rows, values);
+        read(*chunked, first, group_rows, slots);
+    }
+    return true;
+}
+
+}  // namespace
+
+bool ParquetArrowBatcher::ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                           std::vector<std::string>& values, std::string& error) const {
+    if (!dataset_) {
+        error = "the file is not open";
+        return false;
+    }
+    values.assign(rows.size(), std::string());
+    std::vector<std::string> group_values;
+    return ReadRowsByGroup(*dataset_, column, rows, error,
+                           [&](const arrow::ChunkedArray& chunked, int64_t first, const std::vector<int64_t>& group_rows,
+                               const std::vector<size_t>& slots) {
+                               group_values.clear();
+                               ColumnTextAt(chunked, first, group_rows, group_values);
+                               for (size_t k = 0; k < slots.size(); ++k) values[slots[k]] = std::move(group_values[k]);
+                           });
+}
+
+bool ParquetArrowBatcher::ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                              std::vector<double>& values, std::string& error) const {
+    if (!dataset_) {
+        error = "the file is not open";
+        return false;
+    }
+    values.assign(rows.size(), std::nan(""));
+    std::vector<double> group_values;
+    return ReadRowsByGroup(*dataset_, column, rows, error,
+                           [&](const arrow::ChunkedArray& chunked, int64_t first, const std::vector<int64_t>& group_rows,
+                               const std::vector<size_t>& slots) {
+                               group_values.clear();
+                               ColumnNumbersAt(chunked, first, group_rows, group_values);
+                               for (size_t k = 0; k < slots.size(); ++k) values[slots[k]] = group_values[k];
+                           });
+}
+
+bool ParquetArrowBatcher::PartRowIds(std::vector<int64_t>& rows, std::string& error) const {
+    if (!dataset_) {
+        error = "the file is not open";
+        return false;
+    }
+    // The rows LoadNextRowGroup serves, before balancing or shuffling: this
+    // part's rows of the assigned groups (a time-series partition, a row
+    // split, or the whole group).
+    rows.clear();
+    std::vector<int> groups = assigned_row_groups_;
+    std::sort(groups.begin(), groups.end());
+    const uint8_t phase = split_phase_ == BatcherPhase::Val ? 1 : split_phase_ == BatcherPhase::Test ? 2 : 0;
+    for (const int group : groups) {
+        const int64_t first = dataset_->GetRowGroupFirstRow(group);
+        const int64_t size = dataset_->GetRowGroupSize(group);
+        if (!partition_column_.empty()) {
+            const auto column = dataset_->ReadRowGroupColumn(group, partition_column_);
+            if (!column) {
+                error = "the partition column '" + partition_column_ + "' could not be read";
+                return false;
+            }
+            int64_t offset = 0;
+            for (const auto& chunk : column->chunks()) {
+                if (chunk->type_id() != arrow::Type::INT8) {
+                    error = "the partition column '" + partition_column_ + "' is not int8";
+                    return false;
+                }
+                const int8_t* data = std::static_pointer_cast<arrow::Int8Array>(chunk)->raw_values();
+                for (int64_t i = 0; i < chunk->length(); ++i)
+                    if (static_cast<int>(data[i]) == partition_value_) rows.push_back(first + offset + i);
+                offset += chunk->length();
+            }
+        } else if (row_split_) {
+            const auto offset = static_cast<size_t>(row_split_->group_offset[static_cast<size_t>(group)]);
+            for (int64_t i = 0; i < size; ++i)
+                if (row_split_->bucket[offset + static_cast<size_t>(i)] == phase) rows.push_back(first + i);
+        } else {
+            for (int64_t i = 0; i < size; ++i) rows.push_back(first + i);
+        }
     }
     return true;
 }

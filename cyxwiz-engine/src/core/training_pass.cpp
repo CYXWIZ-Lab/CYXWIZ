@@ -339,15 +339,15 @@ void PassMetrics::Read(std::string_view sums_operation, std::string_view counts_
 }
 
 PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
-                                    const IBatcher* batcher, std::string_view operation, const std::string& where,
-                                    bool need_event) {
-    const ConcordanceCollector::Rows rows = metrics.concordance.Read(operation);
+                                    const IBatcher* batcher, std::string_view operation, const std::string& where) {
+    ConcordanceCollector::Rows rows = metrics.concordance.Read(operation);
     const std::vector<std::string> columns = TrainingTargetColumns(config, TrainingLabelColumn(config, ""));
-    if (std::string problem = TimeToEventRowsProblem(rows, columns.empty() ? std::string() : columns.front(),
-                                                     config.target.event_column, where, need_event);
+    const std::string time_column = columns.empty() ? std::string() : columns.front();
+    if (std::string problem = TimeToEventRowsProblem(rows, time_column, config.target.event_column, where);
         !problem.empty()) {
         throw std::runtime_error(problem);
     }
+    ReadTimesInFloat64(rows, batcher, time_column);
     return ScorePassConcordance(rows, batcher, ConcordanceStrataColumn(config.loss_params));
 }
 

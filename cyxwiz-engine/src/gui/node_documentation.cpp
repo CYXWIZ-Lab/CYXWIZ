@@ -1518,7 +1518,9 @@ void NodeDocumentationManager::InitializeDocumentation() {
             "Set the Data Input's Label column to the time and its Event column to the event",
             "Risk sets are the batch: use large batches (the whole training set for a few thousand rows)",
             "The model's last layer has 1 unit and no activation",
-            "The best epoch is the one with the highest validation C-index"
+            "The best epoch is the one with the highest validation C-index",
+            "The loss reads times as 32-bit numbers: times within about 1 part in 16 million of each other count as "
+            "tied (give long timestamps as durations from a start); the C-index reads them in 64-bit"
         },
         "Loss Functions"
     };

@@ -1,6 +1,7 @@
 #include "concordance_index.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <numeric>
 #include <stdexcept>
@@ -99,6 +100,8 @@ ConcordanceResult ConcordanceIndex(const std::vector<double>& times, const std::
                                    const std::vector<double>& risks, const std::vector<std::string>& strata) {
     if (!strata.empty() && strata.size() != times.size())
         throw std::invalid_argument("the C-index strata need one label per row");
+    for (const double risk : risks)
+        if (!std::isfinite(risk)) throw std::invalid_argument("the C-index reads finite risks (a NaN or infinite risk)");
     ConcordanceResult result;
     result.rows = times.size();
     for (const double e : events) result.events += e != 0.0 ? 1 : 0;

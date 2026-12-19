@@ -137,6 +137,15 @@ public:
         std::lock_guard<std::mutex> lock(source_mutex_);
         return source_->ColumnTextAtRows(column, rows, values, error);
     }
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->ColumnNumbersAtRows(column, rows, values, error);
+    }
+    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override {
+        std::lock_guard<std::mutex> lock(source_mutex_);
+        return source_->PartRowIds(rows, error);
+    }
     std::vector<std::string> ClassNames() const override { return source_->ClassNames(); }
     // Normalize from the training rows (TOFIX253 Part B) measures the
     // source's Train part before the first epoch, before the worker starts.

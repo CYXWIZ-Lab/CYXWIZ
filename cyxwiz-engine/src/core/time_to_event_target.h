@@ -2,16 +2,14 @@
 
 // A time-to-event target's two columns checked (TOFIX269 269.1): the time
 // (the label) and the event column (1 = the event happened, 0 = censored).
-// One pass over the values, a piece at a time (a table in memory in one
-// piece, a file a row group at a time), each row counted in its part of the
-// split when the parts are given.
 //
-// Read by the Data Input's summary line, by Compile (a table in memory, every
-// row), and before the first batch (the Train part must hold an event).
+// Read by the Data Input's summary line and by Compile (a table in memory,
+// every row), and before the first batch by TimeToEventPartProblem (every
+// Train row of any table: in memory, a Parquet file, a pipeline's output;
+// they must hold an event).
 
 #include <arrow/api.h>
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -38,14 +36,13 @@ class TimeToEventCheck {
 public:
     TimeToEventCheck(std::string time_column, std::string event_column);
 
-    // The next rows of both columns (the same rows, in order); `parts`, when
-    // given, the rows' parts (0 Train, 1 Validation, 2 Test; others are not
-    // counted by part). False with `error` when a column is not a number.
-    bool Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, const int8_t* parts,
-             std::string& error);
+    // The next rows of both columns (the same rows, in order). False with
+    // `error` when a column is not a number.
+    bool Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error);
+    // The same from values already read (NaN: missing), of equal length.
+    void Add(const std::vector<double>& time, const std::vector<double>& event);
 
     const TimeToEventCounts& All() const { return all_; }
-    const TimeToEventCounts& Part(size_t part) const { return parts_.at(part); }
 
     // What is wrong with the counts, in words for any dataset; empty when
     // nothing is. "the time column 'duration' has 3 rows that are not a
@@ -64,7 +61,6 @@ private:
     std::string time_column_;
     std::string event_column_;
     TimeToEventCounts all_;
-    std::array<TimeToEventCounts, 3> parts_{};
 };
 
 // The whole table in one pass (no parts). False with `error` when a column is
@@ -77,5 +73,8 @@ bool CheckTimeToEventTable(const arrow::Table& table, const std::string& time_co
 // first_row + length) are left as they are. A missing value is empty.
 void ColumnTextAt(const arrow::ChunkedArray& column, int64_t first_row, const std::vector<int64_t>& rows,
                   std::vector<std::string>& values);
+// The same as numbers (ColumnNumbersAtRows): NaN when missing or not a number.
+void ColumnNumbersAt(const arrow::ChunkedArray& column, int64_t first_row, const std::vector<int64_t>& rows,
+                     std::vector<double>& values);
 
 }  // namespace cyxwiz

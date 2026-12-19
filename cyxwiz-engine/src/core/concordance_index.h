@@ -57,7 +57,9 @@ struct ConcordanceResult {
     std::vector<StratumConcordance> strata;  // stratified: by name
 };
 
-// `strata` empty: every row together; else one label per row.
+// `strata` empty: every row together; else one label per row. Throws
+// std::invalid_argument on a risk that is not finite (callers refuse those
+// first: TimeToEventRowsProblem).
 ConcordanceResult ConcordanceIndex(const std::vector<double>& times, const std::vector<double>& events,
                                    const std::vector<double>& risks, const std::vector<std::string>& strata = {});
 

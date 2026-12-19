@@ -229,12 +229,13 @@ private:
 };
 
 // A time-to-event pass's C-index (TOFIX269 269.1): its rows read once and
-// checked (TimeToEventRowsProblem, `where` naming them; `need_event`: the
-// training rows), the strata column of the run's Cox Loss read by row from
-// `batcher`. Throws std::runtime_error naming the bad values.
+// checked (TimeToEventRowsProblem, `where` naming them), their times read
+// again in float64 and the strata column of the run's Cox Loss read by row
+// from `batcher`. Throws std::runtime_error naming the bad values. Whether
+// the Train part holds an event is checked once, before the first batch
+// (TimeToEventPartProblem).
 PassConcordance ReadPassConcordance(const PassMetrics& metrics, const TrainingConfiguration& config,
-                                    const IBatcher* batcher, std::string_view operation, const std::string& where,
-                                    bool need_event = false);
+                                    const IBatcher* batcher, std::string_view operation, const std::string& where);
 
 // The run's objective (TOFIX251 251.15, design section 16): every loss of
 // the graph with its weight, built once from RunLosses(config). The graph

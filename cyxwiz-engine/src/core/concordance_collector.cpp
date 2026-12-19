@@ -3,9 +3,11 @@
 #include "algorithms/arrayfire_host_materialization.h"
 #include "algorithms/arrayfire_host_values.h"  // DeviceError
 #include "dataset_batcher.h"
+#include "time_to_event_target.h"
 
 #include <arrayfire.h>
 
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <stdexcept>
@@ -69,10 +71,18 @@ ConcordanceCollector::Rows ConcordanceCollector::Read(std::string_view operation
     std::vector<float> host;
     float without = 0.0f;
     try {
-        // One array of every batch's rows: [3, N] then [3 * N + 1] with the
-        // count of batches without an event last, so the pass reads once.
-        af::array all = state_->batches.front();
-        for (size_t i = 1; i < state_->batches.size(); ++i) all = af::join(1, all, state_->batches[i]);
+        // One array of every batch's rows, [3, N] made once and each batch
+        // copied into its columns (linear in the rows), then [3 * N + 1]
+        // with the count of batches without an event last: one read a pass.
+        dim_t total = 0;
+        for (const af::array& batch : state_->batches) total += batch.dims(1);
+        af::array all = af::constant(0.0f, 3, total, f32);
+        dim_t at = 0;
+        for (const af::array& batch : state_->batches) {
+            const dim_t n = batch.dims(1);
+            all(af::span, af::seq(static_cast<double>(at), static_cast<double>(at + n - 1))) = batch;
+            at += n;
+        }
         af::array data = af::join(0, af::flat(all), af::flat(state_->without_event));
         data.eval();
         host.resize(static_cast<size_t>(data.elements()));
@@ -122,17 +132,14 @@ PassConcordance ScorePassConcordance(const ConcordanceCollector::Rows& rows, con
 }
 
 std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const std::string& time_column,
-                                   const std::string& event_column, const std::string& where, bool need_event) {
-    size_t bad_times = 0, bad_events = 0, events = 0;
+                                   const std::string& event_column, const std::string& where) {
+    size_t bad_times = 0, bad_events = 0, bad_risks = 0;
     for (size_t i = 0; i < rows.times.size(); ++i) {
         const double time = rows.times[i];
         const double event = rows.events[i];
         if (!(std::isfinite(time) && time > 0.0)) ++bad_times;
-        if (event == 1.0) {
-            ++events;
-        } else if (event != 0.0) {
-            ++bad_events;
-        }
+        if (event != 1.0 && event != 0.0) ++bad_events;
+        if (i < rows.risks.size() && !std::isfinite(rows.risks[i])) ++bad_risks;
     }
     const std::string time_name = "'" + time_column + "'";
     const std::string event_name = "'" + event_column + "'";
@@ -146,12 +153,40 @@ std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const
                " other than 0 and 1. An event column takes 1 (event) and 0 (censored): map the codes with a Map "
                "Values or SQL step first";
     }
-    if (need_event && events == 0 && !rows.times.empty()) {
-        return "The event column " + event_name + " holds no event (1) in " + where +
-               ": every row is censored, so the Cox Loss has nothing to learn from. Check the column, or the Data "
-               "Split";
+    if (bad_risks > 0) {
+        return "The model gave " + std::to_string(bad_risks) + " log risk(s) that are not a finite number (NaN or "
+               "infinite) for " + where + ", so the C-index cannot rank them. Training has diverged: lower the "
+               "learning rate, or normalize the inputs";
     }
     return {};
+}
+
+std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,
+                                   const std::string& event_column, const std::string& where, std::string* summary) {
+    std::vector<int64_t> rows;
+    std::vector<double> times, events;
+    std::string error;
+    if (!batcher.PartRowIds(rows, error) || !batcher.ColumnNumbersAtRows(time_column, rows, times, error) ||
+        !batcher.ColumnNumbersAtRows(event_column, rows, events, error)) {
+        return "The time-to-event target of " + where + " cannot be read: " + error;
+    }
+    TimeToEventCheck check(time_column, event_column);
+    check.Add(times, events);
+    std::string problem = check.Problem(check.All(), where);
+    if (!problem.empty()) {
+        problem[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(problem[0])));
+        return problem;
+    }
+    if (summary) *summary = TimeToEventCheck::Summary(check.All());
+    return {};
+}
+
+void ReadTimesInFloat64(ConcordanceCollector::Rows& rows, const IBatcher* batcher, const std::string& time_column) {
+    if (!batcher || rows.row_ids.empty() || rows.row_ids.size() != rows.times.size()) return;
+    std::vector<double> times;
+    std::string error;
+    if (batcher->ColumnNumbersAtRows(time_column, rows.row_ids, times, error) && times.size() == rows.times.size())
+        rows.times = std::move(times);
 }
 
 std::string ConcordanceStrataColumn(const std::map<std::string, std::string>& loss_params) {

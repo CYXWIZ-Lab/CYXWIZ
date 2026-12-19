@@ -66,11 +66,26 @@ PassConcordance ScorePassConcordance(const ConcordanceCollector::Rows& rows, con
 
 // What is wrong with a pass's time-to-event rows, in words naming the
 // columns: a time that is not a number above 0, an event other than 0 and 1,
-// or (`need_event`: the training rows) no event at all. Empty when nothing is.
-// Every source is checked here, as its rows were batched, whatever made the
-// columns (a file, a pipeline step).
+// a log risk that is not finite (a diverged model). Empty when nothing is.
+// Every pass is checked here, as its rows were batched; a pass may hold no
+// event (a validation part, the rest of an epoch after a resume).
 std::string TimeToEventRowsProblem(const ConcordanceCollector::Rows& rows, const std::string& time_column,
-                                   const std::string& event_column, const std::string& where, bool need_event);
+                                   const std::string& event_column, const std::string& where);
+
+// Every row of `batcher`'s part, read by row before the first batch (any
+// table the batcher reads by row: in memory, a Parquet file, a pipeline's
+// output): a time not above 0, an event other than 0 and 1, or no event at
+// all, in words naming the columns and `where`; empty when nothing is, with
+// `summary` (when given) the counts ("640 events · 360 censored (36%) ·
+// time 1 to 2,400").
+std::string TimeToEventPartProblem(const IBatcher& batcher, const std::string& time_column,
+                                   const std::string& event_column, const std::string& where,
+                                   std::string* summary = nullptr);
+
+// The pass's times read again from `batcher`'s table by row id, in float64
+// (the batches carry Float32: large times would tie falsely in the C-index).
+// Left as they are when the batcher cannot read them.
+void ReadTimesInFloat64(ConcordanceCollector::Rows& rows, const IBatcher* batcher, const std::string& time_column);
 
 // The strata column a run's Cox Loss names (empty: none).
 std::string ConcordanceStrataColumn(const std::map<std::string, std::string>& loss_params);

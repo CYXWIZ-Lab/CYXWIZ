@@ -332,6 +332,20 @@ public:
         error = "this data is not read from a table by row";
         return false;
     }
+    // The same as numbers, NaN when missing or not a number (a time-to-event
+    // target's times in float64 for the C-index, and its up-front check).
+    virtual bool ColumnNumbersAtRows(const std::string& /*column*/, const std::vector<int64_t>& /*rows*/,
+                                     std::vector<double>& /*values*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
+    // The source rows of this batcher's part of the split (Batch::row_ids
+    // numbers), before balancing or shuffling, in source order. False, with
+    // `error`, when the batcher cannot list them.
+    virtual bool PartRowIds(std::vector<int64_t>& /*rows*/, std::string& error) const {
+        error = "this data is not read from a table by row";
+        return false;
+    }
 
     // Normalize from the training rows (TOFIX253 Part B, normalize_from_training.h).
     // The numbers (as GetSourceSamples takes them) of the Train part's items,
@@ -455,6 +469,9 @@ public:
     size_t SourceSampleCount() const override;
     bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
                           std::vector<std::string>& values, std::string& error) const override;
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override;
+    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     std::optional<std::vector<size_t>> TrainSourceItems() const override;

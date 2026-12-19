@@ -119,6 +119,9 @@ public:
     size_t SourceSampleCount() const override;
     bool ColumnTextAtRows(const std::string& column, const std::vector<int64_t>& rows,
                           std::vector<std::string>& values, std::string& error) const override;
+    bool ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                             std::vector<double>& values, std::string& error) const override;
+    bool PartRowIds(std::vector<int64_t>& rows, std::string& error) const override;
     // This batcher's part when the row is in it (it holds one part).
     std::optional<BatcherPhase> SourceSamplePart(size_t index) const override;
     // Not with a partition column (its values are not read here).

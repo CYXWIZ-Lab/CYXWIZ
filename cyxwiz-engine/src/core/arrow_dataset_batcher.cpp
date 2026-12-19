@@ -481,6 +481,35 @@ bool ArrowDatasetBatcher::ColumnTextAtRows(const std::string& column, const std:
     return true;
 }
 
+bool ArrowDatasetBatcher::ColumnNumbersAtRows(const std::string& column, const std::vector<int64_t>& rows,
+                                              std::vector<double>& values, std::string& error) const {
+    const auto table = dataset_ ? dataset_->GetArrowTable() : nullptr;
+    const auto chunked = table ? table->GetColumnByName(column) : nullptr;
+    if (!chunked) {
+        error = "the table has no column '" + column + "'";
+        return false;
+    }
+    for (const int64_t row : rows) {
+        if (row < 0 || row >= chunked->length()) {
+            error = "row " + std::to_string(row) + " is outside the table";
+            return false;
+        }
+    }
+    values.clear();
+    ColumnNumbersAt(*chunked, 0, rows, values);
+    return true;
+}
+
+bool ArrowDatasetBatcher::PartRowIds(std::vector<int64_t>& rows, std::string& error) const {
+    if (!dataset_) {
+        error = "the table is not loaded";
+        return false;
+    }
+    rows = base_indices_;
+    std::sort(rows.begin(), rows.end());
+    return true;
+}
+
 std::optional<Batch> ArrowDatasetBatcher::GetSourceSamples(const std::vector<size_t>& indices) {
     if (!dataset_ || indices.empty()) return std::nullopt;
     std::vector<int64_t> rows;

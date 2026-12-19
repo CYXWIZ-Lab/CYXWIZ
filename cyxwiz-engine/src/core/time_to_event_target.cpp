@@ -59,8 +59,7 @@ void CountRow(TimeToEventCounts& counts, double time, double event) {
 TimeToEventCheck::TimeToEventCheck(std::string time_column, std::string event_column)
     : time_column_(std::move(time_column)), event_column_(std::move(event_column)) {}
 
-bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, const int8_t* parts,
-                           std::string& error) {
+bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::ChunkedArray& event, std::string& error) {
     if (!NumberColumn(time)) {
         error = "the time column '" + time_column_ + "' holds " + time.type()->ToString() + "; a time is a number";
         return false;
@@ -89,12 +88,12 @@ bool TimeToEventCheck::Add(const arrow::ChunkedArray& time, const arrow::Chunked
         const double t = ArrowNumberAt(*time.chunk(time_chunk), time_at++);
         const double e = ArrowNumberAt(*event.chunk(event_chunk), event_at++);
         CountRow(all_, t, e);
-        if (parts) {
-            const int8_t part = parts[row];
-            if (part >= 0 && part < 3) CountRow(parts_[static_cast<size_t>(part)], t, e);
-        }
     }
     return true;
+}
+
+void TimeToEventCheck::Add(const std::vector<double>& time, const std::vector<double>& event) {
+    for (size_t i = 0; i < time.size() && i < event.size(); ++i) CountRow(all_, time[i], event[i]);
 }
 
 std::string TimeToEventCheck::Problem(const TimeToEventCounts& counts, const std::string& where) const {
@@ -139,7 +138,7 @@ bool CheckTimeToEventTable(const arrow::Table& table, const std::string& time_co
         return false;
     }
     TimeToEventCheck check(time_column, event_column);
-    if (!check.Add(*time, *event, nullptr, error)) return false;
+    if (!check.Add(*time, *event, error)) return false;
     counts = check.All();
     return true;
 }
@@ -157,6 +156,25 @@ void ColumnTextAt(const arrow::ChunkedArray& column, int64_t first_row, const st
             continue;
         }
         values[i] = (*scalar)->ToString();
+    }
+}
+
+void ColumnNumbersAt(const arrow::ChunkedArray& column, int64_t first_row, const std::vector<int64_t>& rows,
+                     std::vector<double>& values) {
+    values.resize(rows.size(), std::nan(""));
+    // Each chunk's first row, to find a row's chunk by binary search.
+    std::vector<int64_t> starts;
+    starts.reserve(static_cast<size_t>(column.num_chunks()));
+    int64_t length = 0;
+    for (const auto& chunk : column.chunks()) {
+        starts.push_back(length);
+        length += chunk->length();
+    }
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const int64_t at = rows[i] - first_row;
+        if (at < 0 || at >= length) continue;
+        const auto chunk = std::upper_bound(starts.begin(), starts.end(), at) - starts.begin() - 1;
+        values[i] = ArrowNumberAt(*column.chunk(static_cast<int>(chunk)), at - starts[static_cast<size_t>(chunk)]);
     }
 }
 
