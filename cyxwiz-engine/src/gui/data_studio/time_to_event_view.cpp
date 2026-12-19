@@ -172,15 +172,25 @@ void TimeToEventView::RenderControls(const ExploreContext& context, const Datase
         if (Groupable(c)) groups.push_back(s);
     }
     // Defaults: the Data Input's time-to-event target, else the first number
-    // column and the first column of 0 and 1.
+    // column and the first column holding both 0 and 1.
     const auto valid = [&](const std::string& name, bool (*want)(const ProfiledColumn&)) {
         const ProfiledColumn* c = p.Find(name);
         return c && want(*c);
     };
     if (!valid(request_.event, ZeroOne)) {
         request_.event.clear();
-        if (valid(context.target_event, ZeroOne)) request_.event = context.target_event;
-        else if (!events.empty()) request_.event = events.front().name;
+        if (valid(context.target_event, ZeroOne)) {
+            request_.event = context.target_event;
+        } else {
+            // A column with both 0 and 1 first: an all-0 flag ahead of the
+            // event column is not the event. One value only when none has two.
+            for (const auto& c : events)
+                if (c.distinct == 2) {
+                    request_.event = c.name;
+                    break;
+                }
+            if (request_.event.empty() && !events.empty()) request_.event = events.front().name;
+        }
     }
     if (!valid(request_.time, Measurable) || request_.time == request_.event) {
         request_.time.clear();
