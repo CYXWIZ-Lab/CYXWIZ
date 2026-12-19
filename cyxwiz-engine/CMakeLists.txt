@@ -5965,7 +5965,8 @@ add_test(NAME feature_importance_inputs COMMAND test_feature_importance_inputs)
 add_executable(test_normalize_from_checkpoint tests/test_normalize_from_checkpoint.cpp)
 target_link_libraries(test_normalize_from_checkpoint PRIVATE cyxwiz-engine-lib cyxwiz-build-info)
 configure_training_executor_harness(test_normalize_from_checkpoint)
-add_test(NAME normalize_from_checkpoint COMMAND test_normalize_from_checkpoint)
+# An oracle test (CYXWIZ_ORACLE_TESTS): Each column against PyTorch's
+# per-feature standardisation (normalize_columns_pytorch.json).
 
 # The decision boundary of a network trained in the Engine (TOFIX134 S2).
 add_executable(test_neural_boundary_source tests/test_neural_boundary_source.cpp)
@@ -9999,6 +10000,7 @@ set(CYXWIZ_ORACLE_TESTS
     test_audio_wired_roles
     test_class_weights
     test_role_transform
+    test_normalize_from_checkpoint
     test_run_test_trained_labels
     test_sequence_ignore_index
     test_one_batch_type

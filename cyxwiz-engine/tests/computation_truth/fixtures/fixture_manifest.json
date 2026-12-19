@@ -283,6 +283,11 @@
    "generator": "reference/generate_monotonic_alignment_fixtures.py",
    "generator_sha256": "b089e863e6e6f5547b8370e903f3c261cc32c075532559f68e00b631973b5fe5"
   },
+  "normalize_columns_pytorch.json": {
+   "fixture_sha256": "c745499a837ea22a332ef2da4913a85edafa9cfc6bf36bb347ad541abda6a2d9",
+   "generator": "reference/generate_normalize_columns_fixtures.py",
+   "generator_sha256": "2d1025f79e5f786fcc2e316b13254ce67e7efa0320e1d5b5f3e0e560618d8c1c"
+  },
   "optimization_truth.json": {
    "fixture_sha256": "aefa5ecefaddf9bd7232a052b28f0f4081ae43556be5a69d7ead86ae3063cb99",
    "generator": "reference/generate_optimization_fixtures.py",

@@ -32,7 +32,7 @@ Python, an optional library).
 
 | Group | Tests | Run by ctest |
 | --- | --- | --- |
-| Engine tests | 498 | 356 |
+| Engine tests | 499 | 357 |
 | Backend unit tests (`cyxwiz-tests`) | 74 files | all, through `cyxwiz-tests` |
 | Server node tests | 12 | 11 |
 | Python: pycyxwiz (the Python library) | 10 modules | see below |
@@ -494,6 +494,7 @@ its own program and exits with a non-zero code when a check fails.
 | `test_test_predictions_table` | BuildTestPredictionsTable. | yes |
 | `test_time_series_analysis_operators` | Checks `core/formats/timeseries_dataset.h` *(no description in the source yet)* | no |
 | `test_time_series_recurrent_rows` | A recurrent layer first on time-series window rows. | yes |
+| `test_time_to_event_explore` | Data Studio's Explore tab Time to event. | yes |
 
 ### Graphs, nodes and pipelines
 
