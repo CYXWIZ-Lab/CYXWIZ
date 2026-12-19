@@ -331,8 +331,8 @@ void CheckEachColumn() {
     try {
         ApplyNormalization(two, *set.val);
     } catch (const std::invalid_argument& e) {
-        refused = std::string(e.what()).find("values for 2 columns, but the rows have 3 feature columns") !=
-                  std::string::npos;
+        // In the user's words, without a class name before them.
+        refused = std::string(e.what()) == "Normalize has values for 2 columns, but the table has 3 feature columns";
     }
     Check(refused, "values for another number of columns are refused");
 
