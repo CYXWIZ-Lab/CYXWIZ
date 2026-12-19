@@ -919,10 +919,15 @@ void CheckNamedExport(const json& fixture, const std::string& name,
     Check(it->at("export_sha256") == Sha256Text(committed), name + ": the fixture was made from the committed export");
     const json& reference = it->at("reference");
     const double tolerance = reference.at("tolerance").get<double>();
+    // The speech-parts models record no loss here: their masked losses are
+    // held by the training trajectory (step one within 1e-5), so the message
+    // names only what this check compares.
+    const bool loss_recorded = reference.contains("loss_max_abs");
     Check(tolerance <= 1e-5 && reference.at("output_max_abs").get<double>() <= tolerance &&
               reference.at("gradient_max_abs").get<double>() <= tolerance &&
-              reference.value("loss_max_abs", 0.0) <= tolerance,
-          name + ": the export's output, gradients and loss are torch's own model's within " +
+              (!loss_recorded || reference.at("loss_max_abs").get<double>() <= tolerance),
+          name + (loss_recorded ? ": the export's output, gradients and loss are torch's own model's within "
+                                : ": the export's output and gradients are torch's own model's within ") +
               std::to_string(tolerance));
 }
 
