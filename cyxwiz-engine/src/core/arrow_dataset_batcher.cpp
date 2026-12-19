@@ -11,7 +11,6 @@
 #include "class_balance.h"
 #include "data_budget.h"
 #include "device_data_budget.h"
-#include "normalize_divisor.h"
 #include "cyxwiz/portable_random.h"
 #include "node_executors/text_column_utils.h"
 
@@ -413,11 +412,9 @@ void ArrowDatasetBatcher::SetRoleTransform(const RoleTransform& transform) {
     for (const int col : feature_cols_)
         feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
     token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
-    if (transform.normalize) {
-        normalize_ = true;
-        norm_mean_ = transform.norm_mean;
-        norm_std_ = NormalizeDivisor(transform.norm_std);
-    }
+    if (transform.normalize)
+        normalize_.Set(transform.norm_mean, transform.norm_std, transform.channel_mean, transform.channel_std,
+                       num_features_, "ArrowDatasetBatcher");
     // The resident rows are prepared with the role's normalisation and lengths.
     if (transform.normalize || token_lengths_.Active()) DropResidentFeatures();
 }
@@ -839,8 +836,7 @@ void ArrowDatasetBatcher::GatherFeatures(const std::shared_ptr<arrow::Table>& ta
 }
 
 void ArrowDatasetBatcher::NormalizeInPlace(std::vector<float>& values) const {
-    if (!normalize_) return;
-    for (float& val : values) val = (val - norm_mean_) / norm_std_;
+    normalize_.Apply(values.data(), values.size(), num_features_);
 }
 
 void ArrowDatasetBatcher::DropResidentFeatures() {

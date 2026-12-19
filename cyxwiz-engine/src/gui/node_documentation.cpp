@@ -1960,7 +1960,8 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "Normalize",
         "Centres and scales the inputs: output = (input - mean) / std.",
         "Statistics: from the training rows (tables and images: measured at the start of every run on the Train "
-        "part only, one value or one per image channel, kept with the model; not for audio), same for every "
+        "part only, one value, one per image channel or one per table column, kept with the model; not for "
+        "audio), same for every "
         "channel (one mean and std: tables, audio, images), per bin (audio features: one "
         "mean and std per feature row, fitted on the Train clips' real frames and kept with the model), per clip "
         "(audio features: each clip by its own real frames), per channel (one for each image channel, applied each "
@@ -1968,13 +1969,17 @@ void NodeDocumentationManager::InitializeDocumentation() {
         "after a clip's own frames is 0 afterwards. Same result in training, validation and test.",
         {
             {"statistics", "training, same, per_bin, per_clip, per_channel or imagenet"},
-            {"per", "From the training rows: one value, or one pair for each image channel"},
+            {"per", "From the training rows: one value, one pair for each image channel, or one pair for each table "
+                    "column (a constant column divided by 1, as scikit-learn's StandardScaler)"},
             {"mean, std", "Same for every channel: the one mean and std"},
             {"channel_mean, channel_std", "Per channel: one value for each image channel (R, G, B, or grey)"}
         },
         {
             "Tables and images: From the training rows needs nothing typed and never sees the validation or test "
             "rows",
+            "Tables whose columns have different units (0/1 flags beside counts in the thousands): Per: Each column "
+            "(a new Normalize on a table starts there); with One value the run start notes columns whose spreads "
+            "differ more than 100 times",
             "Audio: Per bin after a Mel Spectrogram, Spectrogram or MFCC (a new Normalize on an audio graph starts "
             "there); Per clip keeps the scaling the loader once did without a node",
             "ImageNet statistics for models pretrained on ImageNet",

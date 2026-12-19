@@ -1,0 +1,5 @@
+kind: added
+area: training
+page: user-guide/training/normalize-from-the-training-rows.md
+
+**Normalize scales each column of a table by its own values.** **From the training rows** has a third **Per** choice, **Each column**: one mean and std for each feature column of a table, measured on the training part of the split at the start of every run, used unchanged for validation and test, and kept with the trained model and its checkpoints, so **Run Test**, a warm start and a resume use the same values. Columns in different units (0/1 flags beside counts in the thousands) no longer share one scale set by the widest column. A constant column is divided by 1 and becomes 0, as scikit-learn's `StandardScaler` does. A new Normalize on a graph that trains on a table starts at **Each column**; saved graphs keep their choice. With **One value** on a table whose column spreads differ more than 100 times, the run start logs a note and Properties shows it. **Compile** refuses **Each column** on images, audio, text and time series.

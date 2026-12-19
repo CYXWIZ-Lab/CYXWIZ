@@ -1276,6 +1276,11 @@ void Properties::RenderNormalizeRun(const MLNode& node) {
         properties_rows::Value("mean " + row[1] + " \xC2\xB7 std " + row[2], t.text);
     }
     properties_rows::Note(view.footer.c_str());
+    // One value on columns of very different spreads: a note, not an error.
+    if (!view.note.empty()) {
+        properties_rows::Label("Note");
+        properties_rows::Value(view.note, t.warning);
+    }
 }
 
 void Properties::RenderLooseTruths(MLNode& node) {

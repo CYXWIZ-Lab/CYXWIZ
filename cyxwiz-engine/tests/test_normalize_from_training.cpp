@@ -3,9 +3,14 @@
 // batches use the same ones, they are kept with the trained model (JSON for
 // the checkpoint and .cyxmodel) and Run Test takes them from it; Properties'
 // words. The images' measurement is checked in test_prepared_image_set.
+// Per: Each column (TOFIX270 gap 20): one pair per feature column of a table,
+// a constant column scaled by 1; One value on columns of very different
+// spreads notes it. The values against PyTorch, training, checkpoints and the
+// trained model: test_normalize_from_checkpoint.
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/dataset_batcher.h"
+#include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/normalize_from_training.h"
 #include "../src/core/training_batcher_setup.h"
@@ -17,6 +22,7 @@
 #include <functional>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -64,11 +70,39 @@ TrainingConfiguration TableConfig() {
     return config;
 }
 
+// 40 rows in different units: flag = i % 3 == 0, count = 1000 + 250 i, a
+// constant column 7, label alternating.
+std::shared_ptr<ArrowDataset> MixedRows() {
+    arrow::DoubleBuilder flag, count, constant;
+    arrow::Int64Builder label;
+    for (int i = 0; i < 40; ++i) {
+        (void)flag.Append(i % 3 == 0 ? 1.0 : 0.0);
+        (void)count.Append(1000.0 + 250.0 * i);
+        (void)constant.Append(7.0);
+        (void)label.Append(i % 2);
+    }
+    std::shared_ptr<arrow::Array> a, b, c, d;
+    (void)flag.Finish(&a);
+    (void)count.Finish(&b);
+    (void)constant.Finish(&c);
+    (void)label.Finish(&d);
+    auto schema = arrow::schema({arrow::field("flag", arrow::float64()), arrow::field("count", arrow::float64()),
+                                 arrow::field("constant", arrow::float64()), arrow::field("label", arrow::int64())});
+    return std::make_shared<ArrowDataset>(arrow::Table::Make(schema, {a, b, c, d}), "normalize_mixed_rows");
+}
+
+double MixedValue(size_t column, size_t row) {
+    const double i = static_cast<double>(row);
+    return column == 0 ? (row % 3 == 0 ? 1.0 : 0.0) : column == 1 ? 1000.0 + 250.0 * i : 7.0;
+}
+
 // Items read back as they are (a table batcher refuses missing values
-// itself; another batcher may hand them on).
+// itself; another batcher may hand them on); `shape` after the item count
+// ({1}: one feature per row).
 class ItemsBatcher : public IBatcher {
 public:
-    explicit ItemsBatcher(std::vector<float> values) : values_(std::move(values)) {}
+    explicit ItemsBatcher(std::vector<float> values, std::vector<size_t> shape = {1})
+        : values_(std::move(values)), shape_(std::move(shape)) {}
     Batch GetNextBatch() override { return {}; }
     void Reset() override {}
     bool IsEpochComplete() const override { return true; }
@@ -83,16 +117,22 @@ public:
     }
     size_t SourceSampleCount() const override { return values_.size(); }
     std::optional<Batch> GetSourceSamples(const std::vector<size_t>& indices) override {
+        size_t width = 1;
+        for (const size_t d : shape_) width *= d;
         std::vector<float> picked;
-        for (const size_t i : indices) picked.push_back(values_[i]);
+        for (const size_t i : indices)
+            for (size_t k = 0; k < width; ++k) picked.push_back(values_[i] + static_cast<float>(k));
+        std::vector<size_t> shape = {indices.size()};
+        shape.insert(shape.end(), shape_.begin(), shape_.end());
         Batch batch;
-        batch.data = Tensor({picked.size(), 1}, picked.data());
-        batch.size = picked.size();
+        batch.data = Tensor(shape, picked.data());
+        batch.size = indices.size();
         return batch;
     }
 
 private:
     std::vector<float> values_;
+    std::vector<size_t> shape_;
 };
 
 // Missing values are named as such, and the spread is exact far from 0.
@@ -182,6 +222,138 @@ void CheckTables() {
     const bool measured_val = MeasureNormalizationOnTrain(*set.val, flat, error);
     Check(!measured_val && error == NormalizeCannotMeasureWords("its batches cannot be read back row by row"),
           "a batcher without a Train part cannot measure: " + error);
+}
+
+// Each column: one mean and std per feature column of the Train rows, a
+// constant column scaled by 1, the same values for validation and test, the
+// columns named; kept with the model and given back; One value on the same
+// columns notes their spreads.
+void CheckEachColumn() {
+    TrainingConfiguration config = TableConfig();
+    config.preprocessing.norm_per_column = true;
+    auto set = BuildArrowTrainingBatchers(config, MixedRows(), "label", 8);
+    const auto items = set.train->TrainSourceItems();
+    Check(items && !items->empty(), "the Train rows");
+    std::vector<double> mean(3, 0.0), sd(3, 0.0);
+    for (size_t c = 0; c < 3; ++c) {
+        for (const size_t i : *items) mean[c] += MixedValue(c, i);
+        mean[c] /= static_cast<double>(items->size());
+        for (const size_t i : *items) sd[c] += (MixedValue(c, i) - mean[c]) * (MixedValue(c, i) - mean[c]);
+        sd[c] = std::sqrt(sd[c] / static_cast<double>(items->size()));
+    }
+
+    GraphPreprocessingConfig pre = config.preprocessing;
+    std::string error;
+    Check(MeasureNormalizationOnTrain(*set.train, pre, error), "each column measured: " + error);
+    Check(pre.norm_per_column && pre.norm_channel_mean.size() == 3 && pre.norm_channel_std.size() == 3,
+          "one pair per feature column");
+    for (size_t c = 0; c < 2; ++c)
+        Check(Near(pre.norm_channel_mean[c], mean[c], 1e-6) && Near(pre.norm_channel_std[c], sd[c], 1e-6),
+              "column " + std::to_string(c) + ": its own mean and std " + std::to_string(pre.norm_channel_std[c]));
+    Check(pre.norm_channel_mean[2] == 7.0f && pre.norm_channel_std[2] == 1.0f,
+          "a constant column keeps its mean and std 1 (scikit-learn's StandardScaler)");
+    Check(pre.norm_channel_names == std::vector<std::string>({"flag", "count", "constant"}), "the columns are named");
+    Check(pre.norm_scale_note.empty(), "no note for Each column");
+
+    for (IBatcher* batcher : {set.train, set.val, set.test}) ApplyNormalization(pre, *batcher);
+    std::set<size_t> train(items->begin(), items->end());
+    size_t row = 0;
+    while (train.count(row)) ++row;
+    for (IBatcher* part : {set.val, set.test}) {
+        const auto batch = part->GetSourceSamples({row});
+        Check(batch && batch->data.NumElements() == 3, "a held-out row by number");
+        const float* values = batch->data.ReadData<float>();
+        Check(Near(values[0], (MixedValue(0, row) - mean[0]) / sd[0], 1e-4) &&
+                  Near(values[1], (MixedValue(1, row) - mean[1]) / sd[1], 1e-4) && values[2] == 0.0f,
+              "a held-out row is scaled column by column with the Train part's values; the constant becomes 0");
+    }
+
+    // Kept with the model (JSON and the run's fitted step) and given back.
+    const std::string json = NormalizationJson(pre);
+    GraphPreprocessingConfig back;
+    Check(RestoreNormalization(json, back, &error) && back.norm_per_column && !back.norm_per_channel &&
+              back.norm_channel_mean == pre.norm_channel_mean && back.norm_channel_std == pre.norm_channel_std &&
+              back.norm_channel_names == pre.norm_channel_names,
+          "the JSON keeps each column's values and names: " + error);
+    const auto step = NormalizationStep(pre);
+    GraphPreprocessingConfig from_step;
+    Check(step && RestoreNormalization(*step, from_step, &error) && from_step.norm_per_column &&
+              from_step.norm_channel_mean == pre.norm_channel_mean && from_step.norm_channel_names == pre.norm_channel_names,
+          "so does the fitted step: " + error);
+    Check(!RestoreNormalization("{\"statistics\":\"training\",\"per\":\"column\",\"columns\":[\"a\"],\"mean\":[1,2],"
+                                "\"std\":[1,1]}",
+                                back, &error),
+          "columns and values of different counts are refused");
+    GraphPreprocessingConfig one = pre;
+    one.norm_per_column = false;
+    one.norm_channel_mean.clear();
+    one.norm_channel_std.clear();
+    Check(NormalizationJson(one).find("\"per\"") == std::string::npos &&
+              NormalizationStep(one)->state.count("per_column") == 0,
+          "one value keeps the record it always kept");
+
+    // Run Test takes them, whatever the graph says today.
+    GraphPreprocessingConfig test;
+    test.has_normalization = true;
+    test.norm_statistics = "training";
+    Check(TakeTrainedNormalization(pre, test).empty() && test.norm_per_column &&
+              test.norm_channel_mean == pre.norm_channel_mean,
+          "the test uses the model's column values");
+
+    // Properties: a row per column, by name.
+    pre.norm_node_id = 4;
+    const auto view = BuildNormalizeRunView(&pre, 4, false);
+    Check(view.measured && view.rows.size() == 3 && view.rows[1][0] == "count" && view.rows[2][2] == "1.0000" &&
+              view.note.empty(),
+          "one row per column, named");
+
+    // A batcher with other columns refuses them, in words.
+    GraphPreprocessingConfig two = pre;
+    two.norm_channel_mean.resize(2);
+    two.norm_channel_std.resize(2);
+    bool refused = false;
+    try {
+        ApplyNormalization(two, *set.val);
+    } catch (const std::invalid_argument& e) {
+        refused = std::string(e.what()).find("values for 2 columns, but the rows have 3 feature columns") !=
+                  std::string::npos;
+    }
+    Check(refused, "values for another number of columns are refused");
+
+    // Items that are not rows of columns cannot be measured per column.
+    ItemsBatcher images({0.1f, 0.2f, 0.3f}, {2, 2, 1});
+    GraphPreprocessingConfig image_pre = pre;
+    Check(!MeasureNormalizationOnTrain(images, image_pre, error) &&
+              error.find("Each column needs rows of feature columns") != std::string::npos,
+          "image-shaped items are refused: " + error);
+
+    // One value on the same columns (fresh batchers: these scale already):
+    // their spreads differ past the threshold.
+    auto unscaled = BuildArrowTrainingBatchers(config, MixedRows(), "label", 8);
+    GraphPreprocessingConfig pooled = config.preprocessing;
+    pooled.norm_per_column = false;
+    Check(MeasureNormalizationOnTrain(*unscaled.train, pooled, error), "one value measured: " + error);
+    Check(sd[1] / sd[0] > kNormalizeColumnSpreadRatio && !pooled.norm_scale_note.empty() &&
+              pooled.norm_scale_note.find("'flag'") != std::string::npos &&
+              pooled.norm_scale_note.find("'count'") != std::string::npos &&
+              pooled.norm_scale_note.find("Each column") != std::string::npos &&
+              pooled.norm_scale_note.find("'constant'") == std::string::npos,
+          "one value notes the spreads, naming the narrowest and widest varying columns: " + pooled.norm_scale_note);
+    pooled.norm_node_id = 4;
+    Check(BuildNormalizeRunView(&pooled, 4, false).note == pooled.norm_scale_note, "Properties shows the note");
+    auto close = BuildArrowTrainingBatchers(config, Rows(), "label", 8);
+    GraphPreprocessingConfig near_spreads = config.preprocessing;
+    near_spreads.norm_per_column = false;
+    Check(MeasureNormalizationOnTrain(*close.train, near_spreads, error) && near_spreads.norm_scale_note.empty(),
+          "columns of spreads within 100 times of each other get no note");
+
+    Check(NormalizeEachColumnNeedsTableWords("images", true) ==
+              "Per: Each column needs a table (one mean and std per feature column): this graph's data is images. "
+              "Choose Per: One value or Each channel.",
+          "Compile's words for images");
+    Check(NormalizeEachColumnNeedsTableWords("text", false).find("data is text. Choose Per: One value.") !=
+              std::string::npos,
+          "and for other data");
 }
 
 // The one check Compile and the run start share: which data can be measured.
@@ -318,6 +490,7 @@ void CheckWords() {
 int main() {
     try {
         CheckTables();
+        CheckEachColumn();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();

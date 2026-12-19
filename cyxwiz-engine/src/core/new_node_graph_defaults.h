@@ -10,7 +10,9 @@
 //   Normalize  - Statistics starts at Per bin when the node reads audio, since
 //                Compile refuses From the training rows on audio (it would
 //                count each clip's padding); everywhere else it keeps the
-//                registry's From the training rows.
+//                registry's From the training rows. On a table, Per starts at
+//                Each column (owner decision 2026-12-19, gap 20 of TOFIX270):
+//                columns in different units each get their own mean and std.
 
 #include "graph_model.h"
 
@@ -27,6 +29,14 @@ namespace cyxwiz {
 // as Compile does: the Data Input the run trains on (FindTrainingDataInput)
 // is audio; with none of known kind, the graph has an audio feature node.
 bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int upstream_node_id = -1);
+
+// Whether a new Normalize reads a table's feature columns, decided the same
+// way: a table Data Input (and no audio, image or text step) upstream of
+// `upstream_node_id`, a Data Input of another kind there means not; otherwise
+// the Data Input the run trains on is a table and no Text Tokenizer turns the
+// rows into tokens. False when nothing says (a Data Input not set up yet).
+bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                             int upstream_node_id = -1);
 
 // Applies the graph-dependent defaults above to `node`, just created and not

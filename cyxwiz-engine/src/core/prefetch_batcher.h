@@ -153,6 +153,7 @@ public:
     std::optional<std::vector<size_t>> TrainSourceItems() const override { return source_->TrainSourceItems(); }
     std::optional<TrainChannelMoments> MeasureTrainChannels() const override { return source_->MeasureTrainChannels(); }
     std::string SourceItemWord() const override { return source_->SourceItemWord(); }
+    std::vector<std::string> FeatureColumnNames() const override { return source_->FeatureColumnNames(); }
 
     void AdoptSourceOwnership(std::shared_ptr<IBatcher> source) {
         StopWorker();

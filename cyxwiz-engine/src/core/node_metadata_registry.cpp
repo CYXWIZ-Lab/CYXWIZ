@@ -1711,11 +1711,13 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
         // start of every run on the Train part, the default for new nodes (a
         // node saved without the choice keeps its typed mean and std); audio
         // features (TOFIX251 251.7) per bin or per clip. A new node on a graph
-        // that reads audio starts at per_bin (new_node_graph_defaults.h).
+        // that reads audio starts at per_bin (new_node_graph_defaults.h); on a
+        // table, Per starts at each column (TOFIX270 gap 20).
         ParameterDefinition statistics{"statistics", "enum", "training",
                                        "training: measured at the start of every run on the training part of the "
                                        "split only, then used unchanged for validation, test and the trained model "
-                                       "(tables and images; not for audio, sparse features or sequence batches: "
+                                       "(tables and images, one value, each image channel or each table column, "
+                                       "see Per; not for audio, sparse features or sequence batches: "
                                        "Compile refuses them; batches that cannot be read back row by row stop the "
                                        "run before the first epoch); "
                                        "same: one mean and std typed here for every value (tables, audio, images); "
@@ -1737,17 +1739,27 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                   "ImageNet", "From the training rows"};
         statistics.absent_value = "same";
         ParameterDefinition per{"per", "enum", "one",
-                                "From the training rows: one mean and std over every value, or one pair for each "
-                                "image channel",
-                                {"one", "channel"}, "", "Per"};
-        per.enum_labels = {"One value", "Each channel"};
+                                "From the training rows: one: one mean and std over every value; channel: one pair "
+                                "for each image channel (images only); column: one pair for each feature column of a "
+                                "table, so columns in different units (0/1 flags beside counts in the thousands) are "
+                                "each centred at 0 with spread 1 instead of the widest columns setting one scale for "
+                                "all; a constant column (std 0) is divided by 1 and becomes 0, as scikit-learn's "
+                                "StandardScaler does. Every choice is kept with the trained model and its "
+                                "checkpoints, so Run Test, a warm start and a resume use the same values. A new "
+                                "Normalize on a graph whose training Data Input is a table starts at column; with one "
+                                "value on a table whose columns' stds differ more than 100 times, the run start notes "
+                                "it. Compile refuses column on images, audio, text and time series, and channel on "
+                                "data that is not images",
+                                {"one", "channel", "column"}, "", "Per"};
+        per.enum_labels = {"One value", "Each channel", "Each column"};
         RegisterNode({NodeType::Normalize, NodeCategory::Preprocessing, "Normalize", ICON_FA_SCALE_BALANCED,
             {"normalize", "scale", "mean", "standard deviation", "per channel", "imagenet", "training rows", "per bin",
-             "per clip", "audio"}, 0, false,
+             "per clip", "audio", "per column", "standardize", "standard scaler"}, 0, false,
             "Centre and scale the inputs by a mean and standard deviation",
             "Each value becomes (x - mean) / std. Statistics: from the training rows (tables and images: measured "
-            "at the start of every run on the training part of the split only, one value or one per image channel; "
-            "kept with the trained model), same for every channel (one mean and std typed here: tables, audio, "
+            "at the start of every run on the training part of the split only, one value, one per image channel, or "
+            "one per table column, which a new Normalize on a table starts at; kept with the trained model), same "
+            "for every channel (one mean and std typed here: tables, audio, "
             "images), per bin (audio features: one mean and std per mel bin, frequency bin or coefficient, fitted "
             "on the Train clips' real frames when training starts, each clip as Validation reads it (with Random "
             "(Train), its middle window), and kept with the model and its checkpoints, so Run Test, a warm start "
@@ -1758,7 +1770,8 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
             "lengths; nothing else scales audio features, so without Normalize the model reads them as the feature "
             "node gives them. Same values in training, validation and test.",
             "Resize -> image steps -> Normalize -> Conv2D. From the training rows needs nothing typed; Data Studio "
-            "> Explore > Profile > Channel statistics > Use in Normalize types the training images' values.",
+            "> Explore > Profile > Channel statistics > Use in Normalize types the training images' values. On a "
+            "table, Per: Each column scales each feature column by its own mean and std.",
             {{"Input", PinType::Tensor, true, "Batched feature tensor to normalize"}},
             {{"Output", PinType::Tensor, true, "Tensor centered by mean and scaled by standard deviation"}},
             {statistics,

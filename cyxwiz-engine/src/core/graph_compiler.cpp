@@ -8583,7 +8583,22 @@ static void ExtractImageNormalize(const gui::MLNode& node, TrainingConfiguration
         pre.norm_mean = 0.0f;
         pre.norm_std = 1.0f;
         const auto per = node.parameters.find("per");
-        pre.norm_per_channel = per != node.parameters.end() && per->second == "channel";
+        const std::string per_value = per == node.parameters.end() || per->second.empty() ? "one" : per->second;
+        if (per_value != "one" && per_value != "channel" && per_value != "column")
+            return issue(IssueLevel::Error, "per must be one, channel or column");
+        pre.norm_per_channel = per_value == "channel";
+        // Each column (gap 20 of TOFIX270): one pair per feature column of a
+        // table, measured with the rest at the run's start.
+        pre.norm_per_column = per_value == "column";
+        if (pre.norm_per_column) {
+            if (config.preprocessing_domain != PreprocessingDomain::Tabular)
+                return issue(IssueLevel::Error,
+                             NormalizeEachColumnNeedsTableWords(
+                                 config.preprocessing_domain == PreprocessingDomain::TimeSeries ? "a time series"
+                                                                                                : data,
+                                 config.preprocessing_domain == PreprocessingDomain::Image));
+            return;
+        }
         if (!pre.norm_per_channel) return;
         if (config.preprocessing_domain != PreprocessingDomain::Image)
             return issue(IssueLevel::Error, std::string("Per: Each channel needs images: this graph's data is ") +

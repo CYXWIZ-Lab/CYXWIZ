@@ -10,14 +10,61 @@
 // scaled alike in training, Run Test and the plots. A typed std of 0 or below
 // is refused at Compile, and a measured std of 0 before the run
 // (normalize_from_training.h): this covers what reaches a batcher otherwise
-// (a model saved before those checks, a direct caller).
+// (a model saved before those checks, a direct caller). Per: Each column keeps
+// std 1 for a constant column when it measures, the same result.
 
 #include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace cyxwiz {
 
 inline float NormalizeDivisor(float std_dev) {
     return std::isfinite(std_dev) && std_dev > 0.0f ? std_dev : 1.0f;
 }
+
+// A table's Normalize as both table batchers apply it to their row-major
+// [rows, columns] values: one pair for every value, or one pair per feature
+// column (Per: Each column, gap 20 of TOFIX270), each divisor by the rule
+// above.
+struct TableNormalize {
+    bool active = false;
+    float mean = 0.0f;
+    float scale = 1.0f;
+    std::vector<float> column_mean, column_scale;  // empty: the one pair
+
+    // The role transform's values (`means` / `stds` one per column, or empty)
+    // for rows of `columns` feature columns. Throws std::invalid_argument,
+    // naming `batcher`, when there are column values but not one per column.
+    void Set(float one_mean, float one_std, const std::vector<float>& means, const std::vector<float>& stds,
+             size_t columns, const char* batcher) {
+        if (!means.empty() && (means.size() != columns || stds.size() != columns))
+            throw std::invalid_argument(std::string(batcher) + ": Normalize has values for " +
+                                        std::to_string(means.size()) + " columns, but the rows have " +
+                                        std::to_string(columns) + " feature columns");
+        active = true;
+        mean = one_mean;
+        scale = NormalizeDivisor(one_std);
+        column_mean = means;
+        column_scale.clear();
+        for (const float s : stds) column_scale.push_back(NormalizeDivisor(s));
+    }
+
+    // (x - mean) / std in place over `count` values, rows of `columns`.
+    void Apply(float* values, size_t count, size_t columns) const {
+        if (!active) return;
+        if (column_mean.empty() || columns == 0) {
+            for (size_t i = 0; i < count; ++i) values[i] = (values[i] - mean) / scale;
+            return;
+        }
+        for (size_t row = 0; row < count; row += columns) {
+            float* v = values + row;
+            const size_t width = count - row < columns ? count - row : columns;
+            for (size_t c = 0; c < width; ++c) v[c] = (v[c] - column_mean[c]) / column_scale[c];
+        }
+    }
+};
 
 }  // namespace cyxwiz

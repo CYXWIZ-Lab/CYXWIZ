@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <stdexcept>
 
 namespace cyxwiz {
@@ -27,6 +28,11 @@ std::string NormalizeCannotMeasureWords(const std::string& why) {
 const char* const kNormalizeTrainingNotForAudio =
     "From the training rows is not for audio: it would count each clip's padding. Use Per bin (measured on the "
     "training clips' own frames, after a feature node) or Per clip.";
+
+std::string NormalizeEachColumnNeedsTableWords(const std::string& data, bool images) {
+    return "Per: Each column needs a table (one mean and std per feature column): this graph's data is " + data +
+           (images ? ". Choose Per: One value or Each channel." : ". Choose Per: One value.");
+}
 
 std::string NormalizeMeasureRefusal(DatasetStorageKind train_storage, bool sequence_batches, bool sparse_features) {
     if (train_storage == DatasetStorageKind::AudioCached) return kNormalizeTrainingNotForAudio;
@@ -117,6 +123,45 @@ struct Moments {
     }
 };
 
+// scikit-learn's test for a constant feature (_is_constant_feature, the
+// zero-variance rule of StandardScaler): a variance within the rounding of
+// its own sum. Each column scales such a column by 1.
+bool ConstantColumn(double mean, double variance, double count) {
+    const double eps = std::numeric_limits<double>::epsilon();
+    const double bound = count * eps * variance + (count * mean * eps) * (count * mean * eps);
+    return variance <= bound;
+}
+
+std::string ColumnName(size_t index, const std::vector<std::string>& names) {
+    return index < names.size() && !names[index].empty() ? names[index] : "column " + std::to_string(index + 1);
+}
+
+std::string Short(double value) {
+    char text[32];
+    std::snprintf(text, sizeof(text), "%.4g", value);
+    return text;
+}
+
+// One value on columns whose spreads differ past kNormalizeColumnSpreadRatio:
+// what to say, naming the widest and narrowest; "" when they do not (or
+// fewer than two columns vary).
+std::string ColumnSpreadNote(const std::vector<double>& mean, const std::vector<double>& std_dev, double count,
+                             const std::vector<std::string>& names) {
+    size_t widest = 0, narrowest = 0, varying = 0;
+    for (size_t c = 0; c < std_dev.size(); ++c) {
+        if (ConstantColumn(mean[c], std_dev[c] * std_dev[c], count)) continue;
+        if (varying == 0 || std_dev[c] > std_dev[widest]) widest = c;
+        if (varying == 0 || std_dev[c] < std_dev[narrowest]) narrowest = c;
+        ++varying;
+    }
+    if (varying < 2 || std_dev[widest] <= kNormalizeColumnSpreadRatio * std_dev[narrowest]) return {};
+    return "The training columns' spreads differ by more than " + Short(kNormalizeColumnSpreadRatio) +
+           " times (std " + Short(std_dev[narrowest]) + " for '" + ColumnName(narrowest, names) + "', " +
+           Short(std_dev[widest]) + " for '" + ColumnName(widest, names) +
+           "'): one mean and std for every value leaves the narrow columns near 0 beside the wide ones. Per: Each "
+           "column scales each column by its own.";
+}
+
 std::string MissingValuesWords(const std::string& unit) {
     return "The training " + (unit.empty() ? std::string("rows") : unit) +
            " Normalize sees have missing values (empty or not a number): fill them before Normalize, for example "
@@ -129,8 +174,16 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
     std::vector<double> mean, std_dev;
     size_t samples = 0, total = 0;
     std::string unit;
+    double values_per_column = 0.0;  // rows of feature columns: the rows measured; else 0
+    const std::string not_columns =
+        "Per: Each column needs rows of feature columns, and these training items are not: choose Per: One value";
+    pre.norm_scale_note.clear();
     if (const auto moments = train.MeasureTrainChannels()) {
         // Images: from the prepared images, as Data Studio measures them.
+        if (pre.norm_per_column) {
+            error = not_columns;
+            return false;
+        }
         mean = moments->mean;
         std_dev = moments->std_dev;
         samples = moments->items;
@@ -142,9 +195,11 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             error = NormalizeCannotMeasureWords("its batches cannot be read back row by row");
             return false;
         }
-        // Per value of the last axis (an image's channel; a table row's
-        // features pool to one value below), read a chunk of items at a time.
+        // Per value of the last axis (an image's channel, a table row's
+        // feature column; One value pools them below), read a chunk of items
+        // at a time.
         Moments running;
+        bool rows_of_columns = false;
         size_t chunk_items = kFirstItems;
         std::vector<size_t> chunk;
         for (size_t begin = 0; begin < items->size(); begin += chunk.size()) {
@@ -156,7 +211,12 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
                 return false;
             }
             const auto& shape = batch->data.Shape();
-            const size_t channels = shape.size() > 2 ? shape.back() : 1;
+            rows_of_columns = shape.size() == 2;
+            if (pre.norm_per_column && !rows_of_columns) {
+                error = not_columns;
+                return false;
+            }
+            const size_t channels = shape.size() >= 2 ? shape.back() : 1;
             if (!running.mean.empty() && running.mean.size() != channels) {
                 error = "Normalize found training items of different shapes";
                 return false;
@@ -173,6 +233,7 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
         }
         mean = running.mean;
         for (const double m2 : running.m2) std_dev.push_back(std::sqrt(std::max(0.0, m2 / running.count)));
+        if (rows_of_columns) values_per_column = running.count;
         samples = items->size();
         total = train.SourceSampleCount();
         unit = train.SourceItemWord();
@@ -186,17 +247,27 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
                 " have " + std::to_string(mean.size());
         return false;
     }
-    if (!pre.norm_per_channel) {
-        double m = mean.front(), s = std_dev.front();
-        if (mean.size() > 1) Pool(mean, std_dev, m, s);
-        mean = {m};
-        std_dev = {s};
-    }
     for (size_t c = 0; c < mean.size(); ++c) {
         if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c])) {
             error = MissingValuesWords(unit);
             return false;
         }
+    }
+    const std::vector<std::string> names = values_per_column > 0.0 ? train.FeatureColumnNames() : std::vector<std::string>{};
+    if (pre.norm_per_column) {
+        // A constant column is scaled by 1 (scikit-learn's StandardScaler):
+        // it becomes 0, like every centred column.
+        for (size_t c = 0; c < mean.size(); ++c)
+            if (ConstantColumn(mean[c], std_dev[c] * std_dev[c], values_per_column)) std_dev[c] = 1.0;
+    } else if (!pre.norm_per_channel) {
+        // Only on a table's named columns: a flattened image's pixels are not
+        // columns in their own units.
+        if (values_per_column > 0.0 && mean.size() > 1 && names.size() == mean.size())
+            pre.norm_scale_note = ColumnSpreadNote(mean, std_dev, values_per_column, names);
+        double m = mean.front(), s = std_dev.front();
+        if (mean.size() > 1) Pool(mean, std_dev, m, s);
+        mean = {m};
+        std_dev = {s};
     }
     for (const double s : std_dev) {
         if (!(s > 0.0)) {
@@ -204,9 +275,10 @@ bool MeasureNormalizationOnTrain(IBatcher& train, GraphPreprocessingConfig& pre,
             return false;
         }
     }
-    if (pre.norm_per_channel) {
+    if (pre.norm_per_channel || pre.norm_per_column) {
         pre.norm_channel_mean = ToFloats(mean);
         pre.norm_channel_std = ToFloats(std_dev);
+        if (pre.norm_per_column) pre.norm_channel_names = names.size() == mean.size() ? names : std::vector<std::string>{};
     } else {
         pre.norm_mean = static_cast<float>(mean.front());
         pre.norm_std = static_cast<float>(std_dev.front());
@@ -239,7 +311,12 @@ std::string NormalizationJson(const GraphPreprocessingConfig& pre) {
     nlohmann::json j;
     j["statistics"] = "training";
     j["per_channel"] = pre.norm_per_channel;
-    if (pre.norm_per_channel) {
+    if (pre.norm_per_column) {
+        // Only when set: one value and each channel write what they always wrote.
+        j["per"] = "column";
+        j["columns"] = pre.norm_channel_names;
+    }
+    if (pre.norm_per_channel || pre.norm_per_column) {
         j["mean"] = pre.norm_channel_mean;
         j["std"] = pre.norm_channel_std;
     } else {
@@ -270,7 +347,17 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
         return fail("Normalize statistics hold something other than numbers");
     }
     const bool per_channel = j.value("per_channel", false);
-    if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && mean.size() != 1))
+    const bool per_column = j.value("per", std::string()) == "column";
+    std::vector<std::string> columns;
+    if (per_column && j.contains("columns")) {
+        try {
+            columns = j["columns"].get<std::vector<std::string>>();
+        } catch (const nlohmann::json::exception&) {
+            return fail("Normalize statistics name their columns with something other than text");
+        }
+    }
+    if (mean.empty() || mean.size() != std_dev.size() || (!per_channel && !per_column && mean.size() != 1) ||
+        (per_column && !columns.empty() && columns.size() != mean.size()))
         return fail("Normalize statistics have the wrong number of values");
     for (size_t c = 0; c < mean.size(); ++c)
         if (!std::isfinite(mean[c]) || !std::isfinite(std_dev[c]) || !(std_dev[c] > 0.0f))
@@ -278,9 +365,11 @@ bool RestoreNormalization(const std::string& text, GraphPreprocessingConfig& pre
     pre.has_normalization = true;
     pre.norm_statistics = "training";
     pre.norm_per_channel = per_channel;
-    if (per_channel) {
+    pre.norm_per_column = per_column;
+    if (per_channel || per_column) {
         pre.norm_channel_mean = std::move(mean);
         pre.norm_channel_std = std::move(std_dev);
+        if (per_column) pre.norm_channel_names = std::move(columns);
     } else {
         pre.norm_mean = mean.front();
         pre.norm_std = std_dev.front();
@@ -302,9 +391,15 @@ std::optional<FittedStep> NormalizationStep(const GraphPreprocessingConfig& pre)
     step.kind = kNormalizeTrainingStatistics;
     step.node = pre.norm_node_name;
     step.fitted_on = pre.norm_measured_samples;
-    step.state["mean"] = pre.norm_per_channel ? doubles(pre.norm_channel_mean) : std::vector<double>{pre.norm_mean};
-    step.state["std"] = pre.norm_per_channel ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
+    const bool several = pre.norm_per_channel || pre.norm_per_column;
+    step.state["mean"] = several ? doubles(pre.norm_channel_mean) : std::vector<double>{pre.norm_mean};
+    step.state["std"] = several ? doubles(pre.norm_channel_std) : std::vector<double>{pre.norm_std};
     step.state["per_channel"] = {pre.norm_per_channel ? 1.0 : 0.0};
+    if (pre.norm_per_column) {
+        // Only when set: one value and each channel keep the step they kept.
+        step.state["per_column"] = {1.0};
+        step.text["columns"] = pre.norm_channel_names;
+    }
     step.state["of"] = {static_cast<double>(pre.norm_measured_total)};
     step.text["unit"] = {pre.norm_measured_unit};
     step.text["measured_at"] = {pre.norm_measured_at};
@@ -327,6 +422,10 @@ bool RestoreNormalization(const FittedStep& step, GraphPreprocessingConfig& pre,
     nlohmann::json j;
     j["statistics"] = "training";
     j["per_channel"] = first("per_channel") != 0.0;
+    if (first("per_column") != 0.0) {
+        j["per"] = "column";
+        if (const auto columns = step.text.find("columns"); columns != step.text.end()) j["columns"] = columns->second;
+    }
     j["mean"] = step.state.count("mean") ? step.state.at("mean") : std::vector<double>{};
     j["std"] = step.state.count("std") ? step.state.at("std") : std::vector<double>{};
     j["measured_on"] = step.fitted_on;
@@ -371,7 +470,11 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
         return view;
     }
     view.measured = true;
-    if (last_run->norm_per_channel) {
+    if (last_run->norm_per_column) {
+        for (size_t c = 0; c < last_run->norm_channel_mean.size() && c < last_run->norm_channel_std.size(); ++c)
+            view.rows.push_back({ColumnName(c, last_run->norm_channel_names), Fixed4(last_run->norm_channel_mean[c]),
+                                 Fixed4(last_run->norm_channel_std[c])});
+    } else if (last_run->norm_per_channel) {
         const size_t channels = last_run->norm_channel_mean.size();
         for (size_t c = 0; c < channels; ++c)
             view.rows.push_back({ChannelName(c, channels, last_run->norm_channel_names),
@@ -383,6 +486,7 @@ NormalizeRunView BuildNormalizeRunView(const GraphPreprocessingConfig* last_run,
     view.footer = "from " + CountText(last_run->norm_measured_samples) + " training " + unit + " of " +
                   CountText(last_run->norm_measured_total);
     if (!last_run->norm_measured_at.empty()) view.footer += " \xC2\xB7 run of " + last_run->norm_measured_at;
+    view.note = last_run->norm_scale_note;
     return view;
 }
 

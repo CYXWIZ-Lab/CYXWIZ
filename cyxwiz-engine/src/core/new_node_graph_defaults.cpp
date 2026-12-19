@@ -29,6 +29,14 @@ const gui::MLNode* FindNode(const std::vector<gui::MLNode>& nodes, int id) {
     return it == nodes.end() ? nullptr : &*it;
 }
 
+// A step that makes the rows something other than a table's feature columns:
+// audio or image preprocessing, or a Text Tokenizer (tokens, Compile's text).
+bool TurnsRowsAway(const gui::MLNode& node) {
+    const auto domain = GraphCompiler::GetPreprocessingNodeDomain(node.type);
+    return node.type == gui::NodeType::TextTokenizer || domain == PreprocessingDomain::Audio ||
+           domain == PreprocessingDomain::Image || domain == PreprocessingDomain::Text;
+}
+
 }  // namespace
 
 bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
@@ -52,10 +60,31 @@ bool NewNormalizeReadsAudio(const std::vector<gui::MLNode>& nodes, const std::ve
     return std::any_of(nodes.begin(), nodes.end(), IsAudioStep);
 }
 
+bool NewNormalizeReadsTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            int upstream_node_id) {
+    if (upstream_node_id >= 0 && FindNode(nodes, upstream_node_id)) {
+        bool table = false, other_source = false;
+        for (const int id : CollectAncestorNodeIds(upstream_node_id, links)) {
+            const gui::MLNode* node = FindNode(nodes, id);
+            if (!node) continue;
+            if (TurnsRowsAway(*node)) return false;
+            const DatasetModality modality = SourceModality(*node);
+            if (modality == DatasetModality::Tabular) table = true;
+            else if (modality != DatasetModality::Unknown) other_source = true;
+        }
+        if (table || other_source) return table && !other_source;
+    }
+    const gui::MLNode* source = FindTrainingDataInput(nodes, links);
+    if (!source || SourceModality(*source) != DatasetModality::Tabular) return false;
+    return std::none_of(nodes.begin(), nodes.end(),
+                        [](const gui::MLNode& node) { return node.type == gui::NodeType::TextTokenizer; });
+}
+
 void ApplyNewNodeGraphDefaults(gui::MLNode& node, const std::vector<gui::MLNode>& nodes,
                                const std::vector<gui::NodeLink>& links, int upstream_node_id) {
-    if (node.type == gui::NodeType::Normalize && NewNormalizeReadsAudio(nodes, links, upstream_node_id))
-        node.parameters["statistics"] = "per_bin";
+    if (node.type != gui::NodeType::Normalize) return;
+    if (NewNormalizeReadsAudio(nodes, links, upstream_node_id)) node.parameters["statistics"] = "per_bin";
+    else if (NewNormalizeReadsTable(nodes, links, upstream_node_id)) node.parameters["per"] = "column";
 }
 
 }  // namespace cyxwiz

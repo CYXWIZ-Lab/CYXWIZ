@@ -1203,11 +1203,20 @@ void TrainingExecutor::Train(
         }
         if (auto step = NormalizationStep(config_.preprocessing)) config_.fitted_steps.push_back(std::move(*step));
         const auto& pre = config_.preprocessing;
+        std::string values;
+        if (pre.norm_per_column && !pre.norm_channel_std.empty()) {
+            const auto [narrowest, widest] = std::minmax_element(pre.norm_channel_std.begin(), pre.norm_channel_std.end());
+            values = fmt::format("each column ({} columns), std from {:.4g} to {:.4g}", pre.norm_channel_std.size(),
+                                 *narrowest, *widest);
+        } else {
+            values = pre.norm_per_channel ? ChannelSummary("per channel", pre.norm_channel_mean, pre.norm_channel_std)
+                                          : fmt::format("mean {:.4f}, std {:.4f}", pre.norm_mean, pre.norm_std);
+        }
         spdlog::info("TrainingExecutor: Normalize {} {} training {} of {}: {}",
                      from_checkpoint ? "from the checkpoint, measured on" : "measured on", pre.norm_measured_samples,
-                     pre.norm_measured_unit, pre.norm_measured_total,
-                     pre.norm_per_channel ? ChannelSummary("per channel", pre.norm_channel_mean, pre.norm_channel_std)
-                                          : fmt::format("mean {:.4f}, std {:.4f}", pre.norm_mean, pre.norm_std));
+                     pre.norm_measured_unit, pre.norm_measured_total, values);
+        // One value on columns of very different spreads: a note, not a stop.
+        if (!pre.norm_scale_note.empty()) spdlog::warn("TrainingExecutor: Normalize: {}", pre.norm_scale_note);
     }
 
     // A time-to-event target (TOFIX269 269.1): every row of each part, read

@@ -24,23 +24,34 @@ Tensor NormalizeModelInput(const Tensor& raw, const GraphPreprocessingConfig& tr
     if (shape.empty() || raw.NumElements() == 0) return raw;
     const size_t rows = shape.front();
     const size_t features = raw.NumElements() / std::max<size_t>(1, rows);
-    const size_t channels = input_shape.size() == 3 ? input_shape[2] : 0;
-    const bool per_channel = channels > 0 && !trained.norm_channel_mean.empty() && !trained.norm_channel_std.empty();
-    if (!per_channel) {
-        af::array flat = raw.GetRowMajorFlatArray();
-        flat = (flat - trained.norm_mean) / NormalizeDivisor(trained.norm_std);
-        return Tensor::FromRowMajorFlatArray(flat, shape);
-    }
-    // One mean and std per feature from its channel (the channel is last), a
-    // channel without values taking the one pair.
-    std::vector<float> mean(features, 0.0f), scale(features, 1.0f);
-    for (size_t f = 0; f < features; ++f) {
-        const size_t c = f % channels;
-        const bool own = c < trained.norm_channel_mean.size() && c < trained.norm_channel_std.size();
-        const float m = own ? trained.norm_channel_mean[c] : trained.norm_mean;
-        const float sd = own ? trained.norm_channel_std[c] : trained.norm_std;
-        mean[f] = m;
-        scale[f] = NormalizeDivisor(sd);
+    // One mean and std per feature: its own column's (Each column, a table's),
+    // or its channel's (the channel is last, a channel without values taking
+    // the one pair); else the one pair for every value.
+    std::vector<float> mean, scale;
+    if (trained.norm_per_column) {
+        if (trained.norm_channel_mean.size() != features || trained.norm_channel_std.size() != features)
+            throw std::invalid_argument("This model's Normalize keeps values for " +
+                                        std::to_string(trained.norm_channel_mean.size()) + " columns, but the rows "
+                                        "have " + std::to_string(features) + " features");
+        mean = trained.norm_channel_mean;
+        for (const float sd : trained.norm_channel_std) scale.push_back(NormalizeDivisor(sd));
+    } else {
+        const size_t channels = input_shape.size() == 3 ? input_shape[2] : 0;
+        const bool per_channel =
+            channels > 0 && !trained.norm_channel_mean.empty() && !trained.norm_channel_std.empty();
+        if (!per_channel) {
+            af::array flat = raw.GetRowMajorFlatArray();
+            flat = (flat - trained.norm_mean) / NormalizeDivisor(trained.norm_std);
+            return Tensor::FromRowMajorFlatArray(flat, shape);
+        }
+        mean.assign(features, 0.0f);
+        scale.assign(features, 1.0f);
+        for (size_t f = 0; f < features; ++f) {
+            const size_t c = f % channels;
+            const bool own = c < trained.norm_channel_mean.size() && c < trained.norm_channel_std.size();
+            mean[f] = own ? trained.norm_channel_mean[c] : trained.norm_mean;
+            scale[f] = NormalizeDivisor(own ? trained.norm_channel_std[c] : trained.norm_std);
+        }
     }
     const af::array m(static_cast<dim_t>(features), mean.data());
     const af::array s(static_cast<dim_t>(features), scale.data());

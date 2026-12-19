@@ -7,7 +7,6 @@
 #include "class_label_range.h"
 #include "missing_values.h"
 #include "time_to_event_target.h"
-#include "normalize_divisor.h"
 #include "feature_column_gather.h"
 #include "class_balance.h"
 #include "split_partitioning.h"
@@ -770,11 +769,9 @@ void ParquetArrowBatcher::SetRoleTransform(const RoleTransform& transform) {
     for (const int col : feature_cols_)
         feature_names.push_back(schema && col >= 0 && col < schema->num_fields() ? schema->field(col)->name() : "");
     token_lengths_.Configure(transform.token_padding, feature_names, kUploader, BatcherPhaseName(split_phase_));
-    if (transform.normalize) {
-        normalize_ = true;
-        norm_mean_ = transform.norm_mean;
-        norm_std_ = NormalizeDivisor(transform.norm_std);
-    }
+    if (transform.normalize)
+        normalize_.Set(transform.norm_mean, transform.norm_std, transform.channel_mean, transform.channel_std,
+                       num_features_, "ParquetArrowBatcher");
 }
 
 std::vector<std::string> ParquetArrowBatcher::ClassNames() const {
@@ -1050,13 +1047,8 @@ void ParquetArrowBatcher::FinishBatch(Batch& batch, size_t rows_filled, std::vec
                                       const std::vector<int>& batch_labels,
                                       std::vector<float>& batch_labels_float) const {
     const size_t regression_target_width = std::max<size_t>(1, label_col_indices_.size());
-    // Apply normalization in place if enabled
-    if (normalize_) {
-        const size_t n = rows_filled * num_features_;
-        for (size_t i = 0; i < n; ++i) {
-            batch_data[i] = (batch_data[i] - norm_mean_) / norm_std_;
-        }
-    }
+    // Normalize in place (one pair, or one per feature column)
+    normalize_.Apply(batch_data.data(), rows_filled * num_features_, num_features_);
 
     // Materialize the feature tensor
     std::vector<size_t> data_shape = {rows_filled, num_features_};

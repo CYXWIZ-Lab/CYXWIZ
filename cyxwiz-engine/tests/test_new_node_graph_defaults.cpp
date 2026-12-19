@@ -1,9 +1,16 @@
 // A new Normalize's Statistics on the graph it joins (owner decision
 // 2026-12-18, option A): Per bin when it reads audio, since Compile refuses
-// From the training rows there; the registry's default everywhere else.
+// From the training rows there; the registry's default everywhere else. On a
+// table, Per starts at Each column (owner decision 2026-12-19, TOFIX270 gap
+// 20), which Compile takes on a table and refuses on text.
 
 #include "core/graph_compiler.h"
+#include "core/graph_node_factory.h"
 #include "core/new_node_graph_defaults.h"
+#include "core/normalize_from_training.h"
+
+#include <algorithm>
+#include <map>
 
 #include <cstdlib>
 #include <iostream>
@@ -48,6 +55,78 @@ std::string StatisticsOfNew(gui::MLNode node, const std::vector<gui::MLNode>& no
                             const std::vector<gui::NodeLink>& links, int upstream = -1) {
     cyxwiz::ApplyNewNodeGraphDefaults(node, nodes, links, upstream);
     return node.parameters["statistics"];
+}
+
+// The new node's Per: "" when the defaults leave it as the registry made it.
+std::string PerOfNew(gui::MLNode node, const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                     int upstream = -1) {
+    cyxwiz::ApplyNewNodeGraphDefaults(node, nodes, links, upstream);
+    const auto it = node.parameters.find("per");
+    return it == node.parameters.end() ? std::string() : it->second;
+}
+
+// A graph with pins for the compiler: Data Input (tabular) -> Split -> Loader
+// -> [Text Tokenizer] -> Normalize (made as a new node is) -> Dense -> loss,
+// the loader's labels to the loss, loss -> Adam.
+struct PinnedGraph {
+    std::vector<gui::MLNode> nodes;
+    std::vector<gui::NodeLink> links;
+    int next_node = 1, next_pin = 1, next_link = 1;
+    int normalize = -1;
+
+    int Add(gui::NodeType type, const std::string& name, std::map<std::string, std::string> params = {}) {
+        gui::MLNode node = gui::CreateGraphNode(type, name, next_node, next_pin);
+        for (auto& [key, value] : params) node.parameters[key] = value;
+        if (type == gui::NodeType::Normalize) cyxwiz::ApplyNewNodeGraphDefaults(node, nodes, links);
+        nodes.push_back(node);
+        return node.id;
+    }
+    const gui::MLNode& Find(int id) const {
+        return *std::find_if(nodes.begin(), nodes.end(), [id](const gui::MLNode& n) { return n.id == id; });
+    }
+    void Connect(int from, int to, size_t out = 0, size_t in = 0) {
+        gui::NodeLink link;
+        link.id = next_link++;
+        link.from_node = from;
+        link.from_pin = Find(from).outputs.at(out).id;
+        link.to_node = to;
+        link.to_pin = Find(to).inputs.at(in).id;
+        links.push_back(link);
+    }
+};
+
+PinnedGraph TableGraph(bool tokenized) {
+    PinnedGraph g;
+    const int data = g.Add(gui::NodeType::DataInput, "Rows",
+                           {{"dataset_name", "normalize_default_rows"}, {"label_column", "y"},
+                            {"file_category", "tabular"}});
+    const int split = g.Add(gui::NodeType::DataSplit, "Split");
+    const int loader = g.Add(gui::NodeType::DataLoader, "Loader", {{"batch_size", "4"}});
+    g.Connect(data, split);
+    g.Connect(split, loader);
+    int last = loader;
+    if (tokenized) {
+        const int tokenizer = g.Add(gui::NodeType::TextTokenizer, "Tokenizer");
+        g.Connect(last, tokenizer);
+        last = tokenizer;
+    }
+    g.normalize = g.Add(gui::NodeType::Normalize, "Normalize");
+    const int dense = g.Add(gui::NodeType::Dense, "Head", {{"units", "2"}});
+    const int loss = g.Add(gui::NodeType::CrossEntropyLoss, "Loss");
+    const int adam = g.Add(gui::NodeType::Adam, "Adam");
+    g.Connect(last, g.normalize);
+    g.Connect(g.normalize, dense);
+    g.Connect(dense, loss, 0, 0);
+    g.Connect(loader, loss, 1, 1);
+    g.Connect(loss, adam, 0, 0);
+    return g;
+}
+
+std::vector<std::string> NormalizeErrors(const cyxwiz::TrainingConfiguration& config, int normalize) {
+    std::vector<std::string> errors;
+    for (const auto& issue : config.issues)
+        if (issue.node_id == normalize && issue.level == cyxwiz::IssueLevel::Error) errors.push_back(issue.message);
+    return errors;
 }
 
 // Data Input (category) -> [feature] -> Data Loader -> Dense -> loss.
@@ -153,6 +232,74 @@ int main() {
         Check(StatisticsOfNew(FreshNormalize(99), graph.nodes, graph.links, 12345) == "per_bin",
               "an unknown upstream id falls back to the graph");
         Check(cyxwiz::NewNormalizeReadsAudio(graph.nodes, graph.links), "the predicate agrees with the default");
+    }
+
+    // Per: Each column on a table, decided the same way; audio and images
+    // keep the registry's Per.
+    {
+        const Graph table = Chain(1, "tabular", false);
+        Check(PerOfNew(FreshNormalize(99), table.nodes, table.links) == "column" &&
+                  StatisticsOfNew(FreshNormalize(99), table.nodes, table.links) == "training",
+              "a new Normalize on a table graph starts at From the training rows, Each column");
+        const Graph audio = Chain(1, "audio", true);
+        Check(PerOfNew(FreshNormalize(99), audio.nodes, audio.links).empty(), "an audio graph leaves Per alone");
+        const Graph images = Chain(1, "image", false);
+        Check(PerOfNew(FreshNormalize(99), images.nodes, images.links).empty(), "an image graph leaves Per alone");
+        const Graph unset = Chain(1, "", false);
+        Check(PerOfNew(FreshNormalize(99), unset.nodes, unset.links).empty() && PerOfNew(FreshNormalize(99), {}, {}).empty(),
+              "a Data Input not set up yet, or none, leaves Per alone");
+        Graph tokens = Chain(1, "tabular", false);
+        tokens.nodes.push_back(Node(50, gui::NodeType::TextTokenizer));
+        Check(PerOfNew(FreshNormalize(99), tokens.nodes, tokens.links).empty(),
+              "a table read as tokens (a Text Tokenizer) leaves Per alone");
+
+        Graph mixed = Chain(1, "audio", true);  // the audio trains; a table beside it
+        mixed.nodes.push_back(Node(20, gui::NodeType::DataInput, "tabular"));
+        mixed.nodes.push_back(Node(21, gui::NodeType::DataLoader));
+        mixed.links.push_back(Link(900, 20, 21));
+        Check(PerOfNew(FreshNormalize(99), mixed.nodes, mixed.links).empty(), "the training input is audio");
+        Check(PerOfNew(FreshNormalize(99), mixed.nodes, mixed.links, 21) == "column",
+              "after a node fed by a table, Each column");
+        Check(PerOfNew(FreshNormalize(99), mixed.nodes, mixed.links, 2).empty(), "after the Mel Spectrogram, not");
+        Graph flipped = Chain(1, "tabular", false);
+        Append(flipped, Graph{{Node(30, gui::NodeType::DataInput, "image"), Node(31, gui::NodeType::Resize)},
+                              {Link(901, 30, 31)}});
+        Check(PerOfNew(FreshNormalize(99), flipped.nodes, flipped.links) == "column", "the training input is a table");
+        Check(PerOfNew(FreshNormalize(99), flipped.nodes, flipped.links, 31).empty(),
+              "after the image branch's Resize, not");
+        Check(cyxwiz::NewNormalizeReadsTable(table.nodes, table.links) &&
+                  !cyxwiz::NewNormalizeReadsTable(audio.nodes, audio.links),
+              "the predicate agrees with the default");
+    }
+
+    // Compile takes Each column on a table and refuses it on text, in words;
+    // an unknown Per is refused.
+    {
+        PinnedGraph table = TableGraph(false);
+        const auto& normalize = table.Find(table.normalize);
+        Check(normalize.parameters.at("per") == "column" && normalize.parameters.at("statistics") == "training",
+              "the factory's new Normalize on the table graph: training, column");
+        const auto config = cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true);
+        const auto errors = NormalizeErrors(config, table.normalize);
+        Check(errors.empty() && config.preprocessing.norm_per_column && !config.preprocessing.norm_per_channel &&
+                  config.preprocessing.NormalizeMeasuresAtRunStart(),
+              "a table compiles with Each column, measured at the run's start" +
+                  (errors.empty() ? std::string() : ": " + errors.front()));
+
+        PinnedGraph tokens = TableGraph(true);
+        for (auto& node : tokens.nodes)
+            if (node.id == tokens.normalize) node.parameters["per"] = "column";
+        const auto text = cyxwiz::GraphCompiler{}.Compile(tokens.nodes, tokens.links, true);
+        const auto refused = NormalizeErrors(text, tokens.normalize);
+        Check(std::find(refused.begin(), refused.end(), cyxwiz::NormalizeEachColumnNeedsTableWords("text", false)) !=
+                  refused.end(),
+              "text refuses Each column on the Normalize node, in words");
+
+        for (auto& node : table.nodes)
+            if (node.id == table.normalize) node.parameters["per"] = "row";
+        const auto unknown = NormalizeErrors(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
+        Check(std::find(unknown.begin(), unknown.end(), "per must be one, channel or column") != unknown.end(),
+              "an unknown Per is refused");
     }
 
     // Only Normalize changes; its other values and other nodes stay.

@@ -5855,6 +5855,7 @@ void MainWindow::BuildCompileResult(const std::vector<MLNode>& nodes,
         facts.norm_imagenet = config.preprocessing.norm_statistics == "imagenet";
         facts.norm_at_run = config.preprocessing.NormalizeMeasuresAtRunStart();
         facts.norm_per_channel = config.preprocessing.norm_per_channel;
+        facts.norm_per_column = config.preprocessing.norm_per_column;
         facts.one_hot = config.preprocessing.has_onehot;
         facts.num_classes = static_cast<int>(config.preprocessing.num_classes);
 
