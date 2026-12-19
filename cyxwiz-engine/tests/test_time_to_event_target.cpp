@@ -319,6 +319,17 @@ void CheckCompile() {
               "an event column with MSE is a warning and is dropped" + IssuesText(config));
     }
     {
+        // Images and audio are not a table's rows: refused by name at Compile.
+        cyxwiz::DataRegistry::Instance().RegisterArrowTable(Table(Times(), Events()), "tte_not_a_table");
+        for (const std::string category : {"image", "audio"}) {
+            Graph g = MakeGraph("tte_not_a_table", "event", gui::NodeType::CoxLoss, 1);
+            g.Node(g.data).parameters["file_category"] = category;
+            const auto config = cyxwiz::GraphCompiler{}.Compile(g.nodes, g.links, true);
+            Check(!config.is_valid && Find(config, L::Error, "needs a table: time-to-event training reads one time"),
+                  "a Cox Loss on " + category + " data is refused: it needs a table" + IssuesText(config));
+        }
+    }
+    {
         // The Data Split's event column wins over the Data Input's.
         cyxwiz::DataRegistry::Instance().RegisterArrowTable(Table(Times(), Events()), "tte_split_override");
         Graph g = MakeGraph("tte_split_override", "status", gui::NodeType::CoxLoss, 1);

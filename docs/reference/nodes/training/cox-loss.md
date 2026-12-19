@@ -29,7 +29,7 @@ Time to event (also called survival analysis): the negative Cox partial log-like
 | Pin | Type | Required | Connections | Meaning |
 | --- | --- | --- | --- | --- |
 | **Predictions** | Tensor | Yes | 1 | One value per row [N,1]: the log risk (higher = the event expected sooner), no activation |
-| **Targets** | Labels | Yes | 1 | Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored) |
+| **Targets** | Labels | Yes | 1 | Time-to-event target [N,2]: the Data Input's Label column (the time, a number above 0) and its Event column (1 = the event happened, 0 = censored). A table's rows only (not images, audio or text), each with both values |
 
 ## Outputs
 
