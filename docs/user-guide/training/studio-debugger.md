@@ -7,7 +7,7 @@ audience: user
 status: stable
 since: 1.0.7
 owner: training
-last_reviewed: 2026-11-27
+last_reviewed: 2026-12-19
 related:
   - layer-capture.md
   - inspect-layers.md
@@ -76,6 +76,11 @@ synthetic sample instead; the Sample line then says *a synthetic sample
 (seed 1337)* and a warning gives the reason. Data that a reopened project
 has not loaded yet loads first, as for Train.
 
+For a paired speech graph with one loss, Local Debug takes a real sample
+and reads the parts wired to the model and the loss. It uses each part's
+recorded length to handle padding. If the named sample is unavailable,
+check the dataset and target connection before running again.
+
 ## Read the run
 
 The rail on the left lists the debugger's sections; a dot beside a section
@@ -86,8 +91,8 @@ run's steps with their state (hover a step for its detail).
 | --- | --- | --- |
 | **Overview** | **Summary**, **Runs**, **Compare** | The outcome, the sample and the device; the saved runs; one run against another. See [Training runs and their snapshots](layer-capture.md#training-runs-and-their-snapshots). |
 | **Data** | One view | The batch as the model receives it, after the data steps. |
-| **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path** | What every layer held ([Inspect the layers](inspect-layers.md)), how the model was built from the graph, expected against observed shapes, and the path through the graph. |
-| **Training** | **Gradients**, **Loss & metrics** | Gradient health per layer; how the loss and the metrics were computed. |
+| **Model** | **Layers**, **Construction**, **Shape comparison**, **Graph path**, **Recorded tensor** | Inspect [layer values](inspect-layers.md) or follow a saved graph. **Recorded tensor** opens values from a training capture. Construction and shape comparison use the local trace. |
+| **Training** | **Loss & metrics**, **Gradients**, **Local debug** | Pick an epoch on a saved training curve and inspect its captured parameter gradients. Choose **Local debug** for the single sample’s gradient health and loss calculation. |
 | **Runtime** | **Execution**, **Timeline**, **Data preparation**, **Backend**, **Tensors**, **Memory**, **Crash** | Where the time and memory went, which back end ran each step, and the last crash's evidence. |
 | **Diagnostics** | One view | The Studio events of the run. |
 
