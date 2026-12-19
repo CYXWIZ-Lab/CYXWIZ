@@ -3126,6 +3126,19 @@ static std::string LossTargetPart(const MLNode& loss, const NodeTruthContext& co
     return loss.inputs.size() > 1 ? LoaderPartInto(loss.id, loss.inputs[1].id, context) : std::string();
 }
 
+// A Length Regulator of the same Means a Monotonic Alignment reads: the
+// aligner's prior (GraphCompiler::CompileLengthRegulator uses the same rule).
+static bool IsAlignerPrior(const MLNode& node, const NodeTruthContext& context) {
+    const NodeLink* encodings = LinkIntoInput(node, 0, context);
+    if (!encodings || !context.nodes) return false;
+    for (const MLNode& other : *context.nodes) {
+        if (other.type != NodeType::MonotonicAlignment) continue;
+        const NodeLink* means = LinkIntoInput(other, 0, context);
+        if (means && means->from_pin == encodings->from_pin) return true;
+    }
+    return false;
+}
+
 // A Length Regulator's pins (TOFIX251 251.16, design tofix251_s16 section 7):
 // which pin feeds Training, Evaluate and Run Test, which feeds Speak, and how
 // many frames it makes. Read from the canvas's links.
@@ -3161,6 +3174,13 @@ static void AddLengthRegulatorTruth(NodeTruthReport& report, const MLNode& node,
                                 (frames_form ? std::string("max(1, round(p x duration scale))")
                                              : std::string("max(1, round((e^p - 1) x duration scale))")) +
                                 ", 0 after the text.",
+                            TruthStatus::OK);
+    } else if (IsAlignerPrior(node, context)) {
+        // The aligner's prior (251.16a): it only trains the aligner and is
+        // never spoken, as Compile says (no Speak warning).
+        AddCompilerPinTruth(report, "Predicted durations", "pin.predicted_durations", "not needed",
+                            name + " spreads the Means a Monotonic Alignment reads over the frames for the prior "
+                                   "loss: it trains the aligner and is never spoken.",
                             TruthStatus::OK);
     } else {
         AddCompilerPinTruth(report, "Predicted durations", "pin.predicted_durations", "Not wired",

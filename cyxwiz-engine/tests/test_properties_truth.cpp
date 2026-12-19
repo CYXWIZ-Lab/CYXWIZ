@@ -2218,6 +2218,12 @@ int main() {
                                            "Alignment's Durations, found while training).",
               "Length Regulator: Durations from a Monotonic Alignment, named so: " +
                   (from_aligner ? from_aligner->message : std::string("(no row)")));
+        // The aligner's prior needs no Predicted durations (never spoken).
+        const auto* prior_predicted = FindProperty(regulated, "pin.predicted_durations");
+        Check(prior_predicted && prior_predicted->effective_value == "not needed" &&
+                  HasStatus(*prior_predicted, gui::properties_truth::TruthStatus::OK),
+              "Length Regulator: the aligner's prior needs no Predicted durations: " +
+                  (prior_predicted ? prior_predicted->effective_value : std::string("(no row)")));
 
         // Broken: the Frames straight from the audio pin (A3), the Durations
         // read by nothing (A6), so no prior loss trains the Means (A5).
