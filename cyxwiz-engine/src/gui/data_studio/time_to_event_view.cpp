@@ -67,8 +67,20 @@ void NumberCell(const std::string& text, const ImVec4* colour = nullptr) {
     else ImGui::TextUnformatted(text.c_str());
 }
 
-bool BeginTable(const char* id, int columns) {
-    return ImGui::BeginTable(id, columns, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg | ImGuiTableFlags_NoSavedSettings);
+// A table that never hides a name or a heading: each column as wide as its
+// text, scrolling sideways when the panel is narrower than the table, the
+// first column (the group) kept in view. `rows` sets its height.
+bool BeginTable(const char* id, int columns, int rows) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float height = static_cast<float>(rows) * (ImGui::GetTextLineHeight() + 2.0f * style.CellPadding.y) +
+                         style.ScrollbarSize + 2.0f * style.CellPadding.y;
+    if (!ImGui::BeginTable(id, columns,
+                           ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX | ImGuiTableFlags_RowBg |
+                               ImGuiTableFlags_NoSavedSettings,
+                           ImVec2(0.0f, height)))
+        return false;
+    ImGui::TableSetupScrollFreeze(1, 0);
+    return true;
 }
 
 std::string Count(int64_t n) { return explore_view::Number(static_cast<size_t>(std::max<int64_t>(0, n))); }
@@ -294,7 +306,7 @@ void TimeToEventView::RenderAtRisk(const tte::TimeToEventAnswer& a) {
     if (a.ticks.empty()) return;
     ImGui::Spacing();
     Heading("Number at risk");
-    if (!BeginTable("##tte_at_risk", static_cast<int>(a.ticks.size()) + 1)) return;
+    if (!BeginTable("##tte_at_risk", static_cast<int>(a.ticks.size()) + 1, static_cast<int>(a.groups.size()) + 1)) return;
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::TextColored(t.text_dim, "%s", a.request.time.c_str());
@@ -314,7 +326,7 @@ void TimeToEventView::RenderAtRisk(const tte::TimeToEventAnswer& a) {
 void TimeToEventView::RenderGroups(const tte::TimeToEventAnswer& a) {
     const ui::Tokens& t = ui::CurrentTokens();
     const int columns = 5 + static_cast<int>(a.survival_times.size());
-    if (!BeginTable("##tte_groups", columns)) return;
+    if (!BeginTable("##tte_groups", columns, static_cast<int>(a.groups.size()) + 1)) return;
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     Heading("Group");
