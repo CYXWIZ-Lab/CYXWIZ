@@ -760,6 +760,8 @@ void CheckRowPredictions() {
     {
         const std::vector<std::string> gappy = {"r0005", "", "r0010", ""};
         Check(MissingRowIds(gappy) == 2 && MissingRowIds(ids) == 0, "missing IDs counted");
+        Check(MissingRowIdsText(2, "id") == MissingRowIdsProblem(gappy, "id") && MissingRowIdsText(0, "id").empty(),
+              "the refusal from a count kept with the read IDs");
         Check(Contains(MissingRowIdsProblem(gappy, "id"), "2 test rows have no value in 'id'") &&
                   MissingRowIdsProblem(ids, "id").empty(),
               "missing IDs in words: " + MissingRowIdsProblem(gappy, "id"));

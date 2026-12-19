@@ -406,7 +406,10 @@ size_t MissingRowIds(const std::vector<std::string>& ids) {
 }
 
 std::string MissingRowIdsProblem(const std::vector<std::string>& ids, const std::string& id_column) {
-    const size_t missing = MissingRowIds(ids);
+    return MissingRowIdsText(MissingRowIds(ids), id_column);
+}
+
+std::string MissingRowIdsText(size_t missing, const std::string& id_column) {
     if (missing == 0) return {};
     return std::to_string(missing) + (missing == 1 ? " test row has" : " test rows have") + " no value in '" + id_column +
            "': a line with no ID cannot be matched to its row. Fill the column, or pick another ID column or the "

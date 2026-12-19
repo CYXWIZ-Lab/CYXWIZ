@@ -1288,7 +1288,10 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
         export_ids_.Ask("Export predictions: read " + column, key, [source, column, row_ids](LambdaTask& task) {
             RowIds out;
             studio::GatheredColumn values;
-            if (GatherTestedColumn(source, column, row_ids, task, values, out.error)) out.ids = studio::GatheredTexts(values);
+            if (GatherTestedColumn(source, column, row_ids, task, values, out.error)) {
+                out.ids = studio::GatheredTexts(values);
+                out.missing = MissingRowIds(out.ids);
+            }
             return out;
         });
     }
@@ -1296,11 +1299,13 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     constexpr size_t kPreviewRows = 6;
     std::vector<std::string> row_numbers;
     const std::vector<std::string>* ids = nullptr;
+    size_t missing_ids = 0;
     if (export_id_column_.empty()) {
         for (size_t i = 0; i < m.row_ids.size() && i < kPreviewRows; ++i) row_numbers.push_back(std::to_string(m.row_ids[i] + 1));
         ids = &row_numbers;
     } else if (const RowIds* read = export_ids_.Answer(key)) {
         ids = &read->ids;
+        missing_ids = read->missing;
     } else {
         if (!export_ids_.Error().empty()) {
             Wrapped(t.error, "Could not read '" + export_id_column_ + "': " + export_ids_.Error());
@@ -1321,8 +1326,8 @@ void TestView::RenderExportPredictions(const TestingMetrics& m) {
     ImGui::EndChild();
     ImGui::PopStyleColor();
     Wrapped(t.text_faint, "The first lines of " + std::to_string(RowPredictionRows(m, export_kind_)) + " test rows.");
-    // IDs missing in the column: counted here, and the export refused.
-    const std::string missing = export_id_column_.empty() ? std::string() : MissingRowIdsProblem(*ids, export_id_column_);
+    // IDs missing in the column (counted once, when read): the export refused.
+    const std::string missing = MissingRowIdsText(missing_ids, export_id_column_);
     if (!missing.empty()) Wrapped(t.warning, missing + ".");
     ImGui::Spacing();
     if (ui::PrimaryButton("Export CSV...##export_predictions", missing.empty(), "Some test rows have no ID"))

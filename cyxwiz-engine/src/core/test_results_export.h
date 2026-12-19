@@ -66,5 +66,7 @@ bool WriteRowPredictionsCsv(const TestingMetrics& results, RowPrediction kind, c
                             const std::vector<std::string>& ids, const std::string& path, std::string* error = nullptr);
 size_t MissingRowIds(const std::vector<std::string>& ids);
 std::string MissingRowIdsProblem(const std::vector<std::string>& ids, const std::string& id_column);
+// The refusal for `missing` rows already counted ("" for none).
+std::string MissingRowIdsText(size_t missing, const std::string& id_column);
 
 }  // namespace cyxwiz

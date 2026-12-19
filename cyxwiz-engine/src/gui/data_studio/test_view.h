@@ -190,6 +190,7 @@ private:
         std::string error;
         bool ok() const { return error.empty(); }
         std::vector<std::string> ids;
+        size_t missing = 0;  // ids with no value, counted once when read
     };
     uint64_t export_version_ = UINT64_MAX;  // the shown run the choices below are for
     std::vector<std::string> export_columns_;
