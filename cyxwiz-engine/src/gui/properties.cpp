@@ -1265,10 +1265,14 @@ void Properties::RenderNormalizeRun(const MLNode& node) {
     const cyxwiz::TrainingConfiguration* config = live_compile_ ? live_compile_->Config() : nullptr;
     const bool images = config && config->preprocessing_domain == cyxwiz::PreprocessingDomain::Image;
     // The active model's information is replaced, never changed, when a model
-    // becomes active or its decision is edited: its pointer says when to build.
+    // becomes active or its decision is edited: which one it is says when to
+    // build. Compared by owner, so a replaced (expired) model never passes for
+    // no model, nor for a new one at the same address.
     auto model = cyxwiz::TrainingManager::Instance().GetActiveModelSnapshot().info;
-    if (!normalize_run_.view || normalize_run_.model != model || normalize_run_.node != node.id ||
-        normalize_run_.images != images) {
+    const bool same_model =
+        !normalize_run_.model.owner_before(model) && !model.owner_before(normalize_run_.model) &&
+        normalize_run_.model.lock() == model;
+    if (!normalize_run_.view || !same_model || normalize_run_.node != node.id || normalize_run_.images != images) {
         const cyxwiz::GraphPreprocessingConfig* last =
             model && model->evaluation_config ? &model->evaluation_config->preprocessing : nullptr;
         normalize_run_.view =

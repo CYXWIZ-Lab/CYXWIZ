@@ -205,9 +205,10 @@ private:
     std::set<int> subgraph_details_open_;
     // Normalize from the training rows: the last run's values, built once per
     // active model, node and kind of data (a table's thousands of columns are
-    // not rebuilt each frame), and the nodes whose every row is open.
+    // not rebuilt each frame), and the nodes whose every row is open. The
+    // model is only watched: Properties never keeps a replaced model alive.
     struct NormalizeRunCache {
-        std::shared_ptr<const cyxwiz::ActiveModelInfo> model;
+        std::weak_ptr<const cyxwiz::ActiveModelInfo> model;
         int node = -1;
         bool images = false;
         std::shared_ptr<const cyxwiz::NormalizeRunView> view;
