@@ -7898,12 +7898,13 @@ TrainingConfiguration GraphCompiler::Compile(
     // training rows, the run start's note on the columns' spreads, or on
     // columns of one kind with Each column. Nothing when the steps before the
     // Split make the training table or it is not in memory: the run start
-    // still says it.
+    // still says it. Said beside the graph's other issues: it is about the
+    // table's columns, so a graph still being built (a reconstruction graph
+    // with no label, say) gets it too.
     if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
         !config.training_data_needs_pipeline_run) {
         const auto sample = TableColumnSampleOf(nodes, links, *dataset_node);
-        if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training" &&
-            !config.HasErrors()) {
+        if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             const std::string note =
                 NormalizeColumnsNote(sample->columns, sample->names, config.preprocessing.norm_per_column);
             if (!note.empty()) {
@@ -8165,23 +8166,28 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
     if (!table) return nullptr;
     const auto schema = table->schema();
+    // The targets, as the batchers read them (TrainingTargetColumns): the
+    // label, and a time-to-event loss's event column. No label named ("(none)",
+    // a reconstruction run): every numeric column is a feature, as training
+    // reads it (TrainingInputSize). A label the table lacks: nothing to
+    // sample, Compile refuses the run.
     const std::string label = RequestedLabelColumn(data_input, nodes, reachable);
     const int label_index = label.empty() ? -1 : schema->GetFieldIndex(label);
-    if (label_index < 0) return nullptr;
-    // The targets, as the batchers read them (TrainingTargetColumns): the
-    // label, and a time-to-event loss's event column.
-    std::vector<int> targets{label_index};
+    if (!label.empty() && label_index < 0) return nullptr;
+    std::vector<int> targets;
+    if (label_index >= 0) targets.push_back(label_index);
     const std::string event = RequestedEventColumn(data_input, nodes, reachable);
     const auto losses = TrainingLossNodes(nodes, reachable);
     const bool time_to_event = std::any_of(losses.begin(), losses.end(), [](const gui::MLNode* loss) {
         return IsTimeToEventLossType(loss->type);
     });
-    if (!event.empty() && time_to_event) {
+    if (label_index >= 0 && !event.empty() && time_to_event) {
         const int event_index = schema->GetFieldIndex(event);
         if (event_index >= 0 && event_index != label_index) targets.push_back(event_index);
     }
     std::vector<std::string> excluded;
-    for (const auto& kept_out : RoleKeptOutColumns(data_input, schema->field(label_index)->name(), nullptr))
+    for (const auto& kept_out :
+         RoleKeptOutColumns(data_input, label_index >= 0 ? schema->field(label_index)->name() : std::string(), nullptr))
         excluded.push_back(kept_out.first);
     return SampleTableColumns(name, table,
                               NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded));

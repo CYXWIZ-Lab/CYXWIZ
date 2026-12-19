@@ -100,10 +100,11 @@ struct PinnedGraph {
     }
 };
 
-PinnedGraph TableGraph(bool tokenized, const std::string& column_roles = {}) {
+// `label` the Data Input's Label column ("" is "(none)").
+PinnedGraph TableGraph(bool tokenized, const std::string& column_roles = {}, const std::string& label = "y") {
     PinnedGraph g;
     std::map<std::string, std::string> rows = {
-        {"dataset_name", "normalize_default_rows"}, {"label_column", "y"}, {"file_category", "tabular"}};
+        {"dataset_name", "normalize_default_rows"}, {"label_column", label}, {"file_category", "tabular"}};
     if (!column_roles.empty()) rows["column_roles"] = column_roles;
     const int data = g.Add(gui::NodeType::DataInput, "Rows", rows);
     const int split = g.Add(gui::NodeType::DataSplit, "Split");
@@ -406,6 +407,38 @@ int main() {
         const PinnedGraph marked = TableGraph(false, R"({"row_id": "id"})");
         const std::string per_marked = marked.Find(marked.normalize).parameters.at("per");
         Check(per_marked == "one", "the row id given the id role leaves the pixels at One value: " + per_marked);
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
+    // No label ("(none)", as a reconstruction run will be): every numeric
+    // column is a feature, as training reads it. The first Normalize on
+    // pixels stays at One value, and Compile notes that One value fits when
+    // Per is Each column (its note is said beside the graph's other issues;
+    // a loss that needs a label is one today).
+    {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        const auto rows = RowsTable(true);
+        auto installed = catalog;
+        installed.arrow_dataset = [rows](const std::string& name) {
+            return name == "normalize_default_rows" ? rows : std::shared_ptr<cyxwiz::ArrowDataset>();
+        };
+        cyxwiz::SetGraphDatasetCatalog(installed);
+        {
+            PinnedGraph unlabelled = TableGraph(false, {}, "");
+            const std::string per = unlabelled.Find(unlabelled.normalize).parameters.at("per");
+            Check(per == "one", "the first Normalize on an unlabelled pixel table stays at One value: " + per);
+            for (auto& node : unlabelled.nodes)
+                if (node.id == unlabelled.normalize) node.parameters["per"] = "column";
+            const auto notes = NormalizeWarnings(
+                cyxwiz::GraphCompiler{}.Compile(unlabelled.nodes, unlabelled.links, true), unlabelled.normalize);
+            Check(AnyHas(notes, "whole numbers from 0 to 255") && AnyHas(notes, "Per: One value"),
+                  "Compile: Each column on an unlabelled pixel table notes that One value fits");
+        }
+        // A label the table lacks: nothing is sampled, the default stays at
+        // Each column.
+        const PinnedGraph missing = TableGraph(false, {}, "no_such_column");
+        Check(missing.Find(missing.normalize).parameters.at("per") == "column",
+              "a label the table lacks: nothing is known, Each column");
         cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 
