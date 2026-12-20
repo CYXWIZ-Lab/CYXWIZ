@@ -114,9 +114,12 @@ and every one holds whole numbers from 0 to 255, or every one lies within
 
 The Engine looks at a bounded sample of the training table (at most
 1,000,000 values, spread evenly over the rows), the same one **Compile**
-reads. It can look only when the table is loaded in memory, no step
-before the Data Split makes it, and a chosen Label column is in the
-table.
+reads. It can look when the table is loaded, in memory or on disk, no
+step before the Data Split makes it, and a chosen Label column is in the
+table. A table kept on disk (Parquet) is read in the first rows of up to
+8 row groups spread over the file, and each column's lowest and highest
+value come from the file's own statistics, so a rare value in the rows
+not read still counts.
 
 - A new Normalize on such a table stays at **One value**. When the Engine
   cannot look (the Data Input not loaded yet, a Label column the table

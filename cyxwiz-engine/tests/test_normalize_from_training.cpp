@@ -14,13 +14,19 @@
 #include "../src/core/fitted_step.h"
 #include "../src/core/graph_compiler.h"
 #include "../src/core/normalize_from_training.h"
+#include "../src/core/parquet_backed_dataset.h"
 #include "../src/core/training_batcher_setup.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 #include <arrow/util/float16.h>
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -631,6 +637,65 @@ void CheckColumnsOfOneKind() {
     }
 }
 
+// A table on disk (Parquet): the heads of row groups spread over the file, at
+// most kColumnSampleValues values; each column's range from the file's
+// row-group statistics, so a rare value outside the rows read still counts.
+void CheckParquetSample() {
+    // 20 pixel columns, 100,000 rows in row groups of 10,000: 2,000,000
+    // values, twice the sample.
+    constexpr int kRows = 100000;
+    const auto write = [](bool rare, const std::string& file_name) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < kRows; ++row) {
+                int64_t value = (row * 37 + c * 11) % 256;
+                if (rare && c == 7 && row == 9000) value = 300;  // past the first group's head
+                (void)builder.Append(value);
+            }
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        const auto table = arrow::Table::Make(arrow::schema(fields), arrays);
+        const auto path = std::filesystem::temp_directory_path() / file_name;
+        auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+        const bool written =
+            parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 10000).ok() && out->Close().ok();
+        Check(written, "the Parquet sample table is written: " + path.string());
+        return ParquetBackedDataset::Open(path.string(), file_name);
+    };
+    const auto plain = write(false, "normalize_sample_plain.parquet");
+    Check(plain && plain->GetNumRowGroups() == 10, "the Parquet sample table has 10 row groups");
+    const auto started = std::chrono::steady_clock::now();
+    const auto sample = SampleParquetColumns("plain_on_disk", plain, PixelNames());
+    std::printf("  sample of a table on disk (100,000 rows x 20 columns, 10 row groups): %.1f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    const size_t per_group = (kColumnSampleValues / 20 + kColumnSampleRowGroups - 1) / kColumnSampleRowGroups;
+    Check(sample && sample->of == static_cast<size_t>(kRows) &&
+              sample->rows == per_group * static_cast<size_t>(kColumnSampleRowGroups) &&
+              sample->rows * 20 <= kColumnSampleValues + 20 * kColumnSampleRowGroups,
+          "a table on disk is read in the heads of " + std::to_string(kColumnSampleRowGroups) +
+              " row groups, at most the sample's values: " + std::to_string(sample ? sample->rows : 0) + " rows");
+    Check(sample && ColumnsOfOneKind(sample->columns) == ColumnsKind::Bytes &&
+              NormalizeColumnsNote(sample->columns, sample->names, true).find("whole numbers from 0 to 255") !=
+                  std::string::npos,
+          "pixels on disk are found, and Each column on them gets the note");
+    Check(SampleParquetColumns("plain_on_disk", plain, PixelNames()) == sample, "the file is not read again");
+    const auto rare = write(true, "normalize_sample_rare.parquet");
+    const auto rare_sample = SampleParquetColumns("rare_on_disk", rare, PixelNames());
+    Check(rare_sample && rare_sample->columns[7].high == 300.0 &&
+              ColumnsOfOneKind(rare_sample->columns) == ColumnsKind::Mixed,
+          "a value past 255 outside the rows read is found in the statistics: the table is not pixels");
+    double low = 0.0, high = 0.0;
+    Check(rare->ColumnRange("p7", low, high) && low == 0.0 && high == 300.0,
+          "the column's range over the whole file comes from its row-group statistics");
+    Check(SampleParquetColumns("rare_on_disk", rare, {"p0", "no_such_column"}) == nullptr,
+          "a column the file lacks: no sample");
+}
+
 void CheckWhatCanBeMeasured() {
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
@@ -766,6 +831,7 @@ int main() {
         CheckTables();
         CheckEachColumn();
         CheckColumnsOfOneKind();
+        CheckParquetSample();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();

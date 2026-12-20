@@ -4,6 +4,7 @@
 #include "count_text.h"
 #include "dataset_batcher.h"
 #include "normalize_statistics.h"
+#include "parquet_backed_dataset.h"
 
 #include <nlohmann/json.hpp>
 
@@ -211,8 +212,40 @@ std::string NormalizeColumnsNote(const std::vector<ColumnSpread>& columns, const
 
 namespace {
 
+// Welford over the values met, missing (NaN) and infinite values skipped.
+struct SpreadAccumulator {
+    double count = 0.0, mean = 0.0, m2 = 0.0;
+    double low = std::numeric_limits<double>::infinity();
+    double high = -std::numeric_limits<double>::infinity();
+    bool whole = true;
+    void Add(double v) {
+        if (!std::isfinite(v)) return;
+        count += 1.0;
+        const double delta = v - mean;
+        mean += delta / count;
+        m2 += delta * (v - mean);
+        low = std::min(low, v);
+        high = std::max(high, v);
+        if (whole && v != std::floor(v)) whole = false;
+    }
+    ColumnSpread Spread() const {
+        ColumnSpread spread;
+        spread.count = count;
+        spread.mean = mean;
+        spread.std = count > 0.0 ? std::sqrt(m2 / count) : 0.0;
+        spread.low = count > 0.0 ? low : 0.0;
+        spread.high = count > 0.0 ? high : 0.0;
+        spread.whole = whole;
+        return spread;
+    }
+};
+
+bool SampleableType(arrow::Type::type id) { return IsArrowNumber(id) || id == arrow::Type::BOOL; }
+
+// What a sample was taken from (an in-memory table, a Parquet file): watched,
+// never kept alive.
 struct SampleEntry {
-    std::weak_ptr<arrow::Table> table;
+    std::weak_ptr<const void> source;
     std::shared_ptr<const TableColumnSample> sample;
 };
 // By dataset and feature columns: two Data Inputs on one dataset with other
@@ -223,22 +256,36 @@ constexpr size_t kKeptSamples = 16;
 std::mutex g_sample_mutex;
 std::map<SampleKey, SampleEntry> g_samples;
 
+std::shared_ptr<const TableColumnSample> KeptSample(const std::string& dataset, const void* source,
+                                                    const std::vector<std::string>& features) {
+    std::lock_guard<std::mutex> lock(g_sample_mutex);
+    const auto it = g_samples.find(SampleKey{dataset, features});
+    if (it != g_samples.end() && it->second.source.lock().get() == source) return it->second.sample;
+    return nullptr;
+}
+
+void KeepSample(const std::string& dataset, std::weak_ptr<const void> source,
+                const std::shared_ptr<const TableColumnSample>& sample) {
+    std::lock_guard<std::mutex> lock(g_sample_mutex);
+    // The samples of tables no longer loaded go: a dataset unloaded or
+    // renamed leaves no sample behind. Past kKeptSamples the rest go too and
+    // are taken again when asked for.
+    std::erase_if(g_samples, [](const auto& entry) { return entry.second.source.expired(); });
+    if (g_samples.size() >= kKeptSamples) g_samples.clear();
+    g_samples[SampleKey{dataset, sample->names}] = SampleEntry{std::move(source), sample};
+}
+
 }  // namespace
 
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
                                                             const std::vector<std::string>& features) {
     if (!table || features.empty() || table->num_rows() <= 0) return nullptr;
-    {
-        std::lock_guard<std::mutex> lock(g_sample_mutex);
-        const auto it = g_samples.find(SampleKey{dataset, features});
-        if (it != g_samples.end() && it->second.table.lock() == table) return it->second.sample;
-    }
+    if (auto kept = KeptSample(dataset, table.get(), features)) return kept;
     std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
     for (const auto& name : features) {
         auto column = table->GetColumnByName(name);
-        if (!column || !(IsArrowNumber(column->type()->id()) || column->type()->id() == arrow::Type::BOOL))
-            return nullptr;
+        if (!column || !SampleableType(column->type()->id())) return nullptr;
         columns.push_back(std::move(column));
     }
     auto sample = std::make_shared<TableColumnSample>();
@@ -248,11 +295,7 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
     const size_t stride = std::max<size_t>(1, (sample->of + budget_rows - 1) / budget_rows);
     sample->rows = (sample->of + stride - 1) / stride;
     for (const auto& column : columns) {
-        // Welford over the rows read, missing values skipped.
-        ColumnSpread spread;
-        spread.low = std::numeric_limits<double>::infinity();
-        spread.high = -std::numeric_limits<double>::infinity();
-        double m2 = 0.0;
+        SpreadAccumulator spread;
         int64_t chunk_start = 0;
         int chunk = 0;
         for (size_t row = 0; row < sample->of; row += stride) {
@@ -260,27 +303,58 @@ std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& d
             while (chunk < column->num_chunks() && at >= chunk_start + column->chunk(chunk)->length())
                 chunk_start += column->chunk(chunk++)->length();
             if (chunk >= column->num_chunks()) break;
-            const double v = ArrowNumberAt(*column->chunk(chunk), at - chunk_start);
-            if (!std::isfinite(v)) continue;
-            spread.count += 1.0;
-            const double delta = v - spread.mean;
-            spread.mean += delta / spread.count;
-            m2 += delta * (v - spread.mean);
-            spread.low = std::min(spread.low, v);
-            spread.high = std::max(spread.high, v);
-            if (spread.whole && v != std::floor(v)) spread.whole = false;
+            spread.Add(ArrowNumberAt(*column->chunk(chunk), at - chunk_start));
         }
-        if (spread.count == 0.0) spread.low = spread.high = 0.0;
-        spread.std = spread.count > 0.0 ? std::sqrt(m2 / spread.count) : 0.0;
+        sample->columns.push_back(spread.Spread());
+    }
+    KeepSample(dataset, table, sample);
+    return sample;
+}
+
+std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string& dataset,
+                                                              const std::shared_ptr<ParquetBackedDataset>& file,
+                                                              const std::vector<std::string>& features) {
+    if (!file || !file->GetSchema() || features.empty() || file->GetNumRows() <= 0) return nullptr;
+    if (auto kept = KeptSample(dataset, file.get(), features)) return kept;
+    for (const auto& name : features) {
+        const auto field = file->GetSchema()->GetFieldByName(name);
+        if (!field || !SampleableType(field->type()->id())) return nullptr;
+    }
+    auto sample = std::make_shared<TableColumnSample>();
+    sample->names = features;
+    sample->of = static_cast<size_t>(file->GetNumRows());
+    // The heads of row groups spread over the file, at most the same number
+    // of values as an in-memory table's sample.
+    const int groups = file->GetNumRowGroups();
+    const int picked = std::min(groups, kColumnSampleRowGroups);
+    if (picked <= 0) return nullptr;
+    const size_t budget_rows = std::max<size_t>(1, kColumnSampleValues / features.size());
+    const auto per_group = static_cast<int64_t>((budget_rows + static_cast<size_t>(picked) - 1) /
+                                                static_cast<size_t>(picked));
+    std::vector<SpreadAccumulator> spreads(features.size());
+    for (int i = 0; i < picked; ++i) {
+        const int group = static_cast<int>(static_cast<int64_t>(i) * groups / picked);
+        const int64_t rows = std::min(per_group, file->GetRowGroupSize(group));
+        if (rows <= 0) continue;
+        const auto head = file->ReadRowGroupHead(group, features, rows);
+        if (!head || head->num_columns() != static_cast<int>(features.size())) return nullptr;
+        for (size_t c = 0; c < features.size(); ++c)
+            for (const auto& chunk : head->column(static_cast<int>(c))->chunks())
+                for (int64_t r = 0; r < chunk->length(); ++r) spreads[c].Add(ArrowNumberAt(*chunk, r));
+        sample->rows += static_cast<size_t>(head->num_rows());
+    }
+    for (size_t c = 0; c < features.size(); ++c) {
+        ColumnSpread spread = spreads[c].Spread();
+        // The lowest and highest value over the whole file, when its
+        // statistics hold them: a rare value outside the rows read still counts.
+        double low = 0.0, high = 0.0;
+        if (file->ColumnRange(features[c], low, high)) {
+            spread.low = low;
+            spread.high = high;
+        }
         sample->columns.push_back(spread);
     }
-    std::lock_guard<std::mutex> lock(g_sample_mutex);
-    // The samples of tables no longer loaded go: a dataset unloaded or
-    // renamed leaves no sample behind. Past kKeptSamples the rest go too and
-    // are taken again when asked for.
-    std::erase_if(g_samples, [](const auto& entry) { return entry.second.table.expired(); });
-    if (g_samples.size() >= kKeptSamples) g_samples.clear();
-    g_samples[SampleKey{dataset, features}] = SampleEntry{table, sample};
+    KeepSample(dataset, file, sample);
     return sample;
 }
 

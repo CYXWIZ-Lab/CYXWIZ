@@ -167,7 +167,7 @@ Split only, so the validation and test rows never shape them.
   a spread of 1. A column that holds one value in the training rows is
   divided by 1 and becomes 0. With *One value* on a table whose column
   stds differ more than 100 times, a note names the narrowest and widest
-  columns: in the run log, in Properties and, for a table in memory, in
+  columns: in the run log, in Properties and, for a loaded table (in memory or on disk), in
   Compile (a sample of at most 1,000,000 values). A table whose feature
   columns share one range (at least 16, every one whole numbers 0 to 255,
   or every one within 0..1, such as an image kept as a table) is the
@@ -178,8 +178,10 @@ Split only, so the validation and test rows never shape them.
   column when a time-to-event loss is on the graph, and the columns whose
   role is id, group, weight or ignore; so one other column (an id or index
   without a role) makes the table mixed: give it a role to leave it out.
-  The Engine can look only at a table loaded in memory that no step before
-  the Data Split makes, and whose chosen Label column is in it; otherwise
+  The Engine can look only at a loaded table (in memory, or on disk: the
+  first rows of up to 8 row groups, with each column's range from the
+  file's statistics) that no step before the Data Split makes, and whose
+  chosen Label column is in it; otherwise
   a new Normalize on a table starts at *Each column*.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).

@@ -7893,13 +7893,13 @@ TrainingConfiguration GraphCompiler::Compile(
     }
 
     // A table's columns before training (owner 2026-12-19, TOFIX270 gap 20
-    // B): a bounded sample of a training table in memory (TableColumnSampleOf,
-    // kept per dataset), taken whether or not the graph has a Normalize yet,
-    // so the first new Normalize finds it too; with Normalize from the
-    // training rows, the run start's note on the columns' spreads, or on
-    // columns of one kind with Each column. Nothing when the steps before the
-    // Split make the training table or it is not in memory: the run start
-    // still says it. Said beside the graph's other issues: it is about the
+    // B): a bounded sample of a loaded training table, in memory or on disk
+    // (TableColumnSampleOf, kept per dataset), taken whether or not the graph
+    // has a Normalize yet, so the first new Normalize finds it too; with
+    // Normalize from the training rows, the run start's note on the columns'
+    // spreads, or on columns of one kind with Each column. Nothing when the
+    // steps before the Split make the training table or it is not loaded: the
+    // run start still says it. Said beside the graph's other issues: it is about the
     // table's columns, so a graph still being built (a reconstruction graph
     // with no label, say) gets it too.
     if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
@@ -8165,11 +8165,13 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
                                                &needs_pipeline_run);
         if (needs_pipeline_run) return nullptr;
     }
+    // A table in memory, or on disk (Parquet).
     const std::string name = DatasetNameFromNode(data_input);
     const auto dataset = GraphArrowDataset(name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
-    if (!table) return nullptr;
-    const auto schema = table->schema();
+    const auto file = table ? nullptr : GraphParquetDataset(name);
+    const auto schema = table ? table->schema() : file ? file->GetSchema() : nullptr;
+    if (!schema) return nullptr;
     // The targets, as the batchers read them (TrainingTargetColumns): the
     // label, and a time-to-event loss's event column. No label named ("(none)",
     // a reconstruction run): every numeric column is a feature, as training
@@ -8193,8 +8195,8 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
     for (const auto& kept_out :
          RoleKeptOutColumns(data_input, label_index >= 0 ? schema->field(label_index)->name() : std::string(), nullptr))
         excluded.push_back(kept_out.first);
-    return SampleTableColumns(name, table,
-                              NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded));
+    const auto features = NumericBatchFeatureColumnNames(schema, targets, kSplitPartitionColumn, excluded);
+    return table ? SampleTableColumns(name, table, features) : SampleParquetColumns(name, file, features);
 }
 
 const gui::MLNode* FindTrainingDataInput(

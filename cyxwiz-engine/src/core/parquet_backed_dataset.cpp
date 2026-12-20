@@ -7,6 +7,7 @@
 #include <parquet/metadata.h>
 #include <parquet/properties.h>
 #include <parquet/statistics.h>
+#include <parquet/types.h>
 #include <arrow/csv/api.h>
 #include <arrow/io/file.h>
 #include <arrow/io/memory.h>
@@ -14,6 +15,7 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -326,6 +328,105 @@ std::vector<std::string> ParquetBackedDataset::GetColumnNames() const {
         names.push_back(schema_->field(i)->name());
     }
     return names;
+}
+
+std::shared_ptr<arrow::Table> ParquetBackedDataset::ReadRowGroupHead(int row_group_idx,
+                                                                    const std::vector<std::string>& columns,
+                                                                    int64_t max_rows) const {
+    if (!reader_ || !schema_ || max_rows <= 0) return nullptr;
+    if (row_group_idx < 0 || row_group_idx >= static_cast<int>(row_group_ends_.size())) return nullptr;
+    std::vector<int> indices;
+    for (const auto& name : columns) {
+        const int index = schema_->GetFieldIndex(name);
+        if (index < 0) return nullptr;
+        indices.push_back(index);
+    }
+    std::lock_guard<std::mutex> lock(reader_mutex_);
+    // One batch of max_rows rows: the reader decodes only what it needs for it.
+    const int64_t kept_batch_size = reader_->properties().batch_size();
+    reader_->set_batch_size(max_rows);
+    std::shared_ptr<arrow::Table> head;
+    auto batches = reader_->GetRecordBatchReader({row_group_idx}, indices);
+    if (batches.ok()) {
+        std::shared_ptr<arrow::RecordBatch> batch;
+        const auto status = (*batches)->ReadNext(&batch);
+        if (status.ok() && batch) {
+            auto table = arrow::Table::FromRecordBatches({batch});
+            if (table.ok()) head = *table;
+        } else if (!status.ok()) {
+            spdlog::error("ParquetBackedDataset::ReadRowGroupHead({}): {}", row_group_idx, status.ToString());
+        }
+    } else {
+        spdlog::error("ParquetBackedDataset::ReadRowGroupHead({}): {}", row_group_idx, batches.status().ToString());
+    }
+    reader_->set_batch_size(kept_batch_size);
+    return head;
+}
+
+bool ParquetBackedDataset::ColumnRange(const std::string& column, double& low, double& high) const {
+    if (!reader_ || !schema_) return false;
+    const int index = schema_->GetFieldIndex(column);
+    if (index < 0) return false;
+    std::lock_guard<std::mutex> lock(reader_mutex_);
+    const auto file = reader_->parquet_reader();
+    const auto metadata = file ? file->metadata() : nullptr;
+    if (!metadata || index >= metadata->num_columns()) return false;
+    const parquet::ColumnDescriptor* descriptor = metadata->schema()->Column(index);
+    if (!descriptor || descriptor->name() != column || descriptor->max_repetition_level() > 0) return false;
+    const auto logical = descriptor->logical_type();
+    if (logical && logical->is_decimal()) return false;
+    // Unsigned integers are ordered as unsigned in their statistics.
+    const auto* integer = logical && logical->is_int() ? static_cast<const parquet::IntLogicalType*>(logical.get())
+                                                       : nullptr;
+    const bool is_unsigned = integer && !integer->is_signed();
+    low = std::numeric_limits<double>::infinity();
+    high = -std::numeric_limits<double>::infinity();
+    for (int group = 0; group < metadata->num_row_groups(); ++group) {
+        const auto row_group = metadata->RowGroup(group);
+        if (!row_group || row_group->num_rows() == 0) continue;
+        const auto chunk = row_group->ColumnChunk(index);
+        const auto stats = chunk ? chunk->statistics() : nullptr;
+        if (!stats || !stats->HasMinMax()) return false;
+        double lo = 0.0, hi = 0.0;
+        switch (descriptor->physical_type()) {
+            case parquet::Type::INT32: {
+                const auto& s = static_cast<const parquet::Int32Statistics&>(*stats);
+                lo = is_unsigned ? static_cast<double>(static_cast<uint32_t>(s.min())) : s.min();
+                hi = is_unsigned ? static_cast<double>(static_cast<uint32_t>(s.max())) : s.max();
+                break;
+            }
+            case parquet::Type::INT64: {
+                const auto& s = static_cast<const parquet::Int64Statistics&>(*stats);
+                lo = is_unsigned ? static_cast<double>(static_cast<uint64_t>(s.min())) : static_cast<double>(s.min());
+                hi = is_unsigned ? static_cast<double>(static_cast<uint64_t>(s.max())) : static_cast<double>(s.max());
+                break;
+            }
+            case parquet::Type::FLOAT: {
+                const auto& s = static_cast<const parquet::FloatStatistics&>(*stats);
+                lo = s.min();
+                hi = s.max();
+                break;
+            }
+            case parquet::Type::DOUBLE: {
+                const auto& s = static_cast<const parquet::DoubleStatistics&>(*stats);
+                lo = s.min();
+                hi = s.max();
+                break;
+            }
+            case parquet::Type::BOOLEAN: {
+                const auto& s = static_cast<const parquet::BoolStatistics&>(*stats);
+                lo = s.min() ? 1.0 : 0.0;
+                hi = s.max() ? 1.0 : 0.0;
+                break;
+            }
+            default:
+                return false;
+        }
+        if (!std::isfinite(lo) || !std::isfinite(hi)) return false;
+        low = std::min(low, lo);
+        high = std::max(high, hi);
+    }
+    return std::isfinite(low) && std::isfinite(high);
 }
 
 int64_t ParquetBackedDataset::NullCount(const std::string& column) const {

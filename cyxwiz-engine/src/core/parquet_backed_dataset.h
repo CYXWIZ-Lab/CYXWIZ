@@ -148,6 +148,18 @@ public:
     // plot of a table on disk): fast, and it spans the whole file.
     std::shared_ptr<arrow::Table> ReadSpreadRowGroups(int64_t max_rows) const;
 
+    // The first max_rows rows of `columns` in one row group, without reading
+    // the rest of the group's rows (the decoder stops after the pages that
+    // hold them); nullptr when a column is missing or the group unreadable.
+    std::shared_ptr<arrow::Table> ReadRowGroupHead(int row_group_idx, const std::vector<std::string>& columns,
+                                                   int64_t max_rows) const;
+
+    // A number column's lowest and highest value over the whole file, from
+    // the row-group statistics the writer stored (no data is read). False
+    // when a row group with rows has no min / max for it, or the column is
+    // not stored as plain numbers (decimals, texts, nested).
+    bool ColumnRange(const std::string& column, double& low, double& high) const;
+
     // Write the selected columns of a Parquet file to another Parquet file,
     // one row group at a time (Data Input's column selection on a file that
     // stays on disk). Writes to a UniqueTempPath and renames on success.

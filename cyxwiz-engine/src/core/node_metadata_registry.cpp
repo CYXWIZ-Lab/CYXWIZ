@@ -1755,11 +1755,12 @@ void NodeMetadataRegistry::InitializeDataTransformNodes() {
                                 "(none) every number column counts), a time-to-event loss's event column and the "
                                 "columns whose role is id, group, weight or ignore, so one other column (an id "
                                 "without a role) makes the table mixed: give it a role. This is known only for a "
-                                "table loaded in memory that no step before the Data Split makes, whose chosen label "
+                                "loaded table (in memory, or on disk from the first rows of up to 8 row groups and "
+                                "the file's statistics) that no step before the Data Split makes, whose chosen label "
                                 "is in it (a sample of at most 1,000,000 values). With one on a table whose columns' "
                                 "stds "
                                 "differ more than 100 times, and with column on columns that share one range, a "
-                                "note says so at the run start and, for a table in memory, in Compile. Compile "
+                                "note says so at the run start and, for a loaded table, in Compile. Compile "
                                 "refuses column on images, audio, text and time series, and channel on data that is "
                                 "not images",
                                 {"one", "channel", "column"}, "", "Per"};

@@ -10,13 +10,17 @@
 #include "core/graph_node_factory.h"
 #include "core/new_node_graph_defaults.h"
 #include "core/normalize_from_training.h"
+#include "core/parquet_backed_dataset.h"
 
 #include <arrow/api.h>
+#include <arrow/io/file.h>
+#include <parquet/arrow/writer.h>
 
 #include <algorithm>
 #include <map>
 
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -165,6 +169,17 @@ std::shared_ptr<cyxwiz::ArrowDataset> RowsTable(bool pixels, bool row_id = false
     add("y", [](int row) -> int64_t { return row % 2; });
     return std::make_shared<cyxwiz::ArrowDataset>(arrow::Table::Make(arrow::schema(fields), arrays),
                                                   "normalize_default_rows");
+}
+
+// `rows` written to a Parquet file of row groups of 16 rows, opened on disk.
+std::shared_ptr<cyxwiz::ParquetBackedDataset> OnDisk(const std::shared_ptr<cyxwiz::ArrowDataset>& rows,
+                                                     const std::string& name) {
+    const auto path = std::filesystem::temp_directory_path() / (name + ".parquet");
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    if (!parquet::arrow::WriteTable(*rows->GetArrowTable(), arrow::default_memory_pool(), out, 16).ok() ||
+        !out->Close().ok())
+        return nullptr;
+    return cyxwiz::ParquetBackedDataset::Open(path.string(), name);
 }
 
 std::vector<std::string> NormalizeWarnings(const cyxwiz::TrainingConfiguration& config, int normalize) {
@@ -413,6 +428,33 @@ int main() {
         const PinnedGraph marked = TableGraph(false, R"({"row_id": "id"})");
         const std::string per_marked = marked.Find(marked.normalize).parameters.at("per");
         Check(per_marked == "one", "the row id given the id role leaves the pixels at One value: " + per_marked);
+        cyxwiz::SetGraphDatasetCatalog(catalog);
+    }
+
+    // A table on disk (Parquet): the same defaults and Compile notes, from a
+    // bounded read of the file.
+    for (const bool pixels : {true, false}) {
+        const auto catalog = cyxwiz::GetGraphDatasetCatalog();
+        const auto file = OnDisk(RowsTable(pixels), pixels ? "normalize_default_pixels" : "normalize_default_mixed");
+        Check(file != nullptr, "the table on disk opens");
+        auto installed = catalog;
+        installed.arrow_dataset = [](const std::string&) { return std::shared_ptr<cyxwiz::ArrowDataset>(); };
+        installed.parquet_dataset = [file](const std::string& name) {
+            return name == "normalize_default_rows" ? file : std::shared_ptr<cyxwiz::ParquetBackedDataset>();
+        };
+        cyxwiz::SetGraphDatasetCatalog(installed);
+        PinnedGraph table = TableGraph(false);
+        const std::string per = table.Find(table.normalize).parameters.at("per");
+        Check(per == (pixels ? "one" : "column"),
+              std::string("a new Normalize on ") + (pixels ? "pixels" : "columns in other units") +
+                  " on disk starts at " + per);
+        for (auto& node : table.nodes)
+            if (node.id == table.normalize) node.parameters["per"] = pixels ? "column" : "one";
+        const auto notes =
+            NormalizeWarnings(cyxwiz::GraphCompiler{}.Compile(table.nodes, table.links, true), table.normalize);
+        Check(pixels ? AnyHas(notes, "whole numbers from 0 to 255") : AnyHas(notes, "spreads differ"),
+              std::string("Compile notes ") + (pixels ? "that One value fits pixels on disk"
+                                                     : "the spreads of columns on disk under One value"));
         cyxwiz::SetGraphDatasetCatalog(catalog);
     }
 
