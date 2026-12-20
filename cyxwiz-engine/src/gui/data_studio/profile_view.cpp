@@ -5,6 +5,7 @@
 #include "../../core/async_task_manager.h"
 #include "../../core/column_role_store.h"
 #include "../../core/dataset_catalog.h"
+#include "../../core/graph_compiler_dataset_hooks.h"
 #include "../../core/session_query_service.h"
 #include "../icons.h"
 #include "../ui_buttons.h"
@@ -144,6 +145,9 @@ void ProfileView::Reprofile() {
     const std::string table = dataset_;
     std::weak_ptr<int> alive = alive_;
     auto result = std::make_shared<DatasetProfile>();
+    // The table this profile is of: its numbers are kept for the column check
+    // only if that table is still the one loaded when it ends.
+    std::weak_ptr<const void> profiled_table = GraphTableIdentity(table);
     task_id_ = AsyncTaskManager::Instance().RunAsync(
         "Profile " + shown_,
         [table, options, result](LambdaTask& task) {
@@ -154,7 +158,8 @@ void ProfileView::Reprofile() {
             if (!result->ok()) task.MarkFailed(result->error);
         },
         nullptr,
-        [this, alive, result, ticket](bool /*success*/, const std::string& /*message*/) {
+        [this, alive, result, ticket, table, profiled_table](bool /*success*/, const std::string& /*message*/) {
+            if (result->ok()) KeepProfileForColumnCheck(table, profiled_table, *result);
             if (alive.expired() || ticket != profile_ticket_) return;
             task_id_ = 0;
             if (!result->ok()) {

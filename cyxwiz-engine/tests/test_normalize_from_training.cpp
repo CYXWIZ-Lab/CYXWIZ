@@ -696,6 +696,91 @@ void CheckParquetSample() {
           "a column the file lacks: no sample");
 }
 
+// A profile of the whole table kept for it (Data Studio's Profile) is used
+// in place of reading the rows while that table is loaded, and only when it
+// settles the check.
+void CheckProfiledColumns() {
+    const auto pixels = [](int rows) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        std::vector<std::shared_ptr<arrow::Array>> arrays;
+        for (int c = 0; c < 20; ++c) {
+            arrow::Int64Builder builder;
+            for (int row = 0; row < rows; ++row) (void)builder.Append((row * 37 + c * 11) % 256);
+            std::shared_ptr<arrow::Array> array;
+            (void)builder.Finish(&array);
+            fields.push_back(arrow::field("p" + std::to_string(c), arrow::int64()));
+            arrays.push_back(array);
+        }
+        return arrow::Table::Make(arrow::schema(fields), arrays);
+    };
+    // What a profile says: whole numbers 0..255, except p7 reaches 300 (a
+    // value the rows read here never hold, so its use shows).
+    const auto profile_of = [](bool integer, double top, const std::string& left_out) {
+        std::vector<ProfiledColumnFacts> columns;
+        for (const auto& name : PixelNames()) {
+            if (name == left_out) continue;
+            ProfiledColumnFacts facts;
+            facts.name = name;
+            facts.numeric = true;
+            facts.integer = integer;
+            facts.low = 0.0;
+            facts.high = name == "p7" ? top * 300.0 / 255.0 : top;
+            facts.mean = top / 2.0;
+            facts.std = top / 4.0;
+            facts.count = 600;
+            columns.push_back(facts);
+        }
+        return columns;
+    };
+    const auto table = pixels(600);
+    const auto before = SampleTableColumns("profiled_table", table, PixelNames());
+    Check(before && !before->from_profile && ColumnsOfOneKind(before->columns) == ColumnsKind::Bytes,
+          "without a profile the rows are read: pixels");
+    KeepProfiledColumns("profiled_table", table, profile_of(true, 255.0, ""), 600);
+    const auto profiled = SampleTableColumns("profiled_table", table, PixelNames());
+    Check(profiled && profiled->from_profile && profiled->of == 600 && profiled->columns[7].high == 300.0 &&
+              ColumnsOfOneKind(profiled->columns) == ColumnsKind::Mixed,
+          "a profile kept for the table is used in place of a sample taken before it");
+    Check(profiled && std::abs(profiled->columns[3].mean - 127.5) < 1e-12 &&
+              std::abs(profiled->columns[3].std - 63.75) < 1e-12,
+          "its mean and std are the profile's");
+    const auto reloaded = pixels(600);
+    const auto other = SampleTableColumns("profiled_table", reloaded, PixelNames());
+    Check(other && !other->from_profile && ColumnsOfOneKind(other->columns) == ColumnsKind::Bytes,
+          "a table reloaded since the profile is read, not taken from it");
+
+    KeepProfiledColumns("partly_profiled", table, profile_of(true, 255.0, "p3"), 600);
+    const auto partly = SampleTableColumns("partly_profiled", table, PixelNames());
+    Check(partly && !partly->from_profile, "a profile without a feature column leaves the rows to be read");
+
+    KeepProfiledColumns("decimal_profile", table, profile_of(false, 255.0, ""), 600);
+    const auto decimal = SampleTableColumns("decimal_profile", table, PixelNames());
+    Check(decimal && !decimal->from_profile,
+          "decimal columns within 0..255 do not say whether they hold whole numbers: the rows are read");
+    KeepProfiledColumns("unit_profile", table, profile_of(false, 0.85, ""), 600);
+    const auto unit = SampleTableColumns("unit_profile", table, PixelNames());
+    Check(unit && unit->from_profile && ColumnsOfOneKind(unit->columns) == ColumnsKind::UnitRange,
+          "decimal columns all within 0..1 need no whole numbers: the profile is used");
+
+    auto broken = profile_of(true, 255.0, "");
+    broken[5].high = std::numeric_limits<double>::infinity();
+    KeepProfiledColumns("broken_profile", table, broken, 600);
+    const auto infinite = SampleTableColumns("broken_profile", table, PixelNames());
+    Check(infinite && !infinite->from_profile, "a profile with an infinite range leaves the rows to be read");
+
+    // On disk: the same, tied to the open file.
+    const auto path = std::filesystem::temp_directory_path() / "normalize_profiled.parquet";
+    auto out = arrow::io::FileOutputStream::Open(path.string()).ValueOrDie();
+    const bool written = parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), out, 100).ok() &&
+                         out->Close().ok();
+    const auto file = written ? ParquetBackedDataset::Open(path.string(), "profiled_file") : nullptr;
+    Check(file != nullptr, "the profiled table is written to disk");
+    KeepProfiledColumns("profiled_file", std::shared_ptr<const void>(file), profile_of(true, 255.0, ""), 600);
+    const auto on_disk = SampleParquetColumns("profiled_file", file, PixelNames());
+    Check(on_disk && on_disk->from_profile && on_disk->columns[7].high == 300.0,
+          "a profile kept for a table on disk is used in place of reading the file");
+}
+
 void CheckWhatCanBeMeasured() {
     Check(NormalizeMeasureRefusal(DatasetStorageKind::InMemoryArrow, false, false).empty() &&
               NormalizeMeasureRefusal(DatasetStorageKind::DiskBackedParquet, false, false).empty() &&
@@ -832,6 +917,7 @@ int main() {
         CheckEachColumn();
         CheckColumnsOfOneKind();
         CheckParquetSample();
+        CheckProfiledColumns();
         CheckMissingAndFarValues();
         CheckWhatCanBeMeasured();
         CheckKeptWithTheModel();

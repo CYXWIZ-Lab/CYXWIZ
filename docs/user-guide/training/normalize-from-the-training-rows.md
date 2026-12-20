@@ -83,10 +83,9 @@ column** gives every column its own mean and std, so each one is centred at
   times (the largest column std over the smallest, constant columns left
   out), a note names the narrowest and widest columns and points to
   **Each column**. The run start logs it and Properties shows it under
-  the values; **Compile** shows it too when the table is in memory and no
-  step before the Data Split makes it (from a sample of at most 1,000,000
-  values, rows spread evenly over the table). The run goes on; it is a
-  note, not an error.
+  the values; **Compile** shows it too when it can look at the training
+  table (the look described under *Columns that share one range* below).
+  The run goes on; it is a note, not an error.
 - On a table of more than 12 columns, Properties lists the first 12 with
   *and K more columns*; **Show all** opens every column in a scrolled
   list.
@@ -127,6 +126,14 @@ Smoke Run, the Debugger, a checkpoint test or a Plot makes of them),
 while it is current. A step edited, a Data Input
 reloaded or that table released since the run leaves nothing to look at
 until the steps run again.
+
+When Data Studio's **Profile** has profiled the loaded table, the Engine
+reads each column's lowest and highest value, mean and std from that
+profile (every row) instead of a sample, while that table is still the
+one loaded. Whole numbers come from the column's type: a decimal column
+within 0..255 does not say whether it holds whole numbers, so unless
+every column lies within 0..1 the Engine reads the sample instead. A
+column with texts marked as missing is left to the sample too.
 
 - A new Normalize on such a table stays at **One value**. When the Engine
   cannot look (the Data Input not loaded yet, a Label column the table

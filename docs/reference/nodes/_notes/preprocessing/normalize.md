@@ -49,7 +49,8 @@ Split only, so the validation and test rows never shape them.
   divided by 1 and becomes 0. With *One value* on a table whose column
   stds differ more than 100 times, a note names the narrowest and widest
   columns: in the run log, in Properties and, for a loaded table (in memory or on disk), in
-  Compile (a sample of at most 1,000,000 values). A table whose feature
+  Compile (a sample of at most 1,000,000 values, or Data Studio's Profile
+  of that table when it has one that settles it). A table whose feature
   columns share one range (at least 16, every one whole numbers 0 to 255,
   or every one within 0..1, such as an image kept as a table) is the
   exception: a new Normalize on it stays at *One value*, *One value* gets

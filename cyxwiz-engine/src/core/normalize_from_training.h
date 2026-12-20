@@ -104,7 +104,28 @@ struct TableColumnSample {
     std::vector<ColumnSpread> columns;
     size_t rows = 0;  // rows read
     size_t of = 0;    // rows in the table
+    bool from_profile = false;  // every row, from a profile kept for the table (KeepProfiledColumns)
 };
+
+// What a profile of a whole table measured for one column (Data Studio's
+// Profile): `numeric` false for a column it gave no numbers for; `integer`
+// for a whole-number type, so its values are whole; `std` the sample std
+// (n - 1); `count` the values that are not missing.
+struct ProfiledColumnFacts {
+    std::string name;
+    bool numeric = false, integer = false;
+    double low = 0.0, high = 0.0, mean = 0.0, std = 0.0;
+    size_t count = 0;
+};
+// Keeps a profile of `dataset` for the column check, tied to the table it was
+// taken of (GraphTableIdentity when the profile started): the samplers below
+// use it, rather than reading the rows, while that table is still loaded.
+// It is used only when it settles the check: every feature column profiled
+// as numbers with a finite range, mean and std, and the values' wholeness
+// known where it matters (a decimal column within 0..255 leaves it unknown
+// unless every column lies within 0..1); otherwise the rows are read.
+void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const void>& table,
+                         std::vector<ProfiledColumnFacts> columns, size_t rows);
 // nullptr without a table, without columns, or when a column is not numbers.
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,

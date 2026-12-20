@@ -275,19 +275,79 @@ void KeepSample(const std::string& dataset, std::weak_ptr<const void> source,
     g_samples[SampleKey{dataset, sample->names}] = SampleEntry{std::move(source), sample};
 }
 
+// Profiles kept by dataset, with the table each was taken of. At most
+// kKeptSamples while their tables are loaded.
+struct ProfileEntry {
+    std::weak_ptr<const void> table;
+    std::map<std::string, ProfiledColumnFacts> columns;
+    size_t rows = 0;
+};
+std::map<std::string, ProfileEntry> g_profiles;
+
+// The look at `features` from the profile kept for `source`, when it
+// settles the check (KeepProfiledColumns); nullptr otherwise.
+std::shared_ptr<const TableColumnSample> ProfiledSample(const std::string& dataset, const void* source,
+                                                        const std::vector<std::string>& features) {
+    auto sample = std::make_shared<TableColumnSample>();
+    bool unit = true, unknown_whole = false;
+    {
+        std::lock_guard<std::mutex> lock(g_sample_mutex);
+        const auto it = g_profiles.find(dataset);
+        if (it == g_profiles.end() || it->second.table.lock().get() != source) return nullptr;
+        sample->of = sample->rows = it->second.rows;
+        for (const auto& name : features) {
+            const auto column = it->second.columns.find(name);
+            if (column == it->second.columns.end()) return nullptr;
+            const ProfiledColumnFacts& facts = column->second;
+            if (!facts.numeric || facts.count == 0 || !std::isfinite(facts.low) || !std::isfinite(facts.high) ||
+                !std::isfinite(facts.mean) || !std::isfinite(facts.std))
+                return nullptr;
+            ColumnSpread spread;
+            spread.mean = facts.mean;
+            spread.std = facts.std;
+            spread.low = facts.low;
+            spread.high = facts.high;
+            spread.count = static_cast<double>(facts.count);
+            // A decimal column's values may still be whole: unknown.
+            spread.whole = facts.integer;
+            unit = unit && facts.low >= 0.0 && facts.high <= 1.0;
+            unknown_whole = unknown_whole || (!facts.integer && facts.low >= 0.0 && facts.high <= 255.0);
+            sample->columns.push_back(spread);
+        }
+    }
+    // Whole numbers decide 0..255 only when the columns are not all 0..1.
+    if (unknown_whole && !unit) return nullptr;
+    sample->names = features;
+    sample->from_profile = true;
+    return sample;
+}
+
 }  // namespace
+
+void KeepProfiledColumns(const std::string& dataset, const std::weak_ptr<const void>& table,
+                         std::vector<ProfiledColumnFacts> columns, size_t rows) {
+    if (dataset.empty() || table.expired()) return;
+    ProfileEntry entry{table, {}, rows};
+    for (auto& column : columns) entry.columns[column.name] = std::move(column);
+    std::lock_guard<std::mutex> lock(g_sample_mutex);
+    std::erase_if(g_profiles, [](const auto& kept) { return kept.second.table.expired(); });
+    if (g_profiles.size() >= kKeptSamples && g_profiles.count(dataset) == 0) g_profiles.clear();
+    g_profiles[dataset] = std::move(entry);
+}
 
 std::shared_ptr<const TableColumnSample> SampleTableColumns(const std::string& dataset,
                                                             const std::shared_ptr<arrow::Table>& table,
                                                             const std::vector<std::string>& features) {
     if (!table || features.empty() || table->num_rows() <= 0) return nullptr;
-    if (auto kept = KeptSample(dataset, table.get(), features)) return kept;
     std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
     for (const auto& name : features) {
         auto column = table->GetColumnByName(name);
         if (!column || !SampleableType(column->type()->id())) return nullptr;
         columns.push_back(std::move(column));
     }
+    // A profile of every row first, then a sample taken before.
+    if (auto profiled = ProfiledSample(dataset, table.get(), features)) return profiled;
+    if (auto kept = KeptSample(dataset, table.get(), features)) return kept;
     auto sample = std::make_shared<TableColumnSample>();
     sample->names = features;
     sample->of = static_cast<size_t>(table->num_rows());
@@ -315,11 +375,12 @@ std::shared_ptr<const TableColumnSample> SampleParquetColumns(const std::string&
                                                               const std::shared_ptr<ParquetBackedDataset>& file,
                                                               const std::vector<std::string>& features) {
     if (!file || !file->GetSchema() || features.empty() || file->GetNumRows() <= 0) return nullptr;
-    if (auto kept = KeptSample(dataset, file.get(), features)) return kept;
     for (const auto& name : features) {
         const auto field = file->GetSchema()->GetFieldByName(name);
         if (!field || !SampleableType(field->type()->id())) return nullptr;
     }
+    if (auto profiled = ProfiledSample(dataset, file.get(), features)) return profiled;
+    if (auto kept = KeptSample(dataset, file.get(), features)) return kept;
     auto sample = std::make_shared<TableColumnSample>();
     sample->names = features;
     sample->of = static_cast<size_t>(file->GetNumRows());

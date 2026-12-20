@@ -1,6 +1,8 @@
 #include "dataset_profiler.h"
 
 #include "data_budget.h"
+#include "graph_compiler_dataset_hooks.h"
+#include "normalize_from_training.h"
 
 #include <algorithm>
 #include <atomic>
@@ -412,6 +414,27 @@ DatasetProfile ProfileArrow(const std::shared_ptr<arrow::Table>& table, const Pr
     std::error_code ec;
     fs::remove_all(dir, ec);
     return p;
+}
+
+void KeepProfileForColumnCheck(const std::string& dataset, const std::weak_ptr<const void>& table,
+                               const DatasetProfile& profile) {
+    const auto held = table.lock();
+    if (!profile.ok() || !held || GraphTableIdentity(dataset) != held) return;
+    std::vector<ProfiledColumnFacts> columns;
+    columns.reserve(profile.columns.size());
+    for (const auto& c : profile.columns) {
+        ProfiledColumnFacts facts;
+        facts.name = c.facts.name;
+        facts.numeric = c.numeric && c.missing_text == 0;
+        facts.integer = c.facts.type == ColumnFacts::Type::Integer;
+        facts.low = c.min;
+        facts.high = c.max;
+        facts.mean = c.mean;
+        facts.std = c.std;
+        facts.count = c.facts.non_null;
+        columns.push_back(std::move(facts));
+    }
+    KeepProfiledColumns(dataset, table, std::move(columns), profile.rows);
 }
 
 }  // namespace cyxwiz
