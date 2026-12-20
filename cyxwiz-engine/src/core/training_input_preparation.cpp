@@ -88,22 +88,6 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
     return policy;
 }
 
-int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    const auto entry_of = [&](gui::NodeType type) -> int {
-        for (const auto& node : nodes) {
-            if (node.type != type) continue;
-            for (const auto& link : links) {
-                if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
-                const gui::MLNode* source = FindNode(nodes, link.from_node);
-                return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
-            }
-        }
-        return -1;
-    };
-    const int feeder = entry_of(gui::NodeType::DataSplit);
-    return feeder >= 0 ? feeder : entry_of(gui::NodeType::DataLoader);
-}
-
 namespace {
 struct EstimatePublished {};
 }  // namespace

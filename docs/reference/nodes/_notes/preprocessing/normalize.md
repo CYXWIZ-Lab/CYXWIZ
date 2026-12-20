@@ -61,8 +61,9 @@ Split only, so the validation and test rows never shape them.
   without a role) makes the table mixed: give it a role to leave it out.
   The Engine can look only at a loaded table (in memory, or on disk: the
   first rows of up to 8 row groups, with each column's range from the
-  file's statistics) that no step before the Data Split makes, and whose
-  chosen Label column is in it; otherwise
+  file's statistics), or at the table the steps before the Data Split
+  made in their last run while no step or Data Input changed since, and
+  whose chosen Label column is in it; otherwise
   a new Normalize on a table starts at *Each column*.
 - Validation and test use the same values, and the trained model keeps
   them with its other settings (its checkpoints and its `.cyxmodel`).

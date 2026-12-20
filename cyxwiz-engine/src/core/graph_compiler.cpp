@@ -37,6 +37,7 @@
 #include "sequence_pool_layers.h"
 #include "sequence_conv_section.h"
 #include "arrow_dataset.h"
+#include "held_training_input.h"
 #include "parquet_backed_dataset.h"
 #include "label_column_resolver.h"
 #include "time_to_event_target.h"
@@ -7897,13 +7898,13 @@ TrainingConfiguration GraphCompiler::Compile(
     // (TableColumnSampleOf, kept per dataset), taken whether or not the graph
     // has a Normalize yet, so the first new Normalize finds it too; with
     // Normalize from the training rows, the run start's note on the columns'
-    // spreads, or on columns of one kind with Each column. Nothing when the
-    // steps before the Split make the training table or it is not loaded: the
-    // run start still says it. Said beside the graph's other issues: it is about the
+    // spreads, or on columns of one kind with Each column. When the steps
+    // before the Split make the training table, the table a run of them made
+    // while it is still current. Nothing when no such table is held or it is
+    // not loaded: the run start still says it. Said beside the graph's other issues: it is about the
     // table's columns, so a graph still being built (a reconstruction graph
     // with no label, say) gets it too.
-    if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series &&
-        !config.training_data_needs_pipeline_run) {
+    if (dataset_node && config.preprocessing_domain == PreprocessingDomain::Tabular && !config.is_time_series) {
         const auto sample = TableColumnSampleOf(nodes, links, *dataset_node);
         if (sample && config.preprocessing.has_normalization && config.preprocessing.norm_statistics == "training") {
             const std::string note =
@@ -8159,14 +8160,18 @@ std::shared_ptr<const TableColumnSample> TableColumnSampleOf(const std::vector<g
     const DatasetModality modality = DatasetModalityFromNode(data_input);
     if (modality != DatasetModality::Tabular && modality != DatasetModality::Unknown) return nullptr;
     const std::unordered_set<int> reachable = CollectReachableNodeIds(data_input.id, links);
+    // The table training reads: the Data Input's, or when steps before the
+    // Split make it, the one a run of those steps made while it is still
+    // current (HeldTrainingInputTable); none held, nothing to look at.
+    std::string name = DatasetNameFromNode(data_input);
     if (const gui::MLNode* split = FindFirstReachableNodeOfType(nodes, reachable, gui::NodeType::DataSplit)) {
         bool needs_pipeline_run = false;
         FindDatasetSourceConnectedToSplitInput(nodes, links, *split, "Training Dataset", nullptr, nullptr,
                                                &needs_pipeline_run);
-        if (needs_pipeline_run) return nullptr;
+        if (needs_pipeline_run) name = HeldTrainingInputTable(nodes, links);
+        if (name.empty()) return nullptr;
     }
     // A table in memory, or on disk (Parquet).
-    const std::string name = DatasetNameFromNode(data_input);
     const auto dataset = GraphArrowDataset(name);
     const auto table = dataset ? dataset->GetArrowTable() : nullptr;
     const auto file = table ? nullptr : GraphParquetDataset(name);

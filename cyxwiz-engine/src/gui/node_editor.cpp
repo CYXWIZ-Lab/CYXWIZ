@@ -23,6 +23,7 @@
 #include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
 #include "../core/training_input_preparation.h"
+#include "../core/held_training_input.h"
 #include "../core/training_manager.h"
 #include "../core/training_trace_collector.h"
 #include "../core/async_task_manager.h"
@@ -5248,6 +5249,13 @@ void NodeEditor::SyncPipelineExecutionVisualization() {
         if (pipeline_facts_final_) {
             for (const auto& [node_id, event] : snapshot.node_states)
                 if (event == cyxwiz::PipelineNodeExecutionEvent::Pending) node_run_facts_.erase(node_id);
+            // The training table this run made, while it is current: Compile
+            // and a new Normalize look at its columns (held_training_input.h).
+            if (task_info.state == cyxwiz::TaskState::Completed) {
+                const int feeder = cyxwiz::TrainingInputFeeder(nodes_, links_);
+                if (const auto made = feeder >= 0 ? CurrentRunResult(feeder) : std::nullopt)
+                    cyxwiz::KeepTrainingInputTable(nodes_, links_, *made);
+            }
         }
     }
 

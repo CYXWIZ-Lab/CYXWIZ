@@ -1,5 +1,6 @@
 #include "training_input_preparation.h"
 #include "training_input_graph.h"
+#include "held_training_input.h"
 
 // The executor-dependent half (TOFIX178 S0-f2): the graph as the executor
 // reads it, and a run of the steps above a node.
@@ -102,6 +103,9 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
             out.ok = true;
             out.from_disk = true;
             out.dataset = *loaded;
+            // The training table, while it is current, for Compile's look at
+            // its columns (held_training_input.h).
+            if (node == TrainingInputFeeder(nodes, links)) KeepTrainingInputTable(nodes, links, out.dataset);
             return out;
         }
         spdlog::warn("The prepared data on disk could not be used ({}); running the steps", error);
@@ -152,6 +156,7 @@ PreparedStepResult PrepareStepResult(const std::vector<gui::MLNode>& nodes,
     }
     out.ok = true;
     out.dataset = result->second;
+    if (node == TrainingInputFeeder(nodes, links)) KeepTrainingInputTable(nodes, links, out.dataset);
 
     if (key.cacheable) {
         std::string error;

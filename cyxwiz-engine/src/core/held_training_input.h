@@ -1,0 +1,33 @@
+#pragma once
+
+// The table the steps before the Data Split made for training, while the
+// Engine still holds it and it is still current (TOFIX270 gap 20 follow-up):
+// what Compile and the new Normalize default look at when those steps make
+// the training table, instead of waiting for the run start.
+//
+// A run that made it (Execute Pipeline on the canvas, or the steps run for
+// a checkpoint test, a Smoke Run or a Plot) keeps its name with what it was
+// made from: the settings of the step feeding the Split and of every node
+// before it (NodeRunSettingsHash), the tables its Data Inputs held then and
+// the table it holds (GraphTableIdentity). It is current while all of those
+// are unchanged: an edited step, a reloaded Data Input or a released result
+// makes it stale, and nothing is returned.
+
+#include "graph_model.h"
+
+#include <string>
+#include <vector>
+
+namespace cyxwiz {
+
+// After a run made `dataset` from the steps feeding the graph's Data Split
+// (TrainingInputFeeder). Nothing is kept when the graph has no such step or
+// `dataset` is not a loaded table.
+void KeepTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
+                            const std::string& dataset);
+
+// The table kept for this graph's steps when it is still current; "" when
+// none is.
+std::string HeldTrainingInputTable(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links);
+
+}  // namespace cyxwiz

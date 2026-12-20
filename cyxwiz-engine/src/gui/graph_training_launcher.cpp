@@ -6,6 +6,7 @@
 #include "../core/arrow_dataset.h"
 #include "../core/async_task_manager.h"
 #include "../core/data_registry.h"
+#include "../core/held_training_input.h"
 #include "../core/label_column_resolver.h"
 #include "../core/missing_values.h"
 #include "../core/parquet_backed_dataset.h"
@@ -941,6 +942,9 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         panel.SetMaterializationComplete(prepared_dataset, 0, prepared_origin);
                     });
                 effective_dataset_name = prepared_dataset;
+                // The training table, while it is current, for Compile's look
+                // at its columns (held_training_input.h).
+                cyxwiz::KeepTrainingInputTable(nodes, links, prepared_dataset);
                 // The label on the data the steps before the Data Split made
                 // (TOFIX178 S0-e): the column the graph names, or the one a
                 // step declares it wrote the label to. Missing from the

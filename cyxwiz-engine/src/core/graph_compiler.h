@@ -1095,8 +1095,10 @@ std::string DatasetNameFromNode(const gui::MLNode& node);
 // SampleTableColumns, normalize_from_training.h); with no label named, every
 // numeric column but those; a table on disk (Parquet) through
 // SampleParquetColumns. nullptr when it is not a loaded table (its
-// file_category another kind of data), names a label the table lacks, or the
-// steps before the Data Split make the training table. Compile takes it for
+// file_category another kind of data), or names a label the table lacks.
+// When the steps before the Data Split make the training table, the table a
+// run of them made while it is still current (HeldTrainingInputTable,
+// held_training_input.h); nullptr when none is held. Compile takes it for
 // the training Data Input; the new Normalize default reads it
 // (TableColumnsOfOneKind).
 struct TableColumnSample;
