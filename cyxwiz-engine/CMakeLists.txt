@@ -3473,7 +3473,8 @@ set_target_properties(test_model_input_normalization PROPERTIES RUNTIME_OUTPUT_D
 add_test(NAME model_input_normalization COMMAND test_model_input_normalization)
 
 # The graph's model fingerprint (TOFIX134 S2, D2): plots and positions left out.
-add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp)
+add_executable(test_graph_fingerprint tests/test_graph_fingerprint.cpp src/core/graph_fingerprint.cpp
+    src/core/graph_topology_utils.cpp)
 target_include_directories(test_graph_fingerprint PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(WIN32)
     target_compile_definitions(test_graph_fingerprint PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX)

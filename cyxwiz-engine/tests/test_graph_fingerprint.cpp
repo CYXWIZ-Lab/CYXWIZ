@@ -169,6 +169,38 @@ int main() {
         edited[2].parameters["seed"] = "8";
         Check(NodeRunSettingsHash(edited, wires, 2) != base, "the Data Split's seed changes it");
         Check(NodeRunSettingsHash(g, {Link(2, 2, 0, 3, 0)}, 2) != base, "an input unlinked changes it");
+
+        g[1].outputs = {{0, gui::PinType::Tensor, "Dataset", false}};
+        g[2].inputs = {{10, gui::PinType::Tensor, "Training Dataset", true},
+                       {11, gui::PinType::Tensor, "Validation Dataset", true},
+                       {12, gui::PinType::Tensor, "Test Dataset", true}};
+        g.push_back(Node(5, NodeType::DataInput, "Validation", {{"file_path", "val.csv"}}));
+        g.push_back(Node(6, NodeType::DataInput, "Test", {{"file_path", "test.csv"}}));
+        auto supplied = std::vector<NodeLink>{wires.front(), Link(2, 2, 0, 3, 10),
+                                              Link(3, 5, 0, 3, 11), Link(4, 6, 0, 3, 12)};
+        std::map<int, uint64_t> settings = {{4, 123}};
+        SnapshotNodeRunSettings(g, supplied, {1, 2}, settings);
+        Check(settings.size() == 3 && settings.at(4) == 123 && settings.at(1) == NodeRunSettingsHash(g, supplied, 1) &&
+                  settings.at(2) == NodeRunSettingsHash(g, supplied, 2), "partial snapshot preserves earlier steps");
+        const auto previous = settings.at(2);
+        const auto unrelated = NodeRunSettingsHash(g, supplied, 4);
+        edited = g;
+        edited[4].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous &&
+                  NodeRunSettingsHash(edited, supplied, 4) == unrelated, "supplied validation affects its training path");
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "supplied test affects its training path");
+        g.push_back(Node(7, NodeType::TimeSeriesWindow, "Window"));
+        edited = g;
+        edited[5].parameters["file_path"] = "changed.csv";
+        Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),
+              "time series use their own split policy");
+        g.pop_back();
+        std::swap(supplied[2].to_pin, supplied[3].to_pin);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "supplied validation and test roles matter");
+        supplied.resize(2);
+        Check(NodeRunSettingsHash(g, supplied, 2) != previous, "disconnecting supplied rows invalidates the run");
     }
 
     std::cout << "test_graph_fingerprint: all checks passed\n";

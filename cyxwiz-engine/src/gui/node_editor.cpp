@@ -2,6 +2,7 @@
 #include "ui_tokens.h"
 #include "ui_widgets.h"
 #include "../core/graph_fingerprint.h"
+#include "../core/graph_topology_utils.h"
 #include "../core/pipeline_type_names.h"
 #include "node_editor.h"
 #include "node_editor_task_nodes.h"
@@ -4980,13 +4981,17 @@ bool NodeEditor::ExecuteDataPipelineThrough(const std::vector<int>& node_ids, bo
         }
     }
     if (with_checks && include_step) {
-        for (int at : node_ids) {
-            for (;;) {
-                const auto& next = downstream[at];
-                if (next.size() != 1 || types[next.front()] != "RowCountCheck") break;
-                at = next.front();
-                keep.insert(at);
+        const auto is_check = [&](int id) {
+            const auto found = types.find(id);
+            return found != types.end() && found->second == "RowCountCheck";
+        };
+        std::vector<int> checks;
+        for (int id : node_ids) {
+            if (!cyxwiz::CollectRowCountChecks(id, downstream, is_check, checks)) {
+                ShowPipelineNotice("The step was not run.\n\nRemove the loop in the Row Count Checks.");
+                return false;
             }
+            keep.insert(checks.begin(), checks.end());
         }
     }
     nlohmann::json nodes = nlohmann::json::array();
@@ -5109,15 +5114,16 @@ NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
     }
     std::sort(context.inputs.begin(), context.inputs.end(),
               [](const DataStepNeighbour& a, const DataStepNeighbour& b) { return a.pin < b.pin; });
-    int at = node_id;
-    for (;;) {
-        const auto& next = downstream[at];
-        if (next.size() != 1) break;
-        auto check = neighbour(next.front(), 0);
-        if (check.type != "RowCountCheck") break;
-        at = check.id;
-        context.checks.push_back(std::move(check));
+    const auto is_check = [&](int id) {
+        const auto it = by_id.find(id);
+        return it != by_id.end() && it->second->value("type", std::string()) == "RowCountCheck";
+    };
+    std::vector<int> checks;
+    if (!cyxwiz::CollectRowCountChecks(node_id, downstream, is_check, checks)) {
+        context.error = "Remove the loop in the Row Count Checks.";
+        return context;
     }
+    for (int id : checks) context.checks.push_back(neighbour(id, 0));
     return context;
 }
 
@@ -5165,15 +5171,16 @@ bool NodeEditor::SubmitDataPipelineJson(nlohmann::json pipeline_json, const std:
             spdlog::info("Pipeline: the data steps run; {} training node(s) are left to training", training_only.size());
         }
     }
+    std::vector<int> submitted;
+    submitted.reserve(pipeline_json.at("nodes").size());
     for (const auto& node : pipeline_json.at("nodes")) {
         const int id = node.at("id").get<int>();
         node_run_facts_.erase(id);
-        run_settings_hash_[id] = cyxwiz::NodeRunSettingsHash(nodes_, links_, id);
+        submitted.push_back(id);
     }
-    std::string pipeline_str = pipeline_json.dump(2);
-    // One line: Debug is recorded in every build, and the indented form was
-    // about 140 lines per run.
-    spdlog::debug("Pipeline JSON: {}", pipeline_json.dump());
+    cyxwiz::SnapshotNodeRunSettings(nodes_, links_, submitted, run_settings_hash_);
+    std::string pipeline_str = pipeline_json.dump();
+    spdlog::debug("Pipeline JSON: {}", pipeline_str);
     if (pipeline_executor_ && pipeline_executor_->IsExecuting()) retired_executors_.push_back(pipeline_executor_);
     auto executor = pipeline_executor_ && !pipeline_executor_->IsExecuting()
         ? pipeline_executor_

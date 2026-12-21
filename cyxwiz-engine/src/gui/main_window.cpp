@@ -3139,10 +3139,10 @@ void MainWindow::UpdateLiveCompile() {
     // A new compile colours the pins; so does the last one when the canvas
     // cleared its colours (an undo that only moved nodes) and that compile is
     // of the graph as it is now.
+    if (!live_compile_->UpToDate()) return;
     const bool new_result = live_compile_->ResultSerial() != live_compile_serial_seen_;
-    const bool colours_cleared =
-        node_editor_->ValidationClears() != live_compile_clears_seen_ && live_compile_->UpToDate();
-    if ((!new_result && !colours_cleared) || !live_compile_->Config()) return;
+    const bool colours_cleared = node_editor_->ValidationClears() != live_compile_clears_seen_;
+    if (!new_result && !colours_cleared) return;
     live_compile_serial_seen_ = live_compile_->ResultSerial();
     live_compile_clears_seen_ = node_editor_->ValidationClears();
     // Pins and links show this compile, as the Compile button does.

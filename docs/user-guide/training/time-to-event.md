@@ -83,7 +83,10 @@ lifelines' `concordance_index(time, -risk, event)` does.
 
 The best epoch, the best checkpoint and early stopping follow the highest
 validation C-index, not the lowest loss. Runs with any other loss keep
-choosing by loss.
+choosing by loss. With best checkpoint saving enabled, the best epoch
+shown on the dashboard changes only when the checkpoint is saved. If a
+write fails, the current epoch's validation C-index still appears. The
+previous saved best remains available for restore.
 
 ## The Cox Loss
 

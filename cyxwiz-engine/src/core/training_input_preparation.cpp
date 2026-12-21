@@ -18,11 +18,7 @@ using namespace training_input;
 
 std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::MLNode>& nodes,
                                                          const std::vector<gui::NodeLink>& links) {
-    const gui::MLNode* split = nullptr;
-    for (const auto& node : nodes) {
-        if (node.type == gui::NodeType::TimeSeriesWindow || node.type == gui::NodeType::TimeSeriesSplit) return std::nullopt;
-        if (node.type == gui::NodeType::DataSplit && !split) split = &node;
-    }
+    const auto* split = FindTrainingSplit(nodes);
     if (!split) return std::nullopt;
 
     const auto param = [](const gui::MLNode& node, const char* key) -> std::string {
@@ -89,19 +85,7 @@ std::optional<TrainingSplitPolicy> TrainingSplitPolicyOf(const std::vector<gui::
 }
 
 int TrainingInputFeeder(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {
-    const auto entry_of = [&](gui::NodeType type) -> int {
-        for (const auto& node : nodes) {
-            if (node.type != type) continue;
-            for (const auto& link : links) {
-                if (link.to_node != node.id || PinIndex(node.inputs, link.to_pin) != 0) continue;
-                const gui::MLNode* source = FindNode(nodes, link.from_node);
-                return source && PinIndex(source->outputs, link.from_pin) == 0 ? link.from_node : -1;
-            }
-        }
-        return -1;
-    };
-    const int feeder = entry_of(gui::NodeType::DataSplit);
-    return feeder >= 0 ? feeder : entry_of(gui::NodeType::DataLoader);
+    return FindTrainingFeeder(nodes, links);
 }
 
 namespace {
