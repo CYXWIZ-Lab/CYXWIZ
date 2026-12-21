@@ -23,6 +23,7 @@
 #include "icons.h"
 #include "../core/audio_input_presentation.h"
 #include "../core/data_registry.h"
+#include "../core/training_input_graph.h"
 #include "../core/training_input_preparation.h"
 #include "../core/training_manager.h"
 #include "../core/training_trace_collector.h"
@@ -5070,6 +5071,17 @@ std::vector<NodeEditor::DataLink> NodeEditor::GetDataPipelineLinks(std::string* 
     nlohmann::json pipeline_json;
     std::string why;
     if (error) error->clear();
+    if (subgraphs_.empty()) {
+        links.reserve(links_.size());
+        const auto append = [&](const MLNode& from, const MLNode& to, int, int input) {
+            links.push_back({from.id, to.id, input});
+        };
+        if (!cyxwiz::training_input::NodeIndex(nodes_).VisitLinks(links_, append, why)) {
+            if (error) *error = why;
+            return {};
+        }
+        return links;
+    }
     if (!BuildDataPipelineJson(pipeline_json, nullptr, why)) {
         if (error) *error = why;
         return links;
@@ -5081,6 +5093,33 @@ std::vector<NodeEditor::DataLink> NodeEditor::GetDataPipelineLinks(std::string* 
 
 NodeEditor::DataStepContext NodeEditor::GetDataStepContext(int node_id) const {
     DataStepContext context;
+    if (subgraphs_.empty()) {
+        // A plain canvas already has typed nodes. Read pins directly instead
+        // of serializing the whole graph for a single inspector or preview.
+        const cyxwiz::training_input::NodeIndex index(nodes_);
+        std::map<int, std::vector<int>> downstream;
+        const auto neighbour = [](const MLNode& node, int pin) {
+            return DataStepNeighbour{node.id, pin, node.name, cyxwiz::PipelineTypeName(node.type), node.parameters};
+        };
+        const auto collect = [&](const MLNode& from, const MLNode& to, int, int input) {
+            downstream[from.id].push_back(to.id);
+            if (to.id == node_id) context.inputs.push_back(neighbour(from, input));
+        };
+        if (!index.VisitLinks(links_, collect, context.error)) {
+            context.inputs.clear();
+            return context;
+        }
+        std::sort(context.inputs.begin(), context.inputs.end(),
+                  [](const DataStepNeighbour& a, const DataStepNeighbour& b) { return a.pin < b.pin; });
+        std::vector<int> checks;
+        const auto is_check = [&](int id) { return index.Find(id)->type == NodeType::RowCountCheck; };
+        if (!cyxwiz::CollectRowCountChecks(node_id, downstream, is_check, checks)) {
+            context.error = "Remove the loop in the Row Count Checks.";
+            return context;
+        }
+        for (int id : checks) context.checks.push_back(neighbour(*index.Find(id), 0));
+        return context;
+    }
     nlohmann::json pipeline_json;
     std::map<int, std::vector<int>> recipe_steps;
     if (!BuildDataPipelineJson(pipeline_json, &recipe_steps, context.error)) return context;

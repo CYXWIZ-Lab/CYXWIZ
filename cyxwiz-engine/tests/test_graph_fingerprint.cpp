@@ -197,6 +197,13 @@ int main() {
         Check(NodeRunSettingsHash(edited, supplied, 2) == NodeRunSettingsHash(g, supplied, 2),
               "time series use their own split policy");
         g.pop_back();
+        edited = g;
+        std::swap(edited[2].inputs[1], edited[2].inputs[2]);
+        Check(NodeRunSettingsHash(edited, supplied, 2) != previous, "a pin reorder changes role positions");
+        Check(ModelGraphFingerprint(edited, supplied) == ModelGraphFingerprint(g, supplied),
+              "run-only pin positions leave the persisted model hash format unchanged");
+        SnapshotNodeRunSettings(g, supplied, {99}, settings);
+        Check(settings.at(99) == 0, "a missing step in a group matches the single-step query");
         std::swap(supplied[2].to_pin, supplied[3].to_pin);
         Check(NodeRunSettingsHash(g, supplied, 2) != previous, "supplied validation and test roles matter");
         supplied.resize(2);

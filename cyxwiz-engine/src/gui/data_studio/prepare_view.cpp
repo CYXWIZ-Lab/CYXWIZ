@@ -54,6 +54,43 @@ void KindChip(const std::string& text) {
     ImGui::GetWindowDrawList()->AddText(ImVec2(at.x + 8.0f, at.y + (size.y - ts.y) * 0.5f), ui::ToU32(t.info), text.c_str());
 }
 
+// Reuse the context that supplied the input names and checks.
+std::vector<::gui::GuidedEditor::Input> StepInputs(const ::gui::NodeEditor& editor, int step_id,
+                                                 const ::gui::NodeEditor::DataStepContext& context) {
+    std::vector<::gui::GuidedEditor::Input> inputs;
+    const ::gui::MLNode* step = editor.FindStep(step_id);
+    if (!step) return inputs;
+    const auto names = sqlstep::InputNames(step->parameters);
+    const auto& facts = editor.GetNodeRunFacts();
+    inputs.reserve(context.inputs.size());
+    for (const auto& input : context.inputs) {
+        ::gui::GuidedEditor::Input entry;
+        entry.alias = input.pin >= 0 && static_cast<size_t>(input.pin) < names.size()
+                          ? names[static_cast<size_t>(input.pin)]
+                          : "input";
+        const auto it = facts.find(input.id);
+        if (it != facts.end() && !it->second.output_dataset.empty()) {
+            const auto source = SqlInputForDataset(entry.alias, it->second.output_dataset);
+            if (source.table) {
+                entry.table = source.table;
+                entry.rows = source.table->num_rows();
+            } else if (!source.parquet_path.empty()) {
+                // A table kept on disk: its columns here, its rows read by DuckDB.
+                entry.parquet_path = source.parquet_path;
+                entry.table = arrow::Table::MakeEmpty(source.schema).ValueOr(nullptr);
+                const auto ref = DataRegistry::Instance().GetTableRef(it->second.output_dataset);
+                entry.rows = ref ? ref->rows : 0;
+            }
+        }
+        inputs.push_back(std::move(entry));
+    }
+    return inputs;
+}
+
+std::string ResultKey(const studio::GraphNode& node) {
+    return std::to_string(node.id) + ":" + node.output_dataset + "@" + node.finished_at;
+}
+
 }  // namespace
 
 // Rows per part of the step's query, counted on its inputs off the UI thread
@@ -98,6 +135,19 @@ int PrepareView::RecipeOf(int step_id) const {
 }
 
 void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::GraphNode>& nodes, const std::vector<int>& prepare_nodes) {
+    const auto generation = editor ? editor->GraphGeneration() : 0;
+    if (editor_ != editor || graph_generation_ != generation) {
+        // IDs can be reused by a different project. Never offer to save the
+        // previous query into the new graph or show its results here.
+        graph_generation_ = generation;
+        recipe_ = selected_ = loaded_ = -1;
+        pick_after_ = -2;
+        message_.clear();
+        grid_key_.clear();
+        grid_.SetTable(nullptr);
+        parts_.reset();
+        guided_.Load({});
+    }
     editor_ = editor;
     nodes_ = nodes;
     recipes_.clear();
@@ -122,13 +172,15 @@ void PrepareView::SetGraph(::gui::NodeEditor* editor, const std::vector<studio::
     else
         for (int id : loose_) add(id);
     steps_ = studio::StepRows(steps);
-    if (loaded_ >= 0 && editor_) {
+    const auto* loaded = NodeById(loaded_);
+    if (loaded_ >= 0 && !loaded) loaded_ = -1;
+    if (editor_ && loaded && loaded->type == ::gui::NodeType::SQLQuery) {
         reads_.clear();
         const auto context = editor_->GetDataStepContext(loaded_);
         for (const auto& input : context.inputs) reads_ += (reads_.empty() ? "" : ", ") + input.name;
         checks_after_ = context.checks.size();
         // A run puts the inputs in memory: the operations see their columns.
-        guided_.SetInputs(StepInputs(loaded_));
+        guided_.SetInputs(StepInputs(*editor_, loaded_, context));
     }
     // A step just added (Add a step, Data > Transform) is picked once it is on the canvas.
     if (pick_after_ != -2 && editor_ && editor_->LastAddedStep() != pick_after_ && NodeById(editor_->LastAddedStep())) {
@@ -180,7 +232,7 @@ void PrepareView::LoadStep(int step_id) {
         const auto context = editor_->GetDataStepContext(step_id);
         for (const auto& input : context.inputs) reads_ += (reads_.empty() ? "" : ", ") + input.name;
         checks_after_ = context.checks.size();
-        auto inputs = StepInputs(step_id);
+        auto inputs = StepInputs(*editor_, step_id, context);
         for (const auto& input : inputs)
             if (input.table)
                 for (const auto& field : input.table->schema()->fields()) columns.push_back(field->name());
@@ -191,34 +243,6 @@ void PrepareView::LoadStep(int step_id) {
         }
     }
     pane_.SetCompletionColumns(std::move(columns));
-}
-
-std::vector<::gui::GuidedEditor::Input> PrepareView::StepInputs(int step_id) const {
-    std::vector<::gui::GuidedEditor::Input> inputs;
-    const ::gui::MLNode* step = editor_ ? editor_->FindStep(step_id) : nullptr;
-    if (!step) return inputs;
-    const auto names = sqlstep::InputNames(step->parameters);
-    const auto& facts = editor_->GetNodeRunFacts();
-    for (const auto& input : editor_->GetDataStepContext(step_id).inputs) {
-        ::gui::GuidedEditor::Input entry;
-        entry.alias = input.pin < static_cast<int>(names.size()) ? names[static_cast<size_t>(input.pin)] : std::string("input");
-        const auto it = facts.find(input.id);
-        if (it != facts.end() && !it->second.output_dataset.empty()) {
-            const auto source = SqlInputForDataset(entry.alias, it->second.output_dataset);
-            if (source.table) {
-                entry.table = source.table;
-                entry.rows = source.table->num_rows();
-            } else if (!source.parquet_path.empty()) {
-                // A table kept on disk: its columns here, its rows read by DuckDB.
-                entry.parquet_path = source.parquet_path;
-                entry.table = arrow::Table::MakeEmpty(source.schema).ValueOr(nullptr);
-                const auto ref = DataRegistry::Instance().GetTableRef(it->second.output_dataset);
-                entry.rows = ref ? ref->rows : 0;
-            }
-        }
-        inputs.push_back(std::move(entry));
-    }
-    return inputs;
 }
 
 void PrepareView::OnGuidedChanged() {
@@ -368,7 +392,7 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     const auto outline = sqlstep::OutlineSqlQuery(query);
     const std::string counts_sql = sqlstep::PartCountsQuery(query, outline);
     auto job = std::make_shared<PartCounts>();
-    job->key = node.output_dataset + "@" + node.finished_at;
+    job->key = ResultKey(node);
     job->query = query;
     parts_ = job;
     if (counts_sql.empty() || outline.parts.size() < 2) {
@@ -376,7 +400,7 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
         return;
     }
     std::vector<SqlTransformInput> inputs;
-    for (const auto& input : StepInputs(node.id)) {
+    for (const auto& input : StepInputs(*editor_, node.id, editor_->GetDataStepContext(node.id))) {
         if (!input.table) {
             job->error = "its input (" + input.alias + " in the query) is not in memory";
             job->done = true;
@@ -395,23 +419,27 @@ void PrepareView::StartPartCounts(const studio::GraphNode& node) {
     std::vector<std::string> order;
     for (const auto& part : outline.parts) order.push_back(part.name);
     PartCounts* raw = job.get();
-    job->worker = std::thread([raw, counts_sql, inputs, order] {
-        const SqlTransformResult r = raw->transform.Run(counts_sql, inputs);
-        if (!r.ok || !r.table) {
-            raw->error = r.cancelled ? std::string() : r.error;
-        } else {
-            auto& by_part = raw->by_part;
-            const auto parts = r.table->GetColumnByName("part");
-            const auto rows = r.table->GetColumnByName("row_count");
-            for (int64_t i = 0; parts && rows && i < r.table->num_rows(); ++i) {
-                auto p = parts->GetScalar(i);
-                auto n = rows->GetScalar(i);
-                if (!p.ok() || !n.ok() || !(*p)->is_valid || !(*n)->is_valid) continue;
-                const std::string name = std::static_pointer_cast<arrow::StringScalar>(*p)->ToString();
-                by_part[name] = std::stoll((*n)->ToString());
+    job->worker = std::thread([raw, counts_sql, inputs = std::move(inputs), order = std::move(order)] {
+        try {
+            const SqlTransformResult r = raw->transform.Run(counts_sql, inputs);
+            if (!r.ok || !r.table) {
+                raw->error = r.cancelled ? std::string() : r.error;
+            } else {
+                auto& by_part = raw->by_part;
+                const auto parts = r.table->GetColumnByName("part");
+                const auto rows = r.table->GetColumnByName("row_count");
+                for (int64_t i = 0; parts && rows && i < r.table->num_rows(); ++i) {
+                    auto p = parts->GetScalar(i);
+                    auto n = rows->GetScalar(i);
+                    if (!p.ok() || !n.ok() || !(*p)->is_valid || !(*n)->is_valid) continue;
+                    const std::string name = std::static_pointer_cast<arrow::StringScalar>(*p)->ToString();
+                    by_part[name] = std::stoll((*n)->ToString());
+                }
+                for (const auto& name : order)
+                    if (const auto it = by_part.find(name); it != by_part.end()) raw->counts.emplace_back(name, it->second);
             }
-            for (const auto& name : order)
-                if (const auto it = by_part.find(name); it != by_part.end()) raw->counts.emplace_back(name, it->second);
+        } catch (const std::exception& e) {
+            raw->error = e.what();
         }
         raw->done = true;
     });
@@ -423,6 +451,7 @@ void PrepareView::Render() {
         ImGui::TextColored(t.text_dim, "No graph is open.");
         return;
     }
+    if (editor_->GraphGeneration() != graph_generation_) return;  // wait for the next panel refresh
     // An image graph prepares images: its image recipe, not table steps.
     if (ImageRecipeView::IsImageGraph(editor_)) {
         image_recipe_.show_on_canvas = show_on_canvas;
@@ -689,7 +718,10 @@ void PrepareView::RenderGuided(float height) {
     // Rows after each operation: the last run's count per part, while the
     // operations still write that query.
     ::gui::GuidedEditor::CardFacts facts;
-    if (parts_ && parts_->done && parts_->error.empty() && parts_->query == pane_.Text()) facts.rows = &parts_->by_part;
+    const auto* loaded = NodeById(loaded_);
+    if (parts_ && loaded && loaded->ran && loaded->error.empty() && parts_->done && parts_->error.empty() &&
+        parts_->key == ResultKey(*loaded) && parts_->query == pane_.Text())
+        facts.rows = &parts_->by_part;
     if (!guided_.Inputs().empty() && guided_.Inputs().front().table) facts.input_rows = guided_.Inputs().front().rows;
     facts.checks_after = checks_after_;
 
@@ -786,7 +818,7 @@ void PrepareView::RenderResult(const studio::GraphNode& node) {
         ImGui::TextColored(t.text_dim, "Not run in this session: Run step shows its rows here.");
         return;
     }
-    const std::string key = node.output_dataset + "@" + node.finished_at;
+    const std::string key = ResultKey(node);
     if (key != grid_key_) {
         grid_key_ = key;
         grid_.SetTable(nullptr);

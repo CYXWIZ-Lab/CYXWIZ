@@ -3,6 +3,8 @@
 #include "training_input_graph.h"
 
 #include <algorithm>
+#include <charconv>
+#include <string_view>
 #include <set>
 #include <sstream>
 
@@ -10,7 +12,7 @@ namespace cyxwiz {
 
 namespace {
 
-void Mix(uint64_t& h, const std::string& s) {
+void Mix(uint64_t& h, std::string_view s) {
     for (unsigned char c : s) {
         h ^= c;
         h *= 0x100000001b3ULL;
@@ -18,8 +20,10 @@ void Mix(uint64_t& h, const std::string& s) {
 }
 
 void Mix(uint64_t& h, int v) {
-    Mix(h, std::to_string(v));
-    Mix(h, std::string(1, '|'));
+    char digits[16];
+    const auto end = std::to_chars(digits, digits + sizeof(digits), v).ptr;
+    Mix(h, std::string_view(digits, static_cast<size_t>(end - digits)));
+    Mix(h, "|");
 }
 
 }  // namespace
@@ -43,17 +47,20 @@ struct GraphView {
             if (IsVisualizationNode(n.type)) left_out.insert(n.id);
             else sorted_nodes.push_back(&n);
         }
-        std::sort(sorted_nodes.begin(), sorted_nodes.end(),
-                  [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; });
+        const auto by_id = [](const gui::MLNode* a, const gui::MLNode* b) { return a->id < b->id; };
+        if (!std::is_sorted(sorted_nodes.begin(), sorted_nodes.end(), by_id))
+            std::sort(sorted_nodes.begin(), sorted_nodes.end(), by_id);
         sorted_links.reserve(links.size());
         for (const auto& l : links)
             if (!left_out.count(l.from_node) && !left_out.count(l.to_node)) sorted_links.push_back(&l);
-        std::sort(sorted_links.begin(), sorted_links.end(), [](const gui::NodeLink* a, const gui::NodeLink* b) {
+        const auto by_pins = [](const gui::NodeLink* a, const gui::NodeLink* b) {
             if (a->from_node != b->from_node) return a->from_node < b->from_node;
             if (a->from_pin != b->from_pin) return a->from_pin < b->from_pin;
             if (a->to_node != b->to_node) return a->to_node < b->to_node;
             return a->to_pin < b->to_pin;
-        });
+        };
+        if (!std::is_sorted(sorted_links.begin(), sorted_links.end(), by_pins))
+            std::sort(sorted_links.begin(), sorted_links.end(), by_pins);
     }
 
     uint64_t Hash(const std::unordered_set<int>* part = nullptr) const {
@@ -62,6 +69,15 @@ struct GraphView {
             if (part && !part->count(n->id) && n->type != gui::NodeType::DataSplit) continue;
             Mix(h, n->id);
             Mix(h, static_cast<int>(n->type));
+            // The executor reads pin positions. Reordering pins with the
+            // same IDs can change a step without changing a link. Keep this
+            // local to run status so saved model hashes stay compatible.
+            if (part && (n->inputs.size() > 1 || n->outputs.size() > 1)) {
+                Mix(h, "inputs");
+                for (const auto& pin : n->inputs) Mix(h, pin.id);
+                Mix(h, "outputs");
+                for (const auto& pin : n->outputs) Mix(h, pin.id);
+            }
             Mix(h, n->name);
             for (const auto& [k, v] : n->parameters) {  // std::map: sorted keys
                 // A Data Input's note that its data is in memory, not a setting:
@@ -69,7 +85,7 @@ struct GraphView {
                 if (k == "data_loaded") continue;
                 Mix(h, k);
                 Mix(h, v);
-                Mix(h, std::string(1, ';'));
+                Mix(h, ";");
             }
             // Which extension, version and code: swapping one changes the model.
             if (!n->extension_type_id.empty()) {
@@ -77,7 +93,7 @@ struct GraphView {
                 Mix(h, n->extension_version);
                 Mix(h, n->extension_content_hash);
             }
-            Mix(h, std::string(1, '#'));
+            Mix(h, "#");
         }
         for (const gui::NodeLink* l : sorted_links) {
             if (part && (!part->count(l->from_node) || !part->count(l->to_node))) continue;
@@ -86,7 +102,7 @@ struct GraphView {
             Mix(h, l->to_node);
             Mix(h, l->to_pin);
             Mix(h, static_cast<int>(l->type));
-            Mix(h, std::string(1, '>'));
+            Mix(h, ">");
         }
         return h;
     }
@@ -95,14 +111,12 @@ struct GraphView {
 struct RunGraph {
     GraphView view;
     IncomingNodeMap incoming;
-    std::unordered_set<int> ids;
     int split_id = -1;
     int training_id = -1;
     std::vector<int> supplied;
 
     RunGraph(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links)
         : view(nodes, links), incoming(BuildIncomingNodeMap(links)) {
-        for (const auto& node : nodes) ids.insert(node.id);
         const auto* split = training_input::FindTrainingSplit(nodes);
         if (!split) return;
 
@@ -132,7 +146,6 @@ struct RunGraph {
     }
 
     uint64_t Hash(int id) const {
-        if (!ids.count(id)) return 0;
         auto part = CollectAncestorNodeIds(id, incoming);
         if (training_id >= 0 && part.count(training_id)) {
             part.insert(split_id);
@@ -149,13 +162,17 @@ uint64_t ModelGraphHash(const std::vector<gui::MLNode>& nodes, const std::vector
 }
 
 uint64_t NodeRunSettingsHash(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links, int node_id) {
+    if (!training_input::FindNode(nodes, node_id)) return 0;
     return RunGraph(nodes, links).Hash(node_id);
 }
 
 void SnapshotNodeRunSettings(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links,
                              const std::vector<int>& ids, std::map<int, uint64_t>& settings) {
     const RunGraph graph(nodes, links);
-    for (int id : ids) settings[id] = graph.Hash(id);
+    std::unordered_set<int> present;
+    present.reserve(nodes.size());
+    for (const auto& node : nodes) present.insert(node.id);
+    for (int id : ids) settings[id] = present.count(id) ? graph.Hash(id) : 0;
 }
 
 std::string ModelGraphFingerprint(const std::vector<gui::MLNode>& nodes, const std::vector<gui::NodeLink>& links) {

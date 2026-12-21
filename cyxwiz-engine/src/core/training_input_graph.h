@@ -3,10 +3,12 @@
 // Graph walks shared by training_input_preparation.cpp and
 // prepared_step_run.cpp (TOFIX178 S0-f2).
 
-#include "graph_model.h"
+#include "graph_fingerprint.h"
+#include "graph_topology_utils.h"
 
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cyxwiz::training_input {
@@ -22,6 +24,47 @@ inline int PinIndex(const std::vector<gui::NodePin>& pins, int pin_id) {
         if (pins[i].id == pin_id) return static_cast<int>(i);
     return -1;
 }
+
+// Borrow nodes for one synchronous pass. Both the editor and executor
+// resolve stable pin IDs to positions using the same validation rules.
+class NodeIndex {
+public:
+    explicit NodeIndex(const std::vector<gui::MLNode>& nodes) {
+        nodes_.reserve(nodes.size());
+        for (const auto& node : nodes) nodes_.emplace(node.id, &node);
+    }
+
+    const gui::MLNode* Find(int id) const {
+        const auto it = nodes_.find(id);
+        return it == nodes_.end() ? nullptr : it->second;
+    }
+
+    template <typename Visit>
+    bool VisitLinks(const std::vector<gui::NodeLink>& links, Visit visit, std::string& error,
+                    const std::set<int>* slice = nullptr) const {
+        for (const auto& link : links) {
+            if (slice && (!slice->count(link.from_node) || !slice->count(link.to_node))) continue;
+            const auto* from = Find(link.from_node);
+            const auto* to = Find(link.to_node);
+            if (!from || !to) {
+                error = "Pipeline link " + std::to_string(link.id) + " references a missing node";
+                return false;
+            }
+            if (IsVisualizationNode(from->type) || IsVisualizationNode(to->type)) continue;
+            const int output = PinIndex(from->outputs, link.from_pin);
+            const int input = PinIndex(to->inputs, link.to_pin);
+            if (output < 0 || input < 0) {
+                error = "Pipeline link " + std::to_string(link.id) + " references a missing pin";
+                return false;
+            }
+            visit(*from, *to, output, input);
+        }
+        return true;
+    }
+
+private:
+    std::unordered_map<int, const gui::MLNode*> nodes_;
+};
 
 inline bool IsSource(const gui::MLNode& node) {
     return node.type == gui::NodeType::DataInput;
@@ -61,16 +104,8 @@ inline std::string DatasetName(const gui::MLNode& node) {
 
 // `node` and every node before it.
 inline std::set<int> Upstream(const std::vector<gui::NodeLink>& links, int node) {
-    std::set<int> slice;
-    std::vector<int> pending{node};
-    while (!pending.empty()) {
-        const int id = pending.back();
-        pending.pop_back();
-        if (!slice.insert(id).second) continue;
-        for (const auto& link : links)
-            if (link.to_node == id) pending.push_back(link.from_node);
-    }
-    return slice;
+    const auto ids = CollectAncestorNodeIds(node, links);
+    return {ids.begin(), ids.end()};
 }
 
 }  // namespace cyxwiz::training_input
