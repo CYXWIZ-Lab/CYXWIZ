@@ -5692,6 +5692,7 @@ TrainingConfiguration GraphCompiler::Compile(
             if (loader_node->parameters.count("num_workers"))
                 config.num_workers = std::stoi(loader_node->parameters.at("num_workers"));
             const int requested_workers = config.num_workers;
+            config.loader_workers_requested = requested_workers;
             config.num_workers = ClampNumWorkersToPlatform(config.num_workers);
             if (config.num_workers != requested_workers) {
                 spdlog::warn("GraphCompiler: clamping DataLoader num_workers from {} to {} based on platform",

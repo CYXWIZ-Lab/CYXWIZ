@@ -31,6 +31,8 @@ struct LiveMarker {
     int condition = 0;
     float threshold = 1;
     bool backward = false;
+    // Extra targets share the same graph, direction and stop criterion.
+    std::vector<std::pair<int, size_t>> watches;
 };
 
 // One owner per training run. Only the training worker touches device tensors.
@@ -78,7 +80,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     View view_;
-    std::optional<size_t> target_;
+    std::vector<size_t> targets_;
     std::vector<std::pair<int,std::string>> modules_;
     bool step_ = false, visited_ = false, request_ = false;
     std::vector<std::shared_ptr<const LiveCall>> sample_;

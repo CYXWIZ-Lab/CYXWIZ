@@ -3,6 +3,7 @@
 #include "../ui_widgets.h"
 #include "studio_debugger_panel.h"
 #include "../../core/studio_optimizer_presentation.h"
+#include "../../core/studio_capture_device.h"
 #include "studio_debugger_colors.h"
 #include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
@@ -230,7 +231,8 @@ void StudioDebuggerPanel::RenderToolbar() {
             const std::string title = "Training  " + row.when;
             if (ImGui::Selectable(title.c_str(), row.run_id == shown_training_run_)) {
                 ShowTrainingRun(row.run_id);
-                if (active_section_ != StudioDebuggerSection::Replay) {
+                if (active_section_ != StudioDebuggerSection::Replay &&
+                    !(active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)]==9)) {
                     SelectSection(StudioDebuggerSection::Model);
                     section_view_[static_cast<int>(active_section_)] = 0;
                 }
@@ -558,7 +560,7 @@ void StudioDebuggerPanel::RenderSectionBar() {
         {ICON_FA_DATABASE " Data", "Inspect a captured smoke-test batch", StudioDebuggerSection::Data},
         {ICON_FA_CUBES " Model", "Layer capture, construction, shapes and graph path", StudioDebuggerSection::Model},
         {ICON_FA_CHART_LINE " Training", "Gradient health, loss and metrics", StudioDebuggerSection::Training},
-        {ICON_FA_CLOCK " Runtime", "Live execution, timing, backend and memory", StudioDebuggerSection::Runtime},
+        {ICON_FA_CLOCK " Runtime", "Execution, data loading, placement, memory and tensor watches", StudioDebuggerSection::Runtime},
         {ICON_FA_TRIANGLE_EXCLAMATION " Diagnostics", "Studio events and error codes", StudioDebuggerSection::Diagnostics},
         {ICON_FA_PLAY " Replay", "Inspect saved calls and seek captured epochs without changing weights", StudioDebuggerSection::Replay}
     };
@@ -856,16 +858,50 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
         }
         case StudioDebuggerSection::Runtime: {
             static const char* const kViews[] = {"Execution", "Timeline", "Data preparation",
-                                                 "Backend", "Tensors", "Memory", "Crash", "Breakpoints"};
-            selector("StudioDebuggerRuntimeViews", kViews, 8);
+                                                 "Backend", "Tensors", "Memory", "Crash", "Breakpoints",
+                                                 "Data Loader", "Watches"};
+            // Preserve existing view IDs while keeping loader activity beside Timeline.
+            constexpr int order[] = {0,1,8,2,3,4,5,6,7,9};
+            constexpr const char* tips[] = {
+                "Inspect training status and reported stages", "Filter events and zoom into a thread",
+                "Inspect materialization, estimates and memory budgets", "Compare measured operations with compiler decisions",
+                "Inspect tensor origins and consumers", "Compare allocated and locked memory",
+                "Inspect the last run and its recovery evidence", "Pause training on a matching call",
+                "Inspect conversion threads and the prefetch queue", "Pin and compare captured outputs"
+            };
+            if (ImGui::GetContentRegionAvail().x < 460.f) {
+                selector("StudioDebuggerRuntimeViews", kViews, 10);
+            } else {
+                ImGui::PushID("runtimeViews");
+                for (int i : order) {
+                    if (i) SameLineIfFits(ui::ButtonWidth(kViews[i],ui::ButtonSize::Small));
+                    if (ui::GhostButton(kViews[i],true,nullptr,view==i,ui::ButtonSize::Small)) view=i;
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s",tips[i]);
+                }
+                ImGui::PopID();
+                ImGui::Separator();
+            }
             active_lens_ = StudioDebuggerLens::Runtime;
             RefreshLiveTrainingTrace();
+            const auto source = session_.run_id + "/" + session_.training_trace.run_id;
+            if (runtime_source_ != source) {
+                runtime_source_ = source;
+                selected_runtime_event_key_.clear();
+                loader_key_.clear();
+                event_filter_[0] = 0;
+                event_batch_ = 0;
+                timed_only_ = false;
+                timeline_zoom_.reset();
+            }
+            if (view == 2 && ui::LinkButton("Inspect Data Loader requests")) view = 8;
             switch (view) {
                 case 0: RenderTrainingTrace(); break;
                 case 1:
                     ImGui::BeginChild("StudioDebuggerRuntimeTimelineView", ImVec2(0.0f, 0.0f), false);
+                    RenderEventPicker();
                     RenderRuntimeTimeline(session_.training_trace);
                     ImGui::Spacing();
+                    RenderEventList();
                     RenderLayerTimingBreakdown(session_.training_trace);
                     ImGui::EndChild();
                     break;
@@ -874,6 +910,8 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
                 case 4: RenderTensorLifecycle(); break;
                 case 5: RenderMemoryTrace(session_.training_trace); break;
                 case 7: RenderBreakpoints(); break;
+                case 8: RenderLoader(); break;
+                case 9: RenderWatches(); break;
                 default: RenderLastRun(); break;
             }
             return;
@@ -884,7 +922,11 @@ void StudioDebuggerPanel::RenderActiveWorkspace() {
             return;
         case StudioDebuggerSection::Diagnostics:
             active_lens_ = StudioDebuggerLens::StudioEvents;
-            RenderStudioEvents();
+            {
+                static const char* const views[] = {"Error codes", "Studio events"};
+                selector("StudioDiagnostics", views, 2);
+                RenderDiagnostics();
+            }
             return;
     }
 }
@@ -957,6 +999,13 @@ void StudioDebuggerPanel::RenderInspectorHeader() {
 }
 
 void StudioDebuggerPanel::RenderInspectorPane() {
+    const int evidence_view = section_view_[static_cast<int>(active_section_)];
+    if (active_section_ == StudioDebuggerSection::Diagnostics ||
+        (active_section_ == StudioDebuggerSection::Runtime &&
+        (evidence_view == 0 || evidence_view == 1 || evidence_view == 5 || evidence_view >= 8))) {
+        RenderEvidenceInspector();
+        return;
+    }
     if (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 7) {
         ImGui::TextColored(DebuggerBright(), ICON_FA_BUG "  Breakpoint inspector");
         const auto view = live_ ? live_->Read() : StudioLiveDebug::View{};
@@ -1088,6 +1137,14 @@ void StudioDebuggerPanel::RenderInspectorPane() {
 }
 
 void StudioDebuggerPanel::RenderWorkbenchBody() {
+    const bool tensors = active_section_ == StudioDebuggerSection::Replay ||
+        active_section_ == StudioDebuggerSection::Model || active_section_ == StudioDebuggerSection::Training ||
+        (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 9);
+    const StudioCaptureDevice capture_device(tensors);
+    if (!capture_device.Ready()) {
+        ImGui::TextWrapped("The selected compute device is unavailable. Check the device in Preferences.");
+        return;
+    }
     ImVec2 available_size = ImGui::GetContentRegionAvail();
     // Let the parent scroll the toolbar away on short detached windows.
     available_size.y = std::max(available_size.y, 16.f * ImGui::GetTextLineHeightWithSpacing());

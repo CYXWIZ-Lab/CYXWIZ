@@ -28,6 +28,7 @@ void StudioDebuggerPanel::RefreshMarkerAfterInputLoad() {
 
 std::shared_ptr<StudioLiveDebug> StudioDebuggerPanel::PrepareLiveDebug(const StudioRecording& graph) {
     LiveMarker next;
+    next.graph = graph;
     if (marker_.node >= 0 && MatchStudioGraph(marker_.graph, graph, marker_.node).allowed)
         next = marker_;
     live_sequence_ = live_index_ = 0;
@@ -40,7 +41,7 @@ void StudioDebuggerPanel::RenderLiveStatus() {
     if (!live_) return;
     const auto view = live_->Read();
     if (!view.paused && !view.boundary) return;
-    if (ui::LinkButton(view.paused ? (view.calls.back()->backward ? "Paused before backward  |  Breakpoints" : "Paused after forward  |  Breakpoints") : "Paused between batches  |  Breakpoints")) {
+    if (ui::LinkButton(view.paused ? (view.calls.back()->backward ? "Paused before backward    Breakpoints" : "Paused after forward    Breakpoints") : "Paused between batches    Breakpoints")) {
         SelectSection(StudioDebuggerSection::Runtime);
         section_view_[static_cast<int>(active_section_)] = 7;
     }
@@ -72,6 +73,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
                     if (!node) continue;
                     const auto name = std::to_string(i+1) + "   " + node->name + " #" + std::to_string(node->id);
                     if (ImGui::Selectable(name.c_str(), n && marker_.layer == i)) {
+                        marker_.watches.clear();
                         marker_.node = l.node_id;
                         marker_.layer = i;
                         marker_.graph = graph;
@@ -83,12 +85,29 @@ void StudioDebuggerPanel::RenderBreakpoints() {
             if (marker_.node >= 0) {
                 const auto match = MatchStudioGraph(marker_.graph, graph, marker_.node);
                 if (!match.allowed) ImGui::TextWrapped("Disarmed. %s. Reselect the layer.", match.reason.c_str());
+                if (match.allowed && ImGui::TreeNode("Additional watched layers")) {
+                    for (size_t i=0; i<config->layers.size(); ++i) {
+                        const int id=config->layers[i].node_id;
+                        const auto* node=graph.Find(id);
+                        if (!node || i==marker_.layer) continue;
+                        const auto key=std::make_pair(id,i);
+                        auto& pins=marker_.watches;
+                        const auto it=std::find(pins.begin(),pins.end(),key);
+                        bool enabled=it!=pins.end();
+                        const auto label=std::to_string(i+1)+"    "+node->name+" #"+std::to_string(id);
+                        if (ImGui::Checkbox(label.c_str(),&enabled)) {
+                            if (enabled) pins.push_back(key);
+                            else pins.erase(it);
+                        }
+                    }
+                    ImGui::TreePop();
+                }
                 if (ui::GhostButton("Forward",true,nullptr,!marker_.backward)) marker_.backward = false;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause after computing the output");
                 SameLineIfFits(120.f);
                 if (ui::GhostButton("Backward",true,nullptr,marker_.backward)) marker_.backward = true;
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause on the incoming loss gradient before this module runs backward");
-                ImGui::TextWrapped("Break when  |  %s", marker_.backward ? "Incoming dL/dY" : "Output");
+                ImGui::TextWrapped("Break when    %s", marker_.backward ? "Incoming dL/dY" : "Output");
                 ImGui::SetNextItemWidth(std::min(260.f, ImGui::GetContentRegionAvail().x));
                 ImGui::Combo("##liveCondition", &marker_.condition, marker_.backward ?
                     "Gradient arrives\0Maximum exceeds\0NaN or infinity\0" : "Call completes\0Maximum exceeds\0NaN or infinity\0");
@@ -97,7 +116,7 @@ void StudioDebuggerPanel::RenderBreakpoints() {
                     ui::NumberField("##liveThreshold", &marker_.threshold, {-1.e30, 1.e30, 0., "%.6g", 98.f, "Maximum of the selected output or incoming gradient"});
                 }
             }
-            ImGui::TextWrapped("Start Train in Studio. One marker per run. Observing a fused chain uses individual modules. Sparse and merged operations can lack a call.");
+            ImGui::TextWrapped("Start Train in Studio. The first watched call matching the condition pauses training. Observing a fused chain uses individual modules. Sparse and merged operations can lack a call.");
         } else ImGui::TextWrapped("Open a project with a clean compiled graph and an observable module. Preference-pair training has no live hook.");
     } else if (live_) {
         ImGui::TextWrapped("%s  |  %s", view.run.c_str(), view.paused ? view.message.c_str() : view.boundary ?

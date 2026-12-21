@@ -20,6 +20,9 @@
 #include "../src/core/training_recipe.h"
 #include "../src/core/training_failure.h"
 #include "../src/core/training_trace_collector.h"
+#include "../src/core/tensor_watch.h"
+#include "../src/core/studio_capture_device.h"
+#include "../src/core/layer_tensor_reader.h"
 #include "../src/core/atomic_json_file.h"
 #include "../src/core/execution_device_context.h"
 #include "../src/core/execution_device_preferences.h"
@@ -922,6 +925,49 @@ std::shared_ptr<arrow::Table> MakeRunTestTable() {
     return arrow::Table::Make(schema, {FinishFloatArray(x0), FinishFloatArray(x1), FinishFloatArray(label)}, 20);
 }
 
+void TestTensorWatchScan() {
+    std::vector<float> data(1024, -5.f);
+    data[711] = data[799] = 5.f;
+    const cyxwiz::Tensor output({4,256},data.data());
+    using cyxwiz::tensor_watch::Match;
+    // A fresh UI thread may default to a different device. Simulate a CPU
+    // reader of a CUDA capture, then verify that leaving the view restores it.
+    const auto process = cyxwiz::Device::GetProcessDevice();
+    if (process) {
+        const cyxwiz::Device selected(process->type, process->device_id);
+        const cyxwiz::Device cpu(cyxwiz::DeviceType::CPU, 0);
+        Check(selected.IsActive(), "capture starts on the requested test device");
+        (void)output.GetRowMajorFlatArray();
+        Check(cpu.ActivateExact(false).success, "CPU reader active");
+        {
+            const cyxwiz::StudioCaptureDevice reader;
+            Check(reader.Ready() && selected.IsActive(), "capture reader uses the process device");
+            const auto page = cyxwiz::layer_view::ReadPage(output, 704, false, 0);
+            Check(page.at(7) == 5.f && Match(output, 1, 4) == 711, "watch and page on capture backend");
+        }
+        Check(cpu.IsActive(), "capture reader restores the caller's backend");
+        Check(selected.ActivateExact(false).success, "resume the selected test backend");
+        std::cout << "Tensor watch scan, captured page and reader device restoration passed\n";
+    }
+    Check(Match(output,0,0)==0 && Match(output,1,4)==711 &&
+          !Match(output,1,5) && !Match(output,2,0), "strict maximum, first tie and finite watch");
+    data[672] = std::numeric_limits<float>::infinity();
+    data[994] = std::numeric_limits<float>::quiet_NaN();
+    const cyxwiz::Tensor bad({4,256},data.data());
+    Check(Match(bad,2,0)==672, "first nonfinite past the preview window");
+    cyxwiz::CapturedLayer a;
+    a.tensors.push_back({cyxwiz::CapturedTensorRole::Output,"out",output});
+    a.ports.push_back({true,3,"out",{}});
+    const cyxwiz::LayerCapture before({},std::vector<cyxwiz::CapturedLayer>{a},0,0);
+    using cyxwiz::tensor_watch::Comparison;
+    Check(Comparison(before,a,a.tensors.front())!=nullptr,"same recorded output");
+    ++a.invocation;
+    Check(!Comparison(before,a,a.tensors.front()),"different invocation");
+    --a.invocation;
+    ++a.ports[0].pin_id;
+    Check(!Comparison(before,a,a.tensors.front()),"different output pin");
+}
+
 void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
     const auto dataset = std::make_shared<cyxwiz::ArrowDataset>(MakeRunTestTable(), "run_test_shared_evaluation");
     for (const int prefetch : {0, 2}) {
@@ -942,6 +988,16 @@ void TestRunTestIsTheSharedEvaluation(const std::filesystem::path& work_dir) {
             cyxwiz::TrainingMetrics trained;
             trainer.Train(2, batch_size, nullptr, nullptr,
                           [&](const cyxwiz::TrainingMetrics& m) { trained = m; });
+            const auto summary = cyxwiz::TrainingTraceCollector::Instance().Snapshot();
+            Check(!summary.loader_events.empty(),name + ": sampled requests survive other trace events");
+            uint64_t previous = 0;
+            for (const auto& request : summary.loader_events) {
+                Check(request.run_id == summary.run_id && request.sequence > previous &&
+                      request.loader && request.loader->capacity == prefetch &&
+                      request.loader->prefetch == prefetch && request.loader->helpers >= 0,
+                      name + ": same-run request includes actual conversion and queue activity");
+                previous = request.sequence;
+            }
             Check(trained.has_test_metrics && trained.test_sample_count == 10,
                   name + ": the run tested its 10 held-out rows");
             std::shared_ptr<cyxwiz::IExecutableModel> model(trainer.ReleaseModel());
@@ -5756,6 +5812,19 @@ void TestTrainingTracePersistenceCoalescing() {
               materialization_event.at("process_resident_growth_bytes") == 256,
           "persisted materialization evidence should retain node, estimate, and actual growth");
 
+    cyxwiz::LoaderSample sample;
+    sample.helpers = 3;
+    sample.ready = 1;
+    sample.capacity = 2;
+    sample.wait_ms = 0;
+    sample.producer_ms = 0.25f;
+    for (int i = 0; i < 70; ++i)
+        collector.RecordStage(cyxwiz::TrainingTraceStage::GetNextBatch, 1, 1, 1, 0, 0, 0.1f, "ok", "", &sample);
+    const auto retained = collector.Snapshot();
+    Check(retained.loader_events.size() == 64 && retained.recent_events.size() == 20 &&
+          retained.loader_events.back().sequence == retained.recent_events.back().sequence &&
+          retained.loader_events.front().sequence + 63 == retained.loader_events.back().sequence,
+          "identical requests have stable identities in both rolling windows");
     Check(collector.ContinueRun("trace-coalescing-contract-runtime"),
           "an active preparation trace should accept the runtime run ID");
     const auto continued_trace = collector.Snapshot();
@@ -5770,6 +5839,12 @@ void TestTrainingTracePersistenceCoalescing() {
               continued_persisted.at("materialization_events").size() == 1,
           "run-ID handoff should persist the preserved materialization evidence");
 
+    const auto& latest_request = continued_persisted.at("loader_events").back();
+    Check(latest_request.at("run_id") == continued_trace.run_id &&
+          latest_request.at("sequence") == retained.loader_events.back().sequence &&
+          latest_request.at("loader").at("helpers") == 3 && latest_request.at("loader").at("ready") == 1 &&
+          latest_request.at("loader").at("producer_ms") == 0.25f,
+          "persisted requests retain exact identity and same-batch measurements");
     std::atomic<bool> stop_reader = false;
     std::atomic<bool> reader_saw_invalid_trace = false;
     std::thread reader([&] {
@@ -5881,6 +5956,7 @@ int main(int argc, char** argv) {
     }
 #endif
 
+    TestTensorWatchScan();
     TestTrainingTracePersistenceCoalescing();
 
     TestRunPreflightEnforcesRouteQualification();

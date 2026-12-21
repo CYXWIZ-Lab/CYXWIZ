@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 
 #include "dataset_batcher.h"
 
@@ -50,6 +51,8 @@ public:
         StartWorker();
 
         std::unique_lock<std::mutex> lock(mutex_);
+        const auto ready = queue_.size();
+        const auto start = std::chrono::steady_clock::now();
         not_empty_cv_.wait(lock, [this]() {
             return stop_requested_ || !queue_.empty() || source_complete_ ||
                    worker_error_ != nullptr;
@@ -66,6 +69,10 @@ public:
         }
 
         Batch batch = std::move(queue_.front());
+        batch.loader.ready = static_cast<int>(ready);
+        batch.loader.capacity = static_cast<int>(queue_depth_);
+        batch.loader.wait_ms = ready ? 0.f : std::chrono::duration<float, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
         queue_.pop();
         lock.unlock();
         not_full_cv_.notify_one();
@@ -272,7 +279,10 @@ private:
             Batch batch;
             try {
                 std::lock_guard<std::mutex> source_lock(source_mutex_);
+                const auto start = std::chrono::steady_clock::now();
                 batch = source_->GetNextBatch();
+                batch.loader.producer_ms = std::chrono::duration<float, std::milli>(
+                    std::chrono::steady_clock::now() - start).count();
             } catch (...) {
                 std::lock_guard<std::mutex> lock(mutex_);
                 worker_error_ = std::current_exception();

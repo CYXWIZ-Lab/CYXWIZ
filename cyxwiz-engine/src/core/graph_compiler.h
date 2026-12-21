@@ -608,6 +608,7 @@ struct TrainingConfiguration {
     int epochs = 10;
     bool shuffle = true;                // the batch order each epoch; never the split
     bool drop_last = false;
+    int loader_workers_requested = -1;
     int num_workers = 0;                // forwarded to supported batchers
     int prefetch_factor = 0;            // bounded async batch queue depth; 0 disables prefetch
     int log_interval = 10;              // batch metric/log cadence; 0 samples first/final only

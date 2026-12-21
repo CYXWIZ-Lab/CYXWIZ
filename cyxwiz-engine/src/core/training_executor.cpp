@@ -170,10 +170,10 @@ bool ShouldReportTrainingBatch(const TrainingConfiguration& config,
 // are read. Every batch built one, with two memory queries.
 void TraceBatchStage(bool full_event, TrainingTraceStage stage, int epoch, int batch, int total_batches,
                      float loss = 0.0f, float accuracy = 0.0f, float duration_ms = 0.0f,
-                     const std::string& status = "ok") {
+                     const std::string& status = "ok", const LoaderSample* loader = nullptr) {
     auto& trace = TrainingTraceCollector::Instance();
     if (full_event) {
-        trace.RecordStage(stage, epoch, batch, total_batches, loss, accuracy, duration_ms, status, "");
+        trace.RecordStage(stage, epoch, batch, total_batches, loss, accuracy, duration_ms, status, "", loader);
     } else {
         trace.RecordStageTiming(stage, duration_ms);
     }
@@ -3650,8 +3650,12 @@ size_t TrainingExecutor::RunTrainingEpoch(TrainingPassBatches& batches, int epoc
         const double fetch_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fetch_start).count();
         const bool should_report = ShouldReportTrainingBatch(config_, batch_num + 1, total, step.last);
+        auto loader = step.batch ? step.batch->loader : LoaderSample{};
+        loader.node = config_.pin_memory_transfer.node_id;
+        loader.requested = config_.loader_workers_requested < 0 ? config_.num_workers : config_.loader_workers_requested;
+        loader.prefetch = config_.prefetch_factor;
         TraceBatchStage(should_report, TrainingTraceStage::GetNextBatch, epoch, batch_num + 1, total, 0.0f, 0.0f,
-                        static_cast<float>(fetch_ms));
+                        static_cast<float>(fetch_ms), "ok", &loader);
         ++batch_num;
         sample_count += step.size;
         pass_samples += step.size;

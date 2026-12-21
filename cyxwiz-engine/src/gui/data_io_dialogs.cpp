@@ -1586,8 +1586,10 @@ void DataLoaderDialog::RenderContent() {
             has_changes_ = true;
         }
         ImGui::SameLine();
-        ImGui::TextDisabled(num_workers_ > 0 ? "per-batch workers where supported"
-                                             : "0 = batches load on the training thread");
+        ImGui::TextDisabled(num_workers_ > 1 ? "CPU column conversion" : "Inline conversion");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Arrow and Parquet split numeric feature columns across CPU threads.\n"
+                              "0 or 1 converts inline. Prefetch can still run in the background.");
         Field("Pin memory");
         ImGui::TextColored(pin_memory_requested_ ? t.warning : t.text_dim, "%s",
                            pin_memory_requested_ ? "not supported on this device (this graph asks for it; ignored)"

@@ -15,6 +15,7 @@
 #include "../../core/engine_config.h"
 #include "../../core/layer_capture_settings.h"
 #include "../../core/layer_capture_store.h"
+#include "../../core/studio_capture_device.h"
 #include "../../core/layer_tensor_reader.h"
 #include "../../core/layer_view_presentation.h"
 #include "../../core/texture_manager.h"
@@ -196,7 +197,9 @@ void StudioDebuggerPanel::RenderSnapshotComparison() {
             AsyncTaskManager::Instance().RunAsync(
                 "Studio Debugger: read a snapshot to compare",
                 [read, run = layer_capture_run_id_, label = compare_label_](LambdaTask&) {
-                    read->capture = LoadLayerCapture(run, label, &read->error);
+                    const StudioCaptureDevice device;
+                    if (device.Ready()) read->capture = LoadLayerCapture(run, label, &read->error);
+                    else read->error = "The selected compute device is unavailable.";
                 },
                 nullptr,
                 [this, read, want](bool, const std::string&) {
@@ -350,7 +353,9 @@ void StudioDebuggerPanel::RefreshLayerCaptureSource() {
             loaded->label = !wanted.empty() ? wanted
                             : has(kLocalDebugCaptureLabel) ? std::string(kLocalDebugCaptureLabel)
                                                            : loaded->labels.back();
-            loaded->capture = LoadLayerCapture(run_id, loaded->label, &loaded->error);
+            const StudioCaptureDevice device;
+            if (device.Ready()) loaded->capture = LoadLayerCapture(run_id, loaded->label, &loaded->error);
+            else loaded->error = "The selected compute device is unavailable.";
         },
         nullptr,
         [this, loaded, run_id, wanted](bool, const std::string&) {

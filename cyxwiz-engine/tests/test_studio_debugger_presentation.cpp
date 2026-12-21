@@ -461,6 +461,14 @@ static void TestHistoricalGraph() {
     StudioLiveDebug missing(marker);
     missing.Bind("unmapped", {});
     Check(!missing.Armed(), "unmapped marker cannot block");
+    auto multiple = marker;
+    multiple.watches.emplace_back(13, 3);
+    StudioLiveDebug extra(multiple);
+    extra.Bind("additional", {{3, 0, 13, "Additional"}});
+    Check(extra.Armed(), "an additional watch binds by node and compiled layer");
+    StudioLiveDebug stale(multiple);
+    stale.Bind("different", {{3, 0, 14, "Other"}});
+    Check(!stale.Armed(), "compiled index alone cannot bind a different node");
     StudioLiveDebug live(marker);
     live.Bind("run", {{1, 0, 8, "Pool"}});
     Check(live.Armed(), "module zero can stop");

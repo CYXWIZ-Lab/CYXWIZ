@@ -36,9 +36,12 @@ void StudioLiveDebug::Bind(const std::string& id, const std::vector<BuiltModuleP
         const auto index = *p.module_index;
         if (modules_.size() <= index) modules_.resize(index+1, {-1, {}});
         modules_[index] = {p.node_id, p.node_name};
-        if (p.node_id == marker_.node && p.compiled_layer_index == marker_.layer) target_ = index;
+        if ((p.node_id == marker_.node && p.compiled_layer_index == marker_.layer) ||
+            std::any_of(marker_.watches.begin(), marker_.watches.end(), [&](const auto& key) {
+                return key.first == p.node_id && key.second == p.compiled_layer_index;
+            })) targets_.push_back(index);
     }
-    if (armed_ && !target_) {
+    if (armed_ && targets_.empty()) {
         armed_ = false;
         view_.message = "No observable module for this marker. Training continues.";
     }
@@ -75,7 +78,7 @@ void StudioLiveDebug::StopAt(size_t index, const Tensor* input, const Tensor& ou
         std::lock_guard lock(mutex_);
         stepping = step_;
     }
-    if (!stepping && target_ != index) return;
+    if (!stepping && std::find(targets_.begin(), targets_.end(), index) == targets_.end()) return;
     visited_ = true;
     if (!stepping && !Matches(output, marker_)) return;
     const auto call = Copy(index, input, output, epoch, batch);

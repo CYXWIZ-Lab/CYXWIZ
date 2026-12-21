@@ -176,8 +176,19 @@ void StudioDebuggerPanel::InspectTensor(size_t layer, size_t tensor, int offset)
     replay_.preference = TensorKey(tensors[tensor]);
     replay_.tensor = static_cast<int>(tensor);
     if (offset >= 0) {
+        auto axes = tensors[tensor].tensor.Shape();
+        if (tensors[tensor].role == CapturedTensorRole::Output && axes.size() >= 2) {
+            const bool spatial = axes.size() == 4;
+            const size_t batch = spatial ? axes.back() : axes.front();
+            const auto units = batch ? tensors[tensor].tensor.NumElements() / batch : 0;
+            if (units) {
+                selected_layer_sample_ = spatial ? offset % batch : offset / units;
+                offset = static_cast<int>(spatial ? offset / batch : offset % units);
+            }
+            axes = layer_view::PerSampleShape(axes);
+        }
         replay_.offset = offset;
-        replay_.offsets[{replay_.preference, tensors[tensor].tensor.Shape()}] = offset;
+        replay_.offsets[{replay_.preference, axes}] = offset;
     }
     SelectSection(StudioDebuggerSection::Model);
     section_view_[static_cast<int>(active_section_)] = studio_optimizer::kRecordedTensorView;
@@ -289,6 +300,7 @@ void StudioDebuggerPanel::RenderRecordedPreview(size_t index) {
 bool StudioDebuggerPanel::ViewingCaptureHistory() const {
     if (shown_training_run_.empty()) return false;
     return active_section_ == StudioDebuggerSection::Replay ||
+           (active_section_ == StudioDebuggerSection::Runtime && section_view_[static_cast<int>(active_section_)] == 9) ||
            (active_section_ == StudioDebuggerSection::Training && section_view_[static_cast<int>(active_section_)] != 2) ||
            (active_section_ == StudioDebuggerSection::Model &&
             (section_view_[static_cast<int>(active_section_)] == 0 ||

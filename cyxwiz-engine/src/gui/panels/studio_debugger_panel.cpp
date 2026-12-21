@@ -2,7 +2,7 @@
 #include "studio_debugger_panel.h"
 #include "../../core/studio_recording.h"
 #include "../../core/project_manager.h"
-#include "studio_debugger_colors.h"
+#include "studio_debugger_widgets.h"
 #include "../ui_buttons.h"
 #include "../ui_tokens.h"
 #include "../ui_widgets.h"
@@ -149,22 +149,6 @@ bool IsRuntimeTrace(const DebugTraceRecord& trace) {
         trace.phase.find("Train") != std::string::npos ||
         trace.status == "failed" ||
         trace.status == "warning";
-}
-
-bool ContainsIgnoreCase(const std::string& text, const std::string& query) {
-    if (query.empty()) {
-        return true;
-    }
-    auto it = std::search(
-        text.begin(),
-        text.end(),
-        query.begin(),
-        query.end(),
-        [](char a, char b) {
-            return std::tolower(static_cast<unsigned char>(a)) ==
-                   std::tolower(static_cast<unsigned char>(b));
-        });
-    return it != text.end();
 }
 
 bool IsAttentionTrace(const DebugTraceRecord& trace) {
@@ -630,90 +614,6 @@ void RenderSlowPathInspection(const DebugTraceRecord& trace) {
         "Timing semantics: host wall clock; no ArrayFire synchronization was forced.");
     ImGui::TextDisabled(
         "Largest observed stage is a ranking candidate, not a regression verdict or device-kernel profile.");
-}
-
-void RenderErrorCodeTimeline(const std::vector<DebugTraceRecord>& traces) {
-    const auto timeline = std::find_if(
-        traces.begin(), traces.end(),
-        [](const DebugTraceRecord& trace) {
-            return trace.phase == "ErrorCodeTimeline" &&
-                   JsonBool(trace.payload, "error_code_timeline", false);
-        });
-    if (timeline == traces.end()) {
-        return;
-    }
-
-    ImGui::Text("Error-code timeline");
-    ImGui::TextDisabled(
-        "Ordered by canonical trace capture, then runtime event sequence.");
-    ImGui::BeginChild("StudioDebuggerErrorCodeTimeline", ImVec2(0, 230), false);
-    const auto entries = timeline->payload.find("entries");
-    if (entries == timeline->payload.end() || !entries->is_array() ||
-        entries->empty()) {
-        ImGui::TextDisabled("No coded warnings or errors were captured.");
-        ImGui::EndChild();
-        return;
-    }
-
-    if (ImGui::BeginTable(
-            "StudioDebuggerErrorCodeTimelineTable", 5,
-            ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
-                ImGuiTableFlags_SizingStretchProp |
-                ImGuiTableFlags_ScrollY)) {
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, 30.0f);
-        ImGui::TableSetupColumn("Phase", ImGuiTableColumnFlags_WidthFixed, 110.0f);
-        ImGui::TableSetupColumn("Code", ImGuiTableColumnFlags_WidthFixed, 92.0f);
-        ImGui::TableSetupColumn("Severity", ImGuiTableColumnFlags_WidthFixed, 66.0f);
-        ImGui::TableSetupColumn("Where / message");
-        ImGui::TableHeadersRow();
-        for (const auto& entry : *entries) {
-            ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
-            ImGui::Text("%.0f", JsonNumber(entry, "ordinal"));
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(JsonString(entry, "phase").c_str());
-            ImGui::TableSetColumnIndex(2);
-            ImGui::TextUnformatted(JsonString(entry, "code").c_str());
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("%s | %s",
-                    JsonString(entry, "symbolic_name").c_str(),
-                    JsonString(entry, "subsystem").c_str());
-            }
-            ImGui::TableSetColumnIndex(3);
-            const std::string severity = JsonString(entry, "severity");
-            const ImVec4 severity_color = severity == "error"
-                ? DebuggerDanger()
-                : severity == "warning"
-                    ? DebuggerWarning()
-                    : DebuggerMuted();
-            ImGui::TextColored(severity_color, "%s", severity.c_str());
-            ImGui::TableSetColumnIndex(4);
-            const std::string node_name = JsonString(entry, "node_name");
-            if (!node_name.empty()) {
-                ImGui::Text("%s", node_name.c_str());
-                ImGui::SameLine();
-            }
-            ImGui::TextWrapped("%s", JsonString(entry, "message").c_str());
-            if (ImGui::IsItemHovered()) {
-                ImGui::BeginTooltip();
-                ImGui::Text("Source: %s",
-                            JsonString(entry, "source").c_str());
-                ImGui::Text("Run: %s",
-                            JsonString(entry, "source_run_id").c_str());
-                ImGui::Text("Component: %s",
-                            JsonString(entry, "component").c_str());
-                ImGui::EndTooltip();
-            }
-        }
-        ImGui::EndTable();
-    }
-    if (JsonBool(timeline->payload, "timeline_truncated", false)) {
-        ImGui::TextColored(
-            DebuggerWarning(),
-            "Timeline capped at %.0f entries.",
-            JsonNumber(timeline->payload, "entry_limit"));
-    }
-    ImGui::EndChild();
 }
 
 struct LayerTimingRow {
@@ -2168,7 +2068,7 @@ void StudioDebuggerPanel::RenderLastRun() {
 void StudioDebuggerPanel::RenderTrainingTrace() {
     RefreshLiveTrainingTrace();
 
-    ImGui::Text("Training Trace");
+    ImGui::TextColored(DebuggerBright(), "Execution");
     ImGui::BeginChild("StudioDebuggerTrainingTrace", ImVec2(0, 0), false);
 
     const auto& trace = session_.training_trace;
@@ -2226,7 +2126,7 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
                     ? "unknown"
                     : trace.requested_backend.c_str(),
                 trace.requested_device_id);
-    ImGui::SameLine(280);
+    SameLineIfFits(178.f);
     ImGui::Text("Effective: %s:%d",
                 trace.effective_backend.empty()
                     ? "unknown"
@@ -2343,24 +2243,8 @@ void StudioDebuggerPanel::RenderTrainingTrace() {
     }
 
     ImGui::Separator();
-    const int start = std::max(0, static_cast<int>(trace.recent_events.size()) - 8);
-    for (int i = start; i < static_cast<int>(trace.recent_events.size()); ++i) {
-        const auto& event = trace.recent_events[i];
-        ImVec4 color = event.status == "ok"
-            ? DebuggerText()
-            : DebuggerDanger();
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
-        ImGui::Text("%s", event.stage.c_str());
-        ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::TextDisabled("E%d B%d/%d loss=%.4f acc=%.2f%% %.2fms",
-                            event.epoch, event.batch, event.total_batches,
-                            event.loss, event.accuracy * 100.0f,
-                            event.duration_ms);
-        if (!event.message.empty()) {
-            ImGui::TextWrapped("  %s", event.message.c_str());
-        }
-    }
+    RenderEventPicker();
+    RenderEventList();
 
     ImGui::EndChild();
 
@@ -2535,8 +2419,8 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
     }
 
     std::map<std::string, std::vector<const TrainingTraceEvent*>> lanes;
-    for (const auto& event : trace.recent_events)
-        lanes[event.thread_id.empty() ? "(unknown)" : event.thread_id].push_back(&event);
+    for (const auto* event : VisibleEvents())
+        lanes[event->thread_id.empty() ? "(unknown)" : event->thread_id].push_back(event);
 
     const float label_w = 92.0f;
     const float row_h = 34.0f;
@@ -2589,8 +2473,8 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
     ImGui::BeginChild("StudioDebuggerRuntimeTimeline", ImVec2(0, std::min(220.0f, content_h)), false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
-    if (trace.recent_events.empty()) {
-        ImGui::TextDisabled("No runtime events captured.");
+    if (lanes.empty()) {
+        ImGui::TextDisabled("No visible events.");
         ImGui::EndChild();
         return;
     }
@@ -2655,11 +2539,8 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
         }
     }
 
-    const auto event_key = [](const std::string& thread_id, const TrainingTraceEvent& event) {
-        // Identity from the event itself, not its position: the recent
-        // window slides while training runs.
-        return thread_id + "|" + event.timestamp + "|" + event.stage + "|" + std::to_string(event.epoch) + "|" +
-               std::to_string(event.batch);
+    const auto event_key = [this](const std::string&, const TrainingTraceEvent& event) {
+        return EventKey(event);
     };
     // A failed event is drawn red and a warning amber (the Debugger's status
     // words); any other status (ok, device_resident, early_stopped ...) in its
@@ -2893,14 +2774,16 @@ void StudioDebuggerPanel::RenderRuntimeTimeline(const TrainingTraceSummary& trac
 
 void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
     ImGui::Spacing();
-    ImGui::Text("Memory Trace");
+    ImGui::TextColored(DebuggerBright(), "Memory");
     ImGui::BeginChild("StudioDebuggerMemoryTrace", ImVec2(0, 0), false);
 
     const TrainingTraceEvent* latest = nullptr;
     uint64_t max_bytes = 0;
     std::vector<const TrainingTraceEvent*> snapshots;
+    RenderEventPicker();
     snapshots.reserve(trace.recent_events.size());
-    for (const auto& event : trace.recent_events) {
+    for (const auto* row : VisibleEvents()) {
+        const auto& event = *row;
         const uint64_t event_max = std::max(
             std::max(event.cpu_allocated_bytes, event.cpu_peak_bytes),
             std::max(event.af_allocated_bytes, event.af_locked_bytes));
@@ -2918,14 +2801,13 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
         return;
     }
 
-    ImGui::Text("Latest: %s  epoch %d batch %d/%d",
-                latest->stage.c_str(),
-                latest->epoch,
-                latest->batch,
-                latest->total_batches);
-    ImGui::SameLine();
-    ImGui::TextDisabled("snapshots: %d", static_cast<int>(snapshots.size()));
-
+    ImGui::TextWrapped("Latest    %s    Epoch %d", latest->stage.c_str(), latest->epoch);
+    if (latest->batch > 0) {
+        SameLineIfFits(140.0f);
+        ImGui::Text("Batch %d of %d", latest->batch, latest->total_batches);
+    }
+    SameLineIfFits(130.0f);
+    ImGui::TextDisabled("%d snapshots", static_cast<int>(snapshots.size()));
     const ImVec2 graph_pos = ImGui::GetCursorScreenPos();
     const float graph_w = std::max(260.0f, ImGui::GetContentRegionAvail().x);
     const float graph_h = 82.0f;
@@ -2987,6 +2869,7 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
             ? static_cast<size_t>(normalized * static_cast<float>(point_count - 1) + 0.5f)
             : 0;
         const TrainingTraceEvent& event = *snapshots[start + std::min(relative, point_count - 1)];
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) selected_runtime_event_key_=EventKey(event);
         ImGui::BeginTooltip();
         ImGui::Text("%s", event.stage.c_str());
         DrawEventPosition(event);
@@ -3000,22 +2883,34 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
     }
 
     ImGui::TextColored(DebuggerSuccess(), "CyxWiz tensor allocator");
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize("ArrayFire allocated").x);
     ImGui::TextColored(DebuggerInfo(), "ArrayFire allocated");
-    ImGui::SameLine();
+    SameLineIfFits(ImGui::CalcTextSize("ArrayFire locked").x);
     ImGui::TextColored(DebuggerAccentText(), "ArrayFire locked");
-    ImGui::SameLine();
+    SameLineIfFits(150.0f);
     ImGui::TextDisabled("scale max %s", FormatBytesCompact(max_bytes).c_str());
+    ImGui::PushTextWrapPos(0.0f);
     ImGui::TextDisabled(
-        "These counters are the host tensors and the device buffers only: not the whole "
-        "process, framework heaps, mapped files or driver allocations. Tools > Monitoring > "
-        "Memory shows the whole process. Rising host tensors with flat device use can "
-        "still indicate host-side copies.");
+        "These counters cover host tensors and device buffers. For whole-process memory, open "
+        "Tools > Monitoring > Memory. Rising host usage with flat device usage can indicate host-side copies.");
+    ImGui::PopTextWrapPos();
 
-    const float full_w = std::max(120.0f, ImGui::GetContentRegionAvail().x - 140.0f);
+    // Reserve the label and value columns at the current font scale before sizing the bar.
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float label_w = ImGui::CalcTextSize("Device in use").x + gap;
+    const float value_w = ImGui::CalcTextSize("9999.9GB").x + gap;
     auto draw_bar = [&](const char* label, uint64_t bytes, ImU32 color) {
-        ImGui::Text("%-13s", label);
-        ImGui::SameLine(125.0f);
+        const float available = ImGui::GetContentRegionAvail().x;
+        const bool stacked = available < label_w + value_w + 64.0f;
+        const float full_w = stacked ? available : available - label_w - value_w;
+        const auto value = FormatBytesCompact(bytes);
+        ImGui::TextUnformatted(label);
+        if (stacked) {
+            SameLineIfFits(value_w);
+            ImGui::TextDisabled("%s", value.c_str());
+        } else {
+            ImGui::SameLine(label_w);
+        }
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float ratio = max_bytes > 0
             ? std::min(1.0f, static_cast<float>(static_cast<double>(bytes) / static_cast<double>(max_bytes)))
@@ -3024,10 +2919,18 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
         draw->AddRectFilled(p, ImVec2(p.x + full_w, p.y + 14.0f), DebuggerU32(DebuggerInputBg()), 3.0f);
         draw->AddRectFilled(p, ImVec2(p.x + full_w * ratio, p.y + 14.0f), color, 3.0f);
         ImGui::Dummy(ImVec2(full_w, 16.0f));
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", FormatBytesCompact(bytes).c_str());
+        if (!stacked) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", value.c_str());
+        }
     };
-
+    for (auto* e : snapshots) {
+        if (EventKey(*e) == selected_runtime_event_key_) {
+            latest = e;
+            ImGui::TextWrapped("Selection    %s    Epoch %d    Batch %d", e->stage.c_str(), e->epoch, e->batch);
+            break;
+        }
+    }
     // Host tensors are what the tensor allocator holds in main memory (not the
     // whole process); the peak is this run's.
     draw_bar("Host tensors", latest->cpu_allocated_bytes, DebuggerU32(DebuggerSuccess(), 0.9f));
@@ -3039,11 +2942,13 @@ void StudioDebuggerPanel::RenderMemoryTrace(const TrainingTraceSummary& trace) {
     ImGui::TextDisabled("ArrayFire buffers: alloc %llu  locked %llu",
                         static_cast<unsigned long long>(latest->af_alloc_buffers),
                         static_cast<unsigned long long>(latest->af_lock_buffers));
+    RenderEventList();
     ImGui::EndChild();
 }
 
 void StudioDebuggerPanel::RenderTensorLifecycle() {
-    ImGui::Text("Tensor Lifecycle");
+    if (ui::LinkButton("Open tensor watches")) section_view_[static_cast<int>(active_section_)] = 9;
+    ImGui::TextWrapped("Tensor lifecycle    %s",session_.run_id.c_str());
     ImGui::BeginChild("StudioDebuggerTensorLifecycle", ImVec2(0, 0), false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
@@ -3065,7 +2970,7 @@ void StudioDebuggerPanel::RenderTensorLifecycle() {
     ImGui::Text("Status: %s  entries %.0f",
                 lifecycle->status.c_str(),
                 JsonNumber(payload, "entry_count"));
-    ImGui::SameLine(260.0f);
+    SameLineIfFits(220.f);
     if (JsonBool(payload, "runtime_backend_observed", false)) {
         ImGui::Text("Backend: %s / %s",
                     JsonString(payload, "effective_backend", "unobserved").c_str(),
@@ -3101,9 +3006,9 @@ void StudioDebuggerPanel::RenderTensorLifecycle() {
                           ImGuiTableFlags_BordersInnerV |
                           ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_Resizable |
-                          ImGuiTableFlags_ScrollY |
+                          ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 245))) {
+                          ImVec2(0, 245), 1000.f)) {
         ImGui::TableSetupColumn("Relation", ImGuiTableColumnFlags_WidthFixed, 105.0f);
         ImGui::TableSetupColumn("Origin", ImGuiTableColumnFlags_WidthStretch, 1.3f);
         ImGui::TableSetupColumn("Shape", ImGuiTableColumnFlags_WidthFixed, 90.0f);
@@ -3906,7 +3811,35 @@ void StudioDebuggerPanel::RenderShapeProphecyTrace() {
 }
 
 void StudioDebuggerPanel::RenderBackendDecisionAudit() {
-    ImGui::Text("Backend Decision Audit");
+    static const char* const modes[] = {"Providers","Uploads","Host reads","Placement"};
+    SubViewSelector("##backend",modes,4,&backend_view_);
+    if (backend_view_ != 3) {
+        const auto& t = session_.training_trace;
+        const auto& groups = backend_view_ == 0 ? t.provider_groups :
+                             backend_view_ == 1 ? t.host_upload_groups : t.arrayfire_host_sync_groups;
+        ImGui::BeginChild("##backendGroups");
+        ImGui::TextWrapped("Training run    %s", t.run_id.empty() ? "Unavailable" : t.run_id.c_str());
+        if (groups.empty()) ImGui::TextWrapped("No observed operations retained for this source.");
+        if (backend_view_ == 0)
+            ImGui::TextWrapped("Unserved operations are reported once per operation and run.");
+        for (size_t i=0; i<groups.size(); ++i) {
+            const auto& g = groups[i];
+            ImGui::PushID(static_cast<int>(i));
+            const auto title = g.operation + "    " + g.category + "    (" + std::to_string(g.event_count) + ")";
+            if (ImGui::CollapsingHeader(title.c_str(),i==0?ImGuiTreeNodeFlags_DefaultOpen:0)) {
+                ImGui::TextWrapped("Reason    %s",g.reason.c_str());
+                if (!g.layout.empty()) ImGui::TextWrapped("%s    %s",backend_view_?"Layout":"Device",g.layout.c_str());
+                if (backend_view_) {
+                    ImGui::TextWrapped("Transfer    %s",FormatBytesCompact(g.bytes).c_str());
+                    if (!g.shape.empty()) ImGui::TextWrapped("%s    %s",g.dtype.c_str(),FormatShape(g.shape).c_str());
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        return;
+    }
+    ImGui::TextWrapped("Compiler decisions    %s",session_.run_id.c_str());
     ImGui::BeginChild("StudioDebuggerBackendDecisionAudit", ImVec2(0, 0), false,
                       ImGuiWindowFlags_HorizontalScrollbar);
 
@@ -3929,13 +3862,13 @@ void StudioDebuggerPanel::RenderBackendDecisionAudit() {
                 summary->status.c_str(),
                 JsonNumber(payload, "placement_count"),
                 JsonNumber(payload, "actual_backend_observed_count"));
-    ImGui::SameLine(500.0f);
+    SameLineIfFits(115.f);
     ImGui::TextDisabled("attention %.0f",
                         JsonNumber(payload, "attention_count"));
 
     if (JsonBool(payload, "linked_execution_context_available", false)) {
         ImGui::TextDisabled(
-            "Linked context: %s | %s | residency %s",
+            "Linked context    %s    %s    residency %s",
             JsonString(payload, "linked_execution_scope", "unobserved").c_str(),
             JsonString(payload, "linked_effective_backend", "unobserved").c_str(),
             JsonString(payload, "linked_residency_verdict", "unobserved").c_str());
@@ -3962,9 +3895,9 @@ void StudioDebuggerPanel::RenderBackendDecisionAudit() {
     if (ImGui::BeginTable("StudioDebuggerBackendDecisionAuditTable", 7,
                           ImGuiTableFlags_RowBg |
                           ImGuiTableFlags_Resizable |
-                          ImGuiTableFlags_ScrollY |
+                          ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY |
                           ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, 285))) {
+                          ImVec2(0, 285), 1100.f)) {
         ImGui::TableSetupColumn("Node",
             ImGuiTableColumnFlags_WidthStretch, 1.3f);
         ImGui::TableSetupColumn("Intended",
@@ -4258,39 +4191,95 @@ void StudioDebuggerPanel::RenderTraceTimeline() {
     ImGui::EndChild();
 }
 
-void StudioDebuggerPanel::RenderStudioEvents() {
-    RenderErrorCodeTimeline(session_.traces);
-    ImGui::Spacing();
-    ImGui::Text("Studio events");
-    ImGui::BeginChild("StudioDebuggerStudioEvents", ImVec2(0, 130), false);
-
-    if (session_.studio_events.empty()) {
-        ImGui::TextDisabled("No Studio events captured for this run.");
-        ImGui::EndChild();
-        return;
+void StudioDebuggerPanel::RenderDiagnostics() {
+    int& view=section_view_[static_cast<int>(active_section_)];
+    const auto source=session_.run_id + "/" + std::to_string(view) + "/";
+    if (!diagnostic_key_.starts_with(source)) {
+        diagnostic_key_.clear();
+        diagnostic_title_.clear();
+        diagnostic_kind_=0;
+        diagnostic_filter_[0]=0;
     }
-
-    for (const auto& event : session_.studio_events) {
-        ImVec4 color = DebuggerText();
-        if (event.status == "passed" || event.status == "ready" || event.status == "started") {
-            color = DebuggerInfo();
-        } else if (event.status == "failed" || event.status == "blocked") {
-            color = DebuggerDanger();
+    ImGui::BeginChild("##diagnostics");
+    ImGui::TextColored(DebuggerBright(),view ? "Studio events" : "Error codes");
+    ImGui::TextWrapped("Debug run    %s",session_.run_id.empty()?"No run selected":session_.run_id.c_str());
+    ImGui::SetNextItemWidth(std::min(280.f,ImGui::GetContentRegionAvail().x));
+    ImGui::InputTextWithHint("##find","Search messages, nodes or sources",diagnostic_filter_,sizeof(diagnostic_filter_));
+    SameLineIfFits(160.f);
+    ImGui::SetNextItemWidth(140.f);
+    std::vector<const char*> options = view
+        ? std::vector<const char*>{"All statuses", "failed", "blocked", "passed", "ready", "started"}
+        : std::vector<const char*>{"All severities", "error", "warning", "info"};
+    if (view) {
+        for (const auto& event : session_.studio_events) {
+            if (!event.status.empty() &&
+                std::find(options.begin(), options.end(), event.status) == options.end()) {
+                options.push_back(event.status.c_str());
+            }
         }
-
-        ImGui::PushStyleColor(ImGuiCol_Text, color);
-        ImGui::TextUnformatted(event.action.c_str());
+    }
+    if (diagnostic_kind_ >= static_cast<int>(options.size())) diagnostic_kind_ = 0;
+    ImGui::Combo("##severity", &diagnostic_kind_, options.data(), static_cast<int>(options.size()));
+    SameLineIfFits(72.f);
+    if (ui::GhostButton("Clear")) { diagnostic_kind_=0; diagnostic_filter_[0]=0; }
+    ImGui::Separator();
+    int count=0, total=0;
+    bool visible=false;
+    auto row=[&](const std::string& name,const std::string& status,const std::string& message,
+                 const std::string& context,int node) {
+        const auto key=source+std::to_string(total++);
+        const auto title=name+"    "+status;
+        if (diagnostic_kind_ && status!=options[diagnostic_kind_]) return;
+        if (!ContainsIgnoreCase(title+" "+message+" "+context,diagnostic_filter_)) return;
+        ++count;
+        ImGui::PushID(total);
+        ImGui::PushStyleColor(ImGuiCol_Text,status=="warning" ? DebuggerWarning() :
+            status=="error" || status=="failed" || status=="blocked" ? DebuggerDanger() : DebuggerInfo());
+        const bool clicked=ImGui::Selectable(title.c_str(),key==diagnostic_key_);
         ImGui::PopStyleColor();
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s", event.status.c_str());
-        if (!event.message.empty()) {
-            ImGui::TextWrapped("  %s", event.message.c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s",title.c_str(),context.c_str());
+        if (clicked || diagnostic_key_.empty() || diagnostic_key_==source) {
+            diagnostic_key_=key;
+            diagnostic_title_=title;
+            diagnostic_body_=message;
+            diagnostic_source_=context;
+            diagnostic_node_=node;
         }
+        visible |= key==diagnostic_key_;
+        if (!message.empty()) ImGui::TextWrapped("%s",message.c_str());
+        ImGui::Separator();
+        ImGui::PopID();
+    };
+    if (view) {
+        for (const auto& e:session_.studio_events)
+            row(e.action,e.status,e.message,"Time    "+(e.timestamp.empty()?"Unknown":e.timestamp)+
+                "\nRun    "+e.run_id+"\nGraph    "+std::to_string(e.graph_hash)+"\nSelection    "+
+                (e.selected_node_id<0?"None":std::to_string(e.selected_node_id)),
+                e.graph_hash==session_.graph_hash && e.run_id==session_.run_id ? e.selected_node_id : -1);
+    } else for (const auto& record:session_.traces) {
+        if (record.phase!="ErrorCodeTimeline" || !JsonBool(record.payload,"error_code_timeline",false)) continue;
+        const auto entries=record.payload.find("entries");
+        if (entries==record.payload.end() || !entries->is_array()) continue;
+        for (const auto& e:*entries) {
+            const auto run=JsonString(e,"source_run_id");
+            const auto node=JsonString(e,"node_name");
+            row(std::to_string(int(JsonNumber(e,"ordinal")))+"    "+JsonString(e,"code")+"    "+JsonString(e,"phase"),
+                JsonString(e,"severity"),(node.empty()?"":node+"    ")+JsonString(e,"message"),
+                JsonString(e,"symbolic_name")+"\nSource    "+JsonString(e,"source")+"\nRun    "+run+
+                "\nSubsystem    "+JsonString(e,"subsystem")+"\nComponent    "+JsonString(e,"component"),
+                run==session_.run_id ? int(JsonNumber(e,"node_id",-1)) : -1);
+        }
+        if (JsonBool(record.payload,"timeline_truncated",false))
+            ImGui::TextColored(DebuggerWarning(),"Limited to %.0f records",JsonNumber(record.payload,"entry_limit"));
+        break;
     }
-
+    if (diagnostic_key_.empty()) diagnostic_key_=source;
+    if (!total) ImGui::TextWrapped("No records captured for this view.");
+    else ImGui::TextDisabled("%d of %d records",count,total);
+    if (!visible && !diagnostic_title_.empty()) ImGui::TextWrapped("Selection hidden by filters.");
+    if (!inspector_beside_workspace_) RenderEvidenceInspector();
     ImGui::EndChild();
 }
-
 void StudioDebuggerPanel::RenderTextPayloadInspector(const DebugTraceRecord& trace) {
     if (!IsPreprocessingTrace(trace) || trace.payload.empty()) {
         return;
