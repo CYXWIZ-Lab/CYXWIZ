@@ -722,7 +722,9 @@ void AsyncTaskManager::WorkerThread() {
             entry.owned = task->owned_;
             entry.owner = task->owner_;
             entry.owner_key = task->owned_ ? task->owner_.lock().get() : nullptr;
-            entry.callback = [cb = task->completion_callback_, success, error]() {
+            // Only the main-thread queue needs the one-shot completion. A
+            // copy in task history would retain its graph/model after delivery.
+            entry.callback = [cb = std::move(task->completion_callback_), success, error = std::move(error)]() {
                 cb(success, error);
             };
             EnqueueMainThread(std::move(entry), generation);

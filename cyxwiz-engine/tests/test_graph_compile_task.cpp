@@ -34,12 +34,17 @@ void RunGraphCompileTaskTests() {
     gui::MLNode node; node.id=7;
     std::vector<gui::MLNode> nodes{node};
     const auto start=std::chrono::steady_clock::now();
-    auto request=SubmitGraphCompileTask(nodes,{},
-        [&](bool ok,const std::string&,TrainingConfiguration config) {
+    auto graph = std::make_shared<const GraphCompileSnapshot>(GraphCompileSnapshot{nodes, {}});
+    std::weak_ptr<const GraphCompileSnapshot> retained = graph;
+    const gui::MLNode* compiled = nullptr;
+    auto request=SubmitGraphCompileSnapshot(graph,
+        [&, graph](bool ok,const std::string&,TrainingConfiguration config) {
+            Require(compiled == graph->nodes.data(), "UI handoff must share the worker snapshot");
             Require(std::this_thread::get_id()==ui,"completion must run on UI thread");
             Require(ok&&config.input_size==7,"snapshot result"); complete=true;
         },[&](const auto& snapshot,const auto&) {
             Require(std::this_thread::get_id()!=ui,"compile must run on worker");
+            compiled = snapshot.data();
             entered=true;
             const auto limit=std::chrono::steady_clock::now()+5s;
             while(!release&&std::chrono::steady_clock::now()<limit) std::this_thread::sleep_for(1ms);
@@ -48,6 +53,7 @@ void RunGraphCompileTaskTests() {
         });
     const auto submit_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
     Require(submit_ms<200,"submission must not wait for compile");
+    graph.reset();
     nodes[0].id=99;
     Await([&]{return entered.load();});
     for(int i=0;i<10;++i) {
@@ -57,6 +63,30 @@ void RunGraphCompileTaskTests() {
     Require(heartbeats==10&&!complete,"main callback pumping must remain responsive during compile");
     release=true;
     Await([&]{return complete;});
+    Require(retained.expired(), "finished task history must release the graph after UI handoff");
+    // Block the single worker so cancellation is guaranteed to precede
+    // dispatch. The queued body will never enter LambdaTask::Execute.
+    std::atomic<bool> blocked = false, unblock = false;
+    tasks.RunAsync("hold compile worker", [&](auto&) {
+        blocked = true;
+        const auto limit = std::chrono::steady_clock::now() + 5s;
+        while (!unblock && std::chrono::steady_clock::now() < limit) std::this_thread::sleep_for(1ms);
+    });
+    Await([&] { return blocked.load(); });
+    auto queued_graph = std::make_shared<const GraphCompileSnapshot>(GraphCompileSnapshot{nodes, {}});
+    std::weak_ptr<const GraphCompileSnapshot> queued_data = queued_graph;
+    bool cancelled = false;
+    std::atomic<bool> compiled_cancelled = false;
+    auto queued_task = SubmitGraphCompileSnapshot(std::move(queued_graph),
+        [&](bool ok, const std::string&, TrainingConfiguration) { cancelled = !ok; },
+        [&](const auto&, const auto&) {
+            compiled_cancelled = true;
+            return TrainingConfiguration{};
+        });
+    queued_task->RequestCancel();
+    unblock = true;
+    Await([&] { return cancelled; });
+    Require(!compiled_cancelled && queued_data.expired(), "queued cancellation must release the unused graph");
     for(int mode=0;mode<3;++mode) {
         bool delivered=false;
         auto task=SubmitGraphCompileTask({}, {},

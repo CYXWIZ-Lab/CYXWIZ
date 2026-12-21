@@ -5917,8 +5917,10 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
     }
     const auto fingerprint = cyxwiz::ModelGraphHash(nodes, links);
     const std::weak_ptr<int> lifetime = test_callback_lifetime_;
-    test_preparation_task_ = cyxwiz::SubmitGraphCompileTask(nodes, links,
-        [this, lifetime, nodes, links, model, fingerprint](bool success,
+    auto graph = std::make_shared<const cyxwiz::GraphCompileSnapshot>(
+        cyxwiz::GraphCompileSnapshot{nodes, links});
+    test_preparation_task_ = cyxwiz::SubmitGraphCompileSnapshot(graph,
+        [this, lifetime, graph, model, fingerprint](bool success,
             const std::string& error, cyxwiz::TrainingConfiguration config) {
             if (lifetime.expired()) return;
             test_preparation_task_.reset();
@@ -5936,7 +5938,7 @@ void MainWindow::StartTestingFromGraph(const std::vector<MLNode>& nodes, const s
                 ShowOperationError("Cannot run test", busy + ". Run Test again when it has finished.");
                 return;
             }
-            try { StartTestingWithConfig(nodes, links, std::move(config)); }
+            try { StartTestingWithConfig(graph->nodes, graph->links, std::move(config)); }
             catch (const std::exception& error) { spdlog::error("Run Test launch failed: {}", error.what()); }
         });
 }

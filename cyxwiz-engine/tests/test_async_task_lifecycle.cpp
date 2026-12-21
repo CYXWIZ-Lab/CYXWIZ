@@ -453,6 +453,16 @@ void FinishedTaskReleasesItsCaptures() {
     }), "task completed");
     Check(WaitFor([&] { return manager.GetActiveTaskCount() == 0; }), "task retired");
     Check(watch.expired(), "the finished task released what it captured");
+
+    auto result = std::make_shared<int>(42);
+    std::weak_ptr<int> retained = result;
+    bool delivered = false;
+    const auto callback_id = manager.RunAsync("delivers captured data", [](auto&) {}, nullptr,
+        [result, &delivered](bool ok, const std::string&) { delivered = ok && *result == 42; });
+    result.reset();
+    Check(WaitFor([&] { manager.ProcessCompletedCallbacks(); return delivered; }), "completion received data");
+    Check(manager.GetTask(callback_id) != nullptr && retained.expired(),
+          "completed task remains listed without holding the callback payload");
     Check(manager.Shutdown(2s).drained, "shutdown after the capture check");
 }
 // 11: RunHere runs on the calling thread, is listed as active while it runs
