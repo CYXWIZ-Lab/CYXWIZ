@@ -570,7 +570,7 @@ int main() {
         graph.project = StudioProjectKey(path);
         graph.revision = 42;
         graph.nodes = {{7, 1, "Shared"}};
-        auto save = [&](const std::string& id, float input, bool omit) {
+        auto save = [&](const std::string& id, float input, bool omit, bool gradients = true) {
             TrainingRunRecord run;
             run.run_id = id;
             run.studio_graph = graph.Encode();
@@ -591,8 +591,17 @@ int main() {
                     if (id == q.b && epoch == 2 && call == 2) y.MutableData<float>()[1] = .25f;
                     layer.tensors.push_back({CapturedTensorRole::Input, "input", x});
                     layer.tensors.push_back({CapturedTensorRole::Output, "output", y});
+                    // Same module, different holding invocation. Order and call number
+                    // must not be used as the identity of a parameter gradient.
+                    if (gradients && call == (id == q.a ? 0u : 2u)) {
+                        layer.tensors.push_back({CapturedTensorRole::Gradient, "weight", y});
+                        if (!omit || epoch == 2)
+                            layer.tensors.push_back({CapturedTensorRole::Gradient, "bias", x});
+                    }
                 }
-                Check(SaveLayerCapture(LayerCapture({}, std::move(layers), 0, 0), id, EpochCaptureLabel(epoch)),
+                LayerCaptureOptions options;
+                options.gradients = gradients;
+                Check(SaveLayerCapture(LayerCapture(options, std::move(layers), 0, 0), id, EpochCaptureLabel(epoch)),
                       "save repeated layer calls");
             }
         };
@@ -606,11 +615,38 @@ int main() {
         q.absolute = .25;
         result = diff::Compare(q);
         Check(result.values == 6 && !result.gaps && !result.hits, "epoch filter and exact threshold");
+        q.kind = diff::Kind::Gradients;
+        result = diff::Compare(q);
+        Check(result.values == 4 && result.gaps == 0 && !result.hits, "gradient threshold equality passes");
+        q.absolute = 0;
+        q.epoch = 0;
+        result = diff::Compare(q);
+        Check(result.modules.size() == 2 && result.gradient_tensors == 4 && result.paired_gradients == 3 &&
+              result.modules[0].paired == 1 && result.modules[1].paired == 2 && result.modules[1].target == 3 &&
+              result.rows[0].output == "bias" && result.rows[0].gap == "Missing in B" &&
+              result.values == 6 && result.gaps == 1 && result.hits == 1 &&
+              result.first.row == 3 && result.first.offset == 1 && result.rows[3].call == 0,
+              "gradient identities, scan order, coverage and first observation across repeated calls");
+        std::swap(q.a, q.b);
+        result = diff::Compare(q);
+        Check(result.gaps == 1 && result.rows.front().gap == "Missing in A", "gradient gap follows reference swap");
+        std::swap(q.a, q.b);
+        save(q.b, 1, false, false);
+        result = diff::Compare(q);
+        Check(result.values == 0 && result.gaps == 2 && result.modules.empty() &&
+              result.rows.front().gap.find("unavailable in B") != std::string::npos, "gradient capture off is unavailable");
+        q.kind = diff::Kind::Outputs;
+        Check(diff::Compare(q).values == 12, "disabled gradients leave outputs intact");
+        q.kind = diff::Kind::Gradients;
         save(q.b, 2, false);
+        Check(diff::Compare(q).blocked, "gradient evaluation batch mismatch");
+        q.kind = diff::Kind::Outputs;
         Check(diff::Compare(q).blocked, "mismatched first input blocks comparison");
         ++graph.revision;
         save(q.b, 1, false);
         Check(diff::Compare(q).blocked, "edited graph blocks comparison");
+        q.kind = diff::Kind::Gradients;
+        Check(diff::Compare(q).blocked, "edited graph blocks gradient comparison");
         std::error_code ec;
         fs::remove_all(path, ec);
     }

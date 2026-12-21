@@ -6,11 +6,14 @@
 
 namespace cyxwiz::training_difference {
 
+enum class Kind { Outputs, Gradients };
+
 struct Request {
     std::string a, b;
     std::filesystem::path project;
     int epoch = 0;
     double absolute = 1e-6, relative = 1e-5;
+    Kind kind = Kind::Outputs;
 };
 struct Error {
     double absolute, relative, allowed;
@@ -31,6 +34,12 @@ struct Row {
     std::vector<size_t> shape;
     std::vector<double> a, b;
     std::vector<uint32_t> hits;
+    size_t module = 0;
+};
+// Consecutive named gradients belonging to one module in one epoch.
+struct ModuleGroup {
+    int begin, end, target;
+    size_t paired, hits;
 };
 struct Position {
     int row = -1;
@@ -44,6 +53,8 @@ struct Report {
     bool blocked = false, uncertain = false;
     int update_epoch = 0, update = 0;
     Position first;
+    std::vector<ModuleGroup> modules;
+    size_t gradient_tensors = 0, paired_gradients = 0;
     Position Next(Position from, bool backwards) const;
 };
 Report Compare(const Request& request);

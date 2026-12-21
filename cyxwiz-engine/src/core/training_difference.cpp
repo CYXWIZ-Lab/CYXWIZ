@@ -189,13 +189,13 @@ void Align(Report& out, const TrainingRunRecord& a, const TrainingRunRecord& b, 
 }
 
 using Key = std::tuple<int, size_t, size_t, std::string, int>;
-struct Output {
+struct Observation {
     Key key;
     std::string name;
     const Tensor* tensor;
 };
-std::vector<Output> Outputs(const LayerCapture& capture) {
-    std::vector<Output> rows;
+std::vector<Observation> Outputs(const LayerCapture& capture) {
+    std::vector<Observation> rows;
     for (const auto& layer : capture.Layers()) {
         auto add = [&](const std::string& name, int pin, const Tensor* tensor) {
             rows.push_back({{layer.node_id, layer.module_index, layer.invocation, name, pin}, layer.node_name, tensor});
@@ -235,25 +235,36 @@ bool Read(const Tensor& t, std::vector<double>& values) {
     return true;
 }
 
-void Scan(Report& out, const Request& q, int epoch, const LayerCapture& a, const LayerCapture& b) {
-    auto left = Outputs(a), right = Outputs(b);
-    std::map<Key, size_t> countA, countB, index;
-    for (auto& r : left) ++countA[r.key];
-    for (size_t i = 0; i < right.size(); ++i) {
-        ++countB[right[i].key];
-        index[right[i].key] = i;
+// Gradients are collected once per module after evaluation backward. The
+// forward invocation holding them is a storage detail, not a backward call.
+struct GradientPair {
+    std::string name;
+    const Tensor* side[2]{};
+    bool duplicate = false;
+};
+using GradientKey = std::tuple<size_t, int, std::string>;
+void CollectGradients(std::map<GradientKey, GradientPair>& pairs, const LayerCapture& capture, int side) {
+    for (const auto& layer : capture.Layers()) for (const auto& t : layer.tensors) {
+        if (t.role != CapturedTensorRole::Gradient) continue;
+        auto& p = pairs[{layer.module_index, layer.node_id, t.name}];
+        if (p.name.empty()) p.name = layer.node_name;
+        if (p.side[side]) p.duplicate = true;
+        p.side[side] = &t.tensor;
     }
-    auto add = [&](const Output& r, const Tensor* other, std::string gap) {
+}
+
+void Scan(Report& out, const Request& q, int epoch, const LayerCapture& a, const LayerCapture& b) {
+    const bool gradients = q.kind == Kind::Gradients;
+    auto add = [&](const Observation& r, const Tensor* other, std::string gap) {
         auto& row = out.rows.emplace_back();
         row.epoch = epoch;
         row.name = r.name;
-        size_t module;
-        std::tie(row.node, module, row.call, row.output, row.pin) = r.key;
-        ++row.call;
+        std::tie(row.node, row.module, row.call, row.output, row.pin) = r.key;
+        if (!gradients) ++row.call;
         const auto* t = r.tensor;
         if (t) row.shape = t->Shape();
         if (gap.empty()) {
-            if (!t || !other || row.node < 0) gap = "Output or node identity unavailable";
+            if (!t || !other || row.node < 0) gap = "Tensor or node identity unavailable";
             else if (row.shape != other->Shape() || t->GetDataType() != other->GetDataType()) gap = "Shape or type differs";
             else if (t->NumElements() > 8000000 - out.values) gap = "Inspection limit reached. Select one epoch.";
             else if (!Read(*t, row.a) || !Read(*other, row.b)) gap = "Empty or unsupported tensor";
@@ -272,6 +283,40 @@ void Scan(Report& out, const Request& q, int epoch, const LayerCapture& a, const
         }
         out.values += row.a.size();
     };
+    if (gradients) {
+        std::map<GradientKey, GradientPair> pairs;
+        CollectGradients(pairs, a, 0);
+        CollectGradients(pairs, b, 1);
+        for (const auto& [key, p] : pairs) {
+            const auto& [module, node, name] = key;
+            std::string reason;
+            if (p.duplicate) reason = "Ambiguous gradient identity";
+            else if (module == CapturedLayer::kGraphOperation || name.empty()) reason = "Unknown module or parameter";
+            else if (!p.side[0]) reason = "Missing in A";
+            else if (!p.side[1]) reason = "Missing in B";
+            const int index = static_cast<int>(out.rows.size());
+            add({{node, module, 0, name, -1}, p.name, p.side[0] ? p.side[0] : p.side[1]}, p.side[1], reason);
+            const auto& row = out.rows.back();
+            if (out.modules.empty() || out.modules.back().end != index ||
+                out.rows[index-1].epoch != epoch || out.rows[index-1].module != module || out.rows[index-1].node != node)
+                out.modules.push_back({index, index, index, 0, 0});
+            auto& group = out.modules.back();
+            ++group.end;
+            ++out.gradient_tensors;
+            if (row.gap.empty()) { ++group.paired; ++out.paired_gradients; }
+            if (!group.hits && (!row.hits.empty() || (!row.gap.empty() && out.rows[group.target].gap.empty())))
+                group.target = index;
+            group.hits += row.hits.size();
+        }
+        return;
+    }
+    auto left = Outputs(a), right = Outputs(b);
+    std::map<Key, size_t> countA, countB, index;
+    for (auto& r : left) ++countA[r.key];
+    for (size_t i = 0; i < right.size(); ++i) {
+        ++countB[right[i].key];
+        index[right[i].key] = i;
+    }
     // Reference order wins. Insert B-only gaps before the next shared call.
     size_t next = 0;
     auto extra = [&](size_t end) {
@@ -362,12 +407,22 @@ Report Compare(const Request& q) {
         if (input == Status::Block) {
             AddCheck(out, "Evaluation batch", Status::Block, "First-layer input differs at epoch " + to_string(epoch) + ".");
             out.rows.clear(); out.values = out.hits = out.gaps = 0; out.first = {};
+            out.modules.clear(); out.gradient_tensors = out.paired_gradients = 0;
             return out;
         }
         unknown |= input == Status::Unknown;
         if (out.blocked) continue;
+        if (q.kind == Kind::Gradients && (!x->Options().gradients || !y->Options().gradients)) {
+            const auto side = x->Options().gradients ? "B" : y->Options().gradients ? "A" : "A and B";
+            gap(std::string("Parameter gradients unavailable in ") + side +
+                ". Enable Gradients in Layer capture before recording. Multiple losses disable gradient capture.");
+            continue;
+        }
         if (x->Truncated() || y->Truncated()) gap("Capture truncated");
+        const auto before = out.rows.size();
         Scan(out, q, epoch, *x, *y);
+        if (q.kind == Kind::Gradients && out.rows.size() == before)
+            gap("Neither capture contains named parameter gradients.");
     }
     AddCheck(out, "Evaluation batch", unknown ? Status::Unknown : Status::Match,
           unknown ? "Some inputs or labels unavailable. Inspection only." : "First-layer inputs and ordered evaluation labels match.");

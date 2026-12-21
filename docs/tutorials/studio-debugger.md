@@ -122,8 +122,9 @@ computation.
 ## Clean up and continue
 
 To check a second recording, [find the first numerical difference between
-two training runs](studio-debugger-differences.md). Keep layer capture enabled
-and use the same project, graph, device and seeds for both runs.
+two training runs](studio-debugger-differences.md). Save **Activations** and
+**Gradients** to compare both forward outputs and parameter gradients.
+Use the same project, graph, device and seeds for both runs.
 
 Keep the project copy and recording for [Watch tensors and pause training](studio-debugger-watches.md).
 To finish here, restore your [layer capture settings](../user-guide/training/layer-capture.md)
