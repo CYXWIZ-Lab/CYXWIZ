@@ -3,6 +3,7 @@
 #include "../src/core/node_executors/text_tokenizer_operator.h"
 #include <arrow/util/key_value_metadata.h>
 #include "../src/gui/graph_training_launcher.h"
+#include "../src/gui/graph_training_inputs.h"
 
 #include "../src/core/arrow_dataset.h"
 #include "../src/core/graph_training_prep.h"
@@ -189,6 +190,37 @@ cyxwiz::TrainingConfiguration MakeRoleConfig(
     config.dataset_roles.test.source_node_id = 11;
     config.dataset_roles.test.externally_supplied = true;
     return config;
+}
+
+void CheckLaunchInputs() {
+    auto config = MakeRoleConfig("train", "test");
+    config.dataset_roles.dev.source_node_id = 12;
+    std::vector<gui::MLNode> nodes = {MakeRoleDataInputNode(10, "Train", "train"),
+                                      MakeRoleDataInputNode(11, "Test", "test"),
+                                      MakeRoleDataInputNode(12, "Dev", "dev")};
+    for (int i = 0; i < 512; ++i) {
+        auto& step = nodes.emplace_back();
+        step.id = 100 + i;
+        step.type = gui::NodeType::Dense;
+        step.description.assign(4096, 'x');
+        step.parameters["label_col"] = i < 508 ? "other" : i == 511 ? "target" : "price";
+    }
+    const auto sources = gui::detail::MissingValueSources(nodes, config);
+    const auto inputs = gui::detail::CaptureTrainingSteps(nodes, "price", "target");
+    config.dataset_roles.dev.source_node_id = 10;
+    config.dataset_roles.test.source_node_id = 9999;
+    Check(gui::detail::MissingValueSources(nodes, config).size() == 1, "skip duplicate and missing sources");
+    Check(gui::detail::CaptureTrainingSteps(nodes, "price", "price").label_steps.size() == 1 &&
+              gui::detail::CaptureTrainingSteps(nodes, "", "").label_steps.empty(),
+          "identical or absent targets require at most one label step");
+    nodes.clear();
+    Check(sources.size() == 3 && sources[0].name == "Train" && sources[1].name == "Dev" &&
+              sources[2].name == "Test", "report retains the original source names");
+    Check(inputs.types.size() == 515 && inputs.types.front() == gui::NodeType::DataInput &&
+              inputs.types.back() == gui::NodeType::Dense, "preserve node types including repeated steps");
+    Check(inputs.label_steps.size() == 2 && inputs.label_steps[0].parameters.at("label_col") == "price" &&
+              inputs.label_steps[1].parameters.at("label_col") == "target",
+          "keep only the first step taking each requested label");
 }
 
 void CheckOverlapScans(cyxwiz::DataRegistry& registry) {
@@ -785,6 +817,7 @@ int main() {
     registry.UnregisterTabularDataset(kRoleMissingLabelDataset);
     registry.UnregisterTabularDataset(kRoleMismatchedFeatureDataset);
     registry.UnregisterTabularDataset(kRoleOverlappingIdDataset);
+    CheckLaunchInputs();
     CheckOverlapScans(registry);
     CheckCausalExternalRoleLaunch(registry);
     CheckLaunchReadinessAtCompile(registry);

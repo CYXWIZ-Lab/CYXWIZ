@@ -1,4 +1,5 @@
 #include "graph_training_launcher.h"
+#include "graph_training_inputs.h"
 #include "../core/user_folders.h"
 
 #include "../core/graph_training_prep.h"
@@ -598,7 +599,7 @@ GraphMaterializationPreflightResult PreflightGraphMaterialization(
 
 GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     const std::vector<MLNode>& nodes,
-    const std::vector<NodeLink>& links,
+    const std::vector<NodeLink>& /*links*/,
     cyxwiz::TrainingConfiguration config,
     cyxwiz::DataRegistry& registry,
     std::weak_ptr<cyxwiz::TrainingPlotPanel> plot_panel,
@@ -740,6 +741,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
     result.epochs = epochs;
     result.batch_size = batch_size;
 
+    auto steps = detail::CaptureTrainingSteps(nodes, label_column, config.target.primary_column);
     auto materialization_cache_config =
         DefaultMaterializationCacheConfig(project_root);
     // Taken for this run; given back when the check below refuses it.
@@ -771,15 +773,14 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
 
     auto launch_task = std::make_shared<cyxwiz::LambdaTask>(
         kGraphTrainingPreparationTaskName,
-        [nodes,
-         links,
+        [steps = std::move(steps),
          config = std::move(config),
          &registry,
-         dataset_name,
-         label_column,
+         dataset_name = std::move(dataset_name),
+         label_column = std::move(label_column),
          epochs,
          batch_size,
-         cache_config = materialization_cache_config,
+         cache_config = std::move(materialization_cache_config),
          rebuild_requested,
          materialization_preflight_evidence =
              std::move(materialization_preflight_evidence),
@@ -843,7 +844,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 const std::string train_table = use_canvas ? prepared_dataset
                                                 : !config.training_data_needs_pipeline_run ? dataset_name
                                                                                             : std::string();
-                auto blocks = FindMissingTrainingValues(registry, config, nodes, train_table, label_column);
+                auto blocks = FindMissingTrainingValues(registry, config, steps.label_steps, train_table, label_column);
                 if (task.ShouldStop()) {
                     not_started();
                     return;
@@ -866,7 +867,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                         return;
                     }
                     cyxwiz::AsyncTaskManager::Instance().PostToMainThread(
-                        [on_missing_values, blocks = std::move(blocks)]() mutable {
+                        [on_missing_values = std::move(on_missing_values), blocks = std::move(blocks)]() mutable {
                             on_missing_values(std::move(blocks));
                         });
                     task.MarkCompleted("Not started: " + detail, "not_started");
@@ -946,7 +947,7 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 // step declares it wrote the label to. Missing from the
                 // result, training stops with its columns.
                 auto runtime_label = cyxwiz::ResolveRuntimeLabelColumn(effective_dataset_name,
-                                                                       effective_label_column, config, &nodes);
+                                                                       effective_label_column, config, &steps.label_steps);
                 if (!runtime_label.error.empty()) throw std::runtime_error(runtime_label.error);
                 effective_label_column = std::move(runtime_label.column);
                 cyxwiz::ReconcileRuntimeDatasetTarget(
@@ -956,8 +957,8 @@ GraphTrainingLaunchResult StartGraphTrainingFromCompiledConfig(
                 // straight to the Split, or a path it cannot make (images, read
                 // by their own batchers). Training reads the source as it is.
                 int table_steps = 0;
-                for (const auto& node : nodes)
-                    if (cyxwiz::ResolvePipelineRuntimeSupport(node.type).materializer_arrow_table_supported)
+                for (const auto type : steps.types)
+                    if (cyxwiz::ResolvePipelineRuntimeSupport(type).materializer_arrow_table_supported)
                         ++table_steps;
                 if (table_steps > 0 && !prepared_key.reason.empty()) {
                     spdlog::warn("StartTrainingFromGraph: {} table step(s) not applied to '{}': {}", table_steps,

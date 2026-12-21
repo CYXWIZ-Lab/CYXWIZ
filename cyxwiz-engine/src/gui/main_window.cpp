@@ -31,6 +31,7 @@
 #include "node_config_dialog.h"
 #include "../core/graph_topology_utils.h"
 #include "graph_training_launcher.h"
+#include "graph_training_inputs.h"
 #include "../core/training_input_preparation.h"
 #include "engine_graph_training_dispatch.h"
 #include "node_editor.h"
@@ -4242,7 +4243,8 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
         // The report is for this graph only: one opened or cleared during
         // the check gets no card for these columns and node ids.
         const uint64_t launch_graph = node_editor_ ? node_editor_->GraphGeneration() : 0;
-        auto on_missing_values = [this, nodes, source_dataset, launch_graph, held = static_cast<bool>(node_editor_callback),
+        auto on_missing_values = [this, sources = detail::MissingValueSources(nodes, config), source_dataset,
+                                  launch_graph, held = static_cast<bool>(node_editor_callback),
                                   not_started = marked ? marked->not_started : nullptr](
                                      std::vector<MissingValuesBlock> blocks) {
             const std::string why = "Not started: the data has missing values (the report says where).";
@@ -4256,12 +4258,12 @@ void MainWindow::StartTrainingFromGraph(const std::vector<MLNode>& nodes, const 
                 spdlog::info("Missing values: the graph changed during the check; no report");
                 return;
             }
-            ShowMissingValuesReport(blocks, nodes, source_dataset);
+            ShowMissingValuesReport(blocks, sources, source_dataset);
         };
 
         auto launch_result = StartGraphTrainingFromCompiledConfig(
             nodes, links, std::move(config), registry, plot_panel,
-            node_editor_callback, dispatch_training,
+            std::move(node_editor_callback), std::move(dispatch_training),
             memory_preflight.estimate_available
                 ? std::make_optional(memory_preflight.evidence)
                 : std::nullopt,
