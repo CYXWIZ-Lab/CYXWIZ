@@ -87,14 +87,14 @@ TaskInfo AsyncTask::GetInfo() const {
     TaskInfo info;
     info.id = id_;
     info.name = name_;
-    info.state = state_.load();
-    info.progress = progress_.load();
     info.cancellable = cancellable_;
-    info.start_time = start_time_;
-    info.end_time = end_time_;
 
     {
         std::lock_guard<std::mutex> lock(message_mutex_);
+        info.state = state_.load();
+        info.progress = progress_.load();
+        info.start_time = start_time_;
+        info.end_time = end_time_;
         info.status_message = status_message_;
         info.error_message = error_message_;
     }
@@ -140,13 +140,12 @@ void AsyncTask::ReportProgress(float progress, const std::string& message) {
 void AsyncTask::MarkCompleted(
     const std::string& message,
     const std::string& status) {
-    state_.store(TaskState::Completed);
-    progress_.store(1.0f);
-    end_time_ = std::chrono::steady_clock::now();
-
     {
         std::lock_guard<std::mutex> lock(message_mutex_);
         status_message_ = message;
+        end_time_ = std::chrono::steady_clock::now();
+        progress_.store(1.0f);
+        state_.store(TaskState::Completed);
     }
 
     TrainingTraceCollector::Instance().RecordTaskProgress(
@@ -160,12 +159,12 @@ void AsyncTask::MarkCompleted(
 }
 
 void AsyncTask::MarkCancelled(const std::string& message) {
-    state_.store(TaskState::Cancelled);
-    end_time_ = std::chrono::steady_clock::now();
-
     {
         std::lock_guard<std::mutex> lock(message_mutex_);
         status_message_ = message;
+        end_time_ = std::chrono::steady_clock::now();
+        if (state_.load() == TaskState::Pending) start_time_ = end_time_;
+        state_.store(TaskState::Cancelled);
     }
 
     TrainingTraceCollector::Instance().RecordTaskProgress(
@@ -184,13 +183,12 @@ void AsyncTask::MarkCancelled(const std::string& message) {
 }
 
 void AsyncTask::MarkFailed(const std::string& error) {
-    state_.store(TaskState::Failed);
-    end_time_ = std::chrono::steady_clock::now();
-
     {
         std::lock_guard<std::mutex> lock(message_mutex_);
         error_message_ = error;
         status_message_ = "Failed: " + error;
+        end_time_ = std::chrono::steady_clock::now();
+        state_.store(TaskState::Failed);
     }
 
     TrainingTraceCollector::Instance().RecordTaskProgress(
@@ -284,7 +282,6 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
     }
     for (const auto& task : queued) {
         task->RequestCancel();  // callbacks run outside every manager lock
-        task->start_time_ = std::chrono::steady_clock::now();
         task->MarkCancelled("Cancelled before execution: task manager shutting down");
         RetireTask(task);
         ++report.queued_cancelled;
@@ -340,19 +337,23 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
     }
     workers_.clear();
 
-    // 4. Nothing may reach a UI owner that is about to be destroyed.
+    // 4. Captured objects can call back into the manager on destruction.
+    // Release them after unlocking, while posts are still rejected.
     {
+        std::queue<MainThreadCallback> discarded;
         std::lock_guard<std::mutex> lock(callback_mutex_);
         report.callbacks_discarded += pending_callbacks_.size();
-        std::queue<MainThreadCallback>().swap(pending_callbacks_);
+        discarded.swap(pending_callbacks_);
     }
 
     // 5. History is cleared only when every worker retired; an unfinished
     //    task stays visible as active until its released worker retires it.
     if (report.drained) {
+        decltype(active_tasks_) active;
+        decltype(completed_tasks_) completed;
         std::lock_guard<std::mutex> lock(tasks_mutex_);
-        active_tasks_.clear();
-        completed_tasks_.clear();
+        active.swap(active_tasks_);
+        completed.swap(completed_tasks_);
     }
 
     initialized_ = false;
@@ -369,12 +370,15 @@ AsyncTaskManager::ShutdownReport AsyncTaskManager::Shutdown(
 }
 
 void AsyncTaskManager::RetireTask(const std::shared_ptr<AsyncTask>& task) {
+    // Drop the last reference to the oldest task after releasing tasks_mutex_.
+    std::shared_ptr<AsyncTask> evicted;
     std::lock_guard<std::mutex> lock(tasks_mutex_);
     active_tasks_.erase(task->GetId());
     completed_tasks_.push_back(task);
 
     // Limit completed tasks history
-    while (completed_tasks_.size() > 100) {
+    if (completed_tasks_.size() > 100) {
+        evicted = std::move(completed_tasks_.front());
         completed_tasks_.erase(completed_tasks_.begin());
     }
 }
@@ -400,7 +404,6 @@ uint64_t AsyncTaskManager::Submit(std::shared_ptr<AsyncTask> task, TaskPriority 
     const auto reject = [this, &task, task_id] {
         // Nothing submitted while Shutdown runs is executed; the task is kept
         // in history so a caller that polls its state sees a truthful end.
-        task->start_time_ = std::chrono::steady_clock::now();
         task->MarkCancelled("Rejected: task manager is shutting down");
         RetireTask(task);
         return task_id;
@@ -485,13 +488,16 @@ size_t AsyncTaskManager::CancelOwnedBy(const std::shared_ptr<const void>& owner)
             ++requested;
         }
     }
-    // Queued deliveries for this owner are stale from now on.
+    // Release discarded captures outside the queue lock. A destructor may post.
+    std::vector<MainThreadCallback> discarded;
     {
         std::lock_guard<std::mutex> lock(callback_mutex_);
         std::queue<MainThreadCallback> kept;
         while (!pending_callbacks_.empty()) {
             auto& entry = pending_callbacks_.front();
-            if (!(entry.owned && entry.owner_key == key)) {
+            if (entry.owned && entry.owner_key == key) {
+                discarded.push_back(std::move(entry));
+            } else {
                 kept.push(std::move(entry));
             }
             pending_callbacks_.pop();
@@ -612,12 +618,15 @@ void AsyncTaskManager::ExecuteTask(const std::shared_ptr<AsyncTask>& task,
     // Dispatch time bounds the duration of a skipped task. A cancellation
     // observed here must never invoke the user body or emit TaskStarted.
     // Cancellation after this gate remains cooperative, as for running tasks.
-    task->start_time_ = std::chrono::steady_clock::now();
     if (task->IsCancelRequested()) {
         task->MarkCancelled("Cancelled before execution");
         return;
     }
-    task->state_.store(TaskState::Running);
+    {
+        std::lock_guard<std::mutex> lock(task->message_mutex_);
+        task->start_time_ = std::chrono::steady_clock::now();
+        task->state_.store(TaskState::Running);
+    }
 
     TrainingTraceCollector::Instance().RecordTaskProgress(
         task_id,
@@ -649,7 +658,6 @@ TaskState AsyncTaskManager::RunHere(const std::string& name, LambdaTask::TaskFun
         if (!t.IsCancelRequested() && t.GetState() == TaskState::Running) t.MarkCompleted();
     }, cancellable);
     if (shutting_down_.load()) {
-        task->start_time_ = std::chrono::steady_clock::now();
         task->MarkCancelled("Rejected: task manager is shutting down");
         RetireTask(task);
         return task->GetState();

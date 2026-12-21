@@ -457,15 +457,17 @@ void PlotNodeLane::Finish(Entry& e) {
     auto task = AsyncTaskManager::Instance().GetTask(e.task_id);
     Status& s = e.status;
     if (task) {
-        const TaskState state = task->GetState();
+        // Copy status text while the task still holds its message lock.
+        auto info = task->GetInfo();
+        const TaskState state = info.state;
         if (state == TaskState::Pending || state == TaskState::Running) {
-            s.progress = task->GetProgress();
-            s.progress_text = task->GetStatusMessage();
+            s.progress = info.progress;
+            s.progress_text = std::move(info.status_message);
             return;
         }
         if (state == TaskState::Failed) {
             s.state = Status::State::Failed;
-            s.error = task->GetErrorMessage().empty() ? std::string("The run failed.") : task->GetErrorMessage();
+            s.error = info.error_message.empty() ? std::string("The run failed.") : std::move(info.error_message);
         } else if (state == TaskState::Cancelled) {
             s.state = s.table || s.sparse ? Status::State::OutOfDate : Status::State::Idle;
         } else if (e.plan.sparse) {

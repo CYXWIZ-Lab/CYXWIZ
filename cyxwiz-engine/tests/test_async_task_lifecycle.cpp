@@ -465,6 +465,64 @@ void FinishedTaskReleasesItsCaptures() {
           "completed task remains listed without holding the callback payload");
     Check(manager.Shutdown(2s).drained, "shutdown after the capture check");
 }
+// Captures can own GUI resources whose cleanup posts work or looks up history.
+void CleanupCanReenterManager() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto owner = std::make_shared<int>(0);
+    std::vector<int> order;
+    const auto post_on_release = [&] {
+        return std::shared_ptr<int>(new int(0), [&](int* p) {
+            delete p;
+            manager.PostToMainThread([&] { order.push_back(3); });
+        });
+    };
+    manager.PostToMainThread([&] { order.push_back(1); });
+    manager.PostToMainThread(owner, [&, token = post_on_release()] { order.push_back(0); });
+    manager.PostToMainThread([&] { order.push_back(2); });
+    manager.CancelOwnedBy(owner);
+    manager.ProcessCompletedCallbacks();
+    Check(order == std::vector<int>({1, 2, 3}), "discard cleanup posts after surviving callbacks");
+
+    std::vector<size_t> counts;
+    const auto add_task = [&] {
+        manager.RunHere("history observer", [&](LambdaTask& task) {
+            auto token = std::shared_ptr<int>(new int(0), [&](int* p) {
+                delete p;
+                counts.push_back(manager.GetFinishedTaskCount());
+            });
+            task.SetCancellationCallback([token] {});
+        });
+    };
+    add_task();
+    for (int i = 0; i < 100; ++i) manager.RunHere("fill history", [](LambdaTask&) {});
+    Check(counts == std::vector<size_t>({100}), "eviction cleanup reads the bounded history");
+    add_task();
+
+    manager.PostToMainThread([token = post_on_release()] {});
+    const auto report = manager.Shutdown(2s);
+    Check(report.drained && report.callbacks_discarded == 1, "shutdown discards pending delivery");
+    Check(counts == std::vector<size_t>({100, 0}), "shutdown cleanup sees emptied task history");
+    manager.ProcessCompletedCallbacks();
+    Check(order.size() == 3, "shutdown rejects a cleanup post");
+}
+
+void TaskSnapshotOwnsItsStatus() {
+    auto& manager = AsyncTaskManager::Instance();
+    manager.Initialize(1);
+    auto task = std::make_shared<LambdaTask>("plot status", [](LambdaTask& self) {
+        self.ReportProgress(0.5f, "preparing plot");
+        self.MarkFailed("plot unavailable");
+    });
+    manager.Submit(task);
+    Check(WaitFor([&] { return task->GetState() == TaskState::Failed; }), "failure published");
+    auto info = task->GetInfo();
+    Check(info.state == TaskState::Failed && info.progress == 0.5f && info.error_message == "plot unavailable" &&
+              info.status_message == "Failed: plot unavailable" && info.start_time != decltype(info.start_time){} &&
+              info.end_time >= info.start_time, "failure snapshot includes times, status and error");
+    Check(manager.Shutdown(2s).drained, "shutdown after status snapshot");
+}
+
 // 11: RunHere runs on the calling thread, is listed as active while it runs
 // and in the history after (the Python worker's variable reads).
 void RunHereIsListedOnTheCallingThread() {
@@ -506,6 +564,8 @@ int main() {
         SubmitAfterShutdownRestarts();
         FinishedTaskReleasesItsCaptures();
         RunHereIsListedOnTheCallingThread();
+        CleanupCanReenterManager();
+        TaskSnapshotOwnsItsStatus();
         std::cout << "PASS: " << checks << " task lifecycle checks\n";
         return 0;
     } catch (const std::exception& e) {
