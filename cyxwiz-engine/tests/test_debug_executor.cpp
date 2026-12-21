@@ -3671,6 +3671,15 @@ void TestDebugModelSession() {
     ExpectTrue(res.success && res.layer_capture, "the MLP runs with capture: " + res.failure_summary);
     const LayerCapture& capture = *res.layer_capture;
     std::string error;
+    // Before a reopened table supplies its columns, the placeholder width
+    // must not accept this capture. Retry the same capture with the real schema.
+    auto placeholder = cfg;
+    placeholder.input_size = 1;
+    placeholder.layers.front().input_shape = {1};
+    ExpectTrue(!DebugModelSession::FromCapture(placeholder, capture, &error) &&
+                   error.find("was kept as") != std::string::npos,
+               "a one-feature placeholder cannot accept ten-feature weights");
+    error.clear();
     auto session = DebugModelSession::FromCapture(cfg, capture, &error);
     ExpectTrue(session != nullptr, "the MLP's model is rebuilt from its capture: " + error);
     const Tensor& input = CapturedTensorOf(capture.Layers().front(), CapturedTensorRole::Input);

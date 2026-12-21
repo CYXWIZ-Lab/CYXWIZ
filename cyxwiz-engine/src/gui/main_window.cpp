@@ -1276,10 +1276,10 @@ MainWindow::MainWindow()
             return graph;
         };
         studio_debugger_panel_->load_replay_data = [this]() -> std::string {
-            if (!node_editor_) return "Open the matching graph.";
-            const auto loading = StartDataInputLoads(node_editor_->GetNodes(),node_editor_->GetLinks());
-            return loading.empty() ? "No pending Data Input. Check local inputs." :
-                   "Loading " + loading + ". Check local inputs when ready.";
+            if (!node_editor_) return {};
+            const auto loading = StartDataInputLoads(node_editor_->GetNodes(), node_editor_->GetLinks());
+            if (!loading.empty()) data_items_after_loads_ = true;
+            return loading;
         };
         studio_debugger_panel_->restart_recipe = [this](const std::string& saved, bool rebuild) {
             auto input = std::make_shared<cyxwiz::StudioRestart>();
@@ -3815,8 +3815,12 @@ void MainWindow::PollDataInputLoads() {
     }
     data_input_loads_.clear();
     data_input_loads_names_.clear();
-    if (std::exchange(data_items_after_loads_, false) && studio_debugger_panel_)
+    if (std::exchange(data_items_after_loads_, false) && studio_debugger_panel_) {
+        // The catalog pumps changes on a timer. Invalidate before this frame's
+        // UpdateLiveCompile so waiting views cannot take the pre-load schema.
+        if (failures.empty() && live_compile_) live_compile_->Invalidate();
         studio_debugger_panel_->DataLoadsEnded(failed_names);
+    }
     const bool train = std::exchange(train_after_loads_, false);
     const auto debug_run = std::exchange(debug_run_after_loads_, std::nullopt);
     const auto debugger_not_started = [&](const std::string& why) {

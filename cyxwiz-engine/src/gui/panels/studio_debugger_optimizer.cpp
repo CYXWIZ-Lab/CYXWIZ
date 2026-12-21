@@ -366,7 +366,9 @@ void StudioDebuggerPanel::RenderOptimizer() {
             state.previous = -1;
             state.checked = false;
             state.restart.reset();
-            state.result = load_replay_data();
+            const auto loading = load_replay_data();
+            state.result = loading.empty() ? "No pending Data Input. Check local inputs." :
+                           "Loading " + loading + ". Check local inputs when ready.";
             state.reveal = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Apply the open graph's Data Input settings. No training starts.");

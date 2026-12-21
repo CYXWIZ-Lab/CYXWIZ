@@ -88,11 +88,12 @@ int main() {
     auto to_load = cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded);
     Check(to_load == std::vector<int>{2}, "only the Data Input feeding the loader loads");
     nodes[2].parameters["dataset_name"] = "posts";
+    nodes[2].parameters["data_loaded"] = "true";  // persisted by the previous process
     to_load = cyxwiz::CollectDataInputsToLoad(
         nodes, links, [](const std::string& name) { return name == "posts"; });
     Check(to_load.empty(), "a loaded dataset is not loaded again");
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded) == std::vector<int>{2},
-          "a saved name whose data is gone loads");
+          "a saved loaded flag cannot replace the missing dataset after restart");
     nodes[2].parameters = {{"source_type", "file"}, {"file_path", "cells.H5"}};
     Check(cyxwiz::CollectDataInputsToLoad(nodes, links, none_loaded) == std::vector<int>{2},
           "an HDF5 file loads like any table");

@@ -115,7 +115,7 @@ public:
     static std::string DataItemsNotStarted(const DataItemsStart& start, const std::string& what);
     void SetDataItemsCallback(DataItemsCallback callback) { data_items_callback_ = std::move(callback); }
     // The Data Input loads a view waited for have ended (`failed` names what
-    // could not be loaded, empty when all loaded): Top images starts then.
+    // could not be loaded, empty when all loaded).
     void DataLoadsEnded(const std::string& failed);
     void SetRunWaitCallback(RunWaitCallback callback) { run_wait_callback_ = std::move(callback); }
     // The line under the run controls: a wait, or why a waiting run did not
@@ -124,6 +124,7 @@ public:
     void SetRunCompletedCallback(RunCompletedCallback callback) { run_completed_callback_ = std::move(callback); }
     std::function<StudioRecording()> current_graph;
     std::function<std::shared_ptr<StudioRestart>(const std::string&, bool)> restart_recipe;
+    // Start or join the open graph's missing file loads. Returns pending input names.
     std::function<std::string()> load_replay_data;
     bool MarkerMatchesCanvas() const;
     void RefreshMarkerAfterInputLoad();
@@ -308,6 +309,7 @@ private:
     // Model > Layers > Where it looks (studio_debugger_where_it_looks.cpp):
     // the shown capture's model rebuilt in eval mode off the UI thread, its
     // prediction for the picked item, and occlusion.
+    void ModelInputsLoaded(const std::string& failed);
     void UpdateLayerModelSession();
     void RenderWhereItLooks(uint32_t sample_texture, int sample_width, int sample_height);
     // The shown capture's rebuilt model; null while it is built or when it cannot be.
