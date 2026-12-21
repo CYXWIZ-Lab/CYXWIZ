@@ -24,9 +24,12 @@ parts at a glance. None of these change what the graph computes.
   description.
 - A **note** is free text on the canvas.
 
-Groups and notes are saved with the graph. Frames disappear when you
-reopen the graph or use **Clear the canvas**. Press **Ctrl+Z** immediately
-after clearing to restore the frames along with the graph.
+Save a graph with at least one node to keep its groups, notes and frames.
+When you reopen it, each frame keeps its title, description, position,
+size and colour. Older files without frame records open without frames.
+
+**Clear the canvas** removes the frames too. With the canvas focused,
+press **Ctrl+Z** immediately after clearing to restore the graph and its frames.
 
 ## Make a group
 

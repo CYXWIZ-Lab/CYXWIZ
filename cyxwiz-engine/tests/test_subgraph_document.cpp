@@ -1,4 +1,5 @@
 #include "gui/subgraph_document.h"
+#include "gui/canvas_frame_document.h"
 #include "gui/graph_edit_state.h"
 #include "core/graph_fingerprint.h"
 #include "core/preparation_recipe.h"
@@ -47,6 +48,51 @@ struct Fixture {
     std::vector<NodeLink> links{{1, 1, 11, 5, 51}, {3, 5, 52, 4, 41}};
     json Save() { json doc; WriteEditorGraphContent(doc, nodes, links, {group}, {{2,{123,456}}}); return doc; }
 };
+
+void CheckCanvasFrameDocument() {
+    json doc = Fixture{}.Save();
+    WriteCanvasFrames(doc, {});
+    Check(!doc.contains("frames") && ReadCanvasFrames(doc).next_id == 1,
+          "graphs without frames retain the legacy format");
+    CanvasFrame f;
+    f.id = 9;
+    f.title = "Training";
+    f.description = "Inputs\nand checks";
+    f.position = {-16.5f, 20};
+    f.size = {464, 274};
+    f.color = {0.7f, 0.6f, 0.3f, 0.9f};
+    f.is_selected = true;
+    CanvasFrame other;
+    other.id = 2;
+    WriteCanvasFrames(doc, {f, other});
+    const auto restored = ReadCanvasFrames(json::parse(doc.dump()));
+    Check(restored.frames.size() == 2 && restored.next_id == 10 && restored.frames[1].id == 2,
+          "frame order and next ID use the highest persisted ID");
+    const auto& saved = restored.frames.front();
+    Check(saved.id == f.id && saved.title == f.title && saved.description == f.description &&
+          !saved.is_selected, "frame text survives without transient selection");
+    Check(saved.position.x == -16.5f && saved.position.y == 20 && saved.size.x == 464 && saved.size.y == 274,
+          "frame retains its canvas position and size");
+    Check(saved.color.x == f.color.x && saved.color.y == f.color.y &&
+          saved.color.z == f.color.z && saved.color.w == f.color.w, "frame color survives");
+    const auto original = doc.dump();
+    f.is_selected = false;
+    WriteCanvasFrames(doc, {f, other});
+    Check(doc.dump() == original, "selection alone leaves the saved document unchanged");
+    f.position.x += 10;
+    WriteCanvasFrames(doc, {f, other});
+    Check(doc.dump() != original, "moving only a frame changes the dirty check");
+    auto& records = doc["frames"];
+    records[0]["id"] = 2;
+    Reject([&] { ReadCanvasFrames(doc); }, "duplicate frame IDs");
+    records[0]["id"] = 2147483647;
+    Reject([&] { ReadCanvasFrames(doc); }, "frame ID without a successor");
+    records[0]["id"] = 9;
+    records[0]["width"] = 0;
+    Reject([&] { ReadCanvasFrames(doc); }, "zero frame width");
+    records = json::object();
+    Reject([&] { ReadCanvasFrames(doc); }, "malformed frame list");
+}
 
 void CheckGraphRemoval() {
     Fixture f;
@@ -203,6 +249,7 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::string(argv[1]) == "--read") {
             std::ifstream file(argv[2]); json doc; file >> doc; ReadFresh(doc);
         } else {
+            CheckCanvasFrameDocument();
             CheckGraphRemoval();
             CheckGraphEdits();
             CheckRecipeFingerprint();

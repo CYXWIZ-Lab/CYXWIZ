@@ -124,7 +124,12 @@ void NodeEditor::UpdateUnsavedState() {
     // mouse button or key let go (every edit on the canvas, in Properties or
     // in a dialog ends with one), or a new graph revision or generation (an
     // edit a run or a load made). An idle Engine writes nothing.
-    if (UserInputEnded()) unsaved_check_due_ = true;
+    // The toolbar runs before the canvas and its dialogs. A drop or click
+    // can commit later in this same frame, so check on the next quiet frame.
+    if (UserInputEnded()) {
+        unsaved_check_due_ = true;
+        return;
+    }
     const uint64_t revision = live_compile_ ? live_compile_->GraphRevision() : 0;
     if (revision != unsaved_seen_revision_ || graph_generation_ != unsaved_seen_generation_) {
         unsaved_seen_revision_ = revision;
